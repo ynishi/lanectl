@@ -2,6 +2,42 @@
 
 Build/Test lane manager for local coding agents
 
+## Use
+
+Install the command from a checkout:
+
+```sh
+cargo install --path crates/lanectl --locked
+```
+
+Put `lanectl run --` in front of a heavy build or test command. It waits for a
+slot, runs the command and gives the slot back; the output and the exit code
+are the command's own.
+
+```sh
+lanectl run -- cargo test --workspace
+lanectl status          # who holds a slot, who waits and why
+```
+
+One build runs at a time by default. No settings file is needed.
+
+`lanectl --help` is written to be enough for a coding agent by itself: how to
+wrap a command, what each exit code means, and what to do when a wait runs out.
+`lanectl config show --help` says where the settings file is and how to write
+it. The crate documentation (`cargo doc --open`) has the rest.
+
+### Telling an agent to use it
+
+Add this to the instructions the agent reads (`AGENTS.md`, `CLAUDE.md`):
+
+```markdown
+Run every build and test command through lanectl, so that agents on this
+machine take turns: `lanectl run -- <command>`. Never start a build or a test
+run without it. The exit code is the command's own; 124 means no slot came free
+in time and the command did not run (see `lanectl status`, try again later).
+Read `lanectl --help` once before the first use.
+```
+
 ## Crates
 
 | crate | role |

@@ -45,6 +45,74 @@ use super::error::CliError;
 /// The longest length of time an argument may give, in seconds (one year).
 const MAX_SECS: u64 = 31_536_000;
 
+/// What `lanectl --help` ends with: what a coding agent does with the command,
+/// read without any other document.
+const AGENT_HELP: &str = "\
+For a coding agent:
+  Put `lanectl run --` in front of every heavy build or test command, and do
+  not start one without it:
+
+      lanectl run -- cargo test --workspace
+
+  It waits for a slot, runs the command and gives the slot back. The output and
+  the exit code are the command's own. 124 means the wait for a slot ran out
+  and the command did not run: `lanectl status` shows who holds the slot; try
+  again later. 125 means lanectl itself failed: read its message, do not retry
+  blindly.
+
+  When the work is not one command (a server, several steps), hold the slot
+  yourself and give it back when done:
+
+      lease=$(lanectl acquire --owner NAME --pid PID --wait \"what the work is\")
+      lanectl release --lease \"$lease\" --result \"how it ended\"
+
+  PID is a process that lives as long as the work; when it is gone the slot is
+  free again, so a forgotten release does not block others.
+
+Settings:
+  `lanectl config show --origin` prints every setting and where its value came
+  from. `lanectl config show --help` says where the settings file is and how to
+  write it.";
+
+/// What `lanectl config show --help` ends with: where the files are and how a
+/// setting is written. The rule itself is in `lanectl-core`'s `config_toml`.
+const SETTINGS_HELP: &str = "\
+Places (the first one that is set wins):
+  settings file  $LANECTL_CONFIG
+                 $XDG_CONFIG_HOME/lanectl/config.toml
+                 $HOME/.config/lanectl/config.toml
+  store          $LANECTL_STATE_DIR
+                 $XDG_STATE_HOME/lanectl
+                 $HOME/.local/state/lanectl
+
+  The settings file is TOML and may be absent; a file named by LANECTL_CONFIG
+  must exist. A file inside a repository or the current directory is not read.
+
+The settings file:
+  Each line `config show` prints is a key of the file. For example
+  `lanes.local.capacity.build = 2` is written as
+
+      [lanes.local]
+      capacity = { build = 2 }            # two builds at a time
+
+      [timing]
+      wait_timeout = 600                  # seconds
+
+      [recipes.cargo]                     # applies where Cargo.toml is found
+      env = { CARGO_BUILD_JOBS = \"4\" }    # added to the command `run` starts
+
+      [recipes.bazel]                     # a recipe of your own
+      detect = [\"MODULE.bazel\"]
+      class = \"build\"
+
+  A key that does not exist is an error, so a misspelt key is reported.
+
+The environment:
+  A key under `defaults` or `timing` can also be set by a variable: LANECTL_
+  and the key in capitals with `.` as `_`, so `timing.wait_timeout` is
+  LANECTL_TIMING_WAIT_TIMEOUT. The command line wins over the environment, and
+  the environment over the file.";
+
 /// Build/Test lane manager for local coding agents.
 ///
 /// A slot on a lane is taken before heavy work starts and given back when it
@@ -56,6 +124,7 @@ const MAX_SECS: u64 = 31_536_000;
 #[derive(Debug, Parser)]
 #[command(name = "lanectl", version, propagate_version = true)]
 #[command(subcommand_required = true, arg_required_else_help = true)]
+#[command(after_long_help = AGENT_HELP)]
 pub struct Cli {
     /// Print the result as one JSON object on stdout.
     #[arg(long, global = true)]
@@ -98,6 +167,11 @@ pub enum Command {
 #[derive(Debug, Subcommand)]
 pub enum ConfigCommand {
     /// Show the effective settings.
+    ///
+    /// One line per setting, `key = value`, in key order. The value is the one
+    /// that applies after the settings file, the environment and the command
+    /// line are laid over the built-in defaults.
+    #[command(after_long_help = SETTINGS_HELP)]
     Show {
         /// Also show which layer each value came from: the built-in default, the
         /// settings file, the environment, or the command line.
@@ -329,6 +403,50 @@ mod tests {
     #[test]
     fn the_definition_is_consistent() {
         Cli::command().debug_assert();
+    }
+
+    fn long_help(path: &[&str]) -> String {
+        let mut command = Cli::command();
+        for name in path {
+            command = command
+                .find_subcommand(name)
+                .unwrap_or_else(|| panic!("no command {name}"))
+                .clone();
+        }
+        command.render_long_help().to_string()
+    }
+
+    #[test]
+    fn the_help_alone_tells_an_agent_how_to_wrap_a_command() {
+        let help = long_help(&[]);
+        for part in [
+            "lanectl run -- ",
+            "lanectl acquire --owner",
+            "lanectl release --lease",
+            "124",
+            "lanectl status",
+            "lanectl config show --help",
+        ] {
+            assert!(help.contains(part), "{part} missing:\n{help}");
+        }
+    }
+
+    #[test]
+    fn the_help_of_config_show_names_the_places_and_the_variables() {
+        let help = long_help(&["config", "show"]);
+        for part in [
+            "$LANECTL_CONFIG",
+            "$XDG_CONFIG_HOME/lanectl/config.toml",
+            "$HOME/.config/lanectl/config.toml",
+            "$LANECTL_STATE_DIR",
+            "$XDG_STATE_HOME/lanectl",
+            "$HOME/.local/state/lanectl",
+            "LANECTL_TIMING_WAIT_TIMEOUT",
+            "[lanes.local]",
+            "[recipes.cargo]",
+        ] {
+            assert!(help.contains(part), "{part} missing:\n{help}");
+        }
     }
 
     #[test]
