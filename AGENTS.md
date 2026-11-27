@@ -11,6 +11,10 @@
   command usage and known limits are in the crate and module docs. Code
   documentation outranks stale issue text.
   [CONTRIBUTING.md](CONTRIBUTING.md#documentation) says what goes where.
+- Why a choice was made and who approved it: the books declared in
+  [.whyshelf/books.toml](.whyshelf/books.toml), the documents in `books/`.
+  [CONTRIBUTING.md](CONTRIBUTING.md#working-with-the-books) says how to write
+  them. `just books` checks them.
 - Never work on `main`; one branch per issue, cut from `origin/main` after a
   fetch. `just worktree-new <type> <slug>` from the main checkout does that and
   runs `just branch-check`.

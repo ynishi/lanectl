@@ -32,7 +32,7 @@ Four categories. Assign at least one when you open an issue.
 ## Branches
 
 Never work on `main`. One branch per issue, cut from `origin/main` after a fetch
-and named `<type>/<slug>`, where `<type>` is `ci`, `fix`, `feat` or `docs`.
+and named `<type>/<slug>`, where `<type>` is `ci`, `fix`, `feat`, `docs` or `chore`.
 
 Whether that branch lives in a second worktree or in the checkout you already
 have is your setup's decision. If the second checkout sits inside this tree, it
@@ -122,6 +122,36 @@ in the commit message.
 
 A decision that outlives a single change is written in the doc of the code it
 constrains, with the measurement that settled it.
+
+## Working with the books
+
+The books are findings, requirements, decisions and verifications, declared in
+`.whyshelf/books.toml` and written as documents under `books/`.
+[whyshelf](https://github.com/ynishi/whyshelf) reads them. `just books` checks
+that they are well formed and that no approved document is stale; it is part of
+`just check`.
+
+Install whyshelf from source at the commit the `Justfile` names, in its
+`whyshelf_rev`:
+
+```bash
+cargo install --git https://github.com/ynishi/whyshelf --rev <whyshelf_rev> whyshelf-cli --locked
+```
+
+`just books` calls the binary the install puts in the install root's `bin`
+(`CARGO_INSTALL_ROOT`, else `CARGO_HOME`, else `$HOME/.cargo`), and refuses to run
+when the installed commit is not `whyshelf_rev`. To use a binary elsewhere, or
+when cargo's `install.root` setting moves the install, set the environment
+variable `WHYSHELF` to its path; the version check is skipped then.
+
+A document goes through three steps. Create it with `whyshelf new <book>`, so
+its identity and key are whyshelf's, and write it: it stays pending. Then a
+reviewer other than the author reads it. Only after that review is it approved,
+with `whyshelf judge approve <key> --reason "<why>"`, upstream first: a finding
+and a requirement before the decisions that serve it, a decision before the
+verifications that check it. `judge approve --pending <key>` also approves every
+pending document the key stands on, so it is used only when all of them have
+been reviewed. An author does not approve their own document.
 
 ## Preferred commit format
 

@@ -50,5 +50,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny
+      # The books are checked with the whyshelf commit the Justfile names.
+      - run: cargo install --git https://github.com/ynishi/whyshelf --rev "$(just --evaluate whyshelf_rev)" whyshelf-cli --locked
       - run: just check
 
