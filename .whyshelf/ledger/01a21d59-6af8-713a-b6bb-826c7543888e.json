@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1795788726873,
+  "expires": null,
+  "frame": [
+    {
+      "address": "49911cd63ddb161c9fe9d3cc75235bb568c226bd",
+      "hash": "sha256:ef8bc0d28a961f745550175b535d617f12868d78a8b1e437eb8e176955e3a5f8",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "1"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a21af6-73f1-77ca-ae49-fa93e32a19fe"
+    },
+    {
+      "address": "0f24199a252dd2559266587d466acb08fb6610fa",
+      "hash": "sha256:fc6f9b8eb9f95fbbfdd982b4db0b9c066f5ca65e3971171ad546819de5125e26",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "6"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a21b0b-f883-753d-b016-8c3fc5401da9"
+    }
+  ],
+  "id": "01a21d59-6af8-713a-b6bb-826c7543888e",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner approves the documents behind the first version as written, on 2026-11-27: the version is implemented, its tests pass, and the installed command was run end to end.",
+  "revision": "9f87969679f6241f29525798de41de3e7e73e798",
+  "seen": "sha256:388207f4060e64ab0e60baa8780cfacdad5a5ae036beac8875a33095fc93f5b3",
+  "seen_address": "9ca116d0e99bb984b01fe5eaee622b8bd07e3374",
+  "subject": "01a21b0c-8372-7614-bb2c-d623eeabb38b",
+  "v": 1,
+  "verb": "approve"
+}

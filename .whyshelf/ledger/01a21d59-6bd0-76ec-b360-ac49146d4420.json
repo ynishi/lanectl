@@ -1,0 +1,60 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "3b7a09b03a6e03aea580e1e26b120d6268bc31e9",
+      "hash": "sha256:b4c8be65cae8fef7a915cc1e4691344193815f5c7b101c5ce1e25656d23b7cdc",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/queue/place.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "8443c20e2dc49c111dbecd088f67964c8259aca0",
+      "hash": "sha256:05dbc680956f909289edc8a7fb739383b317bf4c807728ac5c730d8b787c53d4",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/queue/waiter.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "6064e100fecb542465256ccc9facffb752326b25",
+      "hash": "sha256:baaa8febbfd8a189cf25ebdebee78e8e22128978f4e643aa9fda35dac61f4e34",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1795788726873,
+  "expires": null,
+  "frame": [
+    {
+      "address": "ea60d46f27e330cb757d60d609c2706f2283d76a",
+      "hash": "sha256:bc15dc0e0988652822c20ca1e6447a845960351a97473ea6feabb89cd8dac2b4",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "3"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a21b0c-8249-7766-9d0a-87cdb17b056f"
+    }
+  ],
+  "id": "01a21d59-6bd0-76ec-b360-ac49146d4420",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner approves the documents behind the first version as written, on 2026-11-27: the version is implemented, its tests pass, and the installed command was run end to end.",
+  "revision": "9f87969679f6241f29525798de41de3e7e73e798",
+  "seen": "sha256:357f4b9ab7474f06167a5333f8f02db6ce3339b53555ceaf890210462d7c8172",
+  "seen_address": "c9db895fd825444d90fed3cccb88f7c4052cf465",
+  "subject": "01a21b0c-d96a-77d2-9352-7442a51d3da3",
+  "v": 1,
+  "verb": "approve"
+}

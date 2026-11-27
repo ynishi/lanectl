@@ -1,0 +1,52 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "471db7a4c2be9355973e75894e63e2157177f511",
+      "hash": "sha256:20020399e61837f5fb1dcdd98fbfd409884fd28bc4085c76a5f83691bb49a346",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_run.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "6064e100fecb542465256ccc9facffb752326b25",
+      "hash": "sha256:baaa8febbfd8a189cf25ebdebee78e8e22128978f4e643aa9fda35dac61f4e34",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1795788726873,
+  "expires": null,
+  "frame": [
+    {
+      "address": "c94e6773173acfab66dee9cbafe5cf068cafc2c8",
+      "hash": "sha256:9e26247db96e22666dd6bc8e60901ebd5f0890ebbfa8cc949a643b2047ae7de2",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "2"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a21b0c-1d4d-7538-8e45-0f0be6abcf17"
+    }
+  ],
+  "id": "01a21d59-6b69-71b1-a724-af0420615471",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner approves the documents behind the first version as written, on 2026-11-27: the version is implemented, its tests pass, and the installed command was run end to end.",
+  "revision": "9f87969679f6241f29525798de41de3e7e73e798",
+  "seen": "sha256:7cff2ba9aae097ef24b00b7c386a3f2517bf4f91a41288c24bc9a5a5606b89b6",
+  "seen_address": "2aa7e99603e7ce987ea91ebf8c82476f137e2869",
+  "subject": "01a21b0c-d8f4-726f-a2fd-6f943324fe3e",
+  "v": 1,
+  "verb": "approve"
+}

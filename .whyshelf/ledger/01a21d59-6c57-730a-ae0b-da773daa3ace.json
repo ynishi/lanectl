@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "db301a9083e80071ad0ac1688319a53285768fe3",
+      "hash": "sha256:9660cbe8086f3cf7dff40dc0e1859e4f6f5ae428c393f4201292cfc5f760aa86",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/job/stage.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "7a65c798bd917238c349613cf30d775d8f8d4495",
+      "hash": "sha256:fdf3f61ece3cf003a93ce6ebd47b1271629bc51deea9e56437a762314f5aa1bd",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/queue/ending.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "ba5c1602bc345cb2c5fb91b73083687902b59a0e",
+      "hash": "sha256:a6c3a1f5977929e3ac221554ffa18948a3c338e582ce3681238a28b0af5dfb1a",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/restore/stored_job.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "944a63a60396eb92134f90c641d85f085bbaa853",
+      "hash": "sha256:d8ffd70fe3a618fbaef4276385556b77700082a53c49c0a87c89e2f689d33738",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/infra/store_sqlite/tests.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1795788726873,
+  "expires": null,
+  "frame": [
+    {
+      "address": "5034bb4ced26e01434a440ebca4c516ff110b14b",
+      "hash": "sha256:88e2082f6767e4136a0ca30ae83107e3f048f1010e26f55e8a395f3153c8432c",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "4"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a21b0c-82da-770c-9dd6-23c889f3fd6b"
+    }
+  ],
+  "id": "01a21d59-6c57-730a-ae0b-da773daa3ace",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner approves the documents behind the first version as written, on 2026-11-27: the version is implemented, its tests pass, and the installed command was run end to end.",
+  "revision": "9f87969679f6241f29525798de41de3e7e73e798",
+  "seen": "sha256:6652e1fd8140e65fc50dcbbb20102d49f6fbb5d06c330fc6dbfa4d9f5f935849",
+  "seen_address": "dab011a9d960af693debd79566a1bdaff80fa6e7",
+  "subject": "01a21b0c-d9e8-77bb-8318-1838e004bd0a",
+  "v": 1,
+  "verb": "approve"
+}

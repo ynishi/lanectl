@@ -1,0 +1,34 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1795788726873,
+  "expires": null,
+  "frame": [
+    {
+      "address": "49911cd63ddb161c9fe9d3cc75235bb568c226bd",
+      "hash": "sha256:ef8bc0d28a961f745550175b535d617f12868d78a8b1e437eb8e176955e3a5f8",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "1"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a21af6-73f1-77ca-ae49-fa93e32a19fe"
+    }
+  ],
+  "id": "01a21d59-641e-7478-b1a2-ea84ff252f39",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner approves the documents behind the first version as written, on 2026-11-27: the version is implemented, its tests pass, and the installed command was run end to end.",
+  "revision": "9f87969679f6241f29525798de41de3e7e73e798",
+  "seen": "sha256:547039d5af8a729e4246dc7d36b7c55ccd546caf24ccf6347cc6473c23ef81db",
+  "seen_address": "aade347983bd261787621abd5a9de4111b944062",
+  "subject": "01a21af6-73f1-77ca-ae49-fa94548a3bee",
+  "v": 1,
+  "verb": "approve"
+}

@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1795788726873,
+  "expires": null,
+  "frame": [],
+  "id": "01a21d59-63a6-7673-ae78-56f8041279e1",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner approves the documents behind the first version as written, on 2026-11-27: the version is implemented, its tests pass, and the installed command was run end to end.",
+  "revision": "9f87969679f6241f29525798de41de3e7e73e798",
+  "seen": "sha256:ef8bc0d28a961f745550175b535d617f12868d78a8b1e437eb8e176955e3a5f8",
+  "seen_address": "49911cd63ddb161c9fe9d3cc75235bb568c226bd",
+  "subject": "01a21af6-73f1-77ca-ae49-fa93e32a19fe",
+  "v": 1,
+  "verb": "approve"
+}

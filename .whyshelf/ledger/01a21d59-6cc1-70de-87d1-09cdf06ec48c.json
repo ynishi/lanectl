@@ -1,0 +1,76 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "81ad9ab1951f21612a087d2e1557bb791ee57766",
+      "hash": "sha256:bcffdf0aa776f5005f2447df2879b793e7c6ac2f07873960441dc7b1ed8224e7",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/infra/store_sqlite/concurrency_tests.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "944a63a60396eb92134f90c641d85f085bbaa853",
+      "hash": "sha256:d8ffd70fe3a618fbaef4276385556b77700082a53c49c0a87c89e2f689d33738",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/infra/store_sqlite/tests.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "fb5d348ec63da10c858dfc33c6613ab174bf2972",
+      "hash": "sha256:198b17bb1eaab297b3ca5d385ac95f7e2940eb166e7913f2894eb0c46513738e",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/architecture.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "471db7a4c2be9355973e75894e63e2157177f511",
+      "hash": "sha256:20020399e61837f5fb1dcdd98fbfd409884fd28bc4085c76a5f83691bb49a346",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_run.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "6064e100fecb542465256ccc9facffb752326b25",
+      "hash": "sha256:baaa8febbfd8a189cf25ebdebee78e8e22128978f4e643aa9fda35dac61f4e34",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1795788726873,
+  "expires": null,
+  "frame": [
+    {
+      "address": "9ca116d0e99bb984b01fe5eaee622b8bd07e3374",
+      "hash": "sha256:388207f4060e64ab0e60baa8780cfacdad5a5ae036beac8875a33095fc93f5b3",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "6"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a21b0c-8372-7614-bb2c-d623eeabb38b"
+    }
+  ],
+  "id": "01a21d59-6cc1-70de-87d1-09cdf06ec48c",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner approves the documents behind the first version as written, on 2026-11-27: the version is implemented, its tests pass, and the installed command was run end to end.",
+  "revision": "9f87969679f6241f29525798de41de3e7e73e798",
+  "seen": "sha256:b1e4fb64a9bdd9b71322b2ee5ab02ed3078ab35750e5128c1eddd8a5333ca848",
+  "seen_address": "e6501e1b2ef2b7bb7b88f5166c22636788aa20cd",
+  "subject": "01a21b0c-da5f-7205-bd9e-251690bc6445",
+  "v": 1,
+  "verb": "approve"
+}
