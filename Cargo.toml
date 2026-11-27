@@ -15,3 +15,30 @@ readme = "README.md"
 [workspace.dependencies]
 lanectl-core = { path = "crates/lanectl-core", version = "0.1.0" }
 arch-lint = "0.11"
+uuid = { version = "1.29", default-features = false }
+thiserror = "2"
+tokio = { version = "1.54", default-features = false, features = ["macros"] }
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
+rusqlite_migration = { version = "2", default-features = false }
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
+nix = { version = "0.32", default-features = false, features = ["signal", "process"] }
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
+serde = { version = "1", default-features = false, features = ["derive", "std"] }
+serde_json = { version = "1", default-features = false, features = ["std"] }
+tempfile = { version = "3", default-features = false }
+clap = { version = "4", default-features = false, features = ["derive", "std", "help", "usage", "error-context"] }
+anyhow = { version = "1", default-features = false, features = ["std"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
+insta = { version = "1", default-features = false }
+
+# A failure in library code is a value the caller can match, never a panic.
+# `clippy.toml` lets test code use these shortcuts.
+[workspace.lints.clippy]
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"

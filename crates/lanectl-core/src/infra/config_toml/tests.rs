@@ -1,0 +1,302 @@
+//! Settings files in a temporary directory, and environments made by hand.
+
+use std::path::{Path, PathBuf};
+
+use super::*;
+use crate::app::settings::{PartialLane, PartialRecipe, PartialTiming};
+use crate::domain::ids::{EnvName, LaneName, RecipeName, ResourceClass};
+use crate::domain::job::Priority;
+use crate::domain::lane::LaneKind;
+use crate::domain::time::Span;
+
+const FULL: &str = r#"
+[defaults]
+class = "test"
+priority = -5
+
+[timing]
+heartbeat_interval = 3
+heartbeat_within = 18
+poll_interval = 0.25
+waiter_stale_after = 30
+wait_timeout = 600
+signal_grace = 4
+store_busy_timeout = 0.05
+
+[lanes.local]
+kind = "local"
+capacity = { build = 2, test = 4 }
+
+[lanes.remote]
+kind = "ssh"
+
+[recipes.cargo]
+detect = ["Cargo.toml"]
+class = "build"
+env = { CARGO_BUILD_JOBS = "4" }
+
+[recipes.bazel]
+detect = ["WORKSPACE", "*.bzl"]
+"#;
+
+fn env_of(pairs: &[(&str, &str)]) -> Environment {
+    Environment::from_pairs(pairs.iter().map(|(name, value)| (*name, *value)))
+}
+
+fn file_at(path: &Path, required: bool) -> Locations {
+    Locations {
+        config_file: ConfigFile {
+            path: path.to_path_buf(),
+            required,
+        },
+        state_dir: path.with_file_name("state"),
+    }
+}
+
+/// A settings file that may be missing and is: the env layer alone.
+fn no_file(dir: &tempfile::TempDir) -> Locations {
+    file_at(&dir.path().join("none.toml"), false)
+}
+
+async fn read_text(text: &str) -> (tempfile::TempDir, Result<Layers, ConfigReadError>) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    tokio::fs::write(&path, text).await.unwrap();
+    let layers = read_layers(&Environment::default(), &file_at(&path, false)).await;
+    (dir, layers)
+}
+
+fn expected_full() -> PartialSettings {
+    let class = |name: &str| ResourceClass::new(name).unwrap();
+    let mut layer = PartialSettings {
+        default_class: Some(class("test")),
+        default_priority: Some(Priority::new(-5)),
+        timing: PartialTiming {
+            heartbeat_interval: Some(Span::from_secs(3)),
+            heartbeat_within: Some(Span::from_secs(18)),
+            poll_interval: Some(Span::from_micros(250_000)),
+            waiter_stale_after: Some(Span::from_secs(30)),
+            wait_timeout: Some(Span::from_secs(600)),
+            signal_grace: Some(Span::from_secs(4)),
+            store_busy_timeout: Some(Span::from_micros(50_000)),
+        },
+        ..PartialSettings::default()
+    };
+    let local = PartialLane {
+        kind: Some(LaneKind::Local),
+        capacities: [(class("build"), 2), (class("test"), 4)].into(),
+    };
+    let remote = PartialLane {
+        kind: Some(LaneKind::Ssh),
+        capacities: [].into(),
+    };
+    layer.lanes = [
+        (LaneName::new("local").unwrap(), local),
+        (LaneName::new("remote").unwrap(), remote),
+    ]
+    .into();
+    let cargo = PartialRecipe {
+        detect: Some(vec!["Cargo.toml".into()]),
+        class: Some(class("build")),
+        env: [(EnvName::new("CARGO_BUILD_JOBS").unwrap(), "4".to_owned())].into(),
+    };
+    let bazel = PartialRecipe {
+        detect: Some(vec!["WORKSPACE".into(), "*.bzl".into()]),
+        class: None,
+        env: [].into(),
+    };
+    layer.recipes = [
+        (RecipeName::new("cargo").unwrap(), cargo),
+        (RecipeName::new("bazel").unwrap(), bazel),
+    ]
+    .into();
+    layer
+}
+
+#[tokio::test]
+async fn every_table_of_the_file_is_read_into_the_file_layer() {
+    let (_dir, layers) = read_text(FULL).await;
+    let layers = layers.unwrap();
+    assert_eq!(layers.file, expected_full());
+    assert_eq!(layers.env, PartialSettings::default());
+}
+
+#[tokio::test]
+async fn a_missing_file_is_an_empty_layer_unless_it_was_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("none.toml");
+    let env = Environment::default();
+    let layers = read_layers(&env, &file_at(&missing, false)).await.unwrap();
+    assert_eq!(layers, Layers::default());
+    let named = read_layers(&env, &file_at(&missing, true)).await;
+    assert!(
+        matches!(&named, Err(ConfigReadError::Read { path, .. }) if *path == missing),
+        "{named:?}"
+    );
+}
+
+#[tokio::test]
+async fn broken_toml_and_wrong_shapes_are_parse_errors_naming_the_file() {
+    let cases = [
+        "[defaults\nclass = 1",
+        "[defaults]\ncolour = \"red\"",
+        "[lanes.local]\nkind = \"cloud\"",
+        "[lanes.local]\ncapacity = { build = -1 }",
+        "[timing]\npoll_interval = -2",
+        "[timing]\nheartbeat_within = 10000000000000",
+        "[defaults]\npriority = 300",
+        "[recipes.cargo]\nclass = \"has space\"",
+    ];
+    for text in cases {
+        let (dir, layers) = read_text(text).await;
+        let path = dir.path().join("config.toml");
+        let error = layers.unwrap_err();
+        assert!(
+            matches!(&error, ConfigReadError::Parse { origin: ConfigOrigin::File(p), .. } if *p == path),
+            "{text:?}: {error:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn out_of_range_values_are_left_for_the_layering_to_refuse() {
+    let (_dir, layers) =
+        read_text("[timing]\npoll_interval = 0\n[lanes.local]\ncapacity = { build = 0 }").await;
+    let layers = layers.unwrap();
+    assert_eq!(layers.file.timing.poll_interval, Some(Span::from_micros(0)));
+    let local = LaneName::new("local").unwrap();
+    let build = ResourceClass::new("build").unwrap();
+    assert_eq!(layers.file.lanes[&local].capacities[&build], 0);
+}
+
+#[tokio::test]
+async fn lanectl_variables_make_the_env_layer() {
+    let env = env_of(&[
+        ("LANECTL_DEFAULTS_CLASS", "server"),
+        ("LANECTL_DEFAULTS_PRIORITY", "7"),
+        ("LANECTL_TIMING_POLL_INTERVAL", "0.5"),
+        ("LANECTL_TIMING_STORE_BUSY_TIMEOUT", "2"),
+        ("LANECTL_TIMING_SIGNAL_GRACE", ""),
+        ("LANECTL_SOMETHING_ELSE", "ignored"),
+        ("PATH", "/bin"),
+    ]);
+    let dir = tempfile::tempdir().unwrap();
+    let layers = read_layers(&env, &no_file(&dir)).await.unwrap();
+    let expected = PartialSettings {
+        default_class: Some(ResourceClass::new("server").unwrap()),
+        default_priority: Some(Priority::new(7)),
+        timing: PartialTiming {
+            poll_interval: Some(Span::from_micros(500_000)),
+            store_busy_timeout: Some(Span::from_secs(2)),
+            ..PartialTiming::default()
+        },
+        ..PartialSettings::default()
+    };
+    assert_eq!(layers.env, expected);
+    assert_eq!(layers.file, PartialSettings::default());
+}
+
+#[tokio::test]
+async fn a_variable_of_the_wrong_shape_is_a_parse_error_naming_it() {
+    let cases = [
+        ("LANECTL_DEFAULTS_PRIORITY", "high"),
+        ("LANECTL_DEFAULTS_CLASS", "two words"),
+        ("LANECTL_TIMING_WAIT_TIMEOUT", "-1"),
+        ("LANECTL_TIMING_WAIT_TIMEOUT", "1e3"),
+        ("LANECTL_TIMING_WAIT_TIMEOUT", "inf"),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    for (name, value) in cases {
+        let result = read_layers(&env_of(&[(name, value)]), &no_file(&dir)).await;
+        let error = result.unwrap_err();
+        assert!(
+            matches!(&error, ConfigReadError::Parse { origin: ConfigOrigin::Env(n), .. } if n == name),
+            "{name}={value}: {error:?}"
+        );
+    }
+}
+
+fn config_of(pairs: &[(&str, &str)]) -> ConfigFile {
+    let mut with_state = pairs.to_vec();
+    with_state.push(("LANECTL_STATE_DIR", "/state"));
+    Locations::resolve(&env_of(&with_state))
+        .unwrap()
+        .config_file
+}
+
+fn state_of(pairs: &[(&str, &str)]) -> PathBuf {
+    let mut with_config = pairs.to_vec();
+    with_config.push(("LANECTL_CONFIG", "/config.toml"));
+    Locations::resolve(&env_of(&with_config)).unwrap().state_dir
+}
+
+fn optional(path: &str) -> ConfigFile {
+    ConfigFile {
+        path: path.into(),
+        required: false,
+    }
+}
+
+#[test]
+fn the_settings_file_is_found_by_env_then_xdg_then_home() {
+    let named = config_of(&[
+        ("LANECTL_CONFIG", "/mine.toml"),
+        ("XDG_CONFIG_HOME", "/xdg"),
+        ("HOME", "/test-home"),
+    ]);
+    let required = ConfigFile {
+        path: "/mine.toml".into(),
+        required: true,
+    };
+    assert_eq!(named, required);
+    let xdg = config_of(&[("XDG_CONFIG_HOME", "/xdg"), ("HOME", "/test-home")]);
+    assert_eq!(xdg, optional("/xdg/lanectl/config.toml"));
+    let home = optional("/test-home/.config/lanectl/config.toml");
+    let relative_xdg = [
+        ("XDG_CONFIG_HOME", "relative"),
+        ("LANECTL_CONFIG", ""),
+        ("HOME", "/test-home"),
+    ];
+    assert_eq!(config_of(&relative_xdg), home);
+    assert_eq!(config_of(&[("HOME", "/test-home")]), home);
+}
+
+#[test]
+fn the_state_directory_is_found_by_env_then_xdg_then_home() {
+    let named = [
+        ("LANECTL_STATE_DIR", "/var/lanectl"),
+        ("XDG_STATE_HOME", "/xdg-state"),
+        ("HOME", "/test-home"),
+    ];
+    assert_eq!(state_of(&named), PathBuf::from("/var/lanectl"));
+    let xdg = [("XDG_STATE_HOME", "/xdg-state"), ("HOME", "/test-home")];
+    assert_eq!(state_of(&xdg), PathBuf::from("/xdg-state/lanectl"));
+    let relative_xdg = [("XDG_STATE_HOME", "state"), ("HOME", "/test-home")];
+    let home = PathBuf::from("/test-home/.local/state/lanectl");
+    assert_eq!(state_of(&relative_xdg), home);
+    assert_eq!(state_of(&[("HOME", "/test-home")]), home);
+}
+
+#[test]
+fn without_home_a_place_nothing_names_is_an_error_listing_the_variables() {
+    let only_state = env_of(&[("LANECTL_STATE_DIR", "/state"), ("HOME", "relative")]);
+    assert_eq!(
+        Locations::resolve(&only_state),
+        Err(LocationError {
+            what: "settings file",
+            looked_at: ["LANECTL_CONFIG", "XDG_CONFIG_HOME", "HOME"],
+        })
+    );
+    let only_config = env_of(&[("LANECTL_CONFIG", "/config.toml")]);
+    let error = Locations::resolve(&only_config).unwrap_err();
+    assert_eq!(error.what, "state directory");
+    assert_eq!(
+        error.looked_at,
+        ["LANECTL_STATE_DIR", "XDG_STATE_HOME", "HOME"]
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("LANECTL_STATE_DIR, XDG_STATE_HOME, HOME")
+    );
+}

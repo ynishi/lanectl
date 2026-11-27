@@ -1,0 +1,42 @@
+//! Why a stack of settings layers was refused.
+//!
+//! # Errors
+//!
+//! - [`SettingsError::Invalid`] names the setting by its key
+//!   (`timing.poll_interval`, `lanes.local.capacity.build`) and says what is
+//!   wrong with its value: fix that key in the layer that sets it.
+//! - [`SettingsError::UnsupportedLaneKind`] means a lane is not a local lane.
+//!   Lanes that leave the machine are not supported yet; remove the lane or
+//!   its kind.
+//! - [`SettingsError::Name`] means a name written into the code was rejected by
+//!   the domain. It is a defect in the code, reported instead of hidden.
+
+use thiserror::Error;
+
+use crate::domain::ids::{InvalidName, LaneName};
+use crate::domain::lane::LaneKind;
+
+/// Why settings could not be put together.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum SettingsError {
+    /// A value is missing or out of range.
+    #[error("setting {key} is invalid: {reason}")]
+    Invalid {
+        /// The setting's key, such as `timing.poll_interval`.
+        key: String,
+        /// What is wrong with the value. It may name another key, so it is
+        /// built from [`key`](super::key) rather than written out.
+        reason: String,
+    },
+    /// A lane is of a kind that is not supported.
+    #[error("lane {lane} is of kind {kind:?}, and only local lanes are supported")]
+    UnsupportedLaneKind {
+        /// The lane.
+        lane: LaneName,
+        /// Its kind.
+        kind: LaneKind,
+    },
+    /// A name written into the code was refused by the domain.
+    #[error("a built-in name was refused")]
+    Name(#[from] InvalidName),
+}

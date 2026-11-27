@@ -1,0 +1,176 @@
+//! What a requester asks for: who, what work, where, which slot, how urgent.
+//!
+//! A [`JobSpec`] is fixed when a job is queued and never changes during the
+//! job's life; only the job's state moves.
+
+use super::super::ids::{ResourceClass, WorkspaceKey};
+use super::super::owner::Owner;
+
+/// How urgent a job is. A higher value is granted a slot first; the default is
+/// 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+pub struct Priority(i8);
+
+impl Priority {
+    /// A priority; every `i8` is a valid one.
+    pub const fn new(value: i8) -> Self {
+        Self(value)
+    }
+
+    /// The numeric value.
+    pub const fn get(&self) -> i8 {
+        self.0
+    }
+}
+
+/// A program and its arguments, as lanectl runs them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandLine {
+    program: String,
+    args: Vec<String>,
+}
+
+impl CommandLine {
+    /// A program with its arguments.
+    pub fn new(program: impl Into<String>, args: Vec<String>) -> Self {
+        Self {
+            program: program.into(),
+            args,
+        }
+    }
+
+    /// The program to run.
+    pub fn program(&self) -> &str {
+        &self.program
+    }
+
+    /// The arguments, not including the program.
+    pub fn args(&self) -> &[String] {
+        &self.args
+    }
+}
+
+/// Which kind of work a job is, without the work itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkKind {
+    /// lanectl runs the command.
+    Command,
+    /// The requester runs the work itself and gives the slot back.
+    Manual,
+}
+
+impl WorkKind {
+    /// The name a kind of work is shown and stored by.
+    ///
+    /// This is the only table of the names; output and the store both take
+    /// the name from here, so they cannot name a kind differently.
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Command => "command",
+            Self::Manual => "manual",
+        }
+    }
+}
+
+/// The work a job stands for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Work {
+    /// A command lanectl runs and waits for.
+    Command(CommandLine),
+    /// Work the requester runs itself while holding the slot.
+    Manual {
+        /// A short description of the work, for people reading the status.
+        what: String,
+    },
+}
+
+impl Work {
+    /// Which kind of work this is.
+    pub fn kind(&self) -> WorkKind {
+        match self {
+            Self::Command(_) => WorkKind::Command,
+            Self::Manual { .. } => WorkKind::Manual,
+        }
+    }
+}
+
+/// Everything a requester specifies about a job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobSpec {
+    owner: Owner,
+    work: Work,
+    workspace: WorkspaceKey,
+    class: ResourceClass,
+    priority: Priority,
+}
+
+impl JobSpec {
+    /// A request for a slot of `class` to do `work` in `workspace`.
+    pub fn new(
+        owner: Owner,
+        work: Work,
+        workspace: WorkspaceKey,
+        class: ResourceClass,
+        priority: Priority,
+    ) -> Self {
+        Self {
+            owner,
+            work,
+            workspace,
+            class,
+            priority,
+        }
+    }
+
+    /// Who asked.
+    pub fn owner(&self) -> &Owner {
+        &self.owner
+    }
+
+    /// What is to be done.
+    pub fn work(&self) -> &Work {
+        &self.work
+    }
+
+    /// Where it is done.
+    pub fn workspace(&self) -> &WorkspaceKey {
+        &self.workspace
+    }
+
+    /// Which kind of slot it needs.
+    pub fn class(&self) -> &ResourceClass {
+        &self.class
+    }
+
+    /// How urgent it is.
+    pub fn priority(&self) -> Priority {
+        self.priority
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::testkit::{command_work, manual_work};
+
+    #[test]
+    fn priority_defaults_to_zero_and_orders_by_value() {
+        assert_eq!(Priority::default(), Priority::new(0));
+        assert!(Priority::new(5) > Priority::new(0));
+        assert!(Priority::new(-1) < Priority::default());
+        assert_eq!(Priority::new(i8::MIN).get(), i8::MIN);
+    }
+
+    #[test]
+    fn the_kind_of_a_work_follows_its_variant() {
+        assert_eq!(command_work().kind(), WorkKind::Command);
+        assert_eq!(manual_work().kind(), WorkKind::Manual);
+    }
+
+    #[test]
+    fn a_command_line_keeps_the_program_apart_from_its_arguments() {
+        let line = CommandLine::new("cargo", vec!["test".into(), "--all".into()]);
+        assert_eq!(line.program(), "cargo");
+        assert_eq!(line.args(), ["test", "--all"]);
+    }
+}

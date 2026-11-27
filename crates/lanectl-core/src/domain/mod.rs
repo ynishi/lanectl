@@ -36,3 +36,42 @@
 //!   has reached its cost limit (host).
 //! - A job is placed only on a lane that meets its requirements; when none
 //!   does, it waits and says why (queue, using the lane's capabilities).
+//!
+//! # Where each decision lives
+//!
+//! A decision has one entry point; callers match on the value it returns and do
+//! not rebuild the decision from the data behind it.
+//!
+//! ```text
+//!   owner   Owner::assess ──────────────> OwnerState
+//!   lease   ActiveLease::liveness ──────> Liveness
+//!   job     Job::waiter_liveness ───────> WaiterLiveness
+//!   lane    Lane::room, Lane::usable
+//!   queue   Queue::reap ────────────────> Reaped            (uses the three above)
+//!           Queue::place ───────────────> Placement         (uses Lane::room, Lane::usable)
+//!           Queue::enqueue / keep_waiting / Waiter::try_grant / Waiter::cancel
+//!           Queue::attach_child / heartbeat / finish_run / release
+//!   recipe  Recipes::resolve ───────────> ResolvedRecipe
+//!   restore the way back from stored fields (crate-private)
+//! ```
+//!
+//! Every transition changes a job and its lease together and returns the new
+//! values with their [`event::Event`]s. Nothing here generates an id, reads a
+//! clock or serializes a value: ids and times come in as arguments, and storing
+//! is the job of the adapters that use these types.
+
+pub mod event;
+pub mod ids;
+pub mod job;
+pub mod lane;
+pub mod lease;
+pub mod owner;
+pub mod queue;
+pub mod recipe;
+pub(crate) mod restore;
+pub mod time;
+
+pub use restore::RestoreError;
+
+#[cfg(test)]
+mod testkit;

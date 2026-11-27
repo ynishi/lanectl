@@ -16,9 +16,22 @@ readme.workspace = true
 # library user who writes `default-features = false` does not build it. Cargo
 # has no per-target dependencies (rust-lang/cargo#1982), so the feature is the
 # boundary.
+[lints]
+workspace = true
+
 [features]
 default = ["cli"]
-cli = []
+cli = [
+    "dep:clap",
+    "dep:anyhow",
+    "dep:serde",
+    "dep:serde_json",
+    "dep:tokio",
+    "dep:tracing",
+    "dep:tracing-subscriber",
+    "dep:uuid",
+    "dep:thiserror",
+]
 
 [[bin]]
 name = "lanectl"
@@ -30,3 +43,17 @@ doc = false
 
 [dependencies]
 lanectl-core.workspace = true
+clap = { workspace = true, optional = true }
+anyhow = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+tokio = { workspace = true, features = ["rt"], optional = true }
+tracing = { workspace = true, optional = true }
+tracing-subscriber = { workspace = true, optional = true }
+uuid = { workspace = true, optional = true }
+thiserror = { workspace = true, optional = true }
+
+[dev-dependencies]
+insta.workspace = true
+tempfile.workspace = true
+serde_json.workspace = true

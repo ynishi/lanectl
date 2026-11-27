@@ -1,0 +1,189 @@
+//! What stderr says when the work did not go as asked.
+//!
+//! A refused slot, a lease that could not be released, a command that could not
+//! start and a wait that ended are results, not failures of lanectl, so they
+//! are not [`CliError`](super::error::CliError)s. The exit code says which
+//! happened; this module says why, once, in words, on stderr. A failure of
+//! lanectl itself is printed from its error (see [`super::error::report`]).
+//!
+//! # Invariants
+//!
+//! - Every line starts with `lanectl: `, so it is told apart from the output of
+//!   a command that `run` ran.
+//! - A cause is printed with its whole chain, from the failure down to its root.
+//! - A result that went as asked says nothing.
+
+use lanectl::app::{AcquireReport, RunReport, Untracked, WaitEnd, WaiterGone, signal_name};
+use lanectl::domain::job::WaiterExpiry;
+use lanectl::domain::lease::LeaseEnd;
+use lanectl::domain::queue::{HeartbeatDecision, ReleaseDecision};
+
+use super::error::chain;
+use super::exit::CliOutcome;
+use super::text::{lease_expiry_text, wait_reason_text};
+
+/// The lines for stderr, each ending with a newline; empty when there is
+/// nothing to explain.
+pub fn stderr_text(outcome: &CliOutcome) -> String {
+    let message = match outcome {
+        CliOutcome::Run(report) => run_message(report),
+        CliOutcome::Acquire(report) => acquire_message(report),
+        CliOutcome::Release(decision) => release_message(decision),
+        CliOutcome::Heartbeat(decision) => heartbeat_message(decision),
+        CliOutcome::Help(_) | CliOutcome::Status(_) | CliOutcome::ConfigShow(_) => None,
+    };
+    message.map_or_else(String::new, |text| format!("lanectl: {text}\n"))
+}
+
+fn run_message(report: &RunReport) -> Option<String> {
+    match report {
+        RunReport::Ran(_) => None,
+        RunReport::NotStarted { source, .. } => Some(format!(
+            "the command could not be started: {}",
+            chain(source)
+        )),
+        RunReport::Cancelled(end) => Some(wait_end_message(*end)),
+        RunReport::WaiterGone(gone) => Some(gone_message(*gone)),
+        RunReport::ChildUntracked(untracked) => Some(format!(
+            "the command was stopped because it could not be recorded: {}",
+            untracked_message(untracked)
+        )),
+    }
+}
+
+fn acquire_message(report: &AcquireReport) -> Option<String> {
+    match report {
+        AcquireReport::Granted { .. } => None,
+        AcquireReport::Busy { ahead, reason } => Some(format!(
+            "no slot is free: {}; {ahead} ahead",
+            wait_reason_text(reason)
+        )),
+        AcquireReport::Cancelled(end) => Some(wait_end_message(*end)),
+        AcquireReport::WaiterGone(gone) => Some(gone_message(*gone)),
+    }
+}
+
+fn release_message(decision: &ReleaseDecision) -> Option<String> {
+    match decision {
+        ReleaseDecision::Released { .. } | ReleaseDecision::AlreadyReleased => None,
+        ReleaseDecision::AlreadyExpired(reason) => Some(format!(
+            "the lease had already expired: {}",
+            lease_expiry_text(*reason)
+        )),
+        ReleaseDecision::NotReleasable => Some(
+            "the lease belongs to a command that lanectl runs; only the run ends it".to_owned(),
+        ),
+        ReleaseDecision::NotFound => Some("no such lease".to_owned()),
+    }
+}
+
+fn heartbeat_message(decision: &HeartbeatDecision) -> Option<String> {
+    match decision {
+        HeartbeatDecision::Renewed(_) => None,
+        HeartbeatDecision::Ended(end) => {
+            Some(format!("the lease is over: {}", lease_end_text(*end)))
+        }
+        HeartbeatDecision::NotFound => Some("no such lease".to_owned()),
+    }
+}
+
+fn wait_end_message(end: WaitEnd) -> String {
+    match end {
+        WaitEnd::Timeout => "gave up waiting for a slot: the wait timed out".to_owned(),
+        WaitEnd::Signal(signal) => {
+            format!(
+                "stopped waiting for a slot: received {}",
+                signal_name(signal)
+            )
+        }
+    }
+}
+
+fn gone_message(gone: WaiterGone) -> String {
+    let why = match gone {
+        WaiterGone::Dropped(WaiterExpiry::OwnerGone) => "its owner's process is gone",
+        WaiterGone::Dropped(WaiterExpiry::OwnerReplaced) => {
+            "its owner's process id was taken by another process"
+        }
+        WaiterGone::Dropped(WaiterExpiry::SeenStale) => "it was not seen waiting for too long",
+        WaiterGone::NotFound => "the store holds no such waiting job",
+    };
+    format!("the place in the line is gone: {why}; the request is not put back, run it again")
+}
+
+fn untracked_message(untracked: &Untracked) -> String {
+    match untracked {
+        Untracked::Unidentified(error) => {
+            format!(
+                "the command's process could not be identified: {}",
+                chain(error)
+            )
+        }
+        Untracked::LeaseEnded(end) => {
+            format!("the lease had already ended: {}", lease_end_text(*end))
+        }
+        Untracked::LeaseNotFound => "the store holds no such lease".to_owned(),
+        Untracked::NotWritten(error) => {
+            format!("the store did not take the record: {}", chain(error))
+        }
+    }
+}
+
+fn lease_end_text(end: LeaseEnd) -> String {
+    match end {
+        LeaseEnd::Finished => "its command finished".to_owned(),
+        LeaseEnd::Released => "it was released".to_owned(),
+        LeaseEnd::Expired(reason) => format!("it expired: {}", lease_expiry_text(reason)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lanectl::app::ports::RunnerError;
+    use lanectl::domain::job::{ChildExit, Signal, SpawnFailure};
+    use lanectl::domain::queue::WaitReason;
+    use std::io;
+
+    #[test]
+    fn a_command_that_did_not_start_explains_with_its_whole_chain() {
+        let report = RunReport::NotStarted {
+            failure: SpawnFailure::NotFound,
+            source: RunnerError::NotFound(Box::new(io::Error::other("No such file"))),
+        };
+        assert_eq!(
+            stderr_text(&CliOutcome::Run(report)),
+            "lanectl: the command could not be started: the program was not found: No such file\n"
+        );
+    }
+
+    #[test]
+    fn a_result_that_went_as_asked_says_nothing() {
+        let ran = CliOutcome::Run(RunReport::Ran(ChildExit::Exited(3)));
+        assert_eq!(stderr_text(&ran), "");
+        assert_eq!(
+            stderr_text(&CliOutcome::Release(ReleaseDecision::AlreadyReleased)),
+            ""
+        );
+    }
+
+    #[test]
+    fn a_refused_slot_says_why_and_how_many_are_ahead() {
+        let busy = AcquireReport::Busy {
+            ahead: 1,
+            reason: WaitReason::NoCapableLane,
+        };
+        assert_eq!(
+            stderr_text(&CliOutcome::Acquire(busy)),
+            "lanectl: no slot is free: no lane runs this class; 1 ahead\n"
+        );
+    }
+
+    #[test]
+    fn a_wait_that_ended_names_its_cause() {
+        let timeout = CliOutcome::Acquire(AcquireReport::Cancelled(WaitEnd::Timeout));
+        assert!(stderr_text(&timeout).contains("timed out"));
+        let signal = CliOutcome::Run(RunReport::Cancelled(WaitEnd::Signal(Signal::Terminate)));
+        assert!(stderr_text(&signal).contains("SIGTERM"));
+    }
+}

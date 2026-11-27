@@ -1,0 +1,289 @@
+//! What a command produced, and the one function that turns it into an exit code.
+//!
+//! ```text
+//!   Result<CliOutcome, CliError> ──exit_code──> u8
+//!
+//!   run        child's code | 128+n (child or wait ended by signal n) | 124 wait timeout
+//!              | 127 not found | 126 not executable | 125 anything else
+//!   acquire    0 granted | 2 busy | 124 wait timeout | 128+n | 125 wait removed
+//!   release    0 released, already released | 1 expired, not releasable, not found
+//!   heartbeat  0 renewed | 1 ended, not found
+//!   status, config show, --help, --version    0
+//!   any failure of lanectl itself             125
+//! ```
+//!
+//! # Invariants
+//!
+//! - [`exit_code`] is the only place a result or an error becomes an exit code.
+//!   The values follow `timeout(1)` and the shell: 124 for a timeout, 126 and
+//!   127 for a command that cannot be started, 128 plus the signal number for
+//!   a signal. The command's own failures use 125, so they do not mix with the
+//!   code of a child, and clap's usual 2 for a usage error is not used because
+//!   `acquire` uses 2 for "no slot free".
+//! - The signal numbers are those of
+//!   [`signal_number`](lanectl::app::signal_number), the same function that
+//!   sends a signal to a child, so what is sent and what is reported agree.
+//! - The mapping reads the variants of the use cases' results and decides
+//!   nothing about slots or leases: whether a slot could be given or a lease
+//!   released was decided by the domain.
+
+use lanectl::app::ConfigLine;
+use lanectl::app::{AcquireReport, RunReport, StatusReport, WaitEnd, signal_number};
+use lanectl::domain::job::{ChildExit, SpawnFailure};
+use lanectl::domain::queue::{HeartbeatDecision, ReleaseDecision};
+
+use super::error::CliError;
+
+/// The command ran, or was asked for help.
+pub const EXIT_OK: u8 = 0;
+/// A lease could not be released or renewed.
+pub const EXIT_REFUSED: u8 = 1;
+/// `acquire` found no free slot and did not wait.
+pub const EXIT_BUSY: u8 = 2;
+/// The wait for a slot ran out of time.
+pub const EXIT_WAIT_TIMEOUT: u8 = 124;
+/// A failure of lanectl itself, or a wait that was removed.
+pub const EXIT_LANECTL: u8 = 125;
+/// The command to run was found but cannot be executed.
+pub const EXIT_NOT_EXECUTABLE: u8 = 126;
+/// The command to run was not found.
+pub const EXIT_NOT_FOUND: u8 = 127;
+/// Added to a signal number for a process that a signal ended.
+pub const EXIT_SIGNAL_BASE: u8 = 128;
+
+/// What a command produced when lanectl itself did not fail.
+#[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "an outcome is made once per process and matched at once; boxing would add an allocation for no gain"
+)]
+pub enum CliOutcome {
+    /// The text of `--help` or `--version`.
+    Help(String),
+    /// How `run` ended.
+    Run(RunReport),
+    /// How `acquire` ended.
+    Acquire(AcquireReport),
+    /// What became of a lease handed to `release`.
+    Release(ReleaseDecision),
+    /// What became of a lease handed to `heartbeat`.
+    Heartbeat(HeartbeatDecision),
+    /// What `status` found.
+    Status(StatusReport),
+    /// The effective settings.
+    ConfigShow(Vec<ConfigLine>),
+}
+
+/// The exit code of a command's result.
+pub fn exit_code(result: &Result<CliOutcome, CliError>) -> u8 {
+    match result {
+        Err(_) => EXIT_LANECTL,
+        Ok(CliOutcome::Run(report)) => run_code(report),
+        Ok(CliOutcome::Acquire(report)) => acquire_code(report),
+        Ok(CliOutcome::Release(decision)) => release_code(decision),
+        Ok(CliOutcome::Heartbeat(decision)) => heartbeat_code(decision),
+        Ok(CliOutcome::Help(_) | CliOutcome::Status(_) | CliOutcome::ConfigShow(_)) => EXIT_OK,
+    }
+}
+
+fn run_code(report: &RunReport) -> u8 {
+    match report {
+        RunReport::Ran(exit) => child_code(*exit),
+        RunReport::NotStarted { failure, .. } => match failure {
+            SpawnFailure::NotFound => EXIT_NOT_FOUND,
+            SpawnFailure::NotExecutable => EXIT_NOT_EXECUTABLE,
+            SpawnFailure::Other => EXIT_LANECTL,
+        },
+        RunReport::Cancelled(end) => wait_end_code(*end),
+        RunReport::WaiterGone(_) | RunReport::ChildUntracked(_) => EXIT_LANECTL,
+    }
+}
+
+fn acquire_code(report: &AcquireReport) -> u8 {
+    match report {
+        AcquireReport::Granted { .. } => EXIT_OK,
+        AcquireReport::Busy { .. } => EXIT_BUSY,
+        AcquireReport::Cancelled(end) => wait_end_code(*end),
+        AcquireReport::WaiterGone(_) => EXIT_LANECTL,
+    }
+}
+
+fn release_code(decision: &ReleaseDecision) -> u8 {
+    match decision {
+        ReleaseDecision::Released { .. } | ReleaseDecision::AlreadyReleased => EXIT_OK,
+        ReleaseDecision::AlreadyExpired(_)
+        | ReleaseDecision::NotReleasable
+        | ReleaseDecision::NotFound => EXIT_REFUSED,
+    }
+}
+
+fn heartbeat_code(decision: &HeartbeatDecision) -> u8 {
+    match decision {
+        HeartbeatDecision::Renewed(_) => EXIT_OK,
+        HeartbeatDecision::Ended(_) | HeartbeatDecision::NotFound => EXIT_REFUSED,
+    }
+}
+
+fn child_code(exit: ChildExit) -> u8 {
+    match exit {
+        // A status is 0 to 255 on the platforms lanectl supports; `rem_euclid`
+        // keeps any other value in range instead of failing.
+        ChildExit::Exited(code) => u8::try_from(code.rem_euclid(256)).unwrap_or(EXIT_LANECTL),
+        ChildExit::Signaled(signal) => EXIT_SIGNAL_BASE.saturating_add(signal.get()),
+    }
+}
+
+fn wait_end_code(end: WaitEnd) -> u8 {
+    match end {
+        WaitEnd::Timeout => EXIT_WAIT_TIMEOUT,
+        WaitEnd::Signal(signal) => EXIT_SIGNAL_BASE.saturating_add(signal_number(signal)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::testkit;
+    use lanectl::app::ports::{IdentifyError, RunnerError, StoreError};
+    use lanectl::app::{Untracked, WaiterGone};
+    use lanectl::domain::job::{Signal, TerminationSignal, WaiterExpiry};
+    use lanectl::domain::lease::{LeaseEnd, LeaseExpiry};
+    use lanectl::domain::queue::WaitReason;
+    use std::io;
+
+    fn run(report: RunReport) -> u8 {
+        exit_code(&Ok(CliOutcome::Run(report)))
+    }
+
+    fn acquire(report: AcquireReport) -> u8 {
+        exit_code(&Ok(CliOutcome::Acquire(report)))
+    }
+
+    fn signaled(number: u8) -> ChildExit {
+        ChildExit::Signaled(TerminationSignal::new(number).unwrap())
+    }
+
+    fn not_started(failure: SpawnFailure) -> RunReport {
+        RunReport::NotStarted {
+            failure,
+            source: RunnerError::Spawn(Box::new(io::Error::other("x"))),
+        }
+    }
+
+    #[test]
+    fn a_child_that_exited_gives_its_own_code() {
+        assert_eq!(run(RunReport::Ran(ChildExit::Exited(0))), 0);
+        assert_eq!(run(RunReport::Ran(ChildExit::Exited(7))), 7);
+        assert_eq!(run(RunReport::Ran(ChildExit::Exited(255))), 255);
+    }
+
+    #[test]
+    fn a_child_ended_by_a_signal_gives_128_plus_its_number() {
+        assert_eq!(run(RunReport::Ran(signaled(15))), 143);
+        assert_eq!(run(RunReport::Ran(signaled(9))), 137);
+        assert_eq!(run(RunReport::Ran(signaled(11))), 139);
+    }
+
+    #[test]
+    fn a_command_that_could_not_start_gives_127_126_or_125() {
+        assert_eq!(run(not_started(SpawnFailure::NotFound)), 127);
+        assert_eq!(run(not_started(SpawnFailure::NotExecutable)), 126);
+        assert_eq!(run(not_started(SpawnFailure::Other)), 125);
+    }
+
+    #[test]
+    fn a_wait_that_ended_gives_124_or_128_plus_the_signal() {
+        assert_eq!(run(RunReport::Cancelled(WaitEnd::Timeout)), 124);
+        assert_eq!(
+            run(RunReport::Cancelled(WaitEnd::Signal(Signal::Terminate))),
+            143
+        );
+        assert_eq!(
+            run(RunReport::Cancelled(WaitEnd::Signal(Signal::Interrupt))),
+            130
+        );
+        assert_eq!(
+            run(RunReport::Cancelled(WaitEnd::Signal(Signal::Hangup))),
+            129
+        );
+    }
+
+    #[test]
+    fn a_wait_that_was_removed_or_a_child_that_was_not_recorded_gives_125() {
+        let gone = RunReport::WaiterGone(WaiterGone::Dropped(WaiterExpiry::SeenStale));
+        assert_eq!(run(gone), 125);
+        assert_eq!(run(RunReport::WaiterGone(WaiterGone::NotFound)), 125);
+        let untracked = [
+            Untracked::Unidentified(IdentifyError::NotFound),
+            Untracked::LeaseEnded(LeaseEnd::Expired(LeaseExpiry::OwnerGone)),
+            Untracked::LeaseNotFound,
+            Untracked::NotWritten(StoreError::Closed),
+        ];
+        for reason in untracked {
+            assert_eq!(run(RunReport::ChildUntracked(reason)), 125);
+        }
+    }
+
+    #[test]
+    fn acquire_gives_0_for_a_slot_2_for_busy_and_the_wait_codes() {
+        let (_, lease) = testkit::granted();
+        assert_eq!(acquire(AcquireReport::Granted { lease: lease.id() }), 0);
+        let busy = AcquireReport::Busy {
+            ahead: 0,
+            reason: WaitReason::BehindOthers,
+        };
+        assert_eq!(acquire(busy), 2);
+        assert_eq!(acquire(AcquireReport::Cancelled(WaitEnd::Timeout)), 124);
+        let signal = WaitEnd::Signal(Signal::Terminate);
+        assert_eq!(acquire(AcquireReport::Cancelled(signal)), 143);
+        let gone = AcquireReport::WaiterGone(WaiterGone::NotFound);
+        assert_eq!(acquire(gone), 125);
+    }
+
+    #[test]
+    fn release_gives_0_for_released_and_already_released_and_1_otherwise() {
+        let (mut queue, lease) = testkit::granted();
+        let released = queue.release(lease.id(), testkit::at(2), None);
+        assert!(matches!(released, ReleaseDecision::Released { .. }));
+        let code = |decision| exit_code(&Ok(CliOutcome::Release(decision)));
+        assert_eq!(code(released), 0);
+        assert_eq!(code(ReleaseDecision::AlreadyReleased), 0);
+        let expired = ReleaseDecision::AlreadyExpired(LeaseExpiry::OwnerGone);
+        assert_eq!(code(expired), 1);
+        assert_eq!(code(ReleaseDecision::NotReleasable), 1);
+        assert_eq!(code(ReleaseDecision::NotFound), 1);
+    }
+
+    #[test]
+    fn heartbeat_gives_0_for_renewed_and_1_for_ended_and_not_found() {
+        let (mut queue, lease) = testkit::granted();
+        let renewed = queue.heartbeat(lease.id(), testkit::at(2));
+        assert!(matches!(renewed, HeartbeatDecision::Renewed(_)));
+        let code = |decision| exit_code(&Ok(CliOutcome::Heartbeat(decision)));
+        assert_eq!(code(renewed), 0);
+        assert_eq!(code(HeartbeatDecision::Ended(LeaseEnd::Released)), 1);
+        assert_eq!(code(HeartbeatDecision::NotFound), 1);
+    }
+
+    #[test]
+    fn status_config_and_help_give_0() {
+        let status = CliOutcome::Status(testkit::empty_status());
+        assert_eq!(exit_code(&Ok(status)), 0);
+        assert_eq!(exit_code(&Ok(CliOutcome::ConfigShow(Vec::new()))), 0);
+        assert_eq!(exit_code(&Ok(CliOutcome::Help("usage".into()))), 0);
+    }
+
+    #[test]
+    fn a_failure_of_lanectl_gives_125_whatever_the_command() {
+        let usage = clap::Error::raw(clap::error::ErrorKind::UnknownArgument, "x");
+        let io_error = io::Error::other("x");
+        let errors = [
+            CliError::Usage(usage),
+            CliError::Output(io_error),
+            CliError::Status(lanectl::app::StatusError::Store(StoreError::Closed)),
+        ];
+        for error in errors {
+            assert_eq!(exit_code(&Err(error)), 125);
+        }
+    }
+}

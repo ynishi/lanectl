@@ -10,7 +10,45 @@ homepage.workspace = true
 documentation.workspace = true
 readme.workspace = true
 
+[lints]
+workspace = true
+
+# `infra` holds the adapters (SQLite, the process table, signals, the settings
+# file). A user who only needs the domain and the use cases turns it off with
+# `default-features = false` and does not build SQLite.
+[features]
+default = ["infra"]
+infra = [
+    "uuid/v7",
+    "uuid/std",
+    "tokio/rt",
+    "tokio/sync",
+    "tokio/time",
+    "tokio/process",
+    "tokio/signal",
+    "dep:rusqlite",
+    "dep:rusqlite_migration",
+    "dep:sysinfo",
+    "dep:nix",
+    "dep:toml",
+    "dep:serde",
+    "dep:serde_json",
+]
+
 [dependencies]
+uuid.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+rusqlite = { workspace = true, optional = true }
+rusqlite_migration = { workspace = true, optional = true }
+sysinfo = { workspace = true, optional = true }
+nix = { workspace = true, optional = true }
+toml = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 
 [dev-dependencies]
 arch-lint.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "fs"] }
+tempfile.workspace = true

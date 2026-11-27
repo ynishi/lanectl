@@ -19,3 +19,69 @@
 //! The daemon reads the same store on two cadences: a short one for the guard
 //! (process table against leases), and a long one for lease liveness, resource
 //! probes and artifact cleanup.
+//!
+//! # Use cases
+//!
+//! Each is a method of [`App`], which holds the [`ports`] and the [`Settings`],
+//! except `config_show`, which needs the settings alone.
+//!
+//! ```text
+//!   run        take a slot, run a command in it, give the slot back      ──> RunReport
+//!   acquire    take a slot for work the caller runs itself               ──> AcquireReport
+//!   release    give back a manual lease                                  ──> ReleaseDecision
+//!   heartbeat  say that the holder of a lease is alive                   ──> HeartbeatDecision
+//!   status     lanes, leases about to be reclaimed, the line             ──> StatusReport
+//!   config_show  the effective settings and their layers                 ──> [ConfigLine]
+//!
+//!   shared:    reclaim (read ─> observe ─> write)      waiting (enter the line, poll, stop)
+//! ```
+//!
+//! # Invariants
+//!
+//! - A use case calls a decision of the domain, matches the value it returns
+//!   and stores what the transition returned. It does not decide whether an
+//!   owner is alive, whether a slot can be given, whether a lease may be
+//!   released or which lease to reclaim; those are answered by the queue.
+//! - Every write that starts something (`run`, `acquire`, `release`,
+//!   `heartbeat`) first reclaims the slots and places of owners that are gone,
+//!   with the same [`Queue::reap`](crate::domain::queue::Queue::reap) that
+//!   `status` shows.
+//! - Time, ids, processes, signals and sleeping come only from ports.
+//!   `tokio::select!` is the one piece of the runtime used here.
+//! - The result of the work is an `Ok` report; an `Err` is lanectl's own
+//!   failure ([`RunError`] and the other errors).
+//!
+//! # Errors
+//!
+//! One enum per use case ([`RunError`], [`AcquireError`], [`ReleaseError`],
+//! [`HeartbeatError`], [`StatusError`]), keeping the failure of the port or the
+//! domain value that caused it as its source. A warning that a store failure did
+//! not stop a command is logged through `tracing`, never swallowed.
+
+mod acquire;
+mod config_show;
+mod context;
+mod error;
+mod heartbeat;
+mod own;
+pub mod ports;
+mod reclaim;
+mod release;
+mod report;
+mod run;
+mod run_child;
+mod run_records;
+pub mod settings;
+mod signal_number;
+mod status;
+mod waiting;
+
+pub use acquire::{AcquireHolder, AcquireRequest, WaitMode};
+pub use config_show::{ConfigLine, config_show};
+pub use context::{App, Ports};
+pub use error::{AcquireError, HeartbeatError, ReleaseError, RunError, StatusError};
+pub use report::{AcquireReport, RunReport, Untracked, WaitEnd, WaiterGone};
+pub use run::RunRequest;
+pub use settings::{Layer, Settings, SourcedSettings};
+pub use signal_number::{signal_name, signal_number};
+pub use status::{ExpiringLease, LaneStatus, StatusReport, WaitingEntry};

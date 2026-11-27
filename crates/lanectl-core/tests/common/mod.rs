@@ -1,0 +1,34 @@
+//! Fake ports for the use-case tests, in one place.
+//!
+//! Each fake keeps its state behind a shared handle, so a test keeps a clone to
+//! plant failures and to look at what happened, while the `App` owns another.
+//!
+//! ```text
+//!   MemoryStore         domain values in memory; a write that errs is rolled back; failures planted
+//!   ManualClock         time moves when told to, or when something sleeps on it
+//!   FixedIds            ids that count up
+//!   ScriptedProcessTable  answers set by the test; observations can be held at a gate
+//!   ScriptedRunner      children that end as scripted; records signals and kills
+//!   ScriptedSignals     signals delivered now or at a time on the clock
+//!   ScriptedWorkspaces  one fixed workspace
+//!   Harness             the five above over an `App`
+//! ```
+
+pub mod clock;
+pub mod harness;
+pub mod ids;
+pub mod process;
+pub mod runner;
+pub mod signals;
+pub mod store;
+pub mod view;
+pub mod workspace;
+
+pub use clock::ManualClock;
+pub use harness::{
+    EARLIER, Harness, START, acquire_request, leave_waiting, owner, run_request, secs, settings,
+    settings_with_capacity,
+};
+pub use runner::{ChildScript, StartFailure, killed, signaled};
+pub use store::Failure;
+pub use view::{active, ended, event_kinds, the_job, the_lease};

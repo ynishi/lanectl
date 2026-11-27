@@ -10,3 +10,54 @@
 //! of each platform, the service manager that keeps the daemon running
 //! (launchd, systemd), the lanes (local, ssh, CI runner, managed environment),
 //! and the hooks through which a harness reports its sessions and workspaces.
+//!
+//! ```text
+//!   command ── Environment::from_process()
+//!           ── Locations::resolve(env)
+//!           ── read_layers(env, locations) ──> Layers { file, env } ──> Settings::layered(.., args)
+//!           ── assemble(settings, locations) ──> Assembled { ports, driver }
+//!           ── App::new(ports, settings).<use case>
+//!           ── driver.shutdown()
+//!
+//!   port                 adapter                 translates
+//!   Store / StoreTx      store_sqlite (Isle)     rows <-> jobs, leases, events
+//!   Clock                clock_tokio             SystemTime, tokio timer <-> Timestamp, Span
+//!   IdSource             id_uuid                 UUID v7 -> JobId, LeaseId
+//!   ProcessTable         process_sysinfo         sysinfo -> ProcessIdentity, OwnerObservation
+//!   Runner/RunningChild  runner_local            exit status, spawn errors -> ChildExit, RunnerError
+//!   Signals              signals_tokio           SIGINT/SIGTERM/SIGHUP -> Signal
+//!   WorkspaceInspector   workspace_fs            directory -> WorkspaceKey, detected recipes
+//!   (settings layers)    config_toml             TOML, LANECTL_* -> PartialSettings
+//! ```
+//!
+//! # Invariants
+//!
+//! - Nothing in an adapter blocks the async runtime. The store keeps its
+//!   connection on a thread of its own; a one-off blocking read (the process
+//!   table, a directory) runs on tokio's blocking pool. The architecture rule
+//!   `no-sync-io` holds every file here; a blocking file-system call on the
+//!   blocking pool is marked where it is made.
+//! - Only [`assemble()`] chooses which adapter answers which port.
+//!
+//! # Errors
+//!
+//! Each adapter returns the error type of its port, declared in
+//! [`crate::app::ports`], with the library's error kept as the source.
+//! [`ConfigReadError`] and [`AssembleError`] are this layer's own, for the
+//! two steps the command takes before any use case runs.
+
+pub mod assemble;
+pub mod clock_tokio;
+pub mod config_toml;
+pub mod id_uuid;
+pub mod process_sysinfo;
+pub mod runner_local;
+pub mod signals_tokio;
+pub mod store_sqlite;
+pub mod workspace_fs;
+
+pub use assemble::{AssembleError, Assembled, LocalPorts, assemble};
+pub use config_toml::{
+    ConfigFile, ConfigOrigin, ConfigReadError, Environment, Layers, LocationError, Locations,
+    read_layers,
+};

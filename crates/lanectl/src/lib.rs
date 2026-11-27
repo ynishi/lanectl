@@ -55,6 +55,161 @@
 //! model and is pure, `app` runs the use cases through ports, and `infra`
 //! implements the ports for each platform and each kind of lane.
 //!
+//! # Command line
+//!
+//! ```text
+//! lanectl [--json] run [--class C] [--priority N] [--owner NAME] [--workspace DIR]
+//!                      [--recipe R]... [--wait-timeout SECS] -- <command>...
+//! lanectl [--json] acquire --owner NAME (--pid PID | --ttl SECS) [--class C] [--priority N]
+//!                      [--workspace DIR] [--recipe R]... [--wait [--wait-timeout SECS]] <what>
+//! lanectl [--json] release --lease ID [--result TEXT]
+//! lanectl [--json] heartbeat --lease ID
+//! lanectl [--json] status
+//! lanectl [--json] config show [--origin]
+//! ```
+//!
+//! `lanectl --help` and `lanectl <command> --help` describe every option; the
+//! definition of the arguments is the only list of them. Names (owner, class,
+//! recipe) are 1 to 64 characters of ASCII letters, digits, `-`, `_` and `.`.
+//! A lease id is the UUID that `acquire` prints.
+//!
+//! ## Commands
+//!
+//! **`run`** takes a slot, runs the command in it and gives the slot back. It
+//! waits in line while no slot is free, in priority order and then in order of
+//! arrival. The command runs in the workspace (the current directory unless
+//! `--workspace` says otherwise) with the environment its recipes add, and its
+//! output is lanectl's own output. The command goes after `--`.
+//! `--wait-timeout` overrides the setting `timing.wait_timeout` for this call:
+//! the command line is the last layer of the settings, above the environment.
+//! `--class` and `--priority` are about this request only and are not settings.
+//!
+//! ```text
+//! lanectl run -- cargo test --workspace
+//! lanectl run --class test --priority 5 --wait-timeout 600 -- ./run-suite.sh
+//! ```
+//!
+//! **`acquire`** takes a slot for work the caller runs itself, and prints the
+//! lease id. `--pid PID` holds the slot while that process exists; `--ttl SECS`
+//! holds it until that many seconds pass without a `heartbeat`. Exactly one of
+//! the two is required. Without `--wait`, a slot that is not free is refused at
+//! once; with it, `acquire` waits like `run`. Every call makes a new lease, even
+//! for the same owner name.
+//!
+//! ```text
+//! lease=$(lanectl acquire --owner agent-1 --pid $$ "integration tests")
+//! lanectl acquire --owner agent-2 --ttl 600 --wait --wait-timeout 120 "image build"
+//! ```
+//!
+//! **`release`** gives back the slot of a lease made by `acquire`. A lease made
+//! by `run` is not released from outside: only the run ends it.
+//!
+//! ```text
+//! lanectl release --lease "$lease" --result "42 passed"
+//! ```
+//!
+//! **`heartbeat`** tells lanectl that the holder of a lease is alive, which a
+//! lease made with `--ttl` needs within every `SECS`.
+//!
+//! **`status`** shows each lane with the leases it holds, the leases the next
+//! command will reclaim and why, and the waiting jobs in line order with where
+//! each stands. It writes nothing.
+//!
+//! **`config show`** shows the settings that apply; with `--origin`, each value
+//! is followed by the layer it came from (`default`, `file`, `env` or `args`).
+//! The settings file, its keys and the `LANECTL_*` variables are described in
+//! [`infra::config_toml`], and are not repeated here.
+//!
+//! ## Output
+//!
+//! Results go to stdout; warnings and explanations go to stderr, each line
+//! starting with `lanectl: `.
+//!
+//! Text (the default) is short and made to be read by a script:
+//!
+//! ```text
+//! $ lanectl acquire --owner agent-1 --ttl 600 "build"
+//! 0192f3a0-6b1c-7d3e-9a41-5c2b8e0f1a77
+//!
+//! $ lanectl status
+//! lane local (local) capacity: build 1
+//!   0192f3a0-6b1c-7d3e-9a41-5c2b8e0f1a77  agent-1  build  manual  since 2026-01-05T09:30:00Z, last heartbeat 2026-01-05T09:30:00Z
+//! waiting
+//!   1. 0192f3a1-0000-7000-8000-000000000001  agent-2  build  priority 5  manual: image build, queued 2026-01-05T09:30:12Z
+//!      every slot is held (by agent-1); 0 ahead
+//! ```
+//!
+//! `acquire` prints the lease id and nothing else on stdout. `run` prints
+//! nothing of its own. A lease that will be reclaimed is listed under
+//! `expiring`, with the reason and "the next command reclaims it".
+//!
+//! `--json` prints one JSON object on one line instead. Its `"outcome"` field
+//! is the name of the result variant, and the other fields depend on it:
+//!
+//! ```text
+//! {"outcome":"granted","lease":"0192f3a0-6b1c-7d3e-9a41-5c2b8e0f1a77"}
+//! {"outcome":"busy","ahead":0,"reason":{"kind":"no_free_slot","holders":["agent-1"]}}
+//! {"outcome":"ran","child":{"state":"exited","code":7}}
+//! {"outcome":"cancelled","reason":{"kind":"timeout"}}
+//! {"outcome":"status","lanes":[],"expiring":[],"waiting":[]}
+//! ```
+//!
+//! For `run`, the JSON follows the command's own output as the last line.
+//! Times in it are microseconds since the Unix epoch, in fields ending in
+//! `_micros`. A failure of lanectl itself is never JSON: it is a line on
+//! stderr.
+//!
+//! ## Exit codes
+//!
+//! | code | meaning |
+//! |---|---|
+//! | 0 | `run`: the command exited 0. `acquire`: a slot was granted. `release`: released or already released. `heartbeat`: renewed. `status`, `config show`, `--help`, `--version` |
+//! | 1 | `release`: the lease had expired, is a command's lease, or does not exist. `heartbeat`: the lease is over or does not exist |
+//! | 2 | `acquire` without `--wait`: no slot is free |
+//! | 124 | the wait for a slot ran out of time (`--wait-timeout`) |
+//! | 125 | lanectl itself failed (settings, store, the place for its files, a usage error), the wait was removed from the line, or a child that could not be recorded was stopped |
+//! | 126 | `run`: the command was found but cannot be executed |
+//! | 127 | `run`: the command was not found |
+//! | 128+n | ended by signal n: the command, or lanectl while it waited |
+//! | other | `run`: the exit code of the command |
+//!
+//! The values follow `timeout(1)` and the shell. A usage error is 125 and not
+//! the 2 clap would give, because `acquire` uses 2 for "no slot is free". When
+//! `run` is sent SIGINT, SIGTERM or SIGHUP, it passes the signal to the
+//! command's process group and exits with the command's result; a second
+//! signal, or the end of the grace period in the settings, kills the group.
+//!
+//! # Example
+//!
+//! A machine where at most two builds may run at once, and Cargo's own
+//! parallelism is capped. The settings file is
+//! `$HOME/.config/lanectl/config.toml` (or the place `LANECTL_CONFIG` names):
+//!
+//! ```toml
+//! [lanes.local]
+//! kind = "local"
+//! capacity = { build = 2 }
+//!
+//! [recipes.cargo]
+//! env = { CARGO_BUILD_JOBS = "4" }
+//! ```
+//!
+//! Each agent then runs its build and test through lanectl, from the
+//! workspace it works in:
+//!
+//! ```text
+//! $ lanectl run -- cargo test
+//! ```
+//!
+//! If two runs already hold the two slots, this one waits, and `lanectl status`
+//! in another terminal shows it in line. When a slot is free it starts
+//! `cargo test`, which has `CARGO_BUILD_JOBS=4` because the workspace holds a
+//! `Cargo.toml` and the `cargo` recipe applies. The command's output appears as
+//! usual, the slot is given back when it ends, and the exit code is
+//! `cargo test`'s, so the call can stand in for `cargo test` in a script. If
+//! the agent is killed in the middle, the command it started keeps the slot
+//! until the command ends.
+//!
 //! # Security
 //!
 //! lanectl runs as the user who installed it, and acts only on that user's
@@ -77,6 +232,36 @@
 //!   reach.
 //! - Incremental compiles while an agent is still writing code are not what
 //!   the queue is for; it is for the build and test run at the end of a change.
+//! - No process runs in the background: the slot of a holder that died is
+//!   reclaimed by the next lanectl command, not at the moment it died, so until
+//!   some command runs the record still shows the slot as held. `status` shows
+//!   a slot that is about to be reclaimed as such.
+//! - A process's start time is read to the second. If the same process id is
+//!   reused within the same second, the new process cannot be told from the old
+//!   one.
+//! - The evidence that a `run` is alive is the `lanectl run` process and the
+//!   command it started (the leader of its process group). If the leader ends
+//!   while other processes of its group go on, the slot is given up.
+//! - Where the process table cannot be read, liveness is the heartbeat deadline
+//!   alone. If the deadline passes while the command goes on, the slot can be
+//!   given to another job while the command is still running, so the capacity
+//!   of a lane can be exceeded.
+//! - Between starting the command and recording it as part of the holder's
+//!   evidence, a short moment, `lanectl run` being killed with SIGKILL leaves
+//!   the command running with its slot given up.
+//! - The command runs in a process group of its own, also when lanectl has a
+//!   terminal, so a Ctrl-C reaches the command only through lanectl, which
+//!   passes it on. A command that reads the terminal's stdin stops.
+//! - How long a wait has gone unseen is measured with the wall clock. A machine
+//!   that sleeps and wakes finds its waiting `run` and `acquire --wait` removed
+//!   from the line, and they exit with 125; a command that already holds a slot
+//!   is not removed.
+//! - Among waiting jobs whose lanes only partly overlap, the order in which
+//!   slots are given is conservative: a job can be made to wait while a slot is
+//!   free. The capacity is never exceeded.
+//! - A request no lane can run (a class no lane has, or only lanes that are
+//!   turned off) waits until its wait timeout like any other. The reason is
+//!   in `status` and in what `run` and `acquire` print.
 #![warn(missing_docs)]
 
 pub use lanectl_core::*;

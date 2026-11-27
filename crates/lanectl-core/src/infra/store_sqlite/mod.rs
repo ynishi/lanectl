@@ -1,0 +1,253 @@
+//! The store port over one SQLite database, kept on a thread of its own.
+//!
+//! rusqlite blocks, and its connection is state that lives as long as the
+//! store, so the connection is shut inside one thread and the async side only
+//! sends it work (the Isle pattern): a [`StoreHandle`] that any task can clone
+//! and a [`StoreDriver`] that owns the thread's life.
+//!
+//! ```text
+//!   StoreHandle::write(f) ──bounded mpsc──> [store thread]
+//!        │ awaits oneshot                      take request ── caller gave up? ── discard
+//!        │                                     BEGIN IMMEDIATE (waits up to busy_timeout)
+//!        │                                     f(&mut SqliteTx) ── Ok ──> COMMIT
+//!        │                                                      └─ Err ─> ROLLBACK
+//!        ◀──────────── result ─────────────────┘
+//!   StoreHandle::read(f): the same with BEGIN DEFERRED, and nothing is written
+//!   StoreDriver::shutdown(): Shutdown message ──> thread closes the connection ──> join
+//!
+//!   SQLite: jobs (current state)  leases (current state)  events (append only)
+//! ```
+//!
+//! # The tables
+//!
+//! The schema is made by the migration files under `migrations/` only, applied
+//! with `rusqlite_migration` every time the store opens. `jobs` and `leases`
+//! hold the current state of each record, one row per id, replaced as the
+//! domain's transitions return new values. `events` is appended to and never
+//! changed: triggers refuse an update or a delete.
+//!
+//! Values with structure are one JSON column each, written from DTOs of this
+//! module (`codes`): an owner's evidence (`owner_evidence`,
+//! `holder_evidence`: heartbeat only, or the list of processes), a job's work
+//! (`work`: the command line, or what a manual hold is for) and how a job
+//! ended (`job_end`, and `detail` of a `job_finished` event). They are not
+//! child tables because no query looks inside them: they are read and written
+//! with their row, whole, and a child table would add a join and a second
+//! write to every transition for nothing. Closed sets (states, reasons) are
+//! text tags, times are microseconds since the Unix epoch.
+//!
+//! # Invariants
+//!
+//! - A read runs in `BEGIN DEFERRED` and a write in `BEGIN IMMEDIATE`, so a
+//!   write holds the write lock from its first statement: two processes that
+//!   read, decide and write at once are serialized, and the second decides on
+//!   what the first wrote (the capacity of a lane cannot be exceeded by a
+//!   race).
+//! - The connection uses WAL and `synchronous=NORMAL`, and waits up to the
+//!   busy timeout of [`Timing`](crate::app::settings::Timing) for a lock.
+//! - Dropping the future of a read or a write sets a flag. A request whose
+//!   flag is set when the thread takes it is discarded; one already running
+//!   commits or rolls back as it would have.
+//! - A row is turned into a domain value by `domain::restore`; a row it
+//!   refuses is [`StoreError::Corrupt`], never skipped.
+//!
+//! # Errors
+//!
+//! - [`StoreError::Open`] / [`StoreError::Migrate`]: the database file cannot
+//!   be opened, does not support WAL, or its schema cannot be brought up to
+//!   date (a newer lanectl wrote it, or the file is not a lanectl store). Check
+//!   the state directory's path and permissions.
+//! - [`StoreError::Busy`]: another process held the lock past the busy
+//!   timeout. Retrying later is correct; a longer `timing.store_busy_timeout`
+//!   waits longer.
+//! - [`StoreError::Begin`] / [`StoreError::Query`] / [`StoreError::Commit`]:
+//!   SQLite failed at that step; the source says why (a full disk, a
+//!   read-only file).
+//! - [`StoreError::Corrupt`]: a row holds something no transition writes. The
+//!   source names the column.
+//! - [`StoreError::Closed`]: the store was shut down, or its thread ended.
+//! - [`ShutdownError`]: the connection could not be closed cleanly, or the
+//!   thread panicked. Written data is not lost: SQLite's WAL recovers it on
+//!   the next open.
+
+#[macro_use]
+mod codes;
+mod event_row;
+mod job_row;
+mod lease_row;
+mod open_lock;
+mod thread;
+mod tx;
+
+#[cfg(test)]
+mod concurrency_tests;
+#[cfg(test)]
+mod open_tests;
+#[cfg(test)]
+mod test_fixtures;
+#[cfg(test)]
+mod tests;
+
+use std::future::Future;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use thiserror::Error;
+use tokio::sync::{mpsc, oneshot};
+
+use self::thread::{CloseResult, Message, Request};
+use crate::app::ports::{Store, StoreError, StoreTx};
+use crate::domain::time::Span;
+
+/// How many requests may wait for the thread before a sender waits too.
+const QUEUE_DEPTH: usize = 32;
+
+/// The side of the store that tasks use: cheap to clone, it only sends work
+/// to the store thread.
+#[derive(Debug, Clone)]
+pub struct StoreHandle {
+    sender: mpsc::Sender<Message>,
+}
+
+/// Owns the store thread. Shut it down with [`StoreDriver::shutdown`]; a
+/// driver that is only dropped leaves the thread running until every handle
+/// is dropped too, because closing a database is I/O that a `Drop` must not
+/// do.
+#[derive(Debug)]
+pub struct StoreDriver {
+    sender: mpsc::Sender<Message>,
+    thread: JoinHandle<CloseResult>,
+}
+
+/// Why the store did not shut down cleanly.
+#[derive(Debug, Error)]
+pub enum ShutdownError {
+    /// SQLite could not close the connection.
+    #[error("the store's connection could not be closed")]
+    Close(#[source] rusqlite::Error),
+    /// The store thread ended by panicking.
+    #[error("the store thread panicked")]
+    Panicked,
+    /// The task that joins the thread failed.
+    #[error("the store thread could not be joined")]
+    Join(#[source] tokio::task::JoinError),
+}
+
+/// Opens the store at `path`, creating and migrating it when needed, with
+/// `busy_timeout` as how long a statement waits for another process's lock.
+///
+/// # Errors
+///
+/// [`StoreError::Open`] when the thread cannot start or the file cannot be
+/// opened in WAL mode; [`StoreError::Migrate`] when the schema cannot be
+/// brought up to date.
+pub async fn open(
+    path: &Path,
+    busy_timeout: Span,
+) -> Result<(StoreHandle, StoreDriver), StoreError> {
+    let (sender, requests) = mpsc::channel(QUEUE_DEPTH);
+    let (ready, opened) = oneshot::channel();
+    let busy = Duration::from_micros(busy_timeout.as_micros());
+    let thread = thread::spawn(path.to_path_buf(), busy, ready, requests)
+        .map_err(|error| StoreError::Open(Box::new(error)))?;
+    let driver = StoreDriver {
+        sender: sender.clone(),
+        thread,
+    };
+    match opened.await {
+        Ok(Ok(())) => Ok((StoreHandle { sender }, driver)),
+        Ok(Err(error)) => {
+            join_after_failure(driver).await;
+            Err(error)
+        }
+        Err(_) => {
+            join_after_failure(driver).await;
+            Err(StoreError::Closed)
+        }
+    }
+}
+
+async fn join_after_failure(driver: StoreDriver) {
+    if let Err(error) = driver.shutdown().await {
+        tracing::warn!(%error, "the store thread did not end cleanly after failing to open");
+    }
+}
+
+impl StoreDriver {
+    /// Stops the store thread after the requests queued before this call,
+    /// closes the connection and waits for the thread to end. Requests sent
+    /// after this fail with [`StoreError::Closed`].
+    ///
+    /// # Errors
+    ///
+    /// [`ShutdownError`] when the connection could not be closed or the thread
+    /// did not end normally.
+    pub async fn shutdown(self) -> Result<(), ShutdownError> {
+        if self.sender.send(Message::Shutdown).await.is_err() {
+            tracing::debug!("the store thread had already ended");
+        }
+        let thread = self.thread;
+        let joined = tokio::task::spawn_blocking(move || thread.join())
+            .await
+            .map_err(ShutdownError::Join)?;
+        match joined {
+            Ok(closed) => closed.map_err(ShutdownError::Close),
+            Err(_) => Err(ShutdownError::Panicked),
+        }
+    }
+}
+
+/// Sets the cancel flag of a request when the caller's future is dropped.
+struct GiveUpOnDrop(Arc<AtomicBool>);
+
+impl Drop for GiveUpOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+impl StoreHandle {
+    /// Sends `work` to the thread and waits for what it sends back.
+    async fn call<R: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut rusqlite::Connection) -> Result<R, StoreError> + Send + 'static,
+    ) -> Result<R, StoreError> {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let _give_up = GiveUpOnDrop(Arc::clone(&cancelled));
+        let (reply, answer) = oneshot::channel();
+        let request = Request {
+            cancelled,
+            work: Box::new(move |conn| {
+                if reply.send(work(conn)).is_err() {
+                    tracing::debug!("a store request finished after its caller gave up");
+                }
+            }),
+        };
+        self.sender
+            .send(Message::Run(request))
+            .await
+            .map_err(|_| StoreError::Closed)?;
+        answer.await.map_err(|_| StoreError::Closed)?
+    }
+}
+
+impl Store for StoreHandle {
+    fn read<F, R>(&self, f: F) -> impl Future<Output = Result<R, StoreError>> + Send
+    where
+        F: FnOnce(&dyn StoreTx) -> Result<R, StoreError> + Send + 'static,
+        R: Send + 'static,
+    {
+        self.call(move |conn| thread::run_read(conn, f))
+    }
+
+    fn write<F, R>(&self, f: F) -> impl Future<Output = Result<R, StoreError>> + Send
+    where
+        F: FnOnce(&mut dyn StoreTx) -> Result<R, StoreError> + Send + 'static,
+        R: Send + 'static,
+    {
+        self.call(move |conn| thread::run_write(conn, f))
+    }
+}

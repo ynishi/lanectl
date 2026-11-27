@@ -1,0 +1,63 @@
+//! What the use cases need from the outside world, as traits they own.
+//!
+//! A port is declared here, by the code that consumes it, and implemented in
+//! [`crate::infra`]. A use case never reads a file, a process table, a clock or
+//! a signal itself; it asks a port, so a test can answer from memory and move
+//! time by hand.
+//!
+//! ```text
+//!   use case ──> Store / StoreTx      the durable record (transaction per call)
+//!            ──> Clock                now, and sleeping
+//!            ──> IdSource             fresh job and lease ids
+//!            ──> ProcessTable         who is alive (outside any transaction)
+//!            ──> Runner / RunningChild   the command a `run` starts
+//!            ──> Signals              signals lanectl receives
+//!            ──> WorkspaceInspector   where a command runs, which recipes fit
+//!            ··> later                traits for stages that come after the first
+//! ```
+//!
+//! # Invariants
+//!
+//! - A method that waits is `async` and returns a `Send` future, so a use case
+//!   that awaits it can move between threads of a multi-threaded runtime. The
+//!   methods are written `fn f(&self) -> impl Future<Output = _> + Send` and
+//!   not as `async fn`, because a public trait cannot promise `Send` through an
+//!   `async fn`.
+//! - An `async` method does not block the thread that polls it. An adapter that
+//!   has to block (a process listing, a directory walk) moves that work to a
+//!   thread meant for it and awaits the result.
+//! - Dropping a future that a port returned loses nothing the caller still
+//!   needs; each port's doc says what that means for it. The use cases rely on
+//!   this because they race a port's future against another with `select!`.
+//! - Every error a port returns is a type declared here and carries its cause
+//!   as a boxed source, so the application never names the library behind an
+//!   adapter.
+//!
+//! # Errors
+//!
+//! Each port has its own error type, one variant per kind of operation that can
+//! fail, so a message says which step failed and the source says why.
+
+mod clock;
+mod ids;
+mod later;
+mod process;
+mod runner;
+mod signals;
+mod store;
+mod workspace;
+
+pub use clock::Clock;
+pub use ids::IdSource;
+pub use later::{Cleaner, HarnessEvents, HeavyProcesses, Notifier, Probe, RemoteLane};
+pub use process::{IdentifyError, ProcessTable};
+pub use runner::{Runner, RunnerError, RunningChild};
+pub use signals::Signals;
+pub use store::{Store, StoreError, StoreTx};
+pub use workspace::{Located, WorkspaceError, WorkspaceInspector, WorkspaceLocation};
+
+/// The cause an adapter keeps inside a port's error.
+///
+/// It is boxed so that the application never names the library the adapter
+/// uses, and it is `Send + Sync` so an error can cross threads.
+pub type SourceError = Box<dyn std::error::Error + Send + Sync>;

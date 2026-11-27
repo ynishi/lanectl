@@ -1,0 +1,6 @@
+# The workspace denies these shortcuts in library code (`[workspace.lints.clippy]`).
+# A failing assertion is how a test reports, so test code may use them.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true

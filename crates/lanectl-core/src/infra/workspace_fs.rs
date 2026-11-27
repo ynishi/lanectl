@@ -1,0 +1,189 @@
+//! The workspace port over the file system.
+//!
+//! ```text
+//!   locate(dir | current dir, recipes)
+//!       spawn_blocking:
+//!         canonicalize ──> must be a directory ──> names of its direct entries (not directories)
+//!         each recipe: does any `detect` pattern match any name?
+//!       ──> Located { key: the canonical path, location: the canonical path, detected }
+//! ```
+//!
+//! # Invariants
+//!
+//! - The key is the canonical path: absolute, with `.` and `..` resolved and
+//!   every symbolic link followed, so two spellings of one directory give one
+//!   key. It must be valid UTF-8, because the key is text the store keeps; a
+//!   lossy conversion could give two directories one key.
+//! - Only the workspace directory itself is looked at, not its
+//!   subdirectories: a marker is a file at the top of a workspace.
+//! - A pattern is a file name in which `*` stands for any run of characters
+//!   (`*.csproj`, `build.gradle*`); every other character matches itself.
+//!   Names are compared exactly, with case.
+//! - The file system is read on tokio's blocking pool, so the async side does
+//!   not block; nothing is written.
+//!
+//! # Errors
+//!
+//! [`WorkspaceError::Locate`]: the directory does not exist, is not a
+//! directory, cannot be listed, or its path is not UTF-8; the source says
+//! which. [`WorkspaceError::Key`]: the domain refused the canonical path as a
+//! key.
+
+use std::future::Future;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use thiserror::Error;
+
+use crate::app::ports::{Located, WorkspaceError, WorkspaceInspector, WorkspaceLocation};
+use crate::domain::ids::{RecipeName, WorkspaceKey};
+use crate::domain::recipe::Recipes;
+
+/// Locates workspaces on the local file system.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FsWorkspaces;
+
+/// Why a directory is not a workspace.
+#[derive(Debug, Error)]
+enum LocateError {
+    #[error("the current directory could not be read")]
+    CurrentDir(#[source] io::Error),
+    #[error("{path} could not be resolved")]
+    Resolve {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("{path} is not a directory")]
+    NotADirectory { path: PathBuf },
+    #[error("{path} could not be listed")]
+    List {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("{path} is not valid UTF-8")]
+    NotUtf8 { path: PathBuf },
+    #[error("looking at the workspace did not finish")]
+    Task(#[source] tokio::task::JoinError),
+}
+
+fn locate_error(error: LocateError) -> WorkspaceError {
+    WorkspaceError::Locate(Box::new(error))
+}
+
+/// Whether `name` matches `pattern`, where `*` matches any run of characters.
+fn matches(pattern: &str, name: &str) -> bool {
+    let mut parts = pattern.split('*');
+    let Some(first) = parts.next() else {
+        return pattern == name;
+    };
+    let Some(mut rest) = name.strip_prefix(first) else {
+        return false;
+    };
+    let middle: Vec<&str> = parts.collect();
+    let Some((last, between)) = middle.split_last() else {
+        return rest.is_empty();
+    };
+    for part in between {
+        match rest.split_once(part) {
+            Some((_, after)) => rest = after,
+            None => return false,
+        }
+    }
+    rest.len() >= last.len() && rest.ends_with(last)
+}
+
+/// The names of the entries directly in `dir` that are not directories.
+fn entry_names(dir: &Path) -> Result<Vec<String>, LocateError> {
+    let list = |source| LocateError::List {
+        path: dir.to_path_buf(),
+        source,
+    };
+    // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in locate)"
+    let entries = std::fs::read_dir(dir).map_err(list)?;
+    let mut names = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(list)?;
+        let kind = entry.file_type().map_err(list)?;
+        // arch-lint: allow(no-sync-io) reason="is_dir of a FileType already read; no I/O"
+        if kind.is_dir() {
+            continue;
+        }
+        // A name that is not UTF-8 is still matched, as far as its UTF-8 parts go.
+        names.push(entry.file_name().to_string_lossy().into_owned());
+    }
+    Ok(names)
+}
+
+/// Resolves `dir` and checks it is a directory. Blocks.
+fn resolve(dir: Option<PathBuf>) -> Result<PathBuf, LocateError> {
+    let dir = match dir {
+        Some(dir) => dir,
+        None => std::env::current_dir().map_err(LocateError::CurrentDir)?,
+    };
+    // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in locate)"
+    let canonical = std::fs::canonicalize(&dir).map_err(|source| LocateError::Resolve {
+        path: dir.clone(),
+        source,
+    })?;
+    // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in locate)"
+    let metadata = std::fs::metadata(&canonical).map_err(|source| LocateError::Resolve {
+        path: canonical.clone(),
+        source,
+    })?;
+    // arch-lint: allow(no-sync-io) reason="is_dir of Metadata already read; no I/O"
+    if metadata.is_dir() {
+        Ok(canonical)
+    } else {
+        Err(LocateError::NotADirectory { path: canonical })
+    }
+}
+
+type Patterns = Vec<(RecipeName, Vec<String>)>;
+
+/// Everything `locate` does, on the blocking pool.
+fn inspect(dir: Option<PathBuf>, recipes: &Patterns) -> Result<Located, WorkspaceError> {
+    let canonical = resolve(dir).map_err(locate_error)?;
+    let Some(text) = canonical.to_str() else {
+        return Err(locate_error(LocateError::NotUtf8 { path: canonical }));
+    };
+    let key = WorkspaceKey::new(text)?;
+    let names = entry_names(&canonical).map_err(locate_error)?;
+    let detected = recipes
+        .iter()
+        .filter(|(_, patterns)| {
+            patterns
+                .iter()
+                .any(|pattern| names.iter().any(|name| matches(pattern, name)))
+        })
+        .map(|(name, _)| name.clone())
+        .collect();
+    Ok(Located {
+        key,
+        location: WorkspaceLocation::new(canonical),
+        detected,
+    })
+}
+
+impl WorkspaceInspector for FsWorkspaces {
+    fn locate(
+        &self,
+        dir: Option<&Path>,
+        recipes: &Recipes,
+    ) -> impl Future<Output = Result<Located, WorkspaceError>> + Send {
+        let dir = dir.map(Path::to_path_buf);
+        let patterns: Patterns = recipes
+            .iter()
+            .map(|recipe| (recipe.name().clone(), recipe.detect().to_vec()))
+            .collect();
+        async move {
+            tokio::task::spawn_blocking(move || inspect(dir, &patterns))
+                .await
+                .map_err(|error| locate_error(LocateError::Task(error)))?
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

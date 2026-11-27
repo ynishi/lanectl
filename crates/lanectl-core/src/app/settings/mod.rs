@@ -1,0 +1,162 @@
+//! The settings the use cases run with, and the one place layers are put
+//! together.
+//!
+//! Settings come in layers, each overriding the one before:
+//!
+//! ```text
+//!   built-in defaults  <  settings file  <  LANECTL_* environment  <  command line
+//!         │                     │                   │                    │
+//!         │              PartialSettings     PartialSettings      PartialSettings
+//!         │              (infra reads it)    (infra reads it)     (the command maps it)
+//!         ▼                     ▼                   ▼                    ▼
+//!         └──────────────── Settings::layered(file, env, args) ─────────────┘
+//!                                          │
+//!                       SourcedSettings { Settings, one entry per key with its Layer }
+//!                                          │
+//!                       the use cases take `Settings`; `config_show` takes the whole
+//! ```
+//!
+//! A use case receives a [`Settings`] and knows nothing about files or the
+//! environment. Reading text into [`PartialSettings`] belongs to the adapters
+//! and the command; checking the values and choosing between layers belongs to
+//! [`Settings::layered`] alone.
+//!
+//! # Invariants
+//!
+//! - The built-in defaults are written where the layers are put together, and
+//!   nowhere else: one `local` lane with one `build` slot, the `build` class
+//!   (named by [`ResourceClass::BUILTIN`]), priority 0 and the built-in
+//!   recipes, with the lengths of time in [`Timing`]'s default.
+//! - The name of a key is spelt in [`key`] and nowhere else.
+//! - A key written by more than one layer takes the value of the last layer,
+//!   and [`SourcedSettings`] says which layer that was. Lanes, capacities,
+//!   recipes and recipe variables are merged key by key, so a layer that sets
+//!   one capacity leaves the other capacities as they were.
+//! - Every lane is a local lane. A lane of another kind is refused, because
+//!   nothing here can run work off the machine.
+//! - Every length of time is greater than zero and every capacity is at least 1.
+//!
+//! # Errors
+//!
+//! [`SettingsError`] names the key that is wrong and what is wrong with it, or
+//! the lane that has an unsupported kind.
+
+mod entries;
+mod error;
+pub mod key;
+mod layered;
+mod partial;
+mod timing;
+
+pub use entries::{ConfigValue, SettingEntry};
+pub use error::SettingsError;
+pub use partial::{PartialLane, PartialRecipe, PartialSettings};
+pub use timing::{PartialTiming, Timing};
+
+use crate::domain::ids::ResourceClass;
+use crate::domain::job::Priority;
+use crate::domain::lane::Lane;
+use crate::domain::recipe::Recipes;
+
+/// A layer of settings, from the weakest to the strongest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Layer {
+    /// The built-in defaults.
+    Default,
+    /// The user's settings file.
+    File,
+    /// A `LANECTL_*` environment variable.
+    Env,
+    /// An argument of the command line.
+    Args,
+}
+
+impl Layer {
+    /// The layer's name as shown by `config show`.
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::File => "file",
+            Self::Env => "env",
+            Self::Args => "args",
+        }
+    }
+}
+
+/// A value together with the layer it came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sourced<T> {
+    /// The value.
+    pub value: T,
+    /// The layer that set it.
+    pub layer: Layer,
+}
+
+/// The settings a use case runs with.
+#[derive(Debug, Clone)]
+pub struct Settings {
+    lanes: Vec<Lane>,
+    default_class: ResourceClass,
+    default_priority: Priority,
+    timing: Timing,
+    recipes: Recipes,
+}
+
+impl Settings {
+    /// The lanes, in name order.
+    pub fn lanes(&self) -> &[Lane] {
+        &self.lanes
+    }
+
+    /// The class of a job that neither a recipe nor an argument names.
+    pub fn default_class(&self) -> &ResourceClass {
+        &self.default_class
+    }
+
+    /// The priority of a job that is given none.
+    pub fn default_priority(&self) -> Priority {
+        self.default_priority
+    }
+
+    /// The lengths of time.
+    pub fn timing(&self) -> &Timing {
+        &self.timing
+    }
+
+    /// The recipes: the built-in ones and those the layers add.
+    pub fn recipes(&self) -> &Recipes {
+        &self.recipes
+    }
+}
+
+/// [`Settings`] with the layer each value came from.
+#[derive(Debug, Clone)]
+pub struct SourcedSettings {
+    settings: Settings,
+    entries: Vec<SettingEntry>,
+}
+
+impl SourcedSettings {
+    /// The settings.
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    /// The settings, giving up the layers.
+    pub fn into_settings(self) -> Settings {
+        self.settings
+    }
+
+    /// One entry per effective setting, in key order.
+    pub fn entries(&self) -> &[SettingEntry] {
+        &self.entries
+    }
+
+    /// The layer that set `key`; `None` when there is no such setting.
+    pub fn layer_of(&self, key: &str) -> Option<Layer> {
+        self.entries
+            .iter()
+            .find(|entry| entry.key == key)
+            .map(|entry| entry.layer)
+    }
+}

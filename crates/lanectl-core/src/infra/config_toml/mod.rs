@@ -1,0 +1,210 @@
+//! Reading the settings file and the `LANECTL_*` environment into two layers
+//! of [`PartialSettings`], and deciding where the settings file and the state
+//! live.
+//!
+//! ```text
+//!   Environment::from_process() ─┬─> Locations::resolve(env)      (the same rule on every platform)
+//!                                │        config file: LANECTL_CONFIG
+//!                                │                     > $XDG_CONFIG_HOME/lanectl/config.toml
+//!                                │                     > $HOME/.config/lanectl/config.toml
+//!                                │        state dir:   LANECTL_STATE_DIR
+//!                                │                     > $XDG_STATE_HOME/lanectl
+//!                                │                     > $HOME/.local/state/lanectl
+//!                                │        none set ──> LocationError
+//!                                ▼
+//!   read_layers(env, locations) ──> Layers { file, env }  ──> Settings::layered(file, env, args)
+//!        file: TOML ──serde DTO──> PartialSettings          (a missing file is an empty layer)
+//!        env:  LANECTL_* strings ──> PartialSettings
+//! ```
+//!
+//! Only the shape is read here: a value that parses but is out of range (a
+//! zero length, a capacity of 0, a lane kind that is not local) is passed on,
+//! and [`Settings::layered`](crate::app::settings::Settings::layered) refuses
+//! it, so the range checks live in one place. Nothing in the current directory
+//! or a repository is read: a settings file inside a repository would let
+//! whoever writes the repository change how this machine's lanes work.
+//!
+//! # The settings file
+//!
+//! TOML. Every table and key is optional; a key that is not listed here is an
+//! error, so a misspelt key does not silently do nothing.
+//!
+//! ```toml
+//! [defaults]
+//! class = "build"          # the class of a job no recipe or argument names
+//! priority = 0             # -128 to 127, higher goes first
+//!
+//! [timing]                 # lengths of time in seconds; a fraction is allowed
+//! heartbeat_interval = 10
+//! heartbeat_within = 60
+//! poll_interval = 2
+//! waiter_stale_after = 30
+//! wait_timeout = 3600
+//! signal_grace = 10
+//! store_busy_timeout = 5
+//!
+//! [lanes.local]
+//! kind = "local"           # local | ssh | ci_runner | managed_env
+//! capacity = { build = 1, test = 4 }
+//!
+//! [recipes.cargo]
+//! detect = ["Cargo.toml"]  # marker file names; `*` matches any run of characters
+//! class = "build"
+//! env = { CARGO_BUILD_JOBS = "4" }
+//! ```
+//!
+//! Each key is the dotted key `config show` prints: `lanes.local.capacity.build`
+//! is `capacity.build` of `[lanes.local]`.
+//!
+//! # The environment
+//!
+//! A variable named `LANECTL_` followed by a key in capitals, with `.` as `_`,
+//! sets that key. An empty value is the same as an unset one.
+//!
+//! | variable | key | value |
+//! |---|---|---|
+//! | `LANECTL_DEFAULTS_CLASS` | `defaults.class` | a class name |
+//! | `LANECTL_DEFAULTS_PRIORITY` | `defaults.priority` | an integer, -128 to 127 |
+//! | `LANECTL_TIMING_HEARTBEAT_INTERVAL` | `timing.heartbeat_interval` | seconds |
+//! | `LANECTL_TIMING_HEARTBEAT_WITHIN` | `timing.heartbeat_within` | seconds |
+//! | `LANECTL_TIMING_POLL_INTERVAL` | `timing.poll_interval` | seconds |
+//! | `LANECTL_TIMING_WAITER_STALE_AFTER` | `timing.waiter_stale_after` | seconds |
+//! | `LANECTL_TIMING_WAIT_TIMEOUT` | `timing.wait_timeout` | seconds |
+//! | `LANECTL_TIMING_SIGNAL_GRACE` | `timing.signal_grace` | seconds |
+//! | `LANECTL_TIMING_STORE_BUSY_TIMEOUT` | `timing.store_busy_timeout` | seconds |
+//!
+//! Lanes and recipes have structure, so they are set in the file only. Two
+//! more variables choose places rather than settings: `LANECTL_CONFIG` (the
+//! settings file) and `LANECTL_STATE_DIR` (the directory of the store). Any
+//! other `LANECTL_*` variable is ignored with a warning.
+//!
+//! # Invariants
+//!
+//! - A key the file or the environment does not write is absent from its
+//!   layer, never filled with a default.
+//! - The places are decided by [`Locations::resolve`], a pure function of the
+//!   environment, so a test passes one in.
+//!   [`read_layers`] reads the environment only through the [`Environment`]
+//!   it is given.
+//! - A settings file at the place found by default may be missing; that is an
+//!   empty layer. A file named by `LANECTL_CONFIG` must exist.
+//!
+//! # Errors
+//!
+//! [`ConfigReadError::Read`]: the settings file exists but cannot be read
+//! (permissions, a directory in its place), or the file `LANECTL_CONFIG`
+//! names is missing. [`ConfigReadError::Parse`]: the file is not valid TOML,
+//! has a key or a value of the wrong shape, or a `LANECTL_*` variable holds a
+//! value of the wrong shape; the origin names the file or the variable and the
+//! source names the key. Fix the value there. [`LocationError`]: neither the
+//! `LANECTL_*` variable, the XDG variable nor `HOME` places a file; set one.
+
+mod env;
+mod file;
+mod locations;
+mod values;
+
+#[cfg(test)]
+mod tests;
+
+use std::fmt;
+use std::io;
+use std::path::PathBuf;
+
+use thiserror::Error;
+
+use crate::app::ports::SourceError;
+use crate::app::settings::PartialSettings;
+
+pub use env::Environment;
+pub use locations::{ConfigFile, LocationError, Locations};
+
+/// Where a settings value was read from, for messages.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigOrigin {
+    /// The settings file at this path.
+    File(PathBuf),
+    /// The environment variable of this name.
+    Env(String),
+}
+
+impl fmt::Display for ConfigOrigin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::File(path) => write!(f, "the settings file {}", path.display()),
+            Self::Env(name) => write!(f, "the environment variable {name}"),
+        }
+    }
+}
+
+/// Why the settings file or the environment could not be read.
+#[derive(Debug, Error)]
+pub enum ConfigReadError {
+    /// The settings file could not be read.
+    #[error("the settings file {path} could not be read")]
+    Read {
+        /// The file.
+        path: PathBuf,
+        /// What the operating system said.
+        #[source]
+        source: io::Error,
+    },
+    /// A file or a variable holds something of the wrong shape.
+    #[error("{origin} could not be parsed")]
+    Parse {
+        /// The file or the variable.
+        origin: ConfigOrigin,
+        /// What is wrong, and with which key.
+        #[source]
+        source: SourceError,
+    },
+}
+
+/// The two layers this module reads, weakest first.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Layers {
+    /// What the settings file wrote.
+    pub file: PartialSettings,
+    /// What the `LANECTL_*` environment wrote.
+    pub env: PartialSettings,
+}
+
+/// Reads the settings file `locations` names and the settings in `env`.
+///
+/// # Errors
+///
+/// [`ConfigReadError`] when the file cannot be read or either layer holds a
+/// value of the wrong shape.
+pub async fn read_layers(
+    env: &Environment,
+    locations: &Locations,
+) -> Result<Layers, ConfigReadError> {
+    let file = read_file(&locations.config_file).await?;
+    Ok(Layers {
+        file,
+        env: env::layer(env)?,
+    })
+}
+
+/// Reads the file on the blocking pool.
+async fn read_text(path: PathBuf) -> io::Result<String> {
+    tokio::task::spawn_blocking(move || {
+        // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking)"
+        std::fs::read_to_string(path)
+    })
+    .await
+    .map_err(io::Error::other)?
+}
+
+async fn read_file(config: &ConfigFile) -> Result<PartialSettings, ConfigReadError> {
+    match read_text(config.path.clone()).await {
+        Ok(text) => file::parse(&text, &config.path),
+        Err(error) if error.kind() == io::ErrorKind::NotFound && !config.required => {
+            Ok(PartialSettings::default())
+        }
+        Err(source) => Err(ConfigReadError::Read {
+            path: config.path.clone(),
+            source,
+        }),
+    }
+}

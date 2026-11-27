@@ -1,0 +1,101 @@
+//! The command's own code: arguments in, a use case called, a result out.
+//!
+//! This module is part of the binary and not of the library: what it holds is
+//! what only the `lanectl` command needs.
+//!
+//! ```text
+//!   argv ──try_parse──> Cli ──commands::execute──> Result<CliOutcome, CliError>
+//!    │                                                   │
+//!    │ usage error / --help                              ├─ output::emit ──> stdout (result), stderr (why)
+//!    └──────────────────────────────────────────────────>├─ error::report ─> stderr (a failure, with its causes)
+//!                                                        └─ exit::exit_code ─> the process's exit code
+//!
+//!   args     the clap definition: the one description of the commands
+//!   commands settings layers, `assemble`, one use case, shutdown
+//!   exit     CliOutcome and `exit_code`
+//!   dto      the shape of `--json`
+//!   text     the text of stdout
+//!   explain  the words of stderr for a result that did not go as asked
+//!   output   writes both
+//!   error    CliError and its report
+//! ```
+//!
+//! # Invariants
+//!
+//! - The command reads its input, calls the library and writes the result. A
+//!   decision about slots, leases or liveness is the library's; here a result
+//!   is only worded, serialized and mapped to an exit code.
+//! - The async runtime is a single thread, so the signals the library handles
+//!   and the child it watches are served by the same loop.
+//! - Warnings the library logs (a store that was busy, a process that could not
+//!   be read) go to stderr through `tracing`, one line each.
+//!
+//! # Errors
+//!
+//! See [`error::CliError`]. Whatever the failure, the exit code is 125.
+
+mod args;
+mod commands;
+mod dto;
+mod error;
+mod exit;
+mod explain;
+mod output;
+mod text;
+
+#[cfg(test)]
+mod testkit;
+
+use std::io;
+
+use clap::Parser as _;
+use lanectl::infra::Environment;
+
+use self::args::Cli;
+use self::error::CliError;
+use self::exit::{CliOutcome, exit_code};
+use self::output::{Format, emit};
+
+/// Runs the command line of this process and returns its exit code.
+pub fn main_code() -> u8 {
+    init_logging();
+    let (format, result) = start();
+    let result = result.and_then(|outcome| {
+        let (mut stdout, mut stderr) = (io::stdout().lock(), io::stderr().lock());
+        emit(format, &outcome, &mut stdout, &mut stderr)
+            .map(|()| outcome)
+            .map_err(CliError::Output)
+    });
+    let code = exit_code(&result);
+    if let Err(error) = result {
+        eprintln!("{}", error::report(error));
+    }
+    code
+}
+
+/// Parses the arguments and runs the command they ask for.
+fn start() -> (Format, Result<CliOutcome, CliError>) {
+    match Cli::try_parse() {
+        Ok(cli) => (Format::from_flag(cli.json), run_blocking(cli)),
+        Err(error) if error.use_stderr() => (Format::Text, Err(CliError::Usage(error))),
+        Err(help) => (Format::Text, Ok(CliOutcome::Help(help.to_string()))),
+    }
+}
+
+fn run_blocking(cli: Cli) -> Result<CliOutcome, CliError> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(CliError::Runtime)?;
+    runtime.block_on(commands::execute(cli, Environment::from_process()))
+}
+
+/// Shows the library's warnings on stderr, one line each.
+fn init_logging() {
+    tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .with_writer(io::stderr)
+        .with_target(false)
+        .without_time()
+        .init();
+}

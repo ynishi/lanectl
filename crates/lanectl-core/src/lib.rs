@@ -16,4 +16,5 @@
 
 pub mod app;
 pub mod domain;
+#[cfg(feature = "infra")]
 pub mod infra;

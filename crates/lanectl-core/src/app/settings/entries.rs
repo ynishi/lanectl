@@ -1,0 +1,52 @@
+//! The settings as a list of keys, values and the layers they came from.
+//!
+//! This is what `config show` has to say: each effective setting by its key,
+//! its value and the layer that set it. The list is built while the layers are
+//! put together, from the same picks that make the [`Settings`](super::Settings),
+//! so the value shown is the value used and the layer shown is the layer that
+//! won.
+//!
+//! # Invariants
+//!
+//! - There is one entry per effective setting, and its layer is the last layer
+//!   that wrote that key, or [`Layer::Default`] when none did.
+//! - A key is a dotted path: `defaults.class`, `timing.poll_interval`,
+//!   `lanes.<lane>.kind`, `lanes.<lane>.capacity.<class>`,
+//!   `recipes.<recipe>.detect`, `recipes.<recipe>.class` and
+//!   `recipes.<recipe>.env.<VARIABLE>`.
+
+use super::Layer;
+use crate::domain::ids::ResourceClass;
+use crate::domain::job::Priority;
+use crate::domain::lane::{Capacity, LaneKind};
+use crate::domain::time::Span;
+
+/// The value of one setting, in its own type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigValue {
+    /// A resource class.
+    Class(ResourceClass),
+    /// A job priority.
+    Priority(Priority),
+    /// A length of time.
+    Span(Span),
+    /// A lane's capacity for a class.
+    Capacity(Capacity),
+    /// A lane's kind.
+    Kind(LaneKind),
+    /// Marker file name patterns.
+    Patterns(Vec<String>),
+    /// Text, such as the value of an environment variable.
+    Text(String),
+}
+
+/// One effective setting with the layer it came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettingEntry {
+    /// The setting's dotted key.
+    pub key: String,
+    /// Its value.
+    pub value: ConfigValue,
+    /// The layer that set it.
+    pub layer: Layer,
+}

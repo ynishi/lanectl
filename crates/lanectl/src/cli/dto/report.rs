@@ -1,0 +1,355 @@
+//! The JSON of `status` and `config show`.
+
+use std::collections::BTreeMap;
+
+use lanectl::app::settings::ConfigValue;
+use lanectl::app::{ConfigLine, ExpiringLease, LaneStatus, StatusReport, WaitingEntry};
+use lanectl::domain::job::{JobState, Work, WorkKind};
+use lanectl::domain::lane::LaneKind;
+use lanectl::domain::lease::ActiveLease;
+use lanectl::domain::queue::Placement;
+use serde::Serialize;
+
+use super::{LeaseExpiryDto, WaitReasonDto};
+use crate::cli::text::lane_kind;
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum WorkKindDto {
+    Command,
+    Manual,
+}
+
+impl From<WorkKind> for WorkKindDto {
+    fn from(kind: WorkKind) -> Self {
+        match kind {
+            WorkKind::Command => Self::Command,
+            WorkKind::Manual => Self::Manual,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum WorkDto {
+    Command { program: String, args: Vec<String> },
+    Manual { what: String },
+}
+
+impl From<&Work> for WorkDto {
+    fn from(work: &Work) -> Self {
+        match work {
+            Work::Command(line) => Self::Command {
+                program: line.program().to_owned(),
+                args: line.args().to_vec(),
+            },
+            Work::Manual { what } => Self::Manual { what: what.clone() },
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct LeaseDto {
+    lease: String,
+    owner: String,
+    class: String,
+    work: WorkKindDto,
+    granted_at_micros: i64,
+    heartbeat_at_micros: i64,
+}
+
+impl From<&ActiveLease> for LeaseDto {
+    fn from(lease: &ActiveLease) -> Self {
+        Self {
+            lease: lease.id().to_string(),
+            owner: lease.holder().name().to_string(),
+            class: lease.class().to_string(),
+            work: lease.kind().into(),
+            granted_at_micros: lease.granted_at().as_micros(),
+            heartbeat_at_micros: lease.heartbeat_at().as_micros(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum LaneKindDto {
+    Local,
+    Ssh,
+    CiRunner,
+    ManagedEnv,
+}
+
+impl From<LaneKind> for LaneKindDto {
+    fn from(kind: LaneKind) -> Self {
+        match kind {
+            LaneKind::Local => Self::Local,
+            LaneKind::Ssh => Self::Ssh,
+            LaneKind::CiRunner => Self::CiRunner,
+            LaneKind::ManagedEnv => Self::ManagedEnv,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct LaneDto {
+    name: String,
+    kind: LaneKindDto,
+    capacities: BTreeMap<String, u32>,
+    leases: Vec<LeaseDto>,
+}
+
+impl From<&LaneStatus> for LaneDto {
+    fn from(lane: &LaneStatus) -> Self {
+        Self {
+            name: lane.name.to_string(),
+            kind: lane.kind.into(),
+            capacities: lane
+                .capacities
+                .iter()
+                .map(|(class, capacity)| (class.to_string(), capacity.get()))
+                .collect(),
+            leases: lane.leases.iter().map(LeaseDto::from).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct ExpiringDto {
+    lane: String,
+    reason: LeaseExpiryDto,
+    #[serde(flatten)]
+    lease: LeaseDto,
+}
+
+impl From<&ExpiringLease> for ExpiringDto {
+    fn from(expiring: &ExpiringLease) -> Self {
+        Self {
+            lane: expiring.lease.lane().to_string(),
+            reason: expiring.reason.into(),
+            lease: (&expiring.lease).into(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum PlacementDto {
+    Open { lane: String },
+    Waiting { ahead: usize, reason: WaitReasonDto },
+}
+
+impl From<&Placement> for PlacementDto {
+    fn from(placement: &Placement) -> Self {
+        match placement {
+            Placement::Open { lane } => Self::Open {
+                lane: lane.to_string(),
+            },
+            Placement::Waiting { ahead, reason } => Self::Waiting {
+                ahead: *ahead,
+                reason: reason.into(),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct WaitingDto {
+    job: String,
+    owner: String,
+    class: String,
+    priority: i8,
+    work: WorkDto,
+    queued_at_micros: Option<i64>,
+    placement: PlacementDto,
+}
+
+impl From<&WaitingEntry> for WaitingDto {
+    fn from(entry: &WaitingEntry) -> Self {
+        let job = &entry.job;
+        let queued_at_micros = match job.state() {
+            JobState::Queued { queued_at, .. } => Some(queued_at.as_micros()),
+            _ => None,
+        };
+        Self {
+            job: job.id().to_string(),
+            owner: job.owner().name().to_string(),
+            class: job.class().to_string(),
+            priority: job.priority().get(),
+            work: job.work().into(),
+            queued_at_micros,
+            placement: (&entry.placement).into(),
+        }
+    }
+}
+
+/// The JSON of `status`.
+#[derive(Debug, Serialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub(super) enum StatusDto {
+    Status {
+        lanes: Vec<LaneDto>,
+        expiring: Vec<ExpiringDto>,
+        waiting: Vec<WaitingDto>,
+    },
+}
+
+impl From<&StatusReport> for StatusDto {
+    fn from(report: &StatusReport) -> Self {
+        Self::Status {
+            lanes: report.lanes.iter().map(LaneDto::from).collect(),
+            expiring: report.expiring.iter().map(ExpiringDto::from).collect(),
+            waiting: report.waiting.iter().map(WaitingDto::from).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+enum ValueDto {
+    Text(String),
+    Integer(i64),
+    Seconds(f64),
+    List(Vec<String>),
+}
+
+impl From<&ConfigValue> for ValueDto {
+    fn from(value: &ConfigValue) -> Self {
+        match value {
+            ConfigValue::Class(class) => Self::Text(class.to_string()),
+            ConfigValue::Priority(priority) => Self::Integer(i64::from(priority.get())),
+            ConfigValue::Span(span) => Self::Seconds(span.as_micros() as f64 / 1_000_000.0),
+            ConfigValue::Capacity(capacity) => Self::Integer(i64::from(capacity.get())),
+            ConfigValue::Kind(kind) => Self::Text(lane_kind(*kind).to_owned()),
+            ConfigValue::Patterns(patterns) => Self::List(patterns.clone()),
+            ConfigValue::Text(text) => Self::Text(text.clone()),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct SettingDto {
+    key: String,
+    value: ValueDto,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    origin: Option<&'static str>,
+}
+
+/// The JSON of `config show`.
+#[derive(Debug, Serialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub(super) enum ConfigDto {
+    Config { settings: Vec<SettingDto> },
+}
+
+impl From<&[ConfigLine]> for ConfigDto {
+    fn from(lines: &[ConfigLine]) -> Self {
+        Self::Config {
+            settings: lines
+                .iter()
+                .map(|line| SettingDto {
+                    key: line.key.clone(),
+                    value: (&line.value).into(),
+                    origin: line.layer.map(|layer| layer.as_str()),
+                })
+                .collect(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::json_of;
+    use super::*;
+    use crate::cli::exit::CliOutcome;
+    use crate::cli::testkit;
+    use lanectl::app::Layer;
+    use lanectl::domain::queue::WaitReason;
+    use lanectl::domain::time::Span;
+    use serde_json::json;
+
+    #[test]
+    fn status_lists_each_lane_with_its_leases() {
+        let (_, lease) = testkit::granted();
+        let status = json_of(CliOutcome::Status(testkit::status_holding(lease.clone())));
+        assert_eq!(
+            status,
+            json!({
+                "outcome": "status",
+                "lanes": [{
+                    "name": "local",
+                    "kind": "local",
+                    "capacities": {"build": 1},
+                    "leases": [{
+                        "lease": lease.id().to_string(),
+                        "owner": "alpha",
+                        "class": "build",
+                        "work": "manual",
+                        "granted_at_micros": 1_000_000,
+                        "heartbeat_at_micros": 1_000_000,
+                    }],
+                }],
+                "expiring": [],
+                "waiting": [],
+            })
+        );
+    }
+
+    #[test]
+    fn status_shows_a_waiting_job_with_its_placement() {
+        let (mut queue, _) = testkit::granted();
+        let job = testkit::waiting_behind(&mut queue);
+        let entry = WaitingEntry {
+            job: job.clone(),
+            placement: Placement::Waiting {
+                ahead: 0,
+                reason: WaitReason::BehindOthers,
+            },
+        };
+        let mut report = testkit::empty_status();
+        report.waiting.push(entry);
+        assert_eq!(
+            json_of(CliOutcome::Status(report)),
+            json!({
+                "outcome": "status",
+                "lanes": [],
+                "expiring": [],
+                "waiting": [{
+                    "job": job.id().to_string(),
+                    "owner": "beta",
+                    "class": "build",
+                    "priority": 3,
+                    "work": {"kind": "manual", "what": "testing"},
+                    "queued_at_micros": 5_000_000,
+                    "placement": {
+                        "kind": "waiting",
+                        "ahead": 0,
+                        "reason": {"kind": "behind_others"},
+                    },
+                }],
+            })
+        );
+    }
+
+    #[test]
+    fn config_lines_show_the_origin_only_when_it_was_asked_for() {
+        let lines = |layer| {
+            vec![ConfigLine {
+                key: "timing.poll_interval".into(),
+                value: ConfigValue::Span(Span::from_micros(500_000)),
+                layer,
+            }]
+        };
+        assert_eq!(
+            json_of(CliOutcome::ConfigShow(lines(None))),
+            json!({"outcome": "config", "settings": [{"key": "timing.poll_interval", "value": 0.5}]})
+        );
+        assert_eq!(
+            json_of(CliOutcome::ConfigShow(lines(Some(Layer::File)))),
+            json!({
+                "outcome": "config",
+                "settings": [{"key": "timing.poll_interval", "value": 0.5, "origin": "file"}],
+            })
+        );
+    }
+}

@@ -1,0 +1,369 @@
+//! Putting the layers together: the defaults, then the file, the environment and
+//! the command line, each key taking the value of the last layer that wrote it.
+//!
+//! ```text
+//!   Stack::pick(default, getter)
+//!        default ──> file's value? ──> env's value? ──> args' value?   the last one found wins
+//!                                                                     and is returned with its Layer
+//!
+//!   merge_defaults / merge_timing / merge_lanes / merge_recipes
+//!        each picks every key it owns, checks the value, and adds one SettingEntry
+//! ```
+//!
+//! # Invariants
+//!
+//! - Every pick starts from the built-in default, so a key no layer wrote is
+//!   reported as [`Layer::Default`].
+//! - A value is checked after the layers are merged, not before: a bad value
+//!   that a later layer overrides is not an error.
+
+use std::collections::BTreeSet;
+
+use super::key::{self, DefaultsKey, TimingKey};
+use super::{
+    ConfigValue, Layer, PartialSettings, SettingEntry, Settings, SettingsError, Sourced,
+    SourcedSettings, Timing,
+};
+use crate::domain::ids::{EnvName, LaneName, RecipeName, ResourceClass};
+use crate::domain::job::Priority;
+use crate::domain::lane::{Capacity, Lane, LaneKind};
+use crate::domain::recipe::{Recipe, Recipes};
+
+/// The layers above the defaults, weakest first.
+struct Stack<'a>([(Layer, &'a PartialSettings); 3]);
+
+impl Stack<'_> {
+    /// The value of the last layer that wrote it, or `default`.
+    fn pick<T>(&self, default: T, get: impl Fn(&PartialSettings) -> Option<T>) -> Sourced<T> {
+        let start = Sourced {
+            value: default,
+            layer: Layer::Default,
+        };
+        self.0
+            .iter()
+            .fold(start, |picked, (layer, partial)| match get(partial) {
+                Some(value) => Sourced {
+                    value,
+                    layer: *layer,
+                },
+                None => picked,
+            })
+    }
+
+    /// Like [`pick`](Self::pick) for a value that may be absent in every layer.
+    fn pick_opt<T>(
+        &self,
+        default: Option<T>,
+        get: impl Fn(&PartialSettings) -> Option<T>,
+    ) -> Sourced<Option<T>> {
+        self.pick(default, |partial| get(partial).map(Some))
+    }
+
+    fn partials(&self) -> impl Iterator<Item = &PartialSettings> {
+        self.0.iter().map(|(_, partial)| *partial)
+    }
+}
+
+fn add(entries: &mut Vec<SettingEntry>, key: String, value: ConfigValue, layer: Layer) {
+    entries.push(SettingEntry { key, value, layer });
+}
+
+fn invalid(key: String, reason: impl Into<String>) -> SettingsError {
+    SettingsError::Invalid {
+        key,
+        reason: reason.into(),
+    }
+}
+
+/// The lane every settings stack has, with no layer's help.
+const BUILTIN_LANE: &str = "local";
+
+/// The slots the built-in lane has of the built-in class.
+const BUILTIN_CAPACITY: u32 = 1;
+
+impl Settings {
+    /// Puts the layers together into the settings the use cases run with.
+    ///
+    /// `file`, `env` and `args` are what each layer wrote, weakest first; the
+    /// built-in defaults are below all three. The result says, for every key,
+    /// which layer its value came from.
+    ///
+    /// # Errors
+    ///
+    /// [`SettingsError::Invalid`] for a value that is out of range (a zero
+    /// length of time, a capacity of zero, a `timing.waiter_stale_after` or
+    /// `timing.heartbeat_within` not longer than the interval it is checked
+    /// at) or missing (a lane without a kind, a
+    /// new recipe without a class); [`SettingsError::UnsupportedLaneKind`] for a
+    /// lane that is not a local lane.
+    pub fn layered(
+        file: PartialSettings,
+        env: PartialSettings,
+        args: PartialSettings,
+    ) -> Result<SourcedSettings, SettingsError> {
+        let stack = Stack([
+            (Layer::File, &file),
+            (Layer::Env, &env),
+            (Layer::Args, &args),
+        ]);
+        let mut entries = Vec::new();
+        let (default_class, default_priority) = merge_defaults(&stack, &mut entries)?;
+        let timing = merge_timing(&stack, &mut entries)?;
+        let lanes = merge_lanes(&stack, &mut entries)?;
+        let recipes = merge_recipes(&stack, &mut entries)?;
+        entries.sort_by(|a, b| a.key.cmp(&b.key));
+        Ok(SourcedSettings {
+            settings: Settings {
+                lanes,
+                default_class,
+                default_priority,
+                timing,
+                recipes,
+            },
+            entries,
+        })
+    }
+}
+
+fn merge_defaults(
+    stack: &Stack<'_>,
+    entries: &mut Vec<SettingEntry>,
+) -> Result<(ResourceClass, Priority), SettingsError> {
+    let class = stack.pick(ResourceClass::builtin()?, |p| p.default_class.clone());
+    let priority = stack.pick(Priority::default(), |p| p.default_priority);
+    let class_value = ConfigValue::Class(class.value.clone());
+    add(
+        entries,
+        DefaultsKey::Class.key().into(),
+        class_value,
+        class.layer,
+    );
+    let priority_value = ConfigValue::Priority(priority.value);
+    add(
+        entries,
+        DefaultsKey::Priority.key().into(),
+        priority_value,
+        priority.layer,
+    );
+    Ok((class.value, priority.value))
+}
+
+fn merge_timing(
+    stack: &Stack<'_>,
+    entries: &mut Vec<SettingEntry>,
+) -> Result<Timing, SettingsError> {
+    let mut timing = Timing::default();
+    for key in TimingKey::ALL {
+        let picked = stack.pick(key.value(&timing), |p| key.of(&p.timing));
+        if picked.value.as_micros() == 0 {
+            return Err(invalid(
+                key.key().into(),
+                "a length of time must be longer than zero",
+            ));
+        }
+        add(
+            entries,
+            key.key().into(),
+            ConfigValue::Span(picked.value),
+            picked.layer,
+        );
+        *key.value_mut(&mut timing) = picked.value;
+    }
+    // A waiting job is seen once per poll, and a running `run` renews its lease
+    // once per heartbeat interval. A limit no longer than its interval would
+    // drop every wait, or expire every lease held on heartbeats alone, before
+    // its owner calls in again.
+    check_longer(
+        &timing,
+        TimingKey::WaiterStaleAfter,
+        TimingKey::PollInterval,
+    )?;
+    check_longer(
+        &timing,
+        TimingKey::HeartbeatWithin,
+        TimingKey::HeartbeatInterval,
+    )?;
+    Ok(timing)
+}
+
+/// Refuses `limit` unless it is longer than `interval`.
+fn check_longer(
+    timing: &Timing,
+    limit: TimingKey,
+    interval: TimingKey,
+) -> Result<(), SettingsError> {
+    if interval.value(timing) >= limit.value(timing) {
+        return Err(invalid(
+            limit.key().into(),
+            format!("must be longer than {}", interval.key()),
+        ));
+    }
+    Ok(())
+}
+
+/// The names the built-in lane and class carry.
+struct Builtin {
+    lane: LaneName,
+    class: ResourceClass,
+}
+
+fn merge_lanes(
+    stack: &Stack<'_>,
+    entries: &mut Vec<SettingEntry>,
+) -> Result<Vec<Lane>, SettingsError> {
+    let builtin = Builtin {
+        lane: LaneName::new(BUILTIN_LANE)?,
+        class: ResourceClass::builtin()?,
+    };
+    let mut names: BTreeSet<LaneName> = stack
+        .partials()
+        .flat_map(|partial| partial.lanes.keys().cloned())
+        .collect();
+    names.insert(builtin.lane.clone());
+    names
+        .iter()
+        .map(|name| merge_lane(stack, entries, name, &builtin))
+        .collect()
+}
+
+fn merge_lane(
+    stack: &Stack<'_>,
+    entries: &mut Vec<SettingEntry>,
+    name: &LaneName,
+    builtin: &Builtin,
+) -> Result<Lane, SettingsError> {
+    let is_builtin = *name == builtin.lane;
+    let default_kind = is_builtin.then_some(LaneKind::Local);
+    let kind = stack.pick_opt(default_kind, |p| {
+        p.lanes.get(name).and_then(|lane| lane.kind)
+    });
+    let key = key::lane_kind(name);
+    let Some(kind_value) = kind.value else {
+        return Err(invalid(key, "a lane needs a kind"));
+    };
+    if !matches!(kind_value, LaneKind::Local) {
+        return Err(SettingsError::UnsupportedLaneKind {
+            lane: name.clone(),
+            kind: kind_value,
+        });
+    }
+    add(entries, key, ConfigValue::Kind(kind_value), kind.layer);
+    let capacities = merge_capacities(stack, entries, name, builtin)?;
+    Ok(Lane::new(name.clone(), kind_value, capacities, true))
+}
+
+fn merge_capacities(
+    stack: &Stack<'_>,
+    entries: &mut Vec<SettingEntry>,
+    name: &LaneName,
+    builtin: &Builtin,
+) -> Result<Vec<(ResourceClass, Capacity)>, SettingsError> {
+    let mut classes: BTreeSet<ResourceClass> = stack
+        .partials()
+        .filter_map(|partial| partial.lanes.get(name))
+        .flat_map(|lane| lane.capacities.keys().cloned())
+        .collect();
+    if *name == builtin.lane {
+        classes.insert(builtin.class.clone());
+    }
+    let mut capacities = Vec::new();
+    for class in classes {
+        let default = (*name == builtin.lane && class == builtin.class).then_some(BUILTIN_CAPACITY);
+        let picked = stack.pick_opt(default, |p| {
+            p.lanes
+                .get(name)
+                .and_then(|lane| lane.capacities.get(&class))
+                .copied()
+        });
+        let Some(slots) = picked.value else { continue };
+        let key = key::lane_capacity(name, &class);
+        let capacity = Capacity::new(slots)
+            .map_err(|_| invalid(key.clone(), "a capacity must be at least 1"))?;
+        add(entries, key, ConfigValue::Capacity(capacity), picked.layer);
+        capacities.push((class, capacity));
+    }
+    Ok(capacities)
+}
+
+fn merge_recipes(
+    stack: &Stack<'_>,
+    entries: &mut Vec<SettingEntry>,
+) -> Result<Recipes, SettingsError> {
+    let builtin = Recipes::builtin();
+    let names: BTreeSet<RecipeName> = builtin
+        .iter()
+        .map(|recipe| recipe.name().clone())
+        .chain(
+            stack
+                .partials()
+                .flat_map(|partial| partial.recipes.keys().cloned()),
+        )
+        .collect();
+    let recipes = names
+        .iter()
+        .map(|name| merge_recipe(stack, entries, builtin.get(name), name))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Recipes::new(recipes))
+}
+
+fn merge_recipe(
+    stack: &Stack<'_>,
+    entries: &mut Vec<SettingEntry>,
+    base: Option<&Recipe>,
+    name: &RecipeName,
+) -> Result<Recipe, SettingsError> {
+    let detect = stack.pick_opt(base.map(|recipe| recipe.detect().to_vec()), |p| {
+        p.recipes.get(name).and_then(|recipe| recipe.detect.clone())
+    });
+    let detect_value = detect.value.unwrap_or_default();
+    let patterns = ConfigValue::Patterns(detect_value.clone());
+    add(entries, key::recipe_detect(name), patterns, detect.layer);
+
+    let class = stack.pick_opt(base.map(|recipe| recipe.class().clone()), |p| {
+        p.recipes.get(name).and_then(|recipe| recipe.class.clone())
+    });
+    let key = key::recipe_class(name);
+    let Some(class_value) = class.value else {
+        return Err(invalid(key, "a recipe needs a class"));
+    };
+    add(
+        entries,
+        key,
+        ConfigValue::Class(class_value.clone()),
+        class.layer,
+    );
+    let env = merge_env(stack, entries, base, name);
+    Ok(Recipe::new(name.clone(), detect_value, class_value, env))
+}
+
+fn merge_env(
+    stack: &Stack<'_>,
+    entries: &mut Vec<SettingEntry>,
+    base: Option<&Recipe>,
+    name: &RecipeName,
+) -> std::collections::BTreeMap<EnvName, String> {
+    let mut variables: BTreeSet<EnvName> = stack
+        .partials()
+        .filter_map(|partial| partial.recipes.get(name))
+        .flat_map(|recipe| recipe.env.keys().cloned())
+        .collect();
+    variables.extend(
+        base.into_iter()
+            .flat_map(|recipe| recipe.env().keys().cloned()),
+    );
+    let mut env = std::collections::BTreeMap::new();
+    for variable in variables {
+        let default = base.and_then(|recipe| recipe.env().get(&variable).cloned());
+        let picked = stack.pick_opt(default, |p| {
+            p.recipes
+                .get(name)
+                .and_then(|recipe| recipe.env.get(&variable).cloned())
+        });
+        if let Some(value) = picked.value {
+            let key = key::recipe_env(name, &variable);
+            add(entries, key, ConfigValue::Text(value.clone()), picked.layer);
+            env.insert(variable, value);
+        }
+    }
+    env
+}

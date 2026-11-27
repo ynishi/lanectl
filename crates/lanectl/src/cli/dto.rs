@@ -1,0 +1,206 @@
+//! The shape of `--json`: one serializable type per command, mapped from the
+//! use case's result.
+//!
+//! The domain's types carry no serde. What a script reads is these types, so
+//! changing the JSON is a change here and the domain is untouched. The name of
+//! the variant of a result is the value of its `"outcome"` field:
+//!
+//! ```text
+//!   {"outcome":"granted","lease":"<uuid>"}
+//!   {"outcome":"busy","ahead":0,"reason":{"kind":"no_free_slot","holders":["alpha"]}}
+//!   {"outcome":"ran","child":{"state":"exited","code":7}}
+//!   {"outcome":"cancelled","reason":{"kind":"timeout"}}
+//!   {"outcome":"released","lease":"<uuid>"}
+//!   {"outcome":"status","lanes":[..],"expiring":[..],"waiting":[..]}
+//!   {"outcome":"config","settings":[{"key":"..","value":..,"origin":".."}]}
+//!
+//!   dto.rs          to_json, and the reasons several results share
+//!   dto/results     run, acquire, release, heartbeat
+//!   dto/report      status, config show
+//! ```
+//!
+//! # Invariants
+//!
+//! - Every JSON object printed has an `"outcome"` field first.
+//! - Times are microseconds since the Unix epoch in fields ending in
+//!   `_micros`; lengths of time in settings are seconds.
+//! - A cause is the list of messages from the failure down to its root cause.
+//! - The JSON describes the result only. The exit code is not part of it: it
+//!   is decided by [`exit_code`](super::exit::exit_code) and given to the
+//!   shell.
+
+mod report;
+mod results;
+
+use lanectl::app::{WaitEnd, WaiterGone};
+use lanectl::domain::job::{Signal, WaiterExpiry};
+use lanectl::domain::lease::{LeaseEnd, LeaseExpiry};
+use lanectl::domain::queue::WaitReason;
+use serde::Serialize;
+
+use self::report::{ConfigDto, StatusDto};
+use self::results::{AcquireDto, HeartbeatDto, ReleaseDto, RunDto};
+use super::exit::CliOutcome;
+
+/// The JSON text of an outcome, or `None` for the text of `--help`.
+///
+/// # Errors
+///
+/// The serializer's error, which only a value that cannot be written as JSON
+/// would cause.
+pub fn to_json(outcome: &CliOutcome) -> Result<Option<String>, serde_json::Error> {
+    let json = match outcome {
+        CliOutcome::Help(_) => return Ok(None),
+        CliOutcome::Run(report) => serde_json::to_string(&RunDto::from(report)),
+        CliOutcome::Acquire(report) => serde_json::to_string(&AcquireDto::from(report)),
+        CliOutcome::Release(decision) => serde_json::to_string(&ReleaseDto::from(decision)),
+        CliOutcome::Heartbeat(decision) => serde_json::to_string(&HeartbeatDto::from(decision)),
+        CliOutcome::Status(report) => serde_json::to_string(&StatusDto::from(report)),
+        CliOutcome::ConfigShow(lines) => serde_json::to_string(&ConfigDto::from(lines.as_slice())),
+    };
+    json.map(Some)
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum SignalDto {
+    Interrupt,
+    Terminate,
+    Hangup,
+}
+
+impl From<Signal> for SignalDto {
+    fn from(signal: Signal) -> Self {
+        match signal {
+            Signal::Interrupt => Self::Interrupt,
+            Signal::Terminate => Self::Terminate,
+            Signal::Hangup => Self::Hangup,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum WaitEndDto {
+    Timeout,
+    Signal { signal: SignalDto },
+}
+
+impl From<WaitEnd> for WaitEndDto {
+    fn from(end: WaitEnd) -> Self {
+        match end {
+            WaitEnd::Timeout => Self::Timeout,
+            WaitEnd::Signal(signal) => Self::Signal {
+                signal: signal.into(),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum WaiterExpiryDto {
+    OwnerGone,
+    OwnerReplaced,
+    SeenStale,
+}
+
+impl From<WaiterExpiry> for WaiterExpiryDto {
+    fn from(expiry: WaiterExpiry) -> Self {
+        match expiry {
+            WaiterExpiry::OwnerGone => Self::OwnerGone,
+            WaiterExpiry::OwnerReplaced => Self::OwnerReplaced,
+            WaiterExpiry::SeenStale => Self::SeenStale,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum GoneDto {
+    Dropped { why: WaiterExpiryDto },
+    NotFound,
+}
+
+impl From<WaiterGone> for GoneDto {
+    fn from(gone: WaiterGone) -> Self {
+        match gone {
+            WaiterGone::Dropped(why) => Self::Dropped { why: why.into() },
+            WaiterGone::NotFound => Self::NotFound,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum LeaseExpiryDto {
+    OwnerGone,
+    OwnerReplaced,
+    HeartbeatOverdue,
+}
+
+impl From<LeaseExpiry> for LeaseExpiryDto {
+    fn from(expiry: LeaseExpiry) -> Self {
+        match expiry {
+            LeaseExpiry::OwnerGone => Self::OwnerGone,
+            LeaseExpiry::OwnerReplaced => Self::OwnerReplaced,
+            LeaseExpiry::HeartbeatOverdue => Self::HeartbeatOverdue,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum LeaseEndDto {
+    Finished,
+    Released,
+    Expired { why: LeaseExpiryDto },
+}
+
+impl From<LeaseEnd> for LeaseEndDto {
+    fn from(end: LeaseEnd) -> Self {
+        match end {
+            LeaseEnd::Finished => Self::Finished,
+            LeaseEnd::Released => Self::Released,
+            LeaseEnd::Expired(why) => Self::Expired { why: why.into() },
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum WaitReasonDto {
+    NoFreeSlot { holders: Vec<String> },
+    BehindOthers,
+    NoCapableLane,
+    LaneOff,
+}
+
+impl From<&WaitReason> for WaitReasonDto {
+    fn from(reason: &WaitReason) -> Self {
+        match reason {
+            WaitReason::NoFreeSlot { holders } => Self::NoFreeSlot {
+                holders: holders.iter().map(ToString::to_string).collect(),
+            },
+            WaitReason::BehindOthers => Self::BehindOthers,
+            WaitReason::NoCapableLane => Self::NoCapableLane,
+            WaitReason::LaneOff => Self::LaneOff,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The JSON an outcome prints, parsed.
+    pub(super) fn json_of(outcome: CliOutcome) -> serde_json::Value {
+        let text = to_json(&outcome).unwrap().unwrap();
+        serde_json::from_str(&text).unwrap()
+    }
+
+    #[test]
+    fn help_has_no_json_form() {
+        assert_eq!(to_json(&CliOutcome::Help("usage".into())).unwrap(), None);
+    }
+}

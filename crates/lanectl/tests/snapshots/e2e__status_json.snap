@@ -1,0 +1,50 @@
+---
+source: crates/lanectl/tests/e2e.rs
+expression: redact(&pretty)
+---
+{
+  "expiring": [],
+  "lanes": [
+    {
+      "capacities": {
+        "build": 1
+      },
+      "kind": "local",
+      "leases": [
+        {
+          "class": "build",
+          "granted_at_micros": [micros],
+          "heartbeat_at_micros": [micros],
+          "lease": "[id1]",
+          "owner": "alpha",
+          "work": "manual"
+        }
+      ],
+      "name": "local"
+    }
+  ],
+  "outcome": "status",
+  "waiting": [
+    {
+      "class": "build",
+      "job": "[id2]",
+      "owner": "beta",
+      "placement": {
+        "ahead": 0,
+        "kind": "waiting",
+        "reason": {
+          "holders": [
+            "alpha"
+          ],
+          "kind": "no_free_slot"
+        }
+      },
+      "priority": 5,
+      "queued_at_micros": [micros],
+      "work": {
+        "kind": "manual",
+        "what": "queued work"
+      }
+    }
+  ]
+}

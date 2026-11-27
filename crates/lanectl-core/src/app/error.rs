@@ -1,0 +1,84 @@
+//! The ways a use case fails, one enum per use case.
+//!
+//! An error here is a failure of lanectl itself: the store, the workspace, the
+//! recipes, a process the caller named. What happened to the work (it ran, it
+//! was refused a slot, it was cancelled) is an `Ok` report, never an error, so
+//! a caller cannot take a refused slot for a broken lanectl.
+//!
+//! # Errors
+//!
+//! - [`RunError::Store`] and [`AcquireError::Store`] come from a write that
+//!   failed before any child was started: the first write, or a poll write
+//!   that failed for a reason other than the store being busy (a busy poll is
+//!   retried). Once a child is running, a store failure is a warning, not an
+//!   error, because the child's result must not be hidden by the record.
+//! - [`RunError::Wait`] means the child's end could not be learned. The child
+//!   has been sent SIGKILL, and its lease will expire when the process is gone.
+//! - [`AcquireError::Identify`] means the process named by `--pid` is not there
+//!   or could not be read; nothing was written, because a process the caller
+//!   named and lanectl cannot check is refused.
+//! - [`ReleaseError`], [`HeartbeatError`] and [`StatusError`] carry the store's
+//!   failure.
+
+use thiserror::Error;
+
+use super::ports::{IdentifyError, RunnerError, StoreError, WorkspaceError};
+use crate::domain::recipe::ResolveError;
+
+/// Why `run` failed.
+#[derive(Debug, Error)]
+pub enum RunError {
+    /// The workspace could not be located.
+    #[error("the workspace could not be located")]
+    Workspace(#[from] WorkspaceError),
+    /// The recipes could not be resolved.
+    #[error("the recipes could not be resolved")]
+    Recipe(#[from] ResolveError),
+    /// The store failed before the command started.
+    #[error("the store failed before the command started")]
+    Store(#[from] StoreError),
+    /// The end of the child could not be learned.
+    #[error("the end of the child could not be learned")]
+    Wait(#[source] RunnerError),
+}
+
+/// Why `acquire` failed.
+#[derive(Debug, Error)]
+pub enum AcquireError {
+    /// The workspace could not be located.
+    #[error("the workspace could not be located")]
+    Workspace(#[from] WorkspaceError),
+    /// The recipes could not be resolved.
+    #[error("the recipes could not be resolved")]
+    Recipe(#[from] ResolveError),
+    /// The process named by `--pid` could not be identified.
+    #[error("the process to hold the slot could not be identified")]
+    Identify(#[from] IdentifyError),
+    /// The store failed.
+    #[error("the store failed")]
+    Store(#[from] StoreError),
+}
+
+/// Why `release` failed.
+#[derive(Debug, Error)]
+pub enum ReleaseError {
+    /// The store failed.
+    #[error("the store failed")]
+    Store(#[from] StoreError),
+}
+
+/// Why `heartbeat` failed.
+#[derive(Debug, Error)]
+pub enum HeartbeatError {
+    /// The store failed.
+    #[error("the store failed")]
+    Store(#[from] StoreError),
+}
+
+/// Why `status` failed.
+#[derive(Debug, Error)]
+pub enum StatusError {
+    /// The store failed.
+    #[error("the store failed")]
+    Store(#[from] StoreError),
+}

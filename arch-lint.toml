@@ -12,8 +12,9 @@
 preset = "recommended"
 
 [rules.no-sync-io]
-# Blocking I/O is fine in a synchronous program. Turn this on when the code runs on an async runtime.
-enabled = false
+# lanectl runs on an async runtime (tokio), so blocking I/O inside an async fn stalls it.
+# Blocking work belongs in a dedicated thread or behind `spawn_blocking`.
+enabled = true
 
 [[scopes]]
 name = "domain"
@@ -46,6 +47,8 @@ deny = [
     "tokio::fs", "tokio::fs::**", "tokio::process", "tokio::process::**", "tokio::net", "tokio::net::**",
     "rand", "rand::**", "git2", "git2::**", "reqwest", "reqwest::**",
     "chrono::Utc::now", "chrono::Local::now",
+    "uuid::Uuid::now_v7", "uuid::Uuid::new_v4",
+    "tokio::time", "tokio::time::**", "tokio::signal", "tokio::signal::**",
 ]
 message = "domain is pure: take I/O, time and randomness as values, or through a port of app implemented in infra."
 
@@ -61,5 +64,13 @@ deny = [
     "tokio::fs", "tokio::fs::**", "tokio::process", "tokio::process::**", "tokio::net", "tokio::net::**",
     "rand", "rand::**", "git2", "git2::**", "reqwest", "reqwest::**",
     "chrono::Utc::now", "chrono::Local::now",
+    "uuid::Uuid::now_v7", "uuid::Uuid::new_v4",
+    "tokio::time", "tokio::time::**", "tokio::signal", "tokio::signal::**",
 ]
 message = "app reaches the outside world through its ports; implement them in infra."
+
+[[restrict-use]]
+name = "no-restore-in-app"
+scope = "app"
+deny = ["crate::domain::restore", "crate::domain::restore::**"]
+message = "domain::restore rebuilds a stored job or lease from its fields, bypassing the transitions that keep a job and its lease consistent. Only the store adapter in infra uses it; a use case changes state through the Queue's transitions."

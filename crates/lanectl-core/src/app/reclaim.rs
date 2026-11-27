@@ -1,0 +1,161 @@
+//! Reclaiming the slots and places of owners that are gone, in three steps.
+//!
+//! A process cannot be observed inside a store transaction, so the observing is
+//! done between two transactions:
+//!
+//! ```text
+//!   1. Store::read      Queue::owners_to_observe()        which processes matter
+//!   2. ProcessTable::observe(identities)                  what each one is doing now
+//!   3. Store::write     Queue::new ─> Queue::reap ─> write what was reaped
+//!                       └──> the use case's own transitions on the reaped queue
+//! ```
+//!
+//! Every use case that writes starts with these steps, and the polling write of
+//! a waiting job repeats them, so a slot whose owner died is free for the next
+//! caller without a daemon. [`App::status`](super::App::status) runs the same
+//! steps and the same `Queue::reap`, and writes nothing.
+//!
+//! # Invariants
+//!
+//! - The decision of what to reclaim is [`Queue::reap`] alone; this module loads
+//!   the queue, calls it and stores the jobs, leases and events it returns.
+//! - A lease or a wait that appeared between step 1 and step 3 is not in the
+//!   observations, so it counts as not observed and is judged on its deadline,
+//!   never as dead.
+//! - A write that reclaims stores what it reclaimed in the same transaction as
+//!   the transitions that follow, so another caller sees both or neither.
+//! - The queue a write builds holds the jobs and leases that are live, plus the
+//!   one job and the one lease the use case names, in whatever state they are
+//!   in, so the domain can answer for an id that has ended.
+
+use std::collections::HashMap;
+
+use super::context::App;
+use super::ports::{Clock, ProcessTable, Store, StoreError, StoreTx};
+use crate::domain::RestoreError;
+use crate::domain::ids::{JobId, LeaseId};
+use crate::domain::lane::Lane;
+use crate::domain::lease::Lease;
+use crate::domain::owner::{OwnerObservation, ProcessIdentity};
+use crate::domain::queue::{Queue, ReapTiming, Reaped};
+use crate::domain::time::Timestamp;
+
+/// The job and the lease a use case asks the queue about by id.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Scope {
+    pub(super) job: Option<JobId>,
+    pub(super) lease: Option<LeaseId>,
+}
+
+impl Scope {
+    pub(super) fn job(job: JobId) -> Self {
+        Self {
+            job: Some(job),
+            lease: None,
+        }
+    }
+
+    pub(super) fn lease(lease: LeaseId) -> Self {
+        Self {
+            job: None,
+            lease: Some(lease),
+        }
+    }
+}
+
+fn corrupt(error: RestoreError) -> StoreError {
+    StoreError::Corrupt(Box::new(error))
+}
+
+fn lease_id(lease: &Lease) -> LeaseId {
+    match lease {
+        Lease::Active(active) => active.id(),
+        Lease::Ended(ended) => ended.id(),
+    }
+}
+
+/// Builds the queue of one transaction from what the store holds.
+pub(super) fn load_queue(
+    tx: &dyn StoreTx,
+    lanes: Vec<Lane>,
+    scope: Scope,
+) -> Result<Queue, StoreError> {
+    let mut jobs = tx.live_jobs()?;
+    if let Some(id) = scope.job
+        && !jobs.iter().any(|job| job.id() == id)
+        && let Some(job) = tx.job(id)?
+    {
+        jobs.push(job);
+    }
+    let mut leases = tx.active_leases()?;
+    if let Some(id) = scope.lease
+        && !leases.iter().any(|lease| lease_id(lease) == id)
+        && let Some(lease) = tx.lease(id)?
+    {
+        leases.push(lease);
+    }
+    Queue::new(lanes, jobs, leases).map_err(corrupt)
+}
+
+/// Stores the jobs, ended leases and events a reap returned.
+fn record_reaped(tx: &mut dyn StoreTx, reaped: &Reaped) -> Result<(), StoreError> {
+    for job in &reaped.jobs {
+        tx.put_job(job)?;
+    }
+    for lease in &reaped.leases {
+        tx.put_lease(&Lease::Ended(lease.clone()))?;
+    }
+    for event in &reaped.events {
+        tx.append_event(event)?;
+    }
+    Ok(())
+}
+
+/// What a write needs to reclaim before it does its own work: the observations
+/// of steps 1 and 2, and the time they were made for.
+#[derive(Debug)]
+pub(super) struct Reclaim {
+    lanes: Vec<Lane>,
+    timing: ReapTiming,
+    observations: HashMap<ProcessIdentity, OwnerObservation>,
+    pub(super) now: Timestamp,
+}
+
+impl Reclaim {
+    /// Step 3: builds the queue, reaps it and stores what was reaped. Returns
+    /// the queue as it is after the reaping.
+    pub(super) fn apply(self, tx: &mut dyn StoreTx, scope: Scope) -> Result<Queue, StoreError> {
+        let mut queue = load_queue(tx, self.lanes, scope)?;
+        let reaped = queue.reap(self.now, &self.observations, self.timing);
+        record_reaped(tx, &reaped)?;
+        Ok(queue)
+    }
+
+    /// The same reaping without storing it, for a read transaction. Returns the
+    /// queue after the reaping and what was reaped.
+    pub(super) fn preview(self, tx: &dyn StoreTx) -> Result<(Queue, Reaped), StoreError> {
+        let mut queue = load_queue(tx, self.lanes, Scope::default())?;
+        let reaped = queue.reap(self.now, &self.observations, self.timing);
+        Ok((queue, reaped))
+    }
+}
+
+impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W> App<S, C, I, P, R, G, W> {
+    /// Steps 1 and 2: reads the processes that matter and observes them.
+    pub(super) async fn reclaimed(&self) -> Result<Reclaim, StoreError> {
+        let lanes = self.settings.lanes().to_vec();
+        let for_read = lanes.clone();
+        let owners = self
+            .ports
+            .store
+            .read(move |tx| Ok(load_queue(tx, for_read, Scope::default())?.owners_to_observe()))
+            .await?;
+        let observations = self.ports.processes.observe(&owners).await;
+        Ok(Reclaim {
+            lanes,
+            timing: self.settings.timing().reap_timing(),
+            observations,
+            now: self.ports.clock.now(),
+        })
+    }
+}

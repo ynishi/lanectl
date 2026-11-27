@@ -1,0 +1,23 @@
+---
+source: crates/lanectl/tests/e2e.rs
+expression: origin.stdout
+---
+defaults.class = build  (default)
+defaults.priority = 0  (default)
+lanes.local.capacity.build = 1  (default)
+lanes.local.kind = local  (default)
+recipes.cargo.class = build  (default)
+recipes.cargo.detect = ["Cargo.toml"]  (default)
+recipes.dotnet.class = build  (default)
+recipes.dotnet.detect = ["*.csproj", "*.fsproj"]  (default)
+recipes.gradle.class = build  (default)
+recipes.gradle.detect = ["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"]  (default)
+recipes.node.class = build  (default)
+recipes.node.detect = ["package.json"]  (default)
+timing.heartbeat_interval = 0.2s  (file)
+timing.heartbeat_within = 5s  (file)
+timing.poll_interval = 0.1s  (file)
+timing.signal_grace = 1s  (file)
+timing.store_busy_timeout = 5s  (file)
+timing.wait_timeout = 10s  (file)
+timing.waiter_stale_after = 5s  (file)

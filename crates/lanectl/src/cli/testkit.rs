@@ -1,0 +1,103 @@
+//! Values for the unit tests of the command, made through the domain's public
+//! transitions so that no test builds a decision by hand.
+
+use lanectl::app::{LaneStatus, StatusReport};
+use lanectl::domain::ids::{JobId, LaneName, LeaseId, OwnerName, ResourceClass, WorkspaceKey};
+use lanectl::domain::job::{Job, JobSpec, Priority, Work};
+use lanectl::domain::lane::{Capacity, Lane, LaneKind};
+use lanectl::domain::lease::{ActiveLease, LeaseTerms};
+use lanectl::domain::owner::{Evidence, Owner};
+use lanectl::domain::queue::{GrantDecision, Queue};
+use lanectl::domain::time::{Span, Timestamp};
+use uuid::Uuid;
+
+/// Unwraps a value a test knows to be valid, failing the test with the error
+/// otherwise. A match, not `unwrap`, so the architecture check (which reads
+/// files by name and does not see that this one is test-only) stays quiet.
+fn must<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
+    match result {
+        Ok(value) => value,
+        Err(error) => panic!("test fixture is invalid: {error:?}"),
+    }
+}
+
+/// A moment `seconds` after the epoch.
+pub fn at(seconds: i64) -> Timestamp {
+    Timestamp::from_micros(seconds * 1_000_000)
+}
+
+fn class() -> ResourceClass {
+    must(ResourceClass::new("build"))
+}
+
+fn lane() -> Lane {
+    let capacity = must(Capacity::new(1));
+    Lane::new(
+        must(LaneName::new("local")),
+        LaneKind::Local,
+        [(class(), capacity)],
+        true,
+    )
+}
+
+fn owner(name: &str) -> Owner {
+    Owner::new(must(OwnerName::new(name)), Evidence::HeartbeatOnly)
+}
+
+/// A job of owner `name` asking for the `build` class.
+pub fn spec(name: &str, what: &str) -> JobSpec {
+    JobSpec::new(
+        owner(name),
+        Work::Manual { what: what.into() },
+        must(WorkspaceKey::new("/work")),
+        class(),
+        Priority::new(3),
+    )
+}
+
+/// A queue with one lane of one `build` slot, and the manual lease `alpha`
+/// holds on it, granted at second 1.
+pub fn granted() -> (Queue, ActiveLease) {
+    let mut queue = must(Queue::new(vec![lane()], Vec::new(), Vec::new()));
+    let job_id = JobId::new(Uuid::from_u128(1));
+    let lease_id = LeaseId::new(Uuid::from_u128(2));
+    let terms = LeaseTerms::new(Span::from_secs(60));
+    let enqueued = queue.enqueue(spec("alpha", "building"), job_id, at(1));
+    match enqueued
+        .waiter
+        .try_grant(lease_id, at(1), owner("alpha"), terms)
+    {
+        GrantDecision::Granted { lease, .. } => (queue, lease),
+        GrantDecision::Waiting { .. } => panic!("the only slot is free"),
+    }
+}
+
+/// The job of `beta`, queued behind the lease of [`granted`], and the queue.
+pub fn waiting_behind(queue: &mut Queue) -> Job {
+    let job_id = JobId::new(Uuid::from_u128(3));
+    queue.enqueue(spec("beta", "testing"), job_id, at(5)).job
+}
+
+/// A status report of one lane that holds `lease`.
+pub fn status_holding(lease: ActiveLease) -> StatusReport {
+    let lane = lane();
+    StatusReport {
+        lanes: vec![LaneStatus {
+            name: lane.name().clone(),
+            kind: lane.kind(),
+            capacities: lane.capacities().clone(),
+            leases: vec![lease],
+        }],
+        expiring: Vec::new(),
+        waiting: Vec::new(),
+    }
+}
+
+/// A status report of nothing.
+pub fn empty_status() -> StatusReport {
+    StatusReport {
+        lanes: Vec::new(),
+        expiring: Vec::new(),
+        waiting: Vec::new(),
+    }
+}

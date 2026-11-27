@@ -1,0 +1,230 @@
+//! The isolation every end-to-end test runs in.
+//!
+//! One [`Sandbox`] is one temporary directory holding the settings file, the
+//! state directory and a home, and every variable lanectl reads points into it,
+//! so a test never touches the user's own settings or store and two tests never
+//! share a store. The settings file shortens every interval and deadline, so
+//! no test waits for real time.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use tempfile::TempDir;
+
+/// The settings file of a sandbox: short intervals, one `build` slot.
+const CONFIG: &str = "\
+[timing]
+heartbeat_interval = 0.2
+heartbeat_within = 5
+poll_interval = 0.1
+waiter_stale_after = 5
+wait_timeout = 10
+signal_grace = 1
+store_busy_timeout = 5
+";
+
+/// What one run of lanectl printed and returned.
+#[derive(Debug)]
+pub struct Ran {
+    /// The exit code.
+    pub code: i32,
+    /// Standard output.
+    pub stdout: String,
+    /// Standard error.
+    pub stderr: String,
+}
+
+/// A lanectl process that is killed when the guard is dropped, so a failed
+/// assertion does not leave one running.
+pub struct Guard(Option<Child>);
+
+impl Guard {
+    /// The process id of the running process.
+    pub fn id(&self) -> u32 {
+        self.0.as_ref().unwrap().id()
+    }
+
+    /// Waits for the process to end and returns what it printed and returned.
+    pub fn finish(mut self) -> Ran {
+        finish(self.0.take().unwrap())
+    }
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        if let Some(child) = self.0.as_mut() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+/// A temporary home, settings file and state directory for lanectl.
+pub struct Sandbox {
+    dir: TempDir,
+}
+
+impl Sandbox {
+    /// A sandbox with the short-interval settings file.
+    pub fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("config.toml"), CONFIG).unwrap();
+        fs::create_dir(dir.path().join("work")).unwrap();
+        Self { dir }
+    }
+
+    /// The sandbox's directory.
+    pub fn path(&self) -> &Path {
+        self.dir.path()
+    }
+
+    /// The directory lanectl runs in, with no marker file in it.
+    pub fn work_dir(&self) -> PathBuf {
+        self.path().join("work")
+    }
+
+    /// A lanectl command line with this sandbox's environment, not started.
+    pub fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_lanectl"));
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("LANECTL_") {
+                command.env_remove(name);
+            }
+        }
+        command
+            .args(args)
+            .current_dir(self.work_dir())
+            .env("LANECTL_CONFIG", self.path().join("config.toml"))
+            .env("LANECTL_STATE_DIR", self.path().join("state"))
+            .env("HOME", self.path().join("home"))
+            .env("XDG_CONFIG_HOME", self.path().join("xdg-config"))
+            .env("XDG_STATE_HOME", self.path().join("xdg-state"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command
+    }
+
+    /// Runs lanectl to its end and returns what it printed and returned.
+    pub fn lanectl(&self, args: &[&str]) -> Ran {
+        finish(self.command(args).spawn().unwrap())
+    }
+
+    /// Starts lanectl and returns at once; the process is killed when the
+    /// guard is dropped.
+    pub fn start(&self, args: &[&str]) -> Guard {
+        Guard(Some(self.command(args).spawn().unwrap()))
+    }
+
+    /// Takes a manual slot held for 10 minutes and returns the lease id.
+    pub fn hold(&self, owner: &str) -> String {
+        let ran = self.lanectl(&["acquire", "--owner", owner, "--ttl", "600", "holding"]);
+        assert_eq!(ran.code, 0, "{ran:?}");
+        ran.stdout.trim().to_owned()
+    }
+}
+
+/// Waits for `child` and returns its output; kills it after a minute, so a
+/// hang is a failure and not a stuck test run.
+pub fn finish(mut child: Child) -> Ran {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("lanectl did not end within a minute");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let output = child.wait_with_output().unwrap();
+    Ran {
+        code: output
+            .status
+            .code()
+            .unwrap_or_else(|| panic!("ended by a signal: {:?}", output.status)),
+        stdout: String::from_utf8(output.stdout).unwrap(),
+        stderr: String::from_utf8(output.stderr).unwrap(),
+    }
+}
+
+/// Calls `done` every 50 ms until it is true; panics after ten seconds.
+pub fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Replaces what changes from run to run: each distinct id by `[idN]` in order
+/// of appearance, a time by `[time]` and the digits after `_micros": ` by
+/// `[micros]`, so a snapshot holds only what the command decided.
+pub fn redact(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut ids: Vec<String> = Vec::new();
+    let mut out = String::new();
+    let mut at = 0;
+    while at < chars.len() {
+        if is_uuid_at(&chars, at) {
+            let id: String = chars[at..at + 36].iter().collect();
+            let number = match ids.iter().position(|known| *known == id) {
+                Some(position) => position + 1,
+                None => {
+                    ids.push(id);
+                    ids.len()
+                }
+            };
+            out.push_str(&format!("[id{number}]"));
+            at += 36;
+        } else if is_time_at(&chars, at) {
+            out.push_str("[time]");
+            at += 20;
+        } else {
+            out.push(chars[at]);
+            at += 1;
+        }
+    }
+    redact_micros(&out)
+}
+
+fn is_uuid_at(chars: &[char], at: usize) -> bool {
+    let Some(window) = chars.get(at..at + 36) else {
+        return false;
+    };
+    window.iter().enumerate().all(|(i, c)| match i {
+        8 | 13 | 18 | 23 => *c == '-',
+        _ => c.is_ascii_hexdigit(),
+    })
+}
+
+/// `YYYY-MM-DDTHH:MM:SSZ`.
+fn is_time_at(chars: &[char], at: usize) -> bool {
+    let Some(window) = chars.get(at..at + 20) else {
+        return false;
+    };
+    window.iter().enumerate().all(|(i, c)| match i {
+        4 | 7 => *c == '-',
+        10 => *c == 'T',
+        13 | 16 => *c == ':',
+        19 => *c == 'Z',
+        _ => c.is_ascii_digit(),
+    })
+}
+
+fn redact_micros(text: &str) -> String {
+    const KEY: &str = "_micros\": ";
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(found) = rest.find(KEY) {
+        let (head, tail) = rest.split_at(found + KEY.len());
+        out.push_str(head);
+        let digits = tail.chars().take_while(char::is_ascii_digit).count();
+        if digits > 0 {
+            out.push_str("[micros]");
+        }
+        rest = &tail[digits..];
+    }
+    out.push_str(rest);
+    out
+}
