@@ -1,0 +1,16 @@
+[package]
+name = "lanectl-core"
+description = "Core (SDK) of lanectl: Build/Test lane manager for local coding agents"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+readme.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+arch-lint.workspace = true

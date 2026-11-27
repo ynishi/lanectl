@@ -1,0 +1,17 @@
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+authors = ["Yutaka Nishimura <ytk.nishimura@gmail.com>"]
+repository = "https://github.com/ynishi/lanectl"
+homepage = "https://github.com/ynishi/lanectl"
+documentation = "https://docs.rs/lanectl"
+readme = "README.md"
+
+[workspace.dependencies]
+lanectl-core = { path = "crates/lanectl-core", version = "0.1.0" }
+arch-lint = "0.11"
