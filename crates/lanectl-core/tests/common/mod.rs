@@ -9,6 +9,7 @@
 //!   FixedIds            ids that count up
 //!   ScriptedProcessTable  answers set by the test, with a listing and where processes work;
 //!                         observations and the listing can be held at a gate
+//!   Recorder            the notes a call says while it waits, kept for the test to read
 //!   ScriptedProbe       readings of disk, memory and swap set by the test, failures, and a count of
 //!                         what was read
 //!   ScriptedRunner      children that end as scripted; records signals and kills
@@ -31,6 +32,7 @@ pub mod clock;
 pub mod harness;
 pub mod ids;
 pub mod listing;
+pub mod notices;
 pub mod probe;
 pub mod process;
 pub mod runner;
@@ -46,6 +48,7 @@ pub use harness::{
     EARLIER, Harness, START, acquire_request, leave_waiting, owner, run_request, secs, settings,
     settings_with_capacity,
 };
+pub use notices::Recorder;
 pub use runner::{ChildScript, StartFailure, killed, signaled};
 pub use store::Failure;
 pub use view::{active, ended, event_kinds, the_job, the_lease};

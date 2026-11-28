@@ -102,6 +102,7 @@ use super::context::App;
 use super::error::GuardError;
 use super::ports::{Clock, ProcessStopper, ProcessTable, Store, StoreError, StoreTx};
 use super::reclaim::Scope;
+use super::settings::Settings;
 use crate::domain::guard::{
     Answered, Class, Classified, CommandSummary, GuardPolicy, LeaseLoad, Observation, ProcessSeen,
     Sighting, Standing, Step, StopKind, StopOutcome, Subject, Verdict, classify_all, judge,
@@ -110,6 +111,18 @@ use crate::domain::guard::{
 use crate::domain::ids::WorkspaceKey;
 use crate::domain::owner::ProcessIdentity;
 use crate::domain::time::Timestamp;
+
+/// Classifies one listing of the process table the way the settings say: the
+/// one place the recipes and the exempt ancestors are given to
+/// [`classify_all`], whoever reads the listing (the guard, `clean`, the
+/// nesting of `run`).
+pub(super) fn classify_listing(settings: &Settings, processes: &[ProcessSeen]) -> Classified {
+    classify_all(
+        processes,
+        settings.recipes(),
+        settings.guard().exempt_ancestors(),
+    )
+}
 
 /// What round 1 reads for the guard.
 struct Known {
@@ -332,11 +345,7 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K: ProcessStopper>
                 return self.table_unreadable(live, reclaim.now, policy).await;
             }
         };
-        let classified = classify_all(
-            &processes,
-            self.settings.recipes(),
-            self.settings.guard().exempt_ancestors(),
-        );
+        let classified = classify_listing(&self.settings, &processes);
         let locations = self
             .ports
             .processes

@@ -243,6 +243,7 @@ struct TimingDto {
     daemon_tick: Option<Seconds>,
     guard_tick: Option<Seconds>,
     probe_timeout: Option<Seconds>,
+    wait_notice_every: Option<Seconds>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -586,6 +587,7 @@ fn timing(dto: TimingDto) -> Result<PartialTiming, ValueError> {
         (TimingKey::DaemonTick, dto.daemon_tick),
         (TimingKey::GuardTick, dto.guard_tick),
         (TimingKey::ProbeTimeout, dto.probe_timeout),
+        (TimingKey::WaitNoticeEvery, dto.wait_notice_every),
     ];
     for (key, seconds) in written {
         *key.slot(&mut timing) = span(key.key(), seconds)?;

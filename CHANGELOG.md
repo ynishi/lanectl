@@ -46,3 +46,22 @@ and this project adheres to
 - `[[cleanup.sweeps]]`: a tool for what belongs to no workspace, run only while
   no build runs anywhere and every known workspace could be held;
   `cleanup.sweep_budget`.
+- A wait says why on stderr: when `run` or `acquire --wait` begins to wait,
+  when the reason or the holders change, and every `timing.wait_notice_every`
+  seconds (60 by default) while nothing changes. A slot that comes after a wait
+  says `got a slot after <time>`; one that was free at once says nothing. A
+  wait that ran out says where the job stood. The job's record gets a `job_waiting` event when the kind of
+  reason changes.
+- A `run` called from inside the slot of a lease of the same class takes no
+  slot of its own and records no job: its command runs in the slot above it.
+  A lease of another class in between is passed over; a cleaning nearer than
+  the lease it wants keeps it waiting for a slot of its own.
+- Exit code 3 from `run` and `acquire` (with or without `--wait`): no slot can
+  come by waiting, because no lane runs the class or every lane that does is
+  off. The job is cancelled at once with the reason `unservable`.
+
+### Changed
+
+- `acquire` without `--wait` exits 3 instead of 2, and says `unservable` in
+  JSON instead of `busy`, when no lane runs the class or every such lane is off.
+  2 stays for a slot that is not free now.

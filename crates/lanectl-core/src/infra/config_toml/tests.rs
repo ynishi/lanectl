@@ -82,6 +82,7 @@ fn expected_full() -> PartialSettings {
             daemon_tick: None,
             guard_tick: None,
             probe_timeout: None,
+            wait_notice_every: None,
         },
         ..PartialSettings::default()
     };

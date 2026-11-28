@@ -4,17 +4,18 @@
 //!   Event ──EventRow::from_event──> (job_id, at, kind, detail) ──> INSERT (seq is assigned)
 //! ```
 //!
-//! `kind` names the variant (`job_queued`, `lease_granted`, `job_finished`,
-//! `lease_expired`, `job_cancelled`, `waiter_dropped`). `detail` is NULL for
-//! the first two, the job-end document for `job_finished`, and the reason's
-//! tag for the other three.
+//! `kind` names the variant (`job_queued`, `job_waiting`, `lease_granted`,
+//! `job_finished`, `lease_expired`, `job_cancelled`, `waiter_dropped`).
+//! `detail` is NULL for `job_queued` and `lease_granted`, the job-end document
+//! for `job_finished`, the reason document (`{"reason", "ahead"}`) for
+//! `job_waiting`, and the reason's tag for the other three.
 //!
 //! # Invariants
 //!
 //! - Rows are only inserted; the table's triggers refuse an update or a
 //!   delete, and `seq` gives the order they were appended in.
 
-use super::codes::{JobEndDto, RowError, Tag, time, to_json};
+use super::codes::{JobEndDto, JobWaitingDto, RowError, Tag, time, to_json};
 use crate::domain::event::Event;
 
 /// One row of `events` without its sequence number.
@@ -31,6 +32,10 @@ impl EventRow {
     pub(super) fn from_event(event: &Event) -> Result<Self, RowError> {
         let (kind, detail) = match event {
             Event::JobQueued { .. } => ("job_queued", None),
+            Event::JobWaiting { waiting, .. } => (
+                "job_waiting",
+                Some(to_json(&JobWaitingDto::from_domain(waiting), "detail")?),
+            ),
             Event::LeaseGranted { .. } => ("lease_granted", None),
             Event::JobFinished { end, .. } => (
                 "job_finished",
@@ -54,7 +59,9 @@ impl EventRow {
 /// Reading events back, which only the tests do: no port reads them.
 #[cfg(test)]
 pub(super) mod read {
-    use super::super::codes::{self, JobEndDto, RowError, Tag, from_json, timestamp};
+    use super::super::codes::{
+        self, JobEndDto, JobWaitingDto, RowError, Tag, from_json, timestamp,
+    };
     use crate::domain::event::Event;
     use crate::domain::ids::JobId;
 
@@ -75,6 +82,11 @@ pub(super) mod read {
         };
         Ok(match kind {
             "job_queued" => Event::JobQueued { job, at },
+            "job_waiting" => Event::JobWaiting {
+                job,
+                at,
+                waiting: from_json::<JobWaitingDto>(detail()?, "detail")?.into_domain("detail")?,
+            },
             "lease_granted" => Event::LeaseGranted { job, at },
             "job_finished" => Event::JobFinished {
                 job,

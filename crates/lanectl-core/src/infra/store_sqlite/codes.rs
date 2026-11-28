@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::domain::RestoreError;
+use crate::domain::event::JobWaiting;
 use crate::domain::guard::SightingEnd;
 use crate::domain::ids::InvalidName;
 use crate::domain::job::{
@@ -27,6 +28,7 @@ use crate::domain::job::{
 };
 use crate::domain::lease::LeaseExpiry;
 use crate::domain::owner::{Evidence, ProcessIdentity};
+use crate::domain::queue::WaitKind;
 use crate::domain::time::{Span, Timestamp};
 
 /// Why a stored row does not map to a domain value.
@@ -137,6 +139,14 @@ tags!(CancelReason {
     CancelReason::Signal(Signal::Interrupt) => "signal_interrupt",
     CancelReason::Signal(Signal::Terminate) => "signal_terminate",
     CancelReason::Signal(Signal::Hangup) => "signal_hangup",
+    CancelReason::Unservable => "unservable",
+});
+tags!(WaitKind {
+    WaitKind::NoFreeSlot => "no_free_slot",
+    WaitKind::BehindOthers => "behind_others",
+    WaitKind::NoCapableLane => "no_capable_lane",
+    WaitKind::LaneOff => "lane_off",
+    WaitKind::WorkspaceBeingCleaned => "workspace_being_cleaned",
 });
 tags!(WaiterExpiry {
     WaiterExpiry::OwnerGone => "owner_gone",
@@ -336,6 +346,32 @@ impl JobEndDto {
                 SpawnFailureDto::Other => SpawnFailure::Other,
             })),
             Self::Released { result } => JobEnd::Released { result },
+        })
+    }
+}
+
+/// Why a job waited, as a document: the kind's tag and how many were ahead.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct JobWaitingDto {
+    reason: String,
+    ahead: u64,
+}
+
+impl JobWaitingDto {
+    pub(super) fn from_domain(waiting: &JobWaiting) -> Self {
+        Self {
+            reason: waiting.kind.tag().to_owned(),
+            ahead: u64::try_from(waiting.ahead).unwrap_or(u64::MAX),
+        }
+    }
+
+    /// The value a stored document holds; only the tests read events back.
+    #[cfg(test)]
+    pub(super) fn into_domain(self, column: &'static str) -> Result<JobWaiting, RowError> {
+        Ok(JobWaiting {
+            kind: WaitKind::from_tag(column, &self.reason)?,
+            ahead: usize::try_from(self.ahead).map_err(|_| RowError::Range { column })?,
         })
     }
 }

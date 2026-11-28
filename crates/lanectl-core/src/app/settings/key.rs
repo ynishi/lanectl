@@ -56,11 +56,13 @@ pub enum TimingKey {
     GuardTick,
     /// See [`Timing::probe_timeout`].
     ProbeTimeout,
+    /// See [`Timing::wait_notice_every`].
+    WaitNoticeEvery,
 }
 
 impl TimingKey {
     /// Every timing key, in the order of the fields of [`Timing`].
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::HeartbeatInterval,
         Self::HeartbeatWithin,
         Self::PollInterval,
@@ -71,6 +73,7 @@ impl TimingKey {
         Self::DaemonTick,
         Self::GuardTick,
         Self::ProbeTimeout,
+        Self::WaitNoticeEvery,
     ];
 
     /// The key as the user sees it, such as `timing.heartbeat_interval`.
@@ -86,6 +89,7 @@ impl TimingKey {
             Self::DaemonTick => "timing.daemon_tick",
             Self::GuardTick => "timing.guard_tick",
             Self::ProbeTimeout => "timing.probe_timeout",
+            Self::WaitNoticeEvery => "timing.wait_notice_every",
         }
     }
 
@@ -102,6 +106,7 @@ impl TimingKey {
             Self::DaemonTick => timing.daemon_tick,
             Self::GuardTick => timing.guard_tick,
             Self::ProbeTimeout => timing.probe_timeout,
+            Self::WaitNoticeEvery => timing.wait_notice_every,
         }
     }
 
@@ -118,6 +123,7 @@ impl TimingKey {
             Self::DaemonTick => &mut timing.daemon_tick,
             Self::GuardTick => &mut timing.guard_tick,
             Self::ProbeTimeout => &mut timing.probe_timeout,
+            Self::WaitNoticeEvery => &mut timing.wait_notice_every,
         }
     }
 
@@ -134,6 +140,7 @@ impl TimingKey {
             Self::DaemonTick => timing.daemon_tick,
             Self::GuardTick => timing.guard_tick,
             Self::ProbeTimeout => timing.probe_timeout,
+            Self::WaitNoticeEvery => timing.wait_notice_every,
         }
     }
 
@@ -150,6 +157,7 @@ impl TimingKey {
             Self::DaemonTick => &mut timing.daemon_tick,
             Self::GuardTick => &mut timing.guard_tick,
             Self::ProbeTimeout => &mut timing.probe_timeout,
+            Self::WaitNoticeEvery => &mut timing.wait_notice_every,
         }
     }
 }

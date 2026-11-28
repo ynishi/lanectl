@@ -10,12 +10,17 @@
 //!                                         --ttl  ─ heartbeats alone, due within the ttl
 //!           ─ no waiting:  one write: reclaim ─> enqueue ─> try_grant
 //!                              Granted ──> AcquireReport::Granted
-//!                              Waiting ──> cancel(NoWait) in the same write ──> AcquireReport::Busy
-//!           ─ waiting:     as `run` (see `waiting`) ──> Granted | Cancelled | WaiterGone
+//!                              Waiting, outlook Never ──> cancel(Unservable) in the same write ──> AcquireReport::Unservable
+//!                              Waiting, outlook MayEnd ─> cancel(NoWait) in the same write ──> AcquireReport::Busy
+//!           ─ waiting:     as `run` (see `waiting`; says why it waits) ──> Granted | Cancelled | Unservable | WaiterGone
 //! ```
 //!
 //! # Invariants
 //!
+//! - A call whose wait cannot end by waiting is [`AcquireReport::Unservable`]
+//!   whether it waits or not; [`AcquireReport::Busy`] is only a slot that is
+//!   not free now.
+//! - `acquire(request)` is `acquire_with(request, &Silent)`.
 //! - Every call queues a new job and, when it is granted, makes a new lease.
 //!   Two calls with one owner name hold two leases; the lease id, not the name,
 //!   is how the slot is given back.
@@ -33,7 +38,9 @@ use std::path::PathBuf;
 
 use super::context::App;
 use super::error::AcquireError;
-use super::ports::{Clock, IdSource, ProcessTable, Signals, Store, WorkspaceInspector};
+use super::ports::{
+    Clock, IdSource, ProcessTable, Signals, Silent, Store, WaitNotices, WorkspaceInspector,
+};
 use super::report::AcquireReport;
 use super::waiting::{Entered, Entry, Waited};
 use crate::domain::ids::{OwnerName, RecipeName, ResourceClass};
@@ -99,13 +106,28 @@ where
     G: Signals,
     W: WorkspaceInspector,
 {
-    /// Takes a slot for work the caller runs itself.
+    /// Takes a slot for work the caller runs itself, saying nothing while it
+    /// waits. [`acquire_with`](Self::acquire_with) with [`Silent`].
+    ///
+    /// # Errors
+    ///
+    /// As [`acquire_with`](Self::acquire_with).
+    pub async fn acquire(&self, request: AcquireRequest) -> Result<AcquireReport, AcquireError> {
+        self.acquire_with(request, &Silent).await
+    }
+
+    /// Takes a slot for work the caller runs itself; says to `notices` why it
+    /// waits.
     ///
     /// # Errors
     ///
     /// [`AcquireError`] when the workspace or recipes are wrong, when the
     /// process named by `--pid` cannot be identified, or when the store fails.
-    pub async fn acquire(&self, request: AcquireRequest) -> Result<AcquireReport, AcquireError> {
+    pub async fn acquire_with(
+        &self,
+        request: AcquireRequest,
+        notices: &dyn WaitNotices,
+    ) -> Result<AcquireReport, AcquireError> {
         let deadline = self.acquire_deadline(request.wait);
         let (holder, terms) = self.holder_of(&request.owner, request.holder).await?;
         let located = self
@@ -133,11 +155,12 @@ where
         match deadline {
             None => self.acquire_without_waiting(&entry).await,
             Some(deadline) => {
-                let first = self.enter_line(&entry).await?;
-                let waited = self.wait_in_line(&entry, first, deadline).await?;
+                let first = self.enter_line(&entry, notices).await?;
+                let waited = self.wait_in_line(&entry, first, deadline, notices).await?;
                 Ok(match waited {
                     Waited::Granted(lease) => AcquireReport::Granted { lease: lease.id() },
-                    Waited::Cancelled(end) => AcquireReport::Cancelled(end),
+                    Waited::Cancelled { end, last } => AcquireReport::Cancelled { end, last },
+                    Waited::Unservable(position) => AcquireReport::Unservable(position),
                     Waited::Gone(gone) => AcquireReport::WaiterGone(gone),
                 })
             }
@@ -160,6 +183,7 @@ where
         Ok(match self.enter_or_refuse(entry).await? {
             Entered::Granted(lease) => AcquireReport::Granted { lease: lease.id() },
             Entered::Refused { ahead, reason } => AcquireReport::Busy { ahead, reason },
+            Entered::Unservable(position) => AcquireReport::Unservable(position),
         })
     }
 

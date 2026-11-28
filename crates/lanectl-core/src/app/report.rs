@@ -8,12 +8,14 @@
 //! ```text
 //!   run     Ran(ChildExit)               the command ran and ended
 //!           NotStarted { .., source }    the command could not be started
-//!           Cancelled(WaitEnd)           stopped waiting: timeout or signal
+//!           Cancelled { end, last }      stopped waiting: timeout or signal, and where it stood last
+//!           Unservable(position)         no slot can come by waiting; it did not wait
 //!           WaiterGone(WaiterGone)       the wait was removed by someone else
 //!           ChildUntracked(Untracked)    the child was stopped because it could not be recorded
 //!
 //!   acquire Granted { lease }            a slot is held; give the id back with `release`
-//!           Busy { ahead, reason }       no slot, and the caller did not want to wait
+//!           Busy { ahead, reason }       no slot now, and the caller did not want to wait
+//!           Unservable(position)         no slot can come by waiting (a call that waits or not)
 //!           Cancelled / WaiterGone       as for run
 //! ```
 //!
@@ -22,6 +24,11 @@
 //! - [`WaitEnd`] has no variant for "did not want to wait": that refusal is
 //!   [`AcquireReport::Busy`], which only a call that was not allowed to wait
 //!   can produce.
+//! - [`AcquireReport::Busy`] never carries a reason that waiting cannot
+//!   change: such a call is [`AcquireReport::Unservable`], whether it waits or
+//!   not (see [`WaitReason::outlook`]). The one place that decides this is the
+//!   placement of the call (`waiting`), so the type does not forbid a `Busy`
+//!   with such a reason; a test does.
 //! - A wait that another process dropped is [`WaiterGone`], whatever stopped the
 //!   caller first; the dropped state is never replaced by a cancellation.
 
@@ -29,7 +36,7 @@ use super::ports::{IdentifyError, RunnerError, StoreError};
 use crate::domain::ids::LeaseId;
 use crate::domain::job::{ChildExit, Signal, SpawnFailure, WaiterExpiry};
 use crate::domain::lease::LeaseEnd;
-use crate::domain::queue::WaitReason;
+use crate::domain::queue::{LinePosition, WaitReason};
 
 /// Why a caller stopped waiting for a slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,7 +83,15 @@ pub enum RunReport {
         source: RunnerError,
     },
     /// The caller stopped waiting before a slot was free.
-    Cancelled(WaitEnd),
+    Cancelled {
+        /// Why it stopped.
+        end: WaitEnd,
+        /// Where it stood at its last poll.
+        last: LinePosition,
+    },
+    /// No slot can come by waiting, so the caller was taken out of the line at
+    /// once: this is where it stood.
+    Unservable(LinePosition),
     /// The caller's place in the line was gone.
     WaiterGone(WaiterGone),
     /// The child was stopped because lanectl could not record it.
@@ -99,7 +114,15 @@ pub enum AcquireReport {
         reason: WaitReason,
     },
     /// The caller stopped waiting before a slot was free.
-    Cancelled(WaitEnd),
+    Cancelled {
+        /// Why it stopped.
+        end: WaitEnd,
+        /// Where it stood at its last poll.
+        last: LinePosition,
+    },
+    /// No slot can come by waiting, so the caller was taken out of the line at
+    /// once: this is where it stood.
+    Unservable(LinePosition),
     /// The caller's place in the line was gone.
     WaiterGone(WaiterGone),
 }

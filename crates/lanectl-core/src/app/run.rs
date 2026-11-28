@@ -3,9 +3,13 @@
 //!
 //! ```text
 //!   run ─ locate the workspace, resolve the recipes (class, environment)
-//!       ─ read this process, build the job and the lease it will hold
-//!       ─ enter the line ──────────────────────── (see `waiting`)
-//!             │ Granted                  │ Cancelled / Gone ──> RunReport::Cancelled / WaiterGone
+//!       ─ read this process, and whether it is inside the slot of another ── (see `nested`)
+//!             │ Inside ──> run the command there, no job, no record ──> RunReport::Ran(exit)
+//!             │ Unknown ─> say so, go on as Outside
+//!             ▼ Outside
+//!       ─ build the job and the lease it will hold
+//!       ─ enter the line ──────────────────────── (see `waiting`; says why it waits to the notices)
+//!             │ Granted     │ Cancelled / Unservable / Gone ──> RunReport::Cancelled / Unservable / WaiterGone
 //!             ▼
 //!       ─ run the child, record it, watch it ──── (see `run_child`)
 //!             ▼
@@ -16,6 +20,11 @@
 //!
 //! - The deadline of the wait is made from the clock's reading at the start of
 //!   the call, so the time spent locating the workspace counts.
+//! - Whether the call is inside the slot of another is read once, before the
+//!   job is made, and only through [`Nesting::of`]; `run` matches on the
+//!   answer and decides nothing from the process table or the queue itself.
+//! - `run(request)` is `run_with(request, &Silent)`: the same call that says
+//!   nothing, so what it returns and records is what it always was.
 //! - The holder of the lease is the job's own owner: this process, or a
 //!   heartbeat alone when the process cannot be read. The child is added to the
 //!   holder's evidence once it exists, so the slot stays held while the child
@@ -30,10 +39,12 @@ use std::path::PathBuf;
 use super::context::App;
 use super::error::RunError;
 use super::ports::{
-    Clock, IdSource, ProcessTable, Runner, Signals, Store, WorkspaceInspector, WorkspaceLocation,
+    Clock, IdSource, ProcessTable, Runner, Signals, Silent, Store, WaitNote, WaitNotices,
+    WorkspaceInspector, WorkspaceLocation,
 };
 use super::report::RunReport;
 use super::waiting::{Entry, Waited};
+use crate::domain::guard::Nesting;
 use crate::domain::ids::{EnvName, OwnerName, RecipeName, ResourceClass};
 use crate::domain::job::{CommandLine, JobSpec, Priority, Work};
 use crate::domain::lease::LeaseTerms;
@@ -77,13 +88,30 @@ where
     G: Signals,
     W: WorkspaceInspector,
 {
-    /// Takes a slot, runs the command in it and gives the slot back.
+    /// Takes a slot, runs the command in it and gives the slot back, saying
+    /// nothing while it waits. [`run_with`](Self::run_with) with
+    /// [`Silent`].
+    ///
+    /// # Errors
+    ///
+    /// As [`run_with`](Self::run_with).
+    pub async fn run(&self, request: RunRequest) -> Result<RunReport, RunError> {
+        self.run_with(request, &Silent).await
+    }
+
+    /// Takes a slot, runs the command in it and gives the slot back; says to
+    /// `notices` why it waits, and when it runs inside the slot of another
+    /// instead of taking one.
     ///
     /// # Errors
     ///
     /// [`RunError`] for a failure of lanectl before the command started, or
     /// when the end of the command could not be learned.
-    pub async fn run(&self, request: RunRequest) -> Result<RunReport, RunError> {
+    pub async fn run_with(
+        &self,
+        request: RunRequest,
+        notices: &dyn WaitNotices,
+    ) -> Result<RunReport, RunError> {
         let timing = *self.settings.timing();
         let deadline = self
             .ports
@@ -102,6 +130,25 @@ where
             self.settings.default_class(),
         )?;
         let own = self.own_process().await;
+        match self.nesting(own, &resolved.class).await? {
+            Nesting::Inside { lease, holder } => {
+                notices.say(&WaitNote::Nested { lease, holder });
+                let launch = Launch {
+                    command: request.command,
+                    location: located.location,
+                    env: resolved.env,
+                };
+                return self.run_nested(&launch).await;
+            }
+            Nesting::Unknown(why) => {
+                tracing::warn!(
+                    ?why,
+                    "it is not known whether this run is inside a slot; it takes a place in the line"
+                );
+                notices.say(&WaitNote::NestingUnknown(why));
+            }
+            Nesting::Outside => {}
+        }
         let owner = Owner::new(request.owner, own.evidence());
         let priority = request.priority.unwrap_or(self.settings.default_priority());
         let entry = Entry {
@@ -122,10 +169,11 @@ where
             location: located.location,
             env: resolved.env,
         };
-        let first = self.enter_line(&entry).await?;
-        match self.wait_in_line(&entry, first, deadline).await? {
+        let first = self.enter_line(&entry, notices).await?;
+        match self.wait_in_line(&entry, first, deadline, notices).await? {
             Waited::Granted(lease) => self.run_in_slot(lease.id(), &launch, own).await,
-            Waited::Cancelled(end) => Ok(RunReport::Cancelled(end)),
+            Waited::Cancelled { end, last } => Ok(RunReport::Cancelled { end, last }),
+            Waited::Unservable(position) => Ok(RunReport::Unservable(position)),
             Waited::Gone(gone) => Ok(RunReport::WaiterGone(gone)),
         }
     }

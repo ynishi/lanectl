@@ -64,6 +64,7 @@ pub fn event_kinds(store: &MemoryStore) -> Vec<&'static str> {
             Event::LeaseExpired { .. } => "expired",
             Event::JobCancelled { .. } => "cancelled",
             Event::WaiterDropped { .. } => "dropped",
+            Event::JobWaiting { .. } => "waiting",
         })
         .collect()
 }

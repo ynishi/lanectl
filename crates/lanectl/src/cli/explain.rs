@@ -19,10 +19,11 @@ use lanectl::app::{
 use lanectl::domain::cleanup::CleanMode;
 use lanectl::domain::job::WaiterExpiry;
 use lanectl::domain::lease::LeaseEnd;
-use lanectl::domain::queue::{HeartbeatDecision, ReleaseDecision};
+use lanectl::domain::queue::{HeartbeatDecision, LinePosition, ReleaseDecision};
 
 use super::error::chain;
 use super::exit::{CliOutcome, DaemonOutcome};
+use super::notices::position_text;
 use super::text::{lease_expiry_text, wait_reason_text};
 
 /// The lines for stderr, each ending with a newline; empty when there is
@@ -58,7 +59,8 @@ fn run_message(report: &RunReport) -> Option<String> {
             "the command could not be started: {}",
             chain(source)
         )),
-        RunReport::Cancelled(end) => Some(wait_end_message(*end)),
+        RunReport::Cancelled { end, last } => Some(wait_end_message(*end, last)),
+        RunReport::Unservable(position) => Some(unservable_message(position)),
         RunReport::WaiterGone(gone) => Some(gone_message(*gone)),
         RunReport::ChildUntracked(untracked) => Some(format!(
             "the command was stopped because it could not be recorded: {}",
@@ -74,7 +76,8 @@ fn acquire_message(report: &AcquireReport) -> Option<String> {
             "no slot is free: {}; {ahead} ahead",
             wait_reason_text(reason)
         )),
-        AcquireReport::Cancelled(end) => Some(wait_end_message(*end)),
+        AcquireReport::Unservable(position) => Some(unservable_message(position)),
+        AcquireReport::Cancelled { end, last } => Some(wait_end_message(*end, last)),
         AcquireReport::WaiterGone(gone) => Some(gone_message(*gone)),
     }
 }
@@ -132,16 +135,26 @@ fn daemon_message(outcome: &DaemonOutcome) -> Option<String> {
     }
 }
 
-fn wait_end_message(end: WaitEnd) -> String {
+/// Why a wait ended, and where the job stood when it did.
+fn wait_end_message(end: WaitEnd, last: &LinePosition) -> String {
+    let position = position_text(last);
     match end {
-        WaitEnd::Timeout => "gave up waiting for a slot: the wait timed out".to_owned(),
-        WaitEnd::Signal(signal) => {
-            format!(
-                "stopped waiting for a slot: received {}",
-                signal_name(signal)
-            )
+        WaitEnd::Timeout => {
+            format!("gave up waiting for a slot: the wait timed out: {position}")
         }
+        WaitEnd::Signal(signal) => format!(
+            "stopped waiting for a slot: received {}: {position}",
+            signal_name(signal)
+        ),
     }
+}
+
+/// A slot that waiting cannot give: the reason only, as there is no line.
+fn unservable_message(position: &LinePosition) -> String {
+    format!(
+        "no slot can be had by waiting: {}",
+        wait_reason_text(&position.reason)
+    )
 }
 
 fn gone_message(gone: WaiterGone) -> String {
@@ -269,19 +282,53 @@ mod tests {
     fn a_refused_slot_says_why_and_how_many_are_ahead() {
         let busy = AcquireReport::Busy {
             ahead: 1,
-            reason: WaitReason::NoCapableLane,
+            reason: WaitReason::BehindOthers,
         };
         assert_eq!(
             stderr_text(&CliOutcome::Acquire(busy)),
-            "lanectl: no slot is free: no lane runs this class; 1 ahead\n"
+            "lanectl: no slot is free: free slots are taken by the jobs ahead; 1 ahead\n"
         );
     }
 
     #[test]
-    fn a_wait_that_ended_names_its_cause() {
-        let timeout = CliOutcome::Acquire(AcquireReport::Cancelled(WaitEnd::Timeout));
-        assert!(stderr_text(&timeout).contains("timed out"));
-        let signal = CliOutcome::Run(RunReport::Cancelled(WaitEnd::Signal(Signal::Terminate)));
-        assert!(stderr_text(&signal).contains("SIGTERM"));
+    fn a_wait_that_ended_names_its_cause_and_where_it_stood() {
+        let last = LinePosition::new(
+            1,
+            WaitReason::NoFreeSlot {
+                holders: vec![lanectl::domain::ids::OwnerName::new("agent-b").unwrap()],
+            },
+        );
+        let timeout = CliOutcome::Acquire(AcquireReport::Cancelled {
+            end: WaitEnd::Timeout,
+            last: last.clone(),
+        });
+        assert_eq!(
+            stderr_text(&timeout),
+            "lanectl: gave up waiting for a slot: the wait timed out: every slot is held (by agent-b); 1 ahead\n"
+        );
+        let signal = CliOutcome::Run(RunReport::Cancelled {
+            end: WaitEnd::Signal(Signal::Terminate),
+            last,
+        });
+        let text = stderr_text(&signal);
+        assert!(text.contains("SIGTERM"), "{text}");
+        assert!(
+            text.contains("every slot is held (by agent-b); 1 ahead"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_slot_that_waiting_cannot_give_says_why_for_run_and_acquire() {
+        let position = LinePosition::new(0, WaitReason::NoCapableLane);
+        let expected = "lanectl: no slot can be had by waiting: no lane runs this class\n";
+        assert_eq!(
+            stderr_text(&CliOutcome::Run(RunReport::Unservable(position.clone()))),
+            expected
+        );
+        assert_eq!(
+            stderr_text(&CliOutcome::Acquire(AcquireReport::Unservable(position))),
+            expected
+        );
     }
 }

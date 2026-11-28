@@ -104,6 +104,11 @@ in time and the command did not run (see `lanectl status`, try again later).
 Read `lanectl --help` once before the first use.
 ```
 
+## Limitations
+
+When `lanectl run` itself is killed with SIGKILL, its child is left running and
+is a stray for the guard. The crate documentation lists the rest.
+
 ## Crates
 
 | crate | role |

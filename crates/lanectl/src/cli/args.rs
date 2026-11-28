@@ -69,9 +69,11 @@ For a coding agent:
       lanectl run -- cargo test --workspace
 
   It waits for a slot, runs the command and gives the slot back. The output and
-  the exit code are the command's own. 124 means the wait for a slot ran out
+  the exit code are the command's own. While it waits, stderr says why, so a
+  quiet command is not a stuck one. 124 means the wait for a slot ran out
   and the command did not run: `lanectl status` shows who holds the slot; try
-  again later. 125 means lanectl itself failed: read its message, do not retry
+  again later. 3 means no slot can come by waiting (no lane runs the class):
+  do not retry, change the class. 125 means lanectl itself failed: read its message, do not retry
   blindly.
 
   When the work is not one command (a server, several steps), hold the slot
@@ -134,6 +136,7 @@ The settings file:
       [timing]
       wait_timeout = 600                  # seconds
       probe_timeout = 10                  # seconds the daemon waits for one read of disk, memory or swap
+      wait_notice_every = 60              # seconds between \"still waiting\" lines of a wait that has nothing new to say
 
       [recipes.cargo]                     # applies where Cargo.toml is found
       env = { CARGO_BUILD_JOBS = \"4\" }    # added to the command `run` starts
@@ -238,7 +241,8 @@ The environment:
 /// A slot on a lane is taken before heavy work starts and given back when it
 /// ends, so builds and test runs of several agents wait their turn instead of
 /// competing. Exit codes: 0 success; 1 a lease could not be released or
-/// renewed; 2 `acquire` found no free slot; 124 the wait for a slot ran out; 125
+/// renewed; 2 `acquire` found no free slot; 3 no slot can come by waiting
+/// (no lane runs the class, or every lane that does is off); 124 the wait for a slot ran out; 125
 /// lanectl itself failed; 126 and 127 the command could not be started; 128+n
 /// ended by signal n; otherwise the code of the command run by `run`.
 #[derive(Debug, Parser)]
@@ -261,12 +265,41 @@ pub enum Command {
     ///
     /// Waits in line when no slot is free. The command's own output goes to
     /// this process's stdout and stderr.
+    ///
+    /// While it waits, stderr says why, one `lanectl: ...` line at a time: when
+    /// the wait begins, when the reason changes or another job takes the slot,
+    /// and every `timing.wait_notice_every` seconds (60 by default) while
+    /// nothing changes; a slot that came after a wait says `got a slot after`
+    /// and how long it took, and one that was free at once says nothing. The
+    /// wait ends after `--wait-timeout` seconds
+    /// (`timing.wait_timeout` by default); the command does not run then.
+    ///
+    /// Called from inside a command that `lanectl run` or `acquire --pid`
+    /// started, for a slot of the same class, it takes no slot of its own: the
+    /// command runs in the slot above it, and one line on stderr says so.
+    ///
+    /// Exit codes: the command's own; 124 the wait ran out; 3 no slot can come
+    /// by waiting, because no lane runs the class or every lane that does is
+    /// off (the command did not run, and a command of yours may also exit 3);
+    /// 125 lanectl itself failed or the place in the line was lost; 126 and 127
+    /// the command could not be started; 128+n ended by signal n.
     Run(RunArgs),
     /// Take a slot for work you run yourself; prints the lease id.
     ///
     /// Give the slot back with `release --lease ID`. While the work runs, the
     /// slot is held as long as the process given by `--pid` exists, or as long
     /// as `heartbeat --lease ID` arrives within the `--ttl`.
+    ///
+    /// With `--wait` it waits in line when no slot is free, and stderr says
+    /// why as `run` does, until `--wait-timeout` seconds have passed
+    /// (`timing.wait_timeout` by default). Without it, a slot that is not free
+    /// is refused at once.
+    ///
+    /// Exit codes: 0 a slot is held and its lease id is printed; 2 no slot is
+    /// free now and `--wait` was not given; 3 no slot can come by waiting,
+    /// because no lane runs the class or every lane that does is off (with or
+    /// without `--wait`); 124 the wait ran out; 125 lanectl itself failed or
+    /// the place in the line was lost; 128+n ended by signal n.
     Acquire(AcquireArgs),
     /// Give back the slot of a lease made by `acquire`.
     Release(ReleaseArgs),

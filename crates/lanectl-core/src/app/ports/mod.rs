@@ -14,6 +14,7 @@
 //!            ──> Probe                disk, memory and swap readings (outside any transaction)
 //!            ──> Runner / RunningChild   the command a `run` starts
 //!            ──> Signals              signals lanectl receives
+//!            ──> WaitNotices          what a call says while it waits, or when it runs inside a slot (a plain method: no future)
 //!            ──> WorkspaceInspector   where a command runs, which recipes fit, which workspaces overlap
 //!            ──> Cleaner              the build output of a workspace: where it is, look, measure, remove
 //!            ──> CleanTools           starts the program a user named to remove build output (the same field as the Cleaner)
@@ -51,6 +52,7 @@ mod clock;
 mod finder;
 mod ids;
 mod later;
+mod notices;
 mod output_clock;
 mod probe;
 mod process;
@@ -67,6 +69,7 @@ pub use clock::Clock;
 pub use finder::WorkspaceFinder;
 pub use ids::IdSource;
 pub use later::{HarnessEvents, Notifier, RemoteLane};
+pub use notices::{Silent, WaitNote, WaitNotices};
 pub use output_clock::OutputClockReader;
 pub use probe::{Probe, ProbeError};
 pub use process::{IdentifyError, ListError, ProcessTable};

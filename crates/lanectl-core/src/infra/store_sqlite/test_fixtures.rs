@@ -8,7 +8,7 @@ use tempfile::TempDir;
 use uuid::Uuid;
 
 use super::{StoreDriver, StoreHandle, event_row, open};
-use crate::domain::event::Event;
+use crate::domain::event::{Event, JobWaiting};
 use crate::domain::ids::{JobId, LaneName, LeaseId, OwnerName, ResourceClass, WorkspaceKey};
 use crate::domain::job::{
     CancelReason, ChildExit, CommandLine, Job, JobEnd, JobSpec, Priority, RunOutcome, Signal,
@@ -16,6 +16,7 @@ use crate::domain::job::{
 };
 use crate::domain::lease::{Lease, LeaseExpiry};
 use crate::domain::owner::{Evidence, Owner, ProcessIdentity};
+use crate::domain::queue::WaitKind;
 use crate::domain::restore::{self, JobRecord, JobStatus, LeaseRecord, LeaseStatus};
 use crate::domain::time::{Span, Timestamp};
 
@@ -238,8 +239,9 @@ const WAITER_EXPIRIES: [WaiterExpiry; 3] = [
     WaiterExpiry::SeenStale,
 ];
 
-fn every_cancel_reason() -> [CancelReason; 5] {
+fn every_cancel_reason() -> [CancelReason; 6] {
     [
+        CancelReason::Unservable,
         CancelReason::NoWait,
         CancelReason::WaitTimeout,
         CancelReason::Signal(Signal::Interrupt),
@@ -337,6 +339,14 @@ pub(super) fn every_event() -> Vec<Event> {
             job,
             at: at(6),
             reason: WaiterExpiry::SeenStale,
+        },
+        Event::JobWaiting {
+            job,
+            at: at(7),
+            waiting: JobWaiting {
+                kind: WaitKind::NoFreeSlot,
+                ahead: 3,
+            },
         },
     ]
 }

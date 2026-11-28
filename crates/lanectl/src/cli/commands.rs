@@ -66,6 +66,7 @@ use lanectl::infra::{
 use super::args::{Cli, Command, ConfigCommand, ServiceCommand};
 use super::error::CliError;
 use super::exit::{CliOutcome, DaemonOutcome};
+use super::notices::StderrNotices;
 
 /// Runs the command `cli` asks for.
 ///
@@ -263,9 +264,12 @@ where
     Ok(match command {
         Command::Run(args) => {
             let request = args.into_request(std::process::id())?;
-            CliOutcome::Run(app.run(request).await?)
+            CliOutcome::Run(app.run_with(request, &StderrNotices).await?)
         }
-        Command::Acquire(args) => CliOutcome::Acquire(app.acquire(args.into_request()?).await?),
+        Command::Acquire(args) => {
+            let request = args.into_request()?;
+            CliOutcome::Acquire(app.acquire_with(request, &StderrNotices).await?)
+        }
         Command::Release(args) => CliOutcome::Release(app.release(args.lease, args.result).await?),
         Command::Heartbeat(args) => CliOutcome::Heartbeat(app.heartbeat(args.lease).await?),
         Command::Status => CliOutcome::Status(app.status().await?),

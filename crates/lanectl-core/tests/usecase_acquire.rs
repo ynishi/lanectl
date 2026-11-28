@@ -316,7 +316,13 @@ async fn a_waiting_acquire_stops_at_its_deadline() {
         .unwrap();
 
     assert!(
-        matches!(report, AcquireReport::Cancelled(WaitEnd::Timeout)),
+        matches!(
+            report,
+            AcquireReport::Cancelled {
+                end: WaitEnd::Timeout,
+                ..
+            }
+        ),
         "{report:?}"
     );
 }
@@ -340,7 +346,10 @@ async fn a_waiting_acquire_stops_at_a_signal() {
     assert!(
         matches!(
             report,
-            AcquireReport::Cancelled(WaitEnd::Signal(Signal::Interrupt))
+            AcquireReport::Cancelled {
+                end: WaitEnd::Signal(Signal::Interrupt),
+                ..
+            }
         ),
         "{report:?}"
     );

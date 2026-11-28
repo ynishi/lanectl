@@ -100,6 +100,10 @@ pub enum CancelReason {
     WaitTimeout,
     /// A signal told the requester to stop.
     Signal(Signal),
+    /// No slot can come by waiting (see
+    /// [`WaitOutlook::Never`](crate::domain::queue::WaitOutlook::Never)), so
+    /// the job was taken out of the line at once.
+    Unservable,
 }
 
 /// Why a waiting job was removed from the queue by someone else.

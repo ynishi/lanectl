@@ -4,8 +4,10 @@
 //!   Result<CliOutcome, CliError> ──exit_code──> u8
 //!
 //!   run        child's code | 128+n (child or wait ended by signal n) | 124 wait timeout
+//!              | 3 no slot can come by waiting (the child's own 3 looks the same)
 //!              | 127 not found | 126 not executable | 125 anything else
-//!   acquire    0 granted | 2 busy | 124 wait timeout | 128+n | 125 wait removed
+//!   acquire    0 granted | 2 busy (a slot not free now, and no --wait) | 3 no slot can come
+//!              by waiting (with --wait or without) | 124 wait timeout | 128+n | 125 wait removed
 //!   release    0 released, already released | 1 expired, not releasable, not found
 //!   heartbeat  0 renewed | 1 ended, not found
 //!   status, config show, --help, --version    0
@@ -31,6 +33,14 @@
 //!   a signal. The command's own failures use 125, so they do not mix with the
 //!   code of a child, and clap's usual 2 for a usage error is not used because
 //!   `acquire` uses 2 for "no slot free".
+//! - 3 says that waiting cannot give a slot (no lane runs the class, or every
+//!   lane that does is off), for `run` and for `acquire` with or without
+//!   `--wait`. It mixes with neither 2 (a slot is not free now), 124 (the time
+//!   ran out) nor 125 (a failure of lanectl). A `run` can also end with 3 as the
+//!   child's own code, as it can with 124 and 125; the line on stderr tells
+//!   them apart.
+//! - A `run` inside the slot of another ends with the child's own code and has
+//!   no exit code of its own.
 //! - The signal numbers are those of
 //!   [`signal_number`](lanectl::app::signal_number), the same function that
 //!   sends a signal to a child, so what is sent and what is reported agree.
@@ -58,6 +68,8 @@ pub const EXIT_OK: u8 = 0;
 pub const EXIT_REFUSED: u8 = 1;
 /// `acquire` found no free slot and did not wait.
 pub const EXIT_BUSY: u8 = 2;
+/// No slot can come by waiting: no lane runs the class, or all that do are off.
+pub const EXIT_UNSERVABLE: u8 = 3;
 /// The wait for a slot ran out of time.
 pub const EXIT_WAIT_TIMEOUT: u8 = 124;
 /// A failure of lanectl itself, or a wait that was removed.
@@ -157,7 +169,8 @@ fn run_code(report: &RunReport) -> u8 {
             SpawnFailure::NotExecutable => EXIT_NOT_EXECUTABLE,
             SpawnFailure::Other => EXIT_LANECTL,
         },
-        RunReport::Cancelled(end) => wait_end_code(*end),
+        RunReport::Cancelled { end, .. } => wait_end_code(*end),
+        RunReport::Unservable(_) => EXIT_UNSERVABLE,
         RunReport::WaiterGone(_) | RunReport::ChildUntracked(_) => EXIT_LANECTL,
     }
 }
@@ -166,7 +179,8 @@ fn acquire_code(report: &AcquireReport) -> u8 {
     match report {
         AcquireReport::Granted { .. } => EXIT_OK,
         AcquireReport::Busy { .. } => EXIT_BUSY,
-        AcquireReport::Cancelled(end) => wait_end_code(*end),
+        AcquireReport::Unservable(_) => EXIT_UNSERVABLE,
+        AcquireReport::Cancelled { end, .. } => wait_end_code(*end),
         AcquireReport::WaiterGone(_) => EXIT_LANECTL,
     }
 }
@@ -211,7 +225,7 @@ mod tests {
     use lanectl::app::{Untracked, WaiterGone};
     use lanectl::domain::job::{Signal, TerminationSignal, WaiterExpiry};
     use lanectl::domain::lease::{LeaseEnd, LeaseExpiry};
-    use lanectl::domain::queue::WaitReason;
+    use lanectl::domain::queue::{LinePosition, WaitReason};
     use std::io;
 
     fn run(report: RunReport) -> u8 {
@@ -256,19 +270,25 @@ mod tests {
 
     #[test]
     fn a_wait_that_ended_gives_124_or_128_plus_the_signal() {
-        assert_eq!(run(RunReport::Cancelled(WaitEnd::Timeout)), 124);
+        let cancelled = |end| RunReport::Cancelled {
+            end,
+            last: LinePosition::new(0, WaitReason::BehindOthers),
+        };
+        assert_eq!(run(cancelled(WaitEnd::Timeout)), 124);
+        assert_eq!(run(cancelled(WaitEnd::Signal(Signal::Terminate))), 143);
+        assert_eq!(run(cancelled(WaitEnd::Signal(Signal::Interrupt))), 130);
+        assert_eq!(run(cancelled(WaitEnd::Signal(Signal::Hangup))), 129);
+    }
+
+    #[test]
+    fn a_slot_that_waiting_cannot_give_is_3_for_run_and_for_acquire_whether_it_waits_or_not() {
+        let position = LinePosition::new(0, WaitReason::NoCapableLane);
         assert_eq!(
-            run(RunReport::Cancelled(WaitEnd::Signal(Signal::Terminate))),
-            143
+            run(RunReport::Unservable(position.clone())),
+            EXIT_UNSERVABLE
         );
-        assert_eq!(
-            run(RunReport::Cancelled(WaitEnd::Signal(Signal::Interrupt))),
-            130
-        );
-        assert_eq!(
-            run(RunReport::Cancelled(WaitEnd::Signal(Signal::Hangup))),
-            129
-        );
+        assert_eq!(EXIT_UNSERVABLE, 3);
+        assert_eq!(acquire(AcquireReport::Unservable(position)), 3);
     }
 
     #[test]
@@ -296,9 +316,13 @@ mod tests {
             reason: WaitReason::BehindOthers,
         };
         assert_eq!(acquire(busy), 2);
-        assert_eq!(acquire(AcquireReport::Cancelled(WaitEnd::Timeout)), 124);
-        let signal = WaitEnd::Signal(Signal::Terminate);
-        assert_eq!(acquire(AcquireReport::Cancelled(signal)), 143);
+        let last = LinePosition::new(0, WaitReason::BehindOthers);
+        let cancelled = |end| AcquireReport::Cancelled {
+            end,
+            last: last.clone(),
+        };
+        assert_eq!(acquire(cancelled(WaitEnd::Timeout)), 124);
+        assert_eq!(acquire(cancelled(WaitEnd::Signal(Signal::Terminate))), 143);
         let gone = AcquireReport::WaiterGone(WaiterGone::NotFound);
         assert_eq!(acquire(gone), 125);
     }

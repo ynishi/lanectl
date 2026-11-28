@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1795909578524,
+  "expires": null,
+  "frame": [],
+  "id": "01a2248d-6fdf-7411-b595-7d177898b749",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner approves the documents behind the waiting notices on 2026-11-29: the design passed an independent review, the step is implemented, its tests pass, and the built command was run by hand against a fresh state directory.",
+  "revision": "822f8551273d559d221075bf4425018d5568d006",
+  "seen": "sha256:a6414405a026ee9f9050abf2e3db8f4b2b277ee230f9f4656a591c4e411585ca",
+  "seen_address": "b872eec5f4b32b85956d97d6b4296567c824f4b2",
+  "subject": "01a2248d-6e64-7568-8ae0-f80fb53d79a5",
+  "v": 1,
+  "verb": "approve"
+}

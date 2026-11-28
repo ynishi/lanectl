@@ -1,0 +1,60 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "3a7603bf47f7bca83870751f9ecba2d1a07aa43f",
+      "hash": "sha256:4142d41f520962bee0cf7775eedab5287a6481e64a1e1487608e8c897cb8cd53",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_nested_run.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "664975c96c6bdcf123df6bf248a54519e36f1990",
+      "hash": "sha256:1f5c7f40658c5c4fc9057c698c935db6f2f08013810acab97186a870a1250ee1",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_wait_notice.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "8047b000717447a28ef29cf3de3a8d5b117e939a",
+      "hash": "sha256:0723882e1b930113d8aa280c8fe6b30afcf84f3f73995ff266505f3cb6b7cc6c",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_wait_notice.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1795909578524,
+  "expires": null,
+  "frame": [
+    {
+      "address": "ddb82f08e23f7d630b07be3fe10f3c96f4c6611d",
+      "hash": "sha256:cca276aae63318af6b313bafb4a0b55e2c2532ba892ce32593d87197e71170c7",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "13"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a2248d-6e64-7568-8ae0-f81149ae4963"
+    }
+  ],
+  "id": "01a2248d-718d-776f-808f-239ccfd50b22",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner approves the documents behind the waiting notices on 2026-11-29: the design passed an independent review, the step is implemented, its tests pass, and the built command was run by hand against a fresh state directory.",
+  "revision": "822f8551273d559d221075bf4425018d5568d006",
+  "seen": "sha256:49b309d08e3b25946bf9daa0a9f0700816f7a10cc009de0ea0186e9f68a02d28",
+  "seen_address": "da60697cf86ee1b077d4e12f1be3ebca25bcd74a",
+  "subject": "01a2248d-6e64-7568-8ae0-f812a8c56467",
+  "v": 1,
+  "verb": "approve"
+}

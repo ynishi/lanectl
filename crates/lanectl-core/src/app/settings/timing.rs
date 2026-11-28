@@ -13,6 +13,7 @@
 //!   daemon tick          60 s     how often the daemon frees the slots of holders that are gone
 //!   guard tick            5 s     how often the daemon reads the process table for builds outside a lease
 //!   probe timeout        10 s     how long the health check waits for one read of a resource
+//!   wait notice every    60 s     how often a wait that has nothing new to say says it is still waiting
 //! ```
 //!
 //! # Invariants
@@ -41,6 +42,7 @@ pub struct Timing {
     pub(super) daemon_tick: Span,
     pub(super) guard_tick: Span,
     pub(super) probe_timeout: Span,
+    pub(super) wait_notice_every: Span,
 }
 
 impl Default for Timing {
@@ -56,6 +58,7 @@ impl Default for Timing {
             daemon_tick: Span::from_secs(60),
             guard_tick: Span::from_secs(5),
             probe_timeout: Span::from_secs(10),
+            wait_notice_every: Span::from_secs(60),
         }
     }
 }
@@ -119,6 +122,12 @@ impl Timing {
         self.probe_timeout
     }
 
+    /// How long a wait that has nothing new to say stays silent before it says
+    /// that it is still waiting.
+    pub const fn wait_notice_every(&self) -> Span {
+        self.wait_notice_every
+    }
+
     /// The limits [`Queue::reap`](crate::domain::queue::Queue::reap) applies.
     pub const fn reap_timing(&self) -> ReapTiming {
         ReapTiming::new(self.waiter_stale_after)
@@ -148,4 +157,6 @@ pub struct PartialTiming {
     pub guard_tick: Option<Span>,
     /// See [`Timing::probe_timeout`].
     pub probe_timeout: Option<Span>,
+    /// See [`Timing::wait_notice_every`].
+    pub wait_notice_every: Option<Span>,
 }

@@ -1042,9 +1042,10 @@ async fn a_cancel_raised_while_the_builds_are_looked_at_means_the_program_is_not
     rested(&h, &[A]).await;
     h.cleaner.script_tool(exits(901, 0));
     let (switch, cancel) = CleanCancel::new();
-    // The first look of the run, the second look of the workspace, then the
-    // look of the first sweep.
-    h.processes.during_listing(3, move || switch.raise());
+    // One listing was already read by the run that used the workspace. Then:
+    // the first look of the cleaning, the second look of the workspace, then
+    // the look of the first sweep.
+    h.processes.during_listing(4, move || switch.raise());
 
     let report = h.app.clean(request(cancel)).await.unwrap();
 
@@ -1076,8 +1077,10 @@ async fn a_budget_that_ran_out_while_the_builds_were_looked_at_means_the_program
     rested(&h, &[A]).await;
     h.cleaner.script_tool(exits(901, 0));
     let clock = h.clock.clone();
+    // The run that used the workspace read one listing; the look of the sweep
+    // is the fourth.
     h.processes
-        .during_listing(3, move || clock.advance(secs(10)));
+        .during_listing(4, move || clock.advance(secs(10)));
 
     let report = clean_all(&h).await;
 

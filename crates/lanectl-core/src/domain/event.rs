@@ -9,6 +9,7 @@
 //!   JobQueued ──> LeaseGranted ──> JobFinished
 //!       │              │
 //!       │              └─────────> LeaseExpired       (the holder was lost)
+//!       ├── JobWaiting (0 or more, while it waits: the kind of reason, and how many are ahead)
 //!       ├─────────────────────────> JobCancelled      (the requester gave up)
 //!       └─────────────────────────> WaiterDropped     (the waiting was abandoned)
 //! ```
@@ -16,6 +17,9 @@
 //! # Invariants
 //!
 //! - Each event carries the job's id and the time of the change.
+//! - `JobWaiting` does not change the job's state: it says only why the job
+//!   waits at that time. Which waits it is written for is decided by
+//!   [`Voice::record`](super::queue::Voice::record).
 //! - The time a job waited is `LeaseGranted.at - JobQueued.at`; the time it ran
 //!   is `JobFinished.at - LeaseGranted.at`. Both are read from the events, so
 //!   waiting and running are measured apart.
@@ -23,7 +27,17 @@
 use super::ids::JobId;
 use super::job::{CancelReason, JobEnd, WaiterExpiry};
 use super::lease::LeaseExpiry;
+use super::queue::WaitKind;
 use super::time::Timestamp;
+
+/// Why a job waited, as the record keeps it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JobWaiting {
+    /// The kind of reason it had no slot.
+    pub kind: WaitKind,
+    /// How many jobs it competed with were ahead of it.
+    pub ahead: usize,
+}
 
 /// One change of a job's state, with its time.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,6 +48,15 @@ pub enum Event {
         job: JobId,
         /// When it was queued.
         at: Timestamp,
+    },
+    /// The job is in the line and says why it has no slot.
+    JobWaiting {
+        /// The job.
+        job: JobId,
+        /// When it said so.
+        at: Timestamp,
+        /// What it said.
+        waiting: JobWaiting,
     },
     /// The job got a slot and started running.
     LeaseGranted {
@@ -86,6 +109,7 @@ impl Event {
     pub fn job(&self) -> JobId {
         match self {
             Self::JobQueued { job, .. }
+            | Self::JobWaiting { job, .. }
             | Self::LeaseGranted { job, .. }
             | Self::JobFinished { job, .. }
             | Self::LeaseExpired { job, .. }
@@ -98,6 +122,7 @@ impl Event {
     pub fn at(&self) -> Timestamp {
         match self {
             Self::JobQueued { at, .. }
+            | Self::JobWaiting { at, .. }
             | Self::LeaseGranted { at, .. }
             | Self::JobFinished { at, .. }
             | Self::LeaseExpired { at, .. }
@@ -138,9 +163,17 @@ mod tests {
                 at: at(6),
                 reason: WaiterExpiry::SeenStale,
             },
+            Event::JobWaiting {
+                job,
+                at: at(7),
+                waiting: JobWaiting {
+                    kind: WaitKind::BehindOthers,
+                    ahead: 1,
+                },
+            },
         ];
         let times: Vec<_> = events.iter().map(Event::at).collect();
-        assert_eq!(times, (1..=6).map(at).collect::<Vec<_>>());
+        assert_eq!(times, (1..=7).map(at).collect::<Vec<_>>());
         assert!(events.iter().all(|e| e.job() == job));
     }
 }

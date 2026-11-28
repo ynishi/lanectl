@@ -1,0 +1,34 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1795909578524,
+  "expires": null,
+  "frame": [
+    {
+      "address": "2b7e552297e945a330a1ea31ac7bf046929e8e34",
+      "hash": "sha256:487006697058959be5080344b46528aa978bd2eceae7b9b8ca69dfac0b8900b5",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "12"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2248d-6e64-7568-8ae0-f810828e944f"
+    }
+  ],
+  "id": "01a2248d-70f6-7315-9440-ea3c2b29dbfb",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner approves the documents behind the waiting notices on 2026-11-29: the design passed an independent review, the step is implemented, its tests pass, and the built command was run by hand against a fresh state directory.",
+  "revision": "822f8551273d559d221075bf4425018d5568d006",
+  "seen": "sha256:cca276aae63318af6b313bafb4a0b55e2c2532ba892ce32593d87197e71170c7",
+  "seen_address": "ddb82f08e23f7d630b07be3fe10f3c96f4c6611d",
+  "subject": "01a2248d-6e64-7568-8ae0-f81149ae4963",
+  "v": 1,
+  "verb": "approve"
+}

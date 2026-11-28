@@ -40,7 +40,10 @@ async fn a_signal_while_waiting_cancels_the_wait() {
     assert!(
         matches!(
             report,
-            RunReport::Cancelled(WaitEnd::Signal(Signal::Terminate))
+            RunReport::Cancelled {
+                end: WaitEnd::Signal(Signal::Terminate),
+                ..
+            }
         ),
         "{report:?}"
     );
@@ -51,7 +54,7 @@ async fn a_signal_while_waiting_cancels_the_wait() {
     assert!(h.runner.spawned().is_empty());
     assert_eq!(
         event_kinds(&h.store),
-        ["queued", "granted", "queued", "cancelled"]
+        ["queued", "granted", "queued", "waiting", "cancelled"]
     );
 }
 
@@ -67,7 +70,13 @@ async fn the_wait_ends_at_its_deadline() {
     let report = h.app.run(request).await.unwrap();
 
     assert!(
-        matches!(report, RunReport::Cancelled(WaitEnd::Timeout)),
+        matches!(
+            report,
+            RunReport::Cancelled {
+                end: WaitEnd::Timeout,
+                ..
+            }
+        ),
         "{report:?}"
     );
     let JobState::Cancelled { reason, .. } = the_job(&h.store, "agent").state().clone() else {
@@ -105,7 +114,9 @@ async fn a_busy_read_at_a_poll_does_not_end_the_wait() {
     h.occupy("holder", 5).await;
     h.runner.script_child(ChildScript::exits(CHILD, secs(0), 0));
     h.processes.set_present(CHILD, EARLIER);
-    h.store.fail_read(3, Failure::Busy);
+    // The reads of the call: the holder's slot, the two of the nesting check,
+    // the entry into the line, and then the first poll.
+    h.store.fail_read(5, Failure::Busy);
 
     let report = h.app.run(run_request("cargo", &["build"])).await.unwrap();
 
@@ -161,7 +172,10 @@ async fn a_failed_write_that_stops_the_wait_still_ends_it() {
         assert!(
             matches!(
                 report,
-                RunReport::Cancelled(WaitEnd::Signal(Signal::Interrupt))
+                RunReport::Cancelled {
+                    end: WaitEnd::Signal(Signal::Interrupt),
+                    ..
+                }
             ),
             "{failure:?} gave {report:?}"
         );
@@ -186,7 +200,13 @@ async fn a_deadline_with_a_busy_store_still_ends_the_wait() {
     let report = h.app.run(request).await.unwrap();
 
     assert!(
-        matches!(report, RunReport::Cancelled(WaitEnd::Timeout)),
+        matches!(
+            report,
+            RunReport::Cancelled {
+                end: WaitEnd::Timeout,
+                ..
+            }
+        ),
         "{report:?}"
     );
 }
@@ -225,7 +245,7 @@ async fn a_wait_that_another_process_dropped_is_gone_and_a_signal_does_not_overw
     ));
     assert_eq!(
         event_kinds(&h.store),
-        ["queued", "granted", "queued", "dropped"]
+        ["queued", "granted", "queued", "waiting", "dropped"]
     );
 }
 

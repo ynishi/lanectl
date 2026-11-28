@@ -140,6 +140,28 @@
 //! the command line is the last layer of the settings, above the environment.
 //! `--class` and `--priority` are about this request only and are not settings.
 //!
+//! While `run` (or `acquire --wait`) waits, stderr says why, one line each, so a
+//! quiet command is not taken for a stuck one: `lanectl: waiting for a slot:
+//! every slot is held (by agent-a); 2 ahead` when the wait begins, a line again
+//! when the kind of reason changes or the holders change, and `lanectl: still
+//! waiting (1m): ...` every `timing.wait_notice_every` seconds (60 by default)
+//! while nothing changes, and `lanectl: got a slot after 1m` when the slot
+//! comes (a slot that was free at once says nothing). The reason is the one
+//! `status` shows. A wait that ran
+//! out ends with `lanectl: gave up waiting for a slot: the wait timed out:`
+//! and where the job stood. A class that no lane runs, or whose lanes are all
+//! off, cannot get a slot by waiting, so it is not waited for: `run` and
+//! `acquire` (with or without `--wait`) say `no slot can be had by waiting` and
+//! exit 3.
+//!
+//! A `run` called from inside a command that holds a slot of the same class (a
+//! command of an outer `run`, or of a process an `acquire --pid` named) takes no
+//! slot of its own: its command runs in the slot above it, nothing is recorded
+//! for it, and stderr says `running inside the slot of lease ...`. It ends with
+//! its command's own code. Which slot is above it is read from the chain of
+//! parent processes, the one the guard judges by; when the process list cannot
+//! be read it says so and waits for a slot of its own.
+//!
 //! ```text
 //! lanectl run -- cargo test --workspace
 //! lanectl run --class test --priority 5 --wait-timeout 600 -- ./run-suite.sh
@@ -762,7 +784,8 @@
 //! |---|---|
 //! | 0 | `run`: the command exited 0. `acquire`: a slot was granted. `release`: released or already released. `heartbeat`: renewed. `daemon`: it ended on a signal (also when it gave up a cleaning), or another daemon already runs for the state directory. `clean`: it ran, whatever it removed or kept (a tool that failed included). `keep`: the keep was declared (also one that replaced the owner's own). `unkeep`: the owner's keep was removed, or there was none to remove. `service install`: installed and started, or the plan was printed. `service uninstall`: removed, nothing was installed, or the plan was printed. `service status`: it said whether the service is installed and running, whatever the answer. `status`, `config show`, `--help`, `--version` |
 //! | 1 | `release`: the lease had expired, is a command's lease, or does not exist. `heartbeat`: the lease is over or does not exist |
-//! | 2 | `acquire` without `--wait`: no slot is free |
+//! | 2 | `acquire` without `--wait`: no slot is free now |
+//! | 3 | `run`, and `acquire` with or without `--wait`: no slot can come by waiting, because no lane runs the class or every lane that does is off; nothing was run or held. A command run by `run` may also exit 3 itself, as with 124 and 125; stderr tells them apart |
 //! | 124 | the wait for a slot ran out of time (`--wait-timeout`) |
 //! | 125 | lanectl itself failed (settings, store, the place for its files, a usage error, the service manager that is not there or whose command failed), the wait was removed from the line, or a child that could not be recorded was stopped |
 //! | 126 | `run`: the command was found but cannot be executed |
@@ -951,6 +974,9 @@
 //!   no report loses only its artifacts.
 //! - A harness that removes its own worktree by mistake is outside lanectl's
 //!   reach.
+//! - When `lanectl run` itself is killed with SIGKILL, its child is left
+//!   running: the lease is reclaimed because its holder died, and what the child
+//!   still runs is a build outside every lease, a stray for the guard.
 //! - Incremental compiles while an agent is still writing code are not what
 //!   the queue is for; it is for the build and test run at the end of a change.
 //! - lanectl starts nothing in the background by itself. Without the daemon,

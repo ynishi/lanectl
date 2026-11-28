@@ -31,6 +31,8 @@
 //! - `classify`: what each process is, by the recipes (R-G1) ([`classify_all`]).
 //! - `judge`: which build entries no lease covers (R-G2 to R-G5), and which a
 //!   cleaning covers (R-U13) ([`judge`]).
+//! - `nesting`: whether a `run` is called from inside the slot of another
+//!   (R-N1 to R-N3), from the nearest holder `judge` finds ([`Nesting::of`]).
 //! - `load`: how many builds run below a lease (R-G10) ([`lease_loads`]).
 //! - `busy`: whether a process that may write is in a group of workspaces
 //!   (R-C5), for the cleanup ([`busy`]).
@@ -52,7 +54,9 @@
 //!   [`judge`], whether a workspace may be written to in [`busy`], whether a
 //!   build runs anywhere in [`builds_anywhere`], and the
 //!   state of a sighting changes only in [`Sighting::step`],
-//!   [`Sighting::stop_answered`] and [`Sighting::switch_off`]. Whether a
+//!   [`Sighting::stop_answered`] and [`Sighting::switch_off`]; which holder is
+//!   nearest above a process in [`Covers::above`], read by the guard and by
+//!   [`Nesting::of`]. Whether a
 //!   process is asked to stop is decided by [`Sighting::step`] alone, and which
 //!   signal a [`StopKind`] is, is decided by the adapter that sends it.
 //! - Nothing here asks a process to stop. A [`StopKind`] is the decision that
@@ -70,6 +74,7 @@ mod busy;
 mod classify;
 mod judge;
 mod load;
+mod nesting;
 mod pattern;
 mod seen;
 mod sighting;
@@ -81,8 +86,9 @@ mod fixtures;
 pub use anywhere::{BuildsAnywhere, builds_anywhere};
 pub use busy::{Busy, Doubt, Unread, Writer, busy};
 pub use classify::{Class, Classified, Exemption, MAX_DEPTH, classify_all};
-pub use judge::{Coverage, Location, NotJudged, Verdict, Why, judge};
+pub use judge::{Above, Coverage, Covers, Location, NotJudged, Verdict, Why, judge};
 pub use load::{LeaseLoad, lease_loads};
+pub use nesting::{Nesting, NestingUnknown};
 pub use pattern::{InvalidPattern, ProcessPattern};
 pub use seen::{Command, ProcessOwner, ProcessSeen};
 pub use sighting::{

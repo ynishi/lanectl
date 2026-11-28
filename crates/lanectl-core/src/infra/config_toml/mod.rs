@@ -45,6 +45,7 @@
 //! daemon_tick = 60
 //! guard_tick = 5           # how often the daemon looks for builds outside a lease
 //! probe_timeout = 10       # how long the health check waits for one read of a resource
+//! wait_notice_every = 60   # how often a wait with nothing new to say says it still waits
 //!
 //! [lanes.local]
 //! kind = "local"           # local | ssh | ci_runner | managed_env
@@ -228,6 +229,7 @@
 //! | `LANECTL_TIMING_DAEMON_TICK` | `timing.daemon_tick` | seconds |
 //! | `LANECTL_TIMING_GUARD_TICK` | `timing.guard_tick` | seconds |
 //! | `LANECTL_TIMING_PROBE_TIMEOUT` | `timing.probe_timeout` | seconds |
+//! | `LANECTL_TIMING_WAIT_NOTICE_EVERY` | `timing.wait_notice_every` | seconds |
 //! | `LANECTL_GUARD_MODE` | `guard.mode` | `off`, `shadow` or `enforce` |
 //! | `LANECTL_GUARD_CONFIRM_AFTER` | `guard.confirm_after` | seconds |
 //! | `LANECTL_GUARD_STOP_GRACE` | `guard.stop_grace` | seconds |

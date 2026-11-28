@@ -52,6 +52,7 @@ mod dto;
 mod error;
 mod exit;
 mod explain;
+mod notices;
 mod output;
 mod text;
 mod until;

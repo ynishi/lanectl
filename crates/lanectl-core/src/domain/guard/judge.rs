@@ -11,7 +11,8 @@
 //!                                            ──> Covered(ByAncestry(lease))      R-G2
 //!          or of the holder of a hold in force (a cleaning)
 //!                                            ──> Covered(ByCleaning(holder))     R-U13
-//!          (the nearest such process of the process's own chain decides)
+//!          (the nearest such process of the process's own chain decides: that walk
+//!           is `Covers::above`, which `run` also reads to see whether it is inside a lease)
 //!       2. a lease that names no process (heartbeat only) has, as its workspace,
 //!          the innermost known workspace around the process's working directory
 //!                                            ──> Covered(ByWorkspace(lease))     R-G3
@@ -163,6 +164,7 @@ pub enum Verdict {
 }
 
 /// What the leases of a queue offer to cover a process.
+#[derive(Debug)]
 struct Leases<'a> {
     /// The leases that name processes, with the processes.
     by_process: Vec<(LeaseId, HashSet<ProcessIdentity>)>,
@@ -188,11 +190,16 @@ impl<'a> Leases<'a> {
         }
     }
 
-    /// The first lease, in the queue's order, whose holder has `process`.
-    fn by_process(&self, process: &ProcessIdentity) -> Option<LeaseId> {
+    /// The first lease, in the queue's order, whose holder has `process` and
+    /// that `wanted` says yes to.
+    fn by_process_where(
+        &self,
+        process: &ProcessIdentity,
+        wanted: impl Fn(LeaseId) -> bool,
+    ) -> Option<LeaseId> {
         self.by_process
             .iter()
-            .find(|(_, processes)| processes.contains(process))
+            .find(|(lease, processes)| wanted(*lease) && processes.contains(process))
             .map(|(lease, _)| *lease)
     }
 
@@ -205,25 +212,73 @@ impl<'a> Leases<'a> {
     }
 }
 
+/// The nearest holder above a process, or at it: what its own chain of
+/// parents meets first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Above {
+    /// The nearest holder holds this lease.
+    Lease(LeaseId),
+    /// The nearest holder holds a hold in force (a cleaning), and is this
+    /// process.
+    Cleaning(ProcessIdentity),
+}
+
 /// What covers a process by its ancestry: the leases, and the holds in force.
-struct Covers<'a> {
+#[derive(Debug)]
+pub struct Covers<'a> {
     leases: Leases<'a>,
     /// The processes that hold the holds in force.
     cleaners: HashSet<ProcessIdentity>,
 }
 
-impl Covers<'_> {
-    /// What covers `process` by what it is, or is below: the nearest process
-    /// of its own chain (itself, then its parent, and so on) that is a holder,
-    /// of a lease or of a hold. Of a lease and a hold on that same process, the
-    /// lease.
+impl<'a> Covers<'a> {
+    /// What the leases of `queue` and the holds in force offer to cover a
+    /// process. `queue` is the reaped one, and `cleaners` are the processes
+    /// that hold its holds, as [`Queue::cleaning_holders`] gives them.
+    pub fn of(queue: &'a Queue, cleaners: impl IntoIterator<Item = ProcessIdentity>) -> Self {
+        Self {
+            leases: Leases::of(queue),
+            cleaners: cleaners.into_iter().collect(),
+        }
+    }
+
+    /// The nearest holder above `process`: the nearest process of its own
+    /// chain (itself, then its parent, and so on) that is a holder, of a lease
+    /// or of a hold. Of a lease and a hold on that same process, the lease.
+    /// This is the one walk of the chain; the guard and the nesting of `run`
+    /// both read its answer.
+    pub fn above(&self, classified: &Classified, process: &ProcessIdentity) -> Option<Above> {
+        self.above_where(classified, process, |_| true)
+    }
+
+    /// The same walk, reading only the leases `wanted` says yes to: a lease it
+    /// says no to is passed over as if its holder held none (a hold on that
+    /// same process still counts), and the walk goes on to the parent. The
+    /// nearest of what is read decides, so a hold nearer than the nearest
+    /// wanted lease wins over it.
+    pub fn above_where(
+        &self,
+        classified: &Classified,
+        process: &ProcessIdentity,
+        wanted: impl Fn(LeaseId) -> bool,
+    ) -> Option<Above> {
+        classified.nearest_in_chain(process, |holder| {
+            match self.leases.by_process_where(holder, &wanted) {
+                Some(lease) => Some(Above::Lease(lease)),
+                None => self
+                    .cleaners
+                    .contains(holder)
+                    .then_some(Above::Cleaning(*holder)),
+            }
+        })
+    }
+
+    /// What covers `process` by what it is, or is below: [`above`](Self::above)
+    /// as a cover.
     fn by_ancestry(&self, classified: &Classified, process: &ProcessIdentity) -> Option<Coverage> {
-        classified.nearest_in_chain(process, |holder| match self.leases.by_process(holder) {
-            Some(lease) => Some(Coverage::ByAncestry(lease)),
-            None => self
-                .cleaners
-                .contains(holder)
-                .then_some(Coverage::ByCleaning(*holder)),
+        self.above(classified, process).map(|above| match above {
+            Above::Lease(lease) => Coverage::ByAncestry(lease),
+            Above::Cleaning(holder) => Coverage::ByCleaning(holder),
         })
     }
 }
@@ -243,10 +298,7 @@ pub fn judge(
     cleaners: impl IntoIterator<Item = ProcessIdentity>,
     locations: &HashMap<ProcessIdentity, Location>,
 ) -> HashMap<ProcessIdentity, Verdict> {
-    let covers = Covers {
-        leases: Leases::of(queue),
-        cleaners: cleaners.into_iter().collect(),
-    };
+    let covers = Covers::of(queue, cleaners);
     classified
         .iter()
         .map(|(process, class)| {
@@ -834,5 +886,121 @@ mod tests {
         assert_eq!(coverage.lease(), None);
         assert_eq!(coverage.cleaning_holder(), Some(id(10)));
         assert_eq!(Coverage::ByAncestry(lease_id(3)).cleaning_holder(), None);
+    }
+
+    fn above(
+        processes: &[ProcessSeen],
+        queue: &Queue,
+        process: u32,
+    ) -> Option<crate::domain::guard::Above> {
+        let classified = classify_all(processes, &Recipes::builtin(), &exempt());
+        Covers::of(queue, queue.cleaning_holders()).above(&classified, &id(process))
+    }
+
+    #[test]
+    fn above_names_the_lease_of_the_nearest_holder_of_the_chain() {
+        let mut queue = roomy_queue();
+        grant_in(&mut queue, 1, holder_of("outer", &[10]), "/ws", at(0));
+        grant_in(&mut queue, 2, holder_of("inner", &[11]), "/ws", at(0));
+        let processes = [
+            process(10, Some(1), "zsh", &[], ProcessOwner::Mine),
+            process(11, Some(10), "zsh", &[], ProcessOwner::Mine),
+            process(12, Some(11), "lanectl", &["run"], ProcessOwner::Mine),
+        ];
+        assert_eq!(
+            above(&processes, &queue, 12),
+            Some(Above::Lease(lease_id(2)))
+        );
+        assert_eq!(
+            above(&processes, &queue, 10),
+            Some(Above::Lease(lease_id(1)))
+        );
+    }
+
+    #[test]
+    fn above_names_a_cleaning_and_prefers_the_lease_on_one_process() {
+        let processes = [
+            process(10, Some(1), "zsh", &[], ProcessOwner::Mine),
+            process(11, Some(10), "lanectl", &["run"], ProcessOwner::Mine),
+        ];
+        let cleaned = queue_cleaned_by(10);
+        assert_eq!(
+            above(&processes, &cleaned, 11),
+            Some(Above::Cleaning(id(10)))
+        );
+        let mut both = queue_cleaned_by(10);
+        grant_in(&mut both, 1, holder_of("h", &[10]), "/ws", at(0));
+        assert_eq!(
+            above(&processes, &both, 11),
+            Some(Above::Lease(lease_id(1)))
+        );
+    }
+
+    #[test]
+    fn above_where_passes_over_a_lease_it_says_no_to_and_reads_the_one_further_up() {
+        use crate::domain::guard::fixtures::grant_class;
+        let mut queue = roomy_queue();
+        grant_in(&mut queue, 1, holder_of("outer", &[10]), "/ws", at(0));
+        grant_class(
+            &mut queue,
+            2,
+            holder_of("middle", &[11]),
+            "/ws",
+            "test",
+            at(0),
+        );
+        let processes = [
+            process(10, Some(1), "zsh", &[], ProcessOwner::Mine),
+            process(11, Some(10), "zsh", &[], ProcessOwner::Mine),
+            process(12, Some(11), "lanectl", &["run"], ProcessOwner::Mine),
+        ];
+        let classified = classify_all(&processes, &Recipes::builtin(), &exempt());
+        let covers = Covers::of(&queue, queue.cleaning_holders());
+        let not_lease_2 = |lease| lease != lease_id(2);
+        assert_eq!(
+            covers.above_where(&classified, &id(12), not_lease_2),
+            Some(Above::Lease(lease_id(1)))
+        );
+        // Every lease read, the nearest one decides, as `above` says.
+        assert_eq!(
+            covers.above(&classified, &id(12)),
+            Some(Above::Lease(lease_id(2)))
+        );
+        assert_eq!(covers.above_where(&classified, &id(12), |_| false), None);
+    }
+
+    #[test]
+    fn above_where_lets_a_hold_nearer_than_the_wanted_lease_win_and_not_one_further() {
+        let processes = [
+            process(10, Some(1), "zsh", &[], ProcessOwner::Mine),
+            process(11, Some(10), "zsh", &[], ProcessOwner::Mine),
+            process(12, Some(11), "lanectl", &["run"], ProcessOwner::Mine),
+        ];
+        let classified = classify_all(&processes, &Recipes::builtin(), &exempt());
+        // The hold is on 11, nearer than the lease on 10.
+        let mut nearer = queue_cleaned_by(11);
+        grant_in(&mut nearer, 1, holder_of("outer", &[10]), "/ws", at(0));
+        let covers = Covers::of(&nearer, nearer.cleaning_holders());
+        assert_eq!(
+            covers.above_where(&classified, &id(12), |_| true),
+            Some(Above::Cleaning(id(11)))
+        );
+        // The hold is on 10, further than the lease on 11.
+        let mut further = queue_cleaned_by(10);
+        grant_in(&mut further, 1, holder_of("inner", &[11]), "/ws", at(0));
+        let covers = Covers::of(&further, further.cleaning_holders());
+        assert_eq!(
+            covers.above_where(&classified, &id(12), |_| true),
+            Some(Above::Lease(lease_id(1)))
+        );
+    }
+
+    #[test]
+    fn above_is_nothing_below_no_holder() {
+        let processes = [
+            process(10, Some(1), "zsh", &[], ProcessOwner::Mine),
+            process(11, Some(10), "lanectl", &["run"], ProcessOwner::Mine),
+        ];
+        assert_eq!(above(&processes, &roomy_queue(), 11), None);
     }
 }

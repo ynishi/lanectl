@@ -226,6 +226,7 @@ mod sweep;
 use super::clean_cancel::CleanCancel;
 use super::context::App;
 use super::error::CleanError;
+use super::guard::classify_listing;
 use super::own::Own;
 use super::ports::{
     CleanTools, Cleaner, Clock, OutputClockReader, Probe, ProcessTable, Store, StoreError, StoreTx,
@@ -239,7 +240,7 @@ use crate::domain::cleanup::{
     ScanDir, Selection, Standing, Step, StopCause, SweepRun, ToolResult, ToolRun, ToolStep,
     VolumeFinding, WorkBudget, WorkspaceGroup, WorkspaceMeans, WorkspaceUse, means_for, plan,
 };
-use crate::domain::guard::{Busy, Classified, Location, ProcessSeen, busy, classify_all};
+use crate::domain::guard::{Busy, Classified, Location, ProcessSeen, busy};
 use crate::domain::health::Bytes;
 use crate::domain::ids::RecipeName;
 use crate::domain::ids::{OwnerName, WorkspaceKey};
@@ -621,11 +622,7 @@ where
                 return None;
             }
         };
-        Some(classify_all(
-            &listing,
-            self.settings.recipes(),
-            self.settings.guard().exempt_ancestors(),
-        ))
+        Some(classify_listing(&self.settings, &listing))
     }
 
     /// Lists the process table, classifies it once and finds where its

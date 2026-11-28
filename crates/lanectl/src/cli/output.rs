@@ -67,6 +67,7 @@ mod tests {
     use super::*;
     use lanectl::app::{AcquireReport, WaitEnd};
     use lanectl::domain::ids::LeaseId;
+    use lanectl::domain::queue::{LinePosition, WaitReason};
     use uuid::Uuid;
 
     fn written(format: Format, outcome: &CliOutcome) -> (String, String) {
@@ -89,11 +90,14 @@ mod tests {
 
     #[test]
     fn json_is_one_line_and_the_explanation_still_goes_to_stderr() {
-        let outcome = CliOutcome::Acquire(AcquireReport::Cancelled(WaitEnd::Timeout));
+        let outcome = CliOutcome::Acquire(AcquireReport::Cancelled {
+            end: WaitEnd::Timeout,
+            last: LinePosition::new(0, WaitReason::BehindOthers),
+        });
         let (out, err) = written(Format::Json, &outcome);
         assert_eq!(
             out,
-            "{\"outcome\":\"cancelled\",\"reason\":{\"kind\":\"timeout\"}}\n"
+            "{\"outcome\":\"cancelled\",\"reason\":{\"kind\":\"timeout\"},\"last\":{\"ahead\":0,\"reason\":{\"kind\":\"behind_others\"}}}\n"
         );
         assert!(err.starts_with("lanectl: gave up waiting"), "{err}");
     }

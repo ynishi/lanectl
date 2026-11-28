@@ -2,7 +2,7 @@
 
 use lanectl::app::{AcquireReport, RunReport, Untracked};
 use lanectl::domain::job::{ChildExit, SpawnFailure};
-use lanectl::domain::queue::{HeartbeatDecision, ReleaseDecision};
+use lanectl::domain::queue::{HeartbeatDecision, LinePosition, ReleaseDecision};
 use serde::Serialize;
 
 use super::{GoneDto, LeaseEndDto, LeaseExpiryDto, WaitEndDto, WaitReasonDto};
@@ -81,6 +81,10 @@ pub(super) enum RunDto {
     },
     Cancelled {
         reason: WaitEndDto,
+        last: PositionDto,
+    },
+    Unservable {
+        position: PositionDto,
     },
     WaiterGone {
         reason: GoneDto,
@@ -100,8 +104,12 @@ impl From<&RunReport> for RunDto {
                 failure: (*failure).into(),
                 causes: causes(source),
             },
-            RunReport::Cancelled(end) => Self::Cancelled {
+            RunReport::Cancelled { end, last } => Self::Cancelled {
                 reason: (*end).into(),
+                last: last.into(),
+            },
+            RunReport::Unservable(position) => Self::Unservable {
+                position: position.into(),
             },
             RunReport::WaiterGone(gone) => Self::WaiterGone {
                 reason: (*gone).into(),
@@ -117,10 +125,39 @@ impl From<&RunReport> for RunDto {
 #[derive(Debug, Serialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub(super) enum AcquireDto {
-    Granted { lease: String },
-    Busy { ahead: usize, reason: WaitReasonDto },
-    Cancelled { reason: WaitEndDto },
-    WaiterGone { reason: GoneDto },
+    Granted {
+        lease: String,
+    },
+    Busy {
+        ahead: usize,
+        reason: WaitReasonDto,
+    },
+    Unservable {
+        position: PositionDto,
+    },
+    Cancelled {
+        reason: WaitEndDto,
+        last: PositionDto,
+    },
+    WaiterGone {
+        reason: GoneDto,
+    },
+}
+
+/// Where a wait stood: how many were ahead, and why it had no slot.
+#[derive(Debug, Serialize)]
+pub(super) struct PositionDto {
+    ahead: usize,
+    reason: WaitReasonDto,
+}
+
+impl From<&LinePosition> for PositionDto {
+    fn from(position: &LinePosition) -> Self {
+        Self {
+            ahead: position.ahead,
+            reason: (&position.reason).into(),
+        }
+    }
 }
 
 impl From<&AcquireReport> for AcquireDto {
@@ -133,8 +170,12 @@ impl From<&AcquireReport> for AcquireDto {
                 ahead: *ahead,
                 reason: reason.into(),
             },
-            AcquireReport::Cancelled(end) => Self::Cancelled {
+            AcquireReport::Unservable(position) => Self::Unservable {
+                position: position.into(),
+            },
+            AcquireReport::Cancelled { end, last } => Self::Cancelled {
                 reason: (*end).into(),
+                last: last.into(),
             },
             AcquireReport::WaiterGone(gone) => Self::WaiterGone {
                 reason: (*gone).into(),
@@ -224,10 +265,28 @@ mod tests {
             signaled,
             json!({"outcome": "ran", "child": {"state": "signaled", "signal": 15}})
         );
-        let timeout = json_of(CliOutcome::Run(RunReport::Cancelled(WaitEnd::Timeout)));
+        let timeout = json_of(CliOutcome::Run(RunReport::Cancelled {
+            end: WaitEnd::Timeout,
+            last: LinePosition::new(1, WaitReason::BehindOthers),
+        }));
         assert_eq!(
             timeout,
-            json!({"outcome": "cancelled", "reason": {"kind": "timeout"}})
+            json!({
+                "outcome": "cancelled",
+                "reason": {"kind": "timeout"},
+                "last": {"ahead": 1, "reason": {"kind": "behind_others"}},
+            })
+        );
+        let unservable = json_of(CliOutcome::Run(RunReport::Unservable(LinePosition::new(
+            0,
+            WaitReason::NoCapableLane,
+        ))));
+        assert_eq!(
+            unservable,
+            json!({
+                "outcome": "unservable",
+                "position": {"ahead": 0, "reason": {"kind": "no_capable_lane"}},
+            })
         );
         let dropped = WaiterGone::Dropped(WaiterExpiry::SeenStale);
         let gone = json_of(CliOutcome::Run(RunReport::WaiterGone(dropped)));

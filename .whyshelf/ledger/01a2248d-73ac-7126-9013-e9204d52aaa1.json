@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "0fa35bb45947c55956265f92b9f41725f4ac1bca",
+      "hash": "sha256:f14c9ccb6c7a89e464bc872ae5f182e216b07018f70fa925f5dd33c69f982b4d",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/guard/judge.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "a26a6ec913514ad41d7d4fa3f2815be2d911639e",
+      "hash": "sha256:2b4172739f57bab5426bf0603fb5115847864909f7b4f6b071431de57d62e678",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/process_listing.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "443d2fa4b7ca532fb87dfb74e3215490d73f1131",
+      "hash": "sha256:a10e04caacd635bb48fb533a030885ae03efa0da63ba643ca1df30b78bf5c5c4",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_guard.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "36428cd36d2d03be31a0038b6b8d13b8fa20b6ae",
+      "hash": "sha256:5c80b3f9ce0ab9aba3bace7683e142e89fbce9c9ae8db55fc397d53ff5f1254f",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_guard.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1795909579376,
+  "expires": null,
+  "frame": [
+    {
+      "address": "3ebed4809d02947caf1ec5bcb80747f9904664f4",
+      "hash": "sha256:ba8c3cf7b1fe54189913bb8f5a0e79ec7751a80c966feb9b195b0b8036c5923c",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "7"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a2203f-20ff-7225-8574-e30df22c0d26"
+    }
+  ],
+  "id": "01a2248d-73ac-7126-9013-e9204d52aaa1",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved again on 2026-11-29 after the change was checked: judge.rs names the walk to the nearest holder as a public function that can be asked about some leases only, and the guard's own question calls it for all leases; every existing test of the verdicts passes unchanged, and tests of the new function were added.",
+  "revision": "822f8551273d559d221075bf4425018d5568d006",
+  "seen": "sha256:977b91a0acdb0ba41a4b2c21a1633383510bebe46ebd2753dbb864f229b77f81",
+  "seen_address": "6978dca05f992d4d9b500290c98340997bde0c75",
+  "subject": "01a2203f-20ff-7225-8574-e312a75aeee5",
+  "v": 1,
+  "verb": "approve"
+}
