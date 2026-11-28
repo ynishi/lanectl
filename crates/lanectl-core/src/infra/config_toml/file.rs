@@ -164,6 +164,7 @@ struct PatternDto {
 struct GuardDto {
     mode: Option<String>,
     confirm_after: Option<Seconds>,
+    stop_grace: Option<Seconds>,
     exempt_ancestors: Option<Vec<PatternDto>>,
 }
 
@@ -415,6 +416,7 @@ fn guard(dto: GuardDto) -> Result<PartialGuard, ValueError> {
     Ok(PartialGuard {
         mode,
         confirm_after: span(GuardKey::ConfirmAfter.key(), dto.confirm_after)?,
+        stop_grace: span(GuardKey::StopGrace.key(), dto.stop_grace)?,
         exempt_ancestors: patterns(GuardKey::ExemptAncestors.key(), dto.exempt_ancestors)?,
     })
 }

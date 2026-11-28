@@ -53,6 +53,7 @@ fn migrations() -> Migrations<'static> {
         M::up(include_str!("migrations/0003_guard.sql")),
         M::up(include_str!("migrations/0004_health.sql")),
         M::up(include_str!("migrations/0005_cleanup.sql")),
+        M::up(include_str!("migrations/0006_guard_enforce.sql")),
     ])
 }
 

@@ -371,10 +371,10 @@ impl StoreTx for SqliteTx<'_> {
     }
 
     fn recent_sightings(&self, limit: usize) -> Result<Vec<Sighting>, StoreError> {
-        let stray = sighting_row::standing_condition(Standing::Stray);
+        let finding = sighting_row::finding_condition();
         let cleared = sighting_row::standing_condition(Standing::Cleared);
         let mut shown = self.sightings(
-            &format!("WHERE {stray} ORDER BY began_at, pid, started_at"),
+            &format!("WHERE {finding} ORDER BY began_at, pid, started_at"),
             [],
         )?;
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
@@ -387,8 +387,23 @@ impl StoreTx for SqliteTx<'_> {
 
     fn put_sighting(&mut self, sighting: &Sighting) -> Result<(), StoreError> {
         let r = SightingRow::from_sighting(sighting).map_err(unstorable)?;
+        if sighting.is_live() {
+            // A process has one sighting that is followed. One that began
+            // again (a finding that went back to suspected) replaces the live
+            // row of the earlier run of readings, which has another key.
+            let live = sighting_row::live_condition();
+            let sql = format!(
+                "DELETE FROM sightings WHERE pid = ?1 AND started_at = ?2 AND began_at <> ?3 \
+                 AND {live}"
+            );
+            let mut statement = self.conn.prepare(&sql).map_err(query)?;
+            statement
+                .execute(rusqlite::params![r.pid, r.started_at, r.began_at])
+                .map_err(query)?;
+        }
         let sql = format!(
-            "INSERT OR REPLACE INTO sightings ({}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            "INSERT OR REPLACE INTO sightings ({}) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             sighting_row::COLUMNS
         );
         let mut statement = self.conn.prepare(&sql).map_err(query)?;
@@ -400,6 +415,9 @@ impl StoreTx for SqliteTx<'_> {
                 r.state,
                 r.at,
                 r.end_reason,
+                r.flagged_under,
+                r.stop_kind,
+                r.seen_since_kill,
                 r.recipe,
                 r.program,
                 r.args,

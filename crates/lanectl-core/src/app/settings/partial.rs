@@ -72,6 +72,9 @@ pub struct PartialGuard {
     pub mode: Option<GuardMode>,
     /// How long a build must be outside a lease before it is flagged.
     pub confirm_after: Option<Span>,
+    /// How long a build that was asked to stop has to end before it is forced
+    /// to (the mode `enforce`).
+    pub stop_grace: Option<Span>,
     /// The programs whose descendants are left alone. Replaced as a whole.
     pub exempt_ancestors: Option<Vec<ProcessPattern>>,
 }

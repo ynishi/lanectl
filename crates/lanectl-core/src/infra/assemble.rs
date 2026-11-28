@@ -4,7 +4,7 @@
 //! ```text
 //!   assemble(settings, locations)
 //!       state dir ──create if missing──> <state dir>/lanectl.db ──store_sqlite::open──> StoreHandle + StoreDriver
-//!       TokioClock  UuidIds  SysinfoProcesses  LocalRunner  TokioSignals::install()  FsWorkspaces  SysinfoProbe  FsCleaner
+//!       TokioClock  UuidIds  SysinfoProcesses  LocalRunner  TokioSignals::install()  FsWorkspaces  SysinfoProbe  FsCleaner  NixStopper
 //!       ──> Assembled { ports: LocalPorts, driver: StoreDriver }
 //!
 //!   the command:  App::new(assembled.ports, settings) ── use case ── assembled.driver.shutdown().await
@@ -41,6 +41,7 @@ use super::probe_sysinfo::SysinfoProbe;
 use super::process_sysinfo::SysinfoProcesses;
 use super::runner_local::LocalRunner;
 use super::signals_tokio::{SignalsError, TokioSignals};
+use super::stopper_nix::NixStopper;
 use super::store_sqlite::{self, StoreDriver, StoreHandle};
 use super::workspace_fs::FsWorkspaces;
 use crate::app::Ports;
@@ -58,6 +59,7 @@ pub type LocalPorts = Ports<
     FsWorkspaces,
     SysinfoProbe,
     FsCleaner,
+    NixStopper,
 >;
 
 /// The file name of the store inside the state directory.
@@ -136,6 +138,7 @@ pub async fn assemble(
             workspaces: FsWorkspaces,
             probe: SysinfoProbe::default(),
             cleaner: FsCleaner,
+            stopper: NixStopper,
         },
         driver,
     })

@@ -15,6 +15,7 @@ use super::probe::ScriptedProbe;
 use super::process::ScriptedProcessTable;
 use super::runner::ScriptedRunner;
 use super::signals::ScriptedSignals;
+use super::stopper::ScriptedStopper;
 use super::store::MemoryStore;
 use super::workspace::ScriptedWorkspaces;
 
@@ -29,6 +30,7 @@ pub type TestApp = App<
     ScriptedWorkspaces,
     ScriptedProbe,
     ScriptedCleaner,
+    ScriptedStopper,
 >;
 
 /// When the fake clock starts.
@@ -91,6 +93,8 @@ pub struct Harness {
     pub probe: ScriptedProbe,
     /// The cleaner, shared with every process of the test.
     pub cleaner: ScriptedCleaner,
+    /// The stopper of this process.
+    pub stopper: ScriptedStopper,
     settings: Settings,
 }
 
@@ -117,6 +121,13 @@ impl Harness {
     /// Another lanectl process over the same store, clock and ids, with a
     /// process table, runner and signals of its own. It is process `pid`.
     pub fn another_process(&self, pid: u32) -> Self {
+        self.another_process_with(pid, self.settings.clone())
+    }
+
+    /// Another lanectl process, as [`Self::another_process`], that runs with
+    /// these settings instead: a setting changed between two runs of the
+    /// daemon.
+    pub fn another_process_with(&self, pid: u32, settings: Settings) -> Self {
         Self::build(
             self.store.clone(),
             self.clock.clone(),
@@ -124,7 +135,7 @@ impl Harness {
             self.workspaces.clone(),
             self.cleaner.clone(),
             pid,
-            self.settings.clone(),
+            settings,
         )
     }
 
@@ -142,6 +153,8 @@ impl Harness {
         let runner = ScriptedRunner::new(clock.clone());
         let signals = ScriptedSignals::new(clock.clone());
         let probe = ScriptedProbe::default();
+        let stopper = ScriptedStopper::default();
+        stopper.watch(&store);
         let ports = Ports {
             store: store.clone(),
             clock: clock.clone(),
@@ -152,6 +165,7 @@ impl Harness {
             workspaces: workspaces.clone(),
             probe: probe.clone(),
             cleaner: cleaner.clone(),
+            stopper: stopper.clone(),
         };
         Self {
             app: App::new(ports, settings.clone()),
@@ -164,6 +178,7 @@ impl Harness {
             workspaces,
             probe,
             cleaner,
+            stopper,
             settings,
         }
     }

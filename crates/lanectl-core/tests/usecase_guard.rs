@@ -31,8 +31,8 @@ use lanectl_core::app::{
     AcquireHolder, AcquireReport, DaemonEnd, KEPT_CLEARED_SIGHTINGS, WaitMode,
 };
 use lanectl_core::domain::guard::{
-    CommandSummary, GuardMode, LeaseLoad, Location, ProcessOwner, ProcessPattern, Sighting,
-    SightingEnd, SightingState, Subject,
+    ActiveMode, CommandSummary, GuardMode, LeaseLoad, Location, ProcessOwner, ProcessPattern,
+    Sighting, SightingEnd, SightingState, Subject,
 };
 use lanectl_core::domain::ids::{LeaseId, RecipeName, WorkspaceKey};
 use lanectl_core::domain::job::{Signal, WorkKind};
@@ -150,7 +150,16 @@ async fn a_stray_is_suspected_then_flagged_after_the_confirming_time_and_status_
 
     tick(&h).await;
 
-    assert_eq!(states(&h), [(500, SightingState::Flagged { at: at(15) })]);
+    assert_eq!(
+        states(&h),
+        [(
+            500,
+            SightingState::Flagged {
+                at: at(15),
+                under: ActiveMode::Shadow,
+            }
+        )]
+    );
     assert_eq!(
         h.store.watch_events(),
         vec![WatchEvent::StraySeen {
@@ -378,7 +387,16 @@ async fn a_stray_that_is_covered_for_one_round_must_be_confirmed_again() {
         "10 s since the lease was given back"
     );
     tick(&h).await;
-    assert_eq!(states(&h), [(500, SightingState::Flagged { at: at(35) })]);
+    assert_eq!(
+        states(&h),
+        [(
+            500,
+            SightingState::Flagged {
+                at: at(35),
+                under: ActiveMode::Shadow,
+            }
+        )]
+    );
 }
 
 #[tokio::test]
@@ -392,7 +410,10 @@ async fn with_the_guard_off_nothing_is_listed_and_what_is_followed_ends_once() {
     h.store.plant_sighting(Sighting::from_parts(
         subject(501),
         at(0),
-        SightingState::Flagged { at: at(15) },
+        SightingState::Flagged {
+            at: at(15),
+            under: ActiveMode::Shadow,
+        },
     ));
     h.store.plant_sighting(Sighting::from_parts(
         subject(502),
@@ -532,7 +553,10 @@ async fn with_the_guard_off_status_lists_no_stray_but_still_the_recently_cleared
     h.store.plant_sighting(Sighting::from_parts(
         subject(501),
         at(0),
-        SightingState::Flagged { at: at(15) },
+        SightingState::Flagged {
+            at: at(15),
+            under: ActiveMode::Shadow,
+        },
     ));
     plant_ended(&h, 502, at(30));
 
@@ -585,7 +609,10 @@ async fn a_round_keeps_the_newest_ended_sightings_and_forgets_the_older_ones() {
     h.store.plant_sighting(Sighting::from_parts(
         subject(500),
         at(0),
-        SightingState::Flagged { at: at(15) },
+        SightingState::Flagged {
+            at: at(15),
+            under: ActiveMode::Shadow,
+        },
     ));
     h.processes.set_listing(a_stray());
 
@@ -825,7 +852,13 @@ async fn the_daemon_runs_the_guard_beside_its_slow_loop() {
         }
         assert_eq!(
             states(&h),
-            [(500, SightingState::Flagged { at: at(15) })],
+            [(
+                500,
+                SightingState::Flagged {
+                    at: at(15),
+                    under: ActiveMode::Shadow,
+                }
+            )],
             "the guard's tick, not the daemon's, moved the time on"
         );
         h.signals.push(Signal::Terminate);
@@ -900,7 +933,10 @@ async fn a_daemon_with_the_guard_off_ends_what_was_followed_and_does_not_sleep_f
     h.store.plant_sighting(Sighting::from_parts(
         subject(501),
         at(0),
-        SightingState::Flagged { at: at(15) },
+        SightingState::Flagged {
+            at: at(15),
+            under: ActiveMode::Shadow,
+        },
     ));
     let driver = async {
         until_sleeps(&h, 1).await;

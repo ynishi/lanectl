@@ -66,9 +66,10 @@
 //! artifacts = [{ dir = "target", beside = ["Cargo.toml"], cachedir_tag = true }]
 //!
 //! [guard]
-//! mode = "shadow"          # off | shadow; "enforce" is not available yet
+//! mode = "shadow"          # off | shadow | enforce; only "enforce" stops a process
 //! confirm_after = 15       # seconds outside a lease before a build is flagged; at least 2 x guard_tick
 //!                          # (not written: 15 s, or twice the guard tick when that is longer)
+//! stop_grace = 10          # seconds a build asked to stop has to end before it is forced to (enforce only)
 //! exempt_ancestors = [{ program = ["rust-analyzer"] }]   # builds below these are left alone
 //!
 //! [health]
@@ -142,8 +143,9 @@
 //! | `LANECTL_TIMING_DAEMON_TICK` | `timing.daemon_tick` | seconds |
 //! | `LANECTL_TIMING_GUARD_TICK` | `timing.guard_tick` | seconds |
 //! | `LANECTL_TIMING_PROBE_TIMEOUT` | `timing.probe_timeout` | seconds |
-//! | `LANECTL_GUARD_MODE` | `guard.mode` | `off` or `shadow` |
+//! | `LANECTL_GUARD_MODE` | `guard.mode` | `off`, `shadow` or `enforce` |
 //! | `LANECTL_GUARD_CONFIRM_AFTER` | `guard.confirm_after` | seconds |
+//! | `LANECTL_GUARD_STOP_GRACE` | `guard.stop_grace` | seconds |
 //! | `LANECTL_HEALTH_REPEAT_AFTER` | `health.repeat_after` | seconds |
 //! | `LANECTL_CLEANUP_MODE` | `cleanup.mode` | `off`, `dry_run` or `on` |
 //! | `LANECTL_CLEANUP_IDLE_AFTER` | `cleanup.idle_after` | seconds |
@@ -174,8 +176,8 @@
 //! names is missing. [`ConfigReadError::Parse`]: the file is not valid TOML,
 //! has a key or a value of the wrong shape, or a `LANECTL_*` variable holds a
 //! value of the wrong shape; the origin names the file or the variable and the
-//! source names the key. Fix the value there (a `guard.mode` of `enforce` is
-//! refused this way: that mode is not available yet; so is a size with a
+//! source names the key. Fix the value there (a `guard.mode` that is not `off`,
+//! `shadow` or `enforce` is refused this way, naming the modes; so is a size with a
 //! unit that is not `KiB`, `MiB`, `GiB` or `TiB`, an `on_alert` entry whose
 //! `do` is not `command` (or `clean`, for the disk), a `clean` that has an
 //! `argv`, a command whose `argv` is empty, a `cleanup.mode` that is not

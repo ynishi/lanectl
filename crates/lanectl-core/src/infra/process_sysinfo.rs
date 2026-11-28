@@ -89,10 +89,23 @@ impl SysinfoProcesses {
 
 /// What one read found for one pid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Seen {
+pub(super) enum Seen {
+    /// The process is there, and started at this time.
     Running(Timestamp),
+    /// No live process has the pid.
     Gone,
+    /// Nothing is known: the table could not be read, or the process has no
+    /// readable start time.
     Unreadable,
+}
+
+/// What a fresh table says about one pid, read the way `identify` and
+/// `observe` read it, so a start time compares equal to theirs. Blocks.
+pub(super) fn read_one(pid: u32) -> Seen {
+    match read_table(&[pid]) {
+        Ok(table) => lookup(&table, pid),
+        Err(_) => Seen::Unreadable,
+    }
 }
 
 /// The process exists, but its start time could not be read.

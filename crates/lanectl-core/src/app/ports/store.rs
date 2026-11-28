@@ -219,15 +219,17 @@ pub trait StoreTx {
     /// A [`StoreError`] when the write fails.
     fn delete_cleaning(&mut self, target: &WorkspaceKey) -> Result<(), StoreError>;
 
-    /// The sightings that are still followed: suspected and flagged ones.
+    /// The sightings that are still followed: suspected ones, flagged ones and
+    /// those being asked to stop.
     ///
     /// # Errors
     ///
     /// A [`StoreError`] when the read fails.
     fn live_sightings(&self) -> Result<Vec<Sighting>, StoreError>;
 
-    /// What `status` shows of the guard: every flagged sighting, oldest first,
-    /// then the `limit` sightings that ended last, newest first.
+    /// What `status` shows of the guard: every finding that is not over (the
+    /// flagged sightings and those being asked to stop), oldest first, then the
+    /// `limit` sightings that ended last, newest first.
     ///
     /// # Errors
     ///
@@ -236,7 +238,10 @@ pub trait StoreTx {
 
     /// Stores `sighting`, replacing the record of the same process and
     /// `began_at`. A sighting of the same process that began at another time is
-    /// another record and is left as it is.
+    /// another record and is left as it is, except that a sighting that is
+    /// still followed replaces the one the process had that is still followed:
+    /// a process has one at a time, and a finding that went back to suspected
+    /// has begun again.
     ///
     /// # Errors
     ///

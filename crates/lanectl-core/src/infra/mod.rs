@@ -27,6 +27,7 @@
 //!   Probe                probe_sysinfo           sysinfo disks, memory, swap -> Reading
 //!   Runner/RunningChild  runner_local            exit status, spawn errors -> ChildExit, RunnerError
 //!   Signals              signals_tokio           SIGINT/SIGTERM/SIGHUP -> Signal
+//!   ProcessStopper       stopper_nix             StopKind -> SIGTERM/SIGKILL for one process; start time checked first
 //!   WorkspaceInspector   workspace_fs            directory -> WorkspaceKey, detected recipes, overlapping workspaces
 //!   Cleaner              cleaner_fs              directory -> ArtifactCandidate; measures and removes build output
 //!   (settings layers)    config_toml             TOML, LANECTL_* -> PartialSettings
@@ -59,6 +60,7 @@ pub mod probe_sysinfo;
 pub mod process_sysinfo;
 pub mod runner_local;
 pub mod signals_tokio;
+pub mod stopper_nix;
 pub mod store_sqlite;
 pub mod workspace_fs;
 

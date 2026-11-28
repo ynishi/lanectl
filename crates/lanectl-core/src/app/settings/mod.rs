@@ -29,7 +29,9 @@
 //!   recipes, with the lengths of time in [`Timing`]'s default, and a guard in
 //!   `shadow` mode that confirms a build outside a lease after 15 s, or twice the guard
 //!   tick when that is longer, and leaves the descendants of `rust-analyzer`
-//!   alone.
+//!   alone. The guard stops nothing unless a layer writes `guard.mode` as
+//!   `enforce`; when it does, a build asked to stop has `guard.stop_grace`
+//!   (10 s unless written, longer than zero) to end before it is forced to.
 //! - The name of a key is spelt in [`key`] and nowhere else.
 //! - A key written by more than one layer takes the value of the last layer,
 //!   and [`SourcedSettings`] says which layer that was. Lanes, capacities,
@@ -132,6 +134,7 @@ pub struct Sourced<T> {
 pub struct GuardSettings {
     mode: GuardMode,
     confirm_after: Span,
+    stop_grace: Span,
     exempt_ancestors: Vec<ProcessPattern>,
 }
 
@@ -147,16 +150,23 @@ impl GuardSettings {
         self.confirm_after
     }
 
+    /// How long a build that was asked to stop has to end before it is forced
+    /// to (the mode `enforce`).
+    pub fn stop_grace(&self) -> Span {
+        self.stop_grace
+    }
+
     /// The programs whose descendants the guard leaves alone.
     pub fn exempt_ancestors(&self) -> &[ProcessPattern] {
         &self.exempt_ancestors
     }
 
-    /// The mode and the confirming time as the domain takes them.
+    /// The mode, the confirming time and the grace as the domain takes them.
     pub fn policy(&self) -> GuardPolicy {
         GuardPolicy {
             mode: self.mode,
             confirm_after: self.confirm_after,
+            stop_grace: self.stop_grace,
         }
     }
 }

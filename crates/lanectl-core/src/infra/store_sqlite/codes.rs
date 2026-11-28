@@ -137,12 +137,15 @@ tags!(LeaseExpiry {
     LeaseExpiry::OwnerReplaced => "owner_replaced",
     LeaseExpiry::HeartbeatOverdue => "heartbeat_overdue",
 });
-tags!(SightingEnd {
-    SightingEnd::CoveredLater => "covered_later",
-    SightingEnd::NoLongerJudged => "no_longer_judged",
-    SightingEnd::ExitedItself => "exited_itself",
-    SightingEnd::GuardOff => "guard_off",
-});
+// The names of the reasons a sighting ended are the domain's own table, which
+// the output reads too, so the stored text and the shown text cannot differ.
+impl Tag for SightingEnd {
+    const ALL: &'static [(Self, &'static str)] = SightingEnd::NAMES;
+
+    fn same(self, other: Self) -> bool {
+        self == other
+    }
+}
 
 /// A time as stored: microseconds since the Unix epoch.
 pub(super) fn time(at: Timestamp) -> i64 {

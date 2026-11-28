@@ -36,6 +36,13 @@
 //! - Only a heavy process of my user, with a known exemption, whose directory
 //!   was needed and read, is a [`Verdict::Stray`]. Anything else that no lease
 //!   covers is [`Verdict::Unknown`], which is never acted on.
+//! - The chain of parents is the listing's own and ends at a parent that is not
+//!   in the listing. An ancestor whose start time the adapter could not read is
+//!   not in the listing, so a process below it is judged without whatever lease
+//!   names a process above the cut: it can be a stray although a lease covers
+//!   it. A cut chain is not read as unknown: on a machine that hides some
+//!   processes from the user, the chain of an ordinary shell is cut above it,
+//!   and a rule that said so would leave the guard little to find.
 
 use std::collections::{HashMap, HashSet};
 
@@ -540,6 +547,20 @@ mod tests {
         assert_eq!(covering(10), lease_id(1));
         assert_eq!(covering(11), lease_id(2));
         assert_eq!(covering(12), lease_id(2));
+    }
+
+    #[test]
+    fn a_build_below_an_ancestor_that_is_not_in_the_listing_is_judged_by_what_the_listing_shows() {
+        // Process 11 between the shell 10, which a lease names, and the build 12
+        // is not in the listing (its start time could not be read). The chain
+        // of 12 ends there, so the lease is not found: a known limit of the
+        // judgement, which says what the listing shows and no more.
+        let processes = [
+            process(10, Some(1), "zsh", &[], ProcessOwner::Mine),
+            cargo(12, Some(11)),
+        ];
+        let verdicts = judged(&processes, &queue_held_by(10), &[(12, Location::Outside)]);
+        assert_eq!(verdicts[&id(12)], Verdict::Stray);
     }
 
     #[test]

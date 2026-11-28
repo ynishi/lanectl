@@ -57,6 +57,8 @@ mod text;
 #[cfg(test)]
 mod daemon_tests;
 #[cfg(test)]
+mod guard_enforce_tests;
+#[cfg(test)]
 mod guard_tests;
 #[cfg(test)]
 mod health_tests;

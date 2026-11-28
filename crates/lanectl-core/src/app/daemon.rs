@@ -17,7 +17,7 @@
 //!                            │           select! { biased;
 //!                            │             stop flag changed ──> break (the sender of the mpsc is dropped)
 //!                            │             Clock::sleep(timing.daemon_tick) ──> next turn } }
-//!                            ├─ the guard loop (mode shadow: first drop the suspected
+//!                            ├─ the guard loop (mode shadow or enforce: first drop the suspected
 //!                            │  sightings an earlier run left, so they are confirmed again):
 //!                            │    loop { guard_tick;
 //!                            │           select! { biased;
@@ -115,10 +115,10 @@ use super::context::App;
 use super::error::DaemonError;
 use super::own::Own;
 use super::ports::{
-    Cleaner, Clock, Probe, ProcessTable, Runner, Signals, Store, StoreError, WorkspaceInspector,
+    Cleaner, Clock, Probe, ProcessStopper, ProcessTable, Runner, Signals, Store, StoreError,
+    WorkspaceInspector,
 };
 use super::reclaim::Scope;
-use crate::domain::guard::GuardMode;
 use crate::domain::health::{ReactionOrder, SkipReason};
 use crate::domain::ids::OwnerName;
 use crate::domain::watch::{DaemonBeat, WatchEvent};
@@ -141,7 +141,7 @@ pub enum DaemonEnd {
     Abandoned,
 }
 
-impl<S, C, I, P, R, G, W, H, L> App<S, C, I, P, R, G, W, H, L>
+impl<S, C, I, P, R, G, W, H, L, K> App<S, C, I, P, R, G, W, H, L, K>
 where
     S: Store,
     C: Clock,
@@ -151,6 +151,7 @@ where
     W: WorkspaceInspector,
     H: Probe,
     L: Cleaner,
+    K: ProcessStopper,
 {
     /// Runs the daemon until the first signal: records that it started, frees
     /// the slots of holders that are gone once at the start and then at every
@@ -224,7 +225,7 @@ where
     /// still followed and the loop then only waits for the flag.
     async fn guard_loop(&self, mut stopped: watch::Receiver<bool>) {
         let tick = self.settings.timing().guard_tick();
-        let off = self.settings.guard().mode() == GuardMode::Off;
+        let off = self.settings.guard().mode().active().is_none();
         if !off && let Err(error) = self.guard_forget_suspected().await {
             tracing::warn!(
                 ?error,

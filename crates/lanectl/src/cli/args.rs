@@ -114,9 +114,10 @@ The settings file:
       heavy = [{ program = [\"bazel\"], any_arg = [\"build\", \"test\"] }]
 
       [guard]                             # builds outside a lease, seen by the daemon
-      mode = \"shadow\"                     # off | shadow: it only records
+      mode = \"shadow\"                     # off | shadow | enforce; shadow only records, enforce stops
       confirm_after = 15                  # seconds; at least twice timing.guard_tick
                                           # (not written: 15 s, or twice the guard tick when longer)
+      stop_grace = 10                     # seconds a build asked to stop has before it is killed (enforce)
 
       [health]                            # resources the daemon watches (none by default)
       repeat_after = 900                  # seconds between repeats of an alert that goes on
@@ -150,8 +151,8 @@ The settings file:
   A key that does not exist is an error, so a misspelt key is reported.
 
 The environment:
-  A key under `defaults` or `timing`, and `guard.mode`, `guard.confirm_after`
-  and `health.repeat_after`, can also be set by a variable: LANECTL_ and the
+  A key under `defaults` or `timing`, and `guard.mode`, `guard.confirm_after`,
+  `guard.stop_grace` and `health.repeat_after`, can also be set by a variable: LANECTL_ and the
   key in capitals with `.` as `_`, so `timing.wait_timeout` is
   LANECTL_TIMING_WAIT_TIMEOUT. The command line wins over the environment, and
   the environment over the file. The rules of `health` have structure and are
@@ -216,7 +217,10 @@ pub enum Command {
     /// lease's holder nor below one, and, for a lease with no process, is not in
     /// the workspace of that lease. A build outside a lease for
     /// `guard.confirm_after` is flagged. The guard only records (`guard.mode`
-    /// `shadow`, the default) and stops nothing; `off` turns it off.
+    /// `shadow`, the default) and stops nothing; `off` turns it off. With
+    /// `guard.mode` `enforce` it also asks a flagged build to stop (SIGTERM,
+    /// then SIGKILL after `guard.stop_grace`): read what it recorded in
+    /// `shadow` before you turn that on.
     /// `lanectl status` shows what it found and how many builds ran below each
     /// lease.
     ///

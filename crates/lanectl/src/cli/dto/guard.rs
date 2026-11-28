@@ -1,31 +1,51 @@
 //! The JSON of the guard's part of `status`.
 
 use lanectl::app::{GuardStatus, LoadStatus};
-use lanectl::domain::guard::{Sighting, SightingEnd, SightingState};
+use lanectl::domain::guard::{Sighting, SightingState, Stopping};
 use serde::Serialize;
 
-/// How a sighting ended, as a tag.
+/// How far the asking of a build to stop has got.
 #[derive(Debug, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum SightingEndDto {
-    CoveredLater,
-    NoLongerJudged,
-    ExitedItself,
-    GuardOff,
+struct StoppingDto {
+    /// `pending` while it is to be asked, `asked` once the request is recorded.
+    state: &'static str,
+    /// How it is, was, or was to be asked: `graceful` or `forced`.
+    kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    asked_at_micros: Option<i64>,
+    /// When the refusal was recorded, for a build that may not be asked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    refused_at_micros: Option<i64>,
+    /// True when the stop it cannot refuse was sent and a round has seen the
+    /// process there since: it does not stop, and the guard does not ask
+    /// again.
+    #[serde(skip_serializing_if = "is_false")]
+    not_stopping: bool,
 }
 
-impl From<SightingEnd> for SightingEndDto {
-    fn from(end: SightingEnd) -> Self {
-        match end {
-            SightingEnd::CoveredLater => Self::CoveredLater,
-            SightingEnd::NoLongerJudged => Self::NoLongerJudged,
-            SightingEnd::ExitedItself => Self::ExitedItself,
-            SightingEnd::GuardOff => Self::GuardOff,
-        }
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+impl StoppingDto {
+    fn of(sighting: &Sighting) -> Option<Self> {
+        let stopping = sighting.stopping()?;
+        let (asked_at_micros, refused_at_micros) = match stopping {
+            Stopping::Pending(_) => (None, None),
+            Stopping::Asked { at, .. } => (Some(at.as_micros()), None),
+            Stopping::Refused { at, .. } => (None, Some(at.as_micros())),
+        };
+        Some(Self {
+            state: stopping.name(),
+            kind: stopping.kind().name(),
+            asked_at_micros,
+            refused_at_micros,
+            not_stopping: sighting.not_stopping(),
+        })
     }
 }
 
-/// A build that was outside a lease: flagged now, or ended.
+/// A build that was outside a lease: flagged now, being stopped, or ended.
 #[derive(Debug, Serialize)]
 pub(super) struct SightingDto {
     pid: u32,
@@ -37,17 +57,24 @@ pub(super) struct SightingDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     flagged_at_micros: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    ended_at_micros: Option<i64>,
+    stopping: Option<StoppingDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    end: Option<SightingEndDto>,
+    ended_at_micros: Option<i64>,
+    /// Why it ended: the name the domain gives the reason.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    end: Option<&'static str>,
 }
 
 impl From<&Sighting> for SightingDto {
     fn from(sighting: &Sighting) -> Self {
         let (flagged_at, ended_at, end) = match sighting.state() {
-            SightingState::Suspected { .. } => (None, None, None),
-            SightingState::Flagged { at } => (Some(at.as_micros()), None, None),
-            SightingState::Ended { at, end } => (None, Some(at.as_micros()), Some(end.into())),
+            SightingState::Suspected { .. }
+            | SightingState::StopPending { .. }
+            | SightingState::Terminating { .. }
+            | SightingState::Killing { .. }
+            | SightingState::Refused { .. } => (None, None, None),
+            SightingState::Flagged { at, .. } => (Some(at.as_micros()), None, None),
+            SightingState::Ended { at, end } => (None, Some(at.as_micros()), Some(end.name())),
         };
         Self {
             pid: sighting.process().pid(),
@@ -57,6 +84,7 @@ impl From<&Sighting> for SightingDto {
             recipe: sighting.recipe().to_string(),
             outside_since_micros: sighting.began_at().as_micros(),
             flagged_at_micros: flagged_at,
+            stopping: StoppingDto::of(sighting),
             ended_at_micros: ended_at,
             end,
         }

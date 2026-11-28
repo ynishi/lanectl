@@ -84,13 +84,15 @@ fn the_defaults_are_shadow_fifteen_seconds_five_second_ticks_and_rust_analyzer_l
         settings.guard().policy(),
         GuardPolicy {
             mode: GuardMode::Shadow,
-            confirm_after: Span::from_secs(15)
+            confirm_after: Span::from_secs(15),
+            stop_grace: Span::from_secs(10),
         }
     );
     for key in [
         "timing.guard_tick",
         "guard.mode",
         "guard.confirm_after",
+        "guard.stop_grace",
         "guard.exempt_ancestors",
     ] {
         assert_eq!(sourced.layer_of(key), Some(Layer::Default), "{key}");
@@ -107,6 +109,7 @@ fn the_keys_are_spelt_in_one_place() {
         [
             "guard.mode",
             "guard.confirm_after",
+            "guard.stop_grace",
             "guard.exempt_ancestors"
         ]
     );
@@ -474,17 +477,6 @@ async fn what_the_file_does_not_write_is_not_in_its_layer() {
 }
 
 #[tokio::test]
-async fn the_mode_enforce_is_refused_naming_the_key_and_saying_it_is_not_available_yet() {
-    let (error, cause) = read_file("[guard]\nmode = \"enforce\"\n")
-        .await
-        .unwrap_err();
-
-    assert!(matches!(error, ConfigReadError::Parse { .. }), "{error:?}");
-    assert!(cause.contains("guard.mode"), "{cause}");
-    assert!(cause.contains("not available yet"), "{cause}");
-}
-
-#[tokio::test]
 async fn the_wrong_shapes_of_the_guard_settings_are_parse_errors_naming_the_key() {
     let cases = [
         ("[guard]\nmode = \"loud\"\n", "guard.mode"),
@@ -561,9 +553,8 @@ async fn an_empty_variable_is_the_same_as_an_unset_one() {
 }
 
 #[tokio::test]
-async fn a_variable_of_the_wrong_shape_is_a_parse_error_naming_it_and_enforce_is_refused() {
+async fn a_variable_of_the_wrong_shape_is_a_parse_error_naming_it() {
     let cases = [
-        ("LANECTL_GUARD_MODE", "enforce", "not available yet"),
         ("LANECTL_GUARD_MODE", "loud", "not a guard mode"),
         (
             "LANECTL_GUARD_CONFIRM_AFTER",

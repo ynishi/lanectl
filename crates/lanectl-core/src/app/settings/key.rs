@@ -159,19 +159,28 @@ pub enum GuardKey {
     Mode,
     /// How long a build must be outside a lease before it is flagged.
     ConfirmAfter,
+    /// How long a build that was asked to stop has to end before it is forced
+    /// to.
+    StopGrace,
     /// The programs whose descendants the guard leaves alone.
     ExemptAncestors,
 }
 
 impl GuardKey {
     /// Every key under `guard`.
-    pub const ALL: [Self; 3] = [Self::Mode, Self::ConfirmAfter, Self::ExemptAncestors];
+    pub const ALL: [Self; 4] = [
+        Self::Mode,
+        Self::ConfirmAfter,
+        Self::StopGrace,
+        Self::ExemptAncestors,
+    ];
 
     /// The key as the user sees it, such as `guard.mode`.
     pub const fn key(self) -> &'static str {
         match self {
             Self::Mode => "guard.mode",
             Self::ConfirmAfter => "guard.confirm_after",
+            Self::StopGrace => "guard.stop_grace",
             Self::ExemptAncestors => "guard.exempt_ancestors",
         }
     }
@@ -180,7 +189,7 @@ impl GuardKey {
     /// scalar can.
     pub const fn in_environment(self) -> bool {
         match self {
-            Self::Mode | Self::ConfirmAfter => true,
+            Self::Mode | Self::ConfirmAfter | Self::StopGrace => true,
             Self::ExemptAncestors => false,
         }
     }

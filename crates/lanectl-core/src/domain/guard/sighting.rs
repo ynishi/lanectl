@@ -1,31 +1,60 @@
 //! Following a build entry that no lease covers, from the first sight of it to
-//! the end (rules R-G6 and R-G9, for the modes that only record).
+//! the end, and, in the mode `enforce`, asking it to stop (rules R-G6 to R-G9).
 //!
 //! A [`Sighting`] is what the guard keeps about one process while it is outside
-//! a lease. One function, [`Sighting::step`], decides the next state and the
-//! event to record; nothing else changes a sighting.
+//! a lease. Two functions change it and nothing else does: [`Sighting::step`]
+//! decides the next state, whether to ask the process to stop and the event to
+//! record, and [`Sighting::stop_answered`] takes what came of the asking.
 //!
 //! ```text
-//!                   Seen(Stray)                      Suspected { since }
-//!   (none) ───────────────────────────────────────>      │
-//!                                                        │ Seen(Stray) for confirm_after
-//!                                                        ▼
-//!                                                   Flagged { at }  ── StraySeen
-//!                                                        │
-//!                    Seen(Covered)                       ├──> Ended(CoveredLater)   ── StrayCleared
-//!                    Seen(NotJudged)                     ├──> Ended(NoLongerJudged) ── StrayCleared
-//!                    Missing                             ├──> Ended(ExitedItself)   ── StrayCleared
-//!                    mode off                            └──> Ended(GuardOff)       ── StrayCleared
+//!   (none) ─Seen(Stray)─> Suspected{since} ─Seen(Stray) for confirm_after─> Flagged{at, under}  ── StraySeen
+//!                                                                              │
+//!                          Seen(Stray), under = the mode, mode enforce         │
+//!                                                                              ▼
+//!   Seen(Stray), under <> the mode: back to Suspected (R-G9)             StopPending(Graceful) ── Stop(Graceful)
+//!                                                                              │ stop_answered
+//!                                                      Asked ──────────────────┤
+//!                                                                              ▼
+//!                                                                      Terminating{asked_at}   ── StopAsked
+//!                                                                              │ Seen(Stray) and stop_grace has passed
+//!                                                                              ▼
+//!                                                                       StopPending(Forced)    ── Stop(Forced)
+//!                                                                              │ stop_answered(Asked)
+//!                                                                              ▼
+//!                                                                  Killing{asked_at, seen_since}  ── StopAsked
+//!                                                                              │ Seen(Stray / Unknown): seen_since = true
 //!
-//!   Suspected + anything but Seen(Stray)  ──> dropped, nothing recorded
+//!   StopPending(_) or Terminating, Seen(Stray), the mode is not enforce: back to Suspected (R-G9)
+//!
+//!   stop_answered(Denied) from StopPending(kind) ──> Refused{kind, at}  ── StopDenied   (never asked again)
+//!
+//!   Missing from a state that was asked: Ended(Stopped{by})  ── ProcessStopped
+//!   Missing from Refused:                Ended(ExitedItself)  ── StrayCleared
+//!   Seen(Covered) / Seen(NotJudged) from a followed state:    Ended(CoveredLater / NoLongerJudged) ── StrayCleared
+//!   Suspected + anything but Seen(Stray): dropped, nothing recorded
+//!   mode off: every followed sighting ends as GuardOff (a suspected one is dropped)
 //! ```
 //!
 //! | state | `Seen(Stray)` | `Seen(Covered)` | `Seen(NotJudged)` | `Seen(Unknown)` | `Missing` | `TableUnreadable` |
 //! |---|---|---|---|---|---|---|
 //! | (none) | `Suspected{since: now}` | | | | | |
-//! | `Suspected{since}` | `Flagged{at: now}` and `StraySeen` once `confirm_after` has passed since `since`, else unchanged | dropped | dropped | dropped | dropped | dropped |
-//! | `Flagged{at}` | unchanged | `Ended(CoveredLater)` and `StrayCleared` | `Ended(NoLongerJudged)` and `StrayCleared` | unchanged | `Ended(ExitedItself)` and `StrayCleared` | unchanged |
+//! | `Suspected{since}` | `Flagged{at: now, under: mode}` and `StraySeen` once `confirm_after` has passed since `since`, else unchanged | dropped | dropped | dropped | dropped | dropped |
+//! | `Flagged{at, under}` | `under` is not the mode: `Suspected{since: now}`; the mode is `enforce`: `StopPending(Graceful)` and `Stop(Graceful)`; else unchanged | `Ended(CoveredLater)` and `StrayCleared` | `Ended(NoLongerJudged)` and `StrayCleared` | unchanged | `Ended(ExitedItself)` and `StrayCleared` | unchanged |
+//! | `StopPending(Graceful)` | the mode is `enforce`: `Stop(Graceful)` again; else `Suspected{since: now}` | `Ended(CoveredLater)` and `StrayCleared` | `Ended(NoLongerJudged)` and `StrayCleared` | unchanged | `Ended(GoneWhileStopping)` and `StrayCleared` | unchanged |
+//! | `Terminating{asked_at}` | the mode is `enforce`: `StopPending(Forced)` and `Stop(Forced)` once `stop_grace` has passed since `asked_at`, else unchanged; not `enforce`: `Suspected{since: now}` | `Ended(CoveredLater)` and `StrayCleared` | `Ended(NoLongerJudged)` and `StrayCleared` | unchanged | `Ended(Stopped{by: Graceful})` and `ProcessStopped` | unchanged |
+//! | `StopPending(Forced)` | the mode is `enforce`: `Stop(Forced)` again; else `Suspected{since: now}` | `Ended(CoveredLater)` and `StrayCleared` | `Ended(NoLongerJudged)` and `StrayCleared` | unchanged | `Ended(Stopped{by: Graceful})` and `ProcessStopped` | unchanged |
+//! | `Killing{asked_at, seen_since}` | `Killing{asked_at, seen_since: true}`, whatever the mode | `Ended(CoveredLater)` and `StrayCleared` | `Ended(NoLongerJudged)` and `StrayCleared` | `Killing{asked_at, seen_since: true}` | `Ended(Stopped{by: Forced})` and `ProcessStopped` | unchanged |
+//! | `Refused{kind, at}` | unchanged, whatever the mode | `Ended(CoveredLater)` and `StrayCleared` | `Ended(NoLongerJudged)` and `StrayCleared` | unchanged | `Ended(ExitedItself)` and `StrayCleared` | unchanged |
 //! | `Ended` | over; a process that is a stray again starts a new sighting | | | | | |
+//!
+//! What [`Sighting::stop_answered`] makes of the answer to a `Stop`, from
+//! `StopPending(kind)`:
+//!
+//! | `StopOutcome` | `StopPending(Graceful)` | `StopPending(Forced)` |
+//! |---|---|---|
+//! | `Asked` | `Terminating{asked_at: now}` and `StopAsked` | `Killing{asked_at: now, seen_since: false}` and `StopAsked` |
+//! | `NotThere`, `Replaced` | `Ended(ExitedItself)` and `StrayCleared` | `Ended(Stopped{by: Graceful})` and `ProcessStopped` |
+//! | `Denied` | `Refused{kind: Graceful, at: now}` and `StopDenied` | `Refused{kind: Forced, at: now}` and `StopDenied` |
 //!
 //! # Invariants
 //!
@@ -33,24 +62,60 @@
 //!   round for `confirm_after` (R-G6). Any other input to a suspected process
 //!   drops it, so the time is counted again from the next stray reading.
 //!   A sighting that was dropped leaves no trace and no event.
+//! - A process is asked to stop only by a [`Step`] that carries a
+//!   [`StopKind`], and only in the mode `enforce` (R-G7); this is the one place
+//!   that decides it. A sighting that is stopping is not asked again once the
+//!   asking is recorded (R-G8): `Terminating` and `Killing` return no `Stop`
+//!   for the kind they are in. What a `Stop` that is not yet recorded as asked
+//!   (`StopPending`) does on a later round is to ask again, and only in the mode
+//!   `enforce`.
+//! - A refused sighting is never asked again: `Refused` returns no `Stop`, in
+//!   any mode, and the refusal is recorded once, by the answer that made it.
+//!   It stays followed until the process is gone (it ended itself: nothing says
+//!   it was stopped), a lease covers it or it is no longer judged.
+//! - A flagged sighting remembers the mode it was flagged under, which is
+//!   `shadow` or `enforce` and never `off` ([`ActiveMode`]). One that was
+//!   flagged under another mode than the one now in force is suspected again
+//!   and has to be confirmed for the whole time (R-G9), so that changing the
+//!   mode never stops a process on what was seen under the other.
+//! - A sighting that is being stopped (`StopPending`, `Terminating`) was
+//!   decided under `enforce` and does not remember it, so it is the same as a
+//!   flagged one under another mode: a stray reading in a mode that is not
+//!   `enforce` suspects it again, and a later `enforce` has to confirm it for
+//!   the whole time before anything is sent (R-G9). `Killing` and `Refused`
+//!   have nothing left to send in any mode, so the mode does not change them
+//!   and they are kept; the only thing a reading does to `Killing` is to note
+//!   that the process is still there.
 //! - A flagged sighting is ended only by the readings that say what happened to
 //!   the process. A reading that says nothing about it (`Unknown`, an
-//!   unreadable table) leaves it as it was.
+//!   unreadable table) leaves it as it was, and a process that is `Unknown` is
+//!   never asked to stop. A sighting that was reset to suspected by a change of
+//!   mode records nothing: the `StraySeen` of its first finding stands alone.
+//! - `Killing` records whether a round saw the process after the stop it cannot
+//!   refuse was recorded as asked (`seen_since`), so that
+//!   [`Sighting::not_stopping`] is true only when the process was seen to
+//!   survive it, never merely because the stop was sent.
+//! - `Ended(Stopped)` is made only from a state in which a stop was asked:
+//!   `Terminating`, `StopPending(Forced)` or `Killing`.
 //! - An ended sighting is never stepped again: whatever is passed for it
 //!   comes back unchanged. The same process that is a stray again later starts
 //!   a new sighting, which has its own `began_at`, so the two are two records.
-//! - Every sighting that was flagged has exactly one `StraySeen` and, once
-//!   ended, exactly one `StrayCleared`; a suspected one has neither.
+//! - Every sighting that was flagged and has ended has exactly one closing
+//!   event: `StrayCleared` (it was covered, no longer judged, exited itself,
+//!   gone while stopping, or the guard went off) or `ProcessStopped` (it
+//!   was stopped); a suspected one has none. A refusal is not a closing:
+//!   `StopDenied` is recorded once when it is made, and the sighting is closed
+//!   later by `StrayCleared`. A flagged one has exactly one `StraySeen`.
 //! - With the mode `Off` nothing is followed: [`Sighting::step`] ends what is
 //!   live as [`Sighting::switch_off`] does, and starts nothing.
 //! - What a reader needs to know about a sighting is [`Sighting::standing`]:
-//!   followed or not, finding or not. Callers match on [`Standing`] and do not
-//!   rebuild those questions from [`SightingState`]; the stored form keeps its
-//!   own tag for each state and builds its conditions from them.
-//! - Nothing here stops a process. Stopping, and the states that go with it,
-//!   are not part of the model yet.
+//!   followed or not, finding or not, and [`Sighting::stopping`] for how far
+//!   the asking has got. Callers match on those and do not rebuild the
+//!   questions from [`SightingState`]; the stored form keeps its own tag for
+//!   each state ([`SightingState::name`]) and builds its conditions from them.
 
 use super::judge::Verdict;
+use super::stop::{StopKind, StopOutcome};
 use crate::domain::ids::RecipeName;
 use crate::domain::owner::ProcessIdentity;
 use crate::domain::time::{Span, Timestamp};
@@ -63,22 +128,89 @@ pub enum GuardMode {
     Off,
     /// Strays are recorded and shown, and nothing is stopped.
     Shadow,
+    /// Strays are recorded and shown, and asked to stop.
+    Enforce,
 }
 
 impl GuardMode {
-    /// The mode as it is written in the settings: `off` or `shadow`.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Off => "off",
-            Self::Shadow => "shadow",
-        }
+    /// Every mode with its name, the one table the names are read from.
+    pub const NAMES: &'static [(Self, &'static str)] = &[
+        (Self::Off, "off"),
+        (Self::Shadow, "shadow"),
+        (Self::Enforce, "enforce"),
+    ];
+
+    /// The mode as it is written in the settings: `off`, `shadow` or `enforce`.
+    pub fn name(self) -> &'static str {
+        Self::NAMES
+            .iter()
+            .find(|(mode, _)| *mode == self)
+            .map_or("", |(_, name)| name)
     }
 
     /// The mode a settings value names, or `None` for any other text.
     pub fn from_name(name: &str) -> Option<Self> {
-        [Self::Off, Self::Shadow]
-            .into_iter()
-            .find(|mode| mode.name() == name)
+        Self::NAMES
+            .iter()
+            .find(|(_, known)| *known == name)
+            .map(|(mode, _)| *mode)
+    }
+
+    /// The names of the modes, in the order of the table, as a list for a
+    /// message: `"off", "shadow" and "enforce"`.
+    pub fn names_text() -> String {
+        let quoted: Vec<String> = Self::NAMES
+            .iter()
+            .map(|(_, name)| format!("\"{name}\""))
+            .collect();
+        match quoted.split_last() {
+            Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+            Some((last, _)) => last.clone(),
+            None => String::new(),
+        }
+    }
+
+    /// The mode as one that follows processes, or `None` for `Off`, which
+    /// follows none. This is the one place that says whether the guard follows
+    /// processes: every caller that needs to know asks it (`is_some`,
+    /// `is_none` or a match on the result) and compares no mode with a variant.
+    pub const fn active(self) -> Option<ActiveMode> {
+        match self {
+            Self::Off => None,
+            Self::Shadow => Some(ActiveMode::Shadow),
+            Self::Enforce => Some(ActiveMode::Enforce),
+        }
+    }
+}
+
+/// A mode in which the guard follows processes: the modes a finding can be
+/// made under. `Off` is not one, so a finding under `Off` cannot be written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActiveMode {
+    /// The mode `shadow`.
+    Shadow,
+    /// The mode `enforce`.
+    Enforce,
+}
+
+impl ActiveMode {
+    /// The mode as the settings know it.
+    pub const fn mode(self) -> GuardMode {
+        match self {
+            Self::Shadow => GuardMode::Shadow,
+            Self::Enforce => GuardMode::Enforce,
+        }
+    }
+
+    /// The name of the mode: that of [`GuardMode::name`].
+    pub fn name(self) -> &'static str {
+        self.mode().name()
+    }
+
+    /// The mode a written name stands for, or `None` for `off` and for any
+    /// other text.
+    pub fn from_name(name: &str) -> Option<Self> {
+        GuardMode::from_name(name).and_then(GuardMode::active)
     }
 }
 
@@ -90,6 +222,9 @@ pub struct GuardPolicy {
     /// How long a process must be judged a stray at every round before it is
     /// flagged. The settings keep it at no less than two rounds.
     pub confirm_after: Span,
+    /// How long a process that was asked to stop has to end before it is
+    /// forced to.
+    pub stop_grace: Span,
 }
 
 /// One round's input to a sighting.
@@ -103,7 +238,7 @@ pub enum Observation {
     TableUnreadable,
 }
 
-/// Why a flagged sighting ended.
+/// Why a followed sighting ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SightingEnd {
     /// A lease covers the process now.
@@ -115,6 +250,55 @@ pub enum SightingEnd {
     ExitedItself,
     /// The guard was turned off.
     GuardOff,
+    /// The process was asked to stop and is gone, after a request of this
+    /// kind (the last that was asked).
+    Stopped {
+        /// The last kind of stop it was asked.
+        by: StopKind,
+    },
+    /// The process went away while it was to be asked to stop, and it was not
+    /// recorded whether it was asked: it neither ended itself nor was it
+    /// stopped, as far as is known.
+    GoneWhileStopping,
+}
+
+impl SightingEnd {
+    /// Every reason with its name, the one table the names are read from.
+    pub const NAMES: &'static [(Self, &'static str)] = &[
+        (Self::CoveredLater, "covered_later"),
+        (Self::NoLongerJudged, "no_longer_judged"),
+        (Self::ExitedItself, "exited_itself"),
+        (Self::GuardOff, "guard_off"),
+        (
+            Self::Stopped {
+                by: StopKind::Graceful,
+            },
+            "stopped_graceful",
+        ),
+        (
+            Self::Stopped {
+                by: StopKind::Forced,
+            },
+            "stopped_forced",
+        ),
+        (Self::GoneWhileStopping, "gone_while_stopping"),
+    ];
+
+    /// The reason as it is written down.
+    pub fn name(self) -> &'static str {
+        Self::NAMES
+            .iter()
+            .find(|(end, _)| *end == self)
+            .map_or("", |(_, name)| name)
+    }
+
+    /// The reason a written name stands for, or `None` for any other text.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::NAMES
+            .iter()
+            .find(|(_, known)| *known == name)
+            .map(|(end, _)| *end)
+    }
 }
 
 /// The program and arguments a process was classified with, for showing it.
@@ -149,6 +333,37 @@ pub enum SightingState {
     Flagged {
         /// When it was flagged.
         at: Timestamp,
+        /// The mode it was flagged under.
+        under: ActiveMode,
+    },
+    /// To be asked to stop with this kind: decided, and not yet recorded as
+    /// asked.
+    StopPending {
+        /// How the process is to be asked.
+        kind: StopKind,
+    },
+    /// Asked to stop, gracefully, and given the grace to end.
+    Terminating {
+        /// When the request was recorded.
+        asked_at: Timestamp,
+    },
+    /// Asked to stop with the stop it cannot refuse.
+    Killing {
+        /// When the request was recorded.
+        asked_at: Timestamp,
+        /// Whether a round has seen the process since the request was
+        /// recorded: if so, it survived it.
+        seen_since: bool,
+    },
+    /// The process may not be asked to stop (the system refused it, or it is
+    /// not a process that may be a target). It stays a finding that could not
+    /// be stopped, is never asked again, and ends when the process is gone,
+    /// covered or no longer judged.
+    Refused {
+        /// The kind of stop it was to be asked with.
+        kind: StopKind,
+        /// When the refusal was recorded.
+        at: Timestamp,
     },
     /// Over.
     Ended {
@@ -167,6 +382,10 @@ pub enum Standing {
     Suspected,
     /// Followed, and a finding: a build outside a lease.
     Stray,
+    /// Followed, a finding, and being asked to stop.
+    Stopping,
+    /// Followed, a finding, and one that could not be asked to stop.
+    Refused,
     /// Over.
     Cleared,
 }
@@ -175,8 +394,58 @@ impl Standing {
     /// Whether a sighting with this standing is still followed.
     pub const fn is_live(self) -> bool {
         match self {
-            Self::Suspected | Self::Stray => true,
+            Self::Suspected | Self::Stray | Self::Stopping | Self::Refused => true,
             Self::Cleared => false,
+        }
+    }
+
+    /// Whether a sighting with this standing is a finding that is not over: a
+    /// build outside a lease, asked to stop or not.
+    pub const fn is_finding(self) -> bool {
+        match self {
+            Self::Stray | Self::Stopping | Self::Refused => true,
+            Self::Suspected | Self::Cleared => false,
+        }
+    }
+}
+
+/// How far the asking of a finding to stop has got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stopping {
+    /// To be asked with this kind; not recorded as asked.
+    Pending(StopKind),
+    /// Asked with this kind at this time, and not gone since.
+    Asked {
+        /// The kind of the request.
+        kind: StopKind,
+        /// When it was recorded.
+        at: Timestamp,
+    },
+    /// The process may not be asked: not asked with this kind, and never
+    /// asked again.
+    Refused {
+        /// The kind of the request that was refused.
+        kind: StopKind,
+        /// When the refusal was recorded.
+        at: Timestamp,
+    },
+}
+
+impl Stopping {
+    /// The name of how far the asking has got, as it is written down:
+    /// `pending`, `asked` or `refused`.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Pending(_) => "pending",
+            Self::Asked { .. } => "asked",
+            Self::Refused { .. } => "refused",
+        }
+    }
+
+    /// The kind of stop that is to be asked, or was, or was refused.
+    pub const fn kind(self) -> StopKind {
+        match self {
+            Self::Pending(kind) | Self::Asked { kind, .. } | Self::Refused { kind, .. } => kind,
         }
     }
 }
@@ -187,7 +456,42 @@ impl SightingState {
         match self {
             Self::Suspected { .. } => Standing::Suspected,
             Self::Flagged { .. } => Standing::Stray,
+            Self::StopPending { .. } | Self::Terminating { .. } | Self::Killing { .. } => {
+                Standing::Stopping
+            }
+            Self::Refused { .. } => Standing::Refused,
             Self::Ended { .. } => Standing::Cleared,
+        }
+    }
+
+    /// How far the asking has got, or `None` for a state that is not asking.
+    pub const fn stopping(self) -> Option<Stopping> {
+        match self {
+            Self::StopPending { kind } => Some(Stopping::Pending(kind)),
+            Self::Terminating { asked_at } => Some(Stopping::Asked {
+                kind: StopKind::Graceful,
+                at: asked_at,
+            }),
+            Self::Killing { asked_at, .. } => Some(Stopping::Asked {
+                kind: StopKind::Forced,
+                at: asked_at,
+            }),
+            Self::Refused { kind, at } => Some(Stopping::Refused { kind, at }),
+            Self::Suspected { .. } | Self::Flagged { .. } | Self::Ended { .. } => None,
+        }
+    }
+
+    /// The name of the state as it is written down: the one place the names are
+    /// spelt.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Suspected { .. } => "suspected",
+            Self::Flagged { .. } => "flagged",
+            Self::StopPending { .. } => "stop_pending",
+            Self::Terminating { .. } => "terminating",
+            Self::Killing { .. } => "killing",
+            Self::Refused { .. } => "refused",
+            Self::Ended { .. } => "ended",
         }
     }
 }
@@ -200,11 +504,15 @@ pub struct Sighting {
     state: SightingState,
 }
 
-/// What a step returns: the sighting to keep, if any, and what to record.
+/// What a step returns: the sighting to keep, if any, whether to ask the
+/// process to stop, and what to record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Step {
     /// The sighting after the step; `None` when none is kept.
     pub next: Option<Sighting>,
+    /// How to ask the process to stop now, if it is to be asked. This is the
+    /// only way a process comes to be asked.
+    pub stop: Option<StopKind>,
     /// The event to record, if the step is one worth recording.
     pub event: Option<WatchEvent>,
 }
@@ -213,6 +521,7 @@ impl Step {
     fn keep(sighting: Sighting) -> Self {
         Self {
             next: Some(sighting),
+            stop: None,
             event: None,
         }
     }
@@ -220,9 +529,27 @@ impl Step {
     fn drop_it() -> Self {
         Self {
             next: None,
+            stop: None,
             event: None,
         }
     }
+
+    fn ask(sighting: Sighting, kind: StopKind) -> Self {
+        Self {
+            next: Some(sighting),
+            stop: Some(kind),
+            event: None,
+        }
+    }
+}
+
+/// What the answer to a stop makes of a sighting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Answered {
+    /// The sighting after the answer.
+    pub next: Sighting,
+    /// The event to record, if there is one.
+    pub event: Option<WatchEvent>,
 }
 
 impl Sighting {
@@ -231,7 +558,12 @@ impl Sighting {
     pub fn from_parts(subject: Subject, began_at: Timestamp, state: SightingState) -> Self {
         let began_at = match state {
             SightingState::Suspected { since } => since,
-            SightingState::Flagged { .. } | SightingState::Ended { .. } => began_at,
+            SightingState::Flagged { .. }
+            | SightingState::StopPending { .. }
+            | SightingState::Terminating { .. }
+            | SightingState::Killing { .. }
+            | SightingState::Refused { .. }
+            | SightingState::Ended { .. } => began_at,
         };
         Self {
             subject,
@@ -273,14 +605,34 @@ impl Sighting {
     }
 
     /// What the sighting is worth to a reader: [`Standing::Suspected`],
-    /// [`Standing::Stray`] or [`Standing::Cleared`].
+    /// [`Standing::Stray`], [`Standing::Stopping`] or [`Standing::Cleared`].
     pub fn standing(&self) -> Standing {
         self.state.standing()
     }
 
-    /// Whether the sighting is still followed: suspected or a stray.
+    /// Whether the sighting is still followed: suspected, a stray or stopping.
     pub fn is_live(&self) -> bool {
         self.standing().is_live()
+    }
+
+    /// How far the asking of the process to stop has got, or `None` when the
+    /// sighting is not asking.
+    pub fn stopping(&self) -> Option<Stopping> {
+        self.state.stopping()
+    }
+
+    /// Whether the process was sent the stop it cannot refuse and a round has
+    /// seen it there since: it does not stop. A sighting in this state is not
+    /// asked again. Right after the request is recorded no round has looked
+    /// yet, and this is false.
+    pub fn not_stopping(&self) -> bool {
+        matches!(
+            self.state,
+            SightingState::Killing {
+                seen_since: true,
+                ..
+            }
+        )
     }
 
     fn with_state(&self, state: SightingState) -> Self {
@@ -291,15 +643,62 @@ impl Sighting {
         }
     }
 
-    fn ended(self, now: Timestamp, end: SightingEnd) -> Step {
+    /// The sighting over, for `end`, with the event that closes it: the
+    /// process is no longer outside a lease, or is no longer followed.
+    fn cleared(&self, now: Timestamp, end: SightingEnd) -> (Self, WatchEvent) {
         let event = WatchEvent::StrayCleared {
             at: now,
             process: self.subject.process,
             reason: end,
         };
+        (
+            self.with_state(SightingState::Ended { at: now, end }),
+            event,
+        )
+    }
+
+    /// The sighting over because the process is gone after it was asked to
+    /// stop with `by`, with the event that closes it.
+    fn stopped_by(&self, now: Timestamp, by: StopKind) -> (Self, WatchEvent) {
+        let event = WatchEvent::ProcessStopped {
+            at: now,
+            process: self.subject.process,
+            by,
+        };
+        let end = SightingEnd::Stopped { by };
+        (
+            self.with_state(SightingState::Ended { at: now, end }),
+            event,
+        )
+    }
+
+    fn closing(closed: (Self, WatchEvent)) -> Step {
+        let (next, event) = closed;
         Step {
-            next: Some(self.with_state(SightingState::Ended { at: now, end })),
+            next: Some(next),
+            stop: None,
             event: Some(event),
+        }
+    }
+
+    fn ended(self, now: Timestamp, end: SightingEnd) -> Step {
+        Self::closing(self.cleared(now, end))
+    }
+
+    /// Ends the sighting of a process that is gone after it was asked to stop.
+    fn stopped(self, now: Timestamp, by: StopKind) -> Step {
+        Self::closing(self.stopped_by(now, by))
+    }
+
+    /// The end that a lease covering the process or the process no longer
+    /// being judged gives a followed sighting, if the reading is one of those.
+    fn left_alone(observation: Observation) -> Option<SightingEnd> {
+        match observation {
+            Observation::Seen(Verdict::Covered(_)) => Some(SightingEnd::CoveredLater),
+            Observation::Seen(Verdict::NotJudged(_)) => Some(SightingEnd::NoLongerJudged),
+            Observation::Seen(Verdict::Stray | Verdict::Unknown(_))
+            | Observation::Missing
+            | Observation::TableUnreadable => None,
         }
     }
 
@@ -314,9 +713,9 @@ impl Sighting {
         now: Timestamp,
         policy: &GuardPolicy,
     ) -> Step {
-        if policy.mode == GuardMode::Off {
+        let Some(active) = policy.mode.active() else {
             return current.map_or_else(Step::drop_it, |sighting| sighting.switch_off(now));
-        }
+        };
         let Some(sighting) = current else {
             return match observation {
                 Observation::Seen(Verdict::Stray) => Step::keep(Self {
@@ -328,371 +727,270 @@ impl Sighting {
             };
         };
         match sighting.state {
-            SightingState::Suspected { since } => match observation {
-                Observation::Seen(Verdict::Stray) if now.since(since) >= policy.confirm_after => {
-                    let event = WatchEvent::StraySeen {
-                        at: now,
-                        process: sighting.subject.process,
-                        recipe: sighting.subject.recipe.clone(),
-                    };
-                    Step {
-                        next: Some(sighting.with_state(SightingState::Flagged { at: now })),
-                        event: Some(event),
-                    }
-                }
-                Observation::Seen(Verdict::Stray) => Step::keep(sighting),
-                _ => Step::drop_it(),
-            },
-            SightingState::Flagged { .. } => match observation {
-                Observation::Seen(Verdict::Covered(_)) => {
-                    sighting.ended(now, SightingEnd::CoveredLater)
-                }
-                Observation::Seen(Verdict::NotJudged(_)) => {
-                    sighting.ended(now, SightingEnd::NoLongerJudged)
-                }
-                Observation::Missing => sighting.ended(now, SightingEnd::ExitedItself),
-                Observation::Seen(Verdict::Stray | Verdict::Unknown(_))
-                | Observation::TableUnreadable => Step::keep(sighting),
-            },
+            SightingState::Suspected { since } => {
+                sighting.step_suspected(observation, since, active, now, policy)
+            }
+            SightingState::Flagged { under, .. } => {
+                sighting.step_flagged(observation, under, active, now)
+            }
+            SightingState::StopPending { kind } => {
+                sighting.step_stop_pending(observation, kind, active, now)
+            }
+            SightingState::Terminating { asked_at } => {
+                sighting.step_terminating(observation, asked_at, active, now, policy)
+            }
+            SightingState::Killing {
+                asked_at,
+                seen_since,
+            } => sighting.step_killing(observation, asked_at, seen_since, now),
+            SightingState::Refused { .. } => sighting.step_refused(observation, now),
             SightingState::Ended { .. } => Step::keep(sighting),
         }
     }
 
+    /// The sighting suspected again from `now`, with nothing recorded: what
+    /// was seen under another mode is not what the mode now in force may act
+    /// on (R-G9), so the process is confirmed again, in full.
+    fn reconfirm(self, now: Timestamp) -> Step {
+        Step::keep(Self::from_parts(
+            self.subject,
+            now,
+            SightingState::Suspected { since: now },
+        ))
+    }
+
+    fn step_suspected(
+        self,
+        observation: Observation,
+        since: Timestamp,
+        active: ActiveMode,
+        now: Timestamp,
+        policy: &GuardPolicy,
+    ) -> Step {
+        match observation {
+            Observation::Seen(Verdict::Stray) if now.since(since) >= policy.confirm_after => {
+                let event = WatchEvent::StraySeen {
+                    at: now,
+                    process: self.subject.process,
+                    recipe: self.subject.recipe.clone(),
+                };
+                Step {
+                    next: Some(self.with_state(SightingState::Flagged {
+                        at: now,
+                        under: active,
+                    })),
+                    stop: None,
+                    event: Some(event),
+                }
+            }
+            Observation::Seen(Verdict::Stray) => Step::keep(self),
+            _ => Step::drop_it(),
+        }
+    }
+
+    fn step_flagged(
+        self,
+        observation: Observation,
+        under: ActiveMode,
+        active: ActiveMode,
+        now: Timestamp,
+    ) -> Step {
+        if let Some(end) = Self::left_alone(observation) {
+            return self.ended(now, end);
+        }
+        match observation {
+            Observation::Seen(Verdict::Stray) if under != active => self.reconfirm(now),
+            Observation::Seen(Verdict::Stray) => match active {
+                ActiveMode::Enforce => Step::ask(
+                    self.with_state(SightingState::StopPending {
+                        kind: StopKind::Graceful,
+                    }),
+                    StopKind::Graceful,
+                ),
+                ActiveMode::Shadow => Step::keep(self),
+            },
+            Observation::Missing => self.ended(now, SightingEnd::ExitedItself),
+            Observation::Seen(
+                Verdict::Covered(_) | Verdict::NotJudged(_) | Verdict::Unknown(_),
+            )
+            | Observation::TableUnreadable => Step::keep(self),
+        }
+    }
+
+    fn step_stop_pending(
+        self,
+        observation: Observation,
+        kind: StopKind,
+        active: ActiveMode,
+        now: Timestamp,
+    ) -> Step {
+        if let Some(end) = Self::left_alone(observation) {
+            return self.ended(now, end);
+        }
+        match observation {
+            Observation::Seen(Verdict::Stray) => match active {
+                ActiveMode::Enforce => Step::ask(self, kind),
+                // R-G9: decided under `enforce`, and `enforce` is not the mode.
+                ActiveMode::Shadow => self.reconfirm(now),
+            },
+            Observation::Missing => match kind {
+                StopKind::Graceful => self.ended(now, SightingEnd::GoneWhileStopping),
+                // The gentle request was asked and recorded before the forced
+                // one was decided, so it is what the process ended under.
+                StopKind::Forced => self.stopped(now, StopKind::Graceful),
+            },
+            Observation::Seen(
+                Verdict::Covered(_) | Verdict::NotJudged(_) | Verdict::Unknown(_),
+            )
+            | Observation::TableUnreadable => Step::keep(self),
+        }
+    }
+
+    fn step_terminating(
+        self,
+        observation: Observation,
+        asked_at: Timestamp,
+        active: ActiveMode,
+        now: Timestamp,
+        policy: &GuardPolicy,
+    ) -> Step {
+        if let Some(end) = Self::left_alone(observation) {
+            return self.ended(now, end);
+        }
+        match observation {
+            // R-G9: asked under `enforce`, and `enforce` is not the mode.
+            Observation::Seen(Verdict::Stray) if active != ActiveMode::Enforce => {
+                self.reconfirm(now)
+            }
+            Observation::Seen(Verdict::Stray) if now.since(asked_at) >= policy.stop_grace => {
+                Step::ask(
+                    self.with_state(SightingState::StopPending {
+                        kind: StopKind::Forced,
+                    }),
+                    StopKind::Forced,
+                )
+            }
+            Observation::Missing => self.stopped(now, StopKind::Graceful),
+            Observation::Seen(
+                Verdict::Stray | Verdict::Covered(_) | Verdict::NotJudged(_) | Verdict::Unknown(_),
+            )
+            | Observation::TableUnreadable => Step::keep(self),
+        }
+    }
+
+    /// A process asked with the stop it cannot refuse is not asked again, in
+    /// any mode. A reading that finds it there is noted, so that it is known to
+    /// have survived the request; the readings that say it is no longer a stray
+    /// end the sighting as they end the other followed ones.
+    fn step_killing(
+        self,
+        observation: Observation,
+        asked_at: Timestamp,
+        seen_since: bool,
+        now: Timestamp,
+    ) -> Step {
+        if let Some(end) = Self::left_alone(observation) {
+            return self.ended(now, end);
+        }
+        match observation {
+            Observation::Missing => self.stopped(now, StopKind::Forced),
+            Observation::Seen(Verdict::Stray | Verdict::Unknown(_)) if !seen_since => {
+                Step::keep(self.with_state(SightingState::Killing {
+                    asked_at,
+                    seen_since: true,
+                }))
+            }
+            Observation::Seen(_) | Observation::TableUnreadable => Step::keep(self),
+        }
+    }
+
+    /// A process that may not be asked is not asked again, in any mode. It is
+    /// followed until it is gone (which is only that it ended: nothing was
+    /// sent), covered or no longer judged.
+    fn step_refused(self, observation: Observation, now: Timestamp) -> Step {
+        if let Some(end) = Self::left_alone(observation) {
+            return self.ended(now, end);
+        }
+        match observation {
+            Observation::Missing => self.ended(now, SightingEnd::ExitedItself),
+            Observation::Seen(_) | Observation::TableUnreadable => Step::keep(self),
+        }
+    }
+
+    /// What the answer to a [`Step::stop`] makes of the sighting (the second
+    /// table above). Only a sighting that is to be asked takes an answer; any
+    /// other comes back unchanged, whatever the answer.
+    #[must_use]
+    pub fn stop_answered(self, outcome: StopOutcome, now: Timestamp) -> Answered {
+        let SightingState::StopPending { kind } = self.state else {
+            return Answered {
+                next: self,
+                event: None,
+            };
+        };
+        let process = self.subject.process;
+        let asked = |state: SightingState| {
+            let event = WatchEvent::StopAsked {
+                at: now,
+                process,
+                kind,
+            };
+            (self.with_state(state), event)
+        };
+        let (next, event) = match (outcome, kind) {
+            (StopOutcome::Asked, StopKind::Graceful) => {
+                asked(SightingState::Terminating { asked_at: now })
+            }
+            (StopOutcome::Asked, StopKind::Forced) => asked(SightingState::Killing {
+                asked_at: now,
+                seen_since: false,
+            }),
+            // The process is gone, and nothing says that a stop was asked of
+            // it: it ended itself, and is not recorded as stopped.
+            (StopOutcome::NotThere | StopOutcome::Replaced, StopKind::Graceful) => {
+                self.cleared(now, SightingEnd::ExitedItself)
+            }
+            // The gentle request was asked and recorded before the forced one
+            // was decided, so it is what the process ended under.
+            (StopOutcome::NotThere | StopOutcome::Replaced, StopKind::Forced) => {
+                self.stopped_by(now, StopKind::Graceful)
+            }
+            (StopOutcome::Denied, _) => {
+                let event = WatchEvent::StopDenied {
+                    at: now,
+                    process,
+                    kind,
+                };
+                // The process is still a stray that may not be asked: it is
+                // kept, and never asked again, so this is recorded once.
+                (
+                    self.with_state(SightingState::Refused { kind, at: now }),
+                    event,
+                )
+            }
+        };
+        Answered {
+            next,
+            event: Some(event),
+        }
+    }
+
     /// Ends the sighting because the guard was turned off: a suspected one is
-    /// dropped without a record, a flagged one ends as
+    /// dropped without a record, one that is followed further ends as
     /// [`SightingEnd::GuardOff`], an ended one stays as it is.
     #[must_use]
     pub fn switch_off(self, now: Timestamp) -> Step {
         match self.state {
             SightingState::Suspected { .. } => Step::drop_it(),
-            SightingState::Flagged { .. } => self.ended(now, SightingEnd::GuardOff),
+            SightingState::Flagged { .. }
+            | SightingState::StopPending { .. }
+            | SightingState::Terminating { .. }
+            | SightingState::Killing { .. }
+            | SightingState::Refused { .. } => self.ended(now, SightingEnd::GuardOff),
             SightingState::Ended { .. } => Step::keep(self),
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::domain::guard::judge::{Coverage, NotJudged, Why};
-    use crate::domain::testkit::{at, lease_id, pid, recipe_name, secs};
-
-    const CONFIRM: u64 = 15;
-
-    fn policy() -> GuardPolicy {
-        GuardPolicy {
-            mode: GuardMode::Shadow,
-            confirm_after: secs(CONFIRM),
-        }
-    }
-
-    fn subject() -> Subject {
-        Subject {
-            process: pid(50, 10),
-            recipe: recipe_name("cargo"),
-            command: CommandSummary {
-                program: "cargo".into(),
-                args: vec!["build".into()],
-            },
-        }
-    }
-
-    fn suspected_at(since: i64) -> Sighting {
-        Sighting::from_parts(
-            subject(),
-            at(since),
-            SightingState::Suspected { since: at(since) },
-        )
-    }
-
-    fn flagged_at(began: i64, flagged: i64) -> Sighting {
-        Sighting::from_parts(
-            subject(),
-            at(began),
-            SightingState::Flagged { at: at(flagged) },
-        )
-    }
-
-    fn ended_at(end: SightingEnd, when: i64) -> Sighting {
-        Sighting::from_parts(subject(), at(0), SightingState::Ended { at: at(when), end })
-    }
-
-    fn step(current: Option<Sighting>, observation: Observation, now: i64) -> Step {
-        Sighting::step(current, &subject(), observation, at(now), &policy())
-    }
-
-    fn covered() -> Observation {
-        Observation::Seen(Verdict::Covered(Coverage::ByAncestry(lease_id(1))))
-    }
-
-    fn stray() -> Observation {
-        Observation::Seen(Verdict::Stray)
-    }
-
-    fn cleared(end: SightingEnd, now: i64) -> Option<WatchEvent> {
-        Some(WatchEvent::StrayCleared {
-            at: at(now),
-            process: pid(50, 10),
-            reason: end,
-        })
-    }
-
-    fn not_judged() -> [Observation; 3] {
-        [
-            Observation::Seen(Verdict::NotJudged(NotJudged::Daemon)),
-            Observation::Seen(Verdict::NotJudged(NotJudged::Exempt)),
-            Observation::Seen(Verdict::NotJudged(NotJudged::NotHeavy)),
-        ]
-    }
-
-    fn unknown() -> [Observation; 5] {
-        [
-            Observation::Seen(Verdict::Unknown(Why::CommandUnreadable)),
-            Observation::Seen(Verdict::Unknown(Why::ExemptionUnknown)),
-            Observation::Seen(Verdict::Unknown(Why::OtherUser)),
-            Observation::Seen(Verdict::Unknown(Why::OwnerUnreadable)),
-            Observation::Seen(Verdict::Unknown(Why::LocationUnreadable)),
-        ]
-    }
-
-    fn not_stray() -> Vec<Observation> {
-        let mut all = vec![
-            covered(),
-            Observation::Missing,
-            Observation::TableUnreadable,
-        ];
-        all.extend(not_judged());
-        all.extend(unknown());
-        all
-    }
-
-    #[test]
-    fn a_process_never_seen_that_is_a_stray_is_suspected_from_now() {
-        let next = step(None, stray(), 100);
-        assert_eq!(next.next, Some(suspected_at(100)));
-        assert_eq!(next.event, None);
-    }
-
-    #[test]
-    fn a_process_never_seen_that_is_anything_else_is_not_followed() {
-        for observation in not_stray() {
-            let next = step(None, observation, 100);
-            assert_eq!(
-                next,
-                Step {
-                    next: None,
-                    event: None
-                },
-                "{observation:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_suspected_stray_stays_suspected_until_the_confirming_time_has_passed() {
-        for now in [101, 110, 114] {
-            let next = step(Some(suspected_at(100)), stray(), now);
-            assert_eq!(next.next, Some(suspected_at(100)), "at {now}");
-            assert_eq!(next.event, None);
-        }
-    }
-
-    #[test]
-    fn a_suspected_stray_is_flagged_when_exactly_the_confirming_time_has_passed_and_after() {
-        for now in [115, 116, 400] {
-            let next = step(Some(suspected_at(100)), stray(), now);
-            assert_eq!(next.next, Some(flagged_at(100, now)), "at {now}");
-            assert_eq!(
-                next.event,
-                Some(WatchEvent::StraySeen {
-                    at: at(now),
-                    process: pid(50, 10),
-                    recipe: recipe_name("cargo"),
-                })
-            );
-        }
-    }
-
-    #[test]
-    fn a_suspected_process_is_dropped_by_any_input_that_is_not_a_stray_reading() {
-        for observation in not_stray() {
-            let next = step(Some(suspected_at(100)), observation, 105);
-            assert_eq!(
-                next,
-                Step {
-                    next: None,
-                    event: None
-                },
-                "{observation:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn the_confirming_time_starts_again_after_a_reading_that_is_not_a_stray() {
-        let mut current = step(None, stray(), 100).next;
-        current = step(current, stray(), 110).next;
-        assert_eq!(current, Some(suspected_at(100)));
-        current = step(current, Observation::TableUnreadable, 112).next;
-        assert_eq!(current, None);
-        current = step(current, stray(), 114).next;
-        assert_eq!(current, Some(suspected_at(114)));
-        let still = step(current, stray(), 120);
-        assert_eq!(still.next, Some(suspected_at(114)), "6 s of 15 s");
-        assert_eq!(still.event, None);
-        let flagged = step(still.next, stray(), 129);
-        assert_eq!(flagged.next, Some(flagged_at(114, 129)));
-    }
-
-    #[test]
-    fn a_flagged_stray_that_is_still_a_stray_or_unknown_or_unreadable_stays_as_it_is() {
-        let mut stays = unknown().to_vec();
-        stays.push(stray());
-        stays.push(Observation::TableUnreadable);
-        for observation in stays {
-            let next = step(Some(flagged_at(100, 115)), observation, 200);
-            assert_eq!(next.next, Some(flagged_at(100, 115)), "{observation:?}");
-            assert_eq!(next.event, None, "{observation:?}");
-        }
-    }
-
-    #[test]
-    fn a_flagged_stray_that_a_lease_covers_ends_as_covered_later() {
-        let next = step(Some(flagged_at(100, 115)), covered(), 130);
-        assert_eq!(next.next, Some(ended_with(SightingEnd::CoveredLater, 130)));
-        assert_eq!(next.event, cleared(SightingEnd::CoveredLater, 130));
-    }
-
-    fn ended_with(end: SightingEnd, when: i64) -> Sighting {
-        Sighting::from_parts(
-            subject(),
-            at(100),
-            SightingState::Ended { at: at(when), end },
-        )
-    }
-
-    #[test]
-    fn a_flagged_stray_that_is_no_longer_judged_ends_as_such_whatever_the_reason() {
-        for observation in not_judged() {
-            let next = step(Some(flagged_at(100, 115)), observation, 130);
-            assert_eq!(
-                next.next,
-                Some(ended_with(SightingEnd::NoLongerJudged, 130))
-            );
-            assert_eq!(next.event, cleared(SightingEnd::NoLongerJudged, 130));
-        }
-    }
-
-    #[test]
-    fn a_flagged_stray_that_is_missing_from_the_listing_ended_by_itself() {
-        let next = step(Some(flagged_at(100, 115)), Observation::Missing, 130);
-        assert_eq!(next.next, Some(ended_with(SightingEnd::ExitedItself, 130)));
-        assert_eq!(next.event, cleared(SightingEnd::ExitedItself, 130));
-    }
-
-    #[test]
-    fn an_ended_sighting_is_never_stepped_again() {
-        let mut inputs = not_stray();
-        inputs.push(stray());
-        for end in [
-            SightingEnd::CoveredLater,
-            SightingEnd::NoLongerJudged,
-            SightingEnd::ExitedItself,
-            SightingEnd::GuardOff,
-        ] {
-            for observation in &inputs {
-                let before = ended_at(end, 50);
-                let next = step(Some(before.clone()), *observation, 900);
-                assert_eq!(next.next, Some(before), "{end:?} {observation:?}");
-                assert_eq!(next.event, None);
-            }
-        }
-    }
-
-    #[test]
-    fn a_process_that_is_a_stray_again_after_an_ended_sighting_starts_a_new_one() {
-        let ended = step(Some(flagged_at(100, 115)), Observation::Missing, 130).next;
-        assert!(ended.is_some_and(|sighting| !sighting.is_live()));
-        let again = step(None, stray(), 500).next.unwrap();
-        assert_eq!(again.began_at(), at(500));
-        assert!(again.is_live());
-    }
-
-    #[test]
-    fn turning_the_guard_off_drops_a_suspected_sighting_and_ends_a_flagged_one() {
-        let off = GuardPolicy {
-            mode: GuardMode::Off,
-            confirm_after: secs(CONFIRM),
-        };
-        let suspected = suspected_at(100).switch_off(at(200));
-        assert_eq!(
-            suspected,
-            Step {
-                next: None,
-                event: None
-            }
-        );
-        let flagged = flagged_at(100, 115).switch_off(at(200));
-        assert_eq!(flagged.next, Some(ended_with(SightingEnd::GuardOff, 200)));
-        assert_eq!(flagged.event, cleared(SightingEnd::GuardOff, 200));
-        let over = ended_at(SightingEnd::ExitedItself, 150);
-        let kept = over.clone().switch_off(at(200));
-        assert_eq!(
-            kept,
-            Step {
-                next: Some(over),
-                event: None
-            }
-        );
-
-        let through_step = Sighting::step(
-            Some(flagged_at(100, 115)),
-            &subject(),
-            stray(),
-            at(200),
-            &off,
-        );
-        assert_eq!(through_step, flagged_at(100, 115).switch_off(at(200)));
-        let nothing = Sighting::step(None, &subject(), stray(), at(200), &off);
-        assert_eq!(
-            nothing,
-            Step {
-                next: None,
-                event: None
-            }
-        );
-    }
-
-    #[test]
-    fn a_sighting_tells_what_it_follows_and_whether_it_is_live() {
-        let sighting = flagged_at(100, 115);
-        assert_eq!(sighting.process(), pid(50, 10));
-        assert_eq!(sighting.recipe(), &recipe_name("cargo"));
-        assert_eq!(sighting.command().program, "cargo");
-        assert_eq!(sighting.command().args, ["build"]);
-        assert_eq!(sighting.subject(), &subject());
-        assert_eq!(sighting.began_at(), at(100));
-        assert_eq!(sighting.state(), SightingState::Flagged { at: at(115) });
-        assert!(sighting.is_live());
-        assert!(suspected_at(1).is_live());
-        assert!(!ended_at(SightingEnd::GuardOff, 1).is_live());
-    }
-
-    #[test]
-    fn a_mode_is_written_as_its_name_and_no_other_text_is_a_mode() {
-        for mode in [GuardMode::Off, GuardMode::Shadow] {
-            assert_eq!(GuardMode::from_name(mode.name()), Some(mode));
-        }
-        assert_eq!(GuardMode::Off.name(), "off");
-        assert_eq!(GuardMode::Shadow.name(), "shadow");
-        assert_eq!(GuardMode::from_name("enforce"), None);
-        assert_eq!(GuardMode::from_name("Shadow"), None);
-    }
-
-    #[test]
-    fn a_suspected_sighting_began_when_it_was_first_suspected() {
-        let sighting =
-            Sighting::from_parts(subject(), at(7), SightingState::Suspected { since: at(9) });
-        assert_eq!(sighting.began_at(), at(9));
-    }
-}
+mod tests;

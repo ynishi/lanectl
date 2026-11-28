@@ -29,6 +29,11 @@
 //!   id in the same listing. A chain is followed at most [`MAX_DEPTH`] steps
 //!   and never twice through one process, so a loop in a listing that changed
 //!   while it was read ends the walk instead of repeating.
+//! - A chain also ends at a parent that is not in the listing, which is what
+//!   an ancestor whose start time the adapter could not read looks like. The
+//!   walk does not say that it ended there, so a process below such an ancestor
+//!   can be judged outside a lease although a lease names a process above the
+//!   cut (see the Limitations of the crate documentation).
 //! - An ancestor owned by another user counts as one that matches no
 //!   exempt-ancestor pattern and hides nothing: `init` and the like are
 //!   neither an exemption nor a reason for doubt. An ancestor whose command

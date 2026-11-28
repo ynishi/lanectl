@@ -143,6 +143,11 @@ impl Settings {
 /// layer says.
 const DEFAULT_CONFIRM_AFTER_SECS: u64 = 15;
 
+/// How long a build that was asked to stop has to end before it is forced to,
+/// when no layer says. It is the grace a child that `run` started has after a
+/// signal (`timing.signal_grace`).
+const DEFAULT_STOP_GRACE_SECS: u64 = 10;
+
 /// The program whose descendants the guard leaves alone, when no layer says.
 const DEFAULT_EXEMPT_ANCESTOR: &str = "rust-analyzer";
 
@@ -194,6 +199,23 @@ fn merge_guard(
         confirm.layer,
     );
 
+    let grace = stack.pick(Span::from_secs(DEFAULT_STOP_GRACE_SECS), |p| {
+        p.guard.stop_grace
+    });
+    let grace_key = GuardKey::StopGrace.key();
+    if grace.value.as_micros() == 0 {
+        return Err(invalid(
+            grace_key.into(),
+            "a length of time must be longer than zero",
+        ));
+    }
+    add(
+        entries,
+        grace_key.into(),
+        ConfigValue::Span(grace.value),
+        grace.layer,
+    );
+
     let exempt = stack.pick(default_exempt_ancestors()?, |p| {
         p.guard.exempt_ancestors.clone()
     });
@@ -206,6 +228,7 @@ fn merge_guard(
     Ok(GuardSettings {
         mode: mode.value,
         confirm_after: confirm.value,
+        stop_grace: grace.value,
         exempt_ancestors: exempt.value,
     })
 }

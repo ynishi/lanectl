@@ -4,11 +4,14 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use super::codes::RowError;
+use super::sighting_row::SightingRow;
 use super::test_fixtures::{at, every_job, every_lease, lease_id, lease_key, opened, raw};
 use super::{sighting_row, watch_row};
 use crate::app::ports::{Store, StoreError};
 use crate::domain::guard::{
-    CommandSummary, LeaseLoad, Sighting, SightingEnd, SightingState, Standing, Subject,
+    ActiveMode, CommandSummary, LeaseLoad, Sighting, SightingEnd, SightingState, Standing,
+    StopKind, Subject,
 };
 use crate::domain::ids::{LeaseId, RecipeName, WorkspaceKey};
 use crate::domain::lease::Lease;
@@ -45,7 +48,10 @@ fn flagged(pid: u32, began: i64, flagged: i64) -> Sighting {
     Sighting::from_parts(
         subject(pid),
         at(began),
-        SightingState::Flagged { at: at(flagged) },
+        SightingState::Flagged {
+            at: at(flagged),
+            under: ActiveMode::Shadow,
+        },
     )
 }
 
@@ -267,26 +273,42 @@ async fn a_sighting_row_that_does_not_map_is_corrupt() {
     }
 }
 
-#[tokio::test]
-async fn the_table_itself_refuses_a_state_no_sighting_has() {
-    let store = opened(BUSY).await;
-    put(&store, vec![suspected(10, 100)]).await;
-    let refused = raw(&store.db()).execute("UPDATE sightings SET state = 'dead'", []);
-    assert!(refused.is_err());
-    store.driver.shutdown().await.unwrap();
+#[test]
+fn a_row_that_names_a_state_no_sighting_has_is_a_row_error_and_not_a_sighting() {
+    // The table has no list of states of its own: the parser is the one check.
+    let mut row = SightingRow::from_sighting(&suspected(10, 100)).unwrap();
+    row.state = "dead".to_owned();
+    match row.into_sighting() {
+        Err(RowError::Tag { column, value }) => {
+            assert_eq!(column, "state");
+            assert_eq!(value, "dead");
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
 #[tokio::test]
-async fn every_state_tag_the_row_writer_produces_is_accepted_by_the_table() {
+async fn every_state_tag_the_row_writer_produces_is_stored_and_read_back() {
     let store = opened(BUSY).await;
     let mut every = vec![suspected(10, 100), flagged(11, 100, 115)];
-    for (pid, end) in (12..).zip([
-        SightingEnd::CoveredLater,
-        SightingEnd::NoLongerJudged,
-        SightingEnd::ExitedItself,
-        SightingEnd::GuardOff,
-    ]) {
+    for (pid, end) in (12..).zip(SightingEnd::NAMES.iter().map(|(end, _)| *end)) {
         every.push(ended(pid, 100, 130, end));
+    }
+    for (pid, state) in (40..).zip([
+        SightingState::StopPending {
+            kind: StopKind::Graceful,
+        },
+        SightingState::Terminating { asked_at: at(120) },
+        SightingState::Killing {
+            asked_at: at(125),
+            seen_since: false,
+        },
+        SightingState::Refused {
+            kind: StopKind::Forced,
+            at: at(126),
+        },
+    ]) {
+        every.push(Sighting::from_parts(subject(pid), at(100), state));
     }
     put(&store, every).await;
 
@@ -305,7 +327,7 @@ async fn every_state_tag_the_row_writer_produces_is_accepted_by_the_table() {
         .collect();
     assert_eq!(
         stored, written,
-        "a tag the writer has and the table refuses, or the reverse"
+        "a tag the writer produces and no row of the test has, or the reverse"
     );
     store.driver.shutdown().await.unwrap();
 }

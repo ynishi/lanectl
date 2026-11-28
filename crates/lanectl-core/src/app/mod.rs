@@ -24,7 +24,8 @@
 //! same reclaim a command runs, and then checks the resources the settings
 //! name ([`App::health_tick`]); at every `timing.guard_tick` the guard
 //! ([`App::guard_tick`]) reads the process table, records the builds that no
-//! lease covers and counts the builds below each lease. The commands an alert
+//! lease covers, counts the builds below each lease and, in the mode `enforce`,
+//! asks the builds that stay outside a lease to stop. The commands an alert
 //! asks for run in the reaction loop, one order at a time, so a command that
 //! runs long delays neither check.
 //!
@@ -40,7 +41,8 @@
 //!   heartbeat  say that the holder of a lease is alive                   ──> HeartbeatDecision
 //!   status     lanes, leases about to be reclaimed, the line, the daemon ──> StatusReport
 //!   daemon     run until a signal; free the slots of holders that are gone,
-//!              record the builds outside a lease, watch the resources
+//!              record the builds outside a lease (and, in the mode
+//!              enforce, ask them to stop), watch the resources
 //!              and run what their alerts ask for                         ──> DaemonEnd
 //!   guard_tick one round of the guard (the daemon's short loop)          ──> ()
 //!   health_tick one round of the health check (part of the slow loop)    ──> [ReactionOrder]

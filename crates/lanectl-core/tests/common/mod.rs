@@ -17,6 +17,8 @@
 //!                         test plants
 //!   ScriptedCleaner     the build output a test plants, what was measured and removed, and
 //!                         a gate that holds a removal
+//!   ScriptedStopper     records whom it was asked to stop and how, and answers as the test
+//!                         says; it signals nothing
 //!   Harness             the fakes above over an `App`
 //! ```
 
@@ -29,6 +31,7 @@ pub mod probe;
 pub mod process;
 pub mod runner;
 pub mod signals;
+pub mod stopper;
 pub mod store;
 pub mod view;
 pub mod workspace;

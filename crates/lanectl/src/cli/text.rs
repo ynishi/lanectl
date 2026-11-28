@@ -38,7 +38,7 @@ use lanectl::app::{
     LaneStatus, LoadStatus, StatusReport, WaitingEntry, WatchedStatus,
 };
 use lanectl::domain::cleanup::{ArtifactRule, CleanMode, KeepReason, Kept, SkipReason};
-use lanectl::domain::guard::{GuardMode, ProcessPattern, Sighting, SightingEnd, SightingState};
+use lanectl::domain::guard::{ProcessPattern, Sighting, SightingEnd, SightingState, Stopping};
 use lanectl::domain::health::{Bytes, DiskReaction, GaugeView, ProbeView, Subject};
 use lanectl::domain::job::{CommandLine, JobState, Work, WorkKind};
 use lanectl::domain::lane::LaneKind;
@@ -340,12 +340,19 @@ fn sighting_text(sighting: &Sighting) -> String {
 }
 
 /// Why a sighting ended, in words.
-fn sighting_end_text(end: SightingEnd) -> &'static str {
+fn sighting_end_text(end: SightingEnd) -> String {
     match end {
-        SightingEnd::CoveredLater => "a lease covers it now",
-        SightingEnd::NoLongerJudged => "it is no longer one the guard judges",
-        SightingEnd::ExitedItself => "it ended",
-        SightingEnd::GuardOff => "the guard was turned off",
+        SightingEnd::CoveredLater => "a lease covers it now".to_owned(),
+        SightingEnd::NoLongerJudged => "it is no longer one the guard judges".to_owned(),
+        SightingEnd::ExitedItself => "it ended".to_owned(),
+        SightingEnd::GuardOff => "the guard was turned off".to_owned(),
+        SightingEnd::Stopped { by } => {
+            format!("it was asked to stop ({}) and is gone", by.name())
+        }
+        SightingEnd::GoneWhileStopping => {
+            "it was gone while it was to be asked to stop; whether it was asked is not known"
+                .to_owned()
+        }
     }
 }
 
@@ -354,9 +361,38 @@ fn cleared_text(sighting: &Sighting) -> String {
         SightingState::Ended { at, end } => {
             format!(", cleared {} ({})", utc(at), sighting_end_text(end))
         }
-        SightingState::Suspected { .. } | SightingState::Flagged { .. } => String::new(),
+        SightingState::Suspected { .. }
+        | SightingState::Flagged { .. }
+        | SightingState::StopPending { .. }
+        | SightingState::Terminating { .. }
+        | SightingState::Killing { .. }
+        | SightingState::Refused { .. } => String::new(),
     };
     format!("{}{ended}", sighting_text(sighting))
+}
+
+/// How far the asking of a build outside a lease to stop has got, in words;
+/// nothing for one that is not being asked. A build that was killed and was
+/// seen there afterwards says so, and one that may not be asked says that it
+/// could not be stopped.
+fn stopping_text(sighting: &Sighting) -> String {
+    match sighting.stopping() {
+        None => String::new(),
+        Some(Stopping::Pending(kind)) => format!(", to be asked to stop ({})", kind.name()),
+        Some(Stopping::Asked { kind, at }) => {
+            let stays = if sighting.not_stopping() {
+                "; it is still running and does not stop"
+            } else {
+                ""
+            };
+            format!(", asked to stop ({}) at {}{stays}", kind.name(), utc(at))
+        }
+        Some(Stopping::Refused { kind, at }) => format!(
+            ", could not be stopped: it may not be asked ({}), as of {}; it is not asked again",
+            kind.name(),
+            utc(at)
+        ),
+    }
 }
 
 fn load_text(status: &LoadStatus) -> String {
@@ -377,11 +413,12 @@ fn load_text(status: &LoadStatus) -> String {
 /// many builds ran below each lease. Which of them are shown is decided in
 /// [`GuardStatus`]; this only words it.
 fn guard_text(text: &mut String, guard: &GuardStatus) {
-    let found = match (guard.mode, guard.strays.len()) {
-        (GuardMode::Off, _) => "guard: off".to_owned(),
-        (GuardMode::Shadow, 0) => "guard: shadow, nothing outside a lease".to_owned(),
-        (GuardMode::Shadow, 1) => "guard: shadow, 1 build outside a lease".to_owned(),
-        (GuardMode::Shadow, count) => format!("guard: shadow, {count} builds outside a lease"),
+    let mode = guard.mode.name();
+    let found = match (guard.mode.active(), guard.strays.len()) {
+        (None, _) => format!("guard: {mode}"),
+        (Some(_), 0) => format!("guard: {mode}, nothing outside a lease"),
+        (Some(_), 1) => format!("guard: {mode}, 1 build outside a lease"),
+        (Some(_), count) => format!("guard: {mode}, {count} builds outside a lease"),
     };
     // Strays that a daemon that is not running left are from its last round.
     let stale = if guard.current || guard.strays.is_empty() {
@@ -391,7 +428,7 @@ fn guard_text(text: &mut String, guard: &GuardStatus) {
     };
     let _ = writeln!(text, "{found}{stale}");
     for stray in &guard.strays {
-        let _ = writeln!(text, "  {}", sighting_text(stray));
+        let _ = writeln!(text, "  {}{}", sighting_text(stray), stopping_text(stray));
     }
     if !guard.recently_cleared.is_empty() {
         text.push_str("recently cleared\n");

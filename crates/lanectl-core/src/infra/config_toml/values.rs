@@ -55,10 +55,8 @@ pub(super) enum Problem {
     Priority(String),
     #[error("the value is not valid UTF-8")]
     NotUnicode,
-    #[error("{0:?} is not a guard mode; the modes are \"off\" and \"shadow\"")]
-    GuardMode(String),
-    #[error("the mode \"enforce\" is not available yet; the modes are \"off\" and \"shadow\"")]
-    GuardModeNotAvailable,
+    #[error("{text:?} is not a guard mode; the modes are {modes}")]
+    GuardMode { text: String, modes: String },
     #[error("not a valid process pattern")]
     Pattern(#[source] InvalidPattern),
     #[error(
@@ -102,14 +100,16 @@ pub(super) fn name<T>(
     make(raw.to_owned()).map_err(|error| Problem::Name(error).at(key))
 }
 
-/// The guard mode a setting names. `enforce` is refused with its own message:
-/// it is a mode the guard is meant to have, and is not available yet.
+/// The guard mode a setting names. The refusal lists the modes from the
+/// domain's own table.
 pub(super) fn guard_mode(key: impl Into<String>, raw: &str) -> Result<GuardMode, ValueError> {
-    match GuardMode::from_name(raw) {
-        Some(mode) => Ok(mode),
-        None if raw == "enforce" => Err(Problem::GuardModeNotAvailable.at(key)),
-        None => Err(Problem::GuardMode(raw.to_owned()).at(key)),
-    }
+    GuardMode::from_name(raw).ok_or_else(|| {
+        Problem::GuardMode {
+            text: raw.to_owned(),
+            modes: GuardMode::names_text(),
+        }
+        .at(key)
+    })
 }
 
 /// A process pattern from its three lists.

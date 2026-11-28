@@ -78,7 +78,8 @@
 //!           judge ──────────────────────> Verdict           (uses Queue::workspaces_in_use)
 //!           busy ───────────────────────> Busy              (uses Classified, for the cleanup)
 //!           lease_loads / LeaseLoad::observe
-//!           Sighting::step ─────────────> Step { next, event }
+//!           Sighting::step ─────────────> Step { next, stop, event }
+//!           Sighting::stop_answered ────> Answered { next, event }
 //!   cleanup plan ───────────────────────> Plan              (uses guard::busy's answer)
 //!           ArtifactRule::select ───────> Selection
 //!           CleanMode::effective ───────> CleanMode

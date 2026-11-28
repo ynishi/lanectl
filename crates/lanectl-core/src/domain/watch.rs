@@ -9,6 +9,8 @@
 //!   DaemonStarted ──> (rounds, each moving DaemonBeat::beat_at) ──> DaemonStopped
 //!                      │ the guard, when a sighting changes
 //!                      ├──> StraySeen (flagged) ... StrayCleared (ended, with the reason)
+//!                      ├──> StopAsked (a request to stop was sent) ... ProcessStopped (it is gone)
+//!                      │    | StopDenied (it could not be asked)
 //!                      │ the health check, when a resource's state changes
 //!                      ├──> GaugeAlert (first or repeated) ... GaugeRecovered
 //!                      ├──> ProbeFailing ... ProbeBack
@@ -41,7 +43,7 @@
 use std::collections::HashMap;
 
 use super::cleanup::{Kept, Removed};
-use super::guard::SightingEnd;
+use super::guard::{SightingEnd, StopKind};
 use super::health::{GaugeKind, Reading, SkipReason};
 use super::ids::{OwnerName, RecipeName, WorkspaceKey};
 use super::job::{CommandLine, RunOutcome};
@@ -80,6 +82,35 @@ pub enum WatchEvent {
         process: ProcessIdentity,
         /// Why it ended.
         reason: SightingEnd,
+    },
+    /// The guard asked a build that no lease covers to stop, and the request
+    /// was sent.
+    StopAsked {
+        /// When the request was recorded.
+        at: Timestamp,
+        /// The process.
+        process: ProcessIdentity,
+        /// How it was asked.
+        kind: StopKind,
+    },
+    /// The guard could not ask a build to stop: it was not allowed to, or the
+    /// process is not one that may be a target.
+    StopDenied {
+        /// When the answer was recorded.
+        at: Timestamp,
+        /// The process.
+        process: ProcessIdentity,
+        /// How it was to be asked.
+        kind: StopKind,
+    },
+    /// A build the guard asked to stop is gone.
+    ProcessStopped {
+        /// When the guard saw that it was gone.
+        at: Timestamp,
+        /// The process.
+        process: ProcessIdentity,
+        /// The last kind of stop it was asked.
+        by: StopKind,
     },
     /// A resource has been short for its holding time, or still is at the
     /// repeat interval.
@@ -184,6 +215,9 @@ impl WatchEvent {
             | Self::DaemonStopped { at }
             | Self::StraySeen { at, .. }
             | Self::StrayCleared { at, .. }
+            | Self::StopAsked { at, .. }
+            | Self::StopDenied { at, .. }
+            | Self::ProcessStopped { at, .. }
             | Self::GaugeAlert { at, .. }
             | Self::GaugeRecovered { at, .. }
             | Self::ProbeFailing { at, .. }
@@ -360,6 +394,21 @@ mod tests {
                 at: at(13),
                 workspace: WorkspaceKey::new("/work/ws").unwrap(),
                 reason: Kept::OwnProcessUnreadable,
+            },
+            WatchEvent::StopAsked {
+                at: at(14),
+                process: pid(5, 1),
+                kind: StopKind::Graceful,
+            },
+            WatchEvent::StopDenied {
+                at: at(15),
+                process: pid(5, 1),
+                kind: StopKind::Forced,
+            },
+            WatchEvent::ProcessStopped {
+                at: at(16),
+                process: pid(5, 1),
+                by: StopKind::Forced,
             },
         ];
         for (event, secs) in events.iter().zip(5..) {

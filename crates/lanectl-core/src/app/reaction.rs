@@ -75,7 +75,7 @@ use crate::domain::ids::EnvName;
 use crate::domain::job::{ChildExit, CommandLine, RunOutcome, Signal};
 use crate::domain::watch::WatchEvent;
 
-impl<S, C, I, P, R, G, W, H, L> App<S, C, I, P, R, G, W, H, L>
+impl<S, C, I, P, R, G, W, H, L, K> App<S, C, I, P, R, G, W, H, L, K>
 where
     S: Store,
     C: Clock,

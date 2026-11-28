@@ -14,7 +14,9 @@
 //!        ▼
 //!   verdicts        Covered | NotJudged | Unknown | Stray, per process
 //!        ├─ lease_loads ──> entries per lease ──> LeaseLoad::observe
-//!        └─ Sighting::step ──> the next Sighting and the WatchEvent to record
+//!        └─ Sighting::step ──> the next Sighting, the StopKind to ask for (enforce only)
+//!                              and the WatchEvent to record
+//!           Sighting::stop_answered(StopOutcome) ──> the next Sighting and the WatchEvent
 //!
 //!   Classified ── busy (with where the processes work and a WorkspaceGroup)
 //!        └─> Busy | Idle | Unknown: whether a process may be writing in a workspace
@@ -29,8 +31,10 @@
 //! - `load`: how many builds run below a lease (R-G10) ([`lease_loads`]).
 //! - `busy`: whether a process that may write is in a group of workspaces
 //!   (R-C5), for the cleanup ([`busy`]).
-//! - `sighting`: following a stray from first sight to the end (R-G6, R-G9)
-//!   ([`Sighting::step`]).
+//! - `sighting`: following a stray from first sight to the end, and deciding
+//!   when to ask it to stop (R-G6 to R-G9) ([`Sighting::step`]).
+//! - `stop`: how a process is asked to stop and what came of it ([`StopKind`],
+//!   [`StopOutcome`]).
 //!
 //! # Invariants
 //!
@@ -41,10 +45,12 @@
 //!   returns and does not rebuild the decision from the data behind it:
 //!   classification happens in [`classify_all`] and nowhere else, judging in
 //!   [`judge`], whether a workspace may be written to in [`busy`], and the
-//!   state of a sighting changes only in [`Sighting::step`] and
-//!   [`Sighting::switch_off`].
-//! - The guard in this form only records. No type here stands for stopping a
-//!   process.
+//!   state of a sighting changes only in [`Sighting::step`],
+//!   [`Sighting::stop_answered`] and [`Sighting::switch_off`]. Whether a
+//!   process is asked to stop is decided by [`Sighting::step`] alone, and which
+//!   signal a [`StopKind`] is, is decided by the adapter that sends it.
+//! - Nothing here asks a process to stop. A [`StopKind`] is the decision that
+//!   one is to be asked, handed to whoever does the asking.
 
 mod busy;
 mod classify;
@@ -53,6 +59,7 @@ mod load;
 mod pattern;
 mod seen;
 mod sighting;
+mod stop;
 
 #[cfg(test)]
 mod fixtures;
@@ -64,6 +71,7 @@ pub use load::{LeaseLoad, lease_loads};
 pub use pattern::{InvalidPattern, ProcessPattern};
 pub use seen::{Command, ProcessOwner, ProcessSeen};
 pub use sighting::{
-    CommandSummary, GuardMode, GuardPolicy, Observation, Sighting, SightingEnd, SightingState,
-    Standing, Step, Subject,
+    ActiveMode, Answered, CommandSummary, GuardMode, GuardPolicy, Observation, Sighting,
+    SightingEnd, SightingState, Standing, Step, Stopping, Subject,
 };
+pub use stop::{StopKind, StopOutcome};

@@ -12,6 +12,8 @@
 //! |---|---|
 //! | `stray_seen` | the process (`pid`, `started_at`) and the recipe |
 //! | `stray_cleared` | the process and the reason |
+//! | `stop_asked`, `stop_denied` | the process and how it was asked (`graceful` or `forced`) |
+//! | `process_stopped` | the process and the last kind of stop it was asked |
 //! | `gauge_alert` | the resource, what was read, and whether it repeats an alert |
 //! | `gauge_recovered` | the resource and what was read |
 //! | `probe_failing`, `probe_back` | the resource |
@@ -53,6 +55,26 @@ struct ClearedDetail {
     pid: u32,
     started_at: i64,
     reason: String,
+}
+
+/// What a `stop_asked` or a `stop_denied` row says: which process, and how it
+/// was asked.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StopDetail {
+    pid: u32,
+    started_at: i64,
+    kind: String,
+}
+
+/// What a `process_stopped` row says: which process, and the last kind of stop
+/// it was asked.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoppedDetail {
+    pid: u32,
+    started_at: i64,
+    by: String,
 }
 
 /// What was read, as a document.
@@ -360,6 +382,30 @@ impl WatchRow {
                 };
                 ("stray_cleared", Some(to_json(&detail, "detail")?))
             }
+            WatchEvent::StopAsked { process, kind, .. } => {
+                let detail = StopDetail {
+                    pid: process.pid(),
+                    started_at: time(process.started_at()),
+                    kind: kind.name().to_owned(),
+                };
+                ("stop_asked", Some(to_json(&detail, "detail")?))
+            }
+            WatchEvent::StopDenied { process, kind, .. } => {
+                let detail = StopDetail {
+                    pid: process.pid(),
+                    started_at: time(process.started_at()),
+                    kind: kind.name().to_owned(),
+                };
+                ("stop_denied", Some(to_json(&detail, "detail")?))
+            }
+            WatchEvent::ProcessStopped { process, by, .. } => {
+                let detail = StoppedDetail {
+                    pid: process.pid(),
+                    started_at: time(process.started_at()),
+                    by: by.name().to_owned(),
+                };
+                ("process_stopped", Some(to_json(&detail, "detail")?))
+            }
             WatchEvent::GaugeAlert {
                 kind,
                 reading,
@@ -456,10 +502,10 @@ pub(super) mod read {
     use super::super::codes::{RowError, Tag, from_json, name, timestamp};
     use super::{
         AbandonedDetail, AlertDetail, ClearedDetail, KeptDetail, ProbeDetail, PurgedDetail,
-        RanDetail, RecoveredDetail, SeenDetail, SkippedDetail,
+        RanDetail, RecoveredDetail, SeenDetail, SkippedDetail, StopDetail, StoppedDetail,
     };
     use crate::domain::cleanup::{ArtifactDir, Removed};
-    use crate::domain::guard::SightingEnd;
+    use crate::domain::guard::{SightingEnd, StopKind};
     use crate::domain::health::{Bytes, GaugeKind, SkipReason};
     use crate::domain::ids::{RecipeName, WorkspaceKey};
     use crate::domain::job::CommandLine;
@@ -485,6 +531,14 @@ pub(super) mod read {
     /// The resource a document names.
     fn resource(text: &str) -> Result<GaugeKind, RowError> {
         GaugeKind::from_tag("detail", text)
+    }
+
+    /// The kind of stop a document names.
+    fn kind_of(text: &str) -> Result<StopKind, RowError> {
+        StopKind::from_name(text).ok_or_else(|| RowError::Tag {
+            column: "detail",
+            value: text.to_owned(),
+        })
     }
 
     /// The event a stored row of any kind holds, with its `detail`.
@@ -515,6 +569,30 @@ pub(super) mod read {
                     at: when,
                     process: ProcessIdentity::new(cleared.pid, timestamp(cleared.started_at)),
                     reason: SightingEnd::from_tag("detail", &cleared.reason)?,
+                })
+            }
+            "stop_asked" => {
+                let stop: StopDetail = from_json(document()?, "detail")?;
+                Ok(WatchEvent::StopAsked {
+                    at: when,
+                    process: ProcessIdentity::new(stop.pid, timestamp(stop.started_at)),
+                    kind: kind_of(&stop.kind)?,
+                })
+            }
+            "stop_denied" => {
+                let stop: StopDetail = from_json(document()?, "detail")?;
+                Ok(WatchEvent::StopDenied {
+                    at: when,
+                    process: ProcessIdentity::new(stop.pid, timestamp(stop.started_at)),
+                    kind: kind_of(&stop.kind)?,
+                })
+            }
+            "process_stopped" => {
+                let stopped: StoppedDetail = from_json(document()?, "detail")?;
+                Ok(WatchEvent::ProcessStopped {
+                    at: when,
+                    process: ProcessIdentity::new(stopped.pid, timestamp(stopped.started_at)),
+                    by: kind_of(&stopped.by)?,
                 })
             }
             "gauge_alert" => {

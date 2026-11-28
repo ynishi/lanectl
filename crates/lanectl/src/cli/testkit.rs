@@ -4,7 +4,7 @@
 use lanectl::app::{DaemonStatus, GuardStatus, HealthStatus, LaneStatus, LoadStatus, StatusReport};
 use lanectl::domain::cleanup::WorkspaceGroup;
 use lanectl::domain::guard::{
-    CommandSummary, GuardMode, LeaseLoad, Sighting, SightingEnd, SightingState, Subject,
+    ActiveMode, CommandSummary, GuardMode, LeaseLoad, Sighting, SightingEnd, SightingState, Subject,
 };
 use lanectl::domain::ids::{
     JobId, LaneName, LeaseId, OwnerName, RecipeName, ResourceClass, WorkspaceKey,
@@ -163,8 +163,17 @@ pub fn flagged(pid: u32, began: i64, flagged: i64) -> Sighting {
     Sighting::from_parts(
         subject(pid),
         at(began),
-        SightingState::Flagged { at: at(flagged) },
+        SightingState::Flagged {
+            at: at(flagged),
+            under: ActiveMode::Shadow,
+        },
     )
+}
+
+/// The same sighting, which began outside a lease at second `began`, in any
+/// `state`.
+pub fn sighting_in(pid: u32, began: i64, state: SightingState) -> Sighting {
+    Sighting::from_parts(subject(pid), at(began), state)
 }
 
 /// The same sighting ended at second `when` for `end`.

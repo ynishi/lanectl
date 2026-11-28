@@ -170,6 +170,13 @@ pub(super) fn layer(env: &Environment) -> Result<PartialSettings, ConfigReadErro
             .map_err(|error| parse_error(&confirm_variable, error))?;
         layer.guard.confirm_after = Some(span);
     }
+    let grace_key = GuardKey::StopGrace.key();
+    let grace_variable = variable(grace_key);
+    if let Some(raw) = env.text(&grace_variable)? {
+        let span = values::seconds_text(grace_key, raw)
+            .map_err(|error| parse_error(&grace_variable, error))?;
+        layer.guard.stop_grace = Some(span);
+    }
     let repeat_key = HealthKey::RepeatAfter.key();
     let repeat_variable = variable(repeat_key);
     if let Some(raw) = env.text(&repeat_variable)? {

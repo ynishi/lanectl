@@ -1,6 +1,7 @@
 //! `guard_tick`: one round of the guard, which reads the process table, finds
-//! the build entries that no lease covers, follows each as a sighting and
-//! counts the builds that run below each lease.
+//! the build entries that no lease covers, follows each as a sighting, counts
+//! the builds that run below each lease and, in the mode `enforce`, asks the
+//! builds that stay outside a lease to stop.
 //!
 //! ```text
 //!   1. Store::read     owners to observe, known workspaces, live sightings
@@ -8,9 +9,13 @@
 //!                                           ProcessTable::locate(Classified::to_locate(), known workspaces)
 //!   3. Store::write    reap ─> judge (on the reaped Queue) ─> lease_loads + LeaseLoad::observe
 //!                      ─> Sighting::step for every process with a live sighting or a Stray verdict
-//!                      ─> store the sightings, the loads and the events
+//!                      ─> store the sightings (a StopPending among them), the loads and the events
 //!                      ─> forget the ended sightings beyond the newest KEPT_CLEARED_SIGHTINGS
 //!                         and the loads of leases that are no longer active
+//!                      ─> carry out of the transaction the Stop(kind) that each step returned
+//!   4. no transaction  ProcessStopper::stop(process, kind) for each Stop that THIS round's step returned
+//!                      (a stored StopPending is never looked at to decide what to send)
+//!   5. Store::write    Sighting::stop_answered(outcome) for each answer ─> store the sighting and the event
 //!
 //!   the listing could not be read:  Sighting::step(.., TableUnreadable) for every live sighting
 //!   mode off:                       no listing; Sighting::switch_off for every live sighting, once
@@ -27,7 +32,8 @@
 //!   not the one of the read: a lease that was granted between the two is
 //!   honoured, and one that has just expired covers nothing. A lease returned
 //!   between the two is not in the queue, so a build below it is a stray, which
-//!   is right.
+//!   is right. The decision to stop is made in that same transaction (R-G7), on
+//!   that same queue.
 //! - A build that runs in a workspace first used between the read and the
 //!   write is not located inside it, so one round can see it as a stray. It is
 //!   a suspected sighting at most: a sighting is dropped by any round that does
@@ -42,15 +48,42 @@
 //!   is still followed is never deleted this way, and neither is the load of
 //!   an active lease. Rounds that do not read the listing (mode `off`, an
 //!   unreadable table) delete nothing.
-//! - Nothing is signalled or stopped. The mode `shadow` records, and the mode
-//!   `off` records nothing and reads no listing.
+//! - Whether a process is asked to stop is decided by [`Sighting::step`] and
+//!   nowhere else, and what an answer means by [`Sighting::stop_answered`]
+//!   alone. Stage 4 sends only what stage 3 of the same round returned; with
+//!   the mode `shadow` or `off` no step returns a stop, so the stopper is never
+//!   called. A `StopPending` that a round left behind (the daemon ended, or the
+//!   stopper failed) is not sent from the store: a later round's step returns
+//!   its `Stop` again, in the mode `enforce` only.
+//! - The decision is stored before anything is sent. A request that was sent
+//!   and whose answer was not stored (the daemon ended in between) leaves the
+//!   sighting `StopPending`; the next round asks again, or, if the process is
+//!   gone by then, ends the sighting as gone while stopping.
+//! - A window is left between the decision (stage 3) and the sending (stage 4):
+//!   a lease granted in between, by `acquire` or by the reclaim of another
+//!   command, is not looked at again, so a process it now covers can still be
+//!   sent the signal that stage 3 decided on. The queue is not read a second
+//!   time to close it: the window is at most the time between the two stages
+//!   of one round, and what the stopper re-reads right before it signals is the
+//!   process id and the start time (a process that is not the one flagged is
+//!   left alone), not the queue. The next round sees the lease and ends the
+//!   sighting as covered.
+//! - A process that was decided on under `enforce` and is read as a stray in
+//!   another mode is suspected again (R-G9), so a later `enforce` confirms it
+//!   for the whole `guard.confirm_after` before anything is sent; the use case
+//!   only stores what [`Sighting::step`] returns. A process that the stopper
+//!   refused is followed as a finding that could not be stopped and is not
+//!   asked again.
+//! - A stopper that fails (the start time of the process could not be read) is
+//!   a warning, never an error of the round: nothing is recorded as asked, and
+//!   the next round decides again.
 //! - If the listing cannot be read, no judgement is made: a flagged sighting
 //!   stays as it was, a suspected one is dropped (its time counts again), and
 //!   the warning says why. The round is not an error.
 //!
 //! # Errors
 //!
-//! [`GuardError::Store`]: the store failed in the read or in the write. The
+//! [`GuardError::Store`]: the store failed in the read or in a write. The
 //! daemon logs it and tries again at the next tick; the store holds what the
 //! round before wrote.
 
@@ -58,11 +91,12 @@ use std::collections::HashMap;
 
 use super::context::App;
 use super::error::GuardError;
-use super::ports::{Clock, ProcessTable, Store, StoreError, StoreTx};
+use super::ports::{Clock, ProcessStopper, ProcessTable, Store, StoreError, StoreTx};
 use super::reclaim::Scope;
 use crate::domain::guard::{
-    Class, Classified, CommandSummary, GuardMode, GuardPolicy, LeaseLoad, Observation, ProcessSeen,
-    Sighting, Standing, Step, Subject, Verdict, classify_all, judge, lease_loads,
+    Answered, Class, Classified, CommandSummary, GuardPolicy, LeaseLoad, Observation, ProcessSeen,
+    Sighting, Standing, Step, StopKind, StopOutcome, Subject, Verdict, classify_all, judge,
+    lease_loads,
 };
 use crate::domain::ids::WorkspaceKey;
 use crate::domain::owner::ProcessIdentity;
@@ -98,9 +132,14 @@ fn subject_of(process: &ProcessSeen, class: &Class) -> Option<Subject> {
     })
 }
 
+/// The processes that a round's steps decided to ask to stop, in the order
+/// they were decided, and how.
+type Stops = Vec<(ProcessIdentity, StopKind)>;
+
 /// The sightings a round follows, by process, and what it did to them.
 struct Following {
     live: HashMap<ProcessIdentity, Sighting>,
+    stops: Stops,
     now: Timestamp,
     policy: GuardPolicy,
 }
@@ -112,13 +151,14 @@ impl Following {
                 .into_iter()
                 .map(|sighting| (sighting.process(), sighting))
                 .collect(),
+            stops: Vec::new(),
             now,
             policy,
         }
     }
 
     /// Steps the sighting of `process`, if it has one or `subject` starts one,
-    /// and stores what changed.
+    /// stores what changed and notes the stop the step returned, if any.
     fn follow(
         &mut self,
         tx: &mut dyn StoreTx,
@@ -141,7 +181,10 @@ impl Following {
             self.now,
             &self.policy,
         );
-        store_step(tx, process, current.as_ref(), step)
+        let stop = step.stop;
+        store_step(tx, process, current.as_ref(), step)?;
+        self.stops.extend(stop.map(|kind| (process, kind)));
+        Ok(())
     }
 
     /// Ends what is left of the live sightings with `observation`: those whose
@@ -179,21 +222,33 @@ fn store_step(
     Ok(())
 }
 
-impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L> App<S, C, I, P, R, G, W, H, L> {
+/// Stores what the answer to a stop made of a sighting.
+fn store_answer(tx: &mut dyn StoreTx, answered: Answered) -> Result<(), StoreError> {
+    tx.put_sighting(&answered.next)?;
+    if let Some(event) = &answered.event {
+        tx.append_watch_event(event)?;
+    }
+    Ok(())
+}
+
+impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K: ProcessStopper>
+    App<S, C, I, P, R, G, W, H, L, K>
+{
     /// Runs one round of the guard: finds the builds that no lease covers,
-    /// follows them and counts the builds below each lease. Records only; no
-    /// process is stopped.
+    /// follows them, counts the builds below each lease and, in the mode
+    /// `enforce`, asks the builds that stay outside a lease to stop.
     ///
     /// With the mode `off` it reads no listing and ends what is still followed.
+    /// With the mode `shadow` it records only: the stopper is not called.
     ///
     /// # Errors
     ///
     /// [`GuardError`] when the store fails.
     pub async fn guard_tick(&self) -> Result<(), GuardError> {
         let policy = self.settings.guard().policy();
-        let round = match policy.mode {
-            GuardMode::Off => self.guard_off().await,
-            GuardMode::Shadow => self.guard_shadow(policy).await,
+        let round = match policy.mode.active() {
+            None => self.guard_off().await,
+            Some(_) => self.guard_round(policy).await,
         };
         Ok(round?)
     }
@@ -201,8 +256,8 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L> App<S, C, I, P, R, G
     /// Drops the suspected sightings a previous run of the daemon left. They
     /// were read as strays at rounds that do not run on into this run, so the
     /// confirming time counts again from this run's first stray reading
-    /// instead of flagging a build on that reading alone. A flagged sighting is
-    /// kept: it is a finding, and this run's rounds end it.
+    /// instead of flagging a build on that reading alone. A sighting that is
+    /// further on is kept: it is a finding, and this run's rounds end it.
     ///
     /// # Errors
     ///
@@ -252,7 +307,9 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L> App<S, C, I, P, R, G
             .await
     }
 
-    async fn guard_shadow(&self, policy: GuardPolicy) -> Result<(), StoreError> {
+    /// A round in a mode that follows processes: stages 1 to 5 of the module
+    /// doc.
+    async fn guard_round(&self, policy: GuardPolicy) -> Result<(), StoreError> {
         let (reclaim, known) = self.reclaimed_reading(read_known).await?;
         let Known { workspaces, live } = known;
         let listing = self.ports.processes.list().await;
@@ -276,17 +333,20 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L> App<S, C, I, P, R, G
             .processes
             .locate(&classified.to_locate(), &workspaces)
             .await;
-        self.ports
+        let stops = self
+            .ports
             .store
             .write(move |tx| {
                 let now = reclaim.now;
                 let queue = reclaim.apply(tx, Scope::default())?;
                 let verdicts = judge(&classified, &queue, &locations);
                 count_loads(tx, &classified, &verdicts)?;
-                follow_strays(tx, &classified, &verdicts, live, now, policy)?;
-                forget_old_records(tx)
+                let stops = follow_strays(tx, &classified, &verdicts, live, now, policy)?;
+                forget_old_records(tx)?;
+                Ok(stops)
             })
-            .await
+            .await?;
+        self.ask_to_stop(stops).await
     }
 
     /// The listing could not be read: what is followed learns nothing, and
@@ -300,11 +360,57 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L> App<S, C, I, P, R, G
         if live.is_empty() {
             return Ok(());
         }
-        self.ports
+        let stops = self
+            .ports
             .store
             .write(move |tx| {
                 let mut following = Following::new(live, now, policy);
-                following.follow_the_rest(tx, Observation::TableUnreadable)
+                following.follow_the_rest(tx, Observation::TableUnreadable)?;
+                Ok(following.stops)
+            })
+            .await?;
+        self.ask_to_stop(stops).await
+    }
+
+    /// Stages 4 and 5: asks each process the round's steps decided on, outside
+    /// any transaction, and then stores what each answer made of its
+    /// sighting. Nothing is asked of a process that no step returned a stop
+    /// for.
+    async fn ask_to_stop(&self, stops: Stops) -> Result<(), StoreError> {
+        let mut answers: Vec<(ProcessIdentity, StopOutcome)> = Vec::new();
+        for (process, kind) in stops {
+            match self.ports.stopper.stop(process, kind).await {
+                Ok(outcome) => answers.push((process, outcome)),
+                Err(error) => tracing::warn!(
+                    ?error,
+                    pid = process.pid(),
+                    kind = kind.name(),
+                    "the process could not be asked to stop; the guard decides again at its next round"
+                ),
+            }
+        }
+        if answers.is_empty() {
+            return Ok(());
+        }
+        let now = self.ports.clock.now();
+        self.ports
+            .store
+            .write(move |tx| {
+                let mut live: HashMap<ProcessIdentity, Sighting> = tx
+                    .live_sightings()?
+                    .into_iter()
+                    .map(|sighting| (sighting.process(), sighting))
+                    .collect();
+                for (process, outcome) in answers {
+                    let Some(sighting) = live.remove(&process) else {
+                        continue;
+                    };
+                    let answered = sighting.clone().stop_answered(outcome, now);
+                    if answered.next != sighting || answered.event.is_some() {
+                        store_answer(tx, answered)?;
+                    }
+                }
+                Ok(())
             })
             .await
     }
@@ -342,7 +448,8 @@ fn count_loads(
 }
 
 /// Steps the sighting of every process that has a live one or is a stray now,
-/// and ends those whose process is gone.
+/// and ends those whose process is gone. The stops the steps returned are
+/// what the round asks for.
 fn follow_strays(
     tx: &mut dyn StoreTx,
     classified: &Classified,
@@ -350,7 +457,7 @@ fn follow_strays(
     live: Vec<Sighting>,
     now: Timestamp,
     policy: GuardPolicy,
-) -> Result<(), StoreError> {
+) -> Result<Stops, StoreError> {
     let mut following = Following::new(live, now, policy);
     for (process, class) in classified.iter() {
         let Some(verdict) = verdicts.get(&process.identity) else {
@@ -367,5 +474,6 @@ fn follow_strays(
             Observation::Seen(*verdict),
         )?;
     }
-    following.follow_the_rest(tx, Observation::Missing)
+    following.follow_the_rest(tx, Observation::Missing)?;
+    Ok(following.stops)
 }

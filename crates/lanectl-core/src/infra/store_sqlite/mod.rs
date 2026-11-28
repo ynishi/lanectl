@@ -47,7 +47,14 @@
 //! keyed by the workspace being cleaned, with every workspace the hold covers,
 //! its holder and when it began and ends; a row is removed when the cleaning
 //! ends or a reap ends the hold, and what a cleaning did is rows of
-//! `watch_events`. The workspaces lanectl knows are the
+//! `watch_events`. The sixth migration changes `sightings` for the guard that
+//! stops what it finds: it makes the table again, without the `CHECK` on the
+//! state that the third migration gave it (the names are the domain's and the
+//! row parser is the one check of them), with the columns that go with the
+//! states of a finding that is being asked to stop or refused (the mode a
+//! flagged sighting was flagged under, how a process is to be asked, and
+//! whether a process that was killed has been seen since), and copies every
+//! row, a flagged one as flagged under `shadow`. The workspaces lanectl knows are the
 //! distinct `workspace` values of `jobs`, and when each was last used is the
 //! newest time any of its jobs records.
 //!
@@ -115,6 +122,8 @@ mod watch_row;
 mod cleanup_tests;
 #[cfg(test)]
 mod concurrency_tests;
+#[cfg(test)]
+mod guard_enforce_tests;
 #[cfg(test)]
 mod guard_tests;
 #[cfg(test)]

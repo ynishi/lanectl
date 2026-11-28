@@ -10,6 +10,7 @@
 //!            ──> Clock                now, and sleeping
 //!            ──> IdSource             fresh job and lease ids
 //!            ──> ProcessTable         who is alive, what runs, where (outside any transaction)
+//!            ──> ProcessStopper       asks one process to stop (outside any transaction; the mode enforce)
 //!            ──> Probe                disk, memory and swap readings (outside any transaction)
 //!            ──> Runner / RunningChild   the command a `run` starts
 //!            ──> Signals              signals lanectl receives
@@ -48,6 +49,7 @@ mod probe;
 mod process;
 mod runner;
 mod signals;
+mod stopper;
 mod store;
 mod workspace;
 
@@ -59,6 +61,7 @@ pub use probe::{Probe, ProbeError};
 pub use process::{IdentifyError, ListError, ProcessTable};
 pub use runner::{Runner, RunnerError, RunningChild};
 pub use signals::Signals;
+pub use stopper::{ProcessStopper, StopError};
 pub use store::{Store, StoreError, StoreTx};
 pub use workspace::{Located, WorkspaceError, WorkspaceInspector, WorkspaceLocation};
 

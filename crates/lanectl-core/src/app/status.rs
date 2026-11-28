@@ -14,7 +14,7 @@
 //!                       └─> DaemonBeat::state(observations) ──> DaemonStatus
 //!
 //!   the same read: recent_sightings(RECENTLY_CLEARED), lease_loads ──> GuardStatus
-//!                  (the flagged ones, the last ended ones, and the counts of the leases that survive)
+//!                  (the findings, flagged or being stopped, the last ended ones, and the counts of the leases that survive)
 //!                  gauge_states ──> HealthStatus (the resources with a rule, and where each stands)
 //! ```
 //!
@@ -37,9 +37,17 @@
 //!   A store that never held a beat is [`DaemonStatus::NeverRan`], a different
 //!   answer from a daemon that is not running now.
 //! - The guard's part is what the daemon stored, shown by what each sighting
-//!   [stands for](crate::domain::guard::Sighting::standing): a stray is a
-//!   finding, a cleared one is recently cleared, and a suspected one is not
-//!   shown, because it is not yet a finding. A load is shown only for a lease
+//!   [stands for](crate::domain::guard::Sighting::standing): a stray, and one
+//!   that is being asked to stop, are findings, a cleared one is recently
+//!   cleared, and a suspected one is not shown, because it is not yet a
+//!   finding, and so is one that could not be asked to stop. How far the
+//!   asking of a finding to stop has got, that it was refused, and that a
+//!   process that was killed was seen there afterwards, are what the sighting
+//!   says ([`Sighting::stopping`], [`Sighting::not_stopping`]); `status` does
+//!   not decide them. What a sighting says after a change of mode is what the
+//!   daemon stored at its latest round: a build that was being stopped under
+//!   `enforce` is suspected again, and so not shown, once a round in another
+//!   mode has seen it. A load is shown only for a lease
 //!   that is active after the reaping. Whether a process is a stray is the
 //!   guard's decision and is not made again here.
 //! - A stored stray is not presented as current when it may not be.
@@ -157,8 +165,9 @@ pub struct GuardStatus {
     /// round. When the daemon is not running (or its state is not known) they
     /// are from its last round, and may no longer be true.
     pub current: bool,
-    /// The flagged builds that no lease covers, oldest first. Empty when
-    /// `mode` is `off`: what is stored then is left over from before.
+    /// The flagged builds that no lease covers, oldest first, including those
+    /// that are being asked to stop. Empty when `mode` is `off`: what is
+    /// stored then is left over from before.
     pub strays: Vec<Sighting>,
     /// The sightings that ended last, newest first, at most
     /// [`RECENTLY_CLEARED`].
@@ -208,10 +217,13 @@ impl GuardStatus {
     ) -> Self {
         let mut strays = Vec::new();
         let mut ended = Vec::new();
+        let follows = mode.active().is_some();
         for sighting in sightings {
             match sighting.standing() {
-                Standing::Stray if mode != GuardMode::Off => strays.push(sighting),
-                Standing::Stray | Standing::Suspected => {}
+                Standing::Stray | Standing::Stopping | Standing::Refused if follows => {
+                    strays.push(sighting);
+                }
+                Standing::Stray | Standing::Stopping | Standing::Refused | Standing::Suspected => {}
                 Standing::Cleared => ended.push(sighting),
             }
         }
@@ -286,7 +298,7 @@ impl StatusReport {
     }
 }
 
-impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L> App<S, C, I, P, R, G, W, H, L> {
+impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K> App<S, C, I, P, R, G, W, H, L, K> {
     /// Reports what each lane holds, what the next command will reclaim and
     /// who waits for what. Writes nothing.
     ///

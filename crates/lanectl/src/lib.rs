@@ -44,7 +44,9 @@
 //! - **Guard**: the check, made by the daemon, that finds heavy builds outside
 //!   a lease: a build is outside a lease when it is neither a process of a
 //!   lease's holder nor below one, and, for a lease whose holder has no process,
-//!   does not run in that lease's workspace.
+//!   does not run in that lease's workspace. In the mode `shadow`, the default,
+//!   it only records what it finds. In the mode `enforce`, it also asks such a
+//!   build to stop.
 //! - **Health check**: the daemon's reading of the disk, the memory and the
 //!   swap, for the resources the settings have a rule for. A rule has a limit
 //!   to enter a shortage, a limit to leave it and a time the shortage must
@@ -139,7 +141,13 @@
 //! `daemon: unknown (..)` when its process could not be read, or
 //! `daemon: never started`), and then the guard's block (`guard: shadow, nothing
 //! outside a lease`, or `guard: shadow, 1 build outside a lease` with one line
-//! per build, a `recently cleared` list, and a `lease loads` list that says, for
+//! per build (in the mode `enforce` the word is `enforce`, and a build that is
+//! being stopped says how far that has got: `to be asked to stop (graceful)`,
+//! `asked to stop (graceful) at ..`, for a build that was killed and a later
+//! round has seen there, `asked to stop (forced) at ..; it is still running
+//! and does not stop`, and for a build that may not be asked, `could not be
+//! stopped: it may not be asked (graceful), as of ..; it is not asked
+//! again`), a `recently cleared` list, and a `lease loads` list that says, for
 //! each lease, in how many rounds builds ran below it, in how many two or more
 //! ran at once, and the most at once). With the guard off in the settings of the
 //! call it says `guard: off` and lists no build outside a lease, since what is
@@ -179,6 +187,29 @@
 //! recorded again as cleared when it ends or a lease covers it. In the mode
 //! `shadow`, the default, this is all the guard does: nothing is signalled or
 //! stopped. `guard.mode = "off"` turns it off. `status` shows what it recorded.
+//!
+//! With `guard.mode = "enforce"` the guard also asks a flagged build to stop,
+//! one round after it was flagged and only if the build is still judged outside
+//! a lease at that round. It asks that one process (never its group or its
+//! children) with SIGTERM, and, if it is still there and still judged outside
+//! a lease after `guard.stop_grace` (10 seconds unless set), with SIGKILL. It
+//! asks each of the two once; a build that survives SIGKILL is shown by
+//! `status` as one that does not stop, once a later round has seen it there,
+//! and is not asked again. A build that the system does not let the daemon
+//! signal is recorded once as refused, shown as a finding that could not be
+//! stopped, and not asked again; it ends when the process is gone, a lease
+//! covers it or it is no longer judged. Right before it
+//! signals, it reads the process's start time again, and a process that is not
+//! the one that was flagged (the id was reused) is left alone; it never
+//! signals process 0 or 1, or lanectl's own process. A build that a lease
+//! covers by then, or that is no longer judged (a command that could not be
+//! read, an owner that is not the user) is not stopped. A build flagged under
+//! `shadow` is flagged again, for the whole `guard.confirm_after`, before it
+//! can be stopped under `enforce`, and so is a build that was being asked to
+//! stop under `enforce` and is read as outside a lease under another mode, so
+//! changing the mode never stops a process on what was seen before. What each
+//! step did is recorded and shown by `status`: `asked to stop`, `stopped`,
+//! `could not be asked`.
 //!
 //! In its long round, the daemon also checks the resources of the machine, but
 //! only those the settings file has a rule for: `[health.disk]` (the free space
@@ -314,12 +345,21 @@
 //! The `daemon` object of `status` has a `state` of `never_ran`, `running`,
 //! `not_running` or `unknown`; the last three also carry `pid`,
 //! `started_at_micros` and `beat_at_micros`. Its `guard` object has the `mode`
-//! (`off` or `shadow`), `current` (`false` when the daemon is not running, so
-//! the `strays` are from its last round), the flagged builds in `strays` (none
-//! when the mode is `off`), the last ended ones in
-//! `recently_cleared` (newest first, each with an `end`: why it ended) and, in
-//! `loads`, the counts of each lease that has any. A build there
-//! has its `pid`, `program`, `args`, `recipe` and `outside_since_micros`. Its
+//! (`off`, `shadow` or `enforce`), `current` (`false` when the daemon is not
+//! running, so the `strays` are from its last round), the flagged builds in
+//! `strays` (none when the mode is `off`), the last ended ones in
+//! `recently_cleared` (newest first, each with an `end`: why it ended, one of
+//! `covered_later`, `no_longer_judged`, `exited_itself`, `guard_off`,
+//! `stopped_graceful`, `stopped_forced` and `gone_while_stopping`) and, in
+//! `loads`, the counts of each lease that has any. A
+//! build there has its `pid`, `program`, `args`, `recipe` and
+//! `outside_since_micros`; one that is flagged has `flagged_at_micros`, and one
+//! that is being asked to stop, or that could not be, has a `stopping` object
+//! with its `state` (`pending` until the request is recorded, then `asked`, or
+//! `refused` for a build that may not be asked), its `kind` (`graceful` or
+//! `forced`), `asked_at_micros` once asked, `refused_at_micros` when refused
+//! and `not_stopping: true` when it was killed and a later round has seen it
+//! there. Its
 //! `health` object has `current` (`false` when the daemon is not running, so
 //! the states are from its last round) and `watched`, one entry for each
 //! resource with a rule: its `kind` (`disk`, `memory` or `swap`), the `path`
@@ -401,6 +441,20 @@
 //! settings file is as trusted as the user's shell profile: whoever can write
 //! it can run commands as the user.
 //!
+//! The guard in the mode `enforce` sends a signal to a process of the user the
+//! daemon runs as: SIGTERM, then SIGKILL. The default is `shadow`, which sends
+//! nothing, and only the user's own settings file or `LANECTL_GUARD_MODE` can
+//! set another mode; a file in a repository cannot. Which processes can be a
+//! target is bounded by the heavy
+//! patterns of the recipes (the commands the user's settings name as heavy) and
+//! by the judgement that no lease covers the process, and a process the guard
+//! cannot judge (an owner or a command that cannot be read) is never one. What
+//! decides is read from the process table, whose entries are claims of the
+//! system and not proofs: a build that changes its own name to match a heavy
+//! pattern can be stopped, and a command a lease's holder runs through a
+//! wrapper that is not a descendant of the holder's process can be judged
+//! outside the lease. See Limitations before turning `enforce` on.
+//!
 //! What `clean` can delete is bounded, and what bounds it comes only from that
 //! file. It deletes only a directory that a recipe's `artifacts` names, by one
 //! name (no separator, not `.` or `..`) directly in a workspace lanectl has
@@ -451,7 +505,8 @@
 //!   at once), and the `daemon` command does not wait for it when it ends. A command of
 //!   `on_alert` that is still running when the daemon is killed (SIGKILL) is
 //!   not stopped by lanectl, and its output goes where the daemon's does.
-//! - The guard only records. It stops no process. It sees only the processes of the user it runs as, and a process whose
+//! - The guard stops no process unless `guard.mode` is `enforce`, which is not
+//!   the default. It sees only the processes of the user it runs as, and a process whose
 //!   command or start time the platform does not give is not judged. A heavy
 //!   build is found by the program name and the arguments of its recipe's
 //!   patterns, so a build started through a wrapper that changes them (a script
@@ -460,7 +515,31 @@
 //! - A process whose start time cannot be read (mostly the processes of other
 //!   users) is not in the listing. A build started below such a process is not
 //!   seen as a descendant of a lease holder above it, and can be recorded as
-//!   outside a lease.
+//!   outside a lease although a lease covers it. lanectl cannot tell a chain of
+//!   parents that was cut there from one that reached its top (an ordinary
+//!   shell on a machine that hides some processes from the user has a cut chain
+//!   above it, so reading every cut chain as unknown would find nothing). With
+//!   `enforce`, such a build is flagged and then stopped like any other. So
+//!   before turning `enforce` on, read what the guard recorded in `shadow`
+//!   (`status`, the `strays` and the `recently_cleared` it lists) on the
+//!   machine and the harness that will run it: a build that was recorded as
+//!   outside a lease and that a lease should have covered means that this
+//!   limit applies there, and `enforce` would stop it.
+//! - A build that does not end at SIGKILL (a process in an uninterruptible
+//!   state) stays in the listing; the guard asks it once and, when a later
+//!   round has seen it there, shows it as not stopping. A process that was
+//!   stopped by `enforce` and whose request was sent just before the daemon
+//!   ended is recorded as gone while stopping, without saying whether it was
+//!   asked.
+//! - A lease that covers a build can be granted after the guard has decided to
+//!   stop it and before it signals: the decision is made in the transaction
+//!   that judges the round, the signal is sent after it, and the queue is not
+//!   read again in between. The window is at most the time between those two
+//!   stages of one round. Right before it signals, the daemon reads the
+//!   process id and the start time again and leaves a process that is not the
+//!   one that was flagged alone, but not the queue, so a build that a lease
+//!   covered in that window can still be signalled. The next round sees the
+//!   lease and ends the sighting as covered.
 //! - A lease whose holder has no process (`acquire --ttl`) covers every heavy
 //!   build in its workspace, whoever started it. A lease whose holder is a
 //!   long-lived process (`acquire --pid` of an agent) covers every heavy build

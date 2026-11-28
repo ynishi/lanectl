@@ -16,7 +16,7 @@
 //!   `recipes.<recipe>.heavy`, `recipes.<recipe>.daemons`,
 //!   `recipes.<recipe>.artifacts`,
 //!   `recipes.<recipe>.env.<VARIABLE>`, `guard.mode`, `guard.confirm_after`,
-//!   `guard.exempt_ancestors`, `cleanup.mode`, `cleanup.idle_after`,
+//!   `guard.stop_grace`, `guard.exempt_ancestors`, `cleanup.mode`, `cleanup.idle_after`,
 //!   `cleanup.max_hold`, `health.repeat_after` and, for each resource with
 //!   a rule, `health.<disk|memory|swap>.<field>` (see [`key`](super::key)).
 

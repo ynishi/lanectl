@@ -212,13 +212,18 @@ impl StoreTx for Tx {
     fn recent_sightings(&self, limit: usize) -> Result<Vec<Sighting>, StoreError> {
         let ended_at = |sighting: &Sighting| match sighting.state() {
             SightingState::Ended { at, .. } => Some(at),
-            SightingState::Suspected { .. } | SightingState::Flagged { .. } => None,
+            SightingState::Suspected { .. }
+            | SightingState::Flagged { .. }
+            | SightingState::StopPending { .. }
+            | SightingState::Terminating { .. }
+            | SightingState::Killing { .. }
+            | SightingState::Refused { .. } => None,
         };
         let mut flagged: Vec<Sighting> = self
             .data
             .sightings
             .iter()
-            .filter(|s| s.standing() == Standing::Stray)
+            .filter(|s| s.standing().is_finding())
             .cloned()
             .collect();
         flagged.sort_by_key(|s| (s.began_at(), s.process()));
@@ -235,6 +240,15 @@ impl StoreTx for Tx {
     }
 
     fn put_sighting(&mut self, sighting: &Sighting) -> Result<(), StoreError> {
+        if sighting.is_live() {
+            // A process has one sighting that is followed: one that began
+            // again replaces the live one of the earlier run of readings.
+            self.data.sightings.retain(|other| {
+                !(other.is_live()
+                    && other.process() == sighting.process()
+                    && other.began_at() != sighting.began_at())
+            });
+        }
         let same = |other: &Sighting| {
             other.process() == sighting.process() && other.began_at() == sighting.began_at()
         };
@@ -260,7 +274,12 @@ impl StoreTx for Tx {
             .iter()
             .filter_map(|sighting| match sighting.state() {
                 SightingState::Ended { at, .. } => Some((at, sighting.clone())),
-                SightingState::Suspected { .. } | SightingState::Flagged { .. } => None,
+                SightingState::Suspected { .. }
+                | SightingState::Flagged { .. }
+                | SightingState::StopPending { .. }
+                | SightingState::Terminating { .. }
+                | SightingState::Killing { .. }
+                | SightingState::Refused { .. } => None,
             })
             .collect();
         cleared.sort_by_key(|(at, s)| std::cmp::Reverse((*at, s.began_at(), s.process())));
@@ -378,6 +397,11 @@ impl MemoryStore {
     /// Plants a sighting, as the daemon of an earlier run would have left it.
     pub fn plant_sighting(&self, sighting: Sighting) {
         self.state().data.sightings.push(sighting);
+    }
+
+    /// Removes every sighting, ended ones too.
+    pub fn plant_clear_sightings(&self) {
+        self.state().data.sightings.clear();
     }
 
     /// The holds for a cleaning that are stored, in order of their target.

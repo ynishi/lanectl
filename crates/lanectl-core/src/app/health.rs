@@ -180,7 +180,7 @@ enum Change {
     Delete(GaugeKind),
 }
 
-impl<S: Store, C: Clock, I, P, R, G, W, H: Probe, L> App<S, C, I, P, R, G, W, H, L> {
+impl<S: Store, C: Clock, I, P, R, G, W, H: Probe, L, K> App<S, C, I, P, R, G, W, H, L, K> {
     /// Reads one resource, and gives the read up when it takes longer than
     /// `timing.probe_timeout`. The clock's sleep is made only when the read
     /// is not ready at its first poll, and the read is polled first.
