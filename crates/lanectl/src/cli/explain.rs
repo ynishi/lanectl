@@ -35,7 +35,12 @@ pub fn stderr_text(outcome: &CliOutcome) -> String {
         CliOutcome::Heartbeat(decision) => heartbeat_message(decision),
         CliOutcome::Daemon(outcome) => daemon_message(outcome),
         CliOutcome::Clean(report) => clean_message(report),
-        CliOutcome::Help(_) | CliOutcome::Status(_) | CliOutcome::ConfigShow(_) => None,
+        CliOutcome::Help(_)
+        | CliOutcome::Status(_)
+        | CliOutcome::ConfigShow(_)
+        | CliOutcome::ServiceInstall(_)
+        | CliOutcome::ServiceUninstall(_)
+        | CliOutcome::ServiceStatus(_) => None,
     };
     message.map_or_else(String::new, |text| format!("lanectl: {text}\n"))
 }

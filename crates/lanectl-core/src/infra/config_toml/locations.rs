@@ -19,16 +19,23 @@
 //!   are taken as written.
 //! - No default is spelt with `~`: the home directory is the value of `HOME`.
 //!
+//! - [`Locations::service_environment`] says which of these variables a service
+//!   is given, so that the daemon a service manager starts finds the same file
+//!   and directory as the shell that installed it.
+//!
 //! # Errors
 //!
 //! [`LocationError`]: none of the variables that could place the file or the
 //! directory is set; it lists them. Set one, usually `HOME`.
 
+use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 use thiserror::Error;
 
 use super::env::Environment;
+use crate::app::ports::{CONFIG_HOME_VARIABLE, SETTINGS_FILE_VARIABLE, STATE_DIR_VARIABLE};
 
 /// The settings file to read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,14 +71,15 @@ const APP: &str = "lanectl";
 
 /// The variable that names the settings file. The environment layer lists it
 /// among the variables it knows but does not read.
-pub(super) const CONFIG_VAR: &str = "LANECTL_CONFIG";
+pub(super) const CONFIG_VAR: &str = SETTINGS_FILE_VARIABLE;
 
 /// The variable that names the store's directory; see [`CONFIG_VAR`].
-pub(super) const STATE_VAR: &str = "LANECTL_STATE_DIR";
+pub(super) const STATE_VAR: &str = STATE_DIR_VARIABLE;
 
-const XDG_CONFIG_VAR: &str = "XDG_CONFIG_HOME";
+const XDG_CONFIG_VAR: &str = CONFIG_HOME_VARIABLE;
 const XDG_STATE_VAR: &str = "XDG_STATE_HOME";
 const HOME_VAR: &str = "HOME";
+const PATH_VAR: &str = "PATH";
 const CONFIG_VARS: [&str; 3] = [CONFIG_VAR, XDG_CONFIG_VAR, HOME_VAR];
 const STATE_VARS: [&str; 3] = [STATE_VAR, XDG_STATE_VAR, HOME_VAR];
 
@@ -118,5 +126,39 @@ impl Locations {
             config_file,
             state_dir,
         })
+    }
+
+    /// The variables a service needs to find the same places, and the same
+    /// commands, as the shell that installs it.
+    ///
+    /// ```text
+    ///   LANECTL_STATE_DIR  the state directory in effect, always
+    ///   LANECTL_CONFIG     the settings file, when the installing environment named one
+    ///   XDG_CONFIG_HOME   when it did not and this is set to an absolute path: it decides where the
+    ///                      default settings file is
+    ///   PATH               when set: the commands a health rule runs are found through it
+    /// ```
+    ///
+    /// `HOME` is not carried: a service manager gives its jobs the user's own.
+    /// Other `LANECTL_*` variables are not either; they write settings, and a
+    /// setting of the daemon belongs in the settings file.
+    pub fn service_environment(&self, env: &Environment) -> BTreeMap<String, OsString> {
+        let mut variables = BTreeMap::new();
+        variables.insert(
+            STATE_VAR.to_owned(),
+            self.state_dir.clone().into_os_string(),
+        );
+        if self.config_file.required {
+            variables.insert(
+                CONFIG_VAR.to_owned(),
+                self.config_file.path.clone().into_os_string(),
+            );
+        } else if let Some(dir) = absolute(env, XDG_CONFIG_VAR) {
+            variables.insert(XDG_CONFIG_VAR.to_owned(), dir.into_os_string());
+        }
+        if let Some(path) = env.path(PATH_VAR) {
+            variables.insert(PATH_VAR.to_owned(), path.into_os_string());
+        }
+        variables
     }
 }

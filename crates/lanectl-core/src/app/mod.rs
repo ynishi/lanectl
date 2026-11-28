@@ -32,7 +32,9 @@
 //! # Use cases
 //!
 //! Each is a method of [`App`], which holds the [`ports`] and the [`Settings`],
-//! except `config_show`, which needs the settings alone.
+//! except `config_show`, which needs the settings alone, and the three service
+//! use cases, which are functions of a [`ports::ServiceManager`] alone: they
+//! need no store, so a command that registers the daemon does not open one.
 //!
 //! ```text
 //!   run        take a slot, run a command in it, give the slot back      ──> RunReport
@@ -49,6 +51,12 @@
 //!   clean      remove the build output of idle workspaces, holding each
 //!              in the queue while it works (or say what would be removed) ──> CleanReport
 //!   config_show  the effective settings and their layers                 ──> [ConfigLine]
+//!   service_install    (manager, request, mode) register the daemon with the user's
+//!                      service manager and start it (or say what it would do) ──> InstallReport
+//!   service_uninstall  (manager, mode) stop it and remove the registration,
+//!                      by the plan that --print shows                       ──> UninstallReport
+//!   service_status     (manager, request) installed? running? is the
+//!                      definition current?                                  ──> ServiceState
 //!
 //!   shared:    reclaim (read ─> observe ─> write)      waiting (enter the line, poll, stop)
 //! ```
@@ -75,8 +83,10 @@
 //! One enum per use case ([`RunError`], [`AcquireError`], [`ReleaseError`],
 //! [`HeartbeatError`], [`StatusError`], [`DaemonError`], [`GuardError`],
 //! [`HealthError`], [`CleanError`]), keeping the failure of the port or the
-//! domain value that caused it as its source. A warning that a store failure did
-//! not stop a command is logged through `tracing`, never swallowed.
+//! domain value that caused it as its source. The service use cases have nothing
+//! to fail with but the port, so they return its [`ports::ServiceError`]. A
+//! warning that a store failure did not stop a command is logged through
+//! `tracing`, never swallowed.
 
 mod acquire;
 mod clean;
@@ -97,6 +107,7 @@ mod report;
 mod run;
 mod run_child;
 mod run_records;
+mod service;
 pub mod settings;
 mod signal_number;
 mod status;
@@ -116,6 +127,10 @@ pub use guard::KEPT_CLEARED_SIGHTINGS;
 pub use health_status::{HealthStatus, WatchedStatus};
 pub use report::{AcquireReport, RunReport, Untracked, WaitEnd, WaiterGone};
 pub use run::RunRequest;
+pub use service::{
+    InstallReport, ServiceMode, ServiceRequest, UninstallReport, service_install, service_status,
+    service_uninstall,
+};
 pub use settings::{Layer, Settings, SourcedSettings};
 pub use signal_number::{signal_name, signal_number};
 pub use status::{

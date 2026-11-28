@@ -63,8 +63,9 @@ impl Environment {
             .filter(|v| !v.is_empty())
     }
 
-    /// The value of `name` as a path; an empty value counts as unset.
-    pub(super) fn path(&self, name: &str) -> Option<PathBuf> {
+    /// The value of `name` as a path (or as text that is kept as it is); an
+    /// empty value counts as unset.
+    pub fn path(&self, name: &str) -> Option<PathBuf> {
         self.get(name).map(PathBuf::from)
     }
 

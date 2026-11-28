@@ -17,6 +17,8 @@
 //!               would be, in a dry run) with their sizes and what was kept and why; then
 //!               one line with the total, or `nothing to remove`. `status` adds a block
 //!               of the workspaces held for a cleaning, when there are any
+//!   service     install, uninstall and status: see [`service`]; `--print` shows each step
+//!               of the plan in order
 //!   config show one `key = value` per line, with `(origin)` after it if asked
 //! ```
 //!
@@ -50,6 +52,8 @@ use lanectl::domain::time::Timestamp;
 
 use super::exit::CliOutcome;
 
+mod service;
+
 /// The text for stdout: every line ends with a newline, and the text is empty
 /// when there is nothing to say.
 pub fn stdout_text(outcome: &CliOutcome) -> String {
@@ -70,6 +74,9 @@ pub fn stdout_text(outcome: &CliOutcome) -> String {
         CliOutcome::Status(report) => status_text(report),
         CliOutcome::Daemon(_) => String::new(),
         CliOutcome::Clean(report) => clean_text(report),
+        CliOutcome::ServiceInstall(report) => service::install_text(report),
+        CliOutcome::ServiceUninstall(report) => service::uninstall_text(report),
+        CliOutcome::ServiceStatus(state) => service::status_text(state),
         CliOutcome::ConfigShow(lines) => config_text(lines),
     }
 }

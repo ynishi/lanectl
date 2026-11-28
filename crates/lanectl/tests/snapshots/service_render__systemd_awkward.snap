@@ -1,0 +1,20 @@
+---
+source: crates/lanectl/tests/service_render.rs
+expression: "service_systemd::render(&awkward())"
+---
+[Unit]
+Description=lanectl daemon: the build and test lane manager for local coding agents
+
+[Service]
+ExecStart="/opt/u/My Tools/a & b/<lanectl> \"q\" 'r' 100%% $$HOME \\bin/lanectl" daemon
+Environment="LANECTL_CONFIG=/opt/u/My Config/a & b.toml"
+Environment="LANECTL_STATE_DIR=/opt/u/My State/100%%/a & b"
+Environment="PATH=/opt/u/My Tools:/usr/bin"
+Environment="TRICKY=<&>\"' %% $X \\ end"
+Restart=on-failure
+RestartSec=30
+StandardOutput=append:/opt/u/My State/100%%/a & b/daemon.log
+StandardError=append:/opt/u/My State/100%%/a & b/daemon.log
+
+[Install]
+WantedBy=default.target

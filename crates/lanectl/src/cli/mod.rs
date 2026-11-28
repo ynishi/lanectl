@@ -63,6 +63,8 @@ mod guard_tests;
 #[cfg(test)]
 mod health_tests;
 #[cfg(test)]
+mod service_tests;
+#[cfg(test)]
 mod testkit;
 
 use std::io;

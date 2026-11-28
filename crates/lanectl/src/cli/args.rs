@@ -15,6 +15,9 @@
 //!   lanectl [--json] status
 //!   lanectl [--json] daemon
 //!   lanectl [--json] clean [--dry-run]
+//!   lanectl [--json] service install [--print]
+//!   lanectl [--json] service uninstall [--print]
+//!   lanectl [--json] service status
 //!   lanectl [--json] config show [--origin]
 //! ```
 //!
@@ -74,6 +77,13 @@ For a coding agent:
   Builds started without `lanectl run` are recorded by the daemon and shown by
   `lanectl status`, which also shows a disk, memory or swap that the daemon
   watches and finds short.
+
+  The daemon is not started by the commands above. A person runs it once to
+  keep it running: `lanectl service install` registers it with launchd or
+  systemd as a service of the user (no root), `lanectl service status` shows
+  whether it runs and whether the registration is out of date after an
+  upgrade, and `lanectl service uninstall` removes it. `--print` shows what
+  `install` and `uninstall` would write and run, and does neither.
 
 Settings:
   `lanectl config show --origin` prints every setting and where its value came
@@ -268,12 +278,83 @@ pub enum Command {
     /// Exits 0 when it ran, also when nothing was removed, and 125 when lanectl
     /// itself failed.
     Clean(CleanArgs),
+    /// Keep the daemon running: register it with launchd (macOS) or systemd
+    /// (Linux).
+    ///
+    /// `service install` makes `lanectl daemon` a service of your own user:
+    /// a LaunchAgent (`$HOME/Library/LaunchAgents/local.lanectl.daemon.plist`) on
+    /// macOS, a `--user` unit (`$XDG_CONFIG_HOME/systemd/user/lanectl.service`)
+    /// on Linux. It starts at once and at every login, is started again only
+    /// after it failed (not after a clean stop, or when another daemon already
+    /// runs), and writes its output to `daemon.log` in the state directory.
+    /// Nothing needs root, and nothing outside your home directory is
+    /// written.
+    ///
+    /// The service gets the places in effect when you install it
+    /// (`LANECTL_STATE_DIR`, and `LANECTL_CONFIG` or `XDG_CONFIG_HOME`) and your
+    /// `PATH`, which the commands of a health rule are found through. Other
+    /// `LANECTL_*` variables are not carried: write a setting in the settings
+    /// file. It runs the `lanectl` that you installed it with, so run `service
+    /// install` again after you move or upgrade lanectl, or change one of those;
+    /// `service status` says when the definition is out of date. Installing
+    /// again is always safe: it replaces the definition and starts the service
+    /// again.
+    ///
+    /// `--print` (on `install` and `uninstall`) writes nothing and runs
+    /// nothing: it prints the file, its content and the commands that would
+    /// run.
+    ///
+    /// Exits 0 when the command ran: also for `--print`, for an `uninstall`
+    /// with nothing installed and for a `status` of a service that is not
+    /// installed or not running. Exits 125 when lanectl itself failed: an
+    /// unknown home directory, a platform without launchd or systemd, a file
+    /// that cannot be written, or the manager's own command failing (its exit
+    /// status and message are printed).
+    Service {
+        /// What to do with the service.
+        #[command(subcommand)]
+        action: ServiceCommand,
+    },
     /// Show the settings.
     Config {
         /// What to show.
         #[command(subcommand)]
         action: ConfigCommand,
     },
+}
+
+/// What `service` does.
+#[derive(Debug, Subcommand)]
+pub enum ServiceCommand {
+    /// Register the daemon with the service manager and start it.
+    ///
+    /// Writes the definition and loads it. When one is there it is replaced and
+    /// the service is started again, so a moved or upgraded lanectl takes
+    /// effect. With `--print`, nothing is written or run.
+    Install(PrintArgs),
+    /// Stop the daemon service and remove its definition.
+    ///
+    /// Succeeds, saying so, when nothing is installed. With `--print`, nothing
+    /// is written or run, and with nothing installed it says so as well. When
+    /// the manager's command that stops the service fails (other than by
+    /// saying the service was not loaded), the definition is left in place and
+    /// the command fails.
+    Uninstall(PrintArgs),
+    /// Say whether the service is installed and running, and whether its
+    /// definition is the one this lanectl would write now.
+    ///
+    /// Changes nothing. A definition that is out of date is reported with the
+    /// hint to run `service install` again.
+    Status,
+}
+
+/// The arguments of `service install` and `service uninstall`.
+#[derive(Debug, Args)]
+pub struct PrintArgs {
+    /// Write nothing and run nothing: print the path and the content of the
+    /// definition and the commands that would run.
+    #[arg(long)]
+    pub print: bool,
 }
 
 /// What `config` does.

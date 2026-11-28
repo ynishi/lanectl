@@ -19,7 +19,11 @@
 //!                         a gate that holds a removal
 //!   ScriptedStopper     records whom it was asked to stop and how, and answers as the test
 //!                         says; it signals nothing
-//!   Harness             the fakes above over an `App`
+//!   ScriptedService     records what the service manager was asked and answers as the test
+//!                         says; it writes and runs nothing. The service use cases take a
+//!                         service manager and nothing else, so it is used on its own and is
+//!                         not a part of the Harness
+//!   Harness             the fakes above, except that one, over an `App`
 //! ```
 
 pub mod cleaner;
@@ -30,6 +34,7 @@ pub mod listing;
 pub mod probe;
 pub mod process;
 pub mod runner;
+pub mod service;
 pub mod signals;
 pub mod stopper;
 pub mod store;

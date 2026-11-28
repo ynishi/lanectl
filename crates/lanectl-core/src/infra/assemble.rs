@@ -8,13 +8,23 @@
 //!       ──> Assembled { ports: LocalPorts, driver: StoreDriver }
 //!
 //!   the command:  App::new(assembled.ports, settings) ── use case ── assembled.driver.shutdown().await
+//!
+//!   local_service(env)    the service manager of the platform, on its own: it needs no store
+//!       macOS  LaunchdService  $HOME/Library/LaunchAgents, the user's id, ProcessCommands
+//!       Linux  SystemdService  $XDG_CONFIG_HOME/systemd/user, ProcessCommands
+//!       other  UnsupportedService
 //! ```
 //!
 //! # Invariants
 //!
-//! - The command calls this and nothing else to build its ports, so the
-//!   choice of adapters is written once.
-//! - It must run inside a tokio runtime with the I/O, timer and signal
+//! - The command calls this and [`local_service`] and nothing else to build its
+//!   ports, so the choice of adapters is written once.
+//! - The service manager is not one of the [`LocalPorts`]: `service install`,
+//!   `uninstall` and `status` neither create the state directory nor open the
+//!   store, so they work when the store is locked or damaged.
+//! - The real command runner, which can start `launchctl` and `systemctl`, is
+//!   made in [`local_service`] and nowhere else.
+//! - [`assemble`] must run inside a tokio runtime with the I/O, timer and signal
 //!   drivers enabled: the signal handlers are registered here (see
 //!   [`signals_tokio`](super::signals_tokio) for what that changes for the
 //!   process), and the store's thread is started here.
@@ -35,11 +45,19 @@ use thiserror::Error;
 
 use super::cleaner_fs::FsCleaner;
 use super::clock_tokio::TokioClock;
-use super::config_toml::Locations;
+use super::config_toml::{Environment, Locations};
 use super::id_uuid::UuidIds;
 use super::probe_sysinfo::SysinfoProbe;
 use super::process_sysinfo::SysinfoProcesses;
 use super::runner_local::LocalRunner;
+#[cfg(target_os = "macos")]
+use super::service_launchd::{self, LaunchdService};
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use super::service_run::ProcessCommands;
+#[cfg(target_os = "linux")]
+use super::service_systemd::{self, SystemdService};
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+use super::service_unsupported::UnsupportedService;
 use super::signals_tokio::{SignalsError, TokioSignals};
 use super::stopper_nix::NixStopper;
 use super::store_sqlite::{self, StoreDriver, StoreHandle};
@@ -47,6 +65,18 @@ use super::workspace_fs::FsWorkspaces;
 use crate::app::Ports;
 use crate::app::ports::StoreError;
 use crate::app::settings::Settings;
+
+/// The service manager of this platform.
+#[cfg(target_os = "macos")]
+pub type LocalService = LaunchdService<ProcessCommands>;
+
+/// The service manager of this platform.
+#[cfg(target_os = "linux")]
+pub type LocalService = SystemdService<ProcessCommands>;
+
+/// The service manager of this platform.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub type LocalService = UnsupportedService;
 
 /// The ports of a command that runs on this machine.
 pub type LocalPorts = Ports<
@@ -61,6 +91,34 @@ pub type LocalPorts = Ports<
     FsCleaner,
     NixStopper,
 >;
+
+/// The service manager of this platform, for the user of this process: the
+/// one choice in the crate that depends on the platform. `env` places the
+/// definition (the home directory). Nothing is read or written until a call.
+#[cfg(target_os = "macos")]
+pub fn local_service(env: &Environment) -> LocalService {
+    LaunchdService::new(
+        service_launchd::launch_agents_dir(env),
+        nix::unistd::getuid().as_raw(),
+        ProcessCommands,
+    )
+}
+
+/// The service manager of this platform, for the user of this process: the
+/// one choice in the crate that depends on the platform. `env` places the
+/// definition (the home directory). Nothing is read or written until a call.
+#[cfg(target_os = "linux")]
+pub fn local_service(env: &Environment) -> LocalService {
+    SystemdService::new(service_systemd::user_unit_dir(env), ProcessCommands)
+}
+
+/// The service manager of this platform, for the user of this process: the
+/// one choice in the crate that depends on the platform. `env` places the
+/// definition (the home directory). Nothing is read or written until a call.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub fn local_service(_env: &Environment) -> LocalService {
+    UnsupportedService
+}
 
 /// The file name of the store inside the state directory.
 pub const STORE_FILE: &str = "lanectl.db";

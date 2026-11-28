@@ -23,6 +23,13 @@
 //!   [`CliError::Heartbeat`], [`CliError::Status`], [`CliError::Daemon`] and
 //!   [`CliError::Clean`]: the use case failed (the store, the workspace, the
 //!   recipes, the process named by `--pid`, the process the daemon runs as).
+//! - [`CliError::Service`]: `service install`, `uninstall` or `status` failed:
+//!   the platform has no launchd or systemd, the home directory is not known, a
+//!   file could not be written or removed, or the service manager's own command
+//!   (`launchctl`, `systemctl`) could not be started or failed; the message
+//!   carries the command, its exit status and what it said.
+//!   [`CliError::Program`]: the path of the running `lanectl`, which the
+//!   service is to run, could not be read.
 //! - [`CliError::Lock`]: the daemon's lock file in the state directory could not
 //!   be made or locked. A lock that another daemon holds is not an error: it is
 //!   an outcome that exits 0.
@@ -32,6 +39,7 @@
 
 use std::io;
 
+use lanectl::app::ports::ServiceError;
 use lanectl::app::settings::SettingsError;
 use lanectl::app::{
     AcquireError, CleanError, DaemonError, HeartbeatError, ReleaseError, RunError, StatusError,
@@ -79,6 +87,12 @@ pub enum CliError {
     /// `clean` failed.
     #[error(transparent)]
     Clean(#[from] CleanError),
+    /// `service` failed.
+    #[error(transparent)]
+    Service(#[from] ServiceError),
+    /// The path of the running `lanectl` could not be read.
+    #[error("the path of the running lanectl could not be read")]
+    Program(#[source] io::Error),
     /// The daemon's lock could not be taken for a reason other than another
     /// daemon holding it.
     #[error(transparent)]

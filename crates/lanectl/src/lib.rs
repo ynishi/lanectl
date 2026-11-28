@@ -47,6 +47,10 @@
 //!   does not run in that lease's workspace. In the mode `shadow`, the default,
 //!   it only records what it finds. In the mode `enforce`, it also asks such a
 //!   build to stop.
+//! - **Service**: the daemon registered with the service manager of the user's
+//!   own session (a LaunchAgent on macOS, a `--user` unit on Linux), so that it
+//!   runs without being started by hand. A service manager does not promise one
+//!   instance; the lock of the state directory does.
 //! - **Health check**: the daemon's reading of the disk, the memory and the
 //!   swap, for the resources the settings have a rule for. A rule has a limit
 //!   to enter a shortage, a limit to leave it and a time the shortage must
@@ -85,6 +89,9 @@
 //! lanectl [--json] status
 //! lanectl [--json] daemon
 //! lanectl [--json] clean [--dry-run]
+//! lanectl [--json] service install [--print]
+//! lanectl [--json] service uninstall [--print]
+//! lanectl [--json] service status
 //! lanectl [--json] config show [--origin]
 //! ```
 //!
@@ -290,6 +297,69 @@
 //! would remove 1 directories, 1.5 GiB
 //! ```
 //!
+//! **`service`** keeps the daemon running by registering it with the service
+//! manager of the platform, as a service of the user and never of the system,
+//! so nothing needs root. `service install` writes a LaunchAgent
+//! (`$HOME/Library/LaunchAgents/local.lanectl.daemon.plist`, loaded with `launchctl
+//! bootstrap gui/<uid>`) on macOS, and a `--user` unit
+//! (`$XDG_CONFIG_HOME/systemd/user/lanectl.service`, by default under
+//! `$HOME/.config`, enabled with `systemctl --user`) on Linux, and starts the
+//! service at once. It then starts with the user's session and is started again
+//! only after it failed, with a pause between two starts that the definition
+//! sets: not after a clean stop, and not after a second daemon found the lock of the state directory
+//! held and exited 0 (the lock is what keeps one daemon per state directory;
+//! launchd and systemd do not). Its standard output and standard error go to
+//! `daemon.log` in the state directory, which is not rotated.
+//!
+//! The service is given what the installing shell had decided, because a
+//! service manager starts a job with an environment of its own: the state
+//! directory in effect as `LANECTL_STATE_DIR`; the settings file as
+//! `LANECTL_CONFIG` when the shell named one, else `XDG_CONFIG_HOME` when it was
+//! set (it decides where the default file is); and `PATH`, because the commands
+//! a health rule runs at an alert are found through it. Other `LANECTL_*`
+//! variables are not carried: the settings file is where a setting of the
+//! daemon is written. The service runs the `lanectl` that installed it, at the
+//! path `std::env::current_exe` gave; `service install` again, which is always
+//! safe, replaces the definition and starts the service again, so run it after
+//! lanectl is moved or upgraded or the places or `PATH` change. `service
+//! status` says whether the service is installed, whether it runs (`running
+//! (pid ..)`, `not running` with how it ended last when the manager says,
+//! `state unknown` when the manager's answer was not understood, which is
+//! never guessed, or `the manager's command failed: ..` with the command, its
+//! exit and what it said when `launchctl` or `systemctl` itself failed), and
+//! whether the definition on disk is the one this lanectl would write now
+//! (`definition: current`, or `differs ..; run `lanectl service install`
+//! again`). `service uninstall` stops the service and removes the definition,
+//! and says `not installed` and succeeds when there is none. The manager's
+//! `launchctl bootout` or `systemctl disable --now` may be passed over only
+//! when it says the job is not loaded; any other failure of it stops the
+//! uninstall before the definition is removed, and the error says the
+//! definition was left in place.
+//! `--print` on `install` and `uninstall` writes nothing and runs nothing: it
+//! prints each step of what would happen, the files with their content and the
+//! commands, made by the same code that carries them out; for `uninstall` that
+//! plan is decided from whether the definition is there (reading it changes
+//! nothing), so with nothing installed `--print` says `not installed`, the same
+//! as the real run. None of the three `service` commands makes the state
+//! directory or opens the store: they work with a store that is locked or
+//! damaged, and `--print` creates no file. The paths the service is given are
+//! made absolute against the working directory first, because a service manager
+//! starts the daemon in a directory of its own. Exit codes: 0 when
+//! the command ran (also for `--print`, for an `uninstall` with nothing
+//! installed and for a `status` of a service that is not installed or not
+//! running), and 125 when lanectl itself failed (see the table below). A
+//! platform without launchd or systemd, or without a known home directory,
+//! fails with 125 and says so; the failure of the manager's own command
+//! (`launchctl`, `systemctl`) is printed with the command, its exit status and
+//! what it said.
+//!
+//! ```text
+//! lanectl service install --print    # look first: nothing is written or run
+//! lanectl service install
+//! lanectl service status
+//! lanectl service uninstall
+//! ```
+//!
 //! **`config show`** shows the settings that apply; with `--origin`, each value
 //! is followed by the layer it came from (`default`, `file`, `env` or `args`).
 //! The settings file, its keys and the `LANECTL_*` variables are described in
@@ -329,7 +399,28 @@
 //! {"outcome":"status","lanes":[],"expiring":[],"waiting":[],"cleaning":[],"daemon":{"state":"never_ran"},"guard":{"mode":"shadow","current":false,"strays":[],"recently_cleared":[],"loads":[]},"health":{"current":false,"watched":[]}}
 //! {"outcome":"daemon_already_running","state_dir":"/var/lib/example/lanectl"}
 //! {"outcome":"clean","mode":"dry_run","workspaces":[{"workspace":"/work/project","removed":[{"recipe":"cargo","dir":"target","bytes":1610612736}],"kept":[]}]}
+//! {"outcome":"service_installed","file":"/srv/u/Library/LaunchAgents/local.lanectl.daemon.plist","before":"nothing"}
+//! {"outcome":"service_status","state":"installed","file":"/srv/u/Library/LaunchAgents/local.lanectl.daemon.plist","run":{"state":"running","pid":4242},"definition":"current"}
 //! ```
+//!
+//! The `service` objects: `service install` gives `service_installed` with the
+//! `file` and what the file held `before` (`nothing`, `same` or `different`), or
+//! with `--print` `service_install_plan`; `service uninstall` gives
+//! `service_uninstalled` with the `file`, `service_not_installed` (also with
+//! `--print`: with nothing installed the plan has no step and says so, as the
+//! real run does), or `service_uninstall_plan`. A plan has `steps`, each with a
+//! `step` of `create_dir`, `write_file` (with `path` and `content`),
+//! `remove_file` or `run` (with `program`, `arguments` and `absent`: the ends of
+//! the command that mean the thing it acts on was not there, each an `exit` and
+//! the `stderr_contains` that must go with it, or null; any other end but exit
+//! status 0 is a failure that stops the plan).
+//! `service_status` has a `state` of `not_installed` or `installed`; the
+//! latter also has the `file`, a `run` object whose `state` is `running` (with
+//! `pid`), `not_running` (with `last_exit`, null or `{"kind":"code","code":..}`
+//! or `{"kind":"signal","signal":..}`), `unknown` (the answer was not
+//! understood) or `manager_failed` (the manager's command ran and failed, with
+//! its `program`, `arguments`, `exit` and `stderr`), and `definition`,
+//! `current` or `differs`.
 //!
 //! The `clean` object has the `mode` the run went by (`off`, `dry_run` or `on`;
 //! with `dry_run`, `removed` lists what would be removed) and one entry for each
@@ -377,11 +468,11 @@
 //!
 //! | code | meaning |
 //! |---|---|
-//! | 0 | `run`: the command exited 0. `acquire`: a slot was granted. `release`: released or already released. `heartbeat`: renewed. `daemon`: it ended on a signal (also when it gave up a cleaning), or another daemon already runs for the state directory. `clean`: it ran, whatever it removed or kept. `status`, `config show`, `--help`, `--version` |
+//! | 0 | `run`: the command exited 0. `acquire`: a slot was granted. `release`: released or already released. `heartbeat`: renewed. `daemon`: it ended on a signal (also when it gave up a cleaning), or another daemon already runs for the state directory. `clean`: it ran, whatever it removed or kept. `service install`: installed and started, or the plan was printed. `service uninstall`: removed, nothing was installed, or the plan was printed. `service status`: it said whether the service is installed and running, whatever the answer. `status`, `config show`, `--help`, `--version` |
 //! | 1 | `release`: the lease had expired, is a command's lease, or does not exist. `heartbeat`: the lease is over or does not exist |
 //! | 2 | `acquire` without `--wait`: no slot is free |
 //! | 124 | the wait for a slot ran out of time (`--wait-timeout`) |
-//! | 125 | lanectl itself failed (settings, store, the place for its files, a usage error), the wait was removed from the line, or a child that could not be recorded was stopped |
+//! | 125 | lanectl itself failed (settings, store, the place for its files, a usage error, the service manager that is not there or whose command failed), the wait was removed from the line, or a child that could not be recorded was stopped |
 //! | 126 | `run`: the command was found but cannot be executed |
 //! | 127 | `run`: the command was not found |
 //! | 128+n | ended by signal n: the command, or lanectl while it waited |
@@ -424,6 +515,27 @@
 //! the agent is killed in the middle, the command it started keeps the slot
 //! until the command ends.
 //!
+//! # Run it always
+//!
+//! The daemon (see `daemon` above) frees the slots of holders that died, records
+//! the builds outside a lease and watches the resources, but only while it runs.
+//! To have it run whenever you are logged in, register it with the service
+//! manager of your own user once:
+//!
+//! ```text
+//! $ lanectl service install --print    # what would be written and run; nothing is
+//! $ lanectl service install
+//! $ lanectl service status
+//! service: running (pid 4242)
+//! file: /opt/u/Library/LaunchAgents/local.lanectl.daemon.plist
+//! definition: current
+//! ```
+//!
+//! After lanectl is moved or upgraded, `lanectl service status` says `definition:
+//! differs ..`; run `lanectl service install` again. `lanectl service uninstall`
+//! removes it. See `service` above for what the service is given and when it
+//! is started again.
+//!
 //! # Security
 //!
 //! lanectl runs as the user who installed it, and acts only on that user's
@@ -431,6 +543,16 @@
 //! working directory) is a claim, not a proof: it decides which workspace is
 //! kept, never what is run. A lane that sends work off the machine (a CI
 //! runner, a managed environment) is off until the user turns that lane on.
+//!
+//! `service install` registers a job of the user who runs it, never of the
+//! system, and asks for no right the user does not have: the definition is a
+//! file in the user's own `$HOME/Library/LaunchAgents` or `$HOME/.config/systemd/user`,
+//! and the job runs as that user. It runs the `lanectl` file that installed it,
+//! with a copy of the installing shell's `PATH`, state directory and settings
+//! file place (see `service`), so whoever can replace that file or write the
+//! definition can run a program as the user; that is the user's own
+//! permission and no wider. The definition holds no secret unless a variable
+//! the user passes (`PATH`) does.
 //!
 //! The commands a rule lists in `on_alert` run as the user the daemon runs as.
 //! They come only from the user's own settings file, which lanectl finds by
@@ -493,6 +615,44 @@
 //! - The daemon is not kept running by lanectl: the service manager of the
 //!   platform starts it and restarts it. A daemon that was killed leaves its last
 //!   record in the store, and `status` shows it as not running.
+//! - The service is the user's own and lasts as long as the user's session: a
+//!   LaunchAgent runs while the user is logged in to the desktop, and a
+//!   `--user` unit while the user has a session or, with `loginctl
+//!   enable-linger`, always. `launchctl bootstrap gui/<uid>` needs the user's
+//!   desktop session, so from a plain `ssh` login with none it fails and
+//!   `launchctl`'s own message is printed. `systemctl --user` needs the user's
+//!   systemd instance and its bus, which a bare `su` or a container may not have;
+//!   `status` then says that the manager's command failed, with what it said
+//!   (which is not `state unknown`: that is for an answer that came and was not
+//!   understood), and an `uninstall` stops there and leaves the definition in
+//!   place, so the service is not left running with no definition to remove it
+//!   by. Only macOS (launchd) and Linux (systemd) are
+//!   known; elsewhere `service` fails with 125 and says so. lanectl does not
+//!   look for a service of another label or name, a definition that was
+//!   deleted by hand while its job is still loaded, or a daemon started by hand:
+//!   `service status` knows only what it registered.
+//! - The service runs the program at the path it was installed from. `service
+//!   status` is the only reminder after an upgrade moved it, and `PATH` is a
+//!   copy of the installing shell's: a `PATH` that changes later reaches the
+//!   daemon at the next `service install`. A `launchctl bootstrap` straight after
+//!   the `bootout` of a job that was loaded can fail while launchd still removes
+//!   the old job; `service install` again finishes it. The log `daemon.log` is
+//!   appended to and never rotated.
+//! - On Linux the unit file is written under the `XDG_CONFIG_HOME` of the shell
+//!   that runs `service install` (by default `$HOME/.config`), while `systemctl
+//!   --user` looks for units where the user manager's own environment says. When
+//!   the two differ (a desktop session that sets `XDG_CONFIG_HOME` and a shell
+//!   that does not, or the other way round), the unit is not found: `systemctl
+//!   --user enable` fails and its error says so, and `service status` reads the
+//!   file lanectl wrote, not the one the manager would find.
+//! - What launchd and systemd say is read from output that is written down, not
+//!   from the managers: the adapters' reading of `launchctl print`, `systemctl
+//!   show`, and of the exit statuses and words that mean "that job was not
+//!   loaded" could only be tested against such written-down output and a runner
+//!   that runs nothing, never against a real `launchctl` or `systemctl`, so a
+//!   version of either that words them differently can fail a command that
+//!   should have passed, or leave a state as `state unknown`. Anything that is
+//!   not understood is shown as unknown, and nothing is guessed.
 //! - The health check reads a resource only when a rule is written for it, and
 //!   an alert only records and runs what the rule lists: commands and, for the
 //!   disk, a cleaning (see `clean`). It stops no build and removes no file of

@@ -26,6 +26,24 @@ wrap a command, what each exit code means, and what to do when a wait runs out.
 `lanectl config show --help` says where the settings file is and how to write
 it. The crate documentation (`cargo doc --open`) has the rest.
 
+### Run it always
+
+`lanectl daemon` frees the slots of holders that died, records builds that run
+outside a lease and watches the disk, memory and swap, but only while it runs.
+To have it run whenever you are logged in, register it once as a service of
+your own user (launchd on macOS, `systemd --user` on Linux; no root):
+
+```sh
+lanectl service install --print   # shows what would be written and run; does neither
+lanectl service install
+lanectl service status            # running? is the definition current?
+```
+
+After lanectl is moved or upgraded, `service status` says the definition
+differs: run `lanectl service install` again. `lanectl service uninstall`
+removes it. The crate documentation says what the service is given and when it
+is started again.
+
 ### Telling an agent to use it
 
 Add this to the instructions the agent reads (`AGENTS.md`, `CLAUDE.md`):

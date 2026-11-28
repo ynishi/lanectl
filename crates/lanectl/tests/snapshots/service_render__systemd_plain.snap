@@ -1,0 +1,18 @@
+---
+source: crates/lanectl/tests/service_render.rs
+expression: "service_systemd::render(&plain())"
+---
+[Unit]
+Description=lanectl daemon: the build and test lane manager for local coding agents
+
+[Service]
+ExecStart=/opt/u/.cargo/bin/lanectl daemon
+Environment=LANECTL_STATE_DIR=/opt/u/.local/state/lanectl
+Environment=PATH=/opt/u/.cargo/bin:/opt/homebrew/bin:/usr/bin:/bin
+Restart=on-failure
+RestartSec=30
+StandardOutput=append:/opt/u/.local/state/lanectl/daemon.log
+StandardError=append:/opt/u/.local/state/lanectl/daemon.log
+
+[Install]
+WantedBy=default.target

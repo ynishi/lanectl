@@ -19,6 +19,9 @@
 //!           ── App::new(ports, settings).<use case>
 //!           ── driver.shutdown()
 //!
+//!   service ── Environment::from_process() ── local_service(env) ──> the ServiceManager
+//!           ── a function of app::service (no store, no App)
+//!
 //!   port                 adapter                 translates
 //!   Store / StoreTx      store_sqlite (Isle)     rows <-> jobs, leases, events
 //!   Clock                clock_tokio             SystemTime, tokio timer <-> Timestamp, Span
@@ -30,6 +33,10 @@
 //!   ProcessStopper       stopper_nix             StopKind -> SIGTERM/SIGKILL for one process; start time checked first
 //!   WorkspaceInspector   workspace_fs            directory -> WorkspaceKey, detected recipes, overlapping workspaces
 //!   Cleaner              cleaner_fs              directory -> ArtifactCandidate; measures and removes build output
+//!   ServiceManager       service_launchd        ServiceSpec -> a LaunchAgent plist, launchctl; the answer of `launchctl print` -> ServiceRun (macOS)
+//!                        service_systemd         ServiceSpec -> a `--user` unit, systemctl --user; the answer of `systemctl show` -> ServiceRun (Linux)
+//!                        service_unsupported     any other platform: every call is `ServiceError::Unsupported`
+//!                        service_run             the plan's steps, files and the command runner both of the above use
 //!   (settings layers)    config_toml             TOML, LANECTL_* -> PartialSettings
 //!   (one daemon)         instance_lock           flock on <state dir>/daemon.lock -> InstanceLock
 //! ```
@@ -59,12 +66,16 @@ pub mod instance_lock;
 pub mod probe_sysinfo;
 pub mod process_sysinfo;
 pub mod runner_local;
+pub mod service_launchd;
+pub mod service_run;
+pub mod service_systemd;
+pub mod service_unsupported;
 pub mod signals_tokio;
 pub mod stopper_nix;
 pub mod store_sqlite;
 pub mod workspace_fs;
 
-pub use assemble::{AssembleError, Assembled, LocalPorts, assemble};
+pub use assemble::{AssembleError, Assembled, LocalPorts, LocalService, assemble, local_service};
 pub use config_toml::{
     ConfigFile, ConfigOrigin, ConfigReadError, Environment, Layers, LocationError, Locations,
     read_layers,

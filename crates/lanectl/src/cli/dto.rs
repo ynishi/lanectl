@@ -19,6 +19,13 @@
 //!   {"outcome":"daemon_already_running","state_dir":".."}
 //!   {"outcome":"clean","mode":"dry_run","workspaces":[{"workspace":"..","removed":[{"recipe":"cargo","dir":"target","bytes":0}],"kept":[{"kind":"workspace","reason":"recently_used"}]}]}
 //!   {"outcome":"config","settings":[{"key":"..","value":..,"origin":".."}]}
+//!   {"outcome":"service_installed","file":"..","before":"nothing"}
+//!   {"outcome":"service_install_plan","steps":[{"step":"write_file","path":"..","content":".."},
+//!    {"step":"run","program":"launchctl","arguments":[".."],"absent":[{"exit":{"kind":"code","code":113},"stderr_contains":null}]}]}
+//!   {"outcome":"service_uninstalled","file":".."}
+//!   {"outcome":"service_not_installed"}
+//!   {"outcome":"service_uninstall_plan","steps":[..]}
+//!   {"outcome":"service_status","state":"installed","file":"..","run":{"state":"running","pid":123},"definition":"current"}
 //!
 //!   dto.rs          to_json, and the reasons several results share
 //!   dto/results     run, acquire, release, heartbeat
@@ -27,6 +34,7 @@
 //!   dto/daemon      daemon, and the daemon's part of status
 //!   dto/guard       the guard's part of status
 //!   dto/health      the health check's part of status
+//!   dto/service     service install, uninstall, status
 //! ```
 //!
 //! # Invariants
@@ -45,6 +53,7 @@ mod guard;
 mod health;
 mod report;
 mod results;
+mod service;
 
 use lanectl::app::{WaitEnd, WaiterGone};
 use lanectl::domain::job::{Signal, WaiterExpiry};
@@ -56,6 +65,7 @@ use self::clean::CleanDto;
 use self::daemon::DaemonDto;
 use self::report::{ConfigDto, StatusDto};
 use self::results::{AcquireDto, HeartbeatDto, ReleaseDto, RunDto};
+use self::service::{ServiceInstallDto, ServiceStatusDto, ServiceUninstallDto};
 use super::exit::CliOutcome;
 
 /// The JSON text of an outcome, or `None` for the text of `--help`.
@@ -74,6 +84,13 @@ pub fn to_json(outcome: &CliOutcome) -> Result<Option<String>, serde_json::Error
         CliOutcome::Status(report) => serde_json::to_string(&StatusDto::from(report)),
         CliOutcome::Daemon(outcome) => serde_json::to_string(&DaemonDto::from(outcome)),
         CliOutcome::Clean(report) => serde_json::to_string(&CleanDto::from(report)),
+        CliOutcome::ServiceInstall(report) => {
+            serde_json::to_string(&ServiceInstallDto::from(report))
+        }
+        CliOutcome::ServiceUninstall(report) => {
+            serde_json::to_string(&ServiceUninstallDto::from(report))
+        }
+        CliOutcome::ServiceStatus(state) => serde_json::to_string(&ServiceStatusDto::from(state)),
         CliOutcome::ConfigShow(lines) => serde_json::to_string(&ConfigDto::from(lines.as_slice())),
     };
     json.map(Some)

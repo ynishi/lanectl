@@ -10,7 +10,8 @@
 //!        ▼
 //!   App::new(ports, settings) ──> run  acquire  release  heartbeat
 //!                                 status  daemon  guard_tick  health_tick  clean
-//!                                 (config_show takes settings alone)
+//!                                 (config_show and the service use cases take what they
+//!                                  need alone: settings, or the service manager)
 //! ```
 //!
 //! # Invariants
@@ -18,6 +19,8 @@
 //! - An `App` holds no state of its own beyond its ports and settings: what a
 //!   use case knows about jobs and leases it reads from the store each time, so
 //!   two `App`s over one store, in two processes, agree.
+//! - The service manager is not one of the ports: it needs no store, so a
+//!   command that registers the daemon must not have to open one.
 
 use super::settings::Settings;
 

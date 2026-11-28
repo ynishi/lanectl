@@ -1,0 +1,43 @@
+---
+source: crates/lanectl/tests/service_render.rs
+expression: "service_launchd::render(&awkward())"
+---
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>local.lanectl.daemon</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/opt/u/My Tools/a &amp; b/&lt;lanectl&gt; &quot;q&quot; &apos;r&apos; 100% $HOME \bin/lanectl</string>
+		<string>daemon</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>LANECTL_CONFIG</key>
+		<string>/opt/u/My Config/a &amp; b.toml</string>
+		<key>LANECTL_STATE_DIR</key>
+		<string>/opt/u/My State/100%/a &amp; b</string>
+		<key>PATH</key>
+		<string>/opt/u/My Tools:/usr/bin</string>
+		<key>TRICKY</key>
+		<string>&lt;&amp;&gt;&quot;&apos; % $X \ end</string>
+	</dict>
+	<key>StandardOutPath</key>
+	<string>/opt/u/My State/100%/a &amp; b/daemon.log</string>
+	<key>StandardErrorPath</key>
+	<string>/opt/u/My State/100%/a &amp; b/daemon.log</string>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>30</integer>
+	<key>ProcessType</key>
+	<string>Background</string>
+</dict>
+</plist>

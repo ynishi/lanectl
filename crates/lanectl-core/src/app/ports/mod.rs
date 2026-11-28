@@ -16,6 +16,7 @@
 //!            ──> Signals              signals lanectl receives
 //!            ──> WorkspaceInspector   where a command runs, which recipes fit, which workspaces overlap
 //!            ──> Cleaner              the build output of a workspace: look, measure, remove
+//!            ──> ServiceManager       registers the daemon with launchd or systemd, as a plan that can be printed
 //!            ··> later                traits for stages that come after the first
 //! ```
 //!
@@ -48,6 +49,7 @@ mod later;
 mod probe;
 mod process;
 mod runner;
+mod service;
 mod signals;
 mod stopper;
 mod store;
@@ -60,6 +62,12 @@ pub use later::{HarnessEvents, Notifier, RemoteLane};
 pub use probe::{Probe, ProbeError};
 pub use process::{IdentifyError, ListError, ProcessTable};
 pub use runner::{Runner, RunnerError, RunningChild};
+pub use service::{
+    Absent, Before, CONFIG_HOME_VARIABLE, DAEMON_ARGUMENT, Definition, FailureNote, FileAction,
+    Installed, Invocation, LOG_FILE, ProgramExit, Registered, SETTINGS_FILE_VARIABLE,
+    STATE_DIR_VARIABLE, ServiceError, ServiceManager, ServicePlan, ServiceRun, ServiceSpec,
+    ServiceState, ServiceStep, SpecError, UninstallPlan, Uninstalled,
+};
 pub use signals::Signals;
 pub use stopper::{ProcessStopper, StopError};
 pub use store::{Store, StoreError, StoreTx};

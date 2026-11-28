@@ -12,7 +12,12 @@
 //!   clean      0 it ran, whatever it removed or kept (also nothing)
 //!   daemon     0 it ended on a signal (also when it gave up a cleaning)
 //!              | 0 another daemon already runs for the state directory
-//!   any failure of lanectl itself             125
+//!   service install    0 installed and started, or, with --print, the plan was printed
+//!   service uninstall  0 removed, or nothing was installed, or, with --print, the plan was printed
+//!   service status     0 it said whether the service is installed and running (not installed,
+//!                        not running and an out-of-date definition included)
+//!   any failure of lanectl itself             125 (a service manager that failed or is not
+//!                                                  there included)
 //! ```
 //!
 //! # Invariants
@@ -35,8 +40,9 @@
 
 use std::path::PathBuf;
 
+use lanectl::app::ports::ServiceState;
 use lanectl::app::{AcquireReport, DaemonEnd, RunReport, StatusReport, WaitEnd, signal_number};
-use lanectl::app::{CleanReport, ConfigLine};
+use lanectl::app::{CleanReport, ConfigLine, InstallReport, UninstallReport};
 use lanectl::domain::job::{ChildExit, SpawnFailure};
 use lanectl::domain::queue::{HeartbeatDecision, ReleaseDecision};
 
@@ -91,6 +97,12 @@ pub enum CliOutcome {
     Daemon(DaemonOutcome),
     /// What `clean` removed and kept.
     Clean(CleanReport),
+    /// What `service install` did, or would do with `--print`.
+    ServiceInstall(InstallReport),
+    /// What `service uninstall` did, or would do with `--print`.
+    ServiceUninstall(UninstallReport),
+    /// What `service status` found.
+    ServiceStatus(ServiceState),
     /// The effective settings.
     ConfigShow(Vec<ConfigLine>),
 }
@@ -108,6 +120,9 @@ pub fn exit_code(result: &Result<CliOutcome, CliError>) -> u8 {
             | CliOutcome::Status(_)
             | CliOutcome::Daemon(_)
             | CliOutcome::Clean(_)
+            | CliOutcome::ServiceInstall(_)
+            | CliOutcome::ServiceUninstall(_)
+            | CliOutcome::ServiceStatus(_)
             | CliOutcome::ConfigShow(_),
         ) => EXIT_OK,
     }
