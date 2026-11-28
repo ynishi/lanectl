@@ -150,6 +150,20 @@ impl Queue {
             .map(|held| (&held.lease, held.job.job().workspace()))
     }
 
+    /// The processes that hold the holds in force: the evidence of the holder
+    /// of each [`Cleaning`], which is the pairing the guard covers a process
+    /// below a cleaning by (rule R-U13). It is the one place the queue says
+    /// who holds a hold for the guard.
+    ///
+    /// A hold whose holder is gone or whose time is over is not in the queue
+    /// once [`Queue::reap`] has run (see [`Cleaning::liveness`]), so the queue
+    /// the guard asks is the reaped one, and nothing is checked again here.
+    pub fn cleaning_holders(&self) -> impl Iterator<Item = ProcessIdentity> + '_ {
+        self.cleanings
+            .iter()
+            .flat_map(|cleaning| cleaning.holder().evidence().identities().copied())
+    }
+
     /// The processes whose state [`Queue::reap`] needs observed: those that
     /// tell whether a lease holder, a waiting job's owner or the holder of a
     /// cleaning is alive, each once. The caller looks them up outside any
@@ -372,6 +386,39 @@ mod tests {
                 (lease_id(2), "/work/ws".to_owned())
             ]
         );
+    }
+
+    #[test]
+    fn the_holders_of_the_holds_in_force_are_given_to_the_guard_and_a_reaped_hold_is_not() {
+        use crate::domain::cleanup::WorkspaceGroup;
+        use crate::domain::owner::OwnerObservation;
+        use crate::domain::testkit::name;
+        use crate::domain::time::Span;
+        use std::collections::HashMap;
+
+        let (kept, gone) = (pid(7, 70), pid(8, 80));
+        let mut queue = queue_of(&[("local", &[("build", 1)])]);
+        assert_eq!(queue.cleaning_holders().count(), 0);
+        for (target, holder) in [("/w/kept", kept), ("/w/gone", gone)] {
+            let group = WorkspaceGroup::new(WorkspaceKey::new(target).unwrap(), []);
+            let held = queue.hold_for_cleaning(group, name("d"), holder, at(0), at(1000));
+            assert!(matches!(held, HoldDecision::Held(_)));
+        }
+        let mut holders: Vec<_> = queue.cleaning_holders().collect();
+        holders.sort();
+        assert_eq!(holders, [kept, gone]);
+
+        let seen = HashMap::from([
+            (
+                kept,
+                OwnerObservation::Present {
+                    started_at: kept.started_at(),
+                },
+            ),
+            (gone, OwnerObservation::Absent),
+        ]);
+        queue.reap(at(5), &seen, ReapTiming::new(Span::from_secs(30)));
+        assert_eq!(queue.cleaning_holders().collect::<Vec<_>>(), [kept]);
     }
 
     fn owner_named_agent(name: &str) -> crate::domain::owner::Owner {

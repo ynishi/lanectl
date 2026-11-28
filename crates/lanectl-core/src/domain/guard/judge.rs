@@ -1,13 +1,17 @@
-//! Judging which build entries no lease covers (rules R-G2 to R-G5).
+//! Judging which build entries no lease covers (rules R-G2 to R-G5, and R-U13
+//! for what a cleaning runs).
 //!
 //! ```text
-//!   Classified + Queue (after the reap) + where each process works
+//!   Classified + Queue (after the reap) + the holders of its holds + where each process works
 //!        │ judge
 //!        ▼
 //!   per process of the listing
 //!     class Heavy:
 //!       1. it is, or descends from, a process of the holder of an active lease
 //!                                            ──> Covered(ByAncestry(lease))      R-G2
+//!          or of the holder of a hold in force (a cleaning)
+//!                                            ──> Covered(ByCleaning(holder))     R-U13
+//!          (the nearest such process of the process's own chain decides)
 //!       2. a lease that names no process (heartbeat only) has, as its workspace,
 //!          the innermost known workspace around the process's working directory
 //!                                            ──> Covered(ByWorkspace(lease))     R-G3
@@ -26,9 +30,26 @@
 //!   process's directory, its exemption or its owner say. The lease's class is
 //!   never compared with the recipe's, and no limit is put on how many build
 //!   entries one lease covers (decision DEC-7).
+//! - A process that is, or descends from, the holder of a hold in force is
+//!   covered in the same way and in the same place (rule R-U13): by ancestry
+//!   only, whatever its directory, exemption or owner say, and in every guard
+//!   mode. A cleaning runs a tool of the user's choice as a child, and that
+//!   tool, or what it starts, may match a heavy pattern; it is not a build
+//!   that a lease should have covered. The cover belongs to no lease: nothing
+//!   counts it below a lease ([`lease_loads`](super::lease_loads) counts only
+//!   covers by a lease), it starts no sighting, and under `enforce` it is never
+//!   asked to stop. `status` therefore shows nothing for it. A hold that is
+//!   over (its holder gone or its time up) is not in the queue after the reap,
+//!   so what still runs is judged like any other process, and is a stray if
+//!   nothing else covers it. When the daemon holds, everything it starts is
+//!   covered, and the daemon starts only reaction commands and cleaning tools,
+//!   one at a time.
 //! - A process is the one in the evidence only when its pid and its start time
 //!   both match ([`ProcessIdentity`]), so a process that reuses a pid is not
-//!   covered by the holder that had it.
+//!   covered by the holder that had it, of a lease or of a hold.
+//! - Of one process's chain, the nearest process that is the holder (or in the
+//!   evidence of the holder) of a lease or of a hold decides; of a lease and a
+//!   hold on the same process, the lease.
 //! - A directory decides only for a lease whose holder has no process. A lease
 //!   that names processes never covers a process by directory, so another
 //!   session's build in the same directory is a stray.
@@ -64,7 +85,7 @@ pub enum Location {
     Unreadable,
 }
 
-/// How a lease covers a process.
+/// How a process is covered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Coverage {
     /// The process is, or descends from, a process of the lease's holder.
@@ -72,13 +93,31 @@ pub enum Coverage {
     /// The lease's holder has no process, and the lease's workspace is the one
     /// the process works in.
     ByWorkspace(LeaseId),
+    /// The process is, or descends from, the process that holds a hold in force
+    /// (a cleaning), the one named here (rule R-U13). It is no lease's: it is
+    /// not counted below any lease.
+    ///
+    /// It names the holder's process and not the workspace the hold is for,
+    /// because a verdict is a small value that is copied freely and a workspace
+    /// key is not.
+    ByCleaning(ProcessIdentity),
 }
 
 impl Coverage {
-    /// The lease that covers.
-    pub fn lease(&self) -> LeaseId {
+    /// The lease that covers, or `None` when a hold does.
+    pub fn lease(&self) -> Option<LeaseId> {
         match self {
-            Self::ByAncestry(lease) | Self::ByWorkspace(lease) => *lease,
+            Self::ByAncestry(lease) | Self::ByWorkspace(lease) => Some(*lease),
+            Self::ByCleaning(_) => None,
+        }
+    }
+
+    /// The process that holds the hold that covers, or `None` when a lease
+    /// does.
+    pub fn cleaning_holder(&self) -> Option<ProcessIdentity> {
+        match self {
+            Self::ByCleaning(holder) => Some(*holder),
+            Self::ByAncestry(_) | Self::ByWorkspace(_) => None,
         }
     }
 }
@@ -113,7 +152,7 @@ pub enum Why {
 /// What the guard says about one process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
-    /// A lease covers it.
+    /// A lease covers it, or a hold in force does (a cleaning's tool).
     Covered(Coverage),
     /// It is not something the guard judges.
     NotJudged(NotJudged),
@@ -149,16 +188,12 @@ impl<'a> Leases<'a> {
         }
     }
 
-    /// The lease whose holder has the nearest process of `lineage` (the
-    /// process itself, then its parent, and so on). Of two leases that have
-    /// that same process, the first in the queue's order.
-    fn by_ancestry(&self, lineage: &[ProcessIdentity]) -> Option<LeaseId> {
-        lineage.iter().find_map(|process| {
-            self.by_process
-                .iter()
-                .find(|(_, processes)| processes.contains(process))
-                .map(|(lease, _)| *lease)
-        })
+    /// The first lease, in the queue's order, whose holder has `process`.
+    fn by_process(&self, process: &ProcessIdentity) -> Option<LeaseId> {
+        self.by_process
+            .iter()
+            .find(|(_, processes)| processes.contains(process))
+            .map(|(lease, _)| *lease)
     }
 
     /// The first lease that names no process and works in `workspace`.
@@ -170,24 +205,54 @@ impl<'a> Leases<'a> {
     }
 }
 
+/// What covers a process by its ancestry: the leases, and the holds in force.
+struct Covers<'a> {
+    leases: Leases<'a>,
+    /// The processes that hold the holds in force.
+    cleaners: HashSet<ProcessIdentity>,
+}
+
+impl Covers<'_> {
+    /// What covers `process` by what it is, or is below: the nearest process
+    /// of its own chain (itself, then its parent, and so on) that is a holder,
+    /// of a lease or of a hold. Of a lease and a hold on that same process, the
+    /// lease.
+    fn by_ancestry(&self, classified: &Classified, process: &ProcessIdentity) -> Option<Coverage> {
+        classified.nearest_in_chain(process, |holder| match self.leases.by_process(holder) {
+            Some(lease) => Some(Coverage::ByAncestry(lease)),
+            None => self
+                .cleaners
+                .contains(holder)
+                .then_some(Coverage::ByCleaning(*holder)),
+        })
+    }
+}
+
 /// Judges every process of `classified` against the active leases of `queue`
-/// (rules R-G2 to R-G5). `queue` is the one that was reaped in the same
-/// transaction, so a lease that has just expired covers nothing.
-/// `locations` says where the processes of
+/// (rules R-G2 to R-G5) and the holds in force (rule R-U13). `queue` is the
+/// one that was reaped in the same transaction, so a lease that has just
+/// expired covers nothing. `cleaners` are the processes that hold the holds in
+/// force, as [`Queue::cleaning_holders`] gives them for that same queue: the
+/// queue's own holds are not read again here, so a caller that has none to
+/// give passes none. `locations` says where the processes of
 /// [`Classified::to_locate`](Classified::to_locate) work; a process missing
 /// from it counts as unreadable.
 pub fn judge(
     classified: &Classified,
     queue: &Queue,
+    cleaners: impl IntoIterator<Item = ProcessIdentity>,
     locations: &HashMap<ProcessIdentity, Location>,
 ) -> HashMap<ProcessIdentity, Verdict> {
-    let leases = Leases::of(queue);
+    let covers = Covers {
+        leases: Leases::of(queue),
+        cleaners: cleaners.into_iter().collect(),
+    };
     classified
         .iter()
         .map(|(process, class)| {
             let verdict = match class {
                 Class::Heavy { exemption, .. } => {
-                    judge_heavy(classified, &leases, locations, process, *exemption)
+                    judge_heavy(classified, &covers, locations, process, *exemption)
                 }
                 Class::Daemon { .. } => Verdict::NotJudged(NotJudged::Daemon),
                 Class::Exempt { .. } => Verdict::NotJudged(NotJudged::Exempt),
@@ -201,15 +266,14 @@ pub fn judge(
 
 fn judge_heavy(
     classified: &Classified,
-    leases: &Leases<'_>,
+    covers: &Covers<'_>,
     locations: &HashMap<ProcessIdentity, Location>,
     process: &ProcessSeen,
     exemption: Exemption,
 ) -> Verdict {
-    let mut lineage = vec![process.identity];
-    lineage.extend(classified.ancestors(&process.identity));
-    if let Some(lease) = leases.by_ancestry(&lineage) {
-        return Verdict::Covered(Coverage::ByAncestry(lease));
+    let leases = &covers.leases;
+    if let Some(coverage) = covers.by_ancestry(classified, &process.identity) {
+        return Verdict::Covered(coverage);
     }
     let location = locations
         .get(&process.identity)
@@ -236,6 +300,7 @@ fn judge_heavy(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::cleanup::WorkspaceGroup;
     use crate::domain::guard::classify::classify_all;
     use crate::domain::guard::fixtures::{
         grant_class, grant_in, holder_of, id, key, process, roomy_queue, unreadable,
@@ -243,8 +308,9 @@ mod tests {
     use crate::domain::guard::pattern::ProcessPattern;
     use crate::domain::guard::seen::ProcessOwner;
     use crate::domain::owner::ProcessIdentity;
+    use crate::domain::queue::HoldDecision;
     use crate::domain::recipe::Recipes;
-    use crate::domain::testkit::{at, lease_id, owner_named};
+    use crate::domain::testkit::{at, lease_id, name, owner_named};
 
     fn exempt() -> Vec<ProcessPattern> {
         vec![ProcessPattern::new(vec!["rust-analyzer".to_owned()], Vec::new(), Vec::new()).unwrap()]
@@ -260,7 +326,7 @@ mod tests {
             .iter()
             .map(|(pid, location)| (id(*pid), location.clone()))
             .collect();
-        judge(&classified, queue, &locations)
+        judge(&classified, queue, queue.cleaning_holders(), &locations)
     }
 
     fn cargo(pid: u32, parent: Option<u32>) -> ProcessSeen {
@@ -541,7 +607,7 @@ mod tests {
         let processes = [cargo(10, Some(1)), cargo(11, Some(10)), cargo(12, Some(11))];
         let verdicts = judged(&processes, &queue, &[]);
         let covering = |pid: u32| match verdicts[&id(pid)] {
-            Verdict::Covered(coverage) => coverage.lease(),
+            Verdict::Covered(coverage) => coverage.lease().expect("a lease covers"),
             other => panic!("not covered: {other:?}"),
         };
         assert_eq!(covering(10), lease_id(1));
@@ -565,7 +631,208 @@ mod tests {
 
     #[test]
     fn a_coverage_names_its_lease() {
-        assert_eq!(Coverage::ByAncestry(lease_id(3)).lease(), lease_id(3));
-        assert_eq!(Coverage::ByWorkspace(lease_id(4)).lease(), lease_id(4));
+        assert_eq!(Coverage::ByAncestry(lease_id(3)).lease(), Some(lease_id(3)));
+        assert_eq!(
+            Coverage::ByWorkspace(lease_id(4)).lease(),
+            Some(lease_id(4))
+        );
+    }
+
+    // What a hold in force covers (rule R-U13).
+
+    /// Holds `/cleaned` for a cleaning that the process `holder` holds.
+    fn hold_by(queue: &mut Queue, holder: u32) {
+        let group = WorkspaceGroup::new(key("/cleaned"), []);
+        let decision =
+            queue.hold_for_cleaning(group, name("lanectl-daemon"), id(holder), at(0), at(1000));
+        assert!(matches!(decision, HoldDecision::Held(_)), "{decision:?}");
+    }
+
+    /// A queue where the process `holder` holds `/cleaned` for a cleaning.
+    fn queue_cleaned_by(holder: u32) -> Queue {
+        let mut queue = roomy_queue();
+        hold_by(&mut queue, holder);
+        queue
+    }
+
+    fn covered_by_cleaning(holder: u32) -> Verdict {
+        Verdict::Covered(Coverage::ByCleaning(id(holder)))
+    }
+
+    #[test]
+    fn a_build_below_the_holder_of_a_hold_is_covered_by_the_cleaning() {
+        let processes = [
+            process(10, Some(1), "lanectl", &["clean"], ProcessOwner::Mine),
+            process(11, Some(10), "sh", &["-c", "tool"], ProcessOwner::Mine),
+            cargo(12, Some(11)),
+        ];
+        let verdicts = judged(
+            &processes,
+            &queue_cleaned_by(10),
+            &[(12, Location::Outside)],
+        );
+        assert_eq!(verdicts[&id(12)], covered_by_cleaning(10));
+        assert_eq!(verdicts[&id(10)], Verdict::NotJudged(NotJudged::NotHeavy));
+    }
+
+    #[test]
+    fn the_holder_itself_is_covered_when_it_is_a_build() {
+        let verdicts = judged(&[cargo(10, Some(1))], &queue_cleaned_by(10), &[]);
+        assert_eq!(verdicts[&id(10)], covered_by_cleaning(10));
+    }
+
+    #[test]
+    fn a_cleaning_covers_whatever_the_directory_the_owner_or_the_exemption_say() {
+        let processes = [
+            process(10, Some(1), "lanectl", &["clean"], ProcessOwner::Mine),
+            unreadable(11, Some(10), ProcessOwner::Mine),
+            process(12, Some(11), "cargo", &["test"], ProcessOwner::Other),
+            process(13, Some(10), "cargo", &["build"], ProcessOwner::Unreadable),
+        ];
+        // A heartbeat lease exists too, and a directory could not be read.
+        let mut queue = queue_heartbeat_in("/elsewhere");
+        hold_by(&mut queue, 10);
+        let verdicts = judged(&processes, &queue, &[(12, Location::Unreadable)]);
+        assert_eq!(verdicts[&id(12)], covered_by_cleaning(10));
+        assert_eq!(verdicts[&id(13)], covered_by_cleaning(10));
+    }
+
+    #[test]
+    fn a_build_that_is_not_below_the_holder_is_a_stray_while_a_hold_exists() {
+        let processes = [
+            process(10, Some(1), "lanectl", &["clean"], ProcessOwner::Mine),
+            process(60, Some(1), "zsh", &[], ProcessOwner::Mine),
+            cargo(61, Some(60)),
+        ];
+        let verdicts = judged(
+            &processes,
+            &queue_cleaned_by(10),
+            &[(61, within("/cleaned"))],
+        );
+        assert_eq!(
+            verdicts[&id(61)],
+            Verdict::Stray,
+            "the hold's workspace covers nothing: only ancestry does"
+        );
+    }
+
+    #[test]
+    fn a_process_that_took_the_pid_of_the_holder_is_not_covered() {
+        let mut reused = cargo(10, Some(1));
+        reused.identity = ProcessIdentity::new(10, at(999));
+        let child = cargo(11, Some(10));
+        let verdicts = judged(
+            &[reused.clone(), child],
+            &queue_cleaned_by(10),
+            &[(10, Location::Outside), (11, Location::Outside)],
+        );
+        assert_eq!(verdicts[&reused.identity], Verdict::Stray);
+        assert_eq!(
+            verdicts[&id(11)],
+            Verdict::Stray,
+            "a child is below the process that is there now, not the holder"
+        );
+    }
+
+    #[test]
+    fn a_hold_that_is_over_covers_nothing() {
+        let mut queue = queue_cleaned_by(10);
+        let seen = HashMap::from([(id(10), crate::domain::owner::OwnerObservation::Absent)]);
+        queue.reap(
+            at(10),
+            &seen,
+            crate::domain::queue::ReapTiming::new(crate::domain::time::Span::from_secs(30)),
+        );
+        let verdicts = judged(&below_10(), &queue, &[(11, Location::Outside)]);
+        assert_eq!(verdicts[&id(11)], Verdict::Stray);
+        let while_held = judged(&below_10(), &queue_cleaned_by(10), &[]);
+        assert_eq!(
+            while_held[&id(11)],
+            covered_by_cleaning(10),
+            "the same listing is covered while the hold is in the queue"
+        );
+    }
+
+    /// The process 10 and a build 11 below it.
+    fn below_10() -> [ProcessSeen; 2] {
+        [
+            process(10, Some(1), "lanectl", &["clean"], ProcessOwner::Mine),
+            cargo(11, Some(10)),
+        ]
+    }
+
+    #[test]
+    fn a_hold_whose_time_is_up_covers_nothing_even_while_its_holder_lives() {
+        let mut queue = queue_cleaned_by(10);
+        let seen = HashMap::from([(
+            id(10),
+            crate::domain::owner::OwnerObservation::Present {
+                started_at: id(10).started_at(),
+            },
+        )]);
+        let timing =
+            crate::domain::queue::ReapTiming::new(crate::domain::time::Span::from_secs(30));
+        queue.reap(at(500), &seen, timing);
+        let covered = judged(&below_10(), &queue, &[(11, Location::Outside)]);
+        assert_eq!(covered[&id(11)], covered_by_cleaning(10));
+        queue.reap(at(1000), &seen, timing);
+        let over = judged(&below_10(), &queue, &[(11, Location::Outside)]);
+        assert_eq!(over[&id(11)], Verdict::Stray);
+    }
+
+    #[test]
+    fn the_nearest_holder_decides_between_a_lease_and_a_hold() {
+        // 10 holds the lease, 11 (its child) the hold, 12 (below) is a build.
+        let mut queue = queue_held_by(10);
+        hold_by(&mut queue, 11);
+        let processes = [
+            process(10, Some(1), "zsh", &[], ProcessOwner::Mine),
+            process(11, Some(10), "lanectl", &["clean"], ProcessOwner::Mine),
+            cargo(12, Some(11)),
+        ];
+        let below_hold = judged(&processes, &queue, &[]);
+        assert_eq!(below_hold[&id(12)], covered_by_cleaning(11));
+        // The other way round: the lease is the nearer holder.
+        let mut queue = queue_held_by(11);
+        hold_by(&mut queue, 10);
+        let below_lease = judged(&processes, &queue, &[]);
+        assert_eq!(
+            below_lease[&id(12)],
+            Verdict::Covered(Coverage::ByAncestry(lease_id(1)))
+        );
+    }
+
+    #[test]
+    fn a_lease_and_a_hold_on_the_same_process_are_the_lease() {
+        let mut queue = queue_held_by(10);
+        hold_by(&mut queue, 10);
+        let verdicts = judged(&below_10(), &queue, &[]);
+        assert_eq!(
+            verdicts[&id(11)],
+            Verdict::Covered(Coverage::ByAncestry(lease_id(1)))
+        );
+    }
+
+    #[test]
+    fn a_cleaning_covers_only_heavy_processes_and_changes_no_other_class() {
+        let gradle = "org.gradle.launcher.daemon.bootstrap.GradleDaemon";
+        let processes = [
+            process(10, Some(1), "lanectl", &["clean"], ProcessOwner::Mine),
+            process(11, Some(10), "java", &[gradle], ProcessOwner::Mine),
+            process(12, Some(10), "vim", &[], ProcessOwner::Mine),
+            unreadable(13, Some(10), ProcessOwner::Mine),
+        ];
+        let verdicts = judged(&processes, &queue_cleaned_by(10), &[]);
+        assert_eq!(verdicts[&id(11)], Verdict::NotJudged(NotJudged::Daemon));
+        assert_eq!(verdicts[&id(12)], Verdict::NotJudged(NotJudged::NotHeavy));
+        assert_eq!(verdicts[&id(13)], Verdict::Unknown(Why::CommandUnreadable));
+    }
+
+    #[test]
+    fn a_coverage_by_a_hold_names_its_holder_and_no_lease() {
+        let coverage = Coverage::ByCleaning(id(10));
+        assert_eq!(coverage.lease(), None);
+        assert_eq!(coverage.cleaning_holder(), Some(id(10)));
+        assert_eq!(Coverage::ByAncestry(lease_id(3)).cleaning_holder(), None);
     }
 }

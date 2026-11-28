@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "8c0c01ae6ccae16931629f796e7bdcf38e1797e0",
+      "hash": "sha256:0bf75f62cf87d74f0169ca6d5b8a98ca9089eebd55b91e6a8fdc391953a50e04",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/guard/judge.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "a26a6ec913514ad41d7d4fa3f2815be2d911639e",
+      "hash": "sha256:2b4172739f57bab5426bf0603fb5115847864909f7b4f6b071431de57d62e678",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/process_listing.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "443d2fa4b7ca532fb87dfb74e3215490d73f1131",
+      "hash": "sha256:a10e04caacd635bb48fb533a030885ae03efa0da63ba643ca1df30b78bf5c5c4",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_guard.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "36428cd36d2d03be31a0038b6b8d13b8fa20b6ae",
+      "hash": "sha256:5c80b3f9ce0ab9aba3bace7683e142e89fbce9c9ae8db55fc397d53ff5f1254f",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_guard.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1795894498041,
+  "expires": null,
+  "frame": [
+    {
+      "address": "3ebed4809d02947caf1ec5bcb80747f9904664f4",
+      "hash": "sha256:ba8c3cf7b1fe54189913bb8f5a0e79ec7751a80c966feb9b195b0b8036c5923c",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "7"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a2203f-20ff-7225-8574-e30df22c0d26"
+    }
+  ],
+  "id": "01a223a7-536f-77c8-98a7-08e31afe2805",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved again on 2026-11-29 after the change was checked: judge.rs gained cover by descent from the holder process of a cleaning hold, tried in the same place and by the same walk as descent from a lease holder, with its own tests; the existing tests are kept, three of them changed only where a coverage now may name no lease. What V-7 checks about leases is unchanged.",
+  "revision": "6ce2a538d4ae9dcb4ff325925ce86b720cfdeaef",
+  "seen": "sha256:977b91a0acdb0ba41a4b2c21a1633383510bebe46ebd2753dbb864f229b77f81",
+  "seen_address": "6978dca05f992d4d9b500290c98340997bde0c75",
+  "subject": "01a2203f-20ff-7225-8574-e312a75aeee5",
+  "v": 1,
+  "verb": "approve"
+}

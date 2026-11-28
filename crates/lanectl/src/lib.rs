@@ -58,7 +58,8 @@
 //!   boundary, and the rest of the workspace is cleaned around it.
 //! - **Guard**: the check, made by the daemon, that finds heavy builds outside
 //!   a lease: a build is outside a lease when it is neither a process of a
-//!   lease's holder nor below one, and, for a lease whose holder has no process,
+//!   lease's holder nor below one, nor below the process that holds a
+//!   workspace for a cleaning, and, for a lease whose holder has no process,
 //!   does not run in that lease's workspace. In the mode `shadow`, the default,
 //!   it only records what it finds. In the mode `enforce`, it also asks such a
 //!   build to stop.
@@ -208,7 +209,15 @@
 //! (`guard.exempt_ancestors`, by default `rust-analyzer`) and the build daemons
 //! of a recipe. A build is outside a lease when it is neither a process of the
 //! holder of a lease nor below one, and, for a lease whose holder has no
-//! process (`acquire --ttl`), does not run in the workspace of that lease. One
+//! process (`acquire --ttl`), does not run in the workspace of that lease. A
+//! build below the process that holds a workspace for a cleaning (`clean`, or
+//! what the daemon runs when the disk runs low) is covered by that hold in the
+//! same way, in every mode: it is not outside a lease, it is not recorded
+//! and not asked to stop while the hold lasts (one that was already followed
+//! as outside a lease before the hold began is recorded as cleared), and it is
+//! no lease's, so no lease counts it and `status` shows nothing for it. When
+//! the hold is over, whether its holder is
+//! gone or its time is up, what still runs is judged like any other build. One
 //! that stays outside for `guard.confirm_after` is flagged and recorded, and
 //! recorded again as cleared when it ends or a lease covers it. In the mode
 //! `shadow`, the default, this is all the guard does: nothing is signalled or
@@ -866,6 +875,19 @@
 //!   a build in a directory it has never seen is taken to be in the enclosing
 //!   workspace. A build whose parent is gone (a build the holder left behind)
 //!   is outside a lease.
+//! - A build below the process that holds a workspace for a cleaning is
+//!   covered, and the cover is the same ancestry that a lease's holder gives:
+//!   whatever the build's directory, owner or exemption say, and however many
+//!   there are. What is covered is every process below the holder, not only the
+//!   cleaning tools that lanectl starts. When the daemon is the holder, which it
+//!   is for a cleaning that a disk alert starts, every process the daemon
+//!   starts is covered while the hold lasts; the daemon starts only the
+//!   commands of an alert's reactions and cleaning tools, one at a time, so
+//!   that is all that can be below it. A build that a cleaning's tool leaves
+//!   running is covered until the hold ends, at the latest at `cleanup.max_hold`,
+//!   and is judged like any other afterwards. A build below a cleaning belongs
+//!   to no lease: it is in no lease's count, so a tool that starts builds is not
+//!   seen by `status`.
 //! - A process's start time is read to the second. If the same process id is
 //!   reused within the same second, the new process cannot be told from the old
 //!   one.

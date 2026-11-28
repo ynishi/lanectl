@@ -45,7 +45,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::pattern::ProcessPattern;
-use super::seen::{Command, ProcessOwner, ProcessSeen};
+use super::seen::{Command, ProcessSeen};
 use crate::domain::ids::RecipeName;
 use crate::domain::owner::ProcessIdentity;
 use crate::domain::recipe::Recipes;
@@ -174,7 +174,7 @@ impl Classified {
     ) -> Option<String> {
         ancestors.iter().find_map(|at| {
             let ancestor = self.processes.get(*at)?;
-            if ancestor.owner == ProcessOwner::Other {
+            if ancestor.is_another_users() {
                 return None;
             }
             let (program, args) = ancestor.read_command()?;
@@ -190,7 +190,7 @@ impl Classified {
     fn hides_an_ancestor(&self, ancestors: &[usize]) -> bool {
         ancestors.iter().any(|at| {
             self.processes.get(*at).is_some_and(|ancestor| {
-                ancestor.command == Command::Unreadable && ancestor.owner != ProcessOwner::Other
+                ancestor.command == Command::Unreadable && !ancestor.is_another_users()
             })
         })
     }
@@ -257,6 +257,21 @@ impl Classified {
             .collect()
     }
 
+    /// The first answer of `find` along the chain of the process: the process
+    /// itself (whether or not it is in the listing), then its parent, and so
+    /// on as [`ancestors`](Self::ancestors) walks. The nearest process for
+    /// which `find` answers decides. This is the one place that asks which
+    /// holder a process is, or is below.
+    pub fn nearest_in_chain<T>(
+        &self,
+        identity: &ProcessIdentity,
+        mut find: impl FnMut(&ProcessIdentity) -> Option<T>,
+    ) -> Option<T> {
+        std::iter::once(*identity)
+            .chain(self.ancestors(identity))
+            .find_map(|process| find(&process))
+    }
+
     /// Every process below this one in the listing, children before their own
     /// children. The walk never passes a process twice.
     pub fn descendants(&self, identity: &ProcessIdentity) -> Vec<ProcessIdentity> {
@@ -291,7 +306,7 @@ impl Classified {
     pub fn to_locate(&self) -> Vec<ProcessIdentity> {
         self.iter()
             .filter(|(process, class)| {
-                process.owner != ProcessOwner::Other
+                !process.is_another_users()
                     && matches!(
                         class,
                         Class::Heavy { .. }
@@ -311,6 +326,7 @@ mod tests {
     use crate::domain::guard::fixtures::{
         heavy_recipe, id, names, process, recipes_with, unreadable,
     };
+    use crate::domain::guard::seen::ProcessOwner;
     use crate::domain::recipe::Recipes;
 
     fn exempt() -> Vec<ProcessPattern> {
@@ -496,6 +512,41 @@ mod tests {
         assert_eq!(below, HashSet::from([id(11), id(12), id(13)]));
         assert!(classified.descendants(&id(12)).is_empty());
         assert!(classified.ancestors(&id(77)).is_empty());
+    }
+
+    #[test]
+    fn the_nearest_process_of_the_chain_that_find_answers_for_decides() {
+        let classified = classify(&[
+            process(10, None, "a", &[], ProcessOwner::Mine),
+            process(11, Some(10), "b", &[], ProcessOwner::Mine),
+            process(12, Some(11), "c", &[], ProcessOwner::Mine),
+        ]);
+        let in_set = |set: &'static [u32]| {
+            move |p: &ProcessIdentity| set.contains(&p.pid()).then_some(p.pid())
+        };
+        assert_eq!(
+            classified.nearest_in_chain(&id(12), in_set(&[10, 11])),
+            Some(11)
+        );
+        assert_eq!(
+            classified.nearest_in_chain(&id(12), in_set(&[12, 10])),
+            Some(12)
+        );
+        assert_eq!(classified.nearest_in_chain(&id(12), in_set(&[99])), None);
+        // A process that is not in the listing is only itself.
+        assert_eq!(
+            classified.nearest_in_chain(&id(77), in_set(&[77])),
+            Some(77)
+        );
+        assert_eq!(classified.nearest_in_chain(&id(77), in_set(&[10])), None);
+    }
+
+    #[test]
+    fn another_users_process_is_told_from_mine_and_from_an_unreadable_owner() {
+        let seen = |owner| process(10, None, "a", &[], owner);
+        assert!(seen(ProcessOwner::Other).is_another_users());
+        assert!(!seen(ProcessOwner::Mine).is_another_users());
+        assert!(!seen(ProcessOwner::Unreadable).is_another_users());
     }
 
     #[test]

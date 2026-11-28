@@ -22,6 +22,9 @@
 //!   that runs `cargo test`, which runs `cargo build`, is one entry.
 //! - Only covering by ancestry counts. A lease that names no process covers by
 //!   directory, and what runs in the directory is not below it.
+//! - Only a lease's cover counts. A build below the holder of a hold (a
+//!   cleaning's tool, rule R-U13) is covered but belongs to no lease, so it is
+//!   in no lease's count and `status` shows nothing for it.
 //! - A round in which a lease covers no entry changes nothing: it is not
 //!   counted, so a lease that sits idle for hours does not dilute the share of
 //!   the rounds that had builds.
@@ -120,8 +123,39 @@ mod tests {
 
     fn loads(processes: &[ProcessSeen], queue: &Queue) -> HashMap<LeaseId, u32> {
         let classified = classify_all(processes, &Recipes::builtin(), &[]);
-        let verdicts = judge(&classified, queue, &HashMap::new());
+        let verdicts = judge(
+            &classified,
+            queue,
+            queue.cleaning_holders(),
+            &HashMap::new(),
+        );
         lease_loads(&classified, &verdicts)
+    }
+
+    #[test]
+    fn a_build_covered_by_a_hold_belongs_to_no_lease_and_is_not_counted() {
+        use crate::domain::cleanup::WorkspaceGroup;
+        use crate::domain::guard::fixtures::{id, key};
+        use crate::domain::queue::HoldDecision;
+        use crate::domain::testkit::name;
+
+        let processes = [
+            process(10, Some(1), "zsh", &[], ProcessOwner::Mine),
+            process(20, Some(1), "lanectl", &["clean"], ProcessOwner::Mine),
+            cargo(11, 10, "test"),
+            cargo(21, 20, "build"),
+            cargo(22, 21, "check"),
+        ];
+        let mut queue = queue_with_holders(&[10]);
+        let group = WorkspaceGroup::new(key("/cleaned"), []);
+        let held = queue.hold_for_cleaning(group, name("d"), id(20), at(0), at(1000));
+        assert!(matches!(held, HoldDecision::Held(_)));
+        let counted = loads(&processes, &queue);
+        assert_eq!(
+            counted,
+            HashMap::from([(lease_id(1), 1)]),
+            "only the build below the lease holder is counted"
+        );
     }
 
     fn cargo(pid: u32, parent: u32, sub: &str) -> ProcessSeen {

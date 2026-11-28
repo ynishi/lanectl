@@ -7,7 +7,7 @@
 //!   1. Store::read     owners to observe, known workspaces, live sightings
 //!   2. no transaction  observe the owners   ProcessTable::list ── classify_all (once)
 //!                                           ProcessTable::locate(Classified::to_locate(), known workspaces)
-//!   3. Store::write    reap ─> judge (on the reaped Queue) ─> lease_loads + LeaseLoad::observe
+//!   3. Store::write    reap ─> judge (on the reaped Queue and the holders of its holds) ─> lease_loads + LeaseLoad::observe
 //!                      ─> Sighting::step for every process with a live sighting or a Stray verdict
 //!                      ─> store the sightings (a StopPending among them), the loads and the events
 //!                      ─> forget the ended sightings beyond the newest KEPT_CLEARED_SIGHTINGS
@@ -34,6 +34,15 @@
 //!   between the two is not in the queue, so a build below it is a stray, which
 //!   is right. The decision to stop is made in that same transaction (R-G7), on
 //!   that same queue.
+//! - What a cleaning runs is covered like what a lease's holder runs (rule
+//!   R-U13): [`judge`] is given the holders of the holds of that same reaped
+//!   queue ([`Queue::cleaning_holders`](crate::domain::queue::Queue::cleaning_holders)),
+//!   and a heavy process below one is covered by the cleaning, in every mode.
+//!   It makes no sighting and is never asked to stop (a sighting it already
+//!   had ends as covered later, as for a lease), and a hold whose holder is
+//!   gone or whose time is up was ended by the reap of the same transaction, so
+//!   it covers nothing. This use case does not look at what covers a process:
+//!   it passes the holders and stores what the steps return.
 //! - A build that runs in a workspace first used between the read and the
 //!   write is not located inside it, so one round can see it as a stray. It is
 //!   a suspected sighting at most: a sighting is dropped by any round that does
@@ -339,7 +348,7 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K: ProcessStopper>
             .write(move |tx| {
                 let now = reclaim.now;
                 let queue = reclaim.apply(tx, Scope::default())?;
-                let verdicts = judge(&classified, &queue, &locations);
+                let verdicts = judge(&classified, &queue, queue.cleaning_holders(), &locations);
                 count_loads(tx, &classified, &verdicts)?;
                 let stops = follow_strays(tx, &classified, &verdicts, live, now, policy)?;
                 forget_old_records(tx)?;

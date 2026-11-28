@@ -56,6 +56,12 @@ pub struct ProcessSeen {
 }
 
 impl ProcessSeen {
+    /// Whether the process is another user's: the one answer to whether the
+    /// guard leaves it out. A process whose owner could not be read is not.
+    pub fn is_another_users(&self) -> bool {
+        self.owner == ProcessOwner::Other
+    }
+
     /// The program name and the arguments, when the command was read.
     pub fn read_command(&self) -> Option<(&str, &[String])> {
         match &self.command {
