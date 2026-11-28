@@ -7,3 +7,42 @@ and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+### Added
+
+- The queue and the leases: `lanectl run` takes a slot of a lane, runs a
+  command and gives the slot back; `acquire`, `release` and `heartbeat` do the
+  same in steps; `status` shows the leases, the waiting jobs and why each
+  waits; `config show` prints every setting in effect and the layer it came
+  from. A lease lives as long as a process of its holder, or as long as it is
+  renewed. Recipes for Cargo, Gradle, .NET and Node are built in.
+- `lanectl daemon`: one per state directory. It frees the slots of holders that
+  are gone, runs the guard, the health check and the reactions.
+- The guard: a heavy build that runs outside every lease is recorded
+  (`guard.mode = "shadow"`, the default) or asked to end and then forced
+  (`"enforce"`). A build is covered by descent from the holder of a lease.
+- The health check: a rule for the free space of a disk, the available memory
+  or the swap in use alerts once after a holding time, repeats at an interval,
+  recovers once, and can run commands or a cleaning when it alerts.
+- `lanectl clean`: removes the build output of workspaces nobody uses, holding
+  each workspace in the queue while it works. It only lists what it would
+  remove until `cleanup.mode = "on"`.
+- `lanectl service install | uninstall | status`: registers the daemon with
+  launchd (macOS) or systemd (Linux) as a service of the user's own account.
+- `lanectl keep` and `lanectl unkeep`, and `cleanup.keep`: say that the build
+  output of a directory must stay. A keep on a directory inside a workspace is
+  gone around; the rest of the workspace is cleaned.
+- `cleanup.roots`: directories below which cleanup finds work trees by itself.
+  A work tree inside a workspace is never cleaned as part of the outer one.
+- The time an output directory was last written counts as use for a recipe
+  whose clock is trusted (`recipes.<r>.output_clock`; only Cargo by default).
+- A recipe's output rules apply at every place inside a workspace where its
+  marker file stands.
+- An external tool may do the removing: `[recipes.<r>.clean] tool = …` for a
+  recipe, `[[cleanup.targets]]` for the work trees under a path. It runs under
+  the hold of its workspace and is given only a place that may be cleaned.
+- `cleanup.work_budget`, and cancelling a cleaning: the first signal to
+  `lanectl clean` ends it cleanly.
+- `[[cleanup.sweeps]]`: a tool for what belongs to no workspace, run only while
+  no build runs anywhere and every known workspace could be held;
+  `cleanup.sweep_budget`.
