@@ -51,7 +51,9 @@
 //!   health_tick one round of the health check (part of the slow loop)    ──> [ReactionOrder]
 //!   clean      remove the build output of idle workspaces, holding each
 //!              in the queue while it works (or say what would be removed);
-//!              a workspace a keep covers or has a keep inside is left alone ──> CleanReport
+//!              a workspace a keep covers is left alone, and a keep inside one
+//!              is gone around; the work trees under `cleanup.roots` are
+//!              looked at too                                              ──> CleanReport
 //!   keep       say that the build output of a place stays, until a time or
 //!              until it is taken back                                       ──> Declaration
 //!   unkeep     take back the owner's own word, and say which keeps still

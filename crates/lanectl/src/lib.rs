@@ -36,6 +36,16 @@
 //!   recipe names the directories its build writes output to (`target` of
 //!   Cargo, `build` and `.gradle` of Gradle, `bin` and `obj` of .NET), each
 //!   with the file that must stand beside it; nothing else is ever removed.
+//! - **Root**: a directory named in `cleanup.roots` (none by default) under
+//!   which `lanectl clean` looks for git work trees (a directory that holds a
+//!   `.git`), so that it can clean work trees no job of lanectl was run in.
+//! - **Place**: a directory of a workspace where a recipe's marker file stands
+//!   (the workspace itself, or `services/api` below it), beside which the
+//!   recipe's output is looked for.
+//! - **Boundary**: a place inside a workspace that a cleaning of the workspace
+//!   goes around: a directory a keep names, and a work tree that lies inside it
+//!   (a `<repo>/trees/<name>`, a submodule, a nested clone: any directory
+//!   that holds its own `.git`), which lanectl need not know.
 //! - **Hold**: the fact that a workspace is held for a cleaning, kept in the
 //!   queue beside the leases. While it lasts, no job for that workspace, or for
 //!   one that contains it or lies inside it, is given a slot; it ends when the
@@ -44,7 +54,8 @@
 //! - **Keep**: the word that the build output of a directory must stay. It is
 //!   declared with `lanectl keep` (one for each directory and owner, with an
 //!   optional end) or written as a line of `cleanup.keep` in the settings. A
-//!   workspace a keep covers, or has a keep inside it, is never cleaned.
+//!   workspace a keep covers is never cleaned; a keep inside a workspace is a
+//!   boundary, and the rest of the workspace is cleaned around it.
 //! - **Guard**: the check, made by the daemon, that finds heavy builds outside
 //!   a lease: a build is outside a lease when it is neither a process of a
 //!   lease's holder nor below one, and, for a lease whose holder has no process,
@@ -265,34 +276,75 @@
 //! ```
 //!
 //! **`clean`** removes the build output of the workspaces lanectl has run jobs
-//! in. It removes only the directories a recipe names as its output
+//! in, and of the git work trees under the directories you name in
+//! `cleanup.roots`. It removes only the directories a recipe names as its output
 //! (`artifacts`: `target` beside a `Cargo.toml`, `build` and `.gradle` of Gradle,
 //! `bin` and `obj` beside a `*.csproj` or `*.fsproj`, and what a recipe of your
-//! own lists), each only beside the marker file the recipe names, only when it is
-//! a plain directory on the workspace's own volume (not a link), and, when the
-//! recipe asks for it, only with a valid `CACHEDIR.TAG`. `node_modules`, source
-//! files, the markers and the workspace itself are never removed. A workspace is
-//! cleaned only when it has been idle for `cleanup.idle_after` and no process
-//! that may write is in it or in a workspace that overlaps it (one that
-//! contains it or lies inside it): a heavy build of a recipe, a build daemon, a
-//! build that the guard leaves alone (an editor's language server), or a
-//! process whose command or place could not be read, which keeps the workspace
-//! as well. It takes a hold on the workspace in the queue first, so that while
-//! its output is removed a job for it waits (`status` shows the reason), and a
-//! workspace with a lease, with a waiting job, or whose overlapping workspace has
-//! either, is kept. It looks at the processes once more after the hold and
+//! own lists), each only beside the marker file the recipe names, in the
+//! workspace or in a directory below it where that marker stands (a place), only
+//! when it is a plain directory on the workspace's own volume (not a link), and,
+//! when the recipe asks for it, only with a valid `CACHEDIR.TAG`. `node_modules`,
+//! source files, the markers and the workspace itself are never removed. A
+//! workspace is cleaned only when it has been idle for `cleanup.idle_after` and
+//! no process that may write is in it or in a workspace that overlaps it (one
+//! that contains it or lies inside it): a heavy build of a recipe, a build
+//! daemon, a build that the guard leaves alone (an editor's language server), or
+//! a process whose command or place could not be read, which keeps the
+//! workspace as well. It takes a hold on the workspace in the queue first, so
+//! that while its output is removed a job for it waits (`status` shows the
+//! reason), and a workspace with a lease, with a waiting job, or whose
+//! overlapping workspace has either, is kept. It looks at the processes, the
+//! keeps, the places and the time of the output once more after the hold and
 //! before it removes anything, and the hold ends when the cleaning is done,
-//! however it ended. A workspace that a keep stands for (see `keep` below) is
-//! never cleaned: nothing is looked at in it, and the report says who asked
-//! for the keep and until when (`kept: agent-1 asked to keep /work/main (until
-//! ..)`); a keep whose path could not be read keeps the workspace as well, and
-//! the report says which keep it was (`kept: could not tell whether the keep on
-//! /work/old (agent-1) covers it`), and a keep that has ended counts for
-//! nothing. In this version a keep on a directory inside a
-//! workspace protects the whole workspace. What it removed, and what it kept
-//! except a workspace kept because cleaning is off, because it was used
-//! recently or because of a keep, is recorded; the report of the run lists every
-//! workspace.
+//! however it ended. A workspace that a keep covers (see `keep` below) is never
+//! cleaned: nothing is looked at in it, and the report says who asked for the
+//! keep and until when (`kept: agent-1 asked to keep /work/main (until ..)`); a
+//! keep whose path could not be read keeps the workspace as well, and the report
+//! says which keep it was (`kept: could not tell whether the keep on /work/old
+//! (agent-1) covers it`), and a keep that has ended counts for nothing. A keep
+//! on a directory inside a workspace, and a work tree inside it, are
+//! boundaries: the rest of the workspace is cleaned around them, the search for
+//! places stops at them (nothing below one is found), and an output directory
+//! that holds one (a keep on `release` inside `target`) is not removed (`kept target
+//! (cargo): a keep, or another workspace, is inside it ..`). A work tree inside
+//! a workspace is any directory that directly holds an entry called `.git`, a
+//! linked work tree, a submodule or a nested clone, whether or not lanectl
+//! knows it: the cleaning of the outer workspace never searches in it and never
+//! removes its output, and it is cleaned only as a workspace of its own, when a
+//! job was run in it or it lies under a root.
+//!
+//! The work trees under `cleanup.roots` (absolute paths, none by default, in the
+//! settings file only) are the directories that directly hold an entry called
+//! `.git` (a repository, or the file a linked work tree has), at a root or below
+//! it down to a depth limit (`DISCOVERY_DEPTH` of the finder), the ones nested in
+//! another (`<repo>/trees/<name>`) as well; a link is never followed and a
+//! directory on another volume is not entered. A marker file of a recipe does
+//! not make a workspace, and only a regular file is a marker (a link by the
+//! name of one is not). Places are searched down to a limit of their own
+//! (`PLACE_SEARCH_DEPTH` of the cleaner). They are
+//! workspaces of the run like the ones a job was run in: where processes work,
+//! which workspaces overlap, which are held together and whether a build runs in
+//! one are answered for all of them. Whether a workspace is idle is told by its
+//! last job and, for a recipe whose `output_clock` is `trusted` (the built-in
+//! Cargo recipe's is; Gradle's and .NET's were not measured and are `untrusted`,
+//! as is any recipe you write unless you say so), by when its output was last
+//! written: the newest modification time among the output directory, its entries
+//! and their entries. A work tree no job was run in is cleaned only when every
+//! recipe found in it is trusted and the output is old enough; with one that is
+//! not, nothing says whether it is in use and it is kept (`kept: no job of
+//! lanectl is known in it ..`); with none that names output, it is not in the
+//! report. A directory under a root that could not be read is listed in the
+//! report and is not searched for work trees (a workspace a job was run in is
+//! still judged on its own), and a workspace in which a directory could not be
+//! read is kept. An output directory whose `CACHEDIR.TAG` could not be read is
+//! kept as one that could not be looked at (`kept target (cargo): it could not
+//! be looked at`), which is not the same as one with no valid tag (`kept
+//! target (cargo): it has no valid CACHEDIR.TAG`). What it removed, and what it kept except a
+//! workspace kept because cleaning is off, because it was used recently, because
+//! of a keep, because nothing says it is in use, because it is on another volume
+//! than the one that ran short, and a directory kept for a boundary, is
+//! recorded; the report of the run lists every workspace that has something to
+//! say.
 //!
 //! What it does is limited by the setting `cleanup.mode`, which is `dry_run` by
 //! default: with it `lanectl clean` removes nothing, and prints the directories
@@ -324,10 +376,9 @@
 //! 3339 (`2026-12-01T09:30:00Z`, the form `status` prints, or with an offset such
 //! as `+09:00`); a keep without it lasts until `unkeep`. A keep whose end is not
 //! later than now is refused (exit 125), because it would never count. A
-//! workspace is kept when a keep names it or a directory that contains it, and,
-//! in this version, also when a keep names a directory inside it: until the
-//! rest of a workspace can be cleaned around a keep inside it, a keep that was
-//! declared is never quietly ignored. Which of two spellings of one place is
+//! workspace is kept when a keep names it or a directory that contains it. A
+//! keep that names a directory inside it keeps that directory: the rest of the
+//! workspace is cleaned around it. Which of two spellings of one place is
 //! meant does not matter: the places are compared as the file system resolves
 //! them (a link is followed), and a keep on a directory that does not exist yet
 //! is compared as written after the part that exists. `keep` stores the place
@@ -455,7 +506,7 @@
 //! {"outcome":"cancelled","reason":{"kind":"timeout"}}
 //! {"outcome":"status","lanes":[],"expiring":[],"waiting":[],"cleaning":[],"keeps":[],"daemon":{"state":"never_ran"},"guard":{"mode":"shadow","current":false,"strays":[],"recently_cleared":[],"loads":[]},"health":{"current":false,"watched":[]}}
 //! {"outcome":"daemon_already_running","state_dir":"/var/lib/example/lanectl"}
-//! {"outcome":"clean","mode":"dry_run","workspaces":[{"workspace":"/work/project","removed":[{"recipe":"cargo","dir":"target","bytes":1610612736}],"kept":[]}]}
+//! {"outcome":"clean","mode":"dry_run","workspaces":[{"workspace":"/work/project","removed":[{"recipe":"cargo","dir":"target","bytes":1610612736}],"kept":[]}],"unreadable":[]}
 //! {"outcome":"kept","keep":{"origin":"declared","id":"0192f3a0-6b1c-7d3e-9a41-5c2b8e0f1a78","path":"/work/main","owner":"user","at_micros":1700000000000000,"until_micros":null},"replaced":null}
 //! {"outcome":"unkept","path":"/work/main","owner":"user","removed":null,"standing":[{"origin":"settings","path":"/work/main"}]}
 //! {"outcome":"service_installed","file":"/srv/u/Library/LaunchAgents/local.lanectl.daemon.plist","before":"nothing"}
@@ -482,12 +533,22 @@
 //! `current` or `differs`.
 //!
 //! The `clean` object has the `mode` the run went by (`off`, `dry_run` or `on`;
-//! with `dry_run`, `removed` lists what would be removed) and one entry for each
-//! workspace lanectl knows: the directories in `removed` with their `recipe`,
-//! `dir` and `bytes`, and what was left alone in `kept`, each item with a
-//! `kind` (`workspace` with a `reason`, `in_use` with a `why`,
-//! `own_process_unreadable`, `directory` with its `recipe`, `dir` and `why`, or
-//! `failed`). A `workspace` item whose `reason` is `declared` also has `keep`,
+//! with `dry_run`, `removed` lists what would be removed), one entry in
+//! `workspaces` for each workspace lanectl knows that has something to say (a
+//! work tree under a root with no job and nothing to clean has none), and the
+//! `unreadable` directories under the roots, as paths (none when every root was
+//! read): the directories in `removed` with their `recipe`, `dir` and `bytes`
+//! (and, for one beside a marker below the workspace, its `place`, a path from
+//! the workspace; the workspace itself has none), and what was left alone in
+//! `kept`, each item with a `kind` (`workspace` with a `reason`, `in_use` with a
+//! `why`, `own_process_unreadable`, `directory` with its `recipe`, `place` when
+//! it has one, `dir` and `why` (`holds_boundary` for an output directory that
+//! holds a keep or another workspace), or `failed`). The `reason` of a
+//! `workspace` item is one of `mode_off`, `declared`, `keep_unknown`,
+//! `activity_unknown` (a directory, or the time of the output, could not be
+//! read), `not_tracked` (no job is known and the time of the output is not
+//! trusted), `recently_used`, `other_volume`, `volume_unknown`, `busy` and
+//! `busy_unknown`. A `workspace` item whose `reason` is `declared` also has `keep`,
 //! the keep that stood for it; one whose `reason` is `keep_unknown` has `keep`
 //! too, the keep whose path could not be read, so whether a keep covers the
 //! workspace could not be told. No other `reason` has a `keep`. A keep, wherever
@@ -651,21 +712,41 @@
 //!
 //! What `clean` can delete is bounded, and what bounds it comes only from that
 //! file. It deletes only a directory that a recipe's `artifacts` names, by one
-//! name (no separator, not `.` or `..`) directly in a workspace lanectl has
-//! run a job in, and only when the file the recipe names stands beside it, the
-//! directory is a real directory (never a link, never a mount point of another
-//! volume) and, if the recipe asks, holds a valid `CACHEDIR.TAG`. The check is
-//! made again at the moment of removing, and a link inside the directory is
+//! name (no separator, not `.` or `..`) directly in a workspace, or in a
+//! directory below it where the recipe's marker file stands (a path of names
+//! with no `..`, reached through real directories only), and only when the file
+//! the recipe names stands beside it, the directory is a real directory (never a
+//! link, never a mount point of another volume), holds no keep and no work
+//! tree of its own (no directory at or below it that holds a `.git`, whether or
+//! not lanectl knows it), and, if the recipe asks, holds a valid `CACHEDIR.TAG`
+//! (one that could not be read is not taken for a valid one). The check
+//! is made again at the moment of removing, and a link inside the directory is
 //! unlinked and never entered. A file in a workspace or a repository cannot add
 //! a rule or widen a name, because the rules are read from the user's own file
 //! and nowhere else, and cleaning is a dry run until the user writes
-//! `cleanup.mode = "on"`. Workspaces that lanectl never ran a job in are not
-//! looked at, and neither are the source files, `node_modules` and the
-//! workspace itself. A keep can only hold a cleaning back, never widen it: it
-//! comes from the user's own settings file (`cleanup.keep`) or from `lanectl
-//! keep`, which writes the user's own store, and a keep that cannot be read
-//! keeps the workspace. Resolving a keep's path reads the file system for the
-//! path named (and its parents), never a workspace's contents.
+//! `cleanup.mode = "on"`. The workspaces it looks at are the ones lanectl has
+//! run a job in, and the git work trees (a directory that holds a `.git`) under
+//! the directories the user's own settings file names in `cleanup.roots`, which
+//! is empty unless the user writes it, and which no repository, environment
+//! variable or command line argument can set. The walk of a root follows no
+//! link and does not leave the root, and a work tree is found only by a `.git`
+//! entry: a recipe's marker file alone does not make a workspace. Whoever can
+//! write under a root can make a directory in it a work tree, and so a target of
+//! the cleaning, but only of what a recipe names as output. The same `.git`
+//! entry protects: a directory that holds one inside a workspace is a work tree
+//! of its own, whether or not lanectl knows it, and the cleaning of the outer
+//! workspace never searches in it and never removes its output; that is
+//! cleaned only as a workspace of its own, when a job was run in it or it lies
+//! under a root. Source files, `node_modules` and the workspace itself
+//! are never looked at for removal. A keep can only hold a cleaning back, never
+//! widen it: it comes from the user's own settings file (`cleanup.keep`) or from
+//! `lanectl keep`, which writes the user's own store, and a keep that cannot be
+//! read keeps the workspace. Resolving a keep's path reads the file system for
+//! the path named (and its parents), never a workspace's contents. What a
+//! workspace's own jobs and processes say is read as before; the time of the
+//! output, which a person or an editor writing there changes, only ever keeps a
+//! workspace (a recently written output is a use), and it is read only for a
+//! recipe the user's own file trusts or the built-in Cargo recipe.
 //!
 //! # Compatibility
 //!
@@ -799,11 +880,50 @@
 //!   does not keep it. On a machine where some of the user's processes always have
 //!   a command or a working directory that cannot be read, a cleaning keeps every
 //!   workspace with the reason that it could not tell whether a build runs there.
-//! - A keep on a directory inside a workspace keeps the whole workspace, not
-//!   only that directory: the rest of the workspace is not cleaned around it.
-//!   The owner of `keep` and `unkeep` is a name the caller gives (`user` by
+//! - The owner of `keep` and `unkeep` is a name the caller gives (`user` by
 //!   default), not proof of who the caller is, and any owner may take back
 //!   another's keep by naming it with `--owner`.
+//! - The work trees `clean` finds under `cleanup.roots` are the git work trees
+//!   (a directory that directly holds a `.git`): a directory that is not under
+//!   version control is not a workspace unless a job was run in it, and one
+//!   deeper than the depth limit of the walk, or on another volume than its
+//!   root, is not found. A work tree made after the walk of a run, which is made
+//!   once at the start, is not known until the next run. Looking for the places
+//!   of a workspace, and for work trees, reads the directory tree of each, down
+//!   to a depth limit, at every run and for every workspace, before it is known
+//!   whether the workspace is idle; a disk alert with many work trees under a
+//!   root does that for all of them.
+//! - What `clean` reads of a workspace it was not told about cannot be
+//!   complete. A writer whose working directory is outside the workspace
+//!   (`cargo --manifest-path`, an editor) is not seen as a process in it, and a
+//!   build started outside lanectl is not made to wait by a hold; they are
+//!   guarded only by the time the output was last written (while it is trusted
+//!   and within `cleanup.idle_after`) and by a keep. The time of the output
+//!   shows only that something wrote there: a use that only reads it is not
+//!   seen, and one that writes below the depth the reader looks at, or into
+//!   another `target` directory, is not seen either; only the Cargo output was
+//!   measured, and the Gradle and .NET recipes are not trusted. A workspace that
+//!   has a job recorded and a recipe that is not trusted is judged by its last
+//!   job alone, as before. A work tree nested in another (a directory that holds
+//!   its own `.git`: a linked work tree, a submodule, a nested clone) is a
+//!   boundary for the outer one whether or not lanectl knows it, so the outer
+//!   workspace's own output is cleaned and what is in the nested one is left to
+//!   it: it is cleaned only as a workspace of its own, when a job was run in it
+//!   or it lies under a root, and a nested work tree no job was run in, outside
+//!   every root, is never cleaned. An output directory with a `.git` anywhere
+//!   below it is kept whole (`holds_boundary`), and telling that reads the
+//!   directories of the output. A keep deep in a workspace hides only what is
+//!   inside the kept directory from the search for places.
+//! - A marker is a regular file. A link by the name of a marker (a `Cargo.toml`
+//!   that leads to a file elsewhere, or dangles) is not followed and is not a
+//!   marker, so a workspace whose manifest is a link has no place there and its
+//!   output is not removed.
+//! - A directory that could not be read under a root is not searched for work
+//!   trees, and is listed in the report; so is one that could be read only in
+//!   part. A work tree in or below it is not found through the root, though a
+//!   job recorded in it still makes it a workspace. A directory named like an
+//!   output directory (`build`, `bin`, `target`) is walked into above every work
+//!   tree, so `<root>/build/project` is found, and not below one.
 //! - A hold lasts at most `cleanup.max_hold`, whether or not its holder is
 //!   alive. A removal that takes longer loses its hold part way, and a job for
 //!   that workspace can then start while the rest is still being removed. A

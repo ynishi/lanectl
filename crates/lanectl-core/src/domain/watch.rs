@@ -19,7 +19,8 @@
 //!                      │    | ReactionAbandoned (a cleaning left running at the stop)
 //!                      │ the cleanup, for each workspace it looks at
 //!                      ├──> ArtifactsPurged (what was removed, or would be)
-//!                      │    | ArtifactKept (and why; not for a mode that is off, a recent use or a keep)
+//!                      │    | ArtifactKept (and why; not for a mode that is off, a recent use, a keep,
+//!                      │      no clue to the use, another volume or a boundary: Kept::is_recorded)
 //!                      │ `lanectl keep` and `lanectl unkeep`
 //!                      └──> WorkspaceKept (a place declared, and until when)
 //!                           | WorkspaceUnkept (a declaration taken back)
@@ -197,9 +198,11 @@ pub enum WatchEvent {
     /// A cleaning left something alone: a whole workspace, or one directory of
     /// it. One event for each thing and its reason; a directory that is not
     /// there is not one, and neither is a workspace kept because cleaning is
-    /// off or because it was used recently ([`Kept::is_recorded`]): the report
-    /// of a run lists those, the record does not, so that a cleaning that a
-    /// disk alert repeats does not add an event for every workspace each time.
+    /// off, because it was used recently, because of a keep, because nothing
+    /// says whether it is in use or because it is on another volume, or a
+    /// directory kept for a boundary ([`Kept::is_recorded`]): the report of a run
+    /// lists those, the record does not, so that a cleaning that a disk alert
+    /// repeats does not add an event for every workspace each time.
     ArtifactKept {
         /// When it was decided.
         at: Timestamp,

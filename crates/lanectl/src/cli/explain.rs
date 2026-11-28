@@ -204,6 +204,7 @@ mod tests {
             CliOutcome::Clean(CleanReport {
                 mode,
                 workspaces: Vec::new(),
+                unreadable: Vec::new(),
             })
         };
         let dry = stderr_text(&report(CleanMode::DryRun));

@@ -33,8 +33,8 @@ use lanectl_core::app::{
     WorkspaceReport,
 };
 use lanectl_core::domain::cleanup::{
-    ArtifactDir, ArtifactRule, CleanMode, CleanScope, Form, KeepReason, Kept, MarkerState, Removed,
-    SkipReason, TagState, VolumeAnswer, WorkspaceGroup,
+    ArtifactDir, ArtifactRule, CleanMode, CleanScope, Form, KeepReason, Kept, MarkerState,
+    PlaceDir, Removed, SkipReason, TagState, VolumeAnswer, WorkspaceGroup,
 };
 use lanectl_core::domain::guard::{Command, GuardMode, Location, ProcessOwner, ProcessSeen};
 use lanectl_core::domain::health::{
@@ -151,6 +151,7 @@ fn report_of<'a>(report: &'a CleanReport, workspace: &str) -> &'a WorkspaceRepor
 fn removed_of(bytes: u64) -> Removed {
     Removed {
         recipe: cargo(),
+        place: PlaceDir::root(),
         dir: target_dir(),
         bytes: Bytes::new(bytes),
     }
@@ -306,6 +307,7 @@ async fn a_directory_the_cleaner_will_not_select_is_kept_with_its_reason() {
 
     let because = Kept::Directory {
         recipe: cargo(),
+        place: PlaceDir::root(),
         dir: target_dir(),
         why: SkipReason::Redirected,
     };
@@ -330,12 +332,14 @@ async fn a_directory_that_fails_to_be_measured_or_removed_is_kept_and_the_others
     let found = report_of(&report, A);
     let obj = Removed {
         recipe: RecipeName::new("dotnet").unwrap(),
+        place: PlaceDir::root(),
         dir: ArtifactDir::new("obj").unwrap(),
         bytes: Bytes::new(10),
     };
     assert_eq!(found.removed, [obj]);
     let failed = |recipe: &str, dir: &str| Kept::Failed {
         recipe: RecipeName::new(recipe).unwrap(),
+        place: PlaceDir::root(),
         dir: ArtifactDir::new(dir).unwrap(),
     };
     assert!(

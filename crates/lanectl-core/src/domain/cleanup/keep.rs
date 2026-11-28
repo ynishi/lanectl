@@ -18,7 +18,8 @@
 //!        │
 //!        ▼
 //!   plan(.., Findings { keep, .. }, ..)
-//!        Covers/Inside ──> Keep(Declared(ref))     Unknown(ref) ──> Keep(KeepUnknown(ref))
+//!        Covers ──> Keep(Declared(ref))     Unknown(ref) ──> Keep(KeepUnknown(ref))
+//!        Inside(keeps) ──> go on                   (Boundaries::of(keep, group): the keeps are boundaries)
 //! ```
 //!
 //! # Invariants
@@ -222,7 +223,9 @@ pub enum KeepAnswer {
     /// A keep is the workspace or contains it; this one.
     Covers(KeepRef),
     /// No keep covers it, and these are inside it. They carry their paths:
-    /// what is kept within a workspace is bounded by them.
+    /// what is kept within a workspace is bounded by them, and the cleaning of
+    /// the rest of the workspace goes around them
+    /// ([`Boundaries::of`](super::Boundaries::of)).
     Inside(Vec<Keep>),
     /// No keep in force is near it.
     NotCovered,

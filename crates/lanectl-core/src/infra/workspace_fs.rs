@@ -299,7 +299,7 @@ fn is_absent(error: &io::Error) -> bool {
 ///
 /// What the file system said when the part that should exist could not be
 /// read (not that it is missing), or when no part of the path exists.
-fn resolved(path: &Path) -> io::Result<PathBuf> {
+pub(super) fn resolved(path: &Path) -> io::Result<PathBuf> {
     let mut below = Vec::new();
     let mut at = path;
     loop {

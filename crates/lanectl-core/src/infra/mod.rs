@@ -32,11 +32,14 @@
 //!   Signals              signals_tokio           SIGINT/SIGTERM/SIGHUP -> Signal
 //!   ProcessStopper       stopper_nix             StopKind -> SIGTERM/SIGKILL for one process; start time checked first
 //!   WorkspaceInspector   workspace_fs            directory -> WorkspaceKey, detected recipes, overlapping workspaces
-//!   Cleaner              cleaner_fs              directory -> ArtifactCandidate; measures and removes build output
+//!   WorkspaceFinder      workspace_find          directories under the roots -> the git work tree roots (Discovery)
+//!   Cleaner              cleaner_fs              directory -> Places, ArtifactCandidate; measures and removes build output
+//!   OutputClockReader    output_clock_fs         output directories -> the newest time they were written (OutputSeen)
 //!   ServiceManager       service_launchd        ServiceSpec -> a LaunchAgent plist, launchctl; the answer of `launchctl print` -> ServiceRun (macOS)
 //!                        service_systemd         ServiceSpec -> a `--user` unit, systemctl --user; the answer of `systemctl show` -> ServiceRun (Linux)
 //!                        service_unsupported     any other platform: every call is `ServiceError::Unsupported`
 //!                        service_run             the plan's steps, files and the command runner both of the above use
+//!                        tree_names              the names cleaner_fs and workspace_find agree on: what makes a directory a work tree, what no walk enters
 //!   (settings layers)    config_toml             TOML, LANECTL_* -> PartialSettings
 //!   (one daemon)         instance_lock           flock on <state dir>/daemon.lock -> InstanceLock
 //! ```
@@ -63,6 +66,7 @@ pub mod clock_tokio;
 pub mod config_toml;
 pub mod id_uuid;
 pub mod instance_lock;
+pub mod output_clock_fs;
 pub mod probe_sysinfo;
 pub mod process_sysinfo;
 pub mod runner_local;
@@ -73,6 +77,8 @@ pub mod service_unsupported;
 pub mod signals_tokio;
 pub mod stopper_nix;
 pub mod store_sqlite;
+mod tree_names;
+pub mod workspace_find;
 pub mod workspace_fs;
 
 pub use assemble::{AssembleError, Assembled, LocalPorts, LocalService, assemble, local_service};

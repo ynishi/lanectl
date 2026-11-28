@@ -140,6 +140,7 @@ fn lanes_and_recipes_merge_key_by_key() {
             heavy: None,
             daemons: None,
             artifacts: None,
+            output_clock: None,
         },
     );
 

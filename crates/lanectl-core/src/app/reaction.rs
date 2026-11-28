@@ -65,8 +65,8 @@ use super::clean::CleanRequest;
 use super::context::App;
 use super::daemon::DaemonEnd;
 use super::ports::{
-    Cleaner, Clock, Probe, ProcessTable, Runner, RunnerError, RunningChild, Store,
-    WorkspaceInspector, WorkspaceLocation,
+    Cleaner, Clock, OutputClockReader, Probe, ProcessTable, Runner, RunnerError, RunningChild,
+    Store, WorkspaceFinder, WorkspaceInspector, WorkspaceLocation,
 };
 use super::stop_child::Grace;
 use crate::domain::cleanup::CleanScope;
@@ -81,9 +81,9 @@ where
     C: Clock,
     P: ProcessTable,
     R: Runner,
-    W: WorkspaceInspector,
+    W: WorkspaceInspector + WorkspaceFinder,
     H: Probe,
-    L: Cleaner,
+    L: Cleaner + OutputClockReader,
 {
     /// Takes the orders as they come and runs each to its end, until the
     /// channel is closed and empty. `running` is true while an order is

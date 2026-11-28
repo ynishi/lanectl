@@ -1,7 +1,7 @@
 //! The JSON of `clean`, and of the holds in `status`.
 
 use lanectl::app::{CleanReport, WorkspaceReport};
-use lanectl::domain::cleanup::{KeepReason, Kept, Removed, SkipReason};
+use lanectl::domain::cleanup::{KeepReason, Kept, PlaceDir, Removed, SkipReason};
 use lanectl::domain::queue::{Cleaning, InUse};
 use serde::Serialize;
 
@@ -16,6 +16,8 @@ enum KeepReasonDto {
     ModeOff,
     Declared { keep: KeepDto },
     KeepUnknown { keep: KeepDto },
+    ActivityUnknown,
+    NotTracked,
     RecentlyUsed,
     OtherVolume,
     VolumeUnknown,
@@ -34,6 +36,8 @@ impl KeepReasonDto {
             KeepReason::KeepUnknown(reference) => Self::KeepUnknown {
                 keep: KeepDto::named(reference, &report.keeps),
             },
+            KeepReason::ActivityUnknown => Self::ActivityUnknown,
+            KeepReason::NotTracked => Self::NotTracked,
             KeepReason::RecentlyUsed => Self::RecentlyUsed,
             KeepReason::OtherVolume => Self::OtherVolume,
             KeepReason::VolumeUnknown => Self::VolumeUnknown,
@@ -72,6 +76,7 @@ enum SkipReasonDto {
     Elsewhere,
     MarkerMissing,
     TagMissing,
+    HoldsBoundary,
 }
 
 impl From<SkipReason> for SkipReasonDto {
@@ -83,8 +88,16 @@ impl From<SkipReason> for SkipReasonDto {
             SkipReason::Elsewhere => Self::Elsewhere,
             SkipReason::MarkerMissing => Self::MarkerMissing,
             SkipReason::TagMissing => Self::TagMissing,
+            SkipReason::HoldsBoundary => Self::HoldsBoundary,
         }
     }
+}
+
+/// The place of a directory as the JSON shows it: a path relative to the
+/// workspace, and not there at all for the workspace itself, so that the
+/// output of a workspace with no place below it is what it always was.
+fn place_text(place: &PlaceDir) -> Option<String> {
+    (!place.is_root()).then(|| place.as_str().to_owned())
 }
 
 /// What was left alone and why.
@@ -101,11 +114,15 @@ enum KeptDto {
     OwnProcessUnreadable,
     Directory {
         recipe: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        place: Option<String>,
         dir: String,
         why: SkipReasonDto,
     },
     Failed {
         recipe: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        place: Option<String>,
         dir: String,
     },
 }
@@ -119,13 +136,20 @@ impl KeptDto {
             },
             Kept::InUse(why) => Self::InUse { why: (*why).into() },
             Kept::OwnProcessUnreadable => Self::OwnProcessUnreadable,
-            Kept::Directory { recipe, dir, why } => Self::Directory {
+            Kept::Directory {
+                recipe,
+                place,
+                dir,
+                why,
+            } => Self::Directory {
                 recipe: recipe.to_string(),
+                place: place_text(place),
                 dir: dir.to_string(),
                 why: (*why).into(),
             },
-            Kept::Failed { recipe, dir } => Self::Failed {
+            Kept::Failed { recipe, place, dir } => Self::Failed {
                 recipe: recipe.to_string(),
+                place: place_text(place),
                 dir: dir.to_string(),
             },
         }
@@ -136,6 +160,8 @@ impl KeptDto {
 #[derive(Debug, Serialize)]
 struct RemovedDto {
     recipe: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    place: Option<String>,
     dir: String,
     bytes: u64,
 }
@@ -144,6 +170,7 @@ impl From<&Removed> for RemovedDto {
     fn from(removed: &Removed) -> Self {
         Self {
             recipe: removed.recipe.to_string(),
+            place: place_text(&removed.place),
             dir: removed.dir.to_string(),
             bytes: removed.bytes.get(),
         }
@@ -179,6 +206,7 @@ pub(super) enum CleanDto {
     Clean {
         mode: &'static str,
         workspaces: Vec<WorkspaceDto>,
+        unreadable: Vec<String>,
     },
 }
 
@@ -187,6 +215,7 @@ impl From<&CleanReport> for CleanDto {
         Self::Clean {
             mode: report.mode.name(),
             workspaces: report.workspaces.iter().map(WorkspaceDto::from).collect(),
+            unreadable: report.unreadable.iter().map(ToString::to_string).collect(),
         }
     }
 }
@@ -231,7 +260,7 @@ mod tests {
     use crate::cli::exit::CliOutcome;
     use lanectl::app::{CleanReport, WorkspaceReport};
     use lanectl::domain::cleanup::{
-        ArtifactDir, CleanMode, KeepReason, Keeps, Kept, Removed, SkipReason,
+        ArtifactDir, CleanMode, KeepReason, Keeps, Kept, PlaceDir, Removed, ScanDir, SkipReason,
     };
     use lanectl::domain::health::Bytes;
     use lanectl::domain::ids::{KeepId, RecipeName, WorkspaceKey};
@@ -241,6 +270,7 @@ mod tests {
     fn removed(dir: &str, bytes: u64) -> Removed {
         Removed {
             recipe: RecipeName::new("cargo").unwrap(),
+            place: PlaceDir::root(),
             dir: ArtifactDir::new(dir).unwrap(),
             bytes: Bytes::new(bytes),
         }
@@ -288,6 +318,7 @@ mod tests {
         let report = CleanReport {
             mode: CleanMode::DryRun,
             workspaces: vec![kept],
+            unreadable: Vec::new(),
         };
         let json = json_of(CliOutcome::Clean(report));
         assert_eq!(
@@ -356,22 +387,26 @@ mod tests {
                         Kept::OwnProcessUnreadable,
                         Kept::Directory {
                             recipe: RecipeName::new("gradle").unwrap(),
+                            place: PlaceDir::root(),
                             dir: ArtifactDir::new(".gradle").unwrap(),
                             why: SkipReason::Redirected,
                         },
                         Kept::Failed {
                             recipe: RecipeName::new("gradle").unwrap(),
+                            place: PlaceDir::root(),
                             dir: ArtifactDir::new("build").unwrap(),
                         },
                     ],
                 ),
             ],
+            unreadable: Vec::new(),
         };
         assert_eq!(
             json_of(CliOutcome::Clean(report)),
             json!({
                 "outcome": "clean",
                 "mode": "dry_run",
+                "unreadable": [],
                 "workspaces": [
                     {
                         "workspace": "/w/a",
@@ -399,10 +434,60 @@ mod tests {
         let report = CleanReport {
             mode: CleanMode::On,
             workspaces: Vec::new(),
+            unreadable: Vec::new(),
         };
         assert_eq!(
             json_of(CliOutcome::Clean(report)),
-            json!({"outcome": "clean", "mode": "on", "workspaces": []})
+            json!({"outcome": "clean", "mode": "on", "workspaces": [], "unreadable": []})
+        );
+    }
+
+    #[test]
+    fn a_place_below_the_workspace_a_new_reason_and_an_unreadable_directory_are_in_the_json() {
+        let nested = PlaceDir::new("crates/x").unwrap();
+        let report = CleanReport {
+            mode: CleanMode::DryRun,
+            workspaces: vec![workspace(
+                "/w/a",
+                vec![Removed {
+                    place: nested.clone(),
+                    ..removed("target", 7)
+                }],
+                vec![
+                    Kept::Workspace(KeepReason::ActivityUnknown),
+                    Kept::Workspace(KeepReason::NotTracked),
+                    Kept::Directory {
+                        recipe: RecipeName::new("cargo").unwrap(),
+                        place: nested.clone(),
+                        dir: ArtifactDir::new("target").unwrap(),
+                        why: SkipReason::HoldsBoundary,
+                    },
+                    Kept::Failed {
+                        recipe: RecipeName::new("cargo").unwrap(),
+                        place: nested,
+                        dir: ArtifactDir::new("target").unwrap(),
+                    },
+                ],
+            )],
+            unreadable: vec![ScanDir::new("/w/secret").unwrap()],
+        };
+        assert_eq!(
+            json_of(CliOutcome::Clean(report)),
+            json!({
+                "outcome": "clean",
+                "mode": "dry_run",
+                "unreadable": ["/w/secret"],
+                "workspaces": [{
+                    "workspace": "/w/a",
+                    "removed": [{"recipe": "cargo", "place": "crates/x", "dir": "target", "bytes": 7}],
+                    "kept": [
+                        {"kind": "workspace", "reason": "activity_unknown"},
+                        {"kind": "workspace", "reason": "not_tracked"},
+                        {"kind": "directory", "recipe": "cargo", "place": "crates/x", "dir": "target", "why": "holds_boundary"},
+                        {"kind": "failed", "recipe": "cargo", "place": "crates/x", "dir": "target"},
+                    ],
+                }],
+            })
         );
     }
 }

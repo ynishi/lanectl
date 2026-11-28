@@ -1,22 +1,37 @@
 //! The cleaner port over the file system.
 //!
 //! ```text
-//!   inspect(workspace, rules)   spawn_blocking:
-//!        the workspace's canonical path must be its key, and a directory; else every rule is
-//!        Absent (it is not there) or Unreadable (it moved or cannot be looked at)
-//!        the names of the files directly in it  ──> which markers stand beside a rule's directory
-//!        for each rule, <workspace>/<dir> by symlink_metadata (a link at the top is never followed):
+//!   places(workspace, recipes, boundaries)   spawn_blocking:
+//!        the workspace's canonical path must be its key, and a directory; else
+//!        it is not there (nothing found) or it cannot be looked at (the workspace is unreadable)
+//!        a walk from the workspace down to PLACE_SEARCH_DEPTH levels:
+//!             each directory: the names of the regular files directly in it ──> the recipes whose
+//!                             `detect` pattern matches one: a FoundPlace { dir, recipe }
+//!             each subdirectory is gone into unless it is a link, is not on the workspace's
+//!             device, is `.git`, `node_modules` or an output directory a recipe names, or is a
+//!             boundary: one of the Boundaries, or a work tree of its own (it directly holds a
+//!             `.git`)   (Boundaries::allows of the answer for it)
+//!             a directory that cannot be listed, a subdirectory that cannot be compared with the
+//!             boundaries, or a name that is not a name of a place ──> unreadable
+//!   inspect(workspace, place, rules, boundaries)   spawn_blocking:
+//!        the place's path must be real directories all the way (a link on the way is refused)
+//!        the names of the regular files directly in the place  ──> which markers stand beside a rule's directory
+//!        for each rule, <workspace>/<place>/<dir> by symlink_metadata (a link at the top is never followed):
 //!             not there                       ──> Absent
 //!             cannot be looked at             ──> Unreadable
 //!             a symbolic link, or not a directory ──> Redirected
 //!             on another device than the workspace ──> Elsewhere
 //!             a directory on the workspace's own device ──> Plain
 //!        a Plain directory with `cachedir_tag`: CACHEDIR.TAG is a regular file that starts with
-//!        `Signature: 8a477f597d28d172789f06886806bc55` ──> Valid, else Missing
-//!   measure(workspace, dir)     spawn_blocking: the same check that it is plain, then a walk that
-//!                               follows no link and adds the size of every regular file
-//!   remove(workspace, dir)      spawn_blocking: the same check again, at the moment of removing,
-//!                               then std::fs::remove_dir_all
+//!        `Signature: 8a477f597d28d172789f06886806bc55` ──> Valid
+//!             no such file, not a regular file (a link, a directory), or another start ──> Missing
+//!             it could not be looked at or read (permissions, an I/O error)              ──> Unreadable
+//!        a Plain directory: does it hold a boundary: is the directory one, or does one lie
+//!        below it (one of the Boundaries, or a work tree of its own)?          ──> BoundaryAnswer
+//!   measure(workspace, place, dir)  spawn_blocking: the same check that it is plain, then a walk that
+//!                                   follows no link and adds the size of every regular file
+//!   remove(workspace, place, dir)   spawn_blocking: the same check again, at the moment of removing,
+//!                                   then std::fs::remove_dir_all
 //! ```
 //!
 //! # What the adapter decides
@@ -30,18 +45,67 @@
 //! - **Unreadable** is a path that could not be looked at, and a workspace
 //!   whose canonical path is no longer its key (a parent became a link, or it
 //!   was moved), which makes every path below it a stranger.
+//! - **A place** is a directory where a recipe's `detect` file stands, found by
+//!   a walk of [`PLACE_SEARCH_DEPTH`] levels below the workspace (the
+//!   workspace itself is the level 0). A place deeper than that is not found, so
+//!   the output beside it is neither removed nor its time read. A marker is a
+//!   regular file: a link by that name is not one, whether it leads somewhere
+//!   or dangles, and the same holds for the marker that must stand beside an
+//!   output directory. The walk skips `.git`, `node_modules` and every
+//!   directory name a recipe's rules name (a `target` is output, not a source
+//!   tree to search), whatever the level (the names `.git` and `node_modules`
+//!   are `tree_names`' table, which the walk for work trees reads as well).
+//!   It does not follow a link or cross a device, so a mount point inside a
+//!   workspace is not searched.
+//! - **A boundary** is asked about in two ways, both by path components, and
+//!   the two answers differ on purpose (the reasoning is in the doc of
+//!   [`BoundaryAnswer`]). What this adapter answers:
+//!   - *For the search for places, whether the directory IS one*: the search
+//!     stops AT a boundary and does not go into it, so nothing inside it is
+//!     reached. A boundary is a path of the [`Boundaries`], or a work tree of
+//!     its own: a subdirectory that directly holds an entry named `.git` (a
+//!     linked work tree, a submodule, a nested clone), which by rule R-U1 is a
+//!     work tree whether or not lanectl knows it, so the place search of the
+//!     outer workspace never goes into it and never finds its output. The
+//!     workspace itself holds a `.git` and is searched; only its
+//!     subdirectories are asked. A directory that merely holds a boundary
+//!     somewhere below it is gone into, so a keep deep in the workspace hides
+//!     what is inside the kept directory and nothing beside it, and a
+//!     boundary that contains the workspace (an outer one) is never the path
+//!     of a directory of it.
+//!   - *For an output directory, whether it HOLDS one*: the directory is a
+//!     boundary, or one lies anywhere below it (a path of the [`Boundaries`]
+//!     is the directory or inside it, or a directory at or below it holds a
+//!     `.git`); the directory must not be removed, whatever else is in it. Telling
+//!     that last one reads the directories of the output (names only, no
+//!     file), about as much as measuring it does.
+//!
+//!   Each boundary path is first resolved once, the way `keep_relation`
+//!   resolves a keep (canonical as far as it exists, the rest as written),
+//!   because a keep in the settings is stored as written and may pass through
+//!   a link or hold a `..`; the directory is canonical already, because the
+//!   workspace's canonical path is its key and no link is followed below it.
+//!   A boundary that is not an absolute path, or cannot be resolved, cannot be
+//!   compared and the answer is `Unreadable`, and so is the answer for a
+//!   directory whose `.git` could not be looked for. An `Unreadable` answer
+//!   is what [`Boundaries::allows`] refuses; the search then does not go into
+//!   the directory and says so in [`Places::unreadable`].
 //!
 //! # Invariants
 //!
-//! - It touches only `<canonical workspace>/<dir>`, where `dir` is the one
-//!   validated name of an [`ArtifactDir`] (no separator, not `.` or `..`). It never removes the workspace itself,
-//!   anything beside the directory, or a marker.
+//! - It touches only `<canonical workspace>/<place>/<dir>`, where `place` is a
+//!   [`PlaceDir`] (relative names, no `..`) whose every directory on the way is a
+//!   real directory on the workspace's device, and `dir` is the one validated
+//!   name of an [`ArtifactDir`] (no separator, not `.` or `..`). It never
+//!   removes the workspace itself, anything beside the directory, or a marker.
 //! - Looking at the top of the path is always by `symlink_metadata`, which
 //!   does not follow a link, and the top must be a directory and not a link.
 //! - `remove` looks again immediately before it deletes: the path must still be
-//!   a real directory on the workspace's own device, directly in the
-//!   workspace. A directory that was swapped for a link since it was inspected
-//!   is refused, with nothing removed.
+//!   a real directory on the workspace's own device, directly in the place. A
+//!   directory that was swapped for a link since it was inspected is refused,
+//!   with nothing removed. It does not look at boundaries again: a directory
+//!   that holds one was not selected, and a boundary made in between is
+//!   caught by the keeps read again before the removal starts.
 //! - `std::fs::remove_dir_all` does not follow symbolic links inside what it
 //!   removes: a link is unlinked, never entered, so a link in a build
 //!   directory to a large directory elsewhere removes the link and nothing
@@ -49,17 +113,19 @@
 //!   looking and deleting on the platforms lanectl runs on.
 //! - `measure` walks without following a link and adds the size of regular
 //!   files only, so a link to a big file outside adds nothing.
+//! - What a walk could not read is in [`Places::unreadable`]: it is never
+//!   taken for a directory with no recipe in it.
 //! - The file system is read and written on tokio's blocking pool, so the
 //!   async side does not block. A removal that has started is not stopped by
 //!   dropping the future that awaits it.
 //!
 //! # Errors
 //!
-//! [`CleanerError::Changed`]: the workspace or the directory is not what a rule
-//! may name, and nothing was removed; the source says what it is.
+//! [`CleanerError::Changed`]: the workspace, the place or the directory is not
+//! what a rule may name, and nothing was removed; the source says what it is.
 //! [`CleanerError::Measure`] and [`CleanerError::Remove`]: the walk or the
 //! deletion failed (permissions, a file in use), and the source says where; a
-//! removal may then be partial. `inspect` does not fail.
+//! removal may then be partial. `places` and `inspect` do not fail.
 
 use std::io::{self, Read as _};
 use std::os::unix::fs::MetadataExt as _;
@@ -67,10 +133,12 @@ use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
+use super::tree_names::{NEVER_ENTERED, WORK_TREE_MARK};
 use super::workspace_fs::matches;
 use crate::app::ports::{Cleaner, CleanerError};
 use crate::domain::cleanup::{
-    ArtifactCandidate, ArtifactDir, ArtifactRule, Form, MarkerState, TagState,
+    ArtifactCandidate, ArtifactDir, ArtifactRule, Boundaries, BoundaryAnswer, Form, FoundPlace,
+    MarkerState, Passage, PlaceDir, PlaceRecipe, Places, TagState,
 };
 use crate::domain::ids::{RecipeName, WorkspaceKey};
 
@@ -85,9 +153,19 @@ const TAG_SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
 /// The file a directory holds to say it is a cache.
 const TAG_FILE: &str = "CACHEDIR.TAG";
 
+/// How many levels below the workspace the search for places goes: `0` is the
+/// workspace itself, so with `4` a marker file at `a/b/c/d/Cargo.toml` is found
+/// and one at `a/b/c/d/e/Cargo.toml` is not.
+///
+/// A monorepo keeps its projects a few directories down (`services/api`,
+/// `modules/a/b`), and a deeper search reads more directories of a source tree
+/// for every run and for every workspace under the roots. It is a limit of the
+/// adapter and not a setting.
+pub const PLACE_SEARCH_DEPTH: usize = 4;
+
 /// Why a path is not one a rule may name.
 #[derive(Debug, Error)]
-enum Refusal {
+pub(super) enum Refusal {
     #[error("the workspace {path} is not where it was: it resolves to {resolved}")]
     Moved { path: PathBuf, resolved: PathBuf },
     #[error("the workspace {path} is not a directory")]
@@ -108,13 +186,13 @@ enum Refusal {
 
 /// The workspace as it is now.
 #[derive(Debug)]
-struct Root {
-    path: PathBuf,
-    device: u64,
+pub(super) struct Root {
+    pub(super) path: PathBuf,
+    pub(super) device: u64,
 }
 
 /// What looking at the workspace found.
-enum Rooted {
+pub(super) enum Rooted {
     Ready(Root),
     /// It is not there.
     Gone,
@@ -123,7 +201,7 @@ enum Rooted {
 }
 
 /// The workspace by its key. Blocks.
-fn root_of(workspace: &WorkspaceKey) -> Rooted {
+pub(super) fn root_of(workspace: &WorkspaceKey) -> Rooted {
     let path = PathBuf::from(workspace.as_str());
     // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in the port methods)"
     let resolved = match std::fs::canonicalize(&path) {
@@ -149,8 +227,42 @@ fn root_of(workspace: &WorkspaceKey) -> Rooted {
     }
 }
 
-/// What `path`, a name directly in the workspace, is. Blocks. The top of the
-/// path is not followed if it is a link.
+/// Where a place is.
+pub(super) enum PlaceAt {
+    /// The directory of the place, every directory on the way a real one.
+    At(PathBuf),
+    /// Something on the way is not there.
+    Gone,
+}
+
+/// The directory of `place` in the workspace `root`, looking at each name on
+/// the way by `symlink_metadata` so that no link is followed. Blocks.
+pub(super) fn place_path(root: &Root, place: &PlaceDir) -> Result<PlaceAt, Refusal> {
+    let mut path = root.path.clone();
+    if place.is_root() {
+        return Ok(PlaceAt::At(path));
+    }
+    for name in place.as_str().split('/') {
+        path.push(name);
+        // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in the port methods)"
+        let meta = match std::fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(PlaceAt::Gone),
+            Err(source) => return Err(Refusal::Look { path, source }),
+        };
+        // arch-lint: allow(no-sync-io) reason="is_dir of Metadata already read; no I/O"
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(Refusal::NotPlain { path });
+        }
+        if meta.dev() != root.device {
+            return Err(Refusal::OtherDevice { path });
+        }
+    }
+    Ok(PlaceAt::At(path))
+}
+
+/// What `path`, a name directly in a place, is. Blocks. The top of the path is
+/// not followed if it is a link.
 fn form_of(root: &Root, path: &Path) -> Form {
     // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in the port methods)"
     match std::fs::symlink_metadata(path) {
@@ -163,38 +275,208 @@ fn form_of(root: &Root, path: &Path) -> Form {
     }
 }
 
-/// Whether `dir` holds a valid `CACHEDIR.TAG`: a regular file, not a link,
-/// that starts with the signature. Blocks.
-fn has_valid_tag(dir: &Path) -> bool {
+/// The state of the `CACHEDIR.TAG` of `dir`: [`TagState::Valid`] for a regular
+/// file, not a link, that starts with the signature; [`TagState::Missing`]
+/// when there is no such file, when it is not a regular file, or when it
+/// starts otherwise (a short file included); [`TagState::Unreadable`] when it
+/// could not be looked at or read, which is not the same as there being no
+/// tag (rule AR-014). Blocks.
+fn tag_of(dir: &Path) -> TagState {
     let path = dir.join(TAG_FILE);
     // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in the port methods)"
-    let is_regular = std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_file());
-    if !is_regular {
-        return false;
+    let meta = match std::fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return TagState::Missing,
+        Err(_) => return TagState::Unreadable,
+    };
+    if !meta.file_type().is_file() {
+        return TagState::Missing;
     }
     // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in the port methods)"
-    let Ok(mut file) = std::fs::File::open(&path) else {
-        return false;
+    let mut file = match std::fs::File::open(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return TagState::Missing,
+        Err(_) => return TagState::Unreadable,
     };
     let mut start = vec![0_u8; TAG_SIGNATURE.len()];
     // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in the port methods)"
-    file.read_exact(&mut start).is_ok() && start == TAG_SIGNATURE
+    match file.read_exact(&mut start) {
+        Ok(()) if start == TAG_SIGNATURE => TagState::Valid,
+        Ok(()) => TagState::Missing,
+        // A file shorter than the signature cannot start with it.
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => TagState::Missing,
+        Err(_) => TagState::Unreadable,
+    }
 }
 
-/// The names of the entries directly in the workspace that are not
-/// directories. Blocks. A directory that cannot be listed has none.
-fn file_names(root: &Root) -> Option<Vec<String>> {
+/// What a rule that asks for a tag (or not) reports of a directory that was not
+/// looked into for one, because it is not a plain directory (or could not be
+/// looked at): the tag of a directory that could not be looked at is not
+/// known, and for any other the rule's answer does not read it.
+fn tag_not_read(rule: &ArtifactRule, form: Form) -> TagState {
+    match (rule.cachedir_tag(), form) {
+        (false, _) => TagState::NotAsked,
+        (true, Form::Unreadable) => TagState::Unreadable,
+        (true, Form::Plain | Form::Redirected | Form::Elsewhere | Form::Absent) => {
+            TagState::Missing
+        }
+    }
+}
+
+/// The names of the regular files directly in `dir`. A link by a name is not
+/// one, so it is not followed and not a marker; a directory and anything else
+/// that is not a file are not either. Blocks. A directory that cannot be
+/// listed has none (`None`).
+fn file_names(dir: &Path) -> Option<Vec<String>> {
     // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in the port methods)"
-    let entries = std::fs::read_dir(&root.path).ok()?;
+    let entries = std::fs::read_dir(dir).ok()?;
     let mut names = Vec::new();
     for entry in entries {
         let entry = entry.ok()?;
         let kind = entry.file_type().ok()?;
-        if !kind.is_dir() {
+        // arch-lint: allow(no-sync-io) reason="is_file of a FileType already read; no I/O"
+        if kind.is_file() {
             names.push(entry.file_name().to_string_lossy().into_owned());
         }
     }
     Some(names)
+}
+
+/// The boundaries spelled as the file system resolves them, the way
+/// [`keep_relation`](crate::app::ports::WorkspaceInspector::keep_relation)
+/// resolves a keep (canonical as far as it exists, the rest as written), so
+/// that a keep written through a link or with a `..` is compared with the
+/// canonical directories of the workspace and not missed. `None` for one that
+/// is not absolute or could not be resolved: it cannot be compared. Blocks.
+fn resolve_boundaries(boundaries: &Boundaries) -> Vec<Option<PathBuf>> {
+    boundaries
+        .paths()
+        .map(|raw| {
+            let path = Path::new(raw);
+            if !path.is_absolute() {
+                return None;
+            }
+            super::workspace_fs::resolved(path).ok()
+        })
+        .collect()
+}
+
+/// Whether one of the `boundaries` is `path` or lies below it, by path
+/// components. Reads nothing.
+fn boundary_in(path: &Path, boundaries: &[Option<PathBuf>]) -> BoundaryAnswer {
+    boundary_where(boundaries, |boundary| boundary.starts_with(path))
+}
+
+/// Whether `path` is one of the `boundaries`. A directory that only holds one
+/// somewhere below it is not; a boundary that contains the workspace (an outer
+/// workspace) is never the path of a directory of it. Reads nothing.
+fn boundary_at(path: &Path, boundaries: &[Option<PathBuf>]) -> BoundaryAnswer {
+    boundary_where(boundaries, |boundary| path == boundary)
+}
+
+/// The answer for two questions put together: [`BoundaryAnswer::Holds`] when
+/// either says so, else [`BoundaryAnswer::Unreadable`] when either could not
+/// tell, else [`BoundaryAnswer::Free`].
+fn either(first: BoundaryAnswer, second: BoundaryAnswer) -> BoundaryAnswer {
+    match (first, second) {
+        (BoundaryAnswer::Holds, _) | (_, BoundaryAnswer::Holds) => BoundaryAnswer::Holds,
+        (BoundaryAnswer::Unreadable, _) | (_, BoundaryAnswer::Unreadable) => {
+            BoundaryAnswer::Unreadable
+        }
+        (BoundaryAnswer::Free, BoundaryAnswer::Free) => BoundaryAnswer::Free,
+    }
+}
+
+/// Whether `dir` directly holds an entry called [`WORK_TREE_MARK`], of
+/// whatever kind: it is a work tree of its own (rule R-U1), known to lanectl
+/// or not. [`BoundaryAnswer::Unreadable`] when that could not be looked for.
+/// Blocks.
+fn is_work_tree_root(dir: &Path) -> BoundaryAnswer {
+    // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in places)"
+    match std::fs::symlink_metadata(dir.join(WORK_TREE_MARK)) {
+        Ok(_) => BoundaryAnswer::Holds,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => BoundaryAnswer::Free,
+        Err(_) => BoundaryAnswer::Unreadable,
+    }
+}
+
+/// Whether a work tree root (see [`is_work_tree_root`]) is `top` or lies
+/// anywhere below it. Looks at the names of the entries of each real directory
+/// below `top`, follows no link, and stops at the first one it finds. A
+/// directory that is gone since it was listed has no entry to hold one; one
+/// that could not be listed makes the answer [`BoundaryAnswer::Unreadable`]
+/// unless another is found. Blocks.
+fn work_tree_in(top: &Path) -> BoundaryAnswer {
+    let mut unreadable = false;
+    let mut pending = vec![top.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in inspect)"
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                unreadable = true;
+                continue;
+            }
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                unreadable = true;
+                break;
+            };
+            if entry.file_name() == WORK_TREE_MARK {
+                return BoundaryAnswer::Holds;
+            }
+            match entry.file_type() {
+                // arch-lint: allow(no-sync-io) reason="is_dir of a FileType already read; no I/O"
+                Ok(kind) if kind.is_dir() => pending.push(entry.path()),
+                Ok(_) => {}
+                Err(_) => unreadable = true,
+            }
+        }
+    }
+    if unreadable {
+        BoundaryAnswer::Unreadable
+    } else {
+        BoundaryAnswer::Free
+    }
+}
+
+/// What the search for places asks of a subdirectory: whether it IS a
+/// boundary, one of the `boundaries` or a work tree of its own. Blocks.
+fn boundary_for_search(path: &Path, boundaries: &[Option<PathBuf>]) -> BoundaryAnswer {
+    match boundary_at(path, boundaries) {
+        BoundaryAnswer::Holds => BoundaryAnswer::Holds,
+        known => either(known, is_work_tree_root(path)),
+    }
+}
+
+/// What an output directory is asked: whether it HOLDS a boundary, one of the
+/// `boundaries` or a work tree of its own, at or below it. Blocks.
+fn boundary_for_output(path: &Path, boundaries: &[Option<PathBuf>]) -> BoundaryAnswer {
+    match boundary_in(path, boundaries) {
+        BoundaryAnswer::Holds => BoundaryAnswer::Holds,
+        known => either(known, work_tree_in(path)),
+    }
+}
+
+/// [`BoundaryAnswer::Holds`] when `touches` is true of one of the boundaries,
+/// [`BoundaryAnswer::Unreadable`] when one cannot be compared (it is not an
+/// absolute path, or could not be resolved), and [`BoundaryAnswer::Free`]
+/// otherwise.
+fn boundary_where(
+    boundaries: &[Option<PathBuf>],
+    touches: impl Fn(&Path) -> bool,
+) -> BoundaryAnswer {
+    for boundary in boundaries {
+        let Some(boundary) = boundary else {
+            return BoundaryAnswer::Unreadable;
+        };
+        if touches(boundary) {
+            return BoundaryAnswer::Holds;
+        }
+    }
+    BoundaryAnswer::Free
 }
 
 /// A candidate that says nothing could be learned of the rule's directory.
@@ -203,18 +485,17 @@ fn blind(recipe: &RecipeName, rule: &ArtifactRule, form: Form) -> ArtifactCandid
         rule: (recipe.clone(), rule.dir().clone()),
         marker: MarkerState::Missing,
         form,
-        tag: if rule.cachedir_tag() {
-            TagState::Missing
-        } else {
-            TagState::NotAsked
-        },
+        tag: tag_not_read(rule, form),
+        boundary: BoundaryAnswer::Free,
     }
 }
 
 /// Everything `inspect` does. Blocks.
 fn inspect_blocking(
     workspace: &WorkspaceKey,
+    place: &PlaceDir,
     rules: &[(RecipeName, ArtifactRule)],
+    boundaries: &Boundaries,
 ) -> Vec<ArtifactCandidate> {
     let root = match root_of(workspace) {
         Rooted::Ready(root) => root,
@@ -224,13 +505,22 @@ fn inspect_blocking(
             return all_of(rules, Form::Unreadable);
         }
     };
-    let Some(names) = file_names(&root) else {
+    let here = match place_path(&root, place) {
+        Ok(PlaceAt::At(here)) => here,
+        Ok(PlaceAt::Gone) => return all_of(rules, Form::Absent),
+        Err(refusal) => {
+            tracing::warn!(%refusal, "a place of a workspace cannot be looked at for cleaning");
+            return all_of(rules, Form::Unreadable);
+        }
+    };
+    let Some(names) = file_names(&here) else {
         return all_of(rules, Form::Unreadable);
     };
+    let boundaries = resolve_boundaries(boundaries);
     rules
         .iter()
         .map(|(recipe, rule)| {
-            let path = root.path.join(rule.dir().as_str());
+            let path = here.join(rule.dir().as_str());
             let form = form_of(&root, &path);
             let marker = if rule
                 .beside()
@@ -242,15 +532,21 @@ fn inspect_blocking(
                 MarkerState::Missing
             };
             let tag = match (rule.cachedir_tag(), form) {
-                (false, _) => TagState::NotAsked,
-                (true, Form::Plain) if has_valid_tag(&path) => TagState::Valid,
-                (true, _) => TagState::Missing,
+                (true, Form::Plain) => tag_of(&path),
+                _ => tag_not_read(rule, form),
+            };
+            let boundary = match form {
+                Form::Plain => boundary_for_output(&path, &boundaries),
+                Form::Redirected | Form::Elsewhere | Form::Absent | Form::Unreadable => {
+                    BoundaryAnswer::Free
+                }
             };
             ArtifactCandidate {
                 rule: (recipe.clone(), rule.dir().clone()),
                 marker,
                 form,
                 tag,
+                boundary,
             }
         })
         .collect()
@@ -263,9 +559,163 @@ fn all_of(rules: &[(RecipeName, ArtifactRule)], form: Form) -> Vec<ArtifactCandi
         .collect()
 }
 
-/// `<workspace>/<dir>` when it is, at this moment, a real directory directly in
-/// the workspace on the workspace's own device. Blocks.
-fn plain_dir(workspace: &WorkspaceKey, dir: &ArtifactDir) -> Result<PathBuf, Refusal> {
+/// Everything `places` does. Blocks.
+fn places_blocking(
+    workspace: &WorkspaceKey,
+    recipes: &[PlaceRecipe],
+    boundaries: &Boundaries,
+) -> Places {
+    let root = match root_of(workspace) {
+        Rooted::Ready(root) => root,
+        // A workspace that is not there has no place in it.
+        Rooted::Gone => return Places::default(),
+        Rooted::Unusable(refusal) => {
+            tracing::warn!(%refusal, "a workspace cannot be searched for places");
+            return Places {
+                found: Vec::new(),
+                unreadable: vec![PlaceDir::root()],
+            };
+        }
+    };
+    let never_entered: Vec<&str> = NEVER_ENTERED
+        .into_iter()
+        .chain(
+            recipes
+                .iter()
+                .flat_map(|recipe| &recipe.rules)
+                .map(|rule| rule.dir().as_str()),
+        )
+        .collect();
+    let boundaries = resolve_boundaries(boundaries);
+    let mut places = Places::default();
+    let mut pending = vec![(PlaceDir::root(), root.path.clone(), 0_usize)];
+    while let Some((place, path, level)) = pending.pop() {
+        search_one(
+            &root,
+            &Search {
+                recipes,
+                boundaries: &boundaries,
+                never_entered: &never_entered,
+            },
+            (&place, &path, level),
+            &mut places,
+            &mut pending,
+        );
+    }
+    places
+}
+
+/// What does not change in a search of one workspace.
+struct Search<'a> {
+    recipes: &'a [PlaceRecipe],
+    /// The boundaries as resolved ([`resolve_boundaries`]).
+    boundaries: &'a [Option<PathBuf>],
+    never_entered: &'a [&'a str],
+}
+
+/// Looks at one directory of the search: which recipes' marker files stand in
+/// it, and which of its subdirectories the search goes into next. Blocks.
+fn search_one(
+    root: &Root,
+    search: &Search<'_>,
+    (place, path, level): (&PlaceDir, &Path, usize),
+    places: &mut Places,
+    pending: &mut Vec<(PlaceDir, PathBuf, usize)>,
+) {
+    // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in places)"
+    let Ok(listing) = std::fs::read_dir(path) else {
+        places.unreadable.push(place.clone());
+        return;
+    };
+    let mut files: Vec<String> = Vec::new();
+    let mut subdirs: Vec<(String, PathBuf)> = Vec::new();
+    let mut complete = true;
+    for entry in listing {
+        let Ok(entry) = entry else {
+            complete = false;
+            continue;
+        };
+        let Ok(kind) = entry.file_type() else {
+            complete = false;
+            continue;
+        };
+        let name = entry.file_name();
+        // Only a regular file can be a marker: a link by that name is not
+        // followed, so one that dangles or leads elsewhere is not one.
+        // arch-lint: allow(no-sync-io) reason="is_dir and is_file of a FileType already read; no I/O"
+        let (is_dir, is_regular) = (kind.is_dir(), kind.is_file());
+        if is_dir {
+            match name.to_str() {
+                Some(text) => subdirs.push((text.to_owned(), entry.path())),
+                // A name that is not text cannot be a place.
+                None => complete = false,
+            }
+        } else if is_regular {
+            files.push(name.to_string_lossy().into_owned());
+        }
+    }
+    if !complete {
+        places.unreadable.push(place.clone());
+    }
+    for recipe in search.recipes {
+        let found = recipe
+            .detect
+            .iter()
+            .any(|pattern| files.iter().any(|name| matches(pattern, name)));
+        if found {
+            places.found.push(FoundPlace {
+                dir: place.clone(),
+                recipe: recipe.clone(),
+            });
+        }
+    }
+    if level >= PLACE_SEARCH_DEPTH {
+        return;
+    }
+    subdirs.sort();
+    let mut next = Vec::new();
+    for (name, child_path) in subdirs {
+        if search.never_entered.contains(&name.as_str()) {
+            continue;
+        }
+        let Ok(child) = place.child(&name) else {
+            places.unreadable.push(place.clone());
+            continue;
+        };
+        // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in places)"
+        match std::fs::symlink_metadata(&child_path) {
+            Ok(meta) if meta.dev() != root.device => continue,
+            Ok(_) => {}
+            Err(_) => {
+                places.unreadable.push(child);
+                continue;
+            }
+        }
+        let answer = boundary_for_search(&child_path, search.boundaries);
+        match Boundaries::allows(answer) {
+            Passage::Allowed => next.push((child, child_path, level + 1)),
+            // The search stops at a boundary, which is found: nothing is
+            // missing from the report. A directory that could not be compared
+            // with the boundaries may be one, so it is not searched and it is
+            // said that it could not be read.
+            Passage::HoldsBoundary => {
+                if answer == BoundaryAnswer::Unreadable {
+                    places.unreadable.push(child);
+                }
+            }
+        }
+    }
+    // The next one popped is the first by name.
+    pending.extend(next.into_iter().rev());
+}
+
+/// `<workspace>/<place>/<dir>` when it is, at this moment, a real directory
+/// directly in the place on the workspace's own device. Blocks.
+fn plain_dir(
+    workspace: &WorkspaceKey,
+    place: &PlaceDir,
+    dir: &ArtifactDir,
+) -> Result<PathBuf, Refusal> {
     let root = match root_of(workspace) {
         Rooted::Ready(root) => root,
         Rooted::Gone => {
@@ -275,8 +725,16 @@ fn plain_dir(workspace: &WorkspaceKey, dir: &ArtifactDir) -> Result<PathBuf, Ref
         }
         Rooted::Unusable(refusal) => return Err(refusal),
     };
-    let path = root.path.join(dir.as_str());
-    if path.parent() != Some(root.path.as_path()) {
+    let here = match place_path(&root, place)? {
+        PlaceAt::At(here) => here,
+        PlaceAt::Gone => {
+            return Err(Refusal::NotADirectory {
+                path: root.path.join(place.as_str()),
+            });
+        }
+    };
+    let path = here.join(dir.as_str());
+    if path.parent() != Some(here.as_path()) {
         return Err(Refusal::NotPlain { path });
     }
     match form_of(&root, &path) {
@@ -310,27 +768,65 @@ fn size_below(top: &Path) -> io::Result<u64> {
     Ok(total)
 }
 
-fn measure_blocking(workspace: &WorkspaceKey, dir: &ArtifactDir) -> Result<u64, CleanerError> {
-    let path =
-        plain_dir(workspace, dir).map_err(|refusal| CleanerError::Changed(Box::new(refusal)))?;
+fn measure_blocking(
+    workspace: &WorkspaceKey,
+    place: &PlaceDir,
+    dir: &ArtifactDir,
+) -> Result<u64, CleanerError> {
+    let path = plain_dir(workspace, place, dir)
+        .map_err(|refusal| CleanerError::Changed(Box::new(refusal)))?;
     size_below(&path).map_err(|error| CleanerError::Measure(Box::new(error)))
 }
 
-fn remove_blocking(workspace: &WorkspaceKey, dir: &ArtifactDir) -> Result<(), CleanerError> {
-    let path =
-        plain_dir(workspace, dir).map_err(|refusal| CleanerError::Changed(Box::new(refusal)))?;
+fn remove_blocking(
+    workspace: &WorkspaceKey,
+    place: &PlaceDir,
+    dir: &ArtifactDir,
+) -> Result<(), CleanerError> {
+    let path = plain_dir(workspace, place, dir)
+        .map_err(|refusal| CleanerError::Changed(Box::new(refusal)))?;
     // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in remove)"
     std::fs::remove_dir_all(&path).map_err(|error| CleanerError::Remove(Box::new(error)))
 }
 
 impl Cleaner for FsCleaner {
+    async fn places(
+        &self,
+        workspace: &WorkspaceKey,
+        recipes: &[PlaceRecipe],
+        boundaries: &Boundaries,
+    ) -> Places {
+        let (key, owned, bounded) = (workspace.clone(), recipes.to_vec(), boundaries.clone());
+        let searched =
+            tokio::task::spawn_blocking(move || places_blocking(&key, &owned, &bounded)).await;
+        match searched {
+            Ok(places) => places,
+            Err(error) => {
+                tracing::warn!(%error, "searching a workspace for places did not finish");
+                Places {
+                    found: Vec::new(),
+                    unreadable: vec![PlaceDir::root()],
+                }
+            }
+        }
+    }
+
     async fn inspect(
         &self,
         workspace: &WorkspaceKey,
+        place: &PlaceDir,
         rules: &[(RecipeName, ArtifactRule)],
+        boundaries: &Boundaries,
     ) -> Vec<ArtifactCandidate> {
-        let (key, owned) = (workspace.clone(), rules.to_vec());
-        let looked = tokio::task::spawn_blocking(move || inspect_blocking(&key, &owned)).await;
+        let (key, place, owned, bounded) = (
+            workspace.clone(),
+            place.clone(),
+            rules.to_vec(),
+            boundaries.clone(),
+        );
+        let looked =
+            tokio::task::spawn_blocking(move || inspect_blocking(&key, &place, &owned, &bounded))
+                .await;
         match looked {
             Ok(candidates) => candidates,
             Err(error) => {
@@ -343,10 +839,11 @@ impl Cleaner for FsCleaner {
     async fn measure(
         &self,
         workspace: &WorkspaceKey,
+        place: &PlaceDir,
         dir: &ArtifactDir,
     ) -> Result<u64, CleanerError> {
-        let (key, dir) = (workspace.clone(), dir.clone());
-        tokio::task::spawn_blocking(move || measure_blocking(&key, &dir))
+        let (key, place, dir) = (workspace.clone(), place.clone(), dir.clone());
+        tokio::task::spawn_blocking(move || measure_blocking(&key, &place, &dir))
             .await
             .map_err(|error| CleanerError::Measure(Box::new(Refusal::Task(error))))?
     }
@@ -354,10 +851,11 @@ impl Cleaner for FsCleaner {
     async fn remove(
         &self,
         workspace: &WorkspaceKey,
+        place: &PlaceDir,
         dir: &ArtifactDir,
     ) -> Result<(), CleanerError> {
-        let (key, dir) = (workspace.clone(), dir.clone());
-        tokio::task::spawn_blocking(move || remove_blocking(&key, &dir))
+        let (key, place, dir) = (workspace.clone(), place.clone(), dir.clone());
+        tokio::task::spawn_blocking(move || remove_blocking(&key, &place, &dir))
             .await
             .map_err(|error| CleanerError::Remove(Box::new(Refusal::Task(error))))?
     }

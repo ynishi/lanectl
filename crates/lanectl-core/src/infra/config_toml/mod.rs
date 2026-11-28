@@ -64,6 +64,12 @@
 //! # stands beside it, and, with `cachedir_tag`, only when it holds a valid
 //! # CACHEDIR.TAG. `cachedir_tag` is false when left out.
 //! artifacts = [{ dir = "target", beside = ["Cargo.toml"], cachedir_tag = true }]
+//! # Whether the time those directories were last written is taken to show that
+//! # a build ran, so that a cleaning counts it as a use of the workspace:
+//! # "trusted" or "untrusted" (the default, and what a layer that writes
+//! # `artifacts` without it gets). The built-in cargo recipe is "trusted"; gradle
+//! # and dotnet were not measured, so they are "untrusted".
+//! output_clock = "trusted"
 //!
 //! [guard]
 //! mode = "shadow"          # off | shadow | enforce; only "enforce" stops a process
@@ -83,11 +89,12 @@
 //! hold = 60                # seconds it must stay short before it is reported; 0 reports at once
 //! on_alert = [{ do = "command", argv = ["notify-send", "disk is low"] }, { do = "clean" }]
 //!
-//! [cleanup]                # build output removed from workspaces lanectl has run jobs in
+//! [cleanup]                # build output removed from workspaces lanectl has run jobs in, and from work trees under the roots
 //! mode = "dry_run"         # off | dry_run | on; with the default nothing is removed
 //! idle_after = 1800        # seconds a workspace must have gone unused (0 is allowed)
 //! max_hold = 1800          # seconds a workspace is held for a cleaning at most (at least 1)
 //! keep = ["/work/main"]    # absolute paths whose build output is never removed (none by default)
+//! roots = ["/work"]        # absolute directories to look for git work trees under (none by default)
 //!
 //! [health.memory]          # the memory available to programs
 //! below = "2GiB"
@@ -116,18 +123,38 @@
 //! `cleanup.mode` is the upper limit of what a cleaning may do: `off` does
 //! nothing, `dry_run` (the default) says what would be removed, `on` removes it;
 //! `lanectl clean --dry-run` narrows `on` to `dry_run` for one run. A
-//! cleaning looks only at workspaces lanectl has run a job in, and removes only
-//! the `artifacts` a recipe names.
+//! cleaning looks only at workspaces lanectl has run a job in and at the git
+//! work trees under `cleanup.roots`, and removes only the `artifacts` a recipe
+//! names.
+//!
+//! `cleanup.roots` lists directories whose git work trees a cleaning looks for:
+//! a work tree is a directory that directly holds an entry called `.git`
+//! (a directory, or the file a linked work tree has), found at the root itself
+//! or below it, and one nested in another (a `<repo>/trees/<name>`) too.
+//! A path must be absolute (a relative one is refused, naming `cleanup.roots`)
+//! and valid UTF-8. The list is empty by default, so nothing is looked for. It
+//! is written in the file only, because a list has no environment variable, and
+//! a settings file in a repository is never read; the layer that writes it
+//! replaces the whole list below it.
 //!
 //! `cleanup.keep` lists places whose build output is never removed. A path must
 //! be absolute (a relative one is refused, naming `cleanup.keep`) and valid
 //! UTF-8; it may be a workspace, a directory that contains workspaces, or a
-//! directory inside one (which, for now, keeps the whole workspace). A path that
-//! does not exist is not an error: it covers no workspace until it does, and
-//! one written inside a workspace keeps that workspace. The list
-//! is written in the file only, because a list has no environment variable; the
-//! layer that writes it replaces the whole list below it. `lanectl keep` and
-//! `lanectl unkeep` declare and take back keeps that are stored, beside these.
+//! directory inside one (the rest of the workspace is then cleaned around it).
+//! A path that does not exist is not an error: it covers no workspace until it
+//! does. The list is written in the file only, because a list has no
+//! environment variable; the layer that writes it replaces the whole list below
+//! it. `lanectl keep` and `lanectl unkeep` declare and take back keeps that
+//! are stored, beside these.
+//!
+//! A recipe's `output_clock` is `"trusted"` or `"untrusted"` (the default). A
+//! cleaning counts the time a trusted recipe's `artifacts` were last written as
+//! a use of the workspace (a person may build there without lanectl), and does
+//! not read the time of an untrusted one; a work tree that no job of lanectl was
+//! run in, and that has a recipe found in it that is untrusted, is then not
+//! cleaned, because nothing says it is not in use. A layer that writes a
+//! recipe's `artifacts` makes its clock `untrusted` again unless the same layer
+//! writes it.
 //!
 //! A process pattern, `{ program = [..], any_arg = [..], no_arg = [..] }`,
 //! names the programs it accepts (at least one; the name of the program, not
@@ -163,8 +190,8 @@
 //! | `LANECTL_CLEANUP_MAX_HOLD` | `cleanup.max_hold` | seconds |
 //!
 //! Lanes and recipes have structure, and so does `guard.exempt_ancestors`, the
-//! list `cleanup.keep` and the rule of each resource under `health`, so they are
-//! set in the file only. Two
+//! lists `cleanup.keep` and `cleanup.roots` and the rule of each resource under
+//! `health`, so they are set in the file only. Two
 //! more variables choose places rather than settings: `LANECTL_CONFIG` (the
 //! settings file) and `LANECTL_STATE_DIR` (the directory of the store). Any
 //! other `LANECTL_*` variable is ignored with a warning.
@@ -192,7 +219,8 @@
 //! unit that is not `KiB`, `MiB`, `GiB` or `TiB`, an `on_alert` entry whose
 //! `do` is not `command` (or `clean`, for the disk), a `clean` that has an
 //! `argv`, a command whose `argv` is empty, a `cleanup.mode` that is not
-//! `off`, `dry_run` or `on`, and an `artifacts` entry whose `dir` is not one
+//! `off`, `dry_run` or `on`, an `output_clock` that is not `trusted` or
+//! `untrusted`, and an `artifacts` entry whose `dir` is not one
 //! name or whose `beside` is empty). [`LocationError`]: neither the
 //! `LANECTL_*` variable, the XDG variable nor `HOME` places a file; set one.
 

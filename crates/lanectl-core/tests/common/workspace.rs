@@ -6,8 +6,12 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use lanectl_core::app::ports::{Located, WorkspaceError, WorkspaceInspector, WorkspaceLocation};
-use lanectl_core::domain::cleanup::{Keep, KeepPath, KeepRelation, WorkspaceGroup};
+use lanectl_core::app::ports::{
+    Located, WorkspaceError, WorkspaceFinder, WorkspaceInspector, WorkspaceLocation,
+};
+use lanectl_core::domain::cleanup::{
+    ArtifactDir, Discovery, Keep, KeepPath, KeepRelation, ScanDir, WorkspaceGroup,
+};
 use lanectl_core::domain::ids::{RecipeName, WorkspaceKey};
 use lanectl_core::domain::recipe::Recipes;
 
@@ -23,6 +27,8 @@ struct State {
     links: Vec<(PathBuf, PathBuf)>,
     unreadable: Vec<PathBuf>,
     resolve_questions: Vec<PathBuf>,
+    discovery: Discovery,
+    find_questions: Vec<(Vec<ScanDir>, Vec<ArtifactDir>)>,
 }
 
 /// The workspace inspector the use cases run on in a test.
@@ -100,6 +106,27 @@ impl ScriptedWorkspaces {
         self.0.lock().unwrap().resolve_questions.clone()
     }
 
+    /// What the walk of the roots finds: these work trees, and these
+    /// directories it could not read.
+    pub fn plant_discovery(&self, found: &[&str], unreadable: &[&str]) {
+        self.0.lock().unwrap().discovery = Discovery {
+            found: found
+                .iter()
+                .map(|raw| WorkspaceKey::new(*raw).unwrap())
+                .collect(),
+            unreadable: unreadable
+                .iter()
+                .map(|raw| ScanDir::new(*raw).unwrap())
+                .collect(),
+        };
+    }
+
+    /// What each call of `find` was asked: the roots and the directory names
+    /// to skip, in order.
+    pub fn find_questions(&self) -> Vec<(Vec<ScanDir>, Vec<ArtifactDir>)> {
+        self.0.lock().unwrap().find_questions.clone()
+    }
+
     /// The workspaces that overlap `target`, as the adapter would find them
     /// among the known ones: they are in the group of `target` when it is
     /// asked about, whatever the list of known workspaces says.
@@ -113,6 +140,19 @@ impl ScriptedWorkspaces {
             .unwrap()
             .overlaps
             .insert(WorkspaceKey::new(target).unwrap(), keys);
+    }
+}
+
+impl WorkspaceFinder for ScriptedWorkspaces {
+    fn find(
+        &self,
+        roots: &[ScanDir],
+        skip: &[ArtifactDir],
+    ) -> impl Future<Output = Discovery> + Send {
+        let mut state = self.0.lock().unwrap();
+        state.find_questions.push((roots.to_vec(), skip.to_vec()));
+        let found = state.discovery.clone();
+        std::future::ready(found)
     }
 }
 

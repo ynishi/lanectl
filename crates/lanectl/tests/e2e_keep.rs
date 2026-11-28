@@ -259,7 +259,7 @@ fn another_owners_keep_still_stands_after_one_is_taken_back_and_unkeep_says_so()
 }
 
 #[test]
-fn a_keep_on_a_directory_inside_the_workspace_keeps_the_whole_workspace() {
+fn a_keep_inside_an_output_directory_leaves_that_output_alone() {
     let sandbox = sandbox_with("");
     let project = project_with_a_job(&sandbox);
     let inner = project.join("target").join("release");
@@ -270,7 +270,9 @@ fn a_keep_on_a_directory_inside_the_workspace_keeps_the_whole_workspace() {
 
     assert_eq!(cleaned.code, 0, "{cleaned:?}");
     assert!(
-        cleaned.stdout.contains("asked to keep"),
+        cleaned
+            .stdout
+            .contains("kept target (cargo): a keep, or another workspace, is inside it"),
         "{}",
         cleaned.stdout
     );

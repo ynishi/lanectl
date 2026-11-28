@@ -1,0 +1,76 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "df6b1f106f22a23aa3c55284ebd1576536a8dd59",
+      "hash": "sha256:21f805e642c845f4094acad1ef6c6bab0773190402be67ad966eb582770d77f8",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/guard/busy.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "fb9d9e1e2c370407bdfd225262acef15dde0e257",
+      "hash": "sha256:846d7c68e3b52be7933beb4966f3a85788ca7eedff3214fa3499e93e74cd4297",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/queue/cleaning.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "114c79d4c2ebcc3925a1f82f587c96a0f45aa30d",
+      "hash": "sha256:28bf218ae416fe879ddc42e5ed45985d0ba2c7c399195b46cef7b67e5917251c",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/cleaner_fs.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "42fc19ed57b756abc3c9f71f1fa4708a0d333d46",
+      "hash": "sha256:ef65043d48b3a5be9400ee5d36d96d8d1494d10ca17e3c732803d8f4be589472",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_clean.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "ef9f33c0d42d7a8bd06768723a5e830216b6242b",
+      "hash": "sha256:6f677ec81b2b28fed1a530dcc5a142d3ec155e8e276901f1755567c97e86d49a",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_clean.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1795892408680,
+  "expires": null,
+  "frame": [
+    {
+      "address": "aa781b94e4403db37e640c883680e657b46172ae",
+      "hash": "sha256:bd7eab8a841cae917f39576a212020d729820bad965c149c49f16f907490db66",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "11"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a2203f-20ff-7225-8574-e311c055ca05"
+    }
+  ],
+  "id": "01a22387-7225-7362-bf1e-d7fbeedb7f71",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved again on 2026-11-29 after the change was checked: cleaner_fs.rs and usecase_clean.rs were changed only in shape (the place argument of the cleaner, the place field of what was removed or kept) and cleaner_fs.rs gained two tests for a tag and a directory that cannot be read; no assertion was weakened. What V-11 checks is unchanged.",
+  "revision": "4431f138bba1d9f4ef647acadf068d005328be72",
+  "seen": "sha256:966c63cc24dac53477b3dc3d06a4f8534c4158881d5f67fc34d4153bdc8f13bc",
+  "seen_address": "693721eb245de8a977c70f4fd3b185dfd12f09cc",
+  "subject": "01a2203f-20ff-7225-8574-e3165b49f1fa",
+  "v": 1,
+  "verb": "approve"
+}

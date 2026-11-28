@@ -22,8 +22,8 @@
 //!   [`HealthKey::key`], [`CleanupKey::key`] or a builder of this module. The
 //!   rules of the health check have structure and are set in the settings file
 //!   only; the one scalar under `health` can also be set by the environment, and
-//!   so can every scalar key under `cleanup` (`cleanup.keep` is a list, so it
-//!   is set in the settings file only).
+//!   so can every scalar key under `cleanup` (`cleanup.keep` and `cleanup.roots`
+//!   are lists, so they are set in the settings file only).
 //! - [`TimingKey::ALL`] lists every field of [`Timing`] once, in field order.
 
 use core::fmt::Display;
@@ -207,11 +207,19 @@ pub enum CleanupKey {
     MaxHold,
     /// The places whose build output is never removed.
     Keep,
+    /// The directories whose work trees a cleaning looks for.
+    Roots,
 }
 
 impl CleanupKey {
     /// Every key under `cleanup`.
-    pub const ALL: [Self; 4] = [Self::Mode, Self::IdleAfter, Self::MaxHold, Self::Keep];
+    pub const ALL: [Self; 5] = [
+        Self::Mode,
+        Self::IdleAfter,
+        Self::MaxHold,
+        Self::Keep,
+        Self::Roots,
+    ];
 
     /// The key as the user sees it, such as `cleanup.mode`.
     pub const fn key(self) -> &'static str {
@@ -220,15 +228,16 @@ impl CleanupKey {
             Self::IdleAfter => "cleanup.idle_after",
             Self::MaxHold => "cleanup.max_hold",
             Self::Keep => "cleanup.keep",
+            Self::Roots => "cleanup.roots",
         }
     }
 
     /// Whether the environment can set the key: only the keys that hold one
-    /// scalar can, and `cleanup.keep` is a list.
+    /// scalar can, and `cleanup.keep` and `cleanup.roots` are lists.
     pub const fn in_environment(self) -> bool {
         match self {
             Self::Mode | Self::IdleAfter | Self::MaxHold => true,
-            Self::Keep => false,
+            Self::Keep | Self::Roots => false,
         }
     }
 }
@@ -359,6 +368,12 @@ pub fn recipe_daemons(name: impl Display) -> String {
 /// The key of a recipe's output directories.
 pub fn recipe_artifacts(name: impl Display) -> String {
     format!("{}.artifacts", recipe(name))
+}
+
+/// The key of whether the time a recipe's output directories were last
+/// written is trusted to show a build.
+pub fn recipe_output_clock(name: impl Display) -> String {
+    format!("{}.output_clock", recipe(name))
 }
 
 /// The key of one environment variable of a recipe.

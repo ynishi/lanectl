@@ -14,16 +14,16 @@
 //!   `lanes.<lane>.kind`, `lanes.<lane>.capacity.<class>`,
 //!   `recipes.<recipe>.detect`, `recipes.<recipe>.class`,
 //!   `recipes.<recipe>.heavy`, `recipes.<recipe>.daemons`,
-//!   `recipes.<recipe>.artifacts`,
+//!   `recipes.<recipe>.artifacts`, `recipes.<recipe>.output_clock`,
 //!   `recipes.<recipe>.env.<VARIABLE>`, `guard.mode`, `guard.confirm_after`,
 //!   `guard.stop_grace`, `guard.exempt_ancestors`, `cleanup.mode`, `cleanup.idle_after`,
-//!   `cleanup.max_hold`, `cleanup.keep`, `health.repeat_after` and, for each resource with
+//!   `cleanup.max_hold`, `cleanup.keep`, `cleanup.roots`, `health.repeat_after` and, for each resource with
 //!   a rule, `health.<disk|memory|swap>.<field>` (see [`key`](super::key)).
 
 use std::path::PathBuf;
 
 use super::Layer;
-use crate::domain::cleanup::{ArtifactRule, CleanMode};
+use crate::domain::cleanup::{ArtifactRule, CleanMode, OutputClock};
 use crate::domain::guard::{GuardMode, ProcessPattern};
 use crate::domain::health::{Bytes, DiskReaction};
 use crate::domain::ids::ResourceClass;
@@ -66,6 +66,8 @@ pub enum ConfigValue {
     CleanMode(CleanMode),
     /// The directories a recipe's build writes output to.
     Artifacts(Vec<ArtifactRule>),
+    /// Whether the time of a recipe's output directories shows a build.
+    OutputClock(OutputClock),
 }
 
 /// One effective setting with the layer it came from.

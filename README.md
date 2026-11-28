@@ -38,9 +38,16 @@ lanectl unkeep /work/main
 ```
 
 `clean` never touches a kept workspace, and a keep on a directory inside a
-workspace keeps the whole workspace. `lanectl status` lists the keeps in force,
-and `cleanup.keep` in the settings file names directories that are always
-kept.
+workspace keeps that directory while the rest of the workspace is cleaned around
+it. `lanectl status` lists the keeps in force, and `cleanup.keep` in the
+settings file names directories that are always kept.
+
+By default `clean` looks only at workspaces lanectl has run a job in. Name the
+directories that hold your git work trees in `cleanup.roots` (for example
+`roots = ["/work"]` under `[cleanup]`) and it finds the work trees there too,
+including ones nested in another; a work tree no job was run in is cleaned only
+when the build system found in it has a trusted output time (`output_clock`, on
+by default for Cargo), because nothing else says it is not in use.
 
 ### Run it always
 

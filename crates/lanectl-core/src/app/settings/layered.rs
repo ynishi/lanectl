@@ -26,6 +26,7 @@ use super::{
     ConfigValue, GuardSettings, Layer, PartialSettings, SettingEntry, Settings, SettingsError,
     Sourced, SourcedSettings, Timing,
 };
+use crate::domain::cleanup::OutputClock;
 use crate::domain::guard::{GuardMode, ProcessPattern};
 use crate::domain::ids::{EnvName, LaneName, RecipeName, ResourceClass};
 use crate::domain::job::Priority;
@@ -69,6 +70,11 @@ impl Stack<'_> {
 
     pub(super) fn partials(&self) -> impl Iterator<Item = &PartialSettings> {
         self.0.iter().map(|(_, partial)| *partial)
+    }
+
+    /// Each layer with what it wrote, weakest first.
+    pub(super) fn layers(&self) -> impl Iterator<Item = (Layer, &PartialSettings)> {
+        self.0.iter().map(|(layer, partial)| (*layer, *partial))
     }
 }
 
@@ -469,10 +475,49 @@ fn merge_recipe(
         ConfigValue::Artifacts(artifacts_value.clone()),
         artifacts.layer,
     );
+    let clock = merge_output_clock(stack, base, name);
+    add(
+        entries,
+        key::recipe_output_clock(name),
+        ConfigValue::OutputClock(clock.value),
+        clock.layer,
+    );
     let recipe = Recipe::new(name.clone(), detect_value, class_value, env);
     Ok(recipe
         .with_patterns(heavy, daemons)
-        .with_artifacts(artifacts_value))
+        .with_artifacts(artifacts_value)
+        .with_output_clock(clock.value))
+}
+
+/// The clock of a recipe's `artifacts`: it belongs to them, so a layer that
+/// writes the `artifacts` of the recipe sets the clock too, to what it says
+/// or, when it says nothing, to [`OutputClock::Untrusted`], and a layer that
+/// writes only the clock sets only that. Without a layer that writes either, it
+/// is the built-in recipe's, or `Untrusted` for a recipe of the user's own.
+fn merge_output_clock(
+    stack: &Stack<'_>,
+    base: Option<&Recipe>,
+    name: &RecipeName,
+) -> Sourced<OutputClock> {
+    let start = Sourced {
+        value: base.map_or(OutputClock::Untrusted, Recipe::output_clock),
+        layer: Layer::Default,
+    };
+    stack.layers().fold(start, |picked, (layer, partial)| {
+        let written = partial.recipes.get(name);
+        let artifacts = written.is_some_and(|recipe| recipe.artifacts.is_some());
+        match written.and_then(|recipe| recipe.output_clock) {
+            Some(clock) => Sourced {
+                value: clock,
+                layer,
+            },
+            None if artifacts => Sourced {
+                value: OutputClock::Untrusted,
+                layer,
+            },
+            None => picked,
+        }
+    })
 }
 
 /// One list of process patterns of a recipe: the whole list of the last layer

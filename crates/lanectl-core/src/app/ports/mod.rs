@@ -15,7 +15,9 @@
 //!            ──> Runner / RunningChild   the command a `run` starts
 //!            ──> Signals              signals lanectl receives
 //!            ──> WorkspaceInspector   where a command runs, which recipes fit, which workspaces overlap
-//!            ──> Cleaner              the build output of a workspace: look, measure, remove
+//!            ──> Cleaner              the build output of a workspace: where it is, look, measure, remove
+//!            ──> WorkspaceFinder      the work trees under the directories the user named
+//!            ──> OutputClockReader    when the build output of a workspace was last written
 //!            ──> ServiceManager       registers the daemon with launchd or systemd, as a plan that can be printed
 //!            ··> later                traits for stages that come after the first
 //! ```
@@ -44,8 +46,10 @@
 
 mod cleaner;
 mod clock;
+mod finder;
 mod ids;
 mod later;
+mod output_clock;
 mod probe;
 mod process;
 mod runner;
@@ -57,8 +61,10 @@ mod workspace;
 
 pub use cleaner::{Cleaner, CleanerError};
 pub use clock::Clock;
+pub use finder::WorkspaceFinder;
 pub use ids::IdSource;
 pub use later::{HarnessEvents, Notifier, RemoteLane};
+pub use output_clock::OutputClockReader;
 pub use probe::{Probe, ProbeError};
 pub use process::{IdentifyError, ListError, ProcessTable};
 pub use runner::{Runner, RunnerError, RunningChild};

@@ -1,0 +1,100 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "5e3304243505a9e296abc5182e9e2abff8a040be",
+      "hash": "sha256:8b77ff4de4ef696af0facae131b6d2667b544949b3fb85a416e4d6ce525ce276",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/keep_relation_fs.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "f0f5d9361911256093e07af26957ba7f8bfe0e12",
+      "hash": "sha256:5f9515cb5720f50c8ac3ae110360a732e95bc597c87dee193580b20749d252b7",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/output_clock_fs.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "46d235c17be71a7bf7277160e6307d388bf21fa9",
+      "hash": "sha256:693a1ee4f924d3ee9a943f145cf84bb08e0bc9aa77d3b09729018499fcf99b46",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/places_fs.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "7e76671ec77bd3e7671c62dd80c57ca6c4cc03ad",
+      "hash": "sha256:42516e12165680d7aaf972ba2489e9aac23b5609aeb948bf5d6977aa9b81f0cf",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_clean_roots.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "4a0a03e154f0aefab24c5dd534498f10201994e2",
+      "hash": "sha256:c430037a8f49c518c09f74c04e1e824e8ede8f704c8fb368b393d547919dd44e",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_keep.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "5665d6d9824e14b8434158fbd1f577f72fa249b3",
+      "hash": "sha256:9f62401cc73ab92cef2f9114fee6c7e464f8dd47ce20da8508aaf6396a3bc1cd",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/workspace_find_fs.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "420880e2d4f2b9aae5f01f5b0baff623fd4d1f5b",
+      "hash": "sha256:0d76c8f7b0316ff9003d2802bcbc2876c527f34e88a30c4f3fb8b33f8cd2640c",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_clean_roots.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "4b2448cefea75250d38bff4e5e134fe7c3b65ade",
+      "hash": "sha256:d15fc668fd2ffd34fcdf1d89f3de80c524054dbba84ccf595caa36f79746b183",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_keep.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1795892409000,
+  "expires": null,
+  "frame": [
+    {
+      "address": "b5093027c48144cc2b8374b0d178ad59966a76d3",
+      "hash": "sha256:ae0765e71e418202c83f2971593ed1ebb363e7fc39926263444ce5012dd7c86f",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "12"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a2233e-25bc-726d-b623-291af8341d2a"
+    }
+  ],
+  "id": "01a22387-737d-73d8-bfe9-fba57b015b11",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved again on 2026-11-29 after the change was checked: the document now names the tests of the second step (found work trees, the time of the output, nested places, boundaries) beside those of the keep, and two tests of the keep were rewritten for the behaviour DEC-12 now states, a keep inside a workspace is gone around.",
+  "revision": "4431f138bba1d9f4ef647acadf068d005328be72",
+  "seen": "sha256:97843e6cb1825a55875618dc3558d86d8d686eec34257aac4a08e9f670022189",
+  "seen_address": "c83a21a0ff67928852d396d21ab4c1c270d7add1",
+  "subject": "01a2233e-25bc-726d-b623-291b8e60ec3e",
+  "v": 1,
+  "verb": "approve"
+}

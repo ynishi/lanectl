@@ -115,8 +115,8 @@ use super::context::App;
 use super::error::DaemonError;
 use super::own::Own;
 use super::ports::{
-    Cleaner, Clock, Probe, ProcessStopper, ProcessTable, Runner, Signals, Store, StoreError,
-    WorkspaceInspector,
+    Cleaner, Clock, OutputClockReader, Probe, ProcessStopper, ProcessTable, Runner, Signals, Store,
+    StoreError, WorkspaceFinder, WorkspaceInspector,
 };
 use super::reclaim::Scope;
 use crate::domain::health::{ReactionOrder, SkipReason};
@@ -148,9 +148,9 @@ where
     P: ProcessTable,
     R: Runner,
     G: Signals,
-    W: WorkspaceInspector,
+    W: WorkspaceInspector + WorkspaceFinder,
     H: Probe,
-    L: Cleaner,
+    L: Cleaner + OutputClockReader,
     K: ProcessStopper,
 {
     /// Runs the daemon until the first signal: records that it started, frees

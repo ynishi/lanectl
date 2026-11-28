@@ -371,19 +371,21 @@ async fn a_keep_that_covers_is_reported_and_not_written_to_the_record() {
 }
 
 #[tokio::test]
-async fn a_keep_inside_the_workspace_keeps_the_whole_workspace_for_now() {
+async fn a_keep_inside_the_workspace_is_gone_around_and_the_rest_is_cleaned() {
     let h = harness(CleanMode::On);
     ran_in(&h, A, 4001).await;
     rest(&h, 1);
     h.cleaner.plant_output(A, "cargo", "target", 10);
-    let keep = declare(&h, INNER, "alpha").await;
+    declare(&h, INNER, "alpha").await;
     h.workspaces
         .plant_keep_relation(A, INNER, KeepRelation::Inside);
 
     let report = h.app.clean(everywhere(false)).await.unwrap();
 
-    assert_eq!(report_of(&report, A).kept, [declared_reason(&keep)]);
-    assert!(h.cleaner.removal_calls().is_empty());
+    // The keep no longer protects the whole workspace: it is a boundary, and
+    // the output that does not hold it is removed.
+    assert!(report_of(&report, A).kept.is_empty());
+    assert_eq!(h.cleaner.removed(), [(A.to_owned(), "target".to_owned())]);
 }
 
 #[tokio::test]

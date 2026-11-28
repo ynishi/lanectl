@@ -1,0 +1,34 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1795892407601,
+  "expires": null,
+  "frame": [
+    {
+      "address": "369635d63933df44aaf06ebb7db25cb64eef79e3",
+      "hash": "sha256:fb193fd07d3df65c71fbf30b67e6ceebc606ac0d0f64085acf9d14bd323e3b0b",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "5"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a21b0b-f811-77f4-9552-7b637497218f"
+    }
+  ],
+  "id": "01a22387-6e01-757c-952f-0e8f9c775ba6",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved again on 2026-11-29 after the change was checked: one paragraph says that a recipe states whether the time its output was written can be trusted to show a build, that only the built-in Cargo recipe is trusted because that was measured, and that a layer rewriting the output directories must restate it. What a recipe is otherwise is unchanged.",
+  "revision": "4431f138bba1d9f4ef647acadf068d005328be72",
+  "seen": "sha256:13e7508e83a84a1b7cc6110368511fb46e0ba298232eab0f2e7039e44b0b0de7",
+  "seen_address": "e8fbb91c40cee2f52699f3cfbd951c0abc4bd7cc",
+  "subject": "01a21c0d-8844-777d-ae4c-595e5527ebad",
+  "v": 1,
+  "verb": "approve"
+}

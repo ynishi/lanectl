@@ -43,6 +43,15 @@
 //!   recipes name only what a build regenerates: `target` of Cargo, `build` and
 //!   `.gradle` of Gradle, `bin` and `obj` of .NET. Node names none, so
 //!   `node_modules` is never removed.
+//! - The `output_clock` belongs to the `artifacts`: it says whether the time
+//!   those directories were last written is taken to show that a build ran
+//!   (a cleaning then counts it as a use of the workspace). It is
+//!   [`Untrusted`](OutputClock::Untrusted) unless a layer says otherwise, and a
+//!   layer that replaces the `artifacts` of a recipe replaces the clock with
+//!   it. Only the built-in recipe whose output was measured to show a rebuild
+//!   is trusted: Cargo (the measurement is in the file system reader of the
+//!   output time, `output_clock_fs`). Gradle and .NET were not measured and
+//!   stay untrusted.
 //!
 //! # Errors
 //!
@@ -55,7 +64,7 @@ use std::collections::BTreeMap;
 
 use thiserror::Error;
 
-use super::cleanup::ArtifactRule;
+use super::cleanup::{ArtifactRule, OutputClock};
 use super::guard::ProcessPattern;
 use super::ids::{EnvName, RecipeName, ResourceClass};
 
@@ -69,6 +78,7 @@ pub struct Recipe {
     heavy: Vec<ProcessPattern>,
     daemons: Vec<ProcessPattern>,
     artifacts: Vec<ArtifactRule>,
+    output_clock: OutputClock,
 }
 
 impl Recipe {
@@ -90,6 +100,7 @@ impl Recipe {
             heavy: Vec::new(),
             daemons: Vec::new(),
             artifacts: Vec::new(),
+            output_clock: OutputClock::default(),
         }
     }
 
@@ -111,6 +122,15 @@ impl Recipe {
     #[must_use]
     pub fn with_artifacts(mut self, artifacts: Vec<ArtifactRule>) -> Self {
         self.artifacts = artifacts;
+        self
+    }
+
+    /// This recipe with the word on whether the time its output directories
+    /// were last written shows that a build ran, replacing the one it had
+    /// ([`OutputClock::Untrusted`] when none was given).
+    #[must_use]
+    pub fn with_output_clock(mut self, output_clock: OutputClock) -> Self {
+        self.output_clock = output_clock;
         self
     }
 
@@ -152,6 +172,13 @@ impl Recipe {
     /// in a workspace is ever removed.
     pub fn artifacts(&self) -> &[ArtifactRule] {
         &self.artifacts
+    }
+
+    /// Whether the time the [`artifacts`](Self::artifacts) were last written
+    /// is taken to show that a build ran: the clock of those directories. It
+    /// belongs to them, not to the recipe as a whole.
+    pub fn output_clock(&self) -> OutputClock {
+        self.output_clock
     }
 }
 
@@ -318,8 +345,21 @@ fn builtin_recipe(name: &str, markers: &[&str]) -> Option<Recipe> {
     Some(
         recipe
             .with_patterns(heavy, daemons)
-            .with_artifacts(builtin_artifacts(name)),
+            .with_artifacts(builtin_artifacts(name))
+            .with_output_clock(builtin_clock(name)),
     )
+}
+
+/// Whether the time a built-in recipe's output was last written is trusted to
+/// show a build: only for Cargo, whose `target` was measured to show every
+/// build, check and test run down to two levels below it (the measurement and
+/// the rule are in the file system reader of the output time). Gradle and .NET
+/// were not measured.
+fn builtin_clock(name: &str) -> OutputClock {
+    match name {
+        "cargo" => OutputClock::Trusted,
+        _ => OutputClock::Untrusted,
+    }
 }
 
 /// A rule from words, or `None` for a rule the domain refuses, which no
@@ -824,6 +864,23 @@ mod tests {
         let rule = ArtifactRule::new("out", vec!["a.marker".to_owned()], false).unwrap();
         let given = bare.with_artifacts(vec![rule.clone()]);
         assert_eq!(given.artifacts(), [rule]);
+    }
+
+    #[test]
+    fn only_cargo_trusts_the_time_of_its_output_and_a_recipe_made_by_new_does_not() {
+        let builtin = Recipes::builtin();
+        for recipe in builtin.iter() {
+            let expected = if recipe.name().as_str() == "cargo" {
+                OutputClock::Trusted
+            } else {
+                OutputClock::Untrusted
+            };
+            assert_eq!(recipe.output_clock(), expected, "{}", recipe.name());
+        }
+        let bare = recipe("a", "build", &[]);
+        assert_eq!(bare.output_clock(), OutputClock::Untrusted);
+        let trusted = bare.with_output_clock(OutputClock::Trusted);
+        assert_eq!(trusted.output_clock(), OutputClock::Trusted);
     }
 
     #[test]

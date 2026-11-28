@@ -8,7 +8,7 @@ use super::test_fixtures::{at, every_job, opened, raw};
 use super::watch_row;
 use crate::app::ports::{Store, StoreError};
 use crate::domain::cleanup::{
-    ArtifactDir, KeepReason, Kept, Removed, SkipReason, WorkspaceGroup, WorkspaceUse,
+    ArtifactDir, KeepReason, Kept, PlaceDir, Removed, SkipReason, WorkspaceGroup, WorkspaceUse,
 };
 use crate::domain::health::{Bytes, GaugeKind};
 use crate::domain::ids::{OwnerName, RecipeName, WorkspaceKey};
@@ -248,11 +248,13 @@ async fn a_store_with_no_jobs_has_no_workspace_in_use() {
 }
 
 fn cleanup_events() -> Vec<WatchEvent> {
-    let removed = |dir: &str, bytes: u64| Removed {
+    let removed_at = |place: &str, dir: &str, bytes: u64| Removed {
         recipe: RecipeName::new("cargo").unwrap(),
+        place: PlaceDir::new(place).unwrap(),
         dir: ArtifactDir::new(dir).unwrap(),
         bytes: Bytes::new(bytes),
     };
+    let removed = |dir: &str, bytes: u64| removed_at("", dir, bytes);
     let directory = |dir: &str| ArtifactDir::new(dir).unwrap();
     let recipe = || RecipeName::new("gradle").unwrap();
     let workspace = || key("/w/a");
@@ -260,7 +262,11 @@ fn cleanup_events() -> Vec<WatchEvent> {
         WatchEvent::ArtifactsPurged {
             at: at(1),
             workspace: workspace(),
-            removed: vec![removed("target", 1_000_000), removed("build", 7)],
+            removed: vec![
+                removed("target", 1_000_000),
+                removed("build", 7),
+                removed_at("crates/a", "target", 9),
+            ],
             dry_run: false,
         },
         WatchEvent::ArtifactsPurged {
@@ -289,6 +295,7 @@ fn cleanup_events() -> Vec<WatchEvent> {
             workspace: workspace(),
             reason: Kept::Directory {
                 recipe: recipe(),
+                place: PlaceDir::root(),
                 dir: directory(".gradle"),
                 why: SkipReason::Redirected,
             },
@@ -298,8 +305,14 @@ fn cleanup_events() -> Vec<WatchEvent> {
             workspace: workspace(),
             reason: Kept::Failed {
                 recipe: recipe(),
+                place: PlaceDir::new("services/api").unwrap(),
                 dir: directory("build"),
             },
+        },
+        WatchEvent::ArtifactKept {
+            at: at(9),
+            workspace: workspace(),
+            reason: Kept::Workspace(KeepReason::ActivityUnknown),
         },
         WatchEvent::ReactionAbandoned {
             at: at(8),

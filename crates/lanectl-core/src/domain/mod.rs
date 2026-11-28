@@ -49,17 +49,19 @@
 //!   (health).
 //! - Only the output directories a recipe names are removed, only beside their
 //!   marker, only when they are plain directories on the workspace's own
-//!   volume (with a valid tag when the recipe asks for one), and never the
-//!   workspace itself (cleanup).
-//! - A workspace that a keep covers, or that has a keep inside it, is not
-//!   cleaned, and a workspace is not cleaned when whether a keep covers it
-//!   cannot be told. A keep that has expired is as if it were not there
-//!   (cleanup).
-//! - A workspace is cleaned only when it has been idle for a set time and no
-//!   process that may write is inside it or an overlapping workspace, and it is
-//!   held in the queue while it is cleaned: no job for it, or for one that
-//!   overlaps it, is given a slot, and the hold ends when its holder is gone or
-//!   at its time limit (queue, cleanup).
+//!   volume (with a valid tag when the recipe asks for one) that hold no
+//!   boundary, and never the workspace itself (cleanup).
+//! - A workspace that a keep covers is not cleaned, and a workspace is not
+//!   cleaned when whether a keep covers it cannot be told. A keep inside a
+//!   workspace, and another workspace inside it, are boundaries the rest of the
+//!   workspace is cleaned around. A keep that has expired is as if it were not
+//!   there (cleanup).
+//! - A workspace is cleaned only when it has been idle for a set time (by its
+//!   jobs and, for a recipe whose output time is trusted, by when its output
+//!   was last written) and no process that may write is inside it or an
+//!   overlapping workspace, and it is held in the queue while it is cleaned: no
+//!   job for it, or for one that overlaps it, is given a slot, and the hold ends
+//!   when its holder is gone or at its time limit (queue, cleanup).
 //!
 //! # Where each decision lives
 //!

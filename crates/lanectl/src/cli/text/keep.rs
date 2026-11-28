@@ -13,6 +13,11 @@
 //!   clean   kept: <owner> asked to keep <path> (until <time>)
 //!           kept: could not tell whether the keep on <path> (<owner>) covers it
 //!                 (<owner> is `cleanup.keep` for a line of the settings)
+//!           (a keep inside a workspace is no reason to keep the workspace: the
+//!            rest of it is cleaned, and the directory that holds the keep is
+//!            reported as `kept <dir> (<recipe>): .. inside it ..`)
+//!           kept: no job of lanectl is known in it, and the time its output was written is not trusted ..
+//!           kept: when it was last used could not be told ..
 //! ```
 //!
 //! # Invariants
@@ -32,7 +37,7 @@
 //!   declared keep. The names of the settings in these words come from
 //!   [`CleanupKey`], not from text written here.
 
-use lanectl::app::settings::key::CleanupKey;
+use lanectl::app::settings::key::{self, CleanupKey};
 use lanectl::app::{UnkeepReport, WorkspaceReport};
 use lanectl::domain::cleanup::{
     CleanMode, Declaration, DeclaredKeep, Keep, KeepLookup, KeepReason, KeepRef,
@@ -138,6 +143,14 @@ pub(super) fn reason_text(reason: &KeepReason, report: &WorkspaceReport) -> Stri
                 format!("whether the keep {id} covers it could not be told")
             }
         },
+        KeepReason::ActivityUnknown => {
+            "when it was last used could not be told (a directory of it, or the time of its output, could not be read)"
+                .to_owned()
+        }
+        KeepReason::NotTracked => format!(
+            "no job of lanectl is known in it, and the time its output was written is not trusted to show a build ({})",
+            key::recipe_output_clock("<recipe>")
+        ),
         KeepReason::RecentlyUsed => {
             format!("used less than {} ago", CleanupKey::IdleAfter.key())
         }

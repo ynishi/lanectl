@@ -62,7 +62,12 @@
 //!   remove; `cleanup.idle_after` (30 minutes, may be zero) and
 //!   `cleanup.max_hold` (30 minutes, longer than zero) are lengths of time. The
 //!   directories a recipe removes are its `artifacts`, replaced as a whole by
-//!   the layer that writes them.
+//!   the layer that writes them, and whether the time they were last written
+//!   shows a build is the recipe's `output_clock`, which is `untrusted` unless a
+//!   layer writes it (the built-in Cargo recipe's is `trusted`): a layer that
+//!   writes a recipe's `artifacts` without an `output_clock` makes it
+//!   `untrusted` again. `cleanup.roots`, the directories a cleaning looks for
+//!   work trees under, is empty unless written, and its paths are absolute.
 //!
 //! # Errors
 //!

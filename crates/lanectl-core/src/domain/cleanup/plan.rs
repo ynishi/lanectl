@@ -1,13 +1,18 @@
-//! Whether a workspace is a candidate for cleaning now (rules R-C1, R-C5 and
-//! R-C8).
+//! Whether a workspace is a candidate for cleaning now (rules R-C1, R-C5, R-C8
+//! and R-U2 to R-U3).
 //!
 //! ```text
-//!   plan(use, now, idle_after, scope, Inspection)
+//!   plan(target, now, idle_after, scope, Inspection)
 //!        Inspection::Skipped (the mode does not inspect)   ──> Keep(ModeOff)
 //!        Inspection::Done(Findings { keep, volume, busy }):
-//!        a keep covers it, or is inside it         ──> Keep(Declared(ref))
+//!        a keep covers it                          ──> Keep(Declared(ref))
 //!        whether a keep does cannot be told        ──> Keep(KeepUnknown(ref))
-//!        used less than idle_after ago             ──> Keep(RecentlyUsed)
+//!        (a keep inside it is a boundary, not a reason: the cleaning goes around it)
+//!        target.activity.last()
+//!             Unknown                              ──> Keep(ActivityUnknown)
+//!             NotTracked                           ──> Keep(NotTracked)
+//!             Nothing                              ──> Nothing
+//!             At(t), used less than idle_after ago ──> Keep(RecentlyUsed)
 //!        scope over a volume, workspace elsewhere  ──> Keep(OtherVolume)
 //!        scope over a volume, answer not known     ──> Keep(VolumeUnknown)
 //!        a process may be writing there            ──> Keep(Busy)
@@ -18,9 +23,10 @@
 //! # Invariants
 //!
 //! - [`plan`] is the one place that decides it. The use case calls it before it
-//!   holds a workspace and again, with a fresh [`Busy`] and the keeps read
-//!   again, right before it removes anything, and matches on what it returns
-//!   both times; it does not look at the keeps, the time, the volume or the
+//!   holds a workspace and again, with a fresh [`Busy`], the keeps and the
+//!   activity (the job time and the time the output was written) read again,
+//!   right before it removes anything, and matches on what it returns both
+//!   times; it does not look at the keeps, the time, the volume or the
 //!   processes itself.
 //! - The first reason that applies is the one given, in the order above, so
 //!   nothing is looked at for a workspace the mode, a keep or the time already
@@ -39,12 +45,18 @@
 //!   [`KeepReason::ModeOff`].
 //! - A keep that could not be told is [`KeepAnswer::Unknown`], which names the
 //!   keep, and the workspace is kept as [`KeepReason::KeepUnknown`] with it.
-//! - A keep inside the workspace keeps the whole workspace, the same as one
-//!   that covers it ([`KeepAnswer::Inside`] gives `Declared` with the first
-//!   keep). This is the rule until the output of the rest of a workspace can
-//!   be cleaned around a keep that is inside it: until then a keep that a
-//!   person declared is never quietly ignored, and the path of the keep is
-//!   carried in the answer so that the later rule has what it needs.
+//! - A keep inside the workspace does not keep the workspace
+//!   ([`KeepAnswer::Inside`] goes on): the keep is a boundary
+//!   ([`Boundaries`](super::Boundaries)), and what is cleaned of the rest of the
+//!   workspace goes around it. A keep that covers the workspace keeps all of it.
+//! - The last use is [`Activity::last`](super::Activity::last), which only
+//!   this function calls, and this function only matches on the
+//!   [`LastUse`] it gives: a clue that could not be read is
+//!   [`KeepReason::ActivityUnknown`], no clue at all is
+//!   [`KeepReason::NotTracked`], and a workspace with no job and no output is
+//!   [`Plan::Nothing`]: it is not reported and not recorded, because there is
+//!   nothing to say of it. The volume is not asked for a workspace the time
+//!   rules out.
 //! - The volume finding ([`VolumeFinding`]) matters only for a scope over a
 //!   volume; for [`CleanScope::All`] it is not read, whichever it is. Where the
 //!   scope is over a volume and the finding is not an answer
@@ -53,20 +65,9 @@
 //! - A workspace used exactly `idle_after` ago is idle: the limit is the first
 //!   moment it is long enough.
 
-use super::{CleanScope, KeepAnswer, KeepRef};
+use super::{CleanScope, CleanTarget, KeepAnswer, KeepRef, LastUse};
 use crate::domain::guard::Busy;
-use crate::domain::ids::WorkspaceKey;
 use crate::domain::time::{Span, Timestamp};
-
-/// When a workspace was last used: the newest time of any job recorded in it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorkspaceUse {
-    /// The workspace.
-    pub workspace: WorkspaceKey,
-    /// The newest time any job in it was queued, seen waiting, started or
-    /// ended.
-    pub last_used: Timestamp,
-}
 
 /// Whether a workspace is on the volume a disk shortage is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,11 +89,18 @@ pub enum VolumeAnswer {
 pub enum KeepReason {
     /// Cleaning is turned off.
     ModeOff,
-    /// A keep covers the workspace, or is inside it.
+    /// A keep covers the workspace.
     Declared(KeepRef),
     /// Whether a keep covers the workspace could not be told, because the path
     /// of this keep could not be read.
     KeepUnknown(KeepRef),
+    /// When the workspace was last used could not be told: a clue (the time its
+    /// output was written, or the places it is read from) could not be read.
+    ActivityUnknown,
+    /// No job of lanectl is known in the workspace and the time its output was
+    /// written is not trusted to show a build, so nothing says whether it is in
+    /// use.
+    NotTracked,
     /// It was used less than `cleanup.idle_after` ago.
     RecentlyUsed,
     /// A disk shortage on a volume asked, and the workspace is on another.
@@ -113,6 +121,9 @@ pub enum Plan {
     Candidate,
     /// It is left alone, for this reason.
     Keep(KeepReason),
+    /// There is nothing to clean in it and nothing to say of it: it is neither
+    /// reported nor recorded.
+    Nothing,
 }
 
 /// What was found out about the volume of a workspace.
@@ -147,9 +158,9 @@ pub enum Inspection<'a> {
     Done(Findings<'a>),
 }
 
-/// Decides whether `use_` is a candidate for cleaning at `now`.
+/// Decides whether `target` is a candidate for cleaning at `now`.
 pub fn plan(
-    use_: &WorkspaceUse,
+    target: &CleanTarget,
     now: Timestamp,
     idle_after: Span,
     scope: &CleanScope,
@@ -162,16 +173,18 @@ pub fn plan(
         KeepAnswer::Covers(keep) => {
             return Plan::Keep(KeepReason::Declared(keep.clone()));
         }
-        KeepAnswer::Inside(keeps) => {
-            if let Some(first) = keeps.first() {
-                return Plan::Keep(KeepReason::Declared(first.reference()));
+        KeepAnswer::Unknown(keep) => return Plan::Keep(KeepReason::KeepUnknown(keep.clone())),
+        KeepAnswer::Inside(_) | KeepAnswer::NotCovered => {}
+    }
+    match target.activity.last() {
+        LastUse::Unknown => return Plan::Keep(KeepReason::ActivityUnknown),
+        LastUse::NotTracked => return Plan::Keep(KeepReason::NotTracked),
+        LastUse::Nothing => return Plan::Nothing,
+        LastUse::At(last) => {
+            if now.since(last) < idle_after {
+                return Plan::Keep(KeepReason::RecentlyUsed);
             }
         }
-        KeepAnswer::Unknown(keep) => return Plan::Keep(KeepReason::KeepUnknown(keep.clone())),
-        KeepAnswer::NotCovered => {}
-    }
-    if now.since(use_.last_used) < idle_after {
-        return Plan::Keep(KeepReason::RecentlyUsed);
     }
     if scope.volume().is_some() {
         match found.volume {
@@ -193,20 +206,28 @@ pub fn plan(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{DeclaredKeep, Keep, KeepPath};
+    use super::super::{Activity, DeclaredKeep, Keep, KeepPath, OutputSeen};
     use super::*;
     use crate::domain::guard::{Doubt, Writer};
     use crate::domain::health::{Reaction, ReactionOrder, VolumeName};
-    use crate::domain::ids::KeepId;
+    use crate::domain::ids::{KeepId, WorkspaceKey};
     use crate::domain::testkit::{at, secs};
 
     const IDLE: Span = Span::from_secs(1800);
 
-    fn used_at(last: i64) -> WorkspaceUse {
-        WorkspaceUse {
-            workspace: WorkspaceKey::new("/work/ws").unwrap(),
-            last_used: at(last),
+    fn target(activity: Activity) -> CleanTarget {
+        CleanTarget {
+            key: WorkspaceKey::new("/work/ws").unwrap(),
+            activity,
         }
+    }
+
+    /// A workspace with a job at `last` and no output clue.
+    fn used_at(last: i64) -> CleanTarget {
+        target(Activity {
+            job: Some(at(last)),
+            output: OutputSeen::NotAsked,
+        })
     }
 
     /// The plan of a workspace used at `last`, judged at `now`, in a scope that
@@ -259,6 +280,22 @@ mod tests {
         )
     }
 
+    /// The plan of a workspace with this activity, judged at 5000 with nothing
+    /// else against it.
+    fn with_activity(activity: Activity) -> Plan {
+        plan(
+            &target(activity),
+            at(5000),
+            IDLE,
+            &CleanScope::All,
+            Inspection::Done(Findings {
+                keep: &KeepAnswer::NotCovered,
+                volume: VolumeFinding::NotNeeded,
+                busy: &Busy::Idle,
+            }),
+        )
+    }
+
     fn disk_scope() -> CleanScope {
         let order = ReactionOrder::Disk {
             volume: VolumeName::new("/").unwrap(),
@@ -291,6 +328,21 @@ mod tests {
                 assert_eq!(found, Plan::Keep(KeepReason::ModeOff));
             }
         }
+        // Nor does a workspace with nothing to clean get past the mode.
+        let nothing = target(Activity {
+            job: None,
+            output: OutputSeen::NoOutput,
+        });
+        assert_eq!(
+            plan(
+                &nothing,
+                at(5000),
+                IDLE,
+                &CleanScope::All,
+                Inspection::Skipped
+            ),
+            Plan::Keep(KeepReason::ModeOff)
+        );
     }
 
     #[test]
@@ -398,19 +450,14 @@ mod tests {
     }
 
     #[test]
-    fn a_keep_inside_the_workspace_keeps_the_whole_workspace_and_names_the_first_keep() {
+    fn a_keep_inside_the_workspace_does_not_keep_it_the_cleaning_goes_around_the_keep() {
         let first = declared_keep(1, "/work/ws/one");
         let second = Keep::Settings {
             path: keep_path("/work/ws/two"),
         };
-        let answer = KeepAnswer::Inside(vec![first.clone(), second]);
-        assert_eq!(
-            with_keep(&answer),
-            Plan::Keep(KeepReason::Declared(first.reference()))
-        );
-        // An answer that carries no keep at all has nothing to protect.
-        let empty = KeepAnswer::Inside(Vec::new());
-        assert_eq!(with_keep(&empty), Plan::Candidate);
+        let answer = KeepAnswer::Inside(vec![first, second]);
+        assert_eq!(with_keep(&answer), Plan::Candidate);
+        assert_eq!(with_keep(&KeepAnswer::Inside(Vec::new())), Plan::Candidate);
     }
 
     #[test]
@@ -475,5 +522,98 @@ mod tests {
                 "/work/u"
             ))))
         );
+        // A keep that covers is given even where there would be nothing to clean.
+        let nothing = target(Activity {
+            job: None,
+            output: OutputSeen::NoOutput,
+        });
+        let found = plan(
+            &nothing,
+            at(5000),
+            IDLE,
+            &CleanScope::All,
+            Inspection::Done(Findings {
+                keep: &covers,
+                volume: VolumeFinding::NotNeeded,
+                busy: &Busy::Idle,
+            }),
+        );
+        assert_eq!(
+            found,
+            Plan::Keep(KeepReason::Declared(KeepRef::Settings(keep_path("/work"))))
+        );
+    }
+
+    #[test]
+    fn a_clue_that_could_not_be_read_keeps_the_workspace_even_when_a_job_is_old() {
+        let unreadable = with_activity(Activity {
+            job: Some(at(0)),
+            output: OutputSeen::Unreadable,
+        });
+        assert_eq!(unreadable, Plan::Keep(KeepReason::ActivityUnknown));
+        let no_job = with_activity(Activity {
+            job: None,
+            output: OutputSeen::Unreadable,
+        });
+        assert_eq!(no_job, Plan::Keep(KeepReason::ActivityUnknown));
+    }
+
+    #[test]
+    fn a_workspace_with_no_job_and_no_clue_is_not_tracked_and_one_with_no_output_is_nothing() {
+        let not_asked = with_activity(Activity {
+            job: None,
+            output: OutputSeen::NotAsked,
+        });
+        assert_eq!(not_asked, Plan::Keep(KeepReason::NotTracked));
+        let nothing = with_activity(Activity {
+            job: None,
+            output: OutputSeen::NoOutput,
+        });
+        assert_eq!(nothing, Plan::Nothing);
+    }
+
+    #[test]
+    fn an_output_written_lately_keeps_a_workspace_and_an_old_one_does_not() {
+        // 5000 - 4000 = 1000 s < 1800 s: used lately, though the job is old.
+        let lately = with_activity(Activity {
+            job: Some(at(0)),
+            output: OutputSeen::Written(at(4000)),
+        });
+        assert_eq!(lately, Plan::Keep(KeepReason::RecentlyUsed));
+        let lately_without_a_job = with_activity(Activity {
+            job: None,
+            output: OutputSeen::Written(at(4000)),
+        });
+        assert_eq!(lately_without_a_job, Plan::Keep(KeepReason::RecentlyUsed));
+        let long_ago = with_activity(Activity {
+            job: None,
+            output: OutputSeen::Written(at(100)),
+        });
+        assert_eq!(long_ago, Plan::Candidate);
+        let job_is_the_newer = with_activity(Activity {
+            job: Some(at(4900)),
+            output: OutputSeen::Written(at(100)),
+        });
+        assert_eq!(job_is_the_newer, Plan::Keep(KeepReason::RecentlyUsed));
+    }
+
+    #[test]
+    fn the_last_use_comes_before_the_volume_and_a_writer() {
+        let busy = Busy::Unknown(vec![Doubt::Listing]);
+        let found = plan(
+            &target(Activity {
+                job: None,
+                output: OutputSeen::NotAsked,
+            }),
+            at(5000),
+            IDLE,
+            &disk_scope(),
+            Inspection::Done(Findings {
+                keep: &KeepAnswer::NotCovered,
+                volume: asked(VolumeAnswer::Other),
+                busy: &busy,
+            }),
+        );
+        assert_eq!(found, Plan::Keep(KeepReason::NotTracked));
     }
 }

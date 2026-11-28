@@ -93,9 +93,10 @@ For a coding agent:
       lanectl keep /work/main --until 2026-12-01T09:00:00Z
       lanectl unkeep /work/main
 
-  A keep on a directory inside a workspace protects the whole workspace. Two
-  agents that keep one directory do not undo each other: name yourself with
-  `--owner NAME` on both commands (the default owner is `user`).
+  A keep on a directory inside a workspace protects that directory, and the
+  rest of the workspace is cleaned around it. Two agents that keep one
+  directory do not undo each other: name yourself with `--owner NAME` on both
+  commands (the default owner is `user`).
 
   The daemon is not started by the commands above. A person runs it once to
   keep it running: `lanectl service install` registers it with launchd or
@@ -167,17 +168,24 @@ The settings file:
       idle_after = 1800                   # seconds a workspace must have gone unused (0 is allowed)
       max_hold = 1800                     # seconds a workspace is held while it is cleaned, at most
       keep = [\"/work/main\"]               # absolute paths whose build output is never removed
+      roots = [\"/work\"]                   # absolute directories to look for git work trees under (none by default)
 
       [recipes.cargo]                     # the directories a recipe's build writes output to
       artifacts = [{ dir = \"target\", beside = [\"Cargo.toml\"], cachedir_tag = true }]
+      output_clock = \"trusted\"            # their time shows a build (default \"untrusted\"; written with `artifacts`)
 
   [health.memory] has `below` and `recover_above` like the disk. `on_alert`
   commands run as you, from the daemon, and come only from this file. The
   disk's `on_alert` also takes `{ do = \"clean\" }`, which cleans the workspaces on
   the volume that ran short; memory and swap refuse it. The directories a
   cleaning may remove are only the `artifacts` of recipes, which come only from
-  this file as well. `cleanup.keep` is a list, so it is set in this file only;
-  `lanectl keep` declares the same kind of keep from the command line.
+  this file as well. `cleanup.keep` and `cleanup.roots` are lists, so they are
+  set in this file only; `lanectl keep` declares the same kind of keep from the
+  command line. `cleanup.roots` is where `lanectl clean` looks for work trees
+  that no job was run in: nothing is looked for until you write it. A recipe's
+  `output_clock` says whether the time its output was last written shows that a
+  build ran (the built-in cargo recipe is `trusted`; a layer that writes
+  `artifacts` without it makes it `untrusted`).
 
   A key that does not exist is an error, so a misspelt key is reported.
 
@@ -281,13 +289,25 @@ pub enum Command {
     /// Removes only the directories a recipe names as output (`target` beside a
     /// `Cargo.toml`, `build` and `.gradle` of Gradle, `bin` and `obj` of .NET,
     /// and what a recipe's `artifacts` setting lists), only beside the marker
-    /// file that recipe names, and only from workspaces lanectl has run a job
-    /// in that have been idle for `cleanup.idle_after`. `node_modules`, source
-    /// files and the workspace itself are never removed. A workspace with a
-    /// lease or a waiting job, or in which (or in one that overlaps it) a build
-    /// or its daemon runs, is left alone, and so is a directory that is a link,
-    /// on another volume, or lacks a valid CACHEDIR.TAG when the recipe asks for
-    /// one. While a workspace is cleaned, jobs for it wait.
+    /// file that recipe names, in the workspace or in a directory below it where
+    /// the marker stands, and only from workspaces that have been idle for
+    /// `cleanup.idle_after`: the workspaces lanectl has run a job in, and the
+    /// git work trees (a directory with a `.git`) under the directories
+    /// `cleanup.roots` lists, which is empty unless you write it.
+    /// `node_modules`, source files and the workspace itself are never removed.
+    /// A workspace with a lease or a waiting job, or in which (or in one that
+    /// overlaps it) a build or its daemon runs, is left alone, and so is a
+    /// directory that is a link, on another volume, or lacks a valid
+    /// CACHEDIR.TAG when the recipe asks for one. While a workspace is cleaned,
+    /// jobs for it wait.
+    ///
+    /// A workspace is idle when its last job, and the time the build output of
+    /// a recipe with `output_clock = "trusted"` (the built-in cargo recipe) was
+    /// last written, are both older than that. A work tree no job of lanectl
+    /// was run in is left alone unless every build system found in it is
+    /// trusted, because nothing else says it is not in use. A keep on a
+    /// directory inside a workspace is gone around: the rest of the workspace
+    /// is cleaned, and so is it around another work tree inside it.
     ///
     /// With the default `cleanup.mode = "dry_run"` nothing is removed: the
     /// command prints what it would remove, and which workspaces it keeps and
@@ -303,11 +323,12 @@ pub enum Command {
     ///
     /// Say it for a workspace whose build output must stay (a checkout you are
     /// about to build in, a target directory you reuse). `clean` leaves a
-    /// workspace alone when a keep names it or a directory that contains it,
-    /// and, in this version, also when a keep names a directory inside it: a
-    /// keep on a directory inside a workspace protects the whole workspace. The
-    /// directory need not exist yet. A keep lasts until you take it back with
-    /// `lanectl unkeep`, or until `--until`.
+    /// workspace alone when a keep names it or a directory that contains it.
+    /// A keep that names a directory inside a workspace leaves only that
+    /// directory alone: the rest of the workspace is cleaned around it, and an
+    /// output directory that holds it is not removed. The directory need not
+    /// exist yet. A keep lasts until you take it back with `lanectl unkeep`, or
+    /// until `--until`.
     ///
     /// `DIR` is made absolute against the current directory. A keep is one
     /// word of one owner about one directory: the same owner keeping the same
@@ -905,12 +926,20 @@ mod tests {
             "node_modules",
             "CACHEDIR.TAG",
             "idle_after",
+            "cleanup.roots",
+            "output_clock",
             "125",
         ] {
             assert!(help.contains(part), "{part} missing:\n{help}");
         }
         let settings = long_help(&["config", "show"]);
-        for part in ["[cleanup]", "artifacts", "{ do = \"clean\" }"] {
+        for part in [
+            "[cleanup]",
+            "artifacts",
+            "output_clock",
+            "roots",
+            "{ do = \"clean\" }",
+        ] {
             assert!(settings.contains(part), "{part} missing:\n{settings}");
         }
     }
@@ -981,8 +1010,8 @@ mod tests {
             "--until",
             "RFC 3339",
             "--owner",
-            "inside it",
-            "protects the whole workspace",
+            "inside a workspace",
+            "cleaned around it",
             "lanectl unkeep",
             "cleanup.keep",
             "125",

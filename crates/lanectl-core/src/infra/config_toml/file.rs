@@ -66,6 +66,7 @@ struct CleanupDto {
     idle_after: Option<Seconds>,
     max_hold: Option<Seconds>,
     keep: Option<Vec<String>>,
+    roots: Option<Vec<String>>,
 }
 
 /// One output directory of a recipe as the file writes it. A missing `beside`
@@ -217,6 +218,7 @@ struct RecipeDto {
     heavy: Option<Vec<PatternDto>>,
     daemons: Option<Vec<PatternDto>>,
     artifacts: Option<Vec<ArtifactDto>>,
+    output_clock: Option<String>,
 }
 
 /// The layer the file at `path` writes, from its text.
@@ -261,6 +263,9 @@ fn cleanup(dto: CleanupDto) -> Result<PartialCleanup, ValueError> {
         max_hold: span(CleanupKey::MaxHold.key(), dto.max_hold)?,
         keep: dto
             .keep
+            .map(|paths| paths.into_iter().map(PathBuf::from).collect()),
+        roots: dto
+            .roots
             .map(|paths| paths.into_iter().map(PathBuf::from).collect()),
     })
 }
@@ -504,6 +509,10 @@ fn recipes(
                 heavy: patterns(&key::recipe_heavy(&raw), dto.heavy)?,
                 daemons: patterns(&key::recipe_daemons(&raw), dto.daemons)?,
                 artifacts: artifacts(&key::recipe_artifacts(&raw), dto.artifacts)?,
+                output_clock: dto
+                    .output_clock
+                    .map(|text| values::output_clock(key::recipe_output_clock(&raw), &text))
+                    .transpose()?,
             };
             Ok((name, recipe))
         })

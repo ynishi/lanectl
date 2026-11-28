@@ -20,8 +20,8 @@
 //! | `reaction_ran` | the resource, the command and how it ended |
 //! | `reaction_skipped` | the resource and why |
 //! | `reaction_abandoned` | the resource |
-//! | `artifacts_purged` | the workspace, each directory removed with its recipe and bytes, and whether it was a dry run |
-//! | `artifact_kept` | the workspace and what was left alone: the workspace and why, a refused hold and why, one directory and why, or one directory that failed; never a workspace kept for the mode being off, for a recent use or for a keep (a reason that has no tag is refused when it is written) |
+//! | `artifacts_purged` | the workspace, each directory removed with its recipe, its place (a path below the workspace, left out for the workspace itself) and bytes, and whether it was a dry run |
+//! | `artifact_kept` | the workspace and what was left alone: the workspace and why, a refused hold and why, one directory (with its place) and why, or one directory that failed; never a workspace kept for the mode being off, for a recent use, for a keep, for no clue to its use or for another volume, and never a directory kept for a boundary (a reason that has no tag is refused when it is written) |
 //! | `workspace_kept` | the place, who asked (`by`) and when it ends (`until`, empty when it does not) |
 //! | `workspace_unkept` | the place and whose declaration was taken back (`by`) |
 //!
@@ -210,6 +210,7 @@ tags!(SkipReason {
 
 tags!(KeepReason {
     KeepReason::ModeOff => "mode_off",
+    KeepReason::ActivityUnknown => "activity_unknown",
     KeepReason::RecentlyUsed => "recently_used",
     KeepReason::OtherVolume => "other_volume",
     KeepReason::VolumeUnknown => "volume_unknown",
@@ -230,6 +231,7 @@ tags!(DirSkip {
     DirSkip::Elsewhere => "elsewhere",
     DirSkip::MarkerMissing => "marker_missing",
     DirSkip::TagMissing => "tag_missing",
+    DirSkip::HoldsBoundary => "holds_boundary",
 });
 
 /// What a `reaction_abandoned` row says.
@@ -244,6 +246,10 @@ struct AbandonedDetail {
 #[serde(deny_unknown_fields)]
 struct RemovedDto {
     recipe: String,
+    /// The place the directory is beside, relative to the workspace. Left out
+    /// for the workspace itself, as every row written before places was.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    place: String,
     dir: String,
     bytes: u64,
 }
@@ -270,11 +276,15 @@ enum KeptDto {
     OwnProcessUnreadable,
     Directory {
         recipe: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        place: String,
         dir: String,
         why: String,
     },
     Failed {
         recipe: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        place: String,
         dir: String,
     },
 }
@@ -295,13 +305,20 @@ impl KeptDto {
                 why: why.tag().to_owned(),
             },
             Kept::OwnProcessUnreadable => Self::OwnProcessUnreadable,
-            Kept::Directory { recipe, dir, why } => Self::Directory {
+            Kept::Directory {
+                recipe,
+                place,
+                dir,
+                why,
+            } => Self::Directory {
                 recipe: recipe.as_str().to_owned(),
+                place: place.as_str().to_owned(),
                 dir: dir.as_str().to_owned(),
                 why: why.tag().to_owned(),
             },
-            Kept::Failed { recipe, dir } => Self::Failed {
+            Kept::Failed { recipe, place, dir } => Self::Failed {
                 recipe: recipe.as_str().to_owned(),
+                place: place.as_str().to_owned(),
                 dir: dir.as_str().to_owned(),
             },
         })
@@ -310,7 +327,7 @@ impl KeptDto {
     #[cfg(test)]
     fn into_domain(self) -> Result<Kept, RowError> {
         use super::codes::name;
-        use crate::domain::cleanup::ArtifactDir;
+        use crate::domain::cleanup::{ArtifactDir, PlaceDir};
         use crate::domain::ids::RecipeName;
         let directory = |text: String| {
             ArtifactDir::new(text).map_err(|_| RowError::Tag {
@@ -318,17 +335,34 @@ impl KeptDto {
                 value: "dir".to_owned(),
             })
         };
+        let place = |text: String| {
+            PlaceDir::new(text).map_err(|_| RowError::Tag {
+                column: "detail",
+                value: "place".to_owned(),
+            })
+        };
         Ok(match self {
             Self::Workspace { reason } => Kept::Workspace(KeepReason::from_tag("detail", &reason)?),
             Self::InUse { why } => Kept::InUse(InUse::from_tag("detail", &why)?),
             Self::OwnProcessUnreadable => Kept::OwnProcessUnreadable,
-            Self::Directory { recipe, dir, why } => Kept::Directory {
+            Self::Directory {
+                recipe,
+                place: at,
+                dir,
+                why,
+            } => Kept::Directory {
                 recipe: name(recipe, "detail", RecipeName::new)?,
+                place: place(at)?,
                 dir: directory(dir)?,
                 why: DirSkip::from_tag("detail", &why)?,
             },
-            Self::Failed { recipe, dir } => Kept::Failed {
+            Self::Failed {
+                recipe,
+                place: at,
+                dir,
+            } => Kept::Failed {
                 recipe: name(recipe, "detail", RecipeName::new)?,
+                place: place(at)?,
                 dir: directory(dir)?,
             },
         })
@@ -364,6 +398,7 @@ struct UnkeepDetail {
 fn removed_dto(removed: &Removed) -> RemovedDto {
     RemovedDto {
         recipe: removed.recipe.as_str().to_owned(),
+        place: removed.place.as_str().to_owned(),
         dir: removed.dir.as_str().to_owned(),
         bytes: removed.bytes.get(),
     }
@@ -548,7 +583,7 @@ pub(super) mod read {
         PurgedDetail, RanDetail, RecoveredDetail, SeenDetail, SkippedDetail, StopDetail,
         StoppedDetail, UnkeepDetail,
     };
-    use crate::domain::cleanup::{ArtifactDir, KeepPath, Removed};
+    use crate::domain::cleanup::{ArtifactDir, KeepPath, PlaceDir, Removed};
     use crate::domain::guard::{SightingEnd, StopKind};
     use crate::domain::health::{Bytes, GaugeKind, SkipReason};
     use crate::domain::ids::{OwnerName, RecipeName, WorkspaceKey};
@@ -702,6 +737,10 @@ pub(super) mod read {
                     .map(|dto| {
                         Ok(Removed {
                             recipe: name(dto.recipe, "detail", RecipeName::new)?,
+                            place: PlaceDir::new(dto.place).map_err(|_| RowError::Tag {
+                                column: "detail",
+                                value: "place".to_owned(),
+                            })?,
                             dir: ArtifactDir::new(dto.dir).map_err(|_| RowError::Tag {
                                 column: "detail",
                                 value: "dir".to_owned(),

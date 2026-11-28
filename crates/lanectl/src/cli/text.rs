@@ -15,7 +15,8 @@
 //!   daemon      nothing: it runs until a signal and has no result to print
 //!   clean       each workspace that has something to say: the directories removed (or that
 //!               would be, in a dry run) with their sizes and what was kept and why (a
-//!               workspace a keep stands for says who asked and until when); then
+//!               workspace a keep stands for says who asked and until when); a line
+//!               for each directory under `cleanup.roots` that could not be read; then
 //!               one line with the total, or `nothing to remove`. `status` adds a block
 //!               of the workspaces held for a cleaning, when there are any, and a block
 //!               of the keeps in force (`keeps`), when there are any
@@ -40,11 +41,12 @@
 use std::fmt::Write as _;
 
 use lanectl::app::settings::ConfigValue;
+use lanectl::app::settings::key::CleanupKey;
 use lanectl::app::{
     AcquireReport, CleanReport, ConfigLine, DaemonStatus, ExpiringLease, GuardStatus, HealthStatus,
     LaneStatus, LoadStatus, StatusReport, WaitingEntry, WatchedStatus, WorkspaceReport,
 };
-use lanectl::domain::cleanup::{ArtifactRule, CleanMode, Kept, SkipReason};
+use lanectl::domain::cleanup::{ArtifactRule, CleanMode, Kept, ScanDir, SkipReason};
 use lanectl::domain::guard::{ProcessPattern, Sighting, SightingEnd, SightingState, Stopping};
 use lanectl::domain::health::{Bytes, DiskReaction, GaugeView, ProbeView, Subject};
 use lanectl::domain::job::{CommandLine, JobState, Work, WorkKind};
@@ -129,6 +131,9 @@ pub fn skip_reason_text(why: SkipReason) -> &'static str {
         SkipReason::Elsewhere => "it is on another volume than the workspace",
         SkipReason::MarkerMissing => "the file that marks a build beside it is missing",
         SkipReason::TagMissing => "it has no valid CACHEDIR.TAG",
+        SkipReason::HoldsBoundary => {
+            "a keep, or another workspace, is inside it, or whether one is could not be told"
+        }
     }
 }
 
@@ -141,13 +146,36 @@ fn kept_text(kept: &Kept, report: &WorkspaceReport) -> String {
             "kept: the process lanectl runs as could not be read, so it could not hold the workspace"
                 .to_owned()
         }
-        Kept::Directory { recipe, dir, why } => {
-            format!("kept {dir} ({recipe}): {}", skip_reason_text(*why))
+        Kept::Directory {
+            recipe,
+            place,
+            dir,
+            why,
+        } => {
+            format!(
+                "kept {} ({recipe}): {}",
+                place.path_to(dir),
+                skip_reason_text(*why)
+            )
         }
-        Kept::Failed { recipe, dir } => {
-            format!("kept {dir} ({recipe}): it could not be measured or removed")
+        Kept::Failed { recipe, place, dir } => {
+            format!(
+                "kept {} ({recipe}): it could not be measured or removed",
+                place.path_to(dir)
+            )
         }
     }
+}
+
+/// A directory under the roots that could not be read, in words: it was not
+/// searched for work trees, and a workspace a job was run in is judged on its
+/// own all the same. The name of the setting is the key table's, not text
+/// written here.
+fn unreadable_text(dir: &ScanDir) -> String {
+    format!(
+        "could not read {dir} ({}): it was not searched for work trees (a workspace a job was run in is still judged on its own)",
+        CleanupKey::Roots.key()
+    )
 }
 
 /// The text of `clean`: each workspace that has something to say, with the
@@ -171,12 +199,17 @@ fn clean_text(report: &CleanReport) -> String {
             let _ = writeln!(
                 text,
                 "  {verb} {} ({})  {}",
-                removed.dir, removed.recipe, removed.bytes
+                removed.place.path_to(&removed.dir),
+                removed.recipe,
+                removed.bytes
             );
         }
         for kept in &workspace.kept {
             let _ = writeln!(text, "  {}", kept_text(kept, workspace));
         }
+    }
+    for dir in &report.unreadable {
+        let _ = writeln!(text, "{}", unreadable_text(dir));
     }
     if count == 0 {
         text.push_str("nothing to remove\n");
@@ -595,6 +628,7 @@ fn value_text(value: &ConfigValue) -> String {
             format!("[{}]", shown.join(", "))
         }
         ConfigValue::CleanMode(mode) => mode.name().to_owned(),
+        ConfigValue::OutputClock(clock) => clock.name().to_owned(),
         ConfigValue::Artifacts(rules) => {
             let shown: Vec<String> = rules.iter().map(artifact_text).collect();
             format!("[{}]", shown.join(", "))
@@ -749,8 +783,13 @@ mod tests {
     }
 
     fn removed(dir: &str, bytes: u64) -> lanectl::domain::cleanup::Removed {
+        removed_at("", dir, bytes)
+    }
+
+    fn removed_at(place: &str, dir: &str, bytes: u64) -> lanectl::domain::cleanup::Removed {
         lanectl::domain::cleanup::Removed {
             recipe: lanectl::domain::ids::RecipeName::new("cargo").unwrap(),
+            place: lanectl::domain::cleanup::PlaceDir::new(place).unwrap(),
             dir: lanectl::domain::cleanup::ArtifactDir::new(dir).unwrap(),
             bytes: Bytes::new(bytes),
         }
@@ -779,6 +818,7 @@ mod tests {
                 workspace("/w/b", Vec::new(), vec![kept_why.clone()]),
                 workspace("/w/c", Vec::new(), Vec::new()),
             ],
+            unreadable: Vec::new(),
         };
         let would = stdout_text(&CliOutcome::Clean(report(CleanMode::DryRun)));
         assert_eq!(
@@ -803,17 +843,69 @@ mod tests {
                     Kept::InUse(InUse::Leased),
                     Kept::Directory {
                         recipe: lanectl::domain::ids::RecipeName::new("cargo").unwrap(),
+                        place: lanectl::domain::cleanup::PlaceDir::root(),
                         dir: lanectl::domain::cleanup::ArtifactDir::new("target").unwrap(),
                         why: SkipReason::Redirected,
                     },
                 ],
             )],
+            unreadable: Vec::new(),
         };
         let text = stdout_text(&CliOutcome::Clean(none));
         assert_eq!(
             text,
             "/w/a\n  kept: a lease runs a job in it or in a workspace that overlaps it\n\
              \x20 kept target (cargo): it is a link, or not a directory\n\
+             nothing to remove\n"
+        );
+    }
+
+    #[test]
+    fn a_directory_of_a_place_below_the_workspace_is_named_by_its_path_from_the_workspace() {
+        let report = CleanReport {
+            mode: CleanMode::DryRun,
+            workspaces: vec![workspace(
+                "/w/a",
+                vec![removed_at("crates/x", "target", 2048)],
+                vec![Kept::Directory {
+                    recipe: lanectl::domain::ids::RecipeName::new("cargo").unwrap(),
+                    place: lanectl::domain::cleanup::PlaceDir::new("crates/y").unwrap(),
+                    dir: lanectl::domain::cleanup::ArtifactDir::new("target").unwrap(),
+                    why: SkipReason::HoldsBoundary,
+                }],
+            )],
+            unreadable: Vec::new(),
+        };
+        let text = stdout_text(&CliOutcome::Clean(report));
+        assert_eq!(
+            text,
+            "/w/a\n  would remove crates/x/target (cargo)  2 KiB\n\
+             \x20 kept crates/y/target (cargo): a keep, or another workspace, is inside it, or whether one is could not be told\n\
+             would remove 1 directories, 2 KiB\n"
+        );
+    }
+
+    #[test]
+    fn a_directory_under_the_roots_that_could_not_be_read_is_said_before_the_total() {
+        use lanectl::domain::cleanup::{KeepReason, ScanDir};
+        let report = CleanReport {
+            mode: CleanMode::DryRun,
+            workspaces: vec![workspace(
+                "/w/a",
+                Vec::new(),
+                vec![
+                    Kept::Workspace(KeepReason::NotTracked),
+                    Kept::Workspace(KeepReason::ActivityUnknown),
+                ],
+            )],
+            unreadable: vec![ScanDir::new("/w/secret").unwrap()],
+        };
+        let text = stdout_text(&CliOutcome::Clean(report));
+        assert_eq!(
+            text,
+            "/w/a\n  kept: no job of lanectl is known in it, and the time its output was written is not trusted to show a build (recipes.<recipe>.output_clock)\n\
+             \x20 kept: when it was last used could not be told (a directory of it, or the time of its output, could not be read)\n\
+             could not read /w/secret (cleanup.roots): it was not searched for work trees (a workspace a job was run in is still judged on its own)\n\
              nothing to remove\n"
         );
     }

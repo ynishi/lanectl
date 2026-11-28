@@ -14,13 +14,13 @@
 )]
 
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 
 use lanectl_core::app::ports::{Cleaner, CleanerError};
 use lanectl_core::domain::cleanup::{
-    ArtifactCandidate, ArtifactDir, ArtifactRule, Form, MarkerState, Selection, SkipReason,
-    TagState,
+    ArtifactCandidate, ArtifactDir, ArtifactRule, Boundaries, Form, MarkerState, PlaceDir,
+    Selection, SkipReason, TagState,
 };
 use lanectl_core::domain::ids::{RecipeName, WorkspaceKey};
 use lanectl_core::infra::cleaner_fs::FsCleaner;
@@ -95,7 +95,9 @@ fn cargo_rule(tag: bool) -> (RecipeName, ArtifactRule) {
 }
 
 async fn inspect(area: &Area, rules: &[(RecipeName, ArtifactRule)]) -> Vec<ArtifactCandidate> {
-    FsCleaner.inspect(&area.key(), rules).await
+    FsCleaner
+        .inspect(&area.key(), &PlaceDir::root(), rules, &Boundaries::none())
+        .await
 }
 
 async fn inspect_one(area: &Area, tag: bool) -> ArtifactCandidate {
@@ -123,7 +125,10 @@ async fn a_plain_target_beside_its_marker_with_a_valid_tag_is_selected_and_remov
         (MarkerState::Found, Form::Plain, TagState::Valid)
     );
     assert_eq!(ArtifactRule::select(&candidate), Selection::Remove);
-    FsCleaner.remove(&area.key(), &dir("target")).await.unwrap();
+    FsCleaner
+        .remove(&area.key(), &PlaceDir::root(), &dir("target"))
+        .await
+        .unwrap();
 
     assert!(!exists(&target));
     assert!(exists(&area.workspace), "the workspace itself stays");
@@ -220,6 +225,58 @@ async fn a_tag_that_is_a_link_to_a_good_tag_is_not_a_valid_tag() {
 }
 
 #[tokio::test]
+async fn a_tag_that_could_not_be_read_is_unreadable_and_not_missing() {
+    let area = Area::new();
+    area.marker();
+    let target = area.make_target(true);
+    let tag = target.join("CACHEDIR.TAG");
+    fs::set_permissions(&tag, fs::Permissions::from_mode(0o000)).unwrap();
+    let readable_anyway = fs::File::open(&tag).is_ok();
+
+    let candidate = inspect_one(&area, true).await;
+
+    fs::set_permissions(&tag, fs::Permissions::from_mode(0o644)).unwrap();
+    if readable_anyway {
+        // Running as a user who reads everything: nothing to say here.
+        return;
+    }
+    assert_eq!(candidate.form, Form::Plain);
+    assert_eq!(candidate.tag, TagState::Unreadable);
+    assert_eq!(
+        ArtifactRule::select(&candidate),
+        Selection::Skip(SkipReason::Unreadable)
+    );
+    assert!(exists(&target), "nothing was removed");
+    // Readable again, it is a valid tag: the difference was only the permission.
+    assert_eq!(inspect_one(&area, true).await.tag, TagState::Valid);
+}
+
+#[tokio::test]
+async fn a_directory_that_could_not_be_looked_at_has_a_tag_that_is_not_known_either() {
+    let area = Area::new();
+    area.marker();
+    let target = area.make_target(true);
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o000)).unwrap();
+    let readable_anyway = fs::read_dir(&target).is_ok();
+
+    let candidate = inspect_one(&area, true).await;
+
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+    if readable_anyway {
+        return;
+    }
+    // The directory itself can be looked at (its parent can be searched), but
+    // what is in it cannot: the tag is unreadable, and so is the boundary check.
+    assert_eq!(candidate.form, Form::Plain);
+    assert_eq!(candidate.tag, TagState::Unreadable);
+    assert_eq!(
+        ArtifactRule::select(&candidate),
+        Selection::Skip(SkipReason::HoldsBoundary),
+        "a boundary that could not be ruled out comes first"
+    );
+}
+
+#[tokio::test]
 async fn a_rule_that_does_not_ask_for_a_tag_selects_a_directory_without_one() {
     let area = Area::new();
     area.marker();
@@ -247,12 +304,16 @@ async fn a_symbolic_link_is_not_removed_and_what_it_points_to_survives() {
         ArtifactRule::select(&candidate),
         Selection::Skip(SkipReason::Redirected)
     );
-    let refused = FsCleaner.remove(&area.key(), &dir("target")).await;
+    let refused = FsCleaner
+        .remove(&area.key(), &PlaceDir::root(), &dir("target"))
+        .await;
     assert!(
         matches!(refused, Err(CleanerError::Changed(_))),
         "{refused:?}"
     );
-    let measured = FsCleaner.measure(&area.key(), &dir("target")).await;
+    let measured = FsCleaner
+        .measure(&area.key(), &PlaceDir::root(), &dir("target"))
+        .await;
     assert!(
         matches!(measured, Err(CleanerError::Changed(_))),
         "{measured:?}"
@@ -276,7 +337,9 @@ async fn a_dangling_link_and_a_file_in_place_of_the_directory_are_redirected_too
     fs::write(&target, "a file").unwrap();
     let candidate = inspect_one(&area, false).await;
     assert_eq!(candidate.form, Form::Redirected);
-    let refused = FsCleaner.remove(&area.key(), &dir("target")).await;
+    let refused = FsCleaner
+        .remove(&area.key(), &PlaceDir::root(), &dir("target"))
+        .await;
     assert!(refused.is_err());
     assert_eq!(fs::read_to_string(&target).unwrap(), "a file");
 }
@@ -291,7 +354,9 @@ async fn a_directory_that_is_not_there_is_absent_and_removing_it_is_refused() {
         ArtifactRule::select(&candidate),
         Selection::Skip(SkipReason::Absent)
     );
-    let refused = FsCleaner.remove(&area.key(), &dir("target")).await;
+    let refused = FsCleaner
+        .remove(&area.key(), &PlaceDir::root(), &dir("target"))
+        .await;
     assert!(
         matches!(refused, Err(CleanerError::Changed(_))),
         "{refused:?}"
@@ -303,7 +368,14 @@ async fn a_workspace_that_is_gone_has_every_directory_absent() {
     let area = Area::new();
     let key = area.key();
     fs::remove_dir(&area.workspace).unwrap();
-    let found = FsCleaner.inspect(&key, &[cargo_rule(true)]).await;
+    let found = FsCleaner
+        .inspect(
+            &key,
+            &PlaceDir::root(),
+            &[cargo_rule(true)],
+            &Boundaries::none(),
+        )
+        .await;
     assert_eq!(found[0].form, Form::Absent);
 }
 
@@ -316,9 +388,18 @@ async fn a_workspace_reached_through_a_link_is_not_looked_into_nor_removed_from(
     symlink(&area.workspace, &way_in).unwrap();
     let key = WorkspaceKey::new(way_in.to_str().unwrap()).unwrap();
 
-    let found = FsCleaner.inspect(&key, &[cargo_rule(true)]).await;
+    let found = FsCleaner
+        .inspect(
+            &key,
+            &PlaceDir::root(),
+            &[cargo_rule(true)],
+            &Boundaries::none(),
+        )
+        .await;
     assert_eq!(found[0].form, Form::Unreadable);
-    let refused = FsCleaner.remove(&key, &dir("target")).await;
+    let refused = FsCleaner
+        .remove(&key, &PlaceDir::root(), &dir("target"))
+        .await;
     assert!(
         matches!(refused, Err(CleanerError::Changed(_))),
         "{refused:?}"
@@ -342,7 +423,9 @@ async fn a_directory_replaced_by_a_link_after_it_was_inspected_is_refused_at_rem
     fs::remove_dir_all(&target).unwrap();
     symlink(&precious, &target).unwrap();
 
-    let refused = FsCleaner.remove(&area.key(), &dir("target")).await;
+    let refused = FsCleaner
+        .remove(&area.key(), &PlaceDir::root(), &dir("target"))
+        .await;
     assert!(
         matches!(refused, Err(CleanerError::Changed(_))),
         "{refused:?}"
@@ -364,7 +447,10 @@ async fn a_link_inside_the_directory_is_unlinked_and_what_it_points_to_survives(
     symlink(&precious, target.join("cache-link")).unwrap();
     symlink(precious.join("data.txt"), target.join("file-link")).unwrap();
 
-    FsCleaner.remove(&area.key(), &dir("target")).await.unwrap();
+    FsCleaner
+        .remove(&area.key(), &PlaceDir::root(), &dir("target"))
+        .await
+        .unwrap();
 
     assert!(!exists(&target));
     assert_eq!(
@@ -389,7 +475,7 @@ async fn measuring_adds_the_regular_files_and_follows_no_link() {
     symlink(&bigdir, target.join("link-to-dir")).unwrap();
 
     let bytes = FsCleaner
-        .measure(&area.key(), &dir("target"))
+        .measure(&area.key(), &PlaceDir::root(), &dir("target"))
         .await
         .unwrap();
 
@@ -404,12 +490,15 @@ async fn an_empty_directory_measures_zero_and_is_removed() {
     fs::create_dir(&target).unwrap();
     assert_eq!(
         FsCleaner
-            .measure(&area.key(), &dir("target"))
+            .measure(&area.key(), &PlaceDir::root(), &dir("target"))
             .await
             .unwrap(),
         0
     );
-    FsCleaner.remove(&area.key(), &dir("target")).await.unwrap();
+    FsCleaner
+        .remove(&area.key(), &PlaceDir::root(), &dir("target"))
+        .await
+        .unwrap();
     assert!(!exists(&target));
 }
 
@@ -434,7 +523,10 @@ async fn only_the_named_directory_goes_when_several_rules_are_inspected_and_remo
             .iter()
             .all(|candidate| ArtifactRule::select(candidate) == Selection::Remove)
     );
-    FsCleaner.remove(&area.key(), &dir("build")).await.unwrap();
+    FsCleaner
+        .remove(&area.key(), &PlaceDir::root(), &dir("build"))
+        .await
+        .unwrap();
 
     assert!(!exists(&area.workspace.join("build")));
     assert!(

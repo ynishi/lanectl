@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use super::timing::PartialTiming;
-use crate::domain::cleanup::{ArtifactRule, CleanMode};
+use crate::domain::cleanup::{ArtifactRule, CleanMode, OutputClock};
 use crate::domain::guard::{GuardMode, ProcessPattern};
 use crate::domain::health::{Bytes, DiskReaction};
 use crate::domain::ids::{EnvName, LaneName, RecipeName, ResourceClass};
@@ -52,6 +52,10 @@ pub struct PartialRecipe {
     /// The directories the recipe's build writes output to. Replaced as a
     /// whole like `heavy`.
     pub artifacts: Option<Vec<ArtifactRule>>,
+    /// Whether the time those directories were last written is trusted to show
+    /// a build. It belongs to `artifacts`: a layer that writes `artifacts`
+    /// without it says [`OutputClock::Untrusted`] for them.
+    pub output_clock: Option<OutputClock>,
 }
 
 /// What one layer wrote about the cleanup.
@@ -67,6 +71,10 @@ pub struct PartialCleanup {
     /// be absolute, which is checked when the layers are put together.
     /// Replaced as a whole like the other lists.
     pub keep: Option<Vec<PathBuf>>,
+    /// The directories a cleaning looks for work trees under, as written. Each
+    /// must be absolute, which is checked when the layers are put together.
+    /// Replaced as a whole like the other lists.
+    pub roots: Option<Vec<PathBuf>>,
 }
 
 /// What one layer wrote about the guard.

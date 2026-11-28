@@ -323,6 +323,7 @@ mod tests {
         let nothing = CleanReport {
             mode: CleanMode::DryRun,
             workspaces: Vec::new(),
+            unreadable: Vec::new(),
         };
         assert_eq!(exit_code(&Ok(CliOutcome::Clean(nothing))), 0);
         let abandoned = CliOutcome::Daemon(DaemonOutcome::Ended(DaemonEnd::Abandoned));

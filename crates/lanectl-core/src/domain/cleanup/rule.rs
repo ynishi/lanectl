@@ -4,14 +4,16 @@
 //! ```text
 //!   Recipe ──artifacts──> ArtifactRule { dir, beside, cachedir_tag }
 //!
-//!   the file system adapter looks at <workspace>/<dir> and reports
-//!        ArtifactCandidate { rule, marker, form, tag }
+//!   the file system adapter looks at <workspace>/<place>/<dir> and reports
+//!        ArtifactCandidate { rule, marker, form, tag, boundary }
 //!
 //!   ArtifactRule::select(&candidate) ──> Selection
 //!        form Absent                                    ──> Skip(Absent)       nothing to do
 //!        form Unreadable | Redirected | Elsewhere       ──> Skip(the form)
+//!        form Plain, a boundary in it (Boundaries::allows) ──> Skip(HoldsBoundary)
 //!        form Plain, marker Missing                     ──> Skip(MarkerMissing)
 //!        form Plain, marker Found, tag Missing          ──> Skip(TagMissing)
+//!        form Plain, marker Found, tag Unreadable       ──> Skip(Unreadable)
 //!        form Plain, marker Found, tag Valid | NotAsked ──> Remove
 //! ```
 //!
@@ -29,7 +31,20 @@
 //!   all) and whether its marker and tag are there are facts the file system
 //!   adapter reports; the domain does not see a path.
 //! - Only a plain directory with its marker, and with a valid tag when the rule
-//!   asks for one, is removed. Every other directory is kept, with the reason.
+//!   asks for one, and with no boundary in it, is removed. Every other
+//!   directory is kept, with the reason.
+//! - A tag that is not there or is not valid ([`TagState::Missing`]) and a tag
+//!   that could not be read ([`TagState::Unreadable`]) are different facts and
+//!   are kept for different reasons ([`SkipReason::TagMissing`] and
+//!   [`SkipReason::Unreadable`]): what could not be looked at is never taken
+//!   for what is not there.
+//! - Whether a boundary (a keep inside the workspace, another workspace) is in
+//!   a directory is a question about paths, so the adapter answers it with the
+//!   candidate ([`ArtifactCandidate::boundary`]) and
+//!   [`Boundaries::allows`](super::Boundaries::allows) turns the answer into a
+//!   passage; [`ArtifactRule::select`] only maps that to
+//!   [`SkipReason::HoldsBoundary`] and judges no containment of its own. A
+//!   directory that holds a boundary is not removed, whatever its marker.
 //!
 //! # Errors
 //!
@@ -38,7 +53,24 @@
 
 use thiserror::Error;
 
+use super::{Boundaries, BoundaryAnswer, Passage};
 use crate::domain::ids::RecipeName;
+
+/// Whether a character can never stand in the name of a directory or of a
+/// marker, on any platform lanectl runs on: a backslash or a NUL.
+///
+/// This is the one place the set is written; a name of one directory
+/// ([`not_in_one_name`]) and a relative path of several
+/// ([`PlaceDir`](super::PlaceDir)) both read it.
+pub(super) const fn never_in_a_name(c: char) -> bool {
+    matches!(c, '\\' | '\0')
+}
+
+/// Whether a character cannot stand in ONE name: the separator `/`, or what
+/// [`never_in_a_name`] refuses.
+const fn not_in_one_name(c: char) -> bool {
+    c == '/' || never_in_a_name(c)
+}
 
 /// Why a rule for build output was refused.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -80,8 +112,7 @@ impl ArtifactDir {
         if raw.is_empty() {
             return Err(InvalidArtifactRule::EmptyDir);
         }
-        let separator = |c: char| matches!(c, '/' | '\\' | '\0');
-        if raw == "." || raw == ".." || raw.chars().any(separator) {
+        if raw == "." || raw == ".." || raw.chars().any(not_in_one_name) {
             return Err(InvalidArtifactRule::NotOneName { dir: raw });
         }
         Ok(Self(raw))
@@ -129,9 +160,7 @@ impl ArtifactRule {
         if beside.is_empty() {
             return Err(InvalidArtifactRule::NoMarker);
         }
-        let bad = |pattern: &String| {
-            pattern.is_empty() || pattern.chars().any(|c| matches!(c, '/' | '\\' | '\0'))
-        };
+        let bad = |pattern: &String| pattern.is_empty() || pattern.chars().any(not_in_one_name);
         if let Some(pattern) = beside.iter().find(|pattern| bad(pattern)) {
             return Err(InvalidArtifactRule::BadMarker {
                 pattern: pattern.clone(),
@@ -191,13 +220,19 @@ pub enum Form {
 pub enum TagState {
     /// A regular file `CACHEDIR.TAG` that starts with the signature.
     Valid,
-    /// The rule asks for one and there is none, or it is not valid.
+    /// The rule asks for one and there is none (no such file), or what is there
+    /// is not one (a link, a directory, a file that does not start with the
+    /// signature): it was looked at and is not a tag.
     Missing,
+    /// The rule asks for one and the file could not be looked at or read (no
+    /// permission, an I/O error): whether there is a valid tag is not known.
+    Unreadable,
     /// The rule does not ask for one.
     NotAsked,
 }
 
-/// What the adapter reports about one rule's directory in one workspace.
+/// What the adapter reports about one rule's directory at one place of one
+/// workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArtifactCandidate {
     /// The recipe that names the directory and the directory.
@@ -208,6 +243,10 @@ pub struct ArtifactCandidate {
     pub form: Form,
     /// Whether it holds a valid tag.
     pub tag: TagState,
+    /// Whether a boundary (a keep inside the workspace, another workspace) is
+    /// the directory or in it. An adapter that is given no boundary says
+    /// [`BoundaryAnswer::Free`].
+    pub boundary: BoundaryAnswer,
 }
 
 /// Why a directory is kept.
@@ -215,7 +254,7 @@ pub struct ArtifactCandidate {
 pub enum SkipReason {
     /// It is not there, so there is nothing to do. This is not a problem.
     Absent,
-    /// It could not be looked at.
+    /// It, or the `CACHEDIR.TAG` the rule asks of it, could not be looked at.
     Unreadable,
     /// It is a link or not a real directory.
     Redirected,
@@ -225,6 +264,9 @@ pub enum SkipReason {
     MarkerMissing,
     /// The rule asks for a `CACHEDIR.TAG` and there is no valid one.
     TagMissing,
+    /// A boundary is in it: a keep inside the workspace, or another workspace,
+    /// or whether one is could not be told.
+    HoldsBoundary,
 }
 
 /// What to do with one candidate.
@@ -244,10 +286,24 @@ impl ArtifactRule {
             Form::Unreadable => Selection::Skip(SkipReason::Unreadable),
             Form::Redirected => Selection::Skip(SkipReason::Redirected),
             Form::Elsewhere => Selection::Skip(SkipReason::Elsewhere),
-            Form::Plain => match (candidate.marker, candidate.tag) {
-                (MarkerState::Missing, _) => Selection::Skip(SkipReason::MarkerMissing),
-                (MarkerState::Found, TagState::Missing) => Selection::Skip(SkipReason::TagMissing),
-                (MarkerState::Found, TagState::Valid | TagState::NotAsked) => Selection::Remove,
+            Form::Plain => match (
+                Boundaries::allows(candidate.boundary),
+                candidate.marker,
+                candidate.tag,
+            ) {
+                (Passage::HoldsBoundary, _, _) => Selection::Skip(SkipReason::HoldsBoundary),
+                (Passage::Allowed, MarkerState::Missing, _) => {
+                    Selection::Skip(SkipReason::MarkerMissing)
+                }
+                (Passage::Allowed, MarkerState::Found, TagState::Missing) => {
+                    Selection::Skip(SkipReason::TagMissing)
+                }
+                (Passage::Allowed, MarkerState::Found, TagState::Unreadable) => {
+                    Selection::Skip(SkipReason::Unreadable)
+                }
+                (Passage::Allowed, MarkerState::Found, TagState::Valid | TagState::NotAsked) => {
+                    Selection::Remove
+                }
             },
         }
     }
@@ -259,16 +315,64 @@ mod tests {
     use crate::domain::testkit::recipe_name;
 
     fn candidate(marker: MarkerState, form: Form, tag: TagState) -> ArtifactCandidate {
+        holding(marker, form, tag, BoundaryAnswer::Free)
+    }
+
+    fn holding(
+        marker: MarkerState,
+        form: Form,
+        tag: TagState,
+        boundary: BoundaryAnswer,
+    ) -> ArtifactCandidate {
         ArtifactCandidate {
             rule: (recipe_name("cargo"), ArtifactDir::new("target").unwrap()),
             marker,
             form,
             tag,
+            boundary,
+        }
+    }
+
+    #[test]
+    fn a_plain_directory_that_holds_a_boundary_or_may_is_kept_whatever_its_marker_and_tag() {
+        for boundary in [BoundaryAnswer::Holds, BoundaryAnswer::Unreadable] {
+            for marker in MARKERS {
+                for tag in TAGS {
+                    let selection =
+                        ArtifactRule::select(&holding(marker, Form::Plain, tag, boundary));
+                    assert_eq!(
+                        selection,
+                        Selection::Skip(SkipReason::HoldsBoundary),
+                        "{boundary:?} {marker:?} {tag:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_directory_that_is_not_there_or_not_plain_says_so_before_it_says_boundary() {
+        for (form, reason) in [
+            (Form::Absent, SkipReason::Absent),
+            (Form::Redirected, SkipReason::Redirected),
+        ] {
+            let selection = ArtifactRule::select(&holding(
+                MarkerState::Found,
+                form,
+                TagState::Valid,
+                BoundaryAnswer::Holds,
+            ));
+            assert_eq!(selection, Selection::Skip(reason));
         }
     }
 
     const MARKERS: [MarkerState; 2] = [MarkerState::Found, MarkerState::Missing];
-    const TAGS: [TagState; 3] = [TagState::Valid, TagState::Missing, TagState::NotAsked];
+    const TAGS: [TagState; 4] = [
+        TagState::Valid,
+        TagState::Missing,
+        TagState::Unreadable,
+        TagState::NotAsked,
+    ];
 
     #[test]
     fn only_a_plain_directory_with_its_marker_and_a_good_tag_is_removed() {
@@ -280,11 +384,31 @@ mod tests {
                     (MarkerState::Found, TagState::Missing) => {
                         Selection::Skip(SkipReason::TagMissing)
                     }
-                    (MarkerState::Found, _) => Selection::Remove,
+                    (MarkerState::Found, TagState::Unreadable) => {
+                        Selection::Skip(SkipReason::Unreadable)
+                    }
+                    (MarkerState::Found, TagState::Valid | TagState::NotAsked) => Selection::Remove,
                 };
                 assert_eq!(selection, expected, "{marker:?} {tag:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_tag_that_could_not_be_read_is_not_a_tag_that_is_missing() {
+        let unreadable = ArtifactRule::select(&candidate(
+            MarkerState::Found,
+            Form::Plain,
+            TagState::Unreadable,
+        ));
+        let missing = ArtifactRule::select(&candidate(
+            MarkerState::Found,
+            Form::Plain,
+            TagState::Missing,
+        ));
+        assert_eq!(unreadable, Selection::Skip(SkipReason::Unreadable));
+        assert_eq!(missing, Selection::Skip(SkipReason::TagMissing));
+        assert_ne!(unreadable, missing);
     }
 
     #[test]

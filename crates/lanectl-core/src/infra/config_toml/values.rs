@@ -25,7 +25,9 @@
 
 use thiserror::Error;
 
-use crate::domain::cleanup::{ArtifactRule, CleanMode, InvalidArtifactRule};
+use crate::domain::cleanup::{
+    ArtifactRule, CleanMode, InvalidArtifactRule, OutputClock, UnknownOutputClock,
+};
 use crate::domain::guard::{GuardMode, InvalidPattern, ProcessPattern};
 use crate::domain::health::Bytes;
 use crate::domain::ids::InvalidName;
@@ -80,6 +82,8 @@ pub(super) enum Problem {
     CleanMode(String),
     #[error("not a valid rule for build output")]
     Artifact(#[source] InvalidArtifactRule),
+    #[error("not a valid output clock")]
+    OutputClock(#[source] UnknownOutputClock),
 }
 
 impl Problem {
@@ -176,6 +180,12 @@ pub(super) fn clean_with_argv(key: &str) -> ValueError {
 /// The cleanup mode a setting names.
 pub(super) fn clean_mode(key: impl Into<String>, raw: &str) -> Result<CleanMode, ValueError> {
     CleanMode::from_name(raw).ok_or_else(|| Problem::CleanMode(raw.to_owned()).at(key))
+}
+
+/// The output clock a setting names. The refusal lists the clocks from the
+/// domain's own table.
+pub(super) fn output_clock(key: impl Into<String>, raw: &str) -> Result<OutputClock, ValueError> {
+    OutputClock::parse(raw).map_err(|error| Problem::OutputClock(error).at(key))
 }
 
 /// A rule for the output of a build from the keys of its entry.

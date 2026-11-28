@@ -46,8 +46,8 @@
 use std::path::Path;
 
 use lanectl::app::ports::{
-    Cleaner, Clock, IdSource, Probe, ProcessStopper, ProcessTable, Runner, Signals, Store,
-    WorkspaceInspector,
+    Cleaner, Clock, IdSource, OutputClockReader, Probe, ProcessStopper, ProcessTable, Runner,
+    Signals, Store, WorkspaceFinder, WorkspaceInspector,
 };
 use lanectl::app::settings::{Settings, SourcedSettings};
 use lanectl::app::{
@@ -107,9 +107,9 @@ where
     P: ProcessTable,
     R: Runner,
     G: Signals,
-    W: WorkspaceInspector,
+    W: WorkspaceInspector + WorkspaceFinder,
     H: Probe,
-    L: Cleaner,
+    L: Cleaner + OutputClockReader,
     K: ProcessStopper,
 {
     let lock = match instance_lock::acquire(state_dir).await {
@@ -208,9 +208,9 @@ where
     P: ProcessTable,
     R: Runner,
     G: Signals,
-    W: WorkspaceInspector,
+    W: WorkspaceInspector + WorkspaceFinder,
     H: Probe,
-    L: Cleaner,
+    L: Cleaner + OutputClockReader,
     K: ProcessStopper,
 {
     Ok(match command {

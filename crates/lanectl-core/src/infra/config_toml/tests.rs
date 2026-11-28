@@ -105,6 +105,7 @@ fn expected_full() -> PartialSettings {
         heavy: None,
         daemons: None,
         artifacts: None,
+        output_clock: None,
     };
     let bazel = PartialRecipe {
         detect: Some(vec!["WORKSPACE".into(), "*.bzl".into()]),
@@ -113,6 +114,7 @@ fn expected_full() -> PartialSettings {
         heavy: None,
         daemons: None,
         artifacts: None,
+        output_clock: None,
     };
     layer.recipes = [
         (RecipeName::new("cargo").unwrap(), cargo),
