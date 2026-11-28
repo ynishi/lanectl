@@ -51,6 +51,10 @@
 //!   marker, only when they are plain directories on the workspace's own
 //!   volume (with a valid tag when the recipe asks for one), and never the
 //!   workspace itself (cleanup).
+//! - A workspace that a keep covers, or that has a keep inside it, is not
+//!   cleaned, and a workspace is not cleaned when whether a keep covers it
+//!   cannot be told. A keep that has expired is as if it were not there
+//!   (cleanup).
 //! - A workspace is cleaned only when it has been idle for a set time and no
 //!   process that may write is inside it or an overlapping workspace, and it is
 //!   held in the queue while it is cleaned: no job for it, or for one that
@@ -80,7 +84,10 @@
 //!           lease_loads / LeaseLoad::observe
 //!           Sighting::step ─────────────> Step { next, stop, event }
 //!           Sighting::stop_answered ────> Answered { next, event }
-//!   cleanup plan ───────────────────────> Plan              (uses guard::busy's answer)
+//!   cleanup plan ───────────────────────> Plan              (uses guard::busy's answer and KeepAnswer)
+//!           Keeps::in_force ────────────> the keeps that count now
+//!           KeepAnswer::of ─────────────> KeepAnswer        (from the adapter's KeepRelation of each keep)
+//!           Keeps::declare / unkeep ────> Declaration / Unkept
 //!           ArtifactRule::select ───────> Selection
 //!           CleanMode::effective ───────> CleanMode
 //!   health  GaugeRecord::assess ────────> Checked           (GaugeState::assess, ProbeState::assess;

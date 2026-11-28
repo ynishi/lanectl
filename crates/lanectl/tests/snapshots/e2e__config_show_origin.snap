@@ -3,6 +3,7 @@ source: crates/lanectl/tests/e2e.rs
 expression: origin.stdout
 ---
 cleanup.idle_after = 1800s  (default)
+cleanup.keep = []  (default)
 cleanup.max_hold = 1800s  (default)
 cleanup.mode = dry_run  (default)
 defaults.class = build  (default)

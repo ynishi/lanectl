@@ -13,8 +13,8 @@
 //!                         what was read
 //!   ScriptedRunner      children that end as scripted; records signals and kills
 //!   ScriptedSignals     signals delivered now or at a time on the clock
-//!   ScriptedWorkspaces  one fixed workspace, or the directory asked for, and the overlaps a
-//!                         test plants
+//!   ScriptedWorkspaces  one fixed workspace, or the directory asked for, the overlaps and the
+//!                         keep relations a test plants
 //!   ScriptedCleaner     the build output a test plants, what was measured and removed, and
 //!                         a gate that holds a removal
 //!   ScriptedStopper     records whom it was asked to stop and how, and answers as the test

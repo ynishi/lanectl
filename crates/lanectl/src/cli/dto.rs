@@ -11,13 +11,17 @@
 //!   {"outcome":"ran","child":{"state":"exited","code":7}}
 //!   {"outcome":"cancelled","reason":{"kind":"timeout"}}
 //!   {"outcome":"released","lease":"<uuid>"}
-//!   {"outcome":"status","lanes":[..],"expiring":[..],"waiting":[..],"cleaning":[..],"daemon":{"state":"never_ran"},
+//!   {"outcome":"status","lanes":[..],"expiring":[..],"waiting":[..],"cleaning":[..],"keeps":[..],"daemon":{"state":"never_ran"},
 //!    "guard":{"mode":"shadow","current":false,"strays":[..],"recently_cleared":[..],"loads":[..]},
 //!    "health":{"current":false,"watched":[{"kind":"disk","path":"/","state":"ok","probe":{"state":"readable"}}]}}
 //!   {"outcome":"daemon_finished"}
 //!   {"outcome":"daemon_abandoned"}
 //!   {"outcome":"daemon_already_running","state_dir":".."}
 //!   {"outcome":"clean","mode":"dry_run","workspaces":[{"workspace":"..","removed":[{"recipe":"cargo","dir":"target","bytes":0}],"kept":[{"kind":"workspace","reason":"recently_used"}]}]}
+//!   {"outcome":"clean",..,"kept":[{"kind":"workspace","reason":"declared","keep":{"origin":"declared","id":"<uuid>","path":"..","owner":"..","at_micros":0,"until_micros":null}}]}
+//!   {"outcome":"clean",..,"kept":[{"kind":"workspace","reason":"keep_unknown","keep":{"origin":"settings","path":".."}}]}
+//!   {"outcome":"kept","keep":{"origin":"declared","id":"<uuid>","path":"..","owner":"..","at_micros":0,"until_micros":null},"replaced":null}
+//!   {"outcome":"unkept","path":"..","owner":"..","removed":null,"standing":[{"origin":"settings","path":".."}]}
 //!   {"outcome":"config","settings":[{"key":"..","value":..,"origin":".."}]}
 //!   {"outcome":"service_installed","file":"..","before":"nothing"}
 //!   {"outcome":"service_install_plan","steps":[{"step":"write_file","path":"..","content":".."},
@@ -31,6 +35,7 @@
 //!   dto/results     run, acquire, release, heartbeat
 //!   dto/report      status, config show
 //!   dto/clean       clean, and the holds of status
+//!   dto/keep        keep, unkeep, and a keep wherever it is shown
 //!   dto/daemon      daemon, and the daemon's part of status
 //!   dto/guard       the guard's part of status
 //!   dto/health      the health check's part of status
@@ -51,6 +56,7 @@ mod clean;
 mod daemon;
 mod guard;
 mod health;
+mod keep;
 mod report;
 mod results;
 mod service;
@@ -63,6 +69,7 @@ use serde::Serialize;
 
 use self::clean::CleanDto;
 use self::daemon::DaemonDto;
+use self::keep::{KeptDto, UnkeptDto};
 use self::report::{ConfigDto, StatusDto};
 use self::results::{AcquireDto, HeartbeatDto, ReleaseDto, RunDto};
 use self::service::{ServiceInstallDto, ServiceStatusDto, ServiceUninstallDto};
@@ -84,6 +91,8 @@ pub fn to_json(outcome: &CliOutcome) -> Result<Option<String>, serde_json::Error
         CliOutcome::Status(report) => serde_json::to_string(&StatusDto::from(report)),
         CliOutcome::Daemon(outcome) => serde_json::to_string(&DaemonDto::from(outcome)),
         CliOutcome::Clean(report) => serde_json::to_string(&CleanDto::from(report)),
+        CliOutcome::Keep(declaration) => serde_json::to_string(&KeptDto::from(declaration)),
+        CliOutcome::Unkeep(report) => serde_json::to_string(&UnkeptDto::from(report)),
         CliOutcome::ServiceInstall(report) => {
             serde_json::to_string(&ServiceInstallDto::from(report))
         }

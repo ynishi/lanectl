@@ -41,6 +41,10 @@
 //!   one that contains it or lies inside it, is given a slot; it ends when the
 //!   process that took it is gone, and at a time limit whether or not that
 //!   process is alive.
+//! - **Keep**: the word that the build output of a directory must stay. It is
+//!   declared with `lanectl keep` (one for each directory and owner, with an
+//!   optional end) or written as a line of `cleanup.keep` in the settings. A
+//!   workspace a keep covers, or has a keep inside it, is never cleaned.
 //! - **Guard**: the check, made by the daemon, that finds heavy builds outside
 //!   a lease: a build is outside a lease when it is neither a process of a
 //!   lease's holder nor below one, and, for a lease whose holder has no process,
@@ -89,6 +93,8 @@
 //! lanectl [--json] status
 //! lanectl [--json] daemon
 //! lanectl [--json] clean [--dry-run]
+//! lanectl [--json] keep <DIR> [--until TIME] [--owner NAME]
+//! lanectl [--json] unkeep <DIR> [--owner NAME]
 //! lanectl [--json] service install [--print]
 //! lanectl [--json] service uninstall [--print]
 //! lanectl [--json] service status
@@ -143,7 +149,9 @@
 //! each stands (a job for a workspace that is held for a cleaning waits with
 //! `its workspace is held while build output is removed`; the held workspaces
 //! are listed under `cleaning` with their holder and the time the hold ends at
-//! the latest, when there are any), and ends with one line saying whether the daemon runs
+//! the latest, when there are any; the keeps in force are listed under `keeps`,
+//! when there are any, each with its directory and who asked and until when, or
+//! `from the settings (cleanup.keep)`), and ends with one line saying whether the daemon runs
 //! (`daemon: running (pid 123), last round ..`, `daemon: not running (..)`,
 //! `daemon: unknown (..)` when its process could not be read, or
 //! `daemon: never started`), and then the guard's block (`guard: shadow, nothing
@@ -274,9 +282,17 @@
 //! workspace with a lease, with a waiting job, or whose overlapping workspace has
 //! either, is kept. It looks at the processes once more after the hold and
 //! before it removes anything, and the hold ends when the cleaning is done,
-//! however it ended. What it removed, and what it kept except a workspace kept
-//! because cleaning is off or because it was used recently, is recorded; the
-//! report of the run lists every workspace.
+//! however it ended. A workspace that a keep stands for (see `keep` below) is
+//! never cleaned: nothing is looked at in it, and the report says who asked
+//! for the keep and until when (`kept: agent-1 asked to keep /work/main (until
+//! ..)`); a keep whose path could not be read keeps the workspace as well, and
+//! the report says which keep it was (`kept: could not tell whether the keep on
+//! /work/old (agent-1) covers it`), and a keep that has ended counts for
+//! nothing. In this version a keep on a directory inside a
+//! workspace protects the whole workspace. What it removed, and what it kept
+//! except a workspace kept because cleaning is off, because it was used
+//! recently or because of a keep, is recorded; the report of the run lists every
+//! workspace.
 //!
 //! What it does is limited by the setting `cleanup.mode`, which is `dry_run` by
 //! default: with it `lanectl clean` removes nothing, and prints the directories
@@ -295,6 +311,47 @@
 //! /work/project
 //!   would remove target (cargo)  1.5 GiB
 //! would remove 1 directories, 1.5 GiB
+//! ```
+//!
+//! **`keep`** says that the build output of a directory must stay, so that
+//! `clean` never removes it, and **`unkeep`** takes the word back. `DIR` is made
+//! absolute against the current directory and need not exist. A keep is the word
+//! of one owner about one directory: `--owner NAME` names the owner (`user` when
+//! left out, the same for both commands, so `unkeep DIR` takes back what `keep
+//! DIR` said), the same owner keeping the same directory again replaces its own
+//! keep (a new `--until`, and the same keep), and another owner's keep of it
+//! stands beside it. `--until TIME` ends the keep at an instant given as RFC
+//! 3339 (`2026-12-01T09:30:00Z`, the form `status` prints, or with an offset such
+//! as `+09:00`); a keep without it lasts until `unkeep`. A keep whose end is not
+//! later than now is refused (exit 125), because it would never count. A
+//! workspace is kept when a keep names it or a directory that contains it, and,
+//! in this version, also when a keep names a directory inside it: until the
+//! rest of a workspace can be cleaned around a keep inside it, a keep that was
+//! declared is never quietly ignored. Which of two spellings of one place is
+//! meant does not matter: the places are compared as the file system resolves
+//! them (a link is followed), and a keep on a directory that does not exist yet
+//! is compared as written after the part that exists. `keep` stores the place
+//! that way and `unkeep` looks it up that way, so `unkeep` takes back a keep
+//! given through a link when it is named by the place itself, and the other way
+//! round. A place that cannot be read (a loop of links, no permission) is an
+//! error (exit 125), not a guess. `unkeep` removes only the
+//! owner's own keep and says which other keeps still name the directory (another
+//! owner's, or a line of `cleanup.keep`), because those still stand; taking back
+//! a keep that is not there is a success and says so (exit 0). `status` lists
+//! the keeps in force, with who asked and until when, and marks the ones from the
+//! settings. The setting `cleanup.keep` is a list of absolute paths that are
+//! always kept; it is written in the settings file only (a list has no
+//! environment variable), and a path that is not absolute is refused naming the
+//! key. A keep is recorded when it is declared and when it is taken back.
+//!
+//! ```text
+//! lanectl keep /work/main --until 2026-12-01T09:00:00Z
+//! kept /work/main  by user, until 2026-12-01T09:00:00Z
+//! lanectl clean
+//! /work/main
+//!   kept: user asked to keep /work/main (until 2026-12-01T09:00:00Z)
+//! lanectl unkeep /work/main
+//! unkept /work/main  by user
 //! ```
 //!
 //! **`service`** keeps the daemon running by registering it with the service
@@ -396,9 +453,11 @@
 //! {"outcome":"busy","ahead":0,"reason":{"kind":"no_free_slot","holders":["agent-1"]}}
 //! {"outcome":"ran","child":{"state":"exited","code":7}}
 //! {"outcome":"cancelled","reason":{"kind":"timeout"}}
-//! {"outcome":"status","lanes":[],"expiring":[],"waiting":[],"cleaning":[],"daemon":{"state":"never_ran"},"guard":{"mode":"shadow","current":false,"strays":[],"recently_cleared":[],"loads":[]},"health":{"current":false,"watched":[]}}
+//! {"outcome":"status","lanes":[],"expiring":[],"waiting":[],"cleaning":[],"keeps":[],"daemon":{"state":"never_ran"},"guard":{"mode":"shadow","current":false,"strays":[],"recently_cleared":[],"loads":[]},"health":{"current":false,"watched":[]}}
 //! {"outcome":"daemon_already_running","state_dir":"/var/lib/example/lanectl"}
 //! {"outcome":"clean","mode":"dry_run","workspaces":[{"workspace":"/work/project","removed":[{"recipe":"cargo","dir":"target","bytes":1610612736}],"kept":[]}]}
+//! {"outcome":"kept","keep":{"origin":"declared","id":"0192f3a0-6b1c-7d3e-9a41-5c2b8e0f1a78","path":"/work/main","owner":"user","at_micros":1700000000000000,"until_micros":null},"replaced":null}
+//! {"outcome":"unkept","path":"/work/main","owner":"user","removed":null,"standing":[{"origin":"settings","path":"/work/main"}]}
 //! {"outcome":"service_installed","file":"/srv/u/Library/LaunchAgents/local.lanectl.daemon.plist","before":"nothing"}
 //! {"outcome":"service_status","state":"installed","file":"/srv/u/Library/LaunchAgents/local.lanectl.daemon.plist","run":{"state":"running","pid":4242},"definition":"current"}
 //! ```
@@ -428,7 +487,20 @@
 //! `dir` and `bytes`, and what was left alone in `kept`, each item with a
 //! `kind` (`workspace` with a `reason`, `in_use` with a `why`,
 //! `own_process_unreadable`, `directory` with its `recipe`, `dir` and `why`, or
-//! `failed`). The `cleaning` array of `status` has the holds: each with its
+//! `failed`). A `workspace` item whose `reason` is `declared` also has `keep`,
+//! the keep that stood for it; one whose `reason` is `keep_unknown` has `keep`
+//! too, the keep whose path could not be read, so whether a keep covers the
+//! workspace could not be told. No other `reason` has a `keep`. A keep, wherever
+//! it is shown, has an `origin`:
+//! `declared` with its `id`, `path`, `owner`, `at_micros` and `until_micros`
+//! (null when it does not end), or `settings` with its `path` only (a keep a
+//! `reason` names that is not among the ones the workspace was judged against,
+//! which `clean` does not produce, has the `origin` `unlisted` with its `id`). The
+//! `keep` object has the `keep` declared and the `replaced` one of the same
+//! owner and path (or null); the `unkept` object has the `path` and `owner`,
+//! the declaration `removed` (null when there was none) and the keeps still
+//! `standing` on the path. The `keeps` array of `status` has the keeps in force.
+//! The `cleaning` array of `status` has the holds: each with its
 //! `workspace`, the workspaces that `overlapping` it, its `holder`, the `pid`,
 //! and `began_at_micros` and `until_micros`. A job waiting for a held workspace
 //! has the reason `workspace_being_cleaned`.
@@ -468,7 +540,7 @@
 //!
 //! | code | meaning |
 //! |---|---|
-//! | 0 | `run`: the command exited 0. `acquire`: a slot was granted. `release`: released or already released. `heartbeat`: renewed. `daemon`: it ended on a signal (also when it gave up a cleaning), or another daemon already runs for the state directory. `clean`: it ran, whatever it removed or kept. `service install`: installed and started, or the plan was printed. `service uninstall`: removed, nothing was installed, or the plan was printed. `service status`: it said whether the service is installed and running, whatever the answer. `status`, `config show`, `--help`, `--version` |
+//! | 0 | `run`: the command exited 0. `acquire`: a slot was granted. `release`: released or already released. `heartbeat`: renewed. `daemon`: it ended on a signal (also when it gave up a cleaning), or another daemon already runs for the state directory. `clean`: it ran, whatever it removed or kept. `keep`: the keep was declared (also one that replaced the owner's own). `unkeep`: the owner's keep was removed, or there was none to remove. `service install`: installed and started, or the plan was printed. `service uninstall`: removed, nothing was installed, or the plan was printed. `service status`: it said whether the service is installed and running, whatever the answer. `status`, `config show`, `--help`, `--version` |
 //! | 1 | `release`: the lease had expired, is a command's lease, or does not exist. `heartbeat`: the lease is over or does not exist |
 //! | 2 | `acquire` without `--wait`: no slot is free |
 //! | 124 | the wait for a slot ran out of time (`--wait-timeout`) |
@@ -589,7 +661,11 @@
 //! and nowhere else, and cleaning is a dry run until the user writes
 //! `cleanup.mode = "on"`. Workspaces that lanectl never ran a job in are not
 //! looked at, and neither are the source files, `node_modules` and the
-//! workspace itself.
+//! workspace itself. A keep can only hold a cleaning back, never widen it: it
+//! comes from the user's own settings file (`cleanup.keep`) or from `lanectl
+//! keep`, which writes the user's own store, and a keep that cannot be read
+//! keeps the workspace. Resolving a keep's path reads the file system for the
+//! path named (and its parents), never a workspace's contents.
 //!
 //! # Compatibility
 //!
@@ -723,6 +799,11 @@
 //!   does not keep it. On a machine where some of the user's processes always have
 //!   a command or a working directory that cannot be read, a cleaning keeps every
 //!   workspace with the reason that it could not tell whether a build runs there.
+//! - A keep on a directory inside a workspace keeps the whole workspace, not
+//!   only that directory: the rest of the workspace is not cleaned around it.
+//!   The owner of `keep` and `unkeep` is a name the caller gives (`user` by
+//!   default), not proof of who the caller is, and any owner may take back
+//!   another's keep by naming it with `--owner`.
 //! - A hold lasts at most `cleanup.max_hold`, whether or not its holder is
 //!   alive. A removal that takes longer loses its hold part way, and a job for
 //!   that workspace can then start while the rest is still being removed. A

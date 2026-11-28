@@ -18,6 +18,7 @@
 //!   explain  the words of stderr for a result that did not go as asked
 //!   output   writes both
 //!   error    CliError and its report
+//!   until    the time of `keep --until`, as RFC 3339
 //! ```
 //!
 //! # Invariants
@@ -53,6 +54,7 @@ mod exit;
 mod explain;
 mod output;
 mod text;
+mod until;
 
 #[cfg(test)]
 mod daemon_tests;

@@ -10,6 +10,8 @@
 //!   daemon:  assemble ── instance lock of the state dir ──┬─ held by another ──> AlreadyRunning
 //!                                                         └─ taken ── App::daemon ── lock dropped ──> Ended
 //!   clean:   App::clean over every workspace (CleanScope::All); `--dry-run` only narrows the mode
+//!   keep, unkeep: the directory made absolute against the working directory (as `service` does
+//!            for its paths), then App::keep / App::unkeep
 //!   service: ServiceRequest { the running executable, the state directory, the variables the
 //!            service is given } ── service_install | service_uninstall | service_status
 //!            over the service manager alone (`--print` is ServiceMode::Print: the plan is
@@ -227,6 +229,14 @@ where
                 dry_run: args.dry_run,
             };
             CliOutcome::Clean(app.clean(request).await?)
+        }
+        Command::Keep(args) => {
+            let request = args.into_request(made_absolute)?;
+            CliOutcome::Keep(app.keep(request).await?)
+        }
+        Command::Unkeep(args) => {
+            let request = args.into_request(made_absolute)?;
+            CliOutcome::Unkeep(app.unkeep(request).await?)
         }
         Command::Service { action } => service(locations, env, action).await?,
         Command::Config { action } => show_config(sourced, action),

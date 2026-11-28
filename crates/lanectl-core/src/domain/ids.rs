@@ -6,7 +6,7 @@
 //!
 //! # Invariants
 //!
-//! - [`JobId`] and [`LeaseId`] wrap a UUID that the caller supplies. This
+//! - [`JobId`], [`LeaseId`] and [`KeepId`] wrap a UUID that the caller supplies. This
 //!   module never generates one: a random or time-based id would make the
 //!   domain impure, so the application obtains ids from a port and passes them
 //!   in.
@@ -168,6 +168,13 @@ uuid_id! {
     /// Identifies one lease. A lease is pointed at by this id and by nothing
     /// else: two owners may share a name, so a name cannot pick one lease.
     LeaseId
+}
+
+uuid_id! {
+    /// Identifies one declared keep (`lanectl keep`). It is a surrogate key:
+    /// what a keep says is its path and its owner, and this id only lets a
+    /// report and the store point at the one declaration.
+    KeepId
 }
 
 name_type! {

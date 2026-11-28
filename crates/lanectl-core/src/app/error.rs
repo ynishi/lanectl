@@ -34,9 +34,16 @@
 //!   removed, a process table that could not be listed and a record that could
 //!   not be written are warnings, and the report says what was kept.
 //!   [`CleanError::Name`] is the domain refusing a name written into the code.
+//! - [`KeepError::Path`] and [`UnkeepError::Path`] mean the path is not an
+//!   absolute path of valid UTF-8; [`KeepError::Resolve`] and
+//!   [`UnkeepError::Resolve`] mean the place could not be read (a place that
+//!   does not exist is not that); [`KeepError::Over`] means the end of the keep
+//!   is not later than now. Nothing was written for any of them. The store
+//!   failing is [`KeepError::Store`] and [`UnkeepError::Store`].
 
 use thiserror::Error;
 
+use super::keep::KeepPathError;
 use super::ports::{IdentifyError, RunnerError, StoreError, WorkspaceError};
 use crate::domain::ids::InvalidName;
 use crate::domain::recipe::ResolveError;
@@ -126,6 +133,40 @@ pub enum CleanError {
     /// The name a cleaning holds a workspace under was refused by the domain.
     #[error("the name of the hold was refused")]
     Name(#[from] InvalidName),
+}
+
+/// Why `keep` failed.
+#[derive(Debug, Error)]
+pub enum KeepError {
+    /// The path cannot be a keep. Nothing was written.
+    #[error("the path cannot be kept")]
+    Path(#[from] KeepPathError),
+    /// The place could not be read, for a reason other than that it does not
+    /// exist. Nothing was written.
+    #[error("the place could not be read")]
+    Resolve(#[source] WorkspaceError),
+    /// The keep would end before it began (`until` is not later than now), so
+    /// it would never count. Nothing was written.
+    #[error("the keep would already be over: its end is not later than now")]
+    Over,
+    /// The store failed.
+    #[error("the store failed")]
+    Store(#[from] StoreError),
+}
+
+/// Why `unkeep` failed.
+#[derive(Debug, Error)]
+pub enum UnkeepError {
+    /// The path cannot be a keep. Nothing was written.
+    #[error("the path cannot be kept")]
+    Path(#[from] KeepPathError),
+    /// The place could not be read, for a reason other than that it does not
+    /// exist. Nothing was written.
+    #[error("the place could not be read")]
+    Resolve(#[source] WorkspaceError),
+    /// The store failed.
+    #[error("the store failed")]
+    Store(#[from] StoreError),
 }
 
 /// Why `daemon` failed.

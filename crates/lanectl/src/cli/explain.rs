@@ -37,6 +37,8 @@ pub fn stderr_text(outcome: &CliOutcome) -> String {
         CliOutcome::Clean(report) => clean_message(report),
         CliOutcome::Help(_)
         | CliOutcome::Status(_)
+        | CliOutcome::Keep(_)
+        | CliOutcome::Unkeep(_)
         | CliOutcome::ConfigShow(_)
         | CliOutcome::ServiceInstall(_)
         | CliOutcome::ServiceUninstall(_)

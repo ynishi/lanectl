@@ -1,0 +1,14 @@
+---
+id: "01a2233e-25bc-726d-b623-291af8341d2a"
+key: "DEC-12"
+rejected: ["Give a cleaning tool the list of places to protect and let it avoid them", "Read the keeps of the earlier tool", "Let a keep be a flag of a workspace instead of a word about a directory", "Make the tool take a slot of the lane"]
+serves: ["REQ-11"]
+title: "Cleanup decides in one flow what is a target, what protects it and what removes it, and a keep is the first protection"
+---
+Cleanup is one flow for the command and for the reaction to a disk alert: gather the targets, apply the protections, hold and look again, then remove by the means of that place. The judgement is lanectl's in every step; a tool only removes.
+
+A keep is a word about a directory: its output must stay. It comes from the settings (`cleanup.keep`, never stored) or is declared with `lanectl keep` and stored with its own id, its owner and an optional end; one owner has one keep per directory, and another owner's keep stands beside it. The function that decides whether a workspace may be cleaned asks about keeps first after the mode. A keep that is the workspace or contains it protects the workspace. A keep on a directory inside a workspace will be a boundary that cleanup goes around; until the boundaries exist it protects the whole workspace, so that a declared keep is never ignored. When the relation of a keep to a workspace cannot be read, the workspace is left alone and the report names that keep. Which keeps count is decided by the domain (their end), how a keep lies to a workspace by the adapter that compares paths, and the two are combined in one place.
+
+The later steps of this decision are recorded here so that the earlier ones are read in their light. Targets: besides the workspaces of lanectl's jobs, the work trees below the directories the user names in the settings; this replaces, for those directories only, the alternative that DEC-11 rejected (walk configured directories), and answers its reason by treating a found work tree like a known workspace for processes, overlap and holds, by counting the time its output was last written as use where that time can be trusted, and by keeps. Means: the directory rules of a recipe, or a tool given one place that it may clean, run under the hold of that place; a tool for things outside every workspace runs only while no build runs anywhere.
+
+Giving a tool the places to avoid was rejected: safety would rest on how the tool matches a path, and a place lanectl has not found cannot be named. Reading the earlier tool's keeps was rejected, by the owner's decision: it would bind lanectl to another tool's files; the same directories can be written in the settings. A flag on a workspace was rejected: a keep must be sayable about a directory that is not a workspace yet, or that lies inside one. Taking a slot for the tool was rejected: jobs of a held workspace wait, so a cleaning that waits for a slot would make them wait for as long.

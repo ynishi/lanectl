@@ -24,9 +24,11 @@
 //! whether it is short, whether it can be read, when it was last read and what
 //! it was judged for. What a cleaning holds is kept there too: one row per
 //! workspace held for a cleaning, which every use case that loads the queue
-//! reads back, so a hold stops a job whichever command places it. The
-//! workspaces lanectl knows, and when each was last used, are read from the
-//! jobs.
+//! reads back, so a hold stops a job whichever command places it. What
+//! `lanectl keep` declared is kept there too: one row per (path, owner), which
+//! a cleaning reads before it looks at a workspace; the keeps of the settings
+//! are not stored. The workspaces lanectl knows, and when each was last used,
+//! are read from the jobs.
 //!
 //! # Invariants
 //!
@@ -58,11 +60,11 @@ use std::future::Future;
 use thiserror::Error;
 
 use super::SourceError;
-use crate::domain::cleanup::WorkspaceUse;
+use crate::domain::cleanup::{DeclaredKeep, WorkspaceUse};
 use crate::domain::event::Event;
 use crate::domain::guard::{LeaseLoad, Sighting};
 use crate::domain::health::{GaugeKind, GaugeRecord};
-use crate::domain::ids::{JobId, LeaseId, WorkspaceKey};
+use crate::domain::ids::{JobId, KeepId, LeaseId, WorkspaceKey};
 use crate::domain::job::Job;
 use crate::domain::lease::Lease;
 use crate::domain::owner::ProcessIdentity;
@@ -322,6 +324,31 @@ pub trait StoreTx {
     ///
     /// A [`StoreError`] when the write fails.
     fn delete_gauge_state(&mut self, kind: GaugeKind) -> Result<(), StoreError>;
+
+    /// The keeps that were declared, expired ones included, in order of their
+    /// path and then of their owner. Which of them count now is
+    /// [`Keeps::in_force`](crate::domain::cleanup::Keeps::in_force)'s.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the read fails, or [`StoreError::Corrupt`] when a
+    /// row is not a keep that could have been declared.
+    fn keeps(&self) -> Result<Vec<DeclaredKeep>, StoreError>;
+
+    /// Stores `keep`, replacing the one of the same id, and the one of the
+    /// same path and owner: a path has one declaration for each owner.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the write fails.
+    fn put_keep(&mut self, keep: &DeclaredKeep) -> Result<(), StoreError>;
+
+    /// Removes the keep with this id; nothing happens when there is none.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the write fails.
+    fn delete_keep(&mut self, id: KeepId) -> Result<(), StoreError>;
 }
 
 /// A durable store that runs closures inside transactions.

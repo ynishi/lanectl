@@ -4,7 +4,7 @@
 //! ```text
 //!   Removed { recipe, dir, bytes }       one directory taken out (or, in a dry run, that would be)
 //!   Kept                                 one thing left alone, and why
-//!        Workspace(KeepReason)           plan said no: mode, recent use, volume, a writer
+//!        Workspace(KeepReason)           plan said no: mode, a keep, recent use, volume, a writer
 //!        InUse(InUse)                    the queue refused the hold: a lease, a waiter, another hold
 //!        OwnProcessUnreadable            the cleaning could not name itself as the holder
 //!        Directory { recipe, dir, why }  select said no: not plain, no marker, no tag, ...
@@ -22,7 +22,10 @@
 //!   does not look at the reasons.
 //! - These are the values of a use case's report and of the daemon's record;
 //!   they carry no path, only the workspace key, the recipe and the directory
-//!   name.
+//!   name. The one exception is a reason that names a keep
+//!   ([`KeepReason::Declared`]): a keep from the settings is named by its path,
+//!   and that is only ever in the report, because the record does not keep it
+//!   ([`Kept::is_recorded`]).
 
 use std::collections::BTreeSet;
 
@@ -100,14 +103,21 @@ impl Kept {
     /// [`ArtifactKept`](crate::domain::watch::WatchEvent::ArtifactKept) event.
     /// This is the one place that decides it.
     ///
-    /// A workspace left alone because cleaning is off or because it was used
-    /// recently is not recorded: it is true of every workspace at every run,
-    /// and a disk alert repeats its cleaning, so the record would grow by one
-    /// event per workspace per run and say nothing new. The report a run
-    /// returns still lists it.
+    /// A workspace left alone because cleaning is off, because it was used
+    /// recently, or because a keep stands (or could not be read) is not
+    /// recorded: it is true of every workspace at every run for as long as the
+    /// mode, the use or the keep lasts, and a disk alert repeats its cleaning,
+    /// so the record would grow by one event per workspace per run and say
+    /// nothing new. The keep itself is in the record already, as the event of
+    /// its declaration. The report a run returns still lists it.
     pub fn is_recorded(&self) -> bool {
         match self {
-            Self::Workspace(KeepReason::ModeOff | KeepReason::RecentlyUsed) => false,
+            Self::Workspace(
+                KeepReason::ModeOff
+                | KeepReason::RecentlyUsed
+                | KeepReason::Declared(_)
+                | KeepReason::KeepUnknown(_),
+            ) => false,
             Self::Workspace(
                 KeepReason::OtherVolume
                 | KeepReason::VolumeUnknown
@@ -175,10 +185,17 @@ mod tests {
     }
 
     #[test]
-    fn only_a_workspace_kept_for_the_mode_or_for_a_recent_use_is_not_recorded() {
+    fn only_a_workspace_kept_for_the_mode_a_recent_use_or_a_keep_is_not_recorded() {
+        use super::super::{KeepPath, KeepRef};
+        let line = KeepRef::Settings(KeepPath::new("/work/a").unwrap());
+        let declared = KeepRef::Declared(crate::domain::ids::KeepId::new(uuid::Uuid::from_u128(1)));
+        let unreadable = KeepRef::Settings(KeepPath::new("/work/u").unwrap());
         let not_recorded = [
             Kept::Workspace(KeepReason::ModeOff),
             Kept::Workspace(KeepReason::RecentlyUsed),
+            Kept::Workspace(KeepReason::Declared(line)),
+            Kept::Workspace(KeepReason::Declared(declared)),
+            Kept::Workspace(KeepReason::KeepUnknown(unreadable)),
         ];
         for kept in &not_recorded {
             assert!(!kept.is_recorded(), "{kept:?}");

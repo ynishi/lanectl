@@ -26,6 +26,22 @@ wrap a command, what each exit code means, and what to do when a wait runs out.
 `lanectl config show --help` says where the settings file is and how to write
 it. The crate documentation (`cargo doc --open`) has the rest.
 
+### Keep a workspace's build output
+
+`lanectl clean` removes the build output of workspaces nobody uses (it only
+says what it would remove until you set `cleanup.mode = "on"`). To say that a
+workspace's output must stay, keep it, and take the word back when it need not:
+
+```sh
+lanectl keep /work/main --until 2026-12-01T09:00:00Z   # --until is optional
+lanectl unkeep /work/main
+```
+
+`clean` never touches a kept workspace, and a keep on a directory inside a
+workspace keeps the whole workspace. `lanectl status` lists the keeps in force,
+and `cleanup.keep` in the settings file names directories that are always
+kept.
+
 ### Run it always
 
 `lanectl daemon` frees the slots of holders that died, records builds that run

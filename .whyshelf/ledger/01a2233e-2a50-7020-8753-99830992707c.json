@@ -1,0 +1,60 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "5e3304243505a9e296abc5182e9e2abff8a040be",
+      "hash": "sha256:8b77ff4de4ef696af0facae131b6d2667b544949b3fb85a416e4d6ce525ce276",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/keep_relation_fs.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "e746a0885cc2e8bf1fdd67b9e2abfdc65b354955",
+      "hash": "sha256:488414c084f0d8ce4bb585bb1803f2093feaf8c63390db0838944b367cd1f6ae",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_keep.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "e8345e41cfa05d07171c28ade37ff236c9c23cad",
+      "hash": "sha256:2f9a8d871c30a402a48ba363eae188788dde41d55cefc6891f94630896cb12af",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_keep.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1795887605655,
+  "expires": null,
+  "frame": [
+    {
+      "address": "bdc1a41607ff7706f7c6028d388a60cd2124fe6f",
+      "hash": "sha256:d16b7798616c0a7fc15f148ab1ba275bfd9fb61e678ee38592662f164db061b3",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "12"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a2233e-25bc-726d-b623-291af8341d2a"
+    }
+  ],
+  "id": "01a2233e-2a50-7020-8753-99830992707c",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner approves the documents behind the cleanup unification and its first step (keep) on 2026-11-29: the design passed an independent review, the step is implemented, its tests pass, and the built command was run by hand against made-up workspaces.",
+  "revision": "280ac2f2c9417e82c343fb5a62419c5aa20c4b17",
+  "seen": "sha256:945418dfccf77810efc7008e06657555a47238fb9fb4773e507b7fcaceb15942",
+  "seen_address": "b14e30532cb7a9857f8ed11c52a6ef6eb2e5f95a",
+  "subject": "01a2233e-25bc-726d-b623-291b8e60ec3e",
+  "v": 1,
+  "verb": "approve"
+}

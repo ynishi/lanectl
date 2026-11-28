@@ -9,8 +9,11 @@
 //!
 //! ```text
 //!   job records ──> WorkspaceUse { workspace, last_used }
-//!        │
-//!        │ plan(use, now, mode, idle_after, scope, volume, busy) ──> Candidate | Keep(reason)
+//!   store + settings ──> Keeps::in_force(now) ──> adapter: KeepRelation of each keep
+//!        │                                   ──> KeepAnswer::of
+//!        │ plan(use, now, idle_after, scope, Inspection::Done(Findings { keep, volume, busy }))
+//!        │                       (a mode that does not inspect: Inspection::Skipped)
+//!        │                                                  ──> Candidate | Keep(reason)
 //!        ▼
 //!   Queue::hold_for_cleaning(WorkspaceGroup, ..)        (the queue's)
 //!        │
@@ -24,6 +27,8 @@
 //!
 //! - `rule`: what a recipe names as output, and what is removed of it
 //!   ([`ArtifactRule::select`]).
+//! - `keep`: the places whose output must stay, which of them count now, and
+//!   what they say of one workspace ([`Keeps::in_force`], [`KeepAnswer::of`]).
 //! - `plan`: whether a workspace is a candidate now ([`plan`]).
 //! - `mode`: how far a cleaning goes and over which workspaces
 //!   ([`CleanMode::effective`], [`CleanScope`]).
@@ -37,20 +42,31 @@
 //!   adapter reports.
 //! - Each decision has one entry point and a caller matches on its result:
 //!   [`plan`] for the workspace, [`ArtifactRule::select`] for each directory,
-//!   [`CleanMode::effective`] for the mode.
+//!   [`CleanMode::effective`] for the mode, [`Keeps::in_force`] for which keeps
+//!   count, [`KeepAnswer::of`] for what they say together.
 //! - Only the output a recipe names is ever removed, and the workspace itself
 //!   never is.
+//! - A workspace that a keep covers, or that has a keep inside it, is not
+//!   cleaned. (A keep inside a workspace protects the whole of it for now; see
+//!   [`plan`].)
 
 mod group;
+mod keep;
 mod mode;
 mod outcome;
 mod plan;
 mod rule;
 
 pub use group::WorkspaceGroup;
+pub use keep::{
+    Declaration, DeclaredKeep, Keep, KeepAnswer, KeepLookup, KeepPath, KeepRef, KeepRelation,
+    Keeps, NotDeclared, Unkept,
+};
 pub use mode::{CleanMode, CleanScope, DiskScope};
 pub use outcome::{Kept, Removed};
-pub use plan::{KeepReason, Plan, VolumeAnswer, WorkspaceUse, plan};
+pub use plan::{
+    Findings, Inspection, KeepReason, Plan, VolumeAnswer, VolumeFinding, WorkspaceUse, plan,
+};
 pub use rule::{
     ArtifactCandidate, ArtifactDir, ArtifactRule, Form, InvalidArtifactRule, MarkerState,
     Selection, SkipReason, TagState,

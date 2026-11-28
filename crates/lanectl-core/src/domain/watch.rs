@@ -18,8 +18,11 @@
 //!                      ├──> ReactionRan (a command, and how it ended) | ReactionSkipped (and why)
 //!                      │    | ReactionAbandoned (a cleaning left running at the stop)
 //!                      │ the cleanup, for each workspace it looks at
-//!                      └──> ArtifactsPurged (what was removed, or would be)
-//!                           | ArtifactKept (and why; not for a mode that is off or a recent use)
+//!                      ├──> ArtifactsPurged (what was removed, or would be)
+//!                      │    | ArtifactKept (and why; not for a mode that is off, a recent use or a keep)
+//!                      │ `lanectl keep` and `lanectl unkeep`
+//!                      └──> WorkspaceKept (a place declared, and until when)
+//!                           | WorkspaceUnkept (a declaration taken back)
 //!
 //!   DaemonBeat { holder, started_at, beat_at }
 //!        │
@@ -42,7 +45,7 @@
 
 use std::collections::HashMap;
 
-use super::cleanup::{Kept, Removed};
+use super::cleanup::{KeepPath, Kept, Removed};
 use super::guard::{SightingEnd, StopKind};
 use super::health::{GaugeKind, Reading, SkipReason};
 use super::ids::{OwnerName, RecipeName, WorkspaceKey};
@@ -205,6 +208,29 @@ pub enum WatchEvent {
         /// What was left alone and why.
         reason: Kept,
     },
+    /// Someone asked that the build output of a place stay (`lanectl keep`).
+    /// A place declared again by the same owner is another event, with the new
+    /// end.
+    WorkspaceKept {
+        /// When it was declared.
+        at: Timestamp,
+        /// The place.
+        path: KeepPath,
+        /// Who asked.
+        by: OwnerName,
+        /// When it ends; `None` when it does not.
+        until: Option<Timestamp>,
+    },
+    /// Someone took back their word that the build output of a place stays
+    /// (`lanectl unkeep`). Only a declaration that was there is an event.
+    WorkspaceUnkept {
+        /// When it was taken back.
+        at: Timestamp,
+        /// The place.
+        path: KeepPath,
+        /// Whose declaration was removed.
+        by: OwnerName,
+    },
 }
 
 impl WatchEvent {
@@ -226,7 +252,9 @@ impl WatchEvent {
             | Self::ReactionSkipped { at, .. }
             | Self::ReactionAbandoned { at, .. }
             | Self::ArtifactsPurged { at, .. }
-            | Self::ArtifactKept { at, .. } => *at,
+            | Self::ArtifactKept { at, .. }
+            | Self::WorkspaceKept { at, .. }
+            | Self::WorkspaceUnkept { at, .. } => *at,
         }
     }
 }

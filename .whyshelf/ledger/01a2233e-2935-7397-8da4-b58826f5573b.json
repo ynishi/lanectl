@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1795887605655,
+  "expires": null,
+  "frame": [],
+  "id": "01a2233e-2935-7397-8da4-b58826f5573b",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner approves the documents behind the cleanup unification and its first step (keep) on 2026-11-29: the design passed an independent review, the step is implemented, its tests pass, and the built command was run by hand against made-up workspaces.",
+  "revision": "280ac2f2c9417e82c343fb5a62419c5aa20c4b17",
+  "seen": "sha256:8d441d2c76b66cbde5ce72e39ea2cac343b11aed1c391484aba2fe860d39aa6f",
+  "seen_address": "a700072f54d625b94c5db131056bea2fa87ff3a0",
+  "subject": "01a2233e-25bc-726d-b623-29192255d6c7",
+  "v": 1,
+  "verb": "approve"
+}

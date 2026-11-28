@@ -20,6 +20,7 @@
 //!           sightings (one row per sighting, kept when it ends)  lease_loads (one row per lease)
 //!           gauge_states (one row per watched resource)
 //!           cleanings (one row per workspace held for a cleaning)
+//!           keeps (one row per keep that `lanectl keep` declared)
 //! ```
 //!
 //! # The tables
@@ -54,7 +55,13 @@
 //! states of a finding that is being asked to stop or refused (the mode a
 //! flagged sighting was flagged under, how a process is to be asked, and
 //! whether a process that was killed has been seen since), and copies every
-//! row, a flagged one as flagged under `shadow`. The workspaces lanectl knows are the
+//! row, a flagged one as flagged under `shadow`. What `lanectl keep` declared is
+//! one more table, added by the seventh migration: `keeps` holds one row per
+//! declaration, keyed by a surrogate id, with one row for each path and owner,
+//! so the same owner declaring a path again replaces their row and another
+//! owner's row stands beside it; the keeps of the settings are not stored, and
+//! the events of declaring and taking back are rows of `watch_events`. The
+//! workspaces lanectl knows are the
 //! distinct `workspace` values of `jobs`, and when each was last used is the
 //! newest time any of its jobs records.
 //!
@@ -110,6 +117,7 @@ mod codes;
 mod event_row;
 mod gauge_row;
 mod job_row;
+mod keep_row;
 mod lease_row;
 mod load_row;
 mod open_lock;
@@ -128,6 +136,8 @@ mod guard_enforce_tests;
 mod guard_tests;
 #[cfg(test)]
 mod health_tests;
+#[cfg(test)]
+mod keep_tests;
 #[cfg(test)]
 mod open_tests;
 #[cfg(test)]

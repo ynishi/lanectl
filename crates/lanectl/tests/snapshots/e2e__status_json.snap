@@ -19,6 +19,7 @@ expression: redact(&pretty)
     "current": false,
     "watched": []
   },
+  "keeps": [],
   "lanes": [
     {
       "capacities": {

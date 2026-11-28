@@ -76,28 +76,39 @@ pub(super) enum RowError {
     /// The fields do not form a record the domain could have produced.
     #[error("the row is not a valid record")]
     Restore(#[source] RestoreError),
+    /// A value is one the record never keeps, so it has no spelling in the
+    /// column.
+    #[error("column {column} cannot hold a value the record does not keep")]
+    NotRecorded { column: &'static str },
 }
 
-/// A closed set of values written as text.
-pub(super) trait Tag: Sized + Copy + 'static {
+/// A closed set of values written as text. The values with a tag are the ones
+/// of [`ALL`](Self::ALL); a type with values that carry data (and so have no
+/// tag) lists only the ones without.
+pub(super) trait Tag: Sized + Clone + 'static {
     /// Every value with its tag.
     const ALL: &'static [(Self, &'static str)];
 
     /// Whether two values are the same; the domain types compare by `==`.
-    fn same(self, other: Self) -> bool;
+    fn same(&self, other: &Self) -> bool;
 
-    fn tag(self) -> &'static str {
+    /// The tag of this value, or `None` when it has none.
+    fn try_tag(&self) -> Option<&'static str> {
         Self::ALL
             .iter()
             .find(|(value, _)| value.same(self))
-            .map_or("", |(_, tag)| tag)
+            .map(|(_, tag)| *tag)
+    }
+
+    fn tag(&self) -> &'static str {
+        self.try_tag().unwrap_or("")
     }
 
     fn from_tag(column: &'static str, text: &str) -> Result<Self, RowError> {
         Self::ALL
             .iter()
             .find(|(_, tag)| *tag == text)
-            .map(|(value, _)| *value)
+            .map(|(value, _)| value.clone())
             .ok_or_else(|| RowError::Tag {
                 column,
                 value: text.to_owned(),
@@ -109,7 +120,7 @@ macro_rules! tags {
     ($ty:ty { $($value:expr => $tag:expr),+ $(,)? }) => {
         impl Tag for $ty {
             const ALL: &'static [(Self, &'static str)] = &[$(($value, $tag)),+];
-            fn same(self, other: Self) -> bool {
+            fn same(&self, other: &Self) -> bool {
                 self == other
             }
         }
@@ -142,7 +153,7 @@ tags!(LeaseExpiry {
 impl Tag for SightingEnd {
     const ALL: &'static [(Self, &'static str)] = SightingEnd::NAMES;
 
-    fn same(self, other: Self) -> bool {
+    fn same(&self, other: &Self) -> bool {
         self == other
     }
 }

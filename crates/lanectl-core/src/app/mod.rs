@@ -41,7 +41,8 @@
 //!   acquire    take a slot for work the caller runs itself               ──> AcquireReport
 //!   release    give back a manual lease                                  ──> ReleaseDecision
 //!   heartbeat  say that the holder of a lease is alive                   ──> HeartbeatDecision
-//!   status     lanes, leases about to be reclaimed, the line, the daemon ──> StatusReport
+//!   status     lanes, leases about to be reclaimed, the line, the daemon,
+//!              the keeps in force                                         ──> StatusReport
 //!   daemon     run until a signal; free the slots of holders that are gone,
 //!              record the builds outside a lease (and, in the mode
 //!              enforce, ask them to stop), watch the resources
@@ -49,7 +50,12 @@
 //!   guard_tick one round of the guard (the daemon's short loop)          ──> ()
 //!   health_tick one round of the health check (part of the slow loop)    ──> [ReactionOrder]
 //!   clean      remove the build output of idle workspaces, holding each
-//!              in the queue while it works (or say what would be removed) ──> CleanReport
+//!              in the queue while it works (or say what would be removed);
+//!              a workspace a keep covers or has a keep inside is left alone ──> CleanReport
+//!   keep       say that the build output of a place stays, until a time or
+//!              until it is taken back                                       ──> Declaration
+//!   unkeep     take back the owner's own word, and say which keeps still
+//!              name the place                                               ──> UnkeepReport
 //!   config_show  the effective settings and their layers                 ──> [ConfigLine]
 //!   service_install    (manager, request, mode) register the daemon with the user's
 //!                      service manager and start it (or say what it would do) ──> InstallReport
@@ -82,7 +88,7 @@
 //!
 //! One enum per use case ([`RunError`], [`AcquireError`], [`ReleaseError`],
 //! [`HeartbeatError`], [`StatusError`], [`DaemonError`], [`GuardError`],
-//! [`HealthError`], [`CleanError`]), keeping the failure of the port or the
+//! [`HealthError`], [`CleanError`], [`KeepError`], [`UnkeepError`]), keeping the failure of the port or the
 //! domain value that caused it as its source. The service use cases have nothing
 //! to fail with but the port, so they return its [`ports::ServiceError`]. A
 //! warning that a store failure did not stop a command is logged through
@@ -98,6 +104,7 @@ mod guard;
 mod health;
 mod health_status;
 mod heartbeat;
+mod keep;
 mod own;
 pub mod ports;
 mod reaction;
@@ -120,11 +127,12 @@ pub use config_show::{ConfigLine, config_show};
 pub use context::{App, Ports};
 pub use daemon::DaemonEnd;
 pub use error::{
-    AcquireError, CleanError, DaemonError, GuardError, HealthError, HeartbeatError, ReleaseError,
-    RunError, StatusError,
+    AcquireError, CleanError, DaemonError, GuardError, HealthError, HeartbeatError, KeepError,
+    ReleaseError, RunError, StatusError, UnkeepError,
 };
 pub use guard::KEPT_CLEARED_SIGHTINGS;
 pub use health_status::{HealthStatus, WatchedStatus};
+pub use keep::{KeepPathError, KeepRequest, UnkeepReport, UnkeepRequest};
 pub use report::{AcquireReport, RunReport, Untracked, WaitEnd, WaiterGone};
 pub use run::RunRequest;
 pub use service::{

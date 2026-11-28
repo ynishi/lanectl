@@ -65,6 +65,7 @@ struct CleanupDto {
     mode: Option<String>,
     idle_after: Option<Seconds>,
     max_hold: Option<Seconds>,
+    keep: Option<Vec<String>>,
 }
 
 /// One output directory of a recipe as the file writes it. A missing `beside`
@@ -258,6 +259,9 @@ fn cleanup(dto: CleanupDto) -> Result<PartialCleanup, ValueError> {
         mode,
         idle_after: span(CleanupKey::IdleAfter.key(), dto.idle_after)?,
         max_hold: span(CleanupKey::MaxHold.key(), dto.max_hold)?,
+        keep: dto
+            .keep
+            .map(|paths| paths.into_iter().map(PathBuf::from).collect()),
     })
 }
 

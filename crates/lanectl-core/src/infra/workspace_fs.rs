@@ -10,6 +10,19 @@
 //!   overlapping(target, known)
 //!       the known keys that are an ancestor or a descendant of the target, by path components
 //!       ──> WorkspaceGroup { target, overlapping }     (no file system is read)
+//!
+//!   keep_relation(workspace, keeps)
+//!       spawn_blocking, for each keep:
+//!         canonicalize as much of the keep's path as exists, the rest as written
+//!         workspace is the keep or inside it  ──> Covers
+//!         keep is inside the workspace        ──> Inside
+//!         neither                             ──> Apart       (a path that is not there is not unreadable)
+//!         the existing part could not be read ──> Unknown
+//!
+//!   resolve_dir(dir)
+//!       spawn_blocking: canonicalize as much of the path as exists, the rest as written
+//!       ──> the path   (what keep and unkeep store and look up; the existing part could not
+//!                       be read ──> WorkspaceError::Locate)
 //! ```
 //!
 //! # Invariants
@@ -28,6 +41,20 @@
 //! - Two keys overlap when one path is a prefix of the other by whole path
 //!   components (`/a/b` holds `/a/b/c`, and not `/a/bc`), whichever is the
 //!   target. Keys are canonical already, so this reads nothing.
+//! - A keep is compared with the workspace the same way, by path components,
+//!   after its path is made canonical as far as it exists: a keep given
+//!   through a link is the place the link leads to, as the workspace's own key
+//!   is, so two spellings of one place are one. The workspace is not looked
+//!   inside: what is under it, links included, is not walked. A keep path that
+//!   does not exist now is not unreadable: it is compared as it is written
+//!   after its existing part, so it covers nothing that exists (it is `Apart`,
+//!   or `Inside` a workspace it is written under). Only a path whose existing
+//!   part cannot be read (no permission, a loop of links) is `Unknown`.
+//! - A place given to `keep` or `unkeep` is spelled the same way as a keep path
+//!   is compared (`resolve_dir`: canonical as far as it exists, the rest as
+//!   written), so what is stored and what is looked up are one spelling of one
+//!   place. A place that does not exist is spelled, not refused; one whose
+//!   existing part cannot be read is [`WorkspaceError::Locate`].
 //!
 //! # Errors
 //!
@@ -38,12 +65,12 @@
 
 use std::future::Future;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use thiserror::Error;
 
 use crate::app::ports::{Located, WorkspaceError, WorkspaceInspector, WorkspaceLocation};
-use crate::domain::cleanup::WorkspaceGroup;
+use crate::domain::cleanup::{Keep, KeepRelation, WorkspaceGroup};
 use crate::domain::ids::{RecipeName, WorkspaceKey};
 use crate::domain::recipe::Recipes;
 
@@ -198,6 +225,107 @@ impl WorkspaceInspector for FsWorkspaces {
         known: &[WorkspaceKey],
     ) -> impl Future<Output = WorkspaceGroup> + Send {
         std::future::ready(group_of(target, known))
+    }
+
+    fn keep_relation(
+        &self,
+        workspace: &WorkspaceKey,
+        keeps: &[Keep],
+    ) -> impl Future<Output = Vec<KeepRelation>> + Send {
+        let workspace = PathBuf::from(workspace.as_str());
+        let paths: Vec<PathBuf> = keeps
+            .iter()
+            .map(|keep| PathBuf::from(keep.path().as_str()))
+            .collect();
+        async move {
+            if paths.is_empty() {
+                return Vec::new();
+            }
+            let count = paths.len();
+            let relations = tokio::task::spawn_blocking(move || {
+                paths
+                    .iter()
+                    .map(|keep| keep_relation_of(&workspace, keep))
+                    .collect::<Vec<_>>()
+            })
+            .await;
+            // A task that did not finish answers nothing, and nothing is
+            // Unknown, which keeps the workspace.
+            relations.unwrap_or_else(|_| vec![KeepRelation::Unknown; count])
+        }
+    }
+
+    fn resolve_dir(
+        &self,
+        dir: &Path,
+    ) -> impl Future<Output = Result<PathBuf, WorkspaceError>> + Send {
+        let dir = dir.to_path_buf();
+        async move {
+            tokio::task::spawn_blocking(move || {
+                resolved(&dir)
+                    .map_err(|source| locate_error(LocateError::Resolve { path: dir, source }))
+            })
+            .await
+            .map_err(|error| locate_error(LocateError::Task(error)))?
+        }
+    }
+}
+
+/// How the keep at `keep` stands to the workspace at `workspace` (a canonical
+/// path, as a key is). Blocks.
+fn keep_relation_of(workspace: &Path, keep: &Path) -> KeepRelation {
+    match resolved(keep) {
+        Err(_) => KeepRelation::Unknown,
+        Ok(keep) if workspace.starts_with(&keep) => KeepRelation::Covers,
+        Ok(keep) if keep.starts_with(workspace) => KeepRelation::Inside,
+        Ok(_) => KeepRelation::Apart,
+    }
+}
+
+/// Whether the error says the path is not there (or something on the way to it
+/// is not a directory): what does not exist is not unreadable.
+fn is_absent(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
+}
+
+/// `path` with as much of it as exists made canonical (every link followed),
+/// and the rest, which does not exist, put after it as it is written (a `..`
+/// there takes away the name before it). Blocks.
+///
+/// # Errors
+///
+/// What the file system said when the part that should exist could not be
+/// read (not that it is missing), or when no part of the path exists.
+fn resolved(path: &Path) -> io::Result<PathBuf> {
+    let mut below = Vec::new();
+    let mut at = path;
+    loop {
+        // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in keep_relation and resolve_dir)"
+        match std::fs::canonicalize(at) {
+            Ok(mut real) => {
+                for part in below.iter().rev() {
+                    match part {
+                        Component::ParentDir => {
+                            real.pop();
+                        }
+                        Component::Normal(name) => real.push(name),
+                        Component::CurDir | Component::RootDir | Component::Prefix(_) => {}
+                    }
+                }
+                return Ok(real);
+            }
+            Err(error) if is_absent(&error) => {
+                let (Some(parent), Some(last)) = (at.parent(), at.components().next_back()) else {
+                    return Err(error);
+                };
+                below.push(last);
+                at = parent;
+            }
+            Err(error) => return Err(error),
+        }
     }
 }
 

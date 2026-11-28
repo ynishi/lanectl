@@ -17,7 +17,7 @@
 //!   `recipes.<recipe>.artifacts`,
 //!   `recipes.<recipe>.env.<VARIABLE>`, `guard.mode`, `guard.confirm_after`,
 //!   `guard.stop_grace`, `guard.exempt_ancestors`, `cleanup.mode`, `cleanup.idle_after`,
-//!   `cleanup.max_hold`, `health.repeat_after` and, for each resource with
+//!   `cleanup.max_hold`, `cleanup.keep`, `health.repeat_after` and, for each resource with
 //!   a rule, `health.<disk|memory|swap>.<field>` (see [`key`](super::key)).
 
 use std::path::PathBuf;
@@ -56,6 +56,8 @@ pub enum ConfigValue {
     Size(Bytes),
     /// An absolute path.
     Path(PathBuf),
+    /// Absolute paths, in the order written.
+    Paths(Vec<PathBuf>),
     /// Commands an alert of memory or swap runs, in order.
     Commands(Vec<CommandLine>),
     /// What an alert of the disk does, in order.

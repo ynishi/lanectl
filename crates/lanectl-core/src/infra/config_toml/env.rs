@@ -114,7 +114,12 @@ fn is_known(name: &str) -> bool {
                 .map(|key| key.key()),
         )
         .chain(HealthKey::ALL.iter().map(|key| key.key()))
-        .chain(CleanupKey::ALL.iter().map(|key| key.key()));
+        .chain(
+            CleanupKey::ALL
+                .iter()
+                .filter(|key| key.in_environment())
+                .map(|key| key.key()),
+        );
     PLACES.contains(&name) || keys.into_iter().any(|key| variable(key) == name)
 }
 

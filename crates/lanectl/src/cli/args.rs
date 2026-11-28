@@ -15,6 +15,8 @@
 //!   lanectl [--json] status
 //!   lanectl [--json] daemon
 //!   lanectl [--json] clean [--dry-run]
+//!   lanectl [--json] keep <DIR> [--until TIME] [--owner NAME]
+//!   lanectl [--json] unkeep <DIR> [--owner NAME]
 //!   lanectl [--json] service install [--print]
 //!   lanectl [--json] service uninstall [--print]
 //!   lanectl [--json] service status
@@ -29,6 +31,10 @@
 //! - Numbers are checked by the range of their parser: a priority fits an
 //!   `i8`, a length of time is at least one second and at most a year, a pid is
 //!   at least 1.
+//! - `keep --until` is an RFC 3339 time (see [`until`]), checked as the
+//!   argument is read. `keep` and `unkeep` name their owner `user` unless
+//!   `--owner` says otherwise: a name without the process id, so that
+//!   `unkeep` can take back what `keep` declared.
 //!
 //! # Errors
 //!
@@ -40,12 +46,15 @@ use clap::builder::TypedValueParser as _;
 use clap::error::ErrorKind;
 use clap::{Args, Parser, Subcommand};
 use lanectl::app::settings::{PartialSettings, PartialTiming};
-use lanectl::app::{AcquireHolder, AcquireRequest, RunRequest, WaitMode};
+use lanectl::app::{
+    AcquireHolder, AcquireRequest, KeepRequest, RunRequest, UnkeepRequest, WaitMode,
+};
 use lanectl::domain::ids::{InvalidName, LeaseId, OwnerName, RecipeName, ResourceClass};
 use lanectl::domain::job::{CommandLine, Priority};
-use lanectl::domain::time::Span;
+use lanectl::domain::time::{Span, Timestamp};
 
 use super::error::CliError;
+use super::until;
 
 /// The longest length of time an argument may give, in seconds (one year).
 const MAX_SECS: u64 = 31_536_000;
@@ -77,6 +86,16 @@ For a coding agent:
   Builds started without `lanectl run` are recorded by the daemon and shown by
   `lanectl status`, which also shows a disk, memory or swap that the daemon
   watches and finds short.
+
+  Keep a workspace whose build output must stay, so that `lanectl clean` never
+  removes it, and take the word back when it need not:
+
+      lanectl keep /work/main --until 2026-12-01T09:00:00Z
+      lanectl unkeep /work/main
+
+  A keep on a directory inside a workspace protects the whole workspace. Two
+  agents that keep one directory do not undo each other: name yourself with
+  `--owner NAME` on both commands (the default owner is `user`).
 
   The daemon is not started by the commands above. A person runs it once to
   keep it running: `lanectl service install` registers it with launchd or
@@ -147,6 +166,7 @@ The settings file:
       mode = \"dry_run\"                    # off | dry_run | on; only `on` removes anything
       idle_after = 1800                   # seconds a workspace must have gone unused (0 is allowed)
       max_hold = 1800                     # seconds a workspace is held while it is cleaned, at most
+      keep = [\"/work/main\"]               # absolute paths whose build output is never removed
 
       [recipes.cargo]                     # the directories a recipe's build writes output to
       artifacts = [{ dir = \"target\", beside = [\"Cargo.toml\"], cachedir_tag = true }]
@@ -156,7 +176,8 @@ The settings file:
   disk's `on_alert` also takes `{ do = \"clean\" }`, which cleans the workspaces on
   the volume that ran short; memory and swap refuse it. The directories a
   cleaning may remove are only the `artifacts` of recipes, which come only from
-  this file as well.
+  this file as well. `cleanup.keep` is a list, so it is set in this file only;
+  `lanectl keep` declares the same kind of keep from the command line.
 
   A key that does not exist is an error, so a misspelt key is reported.
 
@@ -278,6 +299,39 @@ pub enum Command {
     /// Exits 0 when it ran, also when nothing was removed, and 125 when lanectl
     /// itself failed.
     Clean(CleanArgs),
+    /// Keep the build output of a workspace: `clean` never removes it.
+    ///
+    /// Say it for a workspace whose build output must stay (a checkout you are
+    /// about to build in, a target directory you reuse). `clean` leaves a
+    /// workspace alone when a keep names it or a directory that contains it,
+    /// and, in this version, also when a keep names a directory inside it: a
+    /// keep on a directory inside a workspace protects the whole workspace. The
+    /// directory need not exist yet. A keep lasts until you take it back with
+    /// `lanectl unkeep`, or until `--until`.
+    ///
+    /// `DIR` is made absolute against the current directory. A keep is one
+    /// word of one owner about one directory: the same owner keeping the same
+    /// directory again replaces its own keep (a new `--until`), and another
+    /// owner's keep of it stands beside it. `--owner` names the owner and is
+    /// `user` when left out, the same name `unkeep` uses, so `lanectl unkeep
+    /// DIR` takes back what `lanectl keep DIR` said. The keeps in force are
+    /// listed by `lanectl status`; `cleanup.keep` in the settings file names
+    /// directories that are always kept.
+    ///
+    /// Exits 0 when the keep was declared, and 125 when lanectl itself failed
+    /// (also for an `--until` that is already past).
+    Keep(KeepArgs),
+    /// Take back a keep: `clean` may remove the build output again.
+    ///
+    /// Removes only the keep of the owner (`--owner`, `user` when left out) on
+    /// the directory, which is the one `lanectl keep` made. It says which
+    /// other keeps still name the directory (another owner's, or a line of
+    /// `cleanup.keep`), because those still stand. Taking back a keep that
+    /// does not exist is a success, and it says so.
+    ///
+    /// Exits 0 when it ran, also when there was no keep to remove, and 125 when
+    /// lanectl itself failed.
+    Unkeep(UnkeepArgs),
     /// Keep the daemon running: register it with launchd (macOS) or systemd
     /// (Linux).
     ///
@@ -466,6 +520,41 @@ pub struct CleanArgs {
     pub dry_run: bool,
 }
 
+/// The owner `keep` and `unkeep` use when `--owner` is left out. It is one
+/// name and not one that holds the process id (as the default owner of `run`
+/// does), so that `unkeep` finds what `keep` declared.
+pub const DEFAULT_KEEP_OWNER: &str = "user";
+
+/// The arguments of `keep`.
+#[derive(Debug, Args)]
+pub struct KeepArgs {
+    /// The directory whose build output stays. Relative to the current
+    /// directory when not absolute; it need not exist.
+    #[arg(value_name = "DIR")]
+    pub dir: PathBuf,
+    /// Keep it until this time, as `2026-12-01T09:30:00Z` (RFC 3339, the form
+    /// `status` prints; a UTC offset such as `+09:00` is accepted). The keep
+    /// has no end when left out.
+    #[arg(long, value_name = "TIME", value_parser = until::parse)]
+    pub until: Option<Timestamp>,
+    /// Who asks. The default is `user`; `unkeep` needs the same name.
+    #[arg(long, value_name = "NAME", value_parser = name::<OwnerName>)]
+    pub owner: Option<OwnerName>,
+}
+
+/// The arguments of `unkeep`.
+#[derive(Debug, Args)]
+pub struct UnkeepArgs {
+    /// The directory `keep` was given, or any other way of naming the same
+    /// place (a link to it, for instance).
+    #[arg(value_name = "DIR")]
+    pub dir: PathBuf,
+    /// Whose keep to take back. The default is `user`, as for `keep`; to take
+    /// back a keep another owner declared, name that owner.
+    #[arg(long, value_name = "NAME", value_parser = name::<OwnerName>)]
+    pub owner: Option<OwnerName>,
+}
+
 /// The arguments of `heartbeat`.
 #[derive(Debug, Args)]
 pub struct HeartbeatArgs {
@@ -553,6 +642,46 @@ impl RunArgs {
             class: self.request.class,
             priority: self.request.priority,
             wait_timeout: None,
+        })
+    }
+}
+
+/// The owner a keep is declared and taken back under: the one named, or
+/// [`DEFAULT_KEEP_OWNER`].
+fn keep_owner(named: Option<OwnerName>) -> Result<OwnerName, CliError> {
+    match named {
+        Some(owner) => Ok(owner),
+        None => Ok(OwnerName::new(DEFAULT_KEEP_OWNER)?),
+    }
+}
+
+impl KeepArgs {
+    /// The request for the use case. `absolute` makes the directory absolute
+    /// against the working directory; the entry passes it, as `service` does
+    /// for its paths.
+    ///
+    /// # Errors
+    ///
+    /// [`CliError::Name`] when the default owner name is refused.
+    pub fn into_request(self, absolute: fn(PathBuf) -> PathBuf) -> Result<KeepRequest, CliError> {
+        Ok(KeepRequest {
+            path: absolute(self.dir),
+            owner: keep_owner(self.owner)?,
+            until: self.until,
+        })
+    }
+}
+
+impl UnkeepArgs {
+    /// The request for the use case; see [`KeepArgs::into_request`].
+    ///
+    /// # Errors
+    ///
+    /// [`CliError::Name`] when the default owner name is refused.
+    pub fn into_request(self, absolute: fn(PathBuf) -> PathBuf) -> Result<UnkeepRequest, CliError> {
+        Ok(UnkeepRequest {
+            path: absolute(self.dir),
+            owner: keep_owner(self.owner)?,
         })
     }
 }
@@ -784,6 +913,92 @@ mod tests {
         for part in ["[cleanup]", "artifacts", "{ do = \"clean\" }"] {
             assert!(settings.contains(part), "{part} missing:\n{settings}");
         }
+    }
+
+    #[test]
+    fn keep_takes_a_directory_an_until_and_an_owner() {
+        let Command::Keep(args) = parse(&["keep", "/work/a"]).unwrap().command else {
+            panic!("not keep");
+        };
+        let request = args.into_request(std::convert::identity).unwrap();
+        assert_eq!(request.path, PathBuf::from("/work/a"));
+        assert_eq!(request.owner.as_str(), "user");
+        assert_eq!(request.until, None);
+        let named = [
+            "keep",
+            "work",
+            "--until",
+            "2023-11-14T22:13:20Z",
+            "--owner",
+            "agent-1",
+        ];
+        let Command::Keep(args) = parse(&named).unwrap().command else {
+            panic!("not keep");
+        };
+        let request = args
+            .into_request(|dir| PathBuf::from("/cwd").join(dir))
+            .unwrap();
+        assert_eq!(request.path, PathBuf::from("/cwd/work"));
+        assert_eq!(request.owner.as_str(), "agent-1");
+        assert_eq!(
+            request.until,
+            Some(Timestamp::from_micros(1_700_000_000_000_000))
+        );
+        assert!(parse(&["keep"]).is_err());
+        assert!(parse(&["keep", "a", "b"]).is_err());
+        assert!(parse(&["keep", "a", "--until", "tomorrow"]).is_err());
+        assert!(parse(&["keep", "a", "--owner", "has space"]).is_err());
+        assert!(parse(&["--json", "keep", "a"]).unwrap().json);
+    }
+
+    #[test]
+    fn unkeep_takes_a_directory_and_an_owner_and_the_same_default_owner_as_keep() {
+        let Command::Unkeep(args) = parse(&["unkeep", "/work/a"]).unwrap().command else {
+            panic!("not unkeep");
+        };
+        let request = args.into_request(std::convert::identity).unwrap();
+        assert_eq!(request.path, PathBuf::from("/work/a"));
+        assert_eq!(request.owner.as_str(), DEFAULT_KEEP_OWNER);
+        let named = parse(&["unkeep", "/work/a", "--owner", "beta"]).unwrap();
+        let Command::Unkeep(args) = named.command else {
+            panic!("not unkeep");
+        };
+        assert_eq!(
+            args.into_request(std::convert::identity)
+                .unwrap()
+                .owner
+                .as_str(),
+            "beta"
+        );
+        assert!(parse(&["unkeep"]).is_err());
+        assert!(parse(&["unkeep", "a", "--until", "2023-11-14T22:13:20Z"]).is_err());
+    }
+
+    #[test]
+    fn the_help_of_keep_and_unkeep_and_of_the_agent_say_how_a_keep_works() {
+        let keep = long_help(&["keep"]);
+        for part in [
+            "--until",
+            "RFC 3339",
+            "--owner",
+            "inside it",
+            "protects the whole workspace",
+            "lanectl unkeep",
+            "cleanup.keep",
+            "125",
+        ] {
+            assert!(keep.contains(part), "{part} missing:\n{keep}");
+        }
+        let unkeep = long_help(&["unkeep"]);
+        for part in ["--owner", "still name", "does not exist is a success"] {
+            assert!(unkeep.contains(part), "{part} missing:\n{unkeep}");
+        }
+        let agent = long_help(&[]);
+        for part in ["lanectl keep ", "lanectl unkeep ", "build output must stay"] {
+            assert!(agent.contains(part), "{part} missing:\n{agent}");
+        }
+        let settings = long_help(&["config", "show"]);
+        assert!(settings.contains("keep = ["), "{settings}");
     }
 
     #[test]

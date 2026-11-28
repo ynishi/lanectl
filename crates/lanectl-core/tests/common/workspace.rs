@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use lanectl_core::app::ports::{Located, WorkspaceError, WorkspaceInspector, WorkspaceLocation};
-use lanectl_core::domain::cleanup::WorkspaceGroup;
+use lanectl_core::domain::cleanup::{Keep, KeepPath, KeepRelation, WorkspaceGroup};
 use lanectl_core::domain::ids::{RecipeName, WorkspaceKey};
 use lanectl_core::domain::recipe::Recipes;
 
@@ -17,6 +17,12 @@ struct State {
     asked: Vec<Option<PathBuf>>,
     overlaps: BTreeMap<WorkspaceKey, Vec<WorkspaceKey>>,
     overlap_questions: Vec<(WorkspaceKey, Vec<WorkspaceKey>)>,
+    relations: BTreeMap<(WorkspaceKey, KeepPath), KeepRelation>,
+    keep_questions: Vec<(WorkspaceKey, Vec<KeepPath>)>,
+    keep_hooks: Vec<(usize, Box<dyn FnOnce() + Send>)>,
+    links: Vec<(PathBuf, PathBuf)>,
+    unreadable: Vec<PathBuf>,
+    resolve_questions: Vec<PathBuf>,
 }
 
 /// The workspace inspector the use cases run on in a test.
@@ -41,6 +47,57 @@ impl ScriptedWorkspaces {
     /// workspaces it was given, in order.
     pub fn overlap_questions(&self) -> Vec<(WorkspaceKey, Vec<WorkspaceKey>)> {
         self.0.lock().unwrap().overlap_questions.clone()
+    }
+
+    /// How the keep at `keep` stands to `workspace`, as the adapter would read
+    /// the paths. A keep nothing is planted for is `Apart`.
+    pub fn plant_keep_relation(&self, workspace: &str, keep: &str, relation: KeepRelation) {
+        self.0.lock().unwrap().relations.insert(
+            (
+                WorkspaceKey::new(workspace).unwrap(),
+                KeepPath::new(keep).unwrap(),
+            ),
+            relation,
+        );
+    }
+
+    /// Runs `hook` right after the `nth` call of `keep_relation` (counting
+    /// from 1) has answered: what happens between the first look at the keeps
+    /// and the next.
+    pub fn after_keep_question(&self, nth: usize, hook: impl FnOnce() + Send + 'static) {
+        self.0
+            .lock()
+            .unwrap()
+            .keep_hooks
+            .push((nth, Box::new(hook)));
+    }
+
+    /// What each call of `keep_relation` was asked: the workspace and the
+    /// paths of the keeps it was given, in order.
+    pub fn keep_questions(&self) -> Vec<(WorkspaceKey, Vec<KeepPath>)> {
+        self.0.lock().unwrap().keep_questions.clone()
+    }
+
+    /// A link: a place written under `from` is the same place written under
+    /// `to`, as `resolve_dir` of the adapter finds it. The first link planted
+    /// whose `from` is a prefix of the place is the one used.
+    pub fn plant_link(&self, from: &str, to: &str) {
+        self.0
+            .lock()
+            .unwrap()
+            .links
+            .push((PathBuf::from(from), PathBuf::from(to)));
+    }
+
+    /// A place that `resolve_dir` cannot read (a loop of links, no permission):
+    /// asking for it, or for a place under it, fails.
+    pub fn plant_unreadable(&self, place: &str) {
+        self.0.lock().unwrap().unreadable.push(PathBuf::from(place));
+    }
+
+    /// The places `resolve_dir` was asked for, in order.
+    pub fn resolve_questions(&self) -> Vec<PathBuf> {
+        self.0.lock().unwrap().resolve_questions.clone()
     }
 
     /// The workspaces that overlap `target`, as the adapter would find them
@@ -90,5 +147,57 @@ impl WorkspaceInspector for ScriptedWorkspaces {
         let overlapping = state.overlaps.get(target).cloned().unwrap_or_default();
         drop(state);
         std::future::ready(WorkspaceGroup::new(target.clone(), overlapping))
+    }
+
+    fn keep_relation(
+        &self,
+        workspace: &WorkspaceKey,
+        keeps: &[Keep],
+    ) -> impl Future<Output = Vec<KeepRelation>> + Send {
+        let mut state = self.0.lock().unwrap();
+        state.keep_questions.push((
+            workspace.clone(),
+            keeps.iter().map(|k| k.path().clone()).collect(),
+        ));
+        let relations = keeps
+            .iter()
+            .map(|keep| {
+                state
+                    .relations
+                    .get(&(workspace.clone(), keep.path().clone()))
+                    .copied()
+                    .unwrap_or(KeepRelation::Apart)
+            })
+            .collect();
+        let asked = state.keep_questions.len();
+        let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut state.keep_hooks)
+            .into_iter()
+            .partition(|(nth, _)| *nth == asked);
+        state.keep_hooks = later;
+        drop(state);
+        for (_, hook) in due {
+            hook();
+        }
+        std::future::ready(relations)
+    }
+
+    /// A place is as written, except under a link planted by the test, which
+    /// is replaced by where it leads; a place under an unreadable one fails.
+    fn resolve_dir(
+        &self,
+        dir: &Path,
+    ) -> impl Future<Output = Result<PathBuf, WorkspaceError>> + Send {
+        let mut state = self.0.lock().unwrap();
+        state.resolve_questions.push(dir.to_path_buf());
+        let result = if state.unreadable.iter().any(|place| dir.starts_with(place)) {
+            Err(WorkspaceError::Locate("planted by the test".into()))
+        } else {
+            let led = state
+                .links
+                .iter()
+                .find_map(|(from, to)| dir.strip_prefix(from).ok().map(|rest| to.join(rest)));
+            Ok(led.unwrap_or_else(|| dir.to_path_buf()))
+        };
+        std::future::ready(result)
     }
 }

@@ -9,16 +9,23 @@
 //!   once   Store::read         WorkspaceUse of every workspace, the known workspaces
 //!          ProcessTable        list ─> classify_all (once) ─> locate        (the first look)
 //!
-//!   each   Store::read         the known workspaces again (one first used meanwhile is in the group)
+//!   each   Store::read         the known workspaces and the declared keeps again (one first used
+//!                              meanwhile is in the group, a keep declared meanwhile counts)
 //!          WorkspaceInspector::overlapping ─> WorkspaceGroup;  Probe::same_volume (scope over a volume only)
-//!   3      plan(use, now, mode, idle_after, scope, volume, busy(the first look))
+//!          Keeps::in_force(now) ─> WorkspaceInspector::keep_relation ─> KeepAnswer::of   (mode that inspects only)
+//!   3      plan(use, now, idle_after, scope, Inspection)
+//!             Inspection::Done(Findings { keep, volume, busy(the first look) })   (mode that inspects)
+//!             Inspection::Skipped                                                 (mode that does not)
 //!             a look that could not tell ─> looked at again (see below)
 //!             Keep(reason) ───────────────────────────────────────────────────────────> 7 (record, no hold)
 //!   4      mode On:      reclaim ─> Queue::hold_for_cleaning ─> put_cleaning   (write)
 //!          mode DryRun:  reclaim, in memory ─> Queue::hold_for_cleaning        (read; nothing stored)
+//!             the same transaction reads the last use and the declared keeps again
 //!             InUse(why) ─────────────────────────────────────────────────────────────> 7 (record, no hold)
 //!   5      ProcessTable: list ─> classify_all ─> locate ─> busy      (a fresh look, the same functions,
 //!                                                                    made again while it cannot tell)
+//!          Store::read the declared keeps once more (the hold's read if it fails, with a warning),
+//!          and the keeps asked again (Keeps::in_force ─> keep_relation ─> KeepAnswer::of)
 //!          plan again ─ Keep(reason) ──────────────────────────────────────────────────> 7
 //!          Cleaner::inspect ─> ArtifactRule::select ─> Cleaner::measure
 //!   6      mode On only: Cleaner::remove for each directory selected
@@ -32,14 +39,21 @@
 //!   [`CleanMode::effective`] (the mode), [`plan`] (the workspace, twice),
 //!   [`Queue::hold_for_cleaning`](crate::domain::queue::Queue::hold_for_cleaning)
 //!   (whether the workspace may be held, in memory in a dry run, with the same
-//!   reaped queue), [`busy`] (whether a process may write), and
+//!   reaped queue), [`busy`] (whether a process may write), the keeps
+//!   ([`Keeps::in_force`] for which count, the adapter's
+//!   [`keep_relation`](WorkspaceInspector::keep_relation) for how each stands
+//!   to the workspace, [`KeepAnswer::of`] for what they say together) and
 //!   [`ArtifactRule::select`] (which directories). Nothing here looks at a
-//!   path, a lease, a time limit or a process itself.
+//!   path, a keep, a lease, a time limit or a process itself.
 //! - Nothing here compares the mode with a variant: it only asks
-//!   [`CleanMode::inspects`] (whether a process or a volume is looked at) and
-//!   [`CleanMode::removes`] (whether the hold is stored, the directories are
-//!   removed and what is recorded is not a dry run). The mode off is kept by
-//!   [`plan`] alone, and the volume is not asked for it (`None`).
+//!   [`CleanMode::inspects`] (whether a process, a volume or a keep is looked
+//!   at at all), once, when the run begins, and carries the answer as the first
+//!   look itself (`FirstLook::Taken` or `NotTaken`, then `Inquiry::Asked` or
+//!   `NotAsked` for each workspace), and [`CleanMode::removes`] (whether the hold is stored, the
+//!   directories are removed and what is recorded is not a dry run). What
+//!   was looked at is one value, [`Inspection`], and the mode off is kept by
+//!   [`plan`] alone from [`Inspection::Skipped`]: neither the volume nor the
+//!   keeps are asked for it.
 //! - A dry run goes through the same steps and the same functions. It differs
 //!   in three things only: its hold is made on a queue that is not stored, it
 //!   removes nothing, and it records what it would remove with `dry_run` set.
@@ -71,10 +85,20 @@
 //! - The known workspaces are read again for each workspace, so the group of
 //!   a hold, and the places the looks after it find processes in, include a
 //!   workspace first used while the run went on.
-//! - A workspace kept for the mode or for a recent use is in the report and is
-//!   not written to the record ([`Kept::is_recorded`]): a disk alert repeats
+//! - A workspace kept for the mode, a keep or a recent use is in the report and
+//!   is not written to the record ([`Kept::is_recorded`]): a disk alert repeats
 //!   the cleaning, and one event per workspace per run would grow the record
 //!   without bound.
+//! - A keep inside a workspace protects the whole workspace for now ([`plan`]
+//!   says why), so a keep a person declared is never quietly ignored.
+//! - The keeps are read in the transactions the run makes anyway (the known
+//!   workspaces of each workspace, and the hold), and once more right before
+//!   the second plan, so a keep declared or taken back while the run goes on,
+//!   even while a look waits, is seen by the second plan as well. If that last
+//!   read fails, the keeps the hold read are used and it is a warning, not an
+//!   error. The report of a workspace carries the keeps it was judged against
+//!   ([`Keeps`]), which is how a reason that names a keep is told who asked
+//!   for it.
 //! - A directory is removed once however many recipes name it, and one that
 //!   fails to be measured or removed is kept ([`Kept::Failed`]) and does not
 //!   stop the others.
@@ -100,8 +124,9 @@ use super::ports::{
 };
 use super::reclaim::{Scope, load_queue};
 use crate::domain::cleanup::{
-    ArtifactRule, CleanMode, CleanScope, Kept, Plan, Removed, Selection, VolumeAnswer,
-    WorkspaceGroup, WorkspaceUse, plan,
+    ArtifactRule, CleanMode, CleanScope, DeclaredKeep, Findings, Inspection, KeepAnswer,
+    KeepRelation, Keeps, Kept, Plan, Removed, Selection, VolumeFinding, WorkspaceGroup,
+    WorkspaceUse, plan,
 };
 use crate::domain::guard::{Busy, Classified, Location, ProcessSeen, busy, classify_all};
 use crate::domain::health::Bytes;
@@ -152,6 +177,12 @@ pub struct WorkspaceReport {
     pub removed: Vec<Removed>,
     /// What was left alone: the whole workspace and why, or directories of it.
     pub kept: Vec<Kept>,
+    /// The keeps in force that the workspace was judged against, which is
+    /// where a reason that names a keep
+    /// ([`KeepRef`](crate::domain::cleanup::KeepRef)) is told who asked for it
+    /// and until when ([`Keeps::find`]). Empty when the mode does not inspect:
+    /// no keep was asked about.
+    pub keeps: Keeps,
 }
 
 /// What `clean` did.
@@ -193,6 +224,77 @@ impl Looked {
 struct Worked {
     removed: Vec<Removed>,
     kept: Vec<Kept>,
+    keeps: Keeps,
+}
+
+/// What a mode that inspects found out about one workspace.
+struct Asked {
+    /// What the keeps in force say of it.
+    keep: KeepAnswer,
+    /// The keeps it was judged against.
+    keeps: Keeps,
+    /// Whether it is on the volume the scope is about.
+    volume: VolumeFinding,
+    /// Whether a process may be writing there.
+    busy: Busy,
+}
+
+/// What was asked of one workspace: the findings of a mode that inspects, or
+/// that the mode does not inspect and nothing was asked.
+enum Inquiry {
+    /// The mode inspects; this is what it found.
+    Asked(Asked),
+    /// The mode does not inspect: no process, volume or keep was asked about.
+    NotAsked,
+}
+
+/// What one look at one workspace found out, and when: what [`plan`] decides
+/// on.
+struct Found {
+    at: Timestamp,
+    inquiry: Inquiry,
+}
+
+impl Found {
+    /// What [`plan`] is given: the findings, or that none was asked for.
+    fn inspection(&self) -> Inspection<'_> {
+        match &self.inquiry {
+            Inquiry::Asked(asked) => Inspection::Done(Findings {
+                keep: &asked.keep,
+                volume: asked.volume,
+                busy: &asked.busy,
+            }),
+            Inquiry::NotAsked => Inspection::Skipped,
+        }
+    }
+
+    /// The keeps the workspace was judged against.
+    fn into_keeps(self) -> Keeps {
+        match self.inquiry {
+            Inquiry::Asked(asked) => asked.keeps,
+            Inquiry::NotAsked => Keeps::default(),
+        }
+    }
+}
+
+/// The first look of a run, which is taken once for all the workspaces, or not
+/// taken at all.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "taken once per run and matched at once, like the look it holds"
+)]
+enum FirstLook {
+    /// The mode inspects; the look at the process table.
+    Taken(Looked),
+    /// The mode does not inspect: the process table was not listed.
+    NotTaken,
+}
+
+/// What the transaction of the hold read again: the last use of the
+/// workspace and the keeps that were declared.
+struct Fresh {
+    last_use: Option<WorkspaceUse>,
+    declared: Vec<DeclaredKeep>,
 }
 
 /// What is the same for every workspace of one run.
@@ -237,10 +339,12 @@ where
         };
         // A mode that does not inspect is kept by `plan` before it reads the
         // look, so the process table is not listed at all.
+        // This is the one place the use case asks `CleanMode::inspects`; what
+        // comes after goes by the value it gives.
         let first = if mode.inspects() {
-            self.look(&run.known).await
+            FirstLook::Taken(self.look(&run.known).await)
         } else {
-            Looked::Unlisted
+            FirstLook::NotTaken
         };
         let mut workspaces = Vec::with_capacity(uses.len());
         for used in &uses {
@@ -294,72 +398,123 @@ where
         &self,
         run: &Run,
         used: &WorkspaceUse,
-        first: &Looked,
+        first: &FirstLook,
     ) -> Result<WorkspaceReport, CleanError> {
         let workspace = &used.workspace;
-        // The known workspaces are read again for each workspace: one that was
-        // first used while this run went on is in the group of the next hold.
-        let known = self.known_workspaces().await?;
+        // The known workspaces, and the keeps declared, are read again for
+        // each workspace: one that was first used while this run went on is in
+        // the group of the next hold, and a keep declared meanwhile counts.
+        let (known, declared) = self.known_workspaces_and_keeps().await?;
         let group = self.ports.workspaces.overlapping(workspace, &known).await;
-        let volume = self.volume_of(workspace, &run.scope, run.mode).await;
-        let busy = self.first_busy(run, first, &known, &group).await;
+        let found = self
+            .first_found(run, workspace, first, &known, &group, declared)
+            .await;
         let verdict = plan(
             used,
-            self.ports.clock.now(),
-            run.mode,
+            found.at,
             self.settings.cleanup().idle_after(),
             &run.scope,
-            volume,
-            &busy,
+            found.inspection(),
         );
         if let Plan::Keep(reason) = verdict {
             let kept = Kept::Workspace(reason);
-            return Ok(self.record_kept(run, workspace, kept).await);
+            let keeps = found.into_keeps();
+            return Ok(self.record_kept(run, workspace, kept, keeps).await);
         }
         let Own::Read(process) = run.own else {
             let kept = Kept::OwnProcessUnreadable;
-            return Ok(self.record_kept(run, workspace, kept).await);
+            let keeps = found.into_keeps();
+            return Ok(self.record_kept(run, workspace, kept, keeps).await);
         };
         let (decision, fresh) = self.hold(run, &group, process).await?;
         let held = match decision {
             HoldDecision::Held(cleaning) => cleaning,
             HoldDecision::InUse(why) => {
-                return Ok(self.record_kept(run, workspace, Kept::InUse(why)).await);
+                let keeps = found.into_keeps();
+                return Ok(self
+                    .record_kept(run, workspace, Kept::InUse(why), keeps)
+                    .await);
             }
         };
         // The last use as the hold's transaction read it: a job that ran and
         // ended in the workspace since the run began is seen by the second plan.
         let used = fresh
+            .last_use
             .filter(|fresh| fresh.last_used > used.last_used)
             .unwrap_or_else(|| used.clone());
         // From here the hold of mode On is stored, and `close` is reached
         // whatever `work` found: `work` returns what it did and cannot fail.
-        let worked = self.work(run, &used, &group, &known, volume).await;
+        let worked = self
+            .work(run, &used, &group, &known, found, fresh.declared)
+            .await;
         let stored = run.mode.removes().then_some(held);
         Ok(self.close(run, workspace, stored, worked).await)
     }
 
-    /// The workspaces lanectl knows right now.
-    async fn known_workspaces(&self) -> Result<Vec<WorkspaceKey>, StoreError> {
-        self.ports.store.read(|tx| tx.known_workspaces()).await
+    /// The workspaces lanectl knows right now, and the keeps that were
+    /// declared, in one read.
+    async fn known_workspaces_and_keeps(
+        &self,
+    ) -> Result<(Vec<WorkspaceKey>, Vec<DeclaredKeep>), StoreError> {
+        self.ports
+            .store
+            .read(|tx| Ok((tx.known_workspaces()?, tx.keeps()?)))
+            .await
     }
 
-    /// What the first look says of `group`. A look that could not tell is made
-    /// again (see [`UNKNOWN_LOOKS_AGAIN`]), except for a mode that does not
-    /// inspect, where `plan` keeps every workspace before it reads the answer
-    /// and the process table is not listed at all.
-    async fn first_busy(
+    /// What the first look at `workspace` found, for the first plan. A mode
+    /// that does not inspect asks nothing: `plan` keeps the workspace for the
+    /// mode, and the process table is not listed at all.
+    async fn first_found(
         &self,
         run: &Run,
-        first: &Looked,
+        workspace: &WorkspaceKey,
+        first: &FirstLook,
         known: &[WorkspaceKey],
         group: &WorkspaceGroup,
-    ) -> Busy {
-        let busy = first.busy_in(group);
-        if !run.mode.inspects() {
-            return busy;
+        declared: Vec<DeclaredKeep>,
+    ) -> Found {
+        let FirstLook::Taken(first) = first else {
+            let at = self.ports.clock.now();
+            return Found {
+                at,
+                inquiry: Inquiry::NotAsked,
+            };
+        };
+        let volume = self.volume_of(workspace, &run.scope).await;
+        // A look that could not tell is made again (see
+        // [`UNKNOWN_LOOKS_AGAIN`]).
+        let busy = self.settled(known, group, first.busy_in(group)).await;
+        let at = self.ports.clock.now();
+        let (keep, keeps) = self.keep_answer(workspace, declared, at).await;
+        let asked = Asked {
+            keep,
+            keeps,
+            volume,
+            busy,
+        };
+        Found {
+            at,
+            inquiry: Inquiry::Asked(asked),
         }
-        self.settled(known, group, busy).await
+    }
+
+    /// What the keeps in force at `now` say of `workspace`, and those keeps.
+    async fn keep_answer(
+        &self,
+        workspace: &WorkspaceKey,
+        declared: Vec<DeclaredKeep>,
+        now: Timestamp,
+    ) -> (KeepAnswer, Keeps) {
+        let settings = self.settings.cleanup().keep().iter().cloned();
+        let keeps = Keeps::new(declared, settings).in_force(now);
+        let relations = self
+            .ports
+            .workspaces
+            .keep_relation(workspace, keeps.all())
+            .await;
+        let answer = KeepAnswer::of(KeepRelation::pair_up(keeps.all(), relations));
+        (answer, keeps)
     }
 
     /// Looks again, up to [`UNKNOWN_LOOKS_AGAIN`] times and with
@@ -377,39 +532,43 @@ where
         busy
     }
 
-    /// Whether the workspace is on the volume the scope is about; `None` when
-    /// it is not asked: the scope has no volume, or the mode does not inspect
-    /// and `plan` keeps the workspace for the mode before it reads an answer.
-    async fn volume_of(
-        &self,
-        workspace: &WorkspaceKey,
-        scope: &CleanScope,
-        mode: CleanMode,
-    ) -> Option<VolumeAnswer> {
-        let volume = scope.volume().filter(|_| mode.inspects())?;
-        Some(self.ports.probe.same_volume(workspace, volume).await)
+    /// Whether the workspace is on the volume the scope is about; not asked
+    /// when the scope has no volume.
+    async fn volume_of(&self, workspace: &WorkspaceKey, scope: &CleanScope) -> VolumeFinding {
+        match scope.volume() {
+            Some(volume) => {
+                VolumeFinding::Asked(self.ports.probe.same_volume(workspace, volume).await)
+            }
+            None => VolumeFinding::NotNeeded,
+        }
     }
 
     /// Step 4: holds the group. Mode On stores the hold; a dry run asks the
     /// same function of the same reaped queue and stores nothing. Also gives
-    /// the target's last use as the same transaction reads it.
+    /// what the same transaction reads again: the target's last use, and the
+    /// keeps that were declared, so a keep declared after the first plan is
+    /// seen by the second.
     async fn hold(
         &self,
         run: &Run,
         group: &WorkspaceGroup,
         process: ProcessIdentity,
-    ) -> Result<(HoldDecision, Option<WorkspaceUse>), StoreError> {
+    ) -> Result<(HoldDecision, Fresh), StoreError> {
         let reclaim = self.reclaimed().await?;
         let until = reclaim
             .now
             .saturating_add(self.settings.cleanup().max_hold());
         let (group, name) = (group.clone(), run.holder.clone());
         let target = group.target().clone();
-        let last_use = move |tx: &dyn StoreTx| -> Result<Option<WorkspaceUse>, StoreError> {
-            Ok(tx
+        let fresh = move |tx: &dyn StoreTx| -> Result<Fresh, StoreError> {
+            let last_use = tx
                 .workspace_uses()?
                 .into_iter()
-                .find(|use_| use_.workspace == target))
+                .find(|use_| use_.workspace == target);
+            Ok(Fresh {
+                last_use,
+                declared: tx.keeps()?,
+            })
         };
         if run.mode.removes() {
             return self
@@ -422,7 +581,7 @@ where
                     if let HoldDecision::Held(cleaning) = &decision {
                         tx.put_cleaning(cleaning)?;
                     }
-                    Ok((decision, last_use(&*tx)?))
+                    Ok((decision, fresh(&*tx)?))
                 })
                 .await;
         }
@@ -432,9 +591,58 @@ where
                 let now = reclaim.now;
                 let (mut queue, _) = reclaim.preview(tx)?;
                 let decision = queue.hold_for_cleaning(group, name, process, now, until);
-                Ok((decision, last_use(tx)?))
+                Ok((decision, fresh(tx)?))
             })
             .await
+    }
+
+    /// What the second look at `workspace` found, for the second plan: the
+    /// processes looked at afresh, the keeps read once more and the volume as
+    /// the first look answered it. A first look that asked nothing (a mode that
+    /// does not inspect) is not made again.
+    async fn second_found(
+        &self,
+        workspace: &WorkspaceKey,
+        group: &WorkspaceGroup,
+        known: &[WorkspaceKey],
+        first: Found,
+        declared: Vec<DeclaredKeep>,
+    ) -> Found {
+        let Inquiry::Asked(before) = first.inquiry else {
+            let at = self.ports.clock.now();
+            return Found {
+                at,
+                inquiry: Inquiry::NotAsked,
+            };
+        };
+        let second = self.look(known).await.busy_in(group);
+        let busy = self.settled(known, group, second).await;
+        // The keeps are read once more right before the second plan: the
+        // looks above may have waited, and a keep declared meanwhile counts.
+        // If the read fails, the hold's own read of them stands.
+        let declared = match self.ports.store.read(|tx| tx.keeps()).await {
+            Ok(again) => again,
+            Err(error) => {
+                tracing::warn!(
+                    ?error,
+                    %workspace,
+                    "the keeps could not be read again; the ones read with the hold are used"
+                );
+                declared
+            }
+        };
+        let at = self.ports.clock.now();
+        let (keep, keeps) = self.keep_answer(workspace, declared, at).await;
+        let asked = Asked {
+            keep,
+            keeps: before.keeps.superseded_by(keeps),
+            volume: before.volume,
+            busy,
+        };
+        Found {
+            at,
+            inquiry: Inquiry::Asked(asked),
+        }
     }
 
     /// Steps 5 and 6: looks again, and removes what is selected. It cannot
@@ -445,25 +653,28 @@ where
         used: &WorkspaceUse,
         group: &WorkspaceGroup,
         known: &[WorkspaceKey],
-        volume: Option<VolumeAnswer>,
+        first: Found,
+        declared: Vec<DeclaredKeep>,
     ) -> Worked {
-        let second = self.look(known).await.busy_in(group);
-        let busy = self.settled(known, group, second).await;
-        let again = plan(
+        let workspace = &used.workspace;
+        let again = self
+            .second_found(workspace, group, known, first, declared)
+            .await;
+        let verdict = plan(
             used,
-            self.ports.clock.now(),
-            run.mode,
+            again.at,
             self.settings.cleanup().idle_after(),
             &run.scope,
-            volume,
-            &busy,
+            again.inspection(),
         );
-        let mut worked = Worked::default();
-        if let Plan::Keep(reason) = again {
+        let mut worked = Worked {
+            keeps: again.into_keeps(),
+            ..Worked::default()
+        };
+        if let Plan::Keep(reason) = verdict {
             worked.kept.push(Kept::Workspace(reason));
             return worked;
         }
-        let workspace = &used.workspace;
         let candidates = self.ports.cleaner.inspect(workspace, &run.rules).await;
         let mut seen = BTreeSet::new();
         for candidate in candidates {
@@ -553,19 +764,23 @@ where
             workspace: workspace.clone(),
             removed: worked.removed,
             kept: worked.kept,
+            keeps: worked.keeps,
         }
     }
 
     /// Records that the whole workspace was left alone, without a hold.
+    /// `keeps` are the ones it was judged against.
     async fn record_kept(
         &self,
         run: &Run,
         workspace: &WorkspaceKey,
         because: Kept,
+        keeps: Keeps,
     ) -> WorkspaceReport {
         let worked = Worked {
             removed: Vec::new(),
             kept: vec![because],
+            keeps,
         };
         let at = self.ports.clock.now();
         let events = events_of(at, workspace, run.mode, &worked);
@@ -589,6 +804,7 @@ where
             workspace: workspace.clone(),
             removed: Vec::new(),
             kept: worked.kept,
+            keeps: worked.keeps,
         }
     }
 }

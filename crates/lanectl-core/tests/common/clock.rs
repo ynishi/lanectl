@@ -20,6 +20,7 @@ struct State {
     watchers: Vec<Waker>,
     sleepers: usize,
     sleeps: Vec<Span>,
+    sleep_hooks: Vec<(usize, Box<dyn FnOnce() + Send>)>,
 }
 
 /// The clock the use cases run on in a test.
@@ -36,7 +37,14 @@ impl ManualClock {
             watchers: Vec::new(),
             sleepers: 0,
             sleeps: Vec::new(),
+            sleep_hooks: Vec::new(),
         })))
+    }
+
+    /// Runs `hook` once, when the `nth` sleep (counting from 1, over the whole
+    /// life of the clock) is asked for: what happens while a use case waits.
+    pub fn after_sleep_asked(&self, nth: usize, hook: impl FnOnce() + Send + 'static) {
+        self.state().sleep_hooks.push((nth, Box::new(hook)));
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -141,7 +149,15 @@ impl Clock for ManualClock {
         let mut state = self.state();
         state.sleeps.push(span);
         let wake_at = state.now.saturating_add(span);
+        let asked = state.sleeps.len();
+        let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut state.sleep_hooks)
+            .into_iter()
+            .partition(|(nth, _)| *nth == asked);
+        state.sleep_hooks = later;
         drop(state);
+        for (_, hook) in due {
+            hook();
+        }
         Sleep {
             clock: self.clone(),
             wake_at,

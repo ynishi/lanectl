@@ -14,6 +14,7 @@
 //!   put_lease_load / lease_load / lease_loads ──mapper──> lease_loads
 //!   forget_cleared_sightings_beyond / forget_loads_of_inactive_leases ──DELETE──> sightings, lease_loads
 //!   put_gauge_state / gauge_states / delete_gauge_state ──mapper──> gauge_states (one row per resource)
+//!   put_keep / keeps / delete_keep ──mapper──> keeps (one row per declaration; one per path and owner)
 //! ```
 //!
 //! # Invariants
@@ -35,16 +36,17 @@ use super::codes::{self, RowError, Tag};
 use super::event_row::EventRow;
 use super::gauge_row::{self, GaugeRow};
 use super::job_row::{self, JobRow};
+use super::keep_row::{self, KeepRow};
 use super::lease_row::{self, LeaseRow};
 use super::load_row::{self, LoadRow};
 use super::sighting_row::{self, SightingRow};
 use super::watch_row::WatchRow;
 use crate::app::ports::{SourceError, StoreError, StoreTx};
-use crate::domain::cleanup::WorkspaceUse;
+use crate::domain::cleanup::{DeclaredKeep, WorkspaceUse};
 use crate::domain::event::Event;
 use crate::domain::guard::{LeaseLoad, Sighting, Standing};
 use crate::domain::health::{GaugeKind, GaugeRecord};
-use crate::domain::ids::{JobId, LeaseId, WorkspaceKey};
+use crate::domain::ids::{JobId, KeepId, LeaseId, WorkspaceKey};
 use crate::domain::job::Job;
 use crate::domain::lease::Lease;
 use crate::domain::owner::ProcessIdentity;
@@ -359,6 +361,52 @@ impl StoreTx for SqliteTx<'_> {
             .prepare("DELETE FROM cleanings WHERE target = ?1")
             .map_err(query)?;
         statement.execute([target.as_str()]).map_err(query)?;
+        Ok(())
+    }
+
+    fn keeps(&self) -> Result<Vec<DeclaredKeep>, StoreError> {
+        let sql = format!(
+            "SELECT {} FROM keeps ORDER BY path, owner",
+            keep_row::COLUMNS
+        );
+        let mut statement = self.conn.prepare(&sql).map_err(query)?;
+        let rows = statement
+            .query_map([], KeepRow::from_row)
+            .map_err(query)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(query)?;
+        rows.into_iter()
+            .map(|row| row.into_keep().map_err(corrupt))
+            .collect()
+    }
+
+    fn put_keep(&mut self, keep: &DeclaredKeep) -> Result<(), StoreError> {
+        let r = KeepRow::from_keep(keep);
+        let sql = format!(
+            "INSERT OR REPLACE INTO keeps ({}) VALUES (?1, ?2, ?3, ?4, ?5)",
+            keep_row::COLUMNS
+        );
+        let mut statement = self.conn.prepare(&sql).map_err(query)?;
+        statement
+            .execute(rusqlite::params![
+                r.id,
+                r.path,
+                r.owner,
+                r.declared_at,
+                r.until
+            ])
+            .map_err(query)?;
+        Ok(())
+    }
+
+    fn delete_keep(&mut self, id: KeepId) -> Result<(), StoreError> {
+        let mut statement = self
+            .conn
+            .prepare("DELETE FROM keeps WHERE id = ?1")
+            .map_err(query)?;
+        statement
+            .execute([id.as_uuid().to_string()])
+            .map_err(query)?;
         Ok(())
     }
 

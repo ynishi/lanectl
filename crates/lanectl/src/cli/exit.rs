@@ -10,6 +10,8 @@
 //!   heartbeat  0 renewed | 1 ended, not found
 //!   status, config show, --help, --version    0
 //!   clean      0 it ran, whatever it removed or kept (also nothing)
+//!   keep       0 the keep was declared (also one that replaced the owner's own)
+//!   unkeep     0 the owner's keep was removed, or there was none to remove (it says which)
 //!   daemon     0 it ended on a signal (also when it gave up a cleaning)
 //!              | 0 another daemon already runs for the state directory
 //!   service install    0 installed and started, or, with --print, the plan was printed
@@ -42,7 +44,8 @@ use std::path::PathBuf;
 
 use lanectl::app::ports::ServiceState;
 use lanectl::app::{AcquireReport, DaemonEnd, RunReport, StatusReport, WaitEnd, signal_number};
-use lanectl::app::{CleanReport, ConfigLine, InstallReport, UninstallReport};
+use lanectl::app::{CleanReport, ConfigLine, InstallReport, UninstallReport, UnkeepReport};
+use lanectl::domain::cleanup::Declaration;
 use lanectl::domain::job::{ChildExit, SpawnFailure};
 use lanectl::domain::queue::{HeartbeatDecision, ReleaseDecision};
 
@@ -97,6 +100,10 @@ pub enum CliOutcome {
     Daemon(DaemonOutcome),
     /// What `clean` removed and kept.
     Clean(CleanReport),
+    /// The keep `keep` declared, and the one of the same owner it replaced.
+    Keep(Declaration),
+    /// What `unkeep` removed, and which keeps still name the path.
+    Unkeep(UnkeepReport),
     /// What `service install` did, or would do with `--print`.
     ServiceInstall(InstallReport),
     /// What `service uninstall` did, or would do with `--print`.
@@ -120,6 +127,8 @@ pub fn exit_code(result: &Result<CliOutcome, CliError>) -> u8 {
             | CliOutcome::Status(_)
             | CliOutcome::Daemon(_)
             | CliOutcome::Clean(_)
+            | CliOutcome::Keep(_)
+            | CliOutcome::Unkeep(_)
             | CliOutcome::ServiceInstall(_)
             | CliOutcome::ServiceUninstall(_)
             | CliOutcome::ServiceStatus(_)
@@ -318,6 +327,33 @@ mod tests {
         assert_eq!(exit_code(&Ok(CliOutcome::Clean(nothing))), 0);
         let abandoned = CliOutcome::Daemon(DaemonOutcome::Ended(DaemonEnd::Abandoned));
         assert_eq!(exit_code(&Ok(abandoned)), 0);
+    }
+
+    #[test]
+    fn keep_and_unkeep_give_0_also_when_there_was_nothing_to_remove() {
+        use lanectl::domain::cleanup::{DeclaredKeep, KeepPath};
+        use lanectl::domain::ids::{KeepId, OwnerName};
+        let keep = DeclaredKeep {
+            id: KeepId::new(uuid::Uuid::from_u128(1)),
+            path: KeepPath::new("/w/a").unwrap(),
+            owner: OwnerName::new("alpha").unwrap(),
+            at: testkit::at(1),
+            until: None,
+        };
+        let declared = Declaration {
+            keep: keep.clone(),
+            replaced: Some(keep.clone()),
+        };
+        assert_eq!(exit_code(&Ok(CliOutcome::Keep(declared))), 0);
+        for removed in [Some(keep), None] {
+            let report = UnkeepReport {
+                path: KeepPath::new("/w/a").unwrap(),
+                owner: OwnerName::new("alpha").unwrap(),
+                removed,
+                standing: Vec::new(),
+            };
+            assert_eq!(exit_code(&Ok(CliOutcome::Unkeep(report))), 0);
+        }
     }
 
     #[test]

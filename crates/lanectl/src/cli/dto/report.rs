@@ -17,6 +17,7 @@ use super::clean::CleaningDto;
 use super::daemon::DaemonStateDto;
 use super::guard::GuardDto;
 use super::health::HealthDto;
+use super::keep::KeepDto;
 use super::{LeaseExpiryDto, WaitReasonDto};
 use crate::cli::text::lane_kind;
 
@@ -199,6 +200,7 @@ pub(super) enum StatusDto {
         expiring: Vec<ExpiringDto>,
         waiting: Vec<WaitingDto>,
         cleaning: Vec<CleaningDto>,
+        keeps: Vec<KeepDto>,
         daemon: DaemonStateDto,
         guard: GuardDto,
         health: HealthDto,
@@ -212,6 +214,7 @@ impl From<&StatusReport> for StatusDto {
             expiring: report.expiring.iter().map(ExpiringDto::from).collect(),
             waiting: report.waiting.iter().map(WaitingDto::from).collect(),
             cleaning: report.cleanings.iter().map(CleaningDto::from).collect(),
+            keeps: report.keeps.iter().map(KeepDto::from).collect(),
             daemon: (&report.daemon).into(),
             guard: (&report.guard).into(),
             health: (&report.health).into(),
@@ -286,6 +289,12 @@ impl From<&ConfigValue> for ValueDto {
             }
             ConfigValue::Size(size) => Self::Text(size.unit_text()),
             ConfigValue::Path(path) => Self::Text(path.display().to_string()),
+            ConfigValue::Paths(paths) => Self::List(
+                paths
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect(),
+            ),
             ConfigValue::Commands(commands) => {
                 Self::Actions(commands.iter().map(ActionDto::from).collect())
             }
@@ -392,6 +401,7 @@ mod tests {
                 "expiring": [],
                 "waiting": [],
                 "cleaning": [],
+                "keeps": [],
                 "daemon": {"state": "never_ran"},
                 "guard": {
                     "mode": "shadow",
@@ -438,6 +448,7 @@ mod tests {
                     },
                 }],
                 "cleaning": [],
+                "keeps": [],
                 "daemon": {"state": "never_ran"},
                 "guard": {
                     "mode": "shadow",

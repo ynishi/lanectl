@@ -20,9 +20,11 @@
 //! - [`CliError::Assemble`]: the state directory or the store could not be set
 //!   up.
 //! - [`CliError::Run`], [`CliError::Acquire`], [`CliError::Release`],
-//!   [`CliError::Heartbeat`], [`CliError::Status`], [`CliError::Daemon`] and
-//!   [`CliError::Clean`]: the use case failed (the store, the workspace, the
-//!   recipes, the process named by `--pid`, the process the daemon runs as).
+//!   [`CliError::Heartbeat`], [`CliError::Status`], [`CliError::Daemon`],
+//!   [`CliError::Clean`], [`CliError::Keep`] and [`CliError::Unkeep`]: the use
+//!   case failed (the store, the workspace, the recipes, the process named by
+//!   `--pid`, the process the daemon runs as, a path that is not an absolute
+//!   path, an `--until` that is already past).
 //! - [`CliError::Service`]: `service install`, `uninstall` or `status` failed:
 //!   the platform has no launchd or systemd, the home directory is not known, a
 //!   file could not be written or removed, or the service manager's own command
@@ -42,7 +44,8 @@ use std::io;
 use lanectl::app::ports::ServiceError;
 use lanectl::app::settings::SettingsError;
 use lanectl::app::{
-    AcquireError, CleanError, DaemonError, HeartbeatError, ReleaseError, RunError, StatusError,
+    AcquireError, CleanError, DaemonError, HeartbeatError, KeepError, ReleaseError, RunError,
+    StatusError, UnkeepError,
 };
 use lanectl::domain::ids::InvalidName;
 use lanectl::infra::{AssembleError, ConfigReadError, InstanceLockError, LocationError};
@@ -87,6 +90,12 @@ pub enum CliError {
     /// `clean` failed.
     #[error(transparent)]
     Clean(#[from] CleanError),
+    /// `keep` failed.
+    #[error(transparent)]
+    Keep(#[from] KeepError),
+    /// `unkeep` failed.
+    #[error(transparent)]
+    Unkeep(#[from] UnkeepError),
     /// `service` failed.
     #[error(transparent)]
     Service(#[from] ServiceError),

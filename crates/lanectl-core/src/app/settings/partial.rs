@@ -63,6 +63,10 @@ pub struct PartialCleanup {
     pub idle_after: Option<Span>,
     /// How long a hold on a workspace lasts at most.
     pub max_hold: Option<Span>,
+    /// The places whose build output is never removed, as written. Each must
+    /// be absolute, which is checked when the layers are put together.
+    /// Replaced as a whole like the other lists.
+    pub keep: Option<Vec<PathBuf>>,
 }
 
 /// What one layer wrote about the guard.

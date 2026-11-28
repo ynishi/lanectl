@@ -87,6 +87,7 @@
 //! mode = "dry_run"         # off | dry_run | on; with the default nothing is removed
 //! idle_after = 1800        # seconds a workspace must have gone unused (0 is allowed)
 //! max_hold = 1800          # seconds a workspace is held for a cleaning at most (at least 1)
+//! keep = ["/work/main"]    # absolute paths whose build output is never removed (none by default)
 //!
 //! [health.memory]          # the memory available to programs
 //! below = "2GiB"
@@ -117,6 +118,16 @@
 //! `lanectl clean --dry-run` narrows `on` to `dry_run` for one run. A
 //! cleaning looks only at workspaces lanectl has run a job in, and removes only
 //! the `artifacts` a recipe names.
+//!
+//! `cleanup.keep` lists places whose build output is never removed. A path must
+//! be absolute (a relative one is refused, naming `cleanup.keep`) and valid
+//! UTF-8; it may be a workspace, a directory that contains workspaces, or a
+//! directory inside one (which, for now, keeps the whole workspace). A path that
+//! does not exist is not an error: it covers no workspace until it does, and
+//! one written inside a workspace keeps that workspace. The list
+//! is written in the file only, because a list has no environment variable; the
+//! layer that writes it replaces the whole list below it. `lanectl keep` and
+//! `lanectl unkeep` declare and take back keeps that are stored, beside these.
 //!
 //! A process pattern, `{ program = [..], any_arg = [..], no_arg = [..] }`,
 //! names the programs it accepts (at least one; the name of the program, not
@@ -151,9 +162,9 @@
 //! | `LANECTL_CLEANUP_IDLE_AFTER` | `cleanup.idle_after` | seconds |
 //! | `LANECTL_CLEANUP_MAX_HOLD` | `cleanup.max_hold` | seconds |
 //!
-//! Lanes and recipes have structure, and so does `guard.exempt_ancestors` and
-//! the rule of each resource under `health`, so they are set in the file
-//! only. Two
+//! Lanes and recipes have structure, and so does `guard.exempt_ancestors`, the
+//! list `cleanup.keep` and the rule of each resource under `health`, so they are
+//! set in the file only. Two
 //! more variables choose places rather than settings: `LANECTL_CONFIG` (the
 //! settings file) and `LANECTL_STATE_DIR` (the directory of the store). Any
 //! other `LANECTL_*` variable is ignored with a warning.

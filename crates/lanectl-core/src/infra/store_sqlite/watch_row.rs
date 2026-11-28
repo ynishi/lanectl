@@ -21,7 +21,9 @@
 //! | `reaction_skipped` | the resource and why |
 //! | `reaction_abandoned` | the resource |
 //! | `artifacts_purged` | the workspace, each directory removed with its recipe and bytes, and whether it was a dry run |
-//! | `artifact_kept` | the workspace and what was left alone: the workspace and why, a refused hold and why, one directory and why, or one directory that failed; never a workspace kept for the mode being off or for a recent use |
+//! | `artifact_kept` | the workspace and what was left alone: the workspace and why, a refused hold and why, one directory and why, or one directory that failed; never a workspace kept for the mode being off, for a recent use or for a keep (a reason that has no tag is refused when it is written) |
+//! | `workspace_kept` | the place, who asked (`by`) and when it ends (`until`, empty when it does not) |
+//! | `workspace_unkept` | the place and whose declaration was taken back (`by`) |
 //!
 //! # Invariants
 //!
@@ -278,10 +280,16 @@ enum KeptDto {
 }
 
 impl KeptDto {
-    fn from_domain(kept: &Kept) -> Self {
-        match kept {
+    /// The document of `kept`. A workspace kept for a reason that has no tag
+    /// (a keep, named by its id or by a line of the settings) is one the record
+    /// does not keep ([`Kept::is_recorded`]), so it has no document.
+    fn from_domain(kept: &Kept) -> Result<Self, RowError> {
+        Ok(match kept {
             Kept::Workspace(reason) => Self::Workspace {
-                reason: reason.tag().to_owned(),
+                reason: reason
+                    .try_tag()
+                    .ok_or(RowError::NotRecorded { column: "detail" })?
+                    .to_owned(),
             },
             Kept::InUse(why) => Self::InUse {
                 why: why.tag().to_owned(),
@@ -296,7 +304,7 @@ impl KeptDto {
                 recipe: recipe.as_str().to_owned(),
                 dir: dir.as_str().to_owned(),
             },
-        }
+        })
     }
 
     #[cfg(test)]
@@ -333,6 +341,24 @@ impl KeptDto {
 struct KeptDetail {
     workspace: String,
     because: KeptDto,
+}
+
+/// What a `workspace_kept` row says: the place, who asked and when it ends.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeepDetail {
+    path: String,
+    by: String,
+    until: Option<i64>,
+}
+
+/// What a `workspace_unkept` row says: the place and whose word was taken
+/// back.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UnkeepDetail {
+    path: String,
+    by: String,
 }
 
 fn removed_dto(removed: &Removed) -> RemovedDto {
@@ -483,9 +509,26 @@ impl WatchRow {
             } => {
                 let detail = KeptDetail {
                     workspace: workspace.as_str().to_owned(),
-                    because: KeptDto::from_domain(reason),
+                    because: KeptDto::from_domain(reason)?,
                 };
                 ("artifact_kept", Some(to_json(&detail, "detail")?))
+            }
+            WatchEvent::WorkspaceKept {
+                path, by, until, ..
+            } => {
+                let detail = KeepDetail {
+                    path: path.as_str().to_owned(),
+                    by: by.as_str().to_owned(),
+                    until: until.map(time),
+                };
+                ("workspace_kept", Some(to_json(&detail, "detail")?))
+            }
+            WatchEvent::WorkspaceUnkept { path, by, .. } => {
+                let detail = UnkeepDetail {
+                    path: path.as_str().to_owned(),
+                    by: by.as_str().to_owned(),
+                };
+                ("workspace_unkept", Some(to_json(&detail, "detail")?))
             }
         };
         Ok(Self {
@@ -501,13 +544,14 @@ impl WatchRow {
 pub(super) mod read {
     use super::super::codes::{RowError, Tag, from_json, name, timestamp};
     use super::{
-        AbandonedDetail, AlertDetail, ClearedDetail, KeptDetail, ProbeDetail, PurgedDetail,
-        RanDetail, RecoveredDetail, SeenDetail, SkippedDetail, StopDetail, StoppedDetail,
+        AbandonedDetail, AlertDetail, ClearedDetail, KeepDetail, KeptDetail, ProbeDetail,
+        PurgedDetail, RanDetail, RecoveredDetail, SeenDetail, SkippedDetail, StopDetail,
+        StoppedDetail, UnkeepDetail,
     };
-    use crate::domain::cleanup::{ArtifactDir, Removed};
+    use crate::domain::cleanup::{ArtifactDir, KeepPath, Removed};
     use crate::domain::guard::{SightingEnd, StopKind};
     use crate::domain::health::{Bytes, GaugeKind, SkipReason};
-    use crate::domain::ids::{RecipeName, WorkspaceKey};
+    use crate::domain::ids::{OwnerName, RecipeName, WorkspaceKey};
     use crate::domain::job::CommandLine;
     use crate::domain::owner::ProcessIdentity;
     use crate::domain::watch::WatchEvent;
@@ -679,6 +723,23 @@ pub(super) mod read {
                     at: when,
                     workspace: name(kept.workspace, "detail", WorkspaceKey::new)?,
                     reason: kept.because.into_domain()?,
+                })
+            }
+            "workspace_kept" => {
+                let kept: KeepDetail = from_json(document()?, "detail")?;
+                Ok(WatchEvent::WorkspaceKept {
+                    at: when,
+                    path: name(kept.path, "detail", KeepPath::new)?,
+                    by: name(kept.by, "detail", OwnerName::new)?,
+                    until: kept.until.map(timestamp),
+                })
+            }
+            "workspace_unkept" => {
+                let unkept: UnkeepDetail = from_json(document()?, "detail")?;
+                Ok(WatchEvent::WorkspaceUnkept {
+                    at: when,
+                    path: name(unkept.path, "detail", KeepPath::new)?,
+                    by: name(unkept.by, "detail", OwnerName::new)?,
                 })
             }
             _ => event(at, kind),

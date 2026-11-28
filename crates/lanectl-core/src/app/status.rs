@@ -13,7 +13,8 @@
 //!                       │                                         Queue::waiting() ──> each waiting job with its Placement
 //!                       └─> DaemonBeat::state(observations) ──> DaemonStatus
 //!
-//!   the same read: recent_sightings(RECENTLY_CLEARED), lease_loads ──> GuardStatus
+//!   the same read: keeps ─ Keeps::in_force(now) ──> the keeps that count now (declared and from the settings)
+//!                  recent_sightings(RECENTLY_CLEARED), lease_loads ──> GuardStatus
 //!                  (the findings, flagged or being stopped, the last ended ones, and the counts of the leases that survive)
 //!                  gauge_states ──> HealthStatus (the resources with a rule, and where each stands)
 //! ```
@@ -67,6 +68,7 @@ use super::error::StatusError;
 use super::health_status::HealthStatus;
 use super::ports::{Clock, ProcessTable, Store};
 use super::reclaim::Reclaim;
+use crate::domain::cleanup::{Keep, Keeps};
 use crate::domain::guard::{GuardMode, LeaseLoad, Sighting, Standing};
 use crate::domain::ids::{LaneName, LeaseId, OwnerName, ResourceClass};
 use crate::domain::job::{Job, WorkKind};
@@ -191,6 +193,9 @@ pub struct StatusReport {
     /// The workspaces held for a cleaning, as they stand after the reaping:
     /// a hold whose holder is gone or whose time is up is not listed.
     pub cleanings: Vec<Cleaning>,
+    /// The keeps in force now: the declarations that have not ended, and the
+    /// lines of the settings.
+    pub keeps: Vec<Keep>,
     /// Whether the daemon runs.
     pub daemon: DaemonStatus,
     /// What the guard has seen.
@@ -255,6 +260,7 @@ impl StatusReport {
     fn from_reaped(
         queue: &Queue,
         reaped: Reaped,
+        keeps: Vec<Keep>,
         daemon: DaemonStatus,
         guard: GuardStatus,
         health: HealthStatus,
@@ -291,6 +297,7 @@ impl StatusReport {
             expiring,
             waiting,
             cleanings: queue.cleanings().to_vec(),
+            keeps,
             daemon,
             guard,
             health,
@@ -310,18 +317,21 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K> App<S, C, I, P, R
         let daemon = DaemonStatus::of(beat, &reclaim);
         let mode = self.settings.guard().mode();
         let watched = self.settings.health().clone();
+        let lines = self.settings.cleanup().keep().to_vec();
         let report = self
             .ports
             .store
             .read(move |tx| {
+                let now = reclaim.now;
                 let (queue, reaped) = reclaim.preview(tx)?;
                 let sightings = tx.recent_sightings(RECENTLY_CLEARED)?;
                 let counted = tx.lease_loads()?;
                 let records = tx.gauge_states()?;
+                let keeps = Keeps::new(tx.keeps()?, lines).in_force(now).all().to_vec();
                 let guard = GuardStatus::of(mode, &daemon, &queue, sightings, counted);
                 let health = HealthStatus::of(&watched, &daemon, &records);
                 Ok(StatusReport::from_reaped(
-                    &queue, reaped, daemon, guard, health,
+                    &queue, reaped, keeps, daemon, guard, health,
                 ))
             })
             .await?;

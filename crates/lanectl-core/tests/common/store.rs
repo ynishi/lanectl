@@ -13,11 +13,11 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use lanectl_core::app::ports::{Store, StoreError, StoreTx};
-use lanectl_core::domain::cleanup::WorkspaceUse;
+use lanectl_core::domain::cleanup::{DeclaredKeep, WorkspaceUse};
 use lanectl_core::domain::event::Event;
 use lanectl_core::domain::guard::{LeaseLoad, Sighting, SightingState, Standing};
 use lanectl_core::domain::health::{GaugeKind, GaugeRecord};
-use lanectl_core::domain::ids::{JobId, LeaseId, WorkspaceKey};
+use lanectl_core::domain::ids::{JobId, KeepId, LeaseId, WorkspaceKey};
 use lanectl_core::domain::job::{Job, JobState};
 use lanectl_core::domain::lane::Lane;
 use lanectl_core::domain::lease::Lease;
@@ -37,6 +37,24 @@ struct Data {
     loads: BTreeMap<LeaseId, LeaseLoad>,
     gauges: BTreeMap<GaugeKind, GaugeRecord>,
     cleanings: BTreeMap<WorkspaceKey, Cleaning>,
+    keeps: BTreeMap<KeepId, DeclaredKeep>,
+}
+
+impl Data {
+    /// The keeps in the order the real store reads them: by path, then owner.
+    fn keeps_in_order(&self) -> Vec<DeclaredKeep> {
+        let mut keeps: Vec<DeclaredKeep> = self.keeps.values().cloned().collect();
+        keeps.sort_by(|a, b| (&a.path, &a.owner).cmp(&(&b.path, &b.owner)));
+        keeps
+    }
+
+    /// Stores a keep as the real store does: one row for each path and owner,
+    /// and one for each id.
+    fn put_keep(&mut self, keep: &DeclaredKeep) {
+        self.keeps
+            .retain(|_, kept| (&kept.path, &kept.owner) != (&keep.path, &keep.owner));
+        self.keeps.insert(keep.id, keep.clone());
+    }
 }
 
 /// How a planted failure looks to the caller.
@@ -328,6 +346,20 @@ impl StoreTx for Tx {
         self.data.gauges.remove(&kind);
         Ok(())
     }
+
+    fn keeps(&self) -> Result<Vec<DeclaredKeep>, StoreError> {
+        Ok(self.data.keeps_in_order())
+    }
+
+    fn put_keep(&mut self, keep: &DeclaredKeep) -> Result<(), StoreError> {
+        self.data.put_keep(keep);
+        Ok(())
+    }
+
+    fn delete_keep(&mut self, id: KeepId) -> Result<(), StoreError> {
+        self.data.keeps.remove(&id);
+        Ok(())
+    }
 }
 
 impl MemoryStore {
@@ -407,6 +439,21 @@ impl MemoryStore {
     /// The holds for a cleaning that are stored, in order of their target.
     pub fn cleanings(&self) -> Vec<Cleaning> {
         self.state().data.cleanings.values().cloned().collect()
+    }
+
+    /// The keeps that were declared, in order of their path and owner.
+    pub fn keeps(&self) -> Vec<DeclaredKeep> {
+        self.state().data.keeps_in_order()
+    }
+
+    /// Plants a keep, as another lanectl process would have declared it.
+    pub fn plant_keep(&self, keep: &DeclaredKeep) {
+        self.state().data.put_keep(keep);
+    }
+
+    /// Takes a keep back, as another lanectl process would have.
+    pub fn forget_keep(&self, id: KeepId) {
+        self.state().data.keeps.remove(&id);
     }
 
     /// Plants a hold for a cleaning, as another lanectl process would have

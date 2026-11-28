@@ -14,9 +14,14 @@
 //!               watched resource
 //!   daemon      nothing: it runs until a signal and has no result to print
 //!   clean       each workspace that has something to say: the directories removed (or that
-//!               would be, in a dry run) with their sizes and what was kept and why; then
+//!               would be, in a dry run) with their sizes and what was kept and why (a
+//!               workspace a keep stands for says who asked and until when); then
 //!               one line with the total, or `nothing to remove`. `status` adds a block
-//!               of the workspaces held for a cleaning, when there are any
+//!               of the workspaces held for a cleaning, when there are any, and a block
+//!               of the keeps in force (`keeps`), when there are any
+//!   keep        `kept <path>  by <owner>[, until <time>]`, see [`keep`]
+//!   unkeep      `unkept <path>  by <owner>` or `nothing to unkeep: ..`, and a line
+//!               for each keep that still names the path
 //!   service     install, uninstall and status: see [`service`]; `--print` shows each step
 //!               of the plan in order
 //!   config show one `key = value` per line, with `(origin)` after it if asked
@@ -37,9 +42,9 @@ use std::fmt::Write as _;
 use lanectl::app::settings::ConfigValue;
 use lanectl::app::{
     AcquireReport, CleanReport, ConfigLine, DaemonStatus, ExpiringLease, GuardStatus, HealthStatus,
-    LaneStatus, LoadStatus, StatusReport, WaitingEntry, WatchedStatus,
+    LaneStatus, LoadStatus, StatusReport, WaitingEntry, WatchedStatus, WorkspaceReport,
 };
-use lanectl::domain::cleanup::{ArtifactRule, CleanMode, KeepReason, Kept, SkipReason};
+use lanectl::domain::cleanup::{ArtifactRule, CleanMode, Kept, SkipReason};
 use lanectl::domain::guard::{ProcessPattern, Sighting, SightingEnd, SightingState, Stopping};
 use lanectl::domain::health::{Bytes, DiskReaction, GaugeView, ProbeView, Subject};
 use lanectl::domain::job::{CommandLine, JobState, Work, WorkKind};
@@ -52,6 +57,7 @@ use lanectl::domain::time::Timestamp;
 
 use super::exit::CliOutcome;
 
+mod keep;
 mod service;
 
 /// The text for stdout: every line ends with a newline, and the text is empty
@@ -74,6 +80,8 @@ pub fn stdout_text(outcome: &CliOutcome) -> String {
         CliOutcome::Status(report) => status_text(report),
         CliOutcome::Daemon(_) => String::new(),
         CliOutcome::Clean(report) => clean_text(report),
+        CliOutcome::Keep(declaration) => keep::declaration_text(declaration),
+        CliOutcome::Unkeep(report) => keep::unkept_text(report),
         CliOutcome::ServiceInstall(report) => service::install_text(report),
         CliOutcome::ServiceUninstall(report) => service::uninstall_text(report),
         CliOutcome::ServiceStatus(state) => service::status_text(state),
@@ -103,22 +111,6 @@ pub fn wait_reason_text(reason: &WaitReason) -> String {
     }
 }
 
-/// Why a workspace is left alone, in words.
-pub fn keep_reason_text(reason: KeepReason) -> &'static str {
-    match reason {
-        KeepReason::ModeOff => "cleaning is off (cleanup.mode = \"off\")",
-        KeepReason::RecentlyUsed => "used less than cleanup.idle_after ago",
-        KeepReason::OtherVolume => "on another volume than the one that ran short",
-        KeepReason::VolumeUnknown => "which volume it is on could not be told",
-        KeepReason::Busy => {
-            "a build, or a process of a build system, runs in it or in a workspace that overlaps it"
-        }
-        KeepReason::BusyUnknown => {
-            "whether a build runs in it or in a workspace that overlaps it could not be told"
-        }
-    }
-}
-
 /// What stopped a workspace from being held, in words.
 pub fn in_use_text(why: InUse) -> &'static str {
     match why {
@@ -140,10 +132,10 @@ pub fn skip_reason_text(why: SkipReason) -> &'static str {
     }
 }
 
-/// What was left alone, in words, without the workspace.
-fn kept_text(kept: &Kept) -> String {
+/// What was left alone in `report`, in words, without the workspace.
+fn kept_text(kept: &Kept, report: &WorkspaceReport) -> String {
     match kept {
-        Kept::Workspace(reason) => format!("kept: {}", keep_reason_text(*reason)),
+        Kept::Workspace(reason) => format!("kept: {}", keep::reason_text(reason, report)),
         Kept::InUse(why) => format!("kept: {}", in_use_text(*why)),
         Kept::OwnProcessUnreadable => {
             "kept: the process lanectl runs as could not be read, so it could not hold the workspace"
@@ -183,7 +175,7 @@ fn clean_text(report: &CleanReport) -> String {
             );
         }
         for kept in &workspace.kept {
-            let _ = writeln!(text, "  {}", kept_text(kept));
+            let _ = writeln!(text, "  {}", kept_text(kept, workspace));
         }
     }
     if count == 0 {
@@ -255,6 +247,12 @@ fn status_text(report: &StatusReport) -> String {
         text.push_str("cleaning\n");
         for cleaning in &report.cleanings {
             let _ = writeln!(text, "  {}", cleaning_text(cleaning));
+        }
+    }
+    if !report.keeps.is_empty() {
+        text.push_str("keeps\n");
+        for keep in &report.keeps {
+            let _ = writeln!(text, "  {}", keep::keep_line(keep));
         }
     }
     let _ = writeln!(text, "{}", daemon_text(&report.daemon));
@@ -575,6 +573,13 @@ fn value_text(value: &ConfigValue) -> String {
         }
         ConfigValue::Size(size) => size.unit_text(),
         ConfigValue::Path(path) => path.display().to_string(),
+        ConfigValue::Paths(paths) => {
+            let quoted: Vec<String> = paths
+                .iter()
+                .map(|path| format!("{:?}", path.display().to_string()))
+                .collect();
+            format!("[{}]", quoted.join(", "))
+        }
         ConfigValue::Commands(commands) => {
             let shown: Vec<String> = commands.iter().map(command_action_text).collect();
             format!("[{}]", shown.join(", "))
@@ -760,12 +765,13 @@ mod tests {
             workspace: lanectl::domain::ids::WorkspaceKey::new(path).unwrap(),
             removed,
             kept,
+            keeps: lanectl::domain::cleanup::Keeps::default(),
         }
     }
 
     #[test]
     fn clean_says_what_it_removed_or_would_and_what_it_kept_and_the_total() {
-        let kept_why = Kept::Workspace(KeepReason::Busy);
+        let kept_why = Kept::Workspace(lanectl::domain::cleanup::KeepReason::Busy);
         let report = |mode| CleanReport {
             mode,
             workspaces: vec![

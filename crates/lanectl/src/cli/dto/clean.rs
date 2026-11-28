@@ -5,11 +5,17 @@ use lanectl::domain::cleanup::{KeepReason, Kept, Removed, SkipReason};
 use lanectl::domain::queue::{Cleaning, InUse};
 use serde::Serialize;
 
-/// Why a workspace was left alone, as a tag.
+use super::keep::KeepDto;
+
+/// Why a workspace was left alone, as a tag. The two reasons that name a keep
+/// carry it (`keep`), as the workspace was judged against it; no other reason
+/// has the field.
 #[derive(Debug, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(tag = "reason", rename_all = "snake_case")]
 enum KeepReasonDto {
     ModeOff,
+    Declared { keep: KeepDto },
+    KeepUnknown { keep: KeepDto },
     RecentlyUsed,
     OtherVolume,
     VolumeUnknown,
@@ -17,10 +23,17 @@ enum KeepReasonDto {
     BusyUnknown,
 }
 
-impl From<KeepReason> for KeepReasonDto {
-    fn from(reason: KeepReason) -> Self {
+impl KeepReasonDto {
+    /// `reason`, with the keep it names told from `report`.
+    fn of(reason: &KeepReason, report: &WorkspaceReport) -> Self {
         match reason {
             KeepReason::ModeOff => Self::ModeOff,
+            KeepReason::Declared(reference) => Self::Declared {
+                keep: KeepDto::named(reference, &report.keeps),
+            },
+            KeepReason::KeepUnknown(reference) => Self::KeepUnknown {
+                keep: KeepDto::named(reference, &report.keeps),
+            },
             KeepReason::RecentlyUsed => Self::RecentlyUsed,
             KeepReason::OtherVolume => Self::OtherVolume,
             KeepReason::VolumeUnknown => Self::VolumeUnknown,
@@ -79,6 +92,7 @@ impl From<SkipReason> for SkipReasonDto {
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum KeptDto {
     Workspace {
+        #[serde(flatten)]
         reason: KeepReasonDto,
     },
     InUse {
@@ -96,11 +110,12 @@ enum KeptDto {
     },
 }
 
-impl From<&Kept> for KeptDto {
-    fn from(kept: &Kept) -> Self {
+impl KeptDto {
+    /// What was left alone in `report`, with the keep a reason names.
+    fn of(kept: &Kept, report: &WorkspaceReport) -> Self {
         match kept {
             Kept::Workspace(reason) => Self::Workspace {
-                reason: (*reason).into(),
+                reason: KeepReasonDto::of(reason, report),
             },
             Kept::InUse(why) => Self::InUse { why: (*why).into() },
             Kept::OwnProcessUnreadable => Self::OwnProcessUnreadable,
@@ -147,7 +162,11 @@ impl From<&WorkspaceReport> for WorkspaceDto {
         Self {
             workspace: report.workspace.to_string(),
             removed: report.removed.iter().map(RemovedDto::from).collect(),
-            kept: report.kept.iter().map(KeptDto::from).collect(),
+            kept: report
+                .kept
+                .iter()
+                .map(|kept| KeptDto::of(kept, report))
+                .collect(),
         }
     }
 }
@@ -211,9 +230,11 @@ mod tests {
     use super::super::tests::json_of;
     use crate::cli::exit::CliOutcome;
     use lanectl::app::{CleanReport, WorkspaceReport};
-    use lanectl::domain::cleanup::{ArtifactDir, CleanMode, KeepReason, Kept, Removed, SkipReason};
+    use lanectl::domain::cleanup::{
+        ArtifactDir, CleanMode, KeepReason, Keeps, Kept, Removed, SkipReason,
+    };
     use lanectl::domain::health::Bytes;
-    use lanectl::domain::ids::{RecipeName, WorkspaceKey};
+    use lanectl::domain::ids::{KeepId, RecipeName, WorkspaceKey};
     use lanectl::domain::queue::InUse;
     use serde_json::json;
 
@@ -230,7 +251,94 @@ mod tests {
             workspace: WorkspaceKey::new(path).unwrap(),
             removed,
             kept,
+            keeps: Keeps::default(),
         }
+    }
+
+    #[test]
+    fn a_workspace_kept_for_a_keep_carries_the_keep_it_was_judged_against() {
+        use lanectl::domain::cleanup::{DeclaredKeep, KeepPath, KeepRef};
+        use lanectl::domain::ids::OwnerName;
+        use lanectl::domain::time::Timestamp;
+        let declared = DeclaredKeep {
+            id: KeepId::new(uuid::Uuid::from_u128(1)),
+            path: KeepPath::new("/w/a").unwrap(),
+            owner: OwnerName::new("alpha").unwrap(),
+            at: Timestamp::from_micros(1_000_000),
+            until: Some(Timestamp::from_micros(9_000_000)),
+        };
+        let line = KeepPath::new("/w/b").unwrap();
+        let mut kept = workspace(
+            "/w/a",
+            Vec::new(),
+            vec![
+                Kept::Workspace(KeepReason::Declared(KeepRef::Declared(declared.id))),
+                Kept::Workspace(KeepReason::Declared(KeepRef::Settings(line.clone()))),
+                Kept::Workspace(KeepReason::KeepUnknown(KeepRef::Declared(declared.id))),
+                Kept::Workspace(KeepReason::KeepUnknown(KeepRef::Settings(line.clone()))),
+                Kept::Workspace(KeepReason::KeepUnknown(KeepRef::Declared(KeepId::new(
+                    uuid::Uuid::from_u128(9),
+                )))),
+                Kept::Workspace(KeepReason::Declared(KeepRef::Declared(KeepId::new(
+                    uuid::Uuid::from_u128(8),
+                )))),
+            ],
+        );
+        kept.keeps = Keeps::new([declared.clone()], [line]);
+        let report = CleanReport {
+            mode: CleanMode::DryRun,
+            workspaces: vec![kept],
+        };
+        let json = json_of(CliOutcome::Clean(report));
+        assert_eq!(
+            json["workspaces"][0]["kept"],
+            json!([
+                {
+                    "kind": "workspace",
+                    "reason": "declared",
+                    "keep": {
+                        "origin": "declared",
+                        "id": declared.id.to_string(),
+                        "path": "/w/a",
+                        "owner": "alpha",
+                        "at_micros": 1_000_000,
+                        "until_micros": 9_000_000,
+                    },
+                },
+                {
+                    "kind": "workspace",
+                    "reason": "declared",
+                    "keep": {"origin": "settings", "path": "/w/b"},
+                },
+                {
+                    "kind": "workspace",
+                    "reason": "keep_unknown",
+                    "keep": {
+                        "origin": "declared",
+                        "id": declared.id.to_string(),
+                        "path": "/w/a",
+                        "owner": "alpha",
+                        "at_micros": 1_000_000,
+                        "until_micros": 9_000_000,
+                    },
+                },
+                {
+                    "kind": "workspace",
+                    "reason": "keep_unknown",
+                    "keep": {"origin": "settings", "path": "/w/b"},
+                },
+                {
+                    "kind": "workspace",
+                    "reason": "keep_unknown",
+                    "keep": {"origin": "unlisted", "id": uuid::Uuid::from_u128(9).to_string()},
+                },
+                {
+                    "kind": "workspace",
+                    "reason": "declared",
+                    "keep": {"origin": "unlisted", "id": uuid::Uuid::from_u128(8).to_string()},
+                },
+            ])
+        );
     }
 
     #[test]
