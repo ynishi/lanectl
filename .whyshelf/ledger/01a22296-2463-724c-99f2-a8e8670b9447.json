@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1795876594509,
+  "expires": null,
+  "frame": [],
+  "id": "01a22296-2463-724c-99f2-a8e8670b9447",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner approves the documents behind the daemon, the guard, the health check and cleanup on 2026-11-28: the six steps are implemented and on main, their tests pass, and each was run by hand. V-7 to V-11 are approved in the form that names the tests.",
+  "revision": "4c591d32f1d0783defd192a377cf3c0ef7815fca",
+  "seen": "sha256:a7ad9c6a7fabd86f2e6cf71cad676ed697fc5342856834a858ba95f02ea87897",
+  "seen_address": "1d7867a8db5e71f617c1662d7f5e449b7a9839a5",
+  "subject": "01a2203f-20ff-7225-8574-e306b48aa1f2",
+  "v": 1,
+  "verb": "approve"
+}

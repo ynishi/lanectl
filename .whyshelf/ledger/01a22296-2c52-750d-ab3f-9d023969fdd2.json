@@ -1,0 +1,76 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "df6b1f106f22a23aa3c55284ebd1576536a8dd59",
+      "hash": "sha256:21f805e642c845f4094acad1ef6c6bab0773190402be67ad966eb582770d77f8",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/guard/busy.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "fb9d9e1e2c370407bdfd225262acef15dde0e257",
+      "hash": "sha256:846d7c68e3b52be7933beb4966f3a85788ca7eedff3214fa3499e93e74cd4297",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/queue/cleaning.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "74863fa548fe9eaaba730c75975195ea016bf0d6",
+      "hash": "sha256:e562bfcf7276db3ba4098642299d610f0db8c2316ec8446868eaadcc3aca1071",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/cleaner_fs.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "541f598f34c749c4be1e6735f0fcdd0e44e7d01c",
+      "hash": "sha256:0ff4809c5d45397e28ae79cf7222878d37ec21d0429930fb38f4e32d640b0fcb",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_clean.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "ef9f33c0d42d7a8bd06768723a5e830216b6242b",
+      "hash": "sha256:6f677ec81b2b28fed1a530dcc5a142d3ec155e8e276901f1755567c97e86d49a",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_clean.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1795876594509,
+  "expires": null,
+  "frame": [
+    {
+      "address": "aa781b94e4403db37e640c883680e657b46172ae",
+      "hash": "sha256:bd7eab8a841cae917f39576a212020d729820bad965c149c49f16f907490db66",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "11"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a2203f-20ff-7225-8574-e311c055ca05"
+    }
+  ],
+  "id": "01a22296-2c52-750d-ab3f-9d023969fdd2",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner approves the documents behind the daemon, the guard, the health check and cleanup on 2026-11-28: the six steps are implemented and on main, their tests pass, and each was run by hand. V-7 to V-11 are approved in the form that names the tests.",
+  "revision": "4c591d32f1d0783defd192a377cf3c0ef7815fca",
+  "seen": "sha256:966c63cc24dac53477b3dc3d06a4f8534c4158881d5f67fc34d4153bdc8f13bc",
+  "seen_address": "693721eb245de8a977c70f4fd3b185dfd12f09cc",
+  "subject": "01a2203f-20ff-7225-8574-e3165b49f1fa",
+  "v": 1,
+  "verb": "approve"
+}

@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "a2830e4eb374b42a0d02aa9aa7862933cbebc005",
+      "hash": "sha256:48c53e9bbe7d62b00c7c5292a10a56ef3eb9da38d351abbe911211565e0aa5d7",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/guard/sighting/tests.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "4fa1b486118551f8483ec732dc9307abbba73b38",
+      "hash": "sha256:a9c0152b91839c5179d343e1e82fa69a2de9d9bfad64de81538d11c4f96f07f8",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/stopper_nix.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "754a5abf652277fdd7330f1ad69a13bd0c7740db",
+      "hash": "sha256:9f7e53f8e972786987e72b81fbd6395f5e4e411781bd542bdde41e964ec78ad2",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_guard_enforce.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "177587ea286347ea4e0b6bf8d855cc87f3b993a6",
+      "hash": "sha256:25d96f577bca61ffd176c5c57395aa4f59c6c3bfe5cbe00ba30dfc225108462d",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_guard_enforce.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1795876594509,
+  "expires": null,
+  "frame": [
+    {
+      "address": "57a437dd5c96eb5a45e7654ac66198656772b343",
+      "hash": "sha256:dc3b34c90a0d62819bf402c20b58931c77d08e7f42a1a8380388a188008b3438",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "8"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a2203f-20ff-7225-8574-e30e5dd5ffaa"
+    }
+  ],
+  "id": "01a22296-2ad3-7501-be6e-5efef2992d51",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner approves the documents behind the daemon, the guard, the health check and cleanup on 2026-11-28: the six steps are implemented and on main, their tests pass, and each was run by hand. V-7 to V-11 are approved in the form that names the tests.",
+  "revision": "4c591d32f1d0783defd192a377cf3c0ef7815fca",
+  "seen": "sha256:b46651bb07a13580c7901826cf374e935de4739d22c788dcbdb8e1f754b07232",
+  "seen_address": "edeb3ede078899fb56ff1594cbe413ce21186b24",
+  "subject": "01a2203f-20ff-7225-8574-e3138f681ca3",
+  "v": 1,
+  "verb": "approve"
+}
