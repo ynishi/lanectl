@@ -9,7 +9,8 @@
 //!   release    0 released, already released | 1 expired, not releasable, not found
 //!   heartbeat  0 renewed | 1 ended, not found
 //!   status, config show, --help, --version    0
-//!   clean      0 it ran, whatever it removed or kept (also nothing)
+//!   clean      0 it ran, whatever it removed or kept (also nothing, and also a tool that failed)
+//!              | 128+n a signal n cancelled it: it closed by itself first (see `lanectl::app::CleanCancel`)
 //!   keep       0 the keep was declared (also one that replaced the owner's own)
 //!   unkeep     0 the owner's keep was removed, or there was none to remove (it says which)
 //!   daemon     0 it ended on a signal (also when it gave up a cleaning)
@@ -46,7 +47,7 @@ use lanectl::app::ports::ServiceState;
 use lanectl::app::{AcquireReport, DaemonEnd, RunReport, StatusReport, WaitEnd, signal_number};
 use lanectl::app::{CleanReport, ConfigLine, InstallReport, UninstallReport, UnkeepReport};
 use lanectl::domain::cleanup::Declaration;
-use lanectl::domain::job::{ChildExit, SpawnFailure};
+use lanectl::domain::job::{ChildExit, Signal, SpawnFailure};
 use lanectl::domain::queue::{HeartbeatDecision, ReleaseDecision};
 
 use super::error::CliError;
@@ -100,6 +101,14 @@ pub enum CliOutcome {
     Daemon(DaemonOutcome),
     /// What `clean` removed and kept.
     Clean(CleanReport),
+    /// What `clean` removed and kept before a signal cancelled it: it closed
+    /// by itself, with no hold left.
+    CleanCancelled {
+        /// What it did before it closed.
+        report: CleanReport,
+        /// The signal that cancelled it.
+        signal: Signal,
+    },
     /// The keep `keep` declared, and the one of the same owner it replaced.
     Keep(Declaration),
     /// What `unkeep` removed, and which keeps still name the path.
@@ -122,6 +131,9 @@ pub fn exit_code(result: &Result<CliOutcome, CliError>) -> u8 {
         Ok(CliOutcome::Acquire(report)) => acquire_code(report),
         Ok(CliOutcome::Release(decision)) => release_code(decision),
         Ok(CliOutcome::Heartbeat(decision)) => heartbeat_code(decision),
+        Ok(CliOutcome::CleanCancelled { signal, .. }) => {
+            EXIT_SIGNAL_BASE.saturating_add(signal_number(*signal))
+        }
         Ok(
             CliOutcome::Help(_)
             | CliOutcome::Status(_)
@@ -324,8 +336,20 @@ mod tests {
             mode: CleanMode::DryRun,
             workspaces: Vec::new(),
             unreadable: Vec::new(),
+            end: lanectl::app::CleanEnd::Finished,
         };
-        assert_eq!(exit_code(&Ok(CliOutcome::Clean(nothing))), 0);
+        assert_eq!(exit_code(&Ok(CliOutcome::Clean(nothing.clone()))), 0);
+        for (signal, code) in [
+            (Signal::Interrupt, 130),
+            (Signal::Terminate, 143),
+            (Signal::Hangup, 129),
+        ] {
+            let cancelled = CliOutcome::CleanCancelled {
+                report: nothing.clone(),
+                signal,
+            };
+            assert_eq!(exit_code(&Ok(cancelled)), code, "{signal:?}");
+        }
         let abandoned = CliOutcome::Daemon(DaemonOutcome::Ended(DaemonEnd::Abandoned));
         assert_eq!(exit_code(&Ok(abandoned)), 0);
     }

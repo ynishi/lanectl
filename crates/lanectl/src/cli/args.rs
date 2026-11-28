@@ -169,6 +169,11 @@ The settings file:
       max_hold = 1800                     # seconds a workspace is held while it is cleaned, at most
       keep = [\"/work/main\"]               # absolute paths whose build output is never removed
       roots = [\"/work\"]                   # absolute directories to look for git work trees under (none by default)
+      work_budget = 900                   # seconds the work of one workspace may take once held (default: half of max_hold)
+
+      [[cleanup.targets]]                 # the work trees at or below `under` are cleaned by this tool instead
+      under = \"/work/big\"
+      tool = { program = \"/opt/tools/bin/cleaner\", args = [\"--clean\", \"{workspace}\"], scope = \"workspace\" }
 
       [recipes.cargo]                     # the directories a recipe's build writes output to
       artifacts = [{ dir = \"target\", beside = [\"Cargo.toml\"], cachedir_tag = true }]
@@ -185,7 +190,16 @@ The settings file:
   that no job was run in: nothing is looked for until you write it. A recipe's
   `output_clock` says whether the time its output was last written shows that a
   build ran (the built-in cargo recipe is `trusted`; a layer that writes
-  `artifacts` without it makes it `untrusted`).
+  `artifacts` without it makes it `untrusted`). A recipe's output can be taken
+  away by a program instead (`[recipes.<name>.clean]` with `tool = { program,
+  args, scope }`), and so can that of the work trees under a directory
+  (`[[cleanup.targets]]`): the program is an absolute path, `scope =
+  \"workspace\"` runs it once and its args hold `{workspace}`, `scope =
+  \"place\"` runs it for each place and its args hold `{place}`. It runs under
+  the hold of the workspace, only in a directory that holds no keep and no other
+  work tree, and what it removes is its own promise; it is a tool for removing
+  what a build left, not a build, and takes no slot. These come only from this
+  file.
 
   A key that does not exist is an error, so a misspelt key is reported.
 
@@ -316,8 +330,19 @@ pub enum Command {
     /// mode is `on`; `cleanup.mode = "off"` does nothing. The command line can
     /// not turn the mode up.
     ///
-    /// Exits 0 when it ran, also when nothing was removed, and 125 when lanectl
-    /// itself failed.
+    /// A recipe, or the work trees under a directory, can be cleaned by a
+    /// program you name in the settings file instead (`clean.tool`,
+    /// `[[cleanup.targets]]`): it is run under the same hold, once for the
+    /// workspace or once for each place, never in a directory that holds a
+    /// keep or another work tree, and `--dry-run` says which program with which
+    /// arguments would run and starts nothing. The work of one workspace has a
+    /// time budget (`cleanup.work_budget`). The first SIGINT, SIGTERM or SIGHUP
+    /// cancels the cleaning: it finishes the directory it is removing or asks
+    /// the tool to end, releases every hold, starts no other workspace and
+    /// exits 128 plus the signal number.
+    ///
+    /// Exits 0 when it ran, also when nothing was removed or a tool failed,
+    /// and 125 when lanectl itself failed.
     Clean(CleanArgs),
     /// Keep the build output of a workspace: `clean` never removes it.
     ///

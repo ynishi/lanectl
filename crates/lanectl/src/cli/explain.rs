@@ -35,6 +35,10 @@ pub fn stderr_text(outcome: &CliOutcome) -> String {
         CliOutcome::Heartbeat(decision) => heartbeat_message(decision),
         CliOutcome::Daemon(outcome) => daemon_message(outcome),
         CliOutcome::Clean(report) => clean_message(report),
+        CliOutcome::CleanCancelled { signal, .. } => Some(format!(
+            "cleaning stopped: received {}; what was being removed was finished or its tool asked to end, and every hold was released",
+            signal_name(*signal)
+        )),
         CliOutcome::Help(_)
         | CliOutcome::Status(_)
         | CliOutcome::Keep(_)
@@ -202,6 +206,7 @@ mod tests {
     fn a_clean_that_removes_nothing_by_design_says_how_to_have_it_remove() {
         let report = |mode| {
             CliOutcome::Clean(CleanReport {
+                end: lanectl::app::CleanEnd::Finished,
                 mode,
                 workspaces: Vec::new(),
                 unreadable: Vec::new(),
@@ -216,6 +221,26 @@ mod tests {
         let off = stderr_text(&report(CleanMode::Off));
         assert!(off.contains("cleanup is off"), "{off}");
         assert_eq!(stderr_text(&report(CleanMode::On)), "");
+    }
+
+    #[test]
+    fn a_cleaning_that_a_signal_cancelled_says_which_and_that_it_closed() {
+        use lanectl::domain::job::Signal;
+        let cancelled = CliOutcome::CleanCancelled {
+            report: CleanReport {
+                end: lanectl::app::CleanEnd::Cancelled,
+                mode: CleanMode::On,
+                workspaces: Vec::new(),
+                unreadable: Vec::new(),
+            },
+            signal: Signal::Interrupt,
+        };
+        let text = stderr_text(&cancelled);
+        assert!(
+            text.starts_with("lanectl: cleaning stopped: received SIGINT"),
+            "{text}"
+        );
+        assert!(text.contains("every hold was released"), "{text}");
     }
 
     #[test]

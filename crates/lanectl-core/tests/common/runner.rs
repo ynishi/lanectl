@@ -70,6 +70,9 @@ pub enum StartFailure {
     NotFound,
     /// The program cannot be executed.
     NotExecutable,
+    /// The directory it was to start in is gone (a port that looks at the
+    /// directory first says so; the runner of `run` does not).
+    DirectoryGone,
     /// Any other reason.
     Other,
 }
@@ -226,6 +229,9 @@ impl Runner for ScriptedRunner {
             Some(Script::Fail(StartFailure::NotFound)) => Err(RunnerError::NotFound(source())),
             Some(Script::Fail(StartFailure::NotExecutable)) => {
                 Err(RunnerError::NotExecutable(source()))
+            }
+            Some(Script::Fail(StartFailure::DirectoryGone)) => {
+                Err(RunnerError::DirectoryGone(source()))
             }
             Some(Script::Fail(StartFailure::Other)) => Err(RunnerError::Spawn(source())),
             None => panic!("the test did not script this spawn"),

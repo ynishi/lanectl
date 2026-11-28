@@ -116,10 +116,13 @@ impl OutputClock {
         if !places.unreadable.is_empty() {
             return ClockRead::Unreadable;
         }
+        // A recipe cleaned by a tool has no clock: lanectl cannot read the
+        // time of what a program removes, so it counts as one that is not
+        // trusted.
         let untrusted = places
             .found
             .iter()
-            .any(|found| found.recipe.clock == Self::Untrusted);
+            .any(|found| found.recipe.means.clock() != Some(Self::Trusted));
         if untrusted {
             ClockRead::NotAsked
         } else {
@@ -193,22 +196,59 @@ impl Activity {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{ArtifactRule, FoundPlace, PlaceDir, PlaceRecipe};
+    use super::super::{
+        ArtifactRule, CleanMeans, CleanTool, FoundPlace, PlaceDir, PlaceRecipe, ToolProgram,
+        ToolScope,
+    };
     use super::*;
     use crate::domain::testkit::{at, recipe_name};
 
     fn found(name: &str, clock: OutputClock) -> FoundPlace {
         FoundPlace {
             dir: PlaceDir::root(),
-            recipe: PlaceRecipe {
-                name: recipe_name(name),
-                detect: vec![format!("{name}.marker")],
-                rules: vec![
-                    ArtifactRule::new("out", vec![format!("{name}.marker")], false).unwrap(),
-                ],
-                clock,
-            },
+            recipe: PlaceRecipe::new(
+                recipe_name(name),
+                vec![format!("{name}.marker")],
+                CleanMeans::dirs(
+                    vec![ArtifactRule::new("out", vec![format!("{name}.marker")], false).unwrap()],
+                    clock,
+                ),
+            ),
         }
+    }
+
+    fn found_by_tool(name: &str) -> FoundPlace {
+        let tool = CleanTool::new(
+            ToolProgram::new("/opt/tools/bin/cleaner").unwrap(),
+            vec!["{workspace}".to_owned()],
+            ToolScope::Workspace,
+        )
+        .unwrap();
+        FoundPlace {
+            dir: PlaceDir::root(),
+            recipe: PlaceRecipe::new(
+                recipe_name(name),
+                vec![format!("{name}.marker")],
+                CleanMeans::Tool(tool),
+            ),
+        }
+    }
+
+    #[test]
+    fn a_recipe_cleaned_by_a_tool_has_no_clock_so_the_time_is_not_asked_for() {
+        let only_a_tool = Places {
+            found: vec![found_by_tool("node")],
+            unreadable: Vec::new(),
+        };
+        assert_eq!(OutputClock::for_recipes(&only_a_tool), ClockRead::NotAsked);
+        let with_a_trusted_one = Places {
+            found: vec![found("cargo", OutputClock::Trusted), found_by_tool("node")],
+            unreadable: Vec::new(),
+        };
+        assert_eq!(
+            OutputClock::for_recipes(&with_a_trusted_one),
+            ClockRead::NotAsked
+        );
     }
 
     fn activity(job: Option<i64>, output: OutputSeen) -> Activity {

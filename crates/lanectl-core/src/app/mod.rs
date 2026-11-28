@@ -98,6 +98,8 @@
 
 mod acquire;
 mod clean;
+mod clean_cancel;
+mod clean_tool;
 mod config_show;
 mod context;
 mod daemon;
@@ -124,7 +126,8 @@ mod stop_child;
 mod waiting;
 
 pub use acquire::{AcquireHolder, AcquireRequest, WaitMode};
-pub use clean::{CleanReport, CleanRequest, WorkspaceReport};
+pub use clean::{CleanEnd, CleanReport, CleanRequest, WorkspaceReport};
+pub use clean_cancel::{CancelSwitch, CleanCancel};
 pub use config_show::{ConfigLine, config_show};
 pub use context::{App, Ports};
 pub use daemon::DaemonEnd;

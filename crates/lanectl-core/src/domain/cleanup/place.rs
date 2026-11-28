@@ -31,16 +31,17 @@
 //!   [`Places::unreadable`] is its own list, and everything that depends on
 //!   the recipes found ([`OutputClock::for_recipes`](super::OutputClock::for_recipes),
 //!   the cleaning itself) treats it as not known.
-//! - Only recipes that name output are searched for: [`PlaceRecipe`] carries the
-//!   rules of the recipe, and a recipe with none has nothing to remove or to
-//!   read the time of.
+//! - Only recipes that say how their output is taken away are searched for:
+//!   [`PlaceRecipe`] carries the means of the recipe (directory rules or a
+//!   tool), and a recipe with neither has nothing to remove or to read the time
+//!   of.
 
 use core::fmt;
 
 use thiserror::Error;
 
 use super::rule::never_in_a_name;
-use super::{ArtifactDir, ArtifactRule, OutputClock};
+use super::{ArtifactDir, ArtifactRule, CleanMeans};
 use crate::domain::ids::RecipeName;
 
 /// Why a text is not a place.
@@ -152,18 +153,33 @@ impl fmt::Display for PlaceDir {
 }
 
 /// A recipe as the search for places sees it: where its build is told from
-/// (`detect`), what it writes (`rules`), and whether the time of what it
-/// wrote may be trusted to show a build (`clock`).
+/// (`detect`) and how its output is taken away (`means`): the directories it
+/// names and whether their time may be trusted to show a build, or a tool.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlaceRecipe {
     /// The recipe.
     pub name: RecipeName,
     /// The marker file name patterns of the recipe (`Cargo.toml`, `*.csproj`).
     pub detect: Vec<String>,
-    /// The output directories the recipe names.
-    pub rules: Vec<ArtifactRule>,
-    /// Whether the time of those directories is trusted.
-    pub clock: OutputClock,
+    /// How its output is taken away.
+    pub means: CleanMeans,
+}
+
+impl PlaceRecipe {
+    /// A recipe with its marker patterns and its means.
+    pub fn new(name: RecipeName, detect: Vec<String>, means: CleanMeans) -> Self {
+        Self {
+            name,
+            detect,
+            means,
+        }
+    }
+
+    /// The output directories the recipe names; none for a recipe cleaned by a
+    /// tool.
+    pub fn rules(&self) -> &[ArtifactRule] {
+        self.means.dir_rules()
+    }
 }
 
 /// One recipe found at one place.
@@ -198,20 +214,40 @@ impl Places {
         dirs
     }
 
-    /// The output rules of the recipes found at `place`, each with its
-    /// recipe, in the order found.
-    pub fn rules_at(&self, place: &PlaceDir) -> Vec<(RecipeName, ArtifactRule)> {
+    /// Whether `recipe` was found at `place`.
+    pub fn has(&self, place: &PlaceDir, recipe: &RecipeName) -> bool {
         self.found
             .iter()
-            .filter(|found| found.dir == *place)
-            .flat_map(|found| {
-                found
-                    .recipe
-                    .rules
-                    .iter()
-                    .map(|rule| (found.recipe.name.clone(), rule.clone()))
-            })
-            .collect()
+            .any(|found| found.dir == *place && found.recipe.name == *recipe)
+    }
+
+    /// The distinct places `recipe` was found at, in the order found.
+    pub fn places_of(&self, recipe: &RecipeName) -> Vec<PlaceDir> {
+        let mut dirs: Vec<PlaceDir> = Vec::new();
+        for found in self
+            .found
+            .iter()
+            .filter(|found| found.recipe.name == *recipe)
+        {
+            if !dirs.contains(&found.dir) {
+                dirs.push(found.dir.clone());
+            }
+        }
+        dirs
+    }
+
+    /// The names of the output directories the recipes found name, once each
+    /// and in the order found, wherever they stand: the directories a walk of
+    /// the source of the workspace does not go into, as the search for places
+    /// does not (a `target` is output, not a tree to search).
+    pub fn output_dirs(&self) -> Vec<ArtifactDir> {
+        let mut dirs: Vec<ArtifactDir> = Vec::new();
+        for rule in self.found.iter().flat_map(|found| found.recipe.rules()) {
+            if !dirs.contains(rule.dir()) {
+                dirs.push(rule.dir().clone());
+            }
+        }
+        dirs
     }
 
     /// Every output directory the recipes found name, once each, as the place
@@ -221,7 +257,7 @@ impl Places {
         for (place, dir) in self.found.iter().flat_map(|found| {
             found
                 .recipe
-                .rules
+                .rules()
                 .iter()
                 .map(|rule| (found.dir.clone(), rule.dir().clone()))
         }) {
@@ -236,6 +272,7 @@ impl Places {
 
 #[cfg(test)]
 mod tests {
+    use super::super::OutputClock;
     use super::*;
     use crate::domain::testkit::recipe_name;
 
@@ -244,15 +281,16 @@ mod tests {
     }
 
     fn recipe(name: &str, dirs: &[&str], clock: OutputClock) -> PlaceRecipe {
-        PlaceRecipe {
-            name: recipe_name(name),
-            detect: vec![format!("{name}.marker")],
-            rules: dirs
-                .iter()
-                .map(|d| ArtifactRule::new(*d, vec![format!("{name}.marker")], false).unwrap())
-                .collect(),
-            clock,
-        }
+        PlaceRecipe::new(
+            recipe_name(name),
+            vec![format!("{name}.marker")],
+            CleanMeans::dirs(
+                dirs.iter()
+                    .map(|d| ArtifactRule::new(*d, vec![format!("{name}.marker")], false).unwrap())
+                    .collect(),
+                clock,
+            ),
+        )
     }
 
     #[test]
@@ -330,12 +368,38 @@ mod tests {
                 (at("a"), dir("target")),
             ]
         );
-        let names: Vec<_> = places
-            .rules_at(&at(""))
-            .into_iter()
-            .map(|(recipe, rule)| format!("{recipe}:{}", rule.dir()))
-            .collect();
-        assert_eq!(names, ["cargo:target", "gradle:build", "gradle:target"]);
-        assert!(places.rules_at(&at("zzz")).is_empty());
+        assert!(places.has(&at("a"), &recipe_name("cargo")));
+        assert!(!places.has(&at("a"), &recipe_name("gradle")));
+        assert_eq!(places.places_of(&recipe_name("cargo")), [at(""), at("a")]);
+        assert_eq!(places.places_of(&recipe_name("gradle")), [at("")]);
+        assert_eq!(
+            places.output_dirs(),
+            [dir("target"), dir("build")],
+            "the names the recipes found give, once each, wherever they stand"
+        );
+        assert!(Places::default().output_dirs().is_empty());
+    }
+
+    #[test]
+    fn a_recipe_cleaned_by_a_tool_names_no_output_directory() {
+        use super::super::{CleanTool, ToolProgram, ToolScope};
+        let tool = CleanTool::new(
+            ToolProgram::new("/opt/tools/bin/cleaner").unwrap(),
+            vec!["{workspace}".to_owned()],
+            ToolScope::Workspace,
+        )
+        .unwrap();
+        let places = Places {
+            found: vec![FoundPlace {
+                dir: PlaceDir::root(),
+                recipe: PlaceRecipe::new(
+                    recipe_name("node"),
+                    vec!["package.json".to_owned()],
+                    CleanMeans::Tool(tool),
+                ),
+            }],
+            unreadable: Vec::new(),
+        };
+        assert!(places.output_dirs().is_empty());
     }
 }

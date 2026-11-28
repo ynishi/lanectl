@@ -9,6 +9,9 @@
 //!        OwnProcessUnreadable                   the cleaning could not name itself as the holder
 //!        Directory { recipe, place, dir, why }  select said no: not plain, no marker, no tag, a boundary ..
 //!        Failed { recipe, place, dir }          measuring or removing it failed
+//!        ToolWouldReach { place }               a tool was not run: a boundary is in the place
+//!        MeansUnknown                           whether a tool of `cleanup.targets` holds it could not be told
+//!        Stopped(StopCause)                     the budget was over or the cleaning was cancelled
 //! ```
 //!
 //! # Invariants
@@ -26,8 +29,15 @@
 //!   with many workspaces under the roots one event per workspace per run would
 //!   say nothing new and grow without bound. Those are: the mode, a recent use,
 //!   a keep (and one that could not be read), no clue to the use
-//!   ([`KeepReason::NotTracked`]), another volume ([`KeepReason::OtherVolume`])
-//!   and a directory that holds a boundary ([`SkipReason::HoldsBoundary`]).
+//!   ([`KeepReason::NotTracked`]), another volume ([`KeepReason::OtherVolume`]),
+//!   a directory that holds a boundary ([`SkipReason::HoldsBoundary`]) and a
+//!   tool that was not run for the same reason ([`Kept::ToolWouldReach`]).
+//!   A workspace whose work was cut short ([`Kept::Stopped`]) is recorded: it
+//!   is not what every run says, and the work that is left is what a person
+//!   will want to know of. So is a workspace whose means could not be told
+//!   ([`Kept::MeansUnknown`]): the user put work trees under a tool and one of
+//!   them was left alone because the adapter could not say whether it is one,
+//!   which is a fault to look into and not a state the workspace is in.
 //!   What is recorded is what a person may want to look into: a clue or a
 //!   volume or a writer that could not be read, a hold that was refused, a
 //!   directory that could not be removed or that is not what a rule may
@@ -42,7 +52,7 @@
 
 use std::collections::BTreeSet;
 
-use super::{ArtifactDir, KeepReason, PlaceDir, SkipReason};
+use super::{ArtifactDir, KeepReason, PlaceDir, SkipReason, StopCause};
 use crate::domain::health::Bytes;
 use crate::domain::ids::RecipeName;
 use crate::domain::queue::InUse;
@@ -90,6 +100,23 @@ pub enum Kept {
         /// The directory.
         dir: ArtifactDir,
     },
+    /// A tool was not run for a place because a boundary (a keep, another work
+    /// tree) is the place or lies in it: a tool is never given a directory that
+    /// holds one. The place is the workspace itself for a tool that runs once
+    /// for the workspace.
+    ToolWouldReach {
+        /// The place the tool was to be run for.
+        place: PlaceDir,
+    },
+    /// The whole workspace was left alone because the adapter could not tell
+    /// whether a target rule (`cleanup.targets`) holds it, so neither the tool
+    /// of a rule nor the means of its recipes was used: cleaning it by the
+    /// recipes' directory rules could remove what the user gave to a tool
+    /// ([`means_for`](super::means_for)).
+    MeansUnknown,
+    /// The work of the workspace was cut short, and what was left undone is not
+    /// told one by one.
+    Stopped(StopCause),
 }
 
 impl Kept {
@@ -127,7 +154,10 @@ impl Kept {
             Self::Workspace(_)
             | Self::InUse(_)
             | Self::OwnProcessUnreadable
-            | Self::Failed { .. } => false,
+            | Self::Failed { .. }
+            | Self::ToolWouldReach { .. }
+            | Self::MeansUnknown
+            | Self::Stopped(_) => false,
         }
     }
 
@@ -148,7 +178,8 @@ impl Kept {
             | Self::Directory {
                 why: SkipReason::HoldsBoundary,
                 ..
-            } => false,
+            }
+            | Self::ToolWouldReach { .. } => false,
             Self::Workspace(
                 KeepReason::ActivityUnknown
                 | KeepReason::VolumeUnknown
@@ -158,7 +189,9 @@ impl Kept {
             | Self::InUse(_)
             | Self::OwnProcessUnreadable
             | Self::Directory { .. }
-            | Self::Failed { .. } => true,
+            | Self::Failed { .. }
+            | Self::MeansUnknown
+            | Self::Stopped(_) => true,
         }
     }
 }
@@ -233,6 +266,7 @@ mod tests {
         assert!(!Kept::Workspace(KeepReason::Busy).is_skip_of_any(&dirs));
         assert!(!Kept::InUse(InUse::Leased).is_skip_of_any(&dirs));
         assert!(!Kept::OwnProcessUnreadable.is_skip_of_any(&dirs));
+        assert!(!Kept::MeansUnknown.is_skip_of_any(&dirs));
     }
 
     #[test]
@@ -256,6 +290,9 @@ mod tests {
             Kept::Workspace(KeepReason::NotTracked),
             Kept::Workspace(KeepReason::OtherVolume),
             held_by_a_boundary,
+            Kept::ToolWouldReach {
+                place: PlaceDir::root(),
+            },
         ];
         for kept in &not_recorded {
             assert!(!kept.is_recorded(), "{kept:?}");
@@ -278,6 +315,9 @@ mod tests {
                 place: PlaceDir::root(),
                 dir: target(),
             },
+            Kept::Stopped(StopCause::Budget),
+            Kept::Stopped(StopCause::Cancelled),
+            Kept::MeansUnknown,
         ];
         for kept in &recorded {
             assert!(kept.is_recorded(), "{kept:?}");

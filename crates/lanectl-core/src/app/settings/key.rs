@@ -22,8 +22,8 @@
 //!   [`HealthKey::key`], [`CleanupKey::key`] or a builder of this module. The
 //!   rules of the health check have structure and are set in the settings file
 //!   only; the one scalar under `health` can also be set by the environment, and
-//!   so can every scalar key under `cleanup` (`cleanup.keep` and `cleanup.roots`
-//!   are lists, so they are set in the settings file only).
+//!   so can every scalar key under `cleanup` (`cleanup.keep`, `cleanup.roots` and
+//!   `cleanup.targets` are lists, so they are set in the settings file only).
 //! - [`TimingKey::ALL`] lists every field of [`Timing`] once, in field order.
 
 use core::fmt::Display;
@@ -209,16 +209,22 @@ pub enum CleanupKey {
     Keep,
     /// The directories whose work trees a cleaning looks for.
     Roots,
+    /// How long the work of one workspace may take after its hold is taken.
+    WorkBudget,
+    /// The tools that clean the work trees under a directory.
+    Targets,
 }
 
 impl CleanupKey {
     /// Every key under `cleanup`.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::Mode,
         Self::IdleAfter,
         Self::MaxHold,
         Self::Keep,
         Self::Roots,
+        Self::WorkBudget,
+        Self::Targets,
     ];
 
     /// The key as the user sees it, such as `cleanup.mode`.
@@ -229,17 +235,30 @@ impl CleanupKey {
             Self::MaxHold => "cleanup.max_hold",
             Self::Keep => "cleanup.keep",
             Self::Roots => "cleanup.roots",
+            Self::WorkBudget => "cleanup.work_budget",
+            Self::Targets => "cleanup.targets",
         }
     }
 
     /// Whether the environment can set the key: only the keys that hold one
-    /// scalar can, and `cleanup.keep` and `cleanup.roots` are lists.
+    /// scalar can, and `cleanup.keep`, `cleanup.roots` and `cleanup.targets`
+    /// are lists.
     pub const fn in_environment(self) -> bool {
         match self {
-            Self::Mode | Self::IdleAfter | Self::MaxHold => true,
-            Self::Keep | Self::Roots => false,
+            Self::Mode | Self::IdleAfter | Self::MaxHold | Self::WorkBudget => true,
+            Self::Keep | Self::Roots | Self::Targets => false,
         }
     }
+}
+
+/// The key of one entry of `cleanup.targets`, by its position.
+pub fn cleanup_target(index: usize) -> String {
+    format!("{}[{index}]", CleanupKey::Targets.key())
+}
+
+/// The key of the tool of one entry of `cleanup.targets`.
+pub fn cleanup_target_tool(index: usize) -> String {
+    format!("{}.tool", cleanup_target(index))
 }
 
 /// A key directly under `health` that holds one scalar.
@@ -368,6 +387,23 @@ pub fn recipe_daemons(name: impl Display) -> String {
 /// The key of a recipe's output directories.
 pub fn recipe_artifacts(name: impl Display) -> String {
     format!("{}.artifacts", recipe(name))
+}
+
+/// The key of a recipe's `clean` table, which holds its directory rules
+/// (`dirs`, also written `artifacts`) or its tool.
+pub fn recipe_clean(name: impl Display) -> String {
+    format!("{}.clean", recipe(name))
+}
+
+/// The key of the directory rules of a recipe's `clean` table, which is the
+/// same setting as [`recipe_artifacts`].
+pub fn recipe_clean_dirs(name: impl Display) -> String {
+    format!("{}.dirs", recipe_clean(name))
+}
+
+/// The key of the tool of a recipe's `clean` table.
+pub fn recipe_clean_tool(name: impl Display) -> String {
+    format!("{}.tool", recipe_clean(name))
 }
 
 /// The key of whether the time a recipe's output directories were last

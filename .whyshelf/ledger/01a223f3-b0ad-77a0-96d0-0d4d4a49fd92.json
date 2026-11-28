@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "20ade82663938930c81df92617d7f2866dd257e3",
+      "hash": "sha256:e43005411b3ea4700ea445bd09ee074db85f2846d2481d9a96ea843780a84528",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/recipe.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "daf5789e573cfb35671a34bd8ea6234e72558a72",
+      "hash": "sha256:244bbfe5ac3a49125c68d09c19ee6dc6f7dc4aa69258620f873f11cea07ceabd",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/settings.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "471db7a4c2be9355973e75894e63e2157177f511",
+      "hash": "sha256:20020399e61837f5fb1dcdd98fbfd409884fd28bc4085c76a5f83691bb49a346",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_run.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "6064e100fecb542465256ccc9facffb752326b25",
+      "hash": "sha256:baaa8febbfd8a189cf25ebdebee78e8e22128978f4e643aa9fda35dac61f4e34",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1795899502685,
+  "expires": null,
+  "frame": [
+    {
+      "address": "c199d3614e6ffba131239c39c898434b0054ef3d",
+      "hash": "sha256:4eb968f2f235a43570b4dfc594c74d39eba55c45368c0bcb3dd3881951bf1d20",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "5"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a21c0d-8844-777d-ae4c-595e5527ebad"
+    }
+  ],
+  "id": "01a223f3-b0ad-77a0-96d0-0d4d4a49fd92",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved again on 2026-11-29 after the change was checked: recipe.rs holds the means of a recipe as one value (directory rules with their clock, or a tool) and gained two tests; one test literal in settings.rs names the new field. What V-5 checks is unchanged, and DEC-5 gained the paragraph that says so.",
+  "revision": "aeec322092d0aac1c45819b65ce71689651fca5b",
+  "seen": "sha256:ff2997b81ce85f8bb0a52e79b335d867e1a42925c48bfbda5d6956fc1f4da0f1",
+  "seen_address": "63ea7ade3c21baf100da924eff9dcdf45585f0ac",
+  "subject": "01a21c0d-8860-7034-82a4-68a5747efc7b",
+  "v": 1,
+  "verb": "approve"
+}

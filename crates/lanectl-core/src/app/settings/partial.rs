@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use super::timing::PartialTiming;
-use crate::domain::cleanup::{ArtifactRule, CleanMode, OutputClock};
+use crate::domain::cleanup::{ArtifactRule, CleanMode, OutputClock, ToolScope};
 use crate::domain::guard::{GuardMode, ProcessPattern};
 use crate::domain::health::{Bytes, DiskReaction};
 use crate::domain::ids::{EnvName, LaneName, RecipeName, ResourceClass};
@@ -35,6 +35,28 @@ pub struct PartialLane {
     pub capacities: BTreeMap<ResourceClass, u32>,
 }
 
+/// A tool as one layer wrote it, before it is checked: the program is a path as
+/// written, which [`Settings::layered`](super::Settings::layered) refuses
+/// unless it is absolute.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartialTool {
+    /// The program, as written.
+    pub program: PathBuf,
+    /// The arguments, with the marker of the scope in them.
+    pub args: Vec<String>,
+    /// What one run covers.
+    pub scope: ToolScope,
+}
+
+/// One entry of `cleanup.targets` as one layer wrote it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartialTarget {
+    /// The directory the tool is for, as written; it must be absolute.
+    pub under: PathBuf,
+    /// The tool that cleans the work trees at or below it.
+    pub tool: PartialTool,
+}
+
 /// What one layer wrote about one recipe.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PartialRecipe {
@@ -49,12 +71,19 @@ pub struct PartialRecipe {
     pub heavy: Option<Vec<ProcessPattern>>,
     /// The recipe's build daemons. Replaced as a whole like `heavy`.
     pub daemons: Option<Vec<ProcessPattern>>,
-    /// The directories the recipe's build writes output to. Replaced as a
-    /// whole like `heavy`.
+    /// The directories the recipe's build writes output to (`clean.dirs`, which
+    /// `artifacts` is another name for). A layer that writes this or `tool`
+    /// replaces the whole means of the layers below it, like `heavy`.
     pub artifacts: Option<Vec<ArtifactRule>>,
+    /// The tool that removes the recipe's output instead of directory rules
+    /// (`clean.tool`). Writing it together with `artifacts` in one layer is
+    /// refused when the layers are put together, if that layer is the one that
+    /// wins.
+    pub tool: Option<PartialTool>,
     /// Whether the time those directories were last written is trusted to show
     /// a build. It belongs to `artifacts`: a layer that writes `artifacts`
-    /// without it says [`OutputClock::Untrusted`] for them.
+    /// without it says [`OutputClock::Untrusted`] for them. A recipe that a
+    /// tool cleans has no clock, and one that is written for it is refused.
     pub output_clock: Option<OutputClock>,
 }
 
@@ -75,6 +104,11 @@ pub struct PartialCleanup {
     /// must be absolute, which is checked when the layers are put together.
     /// Replaced as a whole like the other lists.
     pub roots: Option<Vec<PathBuf>>,
+    /// How long the work of one workspace may take after its hold is taken.
+    pub work_budget: Option<Span>,
+    /// The tools that clean the work trees under a directory, as written.
+    /// Replaced as a whole like the other lists.
+    pub targets: Option<Vec<PartialTarget>>,
 }
 
 /// What one layer wrote about the guard.

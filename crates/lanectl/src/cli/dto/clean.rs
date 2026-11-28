@@ -1,7 +1,10 @@
 //! The JSON of `clean`, and of the holds in `status`.
 
-use lanectl::app::{CleanReport, WorkspaceReport};
-use lanectl::domain::cleanup::{KeepReason, Kept, PlaceDir, Removed, SkipReason};
+use lanectl::app::{CleanEnd, CleanReport, WorkspaceReport};
+use lanectl::domain::cleanup::{
+    KeepReason, Kept, PlaceDir, Removed, SkipReason, ToolBy, ToolEnd, ToolResult, ToolRun,
+};
+use lanectl::domain::job::SpawnFailure;
 use lanectl::domain::queue::{Cleaning, InUse};
 use serde::Serialize;
 
@@ -125,6 +128,14 @@ enum KeptDto {
         place: Option<String>,
         dir: String,
     },
+    ToolWouldReach {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        place: Option<String>,
+    },
+    MeansUnknown,
+    Stopped {
+        cause: &'static str,
+    },
 }
 
 impl KeptDto {
@@ -151,6 +162,89 @@ impl KeptDto {
                 recipe: recipe.to_string(),
                 place: place_text(place),
                 dir: dir.to_string(),
+            },
+            Kept::ToolWouldReach { place } => Self::ToolWouldReach {
+                place: place_text(place),
+            },
+            Kept::MeansUnknown => Self::MeansUnknown,
+            Kept::Stopped(cause) => Self::Stopped {
+                cause: cause.name(),
+            },
+        }
+    }
+}
+
+/// How a run of a tool ended, as a tag with what it carries.
+#[derive(Debug, Serialize)]
+#[serde(tag = "end", rename_all = "snake_case")]
+enum ToolEndDto {
+    Exited { code: i32 },
+    Signaled { signal: u8 },
+    Stopped { cause: &'static str },
+    NotStarted { failure: &'static str },
+    DirectoryGone,
+    EndUnknown,
+}
+
+impl From<ToolEnd> for ToolEndDto {
+    fn from(end: ToolEnd) -> Self {
+        match end {
+            ToolEnd::Exited(code) => Self::Exited { code },
+            ToolEnd::Signaled(signal) => Self::Signaled {
+                signal: signal.get(),
+            },
+            ToolEnd::Stopped(cause) => Self::Stopped {
+                cause: cause.name(),
+            },
+            ToolEnd::NotStarted(failure) => Self::NotStarted {
+                failure: match failure {
+                    SpawnFailure::NotFound => "not_found",
+                    SpawnFailure::NotExecutable => "not_executable",
+                    SpawnFailure::Other => "other",
+                },
+            },
+            ToolEnd::DirectoryGone => Self::DirectoryGone,
+            ToolEnd::EndUnknown => Self::EndUnknown,
+        }
+    }
+}
+
+/// What came of one run of a tool: how it ended, or that it would run in a dry
+/// run (and was not started).
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+enum ToolResultDto {
+    WouldRun { would_run: bool },
+    Ran(ToolEndDto),
+}
+
+/// One run of a tool, or one that would run.
+#[derive(Debug, Serialize)]
+struct ToolRunDto {
+    /// The recipe whose means is the tool; none for a target rule.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recipe: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    place: Option<String>,
+    program: String,
+    args: Vec<String>,
+    #[serde(flatten)]
+    result: ToolResultDto,
+}
+
+impl From<&ToolRun> for ToolRunDto {
+    fn from(run: &ToolRun) -> Self {
+        Self {
+            recipe: match &run.by {
+                ToolBy::Target => None,
+                ToolBy::Recipe(recipe) => Some(recipe.to_string()),
+            },
+            place: place_text(&run.place),
+            program: run.program.to_string(),
+            args: run.args.clone(),
+            result: match run.result {
+                ToolResult::WouldRun => ToolResultDto::WouldRun { would_run: true },
+                ToolResult::Ran(end) => ToolResultDto::Ran(end.into()),
             },
         }
     }
@@ -181,6 +275,8 @@ impl From<&Removed> for RemovedDto {
 pub(super) struct WorkspaceDto {
     workspace: String,
     removed: Vec<RemovedDto>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tools: Vec<ToolRunDto>,
     kept: Vec<KeptDto>,
 }
 
@@ -189,6 +285,7 @@ impl From<&WorkspaceReport> for WorkspaceDto {
         Self {
             workspace: report.workspace.to_string(),
             removed: report.removed.iter().map(RemovedDto::from).collect(),
+            tools: report.tools.iter().map(ToolRunDto::from).collect(),
             kept: report
                 .kept
                 .iter()
@@ -207,6 +304,9 @@ pub(super) enum CleanDto {
         mode: &'static str,
         workspaces: Vec<WorkspaceDto>,
         unreadable: Vec<String>,
+        /// Only there when a signal cancelled the cleaning.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cancelled: Option<bool>,
     },
 }
 
@@ -216,6 +316,10 @@ impl From<&CleanReport> for CleanDto {
             mode: report.mode.name(),
             workspaces: report.workspaces.iter().map(WorkspaceDto::from).collect(),
             unreadable: report.unreadable.iter().map(ToString::to_string).collect(),
+            cancelled: match report.end {
+                CleanEnd::Finished => None,
+                CleanEnd::Cancelled => Some(true),
+            },
         }
     }
 }
@@ -282,6 +386,7 @@ mod tests {
             removed,
             kept,
             keeps: Keeps::default(),
+            tools: Vec::new(),
         }
     }
 
@@ -319,6 +424,7 @@ mod tests {
             mode: CleanMode::DryRun,
             workspaces: vec![kept],
             unreadable: Vec::new(),
+            end: lanectl::app::CleanEnd::Finished,
         };
         let json = json_of(CliOutcome::Clean(report));
         assert_eq!(
@@ -400,6 +506,7 @@ mod tests {
                 ),
             ],
             unreadable: Vec::new(),
+            end: lanectl::app::CleanEnd::Finished,
         };
         assert_eq!(
             json_of(CliOutcome::Clean(report)),
@@ -430,11 +537,60 @@ mod tests {
     }
 
     #[test]
+    fn a_directory_that_was_gone_and_a_workspace_whose_means_could_not_be_told_have_their_own_names()
+     {
+        use lanectl::domain::cleanup::{ToolBy, ToolEnd, ToolProgram, ToolResult, ToolRun};
+        use lanectl::domain::job::SpawnFailure;
+        let ran = |end| ToolRun {
+            by: ToolBy::Target,
+            place: PlaceDir::new("web").unwrap(),
+            program: ToolProgram::new("/opt/tools/bin/cleaner").unwrap(),
+            args: vec!["/w/a/web".to_owned()],
+            result: ToolResult::Ran(end),
+        };
+        let mut reported = workspace("/w/a", Vec::new(), vec![Kept::MeansUnknown]);
+        reported.tools = vec![
+            ran(ToolEnd::DirectoryGone),
+            ran(ToolEnd::NotStarted(SpawnFailure::NotFound)),
+        ];
+        let report = CleanReport {
+            mode: CleanMode::On,
+            workspaces: vec![reported],
+            unreadable: Vec::new(),
+            end: lanectl::app::CleanEnd::Finished,
+        };
+        let json = json_of(CliOutcome::Clean(report));
+        let tool = |end: serde_json::Value| {
+            let mut run = json!({
+                "place": "web",
+                "program": "/opt/tools/bin/cleaner",
+                "args": ["/w/a/web"],
+            });
+            run.as_object_mut()
+                .unwrap()
+                .extend(end.as_object().unwrap().clone());
+            run
+        };
+        assert_eq!(
+            json["workspaces"][0]["tools"],
+            json!([
+                tool(json!({"end": "directory_gone"})),
+                tool(json!({"end": "not_started", "failure": "not_found"})),
+            ])
+        );
+        assert_eq!(
+            json["workspaces"][0]["kept"],
+            json!([{"kind": "means_unknown"}])
+        );
+    }
+
+    #[test]
     fn a_clean_of_nothing_is_an_empty_list() {
         let report = CleanReport {
             mode: CleanMode::On,
             workspaces: Vec::new(),
             unreadable: Vec::new(),
+            end: lanectl::app::CleanEnd::Finished,
         };
         assert_eq!(
             json_of(CliOutcome::Clean(report)),
@@ -470,6 +626,7 @@ mod tests {
                 ],
             )],
             unreadable: vec![ScanDir::new("/w/secret").unwrap()],
+            end: lanectl::app::CleanEnd::Finished,
         };
         assert_eq!(
             json_of(CliOutcome::Clean(report)),

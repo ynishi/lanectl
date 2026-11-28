@@ -35,8 +35,17 @@
 //!          and the keeps asked again (Keeps::in_force ─> keep_relation ─> KeepAnswer::of ─> Boundaries::of)
 //!          the places searched again and the output time read again
 //!          plan again ─ Keep(reason) ──────────────────────────────────────────────────> 7
-//!          for each place: Cleaner::inspect(place, rules, boundaries) ─> ArtifactRule::select ─> Cleaner::measure
+//!          WorkspaceInspector::target_match ─> means_for(target, places) ─> WorkspaceMeans ─steps─> [Step]
+//!             WorkspaceMeans::Unknown (the adapter could not tell) ─> Kept::MeansUnknown (reported and
+//!             recorded), no step, the hold released
+//!          WorkBudget (counted from the hold) and the CleanCancel are asked before each Step, each directory, each tool
+//!          Step::Dirs: Cleaner::inspect(place, rules, boundaries) ─> ArtifactRule::select ─> Cleaner::measure
+//!          Step::Tool: Cleaner::holds_boundary(place, boundaries, output directories found) ─ Boundaries::allows
+//!                      ─ HoldsBoundary ─> Kept::ToolWouldReach; the budget and the cancel asked once more
+//!                      after it, before the tool is started
 //!   6      mode On only: Cleaner::remove for each directory selected
+//!          mode On only: CleanTools::start for each tool, awaited (asked to end at the budget or a cancel,
+//!                        killed after timing.signal_grace); a dry run reports the tool and starts nothing
 //!   7      write: Queue::release_held ─> delete_cleaning (mode On, a hold was taken)
 //!                 ArtifactsPurged / ArtifactKept appended (a Kept that is_recorded only)
 //! ```
@@ -53,9 +62,36 @@
 //!   [`keep_relation`](WorkspaceInspector::keep_relation) for how each stands
 //!   to the workspace, [`KeepAnswer::of`] for what they say together),
 //!   [`Boundaries::of`] (what is gone around inside the workspace),
-//!   [`OutputClock::for_recipes`] (whether the time of the output is read) and
+//!   [`OutputClock::for_recipes`] (whether the time of the output is read),
+//!   [`means_for`] and [`WorkspaceMeans::steps`](crate::domain::cleanup::WorkspaceMeans::steps)
+//!   (how the workspace is cleaned and the tools' final arguments),
+//!   [`WorkBudget::standing`] (whether the work goes on) and
 //!   [`ArtifactRule::select`] (which directories). Nothing here looks at a
 //!   path, a keep, a lease, a time limit, a recipe's clock or a process itself.
+//! - A tool runs only under the hold, after the second [`plan`] said candidate,
+//!   one at a time, and never for a directory that holds a boundary
+//!   ([`Boundaries::allows`], asked of the adapter's answer for the workspace
+//!   or the place). A tool takes no slot of a lane: it is not a build, and the
+//!   workspace it works in is already held, so a job for it waits; a slot as
+//!   well would hold the workspace, and its jobs, for as long as the slots are
+//!   taken, and that alternative was refused. A tool that fails (non-zero), is
+//!   stopped, or cannot be started is in the report and the record, and does
+//!   not stop the cleaning of the other workspaces.
+//! - What the target rules say of the workspace is asked after the hold. An
+//!   answer that could not be told gives [`WorkspaceMeans::Unknown`]
+//!   ([`means_for`] decides that): the workspace is cleaned by no means in this
+//!   run, not by the recipes' directory rules, which would remove what the user
+//!   may have given to a tool. It is reported and recorded
+//!   ([`Kept::MeansUnknown`]) and its hold is released like any other.
+//! - The work of a workspace after its hold is taken runs inside one time
+//!   budget counted from the hold, and the caller's [`CleanCancel`] can end it:
+//!   both are asked between two directories, never in the middle of one (a
+//!   removal that has started is awaited, and the hold is not released before it
+//!   returns), before a tool is started, and while a tool runs (it is asked to
+//!   end and killed after `timing.signal_grace`, one copy of that logic shared
+//!   with `run` and the reaction commands). A workspace whose work was cut short
+//!   says so ([`Kept::Stopped`]). A cancel that is raised closes the run: no
+//!   workspace after it is started, and [`CleanReport::end`] says so.
 //! - Nothing here compares the mode with a variant: it only asks
 //!   [`CleanMode::inspects`] (whether a process, a volume, a keep, a root or a
 //!   place is looked at at all), once, when the run begins, and carries the
@@ -146,22 +182,25 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use super::clean_cancel::CleanCancel;
 use super::context::App;
 use super::error::CleanError;
 use super::own::Own;
 use super::ports::{
-    Cleaner, Clock, OutputClockReader, Probe, ProcessTable, Store, StoreError, StoreTx,
+    CleanTools, Cleaner, Clock, OutputClockReader, Probe, ProcessTable, Store, StoreError, StoreTx,
     WorkspaceFinder, WorkspaceInspector,
 };
 use super::reclaim::{Scope, load_queue};
 use crate::domain::cleanup::{
     Activity, ArtifactDir, ArtifactRule, Boundaries, CleanMode, CleanScope, CleanTarget, ClockRead,
     DeclaredKeep, Discovery, Findings, Inspection, KeepAnswer, KeepRelation, Keeps, Kept, KnownSet,
-    KnownWorkspace, OutputClock, OutputSeen, PlaceDir, PlaceRecipe, Places, Plan, Removed, ScanDir,
-    Selection, VolumeFinding, WorkspaceGroup, WorkspaceUse, plan,
+    KnownWorkspace, OutputClock, OutputSeen, Passage, PlaceDir, PlaceRecipe, Places, Plan, Removed,
+    ScanDir, Selection, Standing, Step, StopCause, ToolResult, ToolRun, ToolStep, VolumeFinding,
+    WorkBudget, WorkspaceGroup, WorkspaceMeans, WorkspaceUse, means_for, plan,
 };
 use crate::domain::guard::{Busy, Classified, Location, ProcessSeen, busy, classify_all};
 use crate::domain::health::Bytes;
+use crate::domain::ids::RecipeName;
 use crate::domain::ids::{OwnerName, WorkspaceKey};
 use crate::domain::owner::ProcessIdentity;
 use crate::domain::queue::{Cleaning, HoldDecision};
@@ -190,13 +229,16 @@ const UNKNOWN_LOOKS_AGAIN: u32 = 2;
 const UNKNOWN_LOOK_WAIT: Span = Span::from_micros(250_000);
 
 /// What `clean` is asked to do.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct CleanRequest {
     /// The workspaces to look at.
     pub scope: CleanScope,
     /// Whether the command line asked for a dry run, which narrows the mode of
     /// the settings and never widens it.
     pub dry_run: bool,
+    /// What the caller raises to cancel the cleaning: the current workspace's
+    /// work ends as the module doc says, and no workspace after it is started.
+    pub cancel: CleanCancel,
 }
 
 /// What `clean` did to one workspace.
@@ -215,6 +257,21 @@ pub struct WorkspaceReport {
     /// and until when ([`Keeps::find`]). Empty when the mode does not inspect:
     /// no keep was asked about.
     pub keeps: Keeps,
+    /// The tools run for the workspace, in order, or, when the report's mode is
+    /// a dry run, the ones that would be run, with their program, final
+    /// arguments and place. A tool that failed, was stopped or could not be
+    /// started is here with how it ended.
+    pub tools: Vec<ToolRun>,
+}
+
+/// How a cleaning ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CleanEnd {
+    /// It went through every workspace it knew.
+    Finished,
+    /// The caller cancelled it: the workspace it was working on was stopped (or
+    /// finished, if its work was done) and no workspace after it was started.
+    Cancelled,
 }
 
 /// What `clean` did.
@@ -235,6 +292,8 @@ pub struct CleanReport {
     /// workspace a job was run in is known from its record and was judged on
     /// its own, also when it lies in one of them.
     pub unreadable: Vec<ScanDir>,
+    /// Whether it went through every workspace, or the caller cancelled it.
+    pub end: CleanEnd,
 }
 
 /// What one look at the process table gave.
@@ -266,6 +325,7 @@ struct Worked {
     removed: Vec<Removed>,
     kept: Vec<Kept>,
     keeps: Keeps,
+    tools: Vec<ToolRun>,
 }
 
 /// What a mode that inspects found out about one workspace.
@@ -351,17 +411,35 @@ enum FirstLook {
     NotTaken,
 }
 
+/// What the work of one held workspace goes by, in one place.
+struct Doing<'a> {
+    run: &'a Run,
+    workspace: &'a WorkspaceKey,
+    /// Where inside the workspace is gone around.
+    boundaries: &'a Boundaries,
+    /// The names of the output directories of the recipes found, which the
+    /// look for a work tree of its own below a place a tool is given does not
+    /// go into.
+    outputs: &'a [ArtifactDir],
+    /// How long the work may take.
+    budget: &'a WorkBudget,
+}
+
 /// What the transaction of the hold read again: the last job time of the
 /// workspace and the keeps that were declared.
 struct Fresh {
     job: Option<Timestamp>,
     declared: Vec<DeclaredKeep>,
+    /// When the hold was taken: where the time budget of the work counts from.
+    taken: Timestamp,
 }
 
 /// What is the same for every workspace of one run.
 struct Run {
     mode: CleanMode,
     scope: CleanScope,
+    /// What the caller raises to cancel the cleaning.
+    cancel: CleanCancel,
     /// What the walk of the roots found, once for the run.
     discovery: Discovery,
     /// The workspaces known at the start of the run.
@@ -379,7 +457,7 @@ where
     P: ProcessTable,
     W: WorkspaceInspector + WorkspaceFinder,
     H: Probe,
-    L: Cleaner + OutputClockReader,
+    L: Cleaner + OutputClockReader + CleanTools,
 {
     /// Cleans the workspaces `request` names, as the module doc says.
     ///
@@ -404,6 +482,7 @@ where
         let run = Run {
             mode,
             scope: request.scope,
+            cancel: request.cancel,
             known: known.keys(),
             discovery,
             own: self.own_process().await,
@@ -419,28 +498,40 @@ where
         };
         let mut workspaces = Vec::new();
         for entry in &known.entries() {
+            // A cancelled cleaning is closed: no workspace after it is started.
+            if let Standing::Stop(_) = Standing::of_run(run.cancel.state()) {
+                break;
+            }
             workspaces.extend(self.clean_workspace(&run, entry, &first).await?);
         }
+        let end = match Standing::of_run(run.cancel.state()) {
+            Standing::Go => CleanEnd::Finished,
+            Standing::Stop(_) => CleanEnd::Cancelled,
+        };
         Ok(CleanReport {
             mode,
             workspaces,
             unreadable: run.discovery.unreadable,
+            end,
         })
     }
 
-    /// The recipes that name output, each with its marker file patterns, its
-    /// rules and whether the time of its output is trusted. A recipe with no
-    /// rule has nothing to remove and no output to read the time of.
+    /// The recipes that say how their output is taken away, each with its
+    /// marker file patterns and its means. A recipe with no directory rule and
+    /// no tool has nothing to remove and no output to read the time of.
     fn place_recipes(&self) -> Vec<PlaceRecipe> {
         self.settings
             .recipes()
             .iter()
-            .filter(|recipe| !recipe.artifacts().is_empty())
-            .map(|recipe| PlaceRecipe {
-                name: recipe.name().clone(),
-                detect: recipe.detect().to_vec(),
-                rules: recipe.artifacts().to_vec(),
-                clock: recipe.output_clock(),
+            .filter(|recipe| {
+                recipe.clean().tool().is_some() || !recipe.clean().dir_rules().is_empty()
+            })
+            .map(|recipe| {
+                PlaceRecipe::new(
+                    recipe.name().clone(),
+                    recipe.detect().to_vec(),
+                    recipe.clean().clone(),
+                )
             })
             .collect()
     }
@@ -452,7 +543,7 @@ where
             return Discovery::default();
         }
         let mut skip: Vec<ArtifactDir> = Vec::new();
-        for rule in recipes.iter().flat_map(|recipe| &recipe.rules) {
+        for rule in recipes.iter().flat_map(|recipe| recipe.rules()) {
             if !skip.contains(rule.dir()) {
                 skip.push(rule.dir().clone());
             }
@@ -544,7 +635,14 @@ where
         // From here the hold of mode On is stored, and `close` is reached
         // whatever `work` found: `work` returns what it did and cannot fail.
         let worked = self
-            .work(run, workspace, job, &group, &known, found, fresh.declared)
+            .work(
+                run,
+                workspace,
+                (job, fresh.taken),
+                (&group, &known),
+                found,
+                fresh.declared,
+            )
             .await;
         let stored = run.mode.removes().then_some(held);
         Ok(Some(self.close(run, workspace, stored, worked).await))
@@ -688,6 +786,7 @@ where
             .saturating_add(self.settings.cleanup().max_hold());
         let (group, name) = (group.clone(), run.holder.clone());
         let target = group.target().clone();
+        let taken = reclaim.now;
         let fresh = move |tx: &dyn StoreTx| -> Result<Fresh, StoreError> {
             let job = tx
                 .workspace_uses()?
@@ -697,6 +796,7 @@ where
             Ok(Fresh {
                 job,
                 declared: tx.keeps()?,
+                taken,
             })
         };
         if run.mode.removes() {
@@ -783,20 +883,21 @@ where
 
     /// Steps 5 and 6: looks again, and removes what is selected. It cannot
     /// fail: what goes wrong is in what it returns.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the second look needs what the first one and the hold found; one struct for them would only be built here"
-    )]
+    ///
+    /// `at_hold` is the job time as the hold read it and when the hold was
+    /// taken, where the time budget of the work counts from; `together` is the
+    /// group of the hold and the workspaces known.
     async fn work(
         &self,
         run: &Run,
         workspace: &WorkspaceKey,
-        job: Option<Timestamp>,
-        group: &WorkspaceGroup,
-        known: &[WorkspaceKey],
+        at_hold: (Option<Timestamp>, Timestamp),
+        together: (&WorkspaceGroup, &[WorkspaceKey]),
         first: Found,
         declared: Vec<DeclaredKeep>,
     ) -> Worked {
+        let (job, taken) = at_hold;
+        let (group, known) = together;
         let again = self
             .second_found(run, workspace, group, known, first, declared)
             .await;
@@ -826,51 +927,47 @@ where
             Plan::Nothing => return worked,
             Plan::Candidate => {}
         }
+        // How the workspace is cleaned is decided from the places searched
+        // after the hold, and the work of all of it is inside one budget.
+        let budget = WorkBudget::from_hold(taken, self.settings.cleanup().work_budget());
+        let target = self
+            .ports
+            .workspaces
+            .target_match(workspace, self.settings.cleanup().targets())
+            .await;
+        let means = means_for(target, &asked.places);
+        match &means {
+            WorkspaceMeans::Unknown => {
+                // Whether a tool of `cleanup.targets` holds the workspace could
+                // not be told, and `means_for` says it is then cleaned by no
+                // means: it is reported and recorded, and `close` releases the
+                // hold as for every workspace.
+                worked.kept.push(Kept::MeansUnknown);
+                return worked;
+            }
+            WorkspaceMeans::Override(_) | WorkspaceMeans::PerRecipe(_) => {}
+        }
+        let steps = means.steps(workspace, &asked.places);
+        let outputs = asked.places.output_dirs();
+        let doing = Doing {
+            run,
+            workspace,
+            boundaries: &asked.boundaries,
+            outputs: &outputs,
+            budget: &budget,
+        };
         let mut removed_dirs: BTreeSet<(PlaceDir, ArtifactDir)> = BTreeSet::new();
-        for place in asked.places.dirs() {
-            let rules = asked.places.rules_at(&place);
-            let candidates = self
-                .ports
-                .cleaner
-                .inspect(workspace, &place, &rules, &asked.boundaries)
-                .await;
-            for candidate in candidates {
-                let (recipe, dir) = candidate.rule.clone();
-                match ArtifactRule::select(&candidate) {
-                    Selection::Skip(why) => {
-                        worked
-                            .kept
-                            .extend(Kept::of_skip(recipe, place.clone(), dir, why));
-                    }
-                    Selection::Remove => {
-                        if !removed_dirs.insert((place.clone(), dir.clone())) {
-                            continue;
-                        }
-                        let outcome = self.remove_one(run, workspace, &place, &dir).await;
-                        match outcome {
-                            Ok(bytes) => worked.removed.push(Removed {
-                                recipe,
-                                place: place.clone(),
-                                dir,
-                                bytes: Bytes::new(bytes),
-                            }),
-                            Err(error) => {
-                                tracing::warn!(
-                                    ?error,
-                                    %workspace,
-                                    %place,
-                                    %dir,
-                                    "a directory could not be measured or removed; it is kept"
-                                );
-                                worked.kept.push(Kept::Failed {
-                                    recipe,
-                                    place: place.clone(),
-                                    dir,
-                                });
-                            }
-                        }
-                    }
+        for step in steps {
+            let stopped = match step {
+                Step::Dirs { place, rules } => {
+                    self.clean_dirs(&doing, &place, &rules, &mut removed_dirs, &mut worked)
+                        .await
                 }
+                Step::Tool(tool) => self.clean_tool(&doing, &tool, &mut worked).await,
+            };
+            if let Some(cause) = stopped {
+                worked.kept.push(Kept::Stopped(cause));
+                break;
             }
         }
         // A directory that one recipe's rule removed is not also reported as
@@ -882,6 +979,131 @@ where
             .collect();
         worked.kept.retain(|kept| !kept.is_skip_of_any(&removed));
         worked
+    }
+
+    /// Whether the work of the workspace goes on now: the domain's answer for
+    /// the budget and the cancel. The cause when it does not.
+    fn must_stop(&self, doing: &Doing<'_>) -> Option<StopCause> {
+        match doing
+            .budget
+            .standing(self.ports.clock.now(), doing.run.cancel.state())
+        {
+            Standing::Go => None,
+            Standing::Stop(cause) => Some(cause),
+        }
+    }
+
+    /// The directories the rules of the recipes at `place` name: each one that
+    /// is selected is measured and removed. The budget and the cancel are
+    /// asked between two directories, never in the middle of one: a removal
+    /// that has started is awaited, and the hold is not released before it
+    /// returns. `Some` when the work is to stop, and why.
+    async fn clean_dirs(
+        &self,
+        doing: &Doing<'_>,
+        place: &PlaceDir,
+        rules: &[(RecipeName, ArtifactRule)],
+        removed_dirs: &mut BTreeSet<(PlaceDir, ArtifactDir)>,
+        worked: &mut Worked,
+    ) -> Option<StopCause> {
+        let (run, workspace) = (doing.run, doing.workspace);
+        let candidates = self
+            .ports
+            .cleaner
+            .inspect(workspace, place, rules, doing.boundaries)
+            .await;
+        for candidate in candidates {
+            if let Some(cause) = self.must_stop(doing) {
+                return Some(cause);
+            }
+            let (recipe, dir) = candidate.rule.clone();
+            match ArtifactRule::select(&candidate) {
+                Selection::Skip(why) => {
+                    worked
+                        .kept
+                        .extend(Kept::of_skip(recipe, place.clone(), dir, why));
+                }
+                Selection::Remove => {
+                    if !removed_dirs.insert((place.clone(), dir.clone())) {
+                        continue;
+                    }
+                    let outcome = self.remove_one(run, workspace, place, &dir).await;
+                    match outcome {
+                        Ok(bytes) => worked.removed.push(Removed {
+                            recipe,
+                            place: place.clone(),
+                            dir,
+                            bytes: Bytes::new(bytes),
+                        }),
+                        Err(error) => {
+                            tracing::warn!(
+                                ?error,
+                                %workspace,
+                                %place,
+                                %dir,
+                                "a directory could not be measured or removed; it is kept"
+                            );
+                            worked.kept.push(Kept::Failed {
+                                recipe,
+                                place: place.clone(),
+                                dir,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// One run of a tool: not given a place that holds a boundary
+    /// ([`Boundaries::allows`]), reported and not started in a dry run, and
+    /// else started and awaited under the hold, inside the budget. `Some` when
+    /// the work is to stop before the tool was started, or when the tool was
+    /// stopped, and why.
+    async fn clean_tool(
+        &self,
+        doing: &Doing<'_>,
+        step: &ToolStep,
+        worked: &mut Worked,
+    ) -> Option<StopCause> {
+        if let Some(cause) = self.must_stop(doing) {
+            return Some(cause);
+        }
+        let (run, workspace) = (doing.run, doing.workspace);
+        let answer = self
+            .ports
+            .cleaner
+            .holds_boundary(workspace, &step.place, doing.boundaries, doing.outputs)
+            .await;
+        if let Passage::HoldsBoundary = Boundaries::allows(answer) {
+            worked.kept.push(Kept::ToolWouldReach {
+                place: step.place.clone(),
+            });
+            return None;
+        }
+        // The look for a boundary walks the place and can take long: the
+        // budget and the cancel are asked again, so no tool is started after
+        // either said stop.
+        if let Some(cause) = self.must_stop(doing) {
+            return Some(cause);
+        }
+        let (result, stopped) = if run.mode.removes() {
+            let end = self
+                .run_tool(workspace, step, doing.budget, &run.cancel)
+                .await;
+            (ToolResult::Ran(end), end.stop_cause())
+        } else {
+            (ToolResult::WouldRun, None)
+        };
+        worked.tools.push(ToolRun {
+            by: step.by.clone(),
+            place: step.place.clone(),
+            program: step.program.clone(),
+            args: step.args.clone(),
+            result,
+        });
+        stopped
     }
 
     /// Measures one selected directory and, when the mode removes, removes it.
@@ -942,6 +1164,7 @@ where
             removed: worked.removed,
             kept: worked.kept,
             keeps: worked.keeps,
+            tools: worked.tools,
         }
     }
 
@@ -958,6 +1181,7 @@ where
             removed: Vec::new(),
             kept: vec![because],
             keeps,
+            tools: Vec::new(),
         };
         let at = self.ports.clock.now();
         let events = events_of(at, workspace, run.mode, &worked);
@@ -982,6 +1206,7 @@ where
             removed: Vec::new(),
             kept: worked.kept,
             keeps: worked.keeps,
+            tools: Vec::new(),
         }
     }
 }
@@ -1000,6 +1225,16 @@ fn events_of(
         removed: worked.removed.clone(),
         dry_run: !mode.removes(),
     });
+    let ran = worked.tools.iter().filter_map(|run| match run.result {
+        ToolResult::Ran(end) => Some(WatchEvent::CleanToolRan {
+            at,
+            workspace: workspace.clone(),
+            place: run.place.clone(),
+            program: run.program.clone(),
+            end,
+        }),
+        ToolResult::WouldRun => None,
+    });
     let kept = worked
         .kept
         .iter()
@@ -1009,5 +1244,5 @@ fn events_of(
             workspace: workspace.clone(),
             reason: reason.clone(),
         });
-    purged.into_iter().chain(kept).collect()
+    purged.into_iter().chain(ran).chain(kept).collect()
 }

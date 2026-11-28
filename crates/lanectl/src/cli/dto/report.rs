@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use lanectl::app::settings::ConfigValue;
 use lanectl::app::{ConfigLine, ExpiringLease, LaneStatus, StatusReport, WaitingEntry};
-use lanectl::domain::cleanup::ArtifactRule;
+use lanectl::domain::cleanup::{ArtifactRule, CleanTool, TargetRule};
 use lanectl::domain::guard::ProcessPattern;
 use lanectl::domain::health::DiskReaction;
 use lanectl::domain::job::{CommandLine, JobState, Work, WorkKind};
@@ -261,6 +261,40 @@ impl From<&ArtifactRule> for ArtifactDto {
     }
 }
 
+/// A tool, as the settings file writes it.
+#[derive(Debug, Serialize)]
+struct ToolDto {
+    program: String,
+    args: Vec<String>,
+    scope: &'static str,
+}
+
+impl From<&CleanTool> for ToolDto {
+    fn from(tool: &CleanTool) -> Self {
+        Self {
+            program: tool.program().to_string(),
+            args: tool.args().to_vec(),
+            scope: tool.scope().name(),
+        }
+    }
+}
+
+/// One entry of `cleanup.targets`, as the settings file writes it.
+#[derive(Debug, Serialize)]
+struct TargetDto {
+    under: String,
+    tool: ToolDto,
+}
+
+impl From<&TargetRule> for TargetDto {
+    fn from(rule: &TargetRule) -> Self {
+        Self {
+            under: rule.under.to_string(),
+            tool: ToolDto::from(&rule.tool),
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 enum ValueDto {
@@ -271,6 +305,8 @@ enum ValueDto {
     Processes(Vec<PatternDto>),
     Actions(Vec<ActionDto>),
     Artifacts(Vec<ArtifactDto>),
+    Tool(Option<ToolDto>),
+    Targets(Vec<TargetDto>),
 }
 
 impl From<&ConfigValue> for ValueDto {
@@ -314,6 +350,10 @@ impl From<&ConfigValue> for ValueDto {
             ConfigValue::CleanMode(mode) => Self::Text(mode.name().to_owned()),
             ConfigValue::Artifacts(rules) => {
                 Self::Artifacts(rules.iter().map(ArtifactDto::from).collect())
+            }
+            ConfigValue::Tool(tool) => Self::Tool(tool.as_ref().map(ToolDto::from)),
+            ConfigValue::Targets(rules) => {
+                Self::Targets(rules.iter().map(TargetDto::from).collect())
             }
         }
     }

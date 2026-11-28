@@ -16,6 +16,7 @@
 //!            ──> Signals              signals lanectl receives
 //!            ──> WorkspaceInspector   where a command runs, which recipes fit, which workspaces overlap
 //!            ──> Cleaner              the build output of a workspace: where it is, look, measure, remove
+//!            ──> CleanTools           starts the program a user named to remove build output (the same field as the Cleaner)
 //!            ──> WorkspaceFinder      the work trees under the directories the user named
 //!            ──> OutputClockReader    when the build output of a workspace was last written
 //!            ──> ServiceManager       registers the daemon with launchd or systemd, as a plan that can be printed
@@ -44,6 +45,7 @@
 //! Each port has its own error type, one variant per kind of operation that can
 //! fail, so a message says which step failed and the source says why.
 
+mod clean_tools;
 mod cleaner;
 mod clock;
 mod finder;
@@ -59,6 +61,7 @@ mod stopper;
 mod store;
 mod workspace;
 
+pub use clean_tools::CleanTools;
 pub use cleaner::{Cleaner, CleanerError};
 pub use clock::Clock;
 pub use finder::WorkspaceFinder;

@@ -1,0 +1,34 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1795899502394,
+  "expires": null,
+  "frame": [
+    {
+      "address": "369635d63933df44aaf06ebb7db25cb64eef79e3",
+      "hash": "sha256:fb193fd07d3df65c71fbf30b67e6ceebc606ac0d0f64085acf9d14bd323e3b0b",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "5"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a21b0b-f811-77f4-9552-7b637497218f"
+    }
+  ],
+  "id": "01a223f3-af8f-716c-9edd-19fae66864d8",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved again on 2026-11-29 after the change was checked: one paragraph says that a recipe may name a tool instead of output directories, never both, that a layer replaces the whole of it, that a tool recipe has no clock, and that nothing inside a repository can name a tool. What a recipe is otherwise is unchanged.",
+  "revision": "aeec322092d0aac1c45819b65ce71689651fca5b",
+  "seen": "sha256:4eb968f2f235a43570b4dfc594c74d39eba55c45368c0bcb3dd3881951bf1d20",
+  "seen_address": "c199d3614e6ffba131239c39c898434b0054ef3d",
+  "subject": "01a21c0d-8844-777d-ae4c-595e5527ebad",
+  "v": 1,
+  "verb": "approve"
+}

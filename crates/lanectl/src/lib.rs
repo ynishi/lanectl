@@ -36,6 +36,11 @@
 //!   recipe names the directories its build writes output to (`target` of
 //!   Cargo, `build` and `.gradle` of Gradle, `bin` and `obj` of .NET), each
 //!   with the file that must stand beside it; nothing else is ever removed.
+//! - **Tool**: a program the user names, by an absolute path in their own
+//!   settings file, to remove the output of a recipe or of the work trees under
+//!   a directory, instead of lanectl's own directory rules. It runs under the
+//!   hold of the workspace, in a place that holds no boundary, once for the
+//!   workspace or once for each place; it is not a build and takes no slot.
 //! - **Root**: a directory named in `cleanup.roots` (none by default) under
 //!   which `lanectl clean` looks for git work trees (a directory that holds a
 //!   `.git`), so that it can clean work trees no job of lanectl was run in.
@@ -361,10 +366,78 @@
 //! To remove, set `cleanup.mode = "on"` in the settings file. `--dry-run` shows
 //! what would be removed without removing it when the mode is `on` (the command
 //! line can narrow the mode and never widen it), and `cleanup.mode = "off"` does
-//! nothing. The exit code is 0 whenever it ran, also when nothing was removed,
-//! and 125 when lanectl itself failed. The same cleaning runs for a disk alert
-//! whose `on_alert` lists `{ do = "clean" }`, over the workspaces on the volume
-//! that ran short, in the same mode.
+//! nothing. The exit code is 0 whenever it ran, also when nothing was removed
+//! and also when a tool failed, 128 plus the number of the signal when a signal
+//! cancelled it (see below), and 125 when lanectl itself failed. The same
+//! cleaning runs for a disk alert whose `on_alert` lists `{ do = "clean" }`, over
+//! the workspaces on the volume that ran short, in the same mode.
+//!
+//! **Tools.** By default lanectl removes the directories of the recipes found
+//! with its own rules. A recipe's output can be taken away by a program instead,
+//! and so can that of every work tree under a directory, and the settings say
+//! so, in the user's own settings file only:
+//!
+//! ```toml
+//! # A recipe is cleaned by directory rules or by a tool, never both: a layer that
+//! # writes either replaces the means of the layers below it.
+//! [recipes.node.clean]
+//! tool = { program = "/opt/tools/bin/cleaner", args = ["--clean", "{workspace}"], scope = "workspace" }
+//!
+//! # The work trees at or below `under` are cleaned by this tool and not by their
+//! # recipes' means; the deepest `under` that holds a workspace wins.
+//! [[cleanup.targets]]
+//! under = "/work/big"
+//! tool = { program = "/opt/tools/bin/cleaner", args = ["--place", "{place}"], scope = "place" }
+//!
+//! [cleanup]
+//! work_budget = 600   # seconds the work of one workspace may take once held; half of max_hold if left out
+//! ```
+//!
+//! A tool of `scope = "workspace"` runs once for the workspace and its arguments
+//! hold `{workspace}`; one of `scope = "place"` runs once for each place the
+//! recipe was found at (for a target rule, each place any recipe was found at)
+//! and its arguments hold `{place}`, the absolute directory of the place. The
+//! marker of the other scope, or none, is refused when the settings are read,
+//! naming the key. What lanectl guarantees: the tool is given only a workspace
+//! or a place that lanectl decided may be cleaned (the same decision as for a
+//! directory rule: the workspace was idle, no keep covers it, no process may be
+//! writing in it, and it is held in the queue) and that holds no boundary, so a
+//! keep inside it, or a work tree that lies inside it, keeps the tool from being
+//! run (`no tool was run for crates/a: ..`; it is said at every run and not
+//! recorded), and it is run under the hold, after the workspace was looked at
+//! once more, one tool at a time. In a dry run nothing is started: the report
+//! says which program with which arguments would run, and where. What lanectl
+//! does not guarantee: that the tool stays inside what it was given, which is
+//! the tool's own promise. A tool is not a build and takes no slot of a lane: a
+//! workspace that is held makes a job for it wait whatever slots are free, and
+//! making the cleaning wait for a slot as well would hold the workspace longer
+//! for nothing. What a tool is for is removing what a build left, and a command
+//! that builds is not one. A recipe cleaned by a tool has no `output_clock`
+//! (lanectl cannot read the time of what a tool removes), so a work tree with
+//! no job of lanectl whose recipe is one is kept as not tracked, and a clock
+//! written for it is refused; a target rule's tool takes the clock of the
+//! recipes found, as their directory rules say. Each run is in the report
+//! (`tool /opt/tools/bin/cleaner --clean /work/a  (for node, in .): ended with status 0`, or `failed:
+//! it ended with status 3`, `stopped: ..`, `could not be started: the program
+//! was not found`) and, for a real run, in the record; a tool that fails does not
+//! stop the cleaning of the other workspaces.
+//!
+//! The work of one workspace after its hold is taken (reading again, the
+//! search for places, removing directories, the tools) has a time budget,
+//! `cleanup.work_budget`, counted from the moment the hold was taken; it plus
+//! `timing.signal_grace` must be shorter than `cleanup.max_hold`, so that a tool
+//! that is killed at the end of the grace period is gone before the hold ends
+//! (the settings are refused otherwise). The budget and a cancel are asked
+//! between two directories, never in the middle of one: a removal that has
+//! started is finished and the hold is not released before it returns. A tool
+//! that is still running when the budget is over is asked to end (SIGTERM to its
+//! process group) and killed when `timing.signal_grace` has passed, and the
+//! workspace is reported as `stopped`. The first SIGINT, SIGTERM or SIGHUP that
+//! `lanectl clean` receives cancels the cleaning the same way: it closes by
+//! itself, with every hold released, starts no workspace after it, and exits 128
+//! plus the signal number; a later signal is not acted on while it closes. The
+//! daemon, when it is stopped, cancels the cleaning it runs and waits for it to
+//! close for `timing.signal_grace`.
 //!
 //! ```text
 //! lanectl clean --dry-run
@@ -552,7 +625,16 @@
 //! `kept`, each item with a `kind` (`workspace` with a `reason`, `in_use` with a
 //! `why`, `own_process_unreadable`, `directory` with its `recipe`, `place` when
 //! it has one, `dir` and `why` (`holds_boundary` for an output directory that
-//! holds a keep or another workspace), or `failed`). The `reason` of a
+//! holds a keep or another workspace), `failed`, `tool_would_reach` (a tool
+//! was not run for its `place`, when it has one, because a boundary is in it) or
+//! `stopped` with a `cause`, `budget` or `cancelled`). A workspace that ran or
+//! would run tools has `tools`, each with its `program`, `args`, `place` when it
+//! has one, the `recipe` whose tool it is (none for a target rule), and either
+//! `would_run: true` (a dry run) or an `end`: `exited` with its `code`,
+//! `signaled` with its `signal`, `stopped` with its `cause`, `not_started`
+//! with its `failure` (`not_found`, `not_executable` or `other`) or
+//! `end_unknown`. The object has `cancelled: true` when a signal cancelled the
+//! cleaning, and no such field otherwise. The `reason` of a
 //! `workspace` item is one of `mode_off`, `declared`, `keep_unknown`,
 //! `activity_unknown` (a directory, or the time of the output, could not be
 //! read), `not_tracked` (no job is known and the time of the output is not
@@ -610,7 +692,7 @@
 //!
 //! | code | meaning |
 //! |---|---|
-//! | 0 | `run`: the command exited 0. `acquire`: a slot was granted. `release`: released or already released. `heartbeat`: renewed. `daemon`: it ended on a signal (also when it gave up a cleaning), or another daemon already runs for the state directory. `clean`: it ran, whatever it removed or kept. `keep`: the keep was declared (also one that replaced the owner's own). `unkeep`: the owner's keep was removed, or there was none to remove. `service install`: installed and started, or the plan was printed. `service uninstall`: removed, nothing was installed, or the plan was printed. `service status`: it said whether the service is installed and running, whatever the answer. `status`, `config show`, `--help`, `--version` |
+//! | 0 | `run`: the command exited 0. `acquire`: a slot was granted. `release`: released or already released. `heartbeat`: renewed. `daemon`: it ended on a signal (also when it gave up a cleaning), or another daemon already runs for the state directory. `clean`: it ran, whatever it removed or kept (a tool that failed included). `keep`: the keep was declared (also one that replaced the owner's own). `unkeep`: the owner's keep was removed, or there was none to remove. `service install`: installed and started, or the plan was printed. `service uninstall`: removed, nothing was installed, or the plan was printed. `service status`: it said whether the service is installed and running, whatever the answer. `status`, `config show`, `--help`, `--version` |
 //! | 1 | `release`: the lease had expired, is a command's lease, or does not exist. `heartbeat`: the lease is over or does not exist |
 //! | 2 | `acquire` without `--wait`: no slot is free |
 //! | 124 | the wait for a slot ran out of time (`--wait-timeout`) |
@@ -756,6 +838,23 @@
 //! output, which a person or an editor writing there changes, only ever keeps a
 //! workspace (a recently written output is a use), and it is read only for a
 //! recipe the user's own file trusts or the built-in Cargo recipe.
+//!
+//! A tool is the one thing `clean` runs that it did not itself decide the
+//! effect of. What is run, and only that, comes from the user's own settings
+//! file: a program is an absolute path written in a recipe's `clean.tool` or in a
+//! `[[cleanup.targets]]` entry there, and nothing in a repository, a
+//! `LANECTL_CLEANUP_*` variable or the command line can name one, add an
+//! argument or change a scope (a name that `PATH` would resolve and a relative
+//! path are refused when the settings are read). `LANECTL_CONFIG` chooses which
+//! file is the settings file, so whoever sets it for lanectl chooses the tools
+//! too. lanectl gives a tool only a workspace or a place it
+//! decided may be cleaned and that holds no boundary, runs it under the hold of
+//! the workspace and as the user lanectl runs as, with the environment of the
+//! process that runs it and no argument but the ones written, and stops it with
+//! the budget or a cancel; it does not look at what the tool prints, or checks
+//! that the tool leaves what is outside the directory it was given alone: that
+//! is the tool's promise. Whoever can write the user's settings file can run a
+//! program as the user, as they could without lanectl.
 //!
 //! # Compatibility
 //!
@@ -946,6 +1045,33 @@
 //!   job recorded in it still makes it a workspace. A directory named like an
 //!   output directory (`build`, `bin`, `target`) is walked into above every work
 //!   tree, so `<root>/build/project` is found, and not below one.
+//! - A tool's own lookups (a program it runs by name, a library it loads) use
+//!   the environment of the process that runs it, and for the daemon that is
+//!   the `PATH` the service was installed with, which is not the one of a
+//!   shell: another program may be found, or none. The program lanectl starts is
+//!   a path and does not depend on it; a tool that fails for this reason ends
+//!   with its status and is in the report and the record.
+//! - A tool given the root place of a repository that has work trees nested in
+//!   it (a `<repo>/trees/<name>`, a submodule) is never run there, because the
+//!   root holds those boundaries (`no tool was run for .: ..`, at every run).
+//!   To clean the output at the root of such a repository, use directory rules.
+//!   A keep, or another workspace lanectl knows, anywhere below the place holds
+//!   it (compared by path, also inside an output directory or `node_modules`);
+//!   a nested work tree lanectl does not know (a `.git`) is looked for in the
+//!   source of the place only: not inside `.git`, `node_modules` or the output
+//!   directories of the recipes found, and not deeper below the place than the
+//!   search for places goes below a workspace, so one deeper than that is not
+//!   seen and the tool may reach it.
+//! - A cleaning that is dropped, which the daemon does when one does not close
+//!   within `timing.signal_grace` after its stop, kills (SIGKILL) the process
+//!   group of the tool it was running, whether or not the tool ignored the
+//!   request to end that the stop's cancel made of it, so that no tool goes on
+//!   removing once the hold is gone. The kill is one system call that is not
+//!   waited for: the group is gone a moment after, and a process stuck in the
+//!   kernel ends when the kernel lets it. Only the first signal that
+//!   `lanectl clean` receives is acted on; the ones after it are kept and
+//!   nothing more while the cleaning closes, so a removal that hangs is ended
+//!   only by a signal lanectl does not catch.
 //! - A hold lasts at most `cleanup.max_hold`, whether or not its holder is
 //!   alive. A removal that takes longer loses its hold part way, and a job for
 //!   that workspace can then start while the rest is still being removed. A

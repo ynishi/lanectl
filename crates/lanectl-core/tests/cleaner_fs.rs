@@ -26,6 +26,29 @@ use lanectl_core::domain::ids::{RecipeName, WorkspaceKey};
 use lanectl_core::infra::cleaner_fs::FsCleaner;
 use tempfile::TempDir;
 
+/// What the adapter reported of a directory, asked the way the tests ask it:
+/// what it is, and for a plain directory its marker and tag. A candidate is a
+/// sum now, so only a plain directory has a marker or a tag to ask for.
+trait Seen {
+    fn form(&self) -> Form;
+    fn marker(&self) -> MarkerState;
+    fn tag(&self) -> TagState;
+}
+
+impl Seen for ArtifactCandidate {
+    fn form(&self) -> Form {
+        self.state.form()
+    }
+
+    fn marker(&self) -> MarkerState {
+        self.state.plain().expect("a plain directory").marker
+    }
+
+    fn tag(&self) -> TagState {
+        self.state.plain().expect("a plain directory").tag
+    }
+}
+
 const SIGNATURE: &str = "Signature: 8a477f597d28d172789f06886806bc55";
 
 /// A temporary directory, and the workspace inside it that a cleaning is
@@ -121,7 +144,7 @@ async fn a_plain_target_beside_its_marker_with_a_valid_tag_is_selected_and_remov
 
     let candidate = inspect_one(&area, true).await;
     assert_eq!(
-        (candidate.marker, candidate.form, candidate.tag),
+        (candidate.marker(), candidate.form(), candidate.tag()),
         (MarkerState::Found, Form::Plain, TagState::Valid)
     );
     assert_eq!(ArtifactRule::select(&candidate), Selection::Remove);
@@ -153,7 +176,7 @@ async fn a_target_without_a_marker_beside_it_is_kept() {
     let target = area.make_target(true);
 
     let candidate = inspect_one(&area, true).await;
-    assert_eq!(candidate.marker, MarkerState::Missing);
+    assert_eq!(candidate.marker(), MarkerState::Missing);
     assert_eq!(
         ArtifactRule::select(&candidate),
         Selection::Skip(SkipReason::MarkerMissing)
@@ -169,7 +192,7 @@ async fn a_marker_in_a_subdirectory_is_not_a_marker_beside_the_directory() {
     fs::write(area.workspace.join("sub").join("Cargo.toml"), "").unwrap();
 
     let candidate = inspect_one(&area, false).await;
-    assert_eq!(candidate.marker, MarkerState::Missing);
+    assert_eq!(candidate.marker(), MarkerState::Missing);
 }
 
 #[tokio::test]
@@ -179,10 +202,13 @@ async fn a_pattern_marker_matches_a_file_name_and_a_directory_of_that_name_is_no
     let rules = [(RecipeName::new("dotnet").unwrap(), dotnet)];
     fs::create_dir(area.workspace.join("bin")).unwrap();
     fs::create_dir(area.workspace.join("App.csproj")).unwrap();
-    assert_eq!(inspect(&area, &rules).await[0].marker, MarkerState::Missing);
+    assert_eq!(
+        inspect(&area, &rules).await[0].marker(),
+        MarkerState::Missing
+    );
     fs::remove_dir(area.workspace.join("App.csproj")).unwrap();
     fs::write(area.workspace.join("App.csproj"), "").unwrap();
-    assert_eq!(inspect(&area, &rules).await[0].marker, MarkerState::Found);
+    assert_eq!(inspect(&area, &rules).await[0].marker(), MarkerState::Found);
 }
 
 #[tokio::test]
@@ -192,7 +218,7 @@ async fn a_target_without_a_valid_tag_is_kept_when_the_rule_asks_for_one() {
     let target = area.make_target(false);
 
     let missing = inspect_one(&area, true).await;
-    assert_eq!(missing.tag, TagState::Missing);
+    assert_eq!(missing.tag(), TagState::Missing);
     assert_eq!(
         ArtifactRule::select(&missing),
         Selection::Skip(SkipReason::TagMissing)
@@ -200,16 +226,16 @@ async fn a_target_without_a_valid_tag_is_kept_when_the_rule_asks_for_one() {
 
     // A file that does not start with the signature is no tag.
     fs::write(target.join("CACHEDIR.TAG"), "Signature: something else\n").unwrap();
-    assert_eq!(inspect_one(&area, true).await.tag, TagState::Missing);
+    assert_eq!(inspect_one(&area, true).await.tag(), TagState::Missing);
     // Neither is a short one, nor one with the signature not at the start.
     fs::write(target.join("CACHEDIR.TAG"), "Signature: 8a477f").unwrap();
-    assert_eq!(inspect_one(&area, true).await.tag, TagState::Missing);
+    assert_eq!(inspect_one(&area, true).await.tag(), TagState::Missing);
     fs::write(target.join("CACHEDIR.TAG"), format!("\n{SIGNATURE}")).unwrap();
-    assert_eq!(inspect_one(&area, true).await.tag, TagState::Missing);
+    assert_eq!(inspect_one(&area, true).await.tag(), TagState::Missing);
     // A directory named like the tag is no tag.
     fs::remove_file(target.join("CACHEDIR.TAG")).unwrap();
     fs::create_dir(target.join("CACHEDIR.TAG")).unwrap();
-    assert_eq!(inspect_one(&area, true).await.tag, TagState::Missing);
+    assert_eq!(inspect_one(&area, true).await.tag(), TagState::Missing);
     assert!(exists(&target));
 }
 
@@ -221,7 +247,7 @@ async fn a_tag_that_is_a_link_to_a_good_tag_is_not_a_valid_tag() {
     let real = area.outside.join("real.tag");
     fs::write(&real, SIGNATURE).unwrap();
     symlink(&real, target.join("CACHEDIR.TAG")).unwrap();
-    assert_eq!(inspect_one(&area, true).await.tag, TagState::Missing);
+    assert_eq!(inspect_one(&area, true).await.tag(), TagState::Missing);
 }
 
 #[tokio::test]
@@ -240,15 +266,15 @@ async fn a_tag_that_could_not_be_read_is_unreadable_and_not_missing() {
         // Running as a user who reads everything: nothing to say here.
         return;
     }
-    assert_eq!(candidate.form, Form::Plain);
-    assert_eq!(candidate.tag, TagState::Unreadable);
+    assert_eq!(candidate.form(), Form::Plain);
+    assert_eq!(candidate.tag(), TagState::Unreadable);
     assert_eq!(
         ArtifactRule::select(&candidate),
         Selection::Skip(SkipReason::Unreadable)
     );
     assert!(exists(&target), "nothing was removed");
     // Readable again, it is a valid tag: the difference was only the permission.
-    assert_eq!(inspect_one(&area, true).await.tag, TagState::Valid);
+    assert_eq!(inspect_one(&area, true).await.tag(), TagState::Valid);
 }
 
 #[tokio::test]
@@ -267,8 +293,8 @@ async fn a_directory_that_could_not_be_looked_at_has_a_tag_that_is_not_known_eit
     }
     // The directory itself can be looked at (its parent can be searched), but
     // what is in it cannot: the tag is unreadable, and so is the boundary check.
-    assert_eq!(candidate.form, Form::Plain);
-    assert_eq!(candidate.tag, TagState::Unreadable);
+    assert_eq!(candidate.form(), Form::Plain);
+    assert_eq!(candidate.tag(), TagState::Unreadable);
     assert_eq!(
         ArtifactRule::select(&candidate),
         Selection::Skip(SkipReason::HoldsBoundary),
@@ -283,7 +309,7 @@ async fn a_rule_that_does_not_ask_for_a_tag_selects_a_directory_without_one() {
     area.make_target(false);
 
     let candidate = inspect_one(&area, false).await;
-    assert_eq!(candidate.tag, TagState::NotAsked);
+    assert_eq!(candidate.tag(), TagState::NotAsked);
     assert_eq!(ArtifactRule::select(&candidate), Selection::Remove);
 }
 
@@ -299,7 +325,7 @@ async fn a_symbolic_link_is_not_removed_and_what_it_points_to_survives() {
     symlink(&precious, &link).unwrap();
 
     let candidate = inspect_one(&area, true).await;
-    assert_eq!(candidate.form, Form::Redirected);
+    assert_eq!(candidate.form(), Form::Redirected);
     assert_eq!(
         ArtifactRule::select(&candidate),
         Selection::Skip(SkipReason::Redirected)
@@ -332,11 +358,11 @@ async fn a_dangling_link_and_a_file_in_place_of_the_directory_are_redirected_too
     area.marker();
     let target = area.workspace.join("target");
     symlink(area.outside.join("not-there"), &target).unwrap();
-    assert_eq!(inspect_one(&area, false).await.form, Form::Redirected);
+    assert_eq!(inspect_one(&area, false).await.form(), Form::Redirected);
     fs::remove_file(&target).unwrap();
     fs::write(&target, "a file").unwrap();
     let candidate = inspect_one(&area, false).await;
-    assert_eq!(candidate.form, Form::Redirected);
+    assert_eq!(candidate.form(), Form::Redirected);
     let refused = FsCleaner
         .remove(&area.key(), &PlaceDir::root(), &dir("target"))
         .await;
@@ -349,7 +375,7 @@ async fn a_directory_that_is_not_there_is_absent_and_removing_it_is_refused() {
     let area = Area::new();
     area.marker();
     let candidate = inspect_one(&area, true).await;
-    assert_eq!(candidate.form, Form::Absent);
+    assert_eq!(candidate.form(), Form::Absent);
     assert_eq!(
         ArtifactRule::select(&candidate),
         Selection::Skip(SkipReason::Absent)
@@ -376,7 +402,7 @@ async fn a_workspace_that_is_gone_has_every_directory_absent() {
             &Boundaries::none(),
         )
         .await;
-    assert_eq!(found[0].form, Form::Absent);
+    assert_eq!(found[0].form(), Form::Absent);
 }
 
 #[tokio::test]
@@ -396,7 +422,7 @@ async fn a_workspace_reached_through_a_link_is_not_looked_into_nor_removed_from(
             &Boundaries::none(),
         )
         .await;
-    assert_eq!(found[0].form, Form::Unreadable);
+    assert_eq!(found[0].form(), Form::Unreadable);
     let refused = FsCleaner
         .remove(&key, &PlaceDir::root(), &dir("target"))
         .await;

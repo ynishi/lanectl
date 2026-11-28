@@ -64,7 +64,9 @@ fn clock_of(sourced: &SourcedSettings, name: &str) -> OutputClock {
         .recipes()
         .get(&recipe(name))
         .unwrap()
-        .output_clock()
+        .clean()
+        .clock()
+        .unwrap()
 }
 
 fn rule(dir: &str) -> ArtifactRule {
@@ -257,7 +259,8 @@ fn a_clock_written_in_a_layer_below_is_reset_by_a_layer_above_that_rewrites_the_
         .recipes()
         .get(&recipe("gradle"))
         .unwrap()
-        .artifacts()
+        .clean()
+        .dir_rules()
         .to_vec();
     assert_eq!(artifacts, [rule("out")]);
 }

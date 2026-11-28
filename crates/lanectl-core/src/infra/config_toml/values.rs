@@ -26,7 +26,7 @@
 use thiserror::Error;
 
 use crate::domain::cleanup::{
-    ArtifactRule, CleanMode, InvalidArtifactRule, OutputClock, UnknownOutputClock,
+    ArtifactRule, CleanMode, InvalidArtifactRule, OutputClock, ToolScope, UnknownOutputClock,
 };
 use crate::domain::guard::{GuardMode, InvalidPattern, ProcessPattern};
 use crate::domain::health::Bytes;
@@ -84,6 +84,14 @@ pub(super) enum Problem {
     Artifact(#[source] InvalidArtifactRule),
     #[error("not a valid output clock")]
     OutputClock(#[source] UnknownOutputClock),
+    #[error("{text:?} is not a scope for a tool; the scopes are {scopes}")]
+    ToolScope { text: String, scopes: String },
+    #[error("a tool needs {0}")]
+    ToolMissing(&'static str),
+    #[error("`artifacts` is another name for `clean.dirs`: write the directory rules once")]
+    DirsTwice,
+    #[error("a target needs a directory in `under` and a `tool`")]
+    TargetMissing,
 }
 
 impl Problem {
@@ -186,6 +194,35 @@ pub(super) fn clean_mode(key: impl Into<String>, raw: &str) -> Result<CleanMode,
 /// domain's own table.
 pub(super) fn output_clock(key: impl Into<String>, raw: &str) -> Result<OutputClock, ValueError> {
     OutputClock::parse(raw).map_err(|error| Problem::OutputClock(error).at(key))
+}
+
+/// The scope of a tool a setting names. The refusal lists the scopes from the
+/// domain's own table.
+pub(super) fn tool_scope(key: impl Into<String>, raw: &str) -> Result<ToolScope, ValueError> {
+    ToolScope::from_name(raw).ok_or_else(|| {
+        Problem::ToolScope {
+            text: raw.to_owned(),
+            scopes: ToolScope::names_text(),
+        }
+        .at(key)
+    })
+}
+
+/// The error for a tool that lacks a field (`what` is "a `program`" and the
+/// like).
+pub(super) fn tool_missing(key: impl Into<String>, what: &'static str) -> ValueError {
+    Problem::ToolMissing(what).at(key)
+}
+
+/// The error for a recipe that wrote its directory rules as `artifacts` and as
+/// `clean.dirs`.
+pub(super) fn dirs_twice(key: impl Into<String>) -> ValueError {
+    Problem::DirsTwice.at(key)
+}
+
+/// The error for an entry of `cleanup.targets` without its directory or tool.
+pub(super) fn target_missing(key: impl Into<String>) -> ValueError {
+    Problem::TargetMissing.at(key)
 }
 
 /// A rule for the output of a build from the keys of its entry.

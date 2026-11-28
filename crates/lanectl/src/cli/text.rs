@@ -15,9 +15,12 @@
 //!   daemon      nothing: it runs until a signal and has no result to print
 //!   clean       each workspace that has something to say: the directories removed (or that
 //!               would be, in a dry run) with their sizes and what was kept and why (a
-//!               workspace a keep stands for says who asked and until when); a line
+//!               workspace a keep stands for says who asked and until when) and a line
+//!               for each tool run (or that would run: program, arguments, the recipe or
+//!               target rule, the place, and how it ended); a line
 //!               for each directory under `cleanup.roots` that could not be read; then
-//!               one line with the total, or `nothing to remove`. `status` adds a block
+//!               one line with the total, or `nothing to remove`, and `ran N tools` (or
+//!               `would run N tools`) when there were any. `status` adds a block
 //!               of the workspaces held for a cleaning, when there are any, and a block
 //!               of the keeps in force (`keeps`), when there are any
 //!   keep        `kept <path>  by <owner>[, until <time>]`, see [`keep`]
@@ -46,10 +49,13 @@ use lanectl::app::{
     AcquireReport, CleanReport, ConfigLine, DaemonStatus, ExpiringLease, GuardStatus, HealthStatus,
     LaneStatus, LoadStatus, StatusReport, WaitingEntry, WatchedStatus, WorkspaceReport,
 };
-use lanectl::domain::cleanup::{ArtifactRule, CleanMode, Kept, ScanDir, SkipReason};
+use lanectl::domain::cleanup::{
+    ArtifactRule, CleanMode, CleanTool, Kept, ScanDir, SkipReason, StopCause, ToolBy, ToolEnd,
+    ToolResult, ToolRun,
+};
 use lanectl::domain::guard::{ProcessPattern, Sighting, SightingEnd, SightingState, Stopping};
 use lanectl::domain::health::{Bytes, DiskReaction, GaugeView, ProbeView, Subject};
-use lanectl::domain::job::{CommandLine, JobState, Work, WorkKind};
+use lanectl::domain::job::{CommandLine, JobState, SpawnFailure, Work, WorkKind};
 use lanectl::domain::lane::LaneKind;
 use lanectl::domain::lease::{ActiveLease, LeaseExpiry};
 use lanectl::domain::queue::{
@@ -81,7 +87,7 @@ pub fn stdout_text(outcome: &CliOutcome) -> String {
         CliOutcome::Heartbeat(_) => String::new(),
         CliOutcome::Status(report) => status_text(report),
         CliOutcome::Daemon(_) => String::new(),
-        CliOutcome::Clean(report) => clean_text(report),
+        CliOutcome::Clean(report) | CliOutcome::CleanCancelled { report, .. } => clean_text(report),
         CliOutcome::Keep(declaration) => keep::declaration_text(declaration),
         CliOutcome::Unkeep(report) => keep::unkept_text(report),
         CliOutcome::ServiceInstall(report) => service::install_text(report),
@@ -164,7 +170,72 @@ fn kept_text(kept: &Kept, report: &WorkspaceReport) -> String {
                 place.path_to(dir)
             )
         }
+        Kept::ToolWouldReach { place } => format!(
+            "no tool was run for {place}: a keep, or another work tree, is in it, or whether one is could not be told"
+        ),
+        Kept::MeansUnknown => format!(
+            "kept: whether a tool of {} holds it could not be told (a directory could not be read), so it was not cleaned by any means; this is in the record",
+            CleanupKey::Targets.key()
+        ),
+        Kept::Stopped(cause) => format!("stopped: {}", stop_cause_text(*cause)),
     }
+}
+
+/// Why the work of a workspace was cut short, in words. The name of the
+/// setting is the key table's, not text written here.
+pub fn stop_cause_text(cause: StopCause) -> String {
+    match cause {
+        StopCause::Budget => format!(
+            "its time budget ({}) was over; what was not done is left for the next cleaning",
+            CleanupKey::WorkBudget.key()
+        ),
+        StopCause::Cancelled => {
+            "the cleaning was cancelled; what was not done is left for the next cleaning".to_owned()
+        }
+    }
+}
+
+/// How a run of a tool ended, in words.
+pub fn tool_end_text(end: ToolEnd) -> String {
+    match end {
+        ToolEnd::Exited(0) => "ended with status 0".to_owned(),
+        ToolEnd::Exited(code) => format!("failed: it ended with status {code}"),
+        ToolEnd::Signaled(signal) => format!("failed: a signal ended it ({})", signal.get()),
+        ToolEnd::Stopped(cause) => format!("stopped: {}", stop_cause_text(cause)),
+        ToolEnd::NotStarted(SpawnFailure::NotFound) => {
+            "could not be started: the program was not found".to_owned()
+        }
+        ToolEnd::NotStarted(SpawnFailure::NotExecutable) => {
+            "could not be started: the program cannot be executed".to_owned()
+        }
+        ToolEnd::NotStarted(SpawnFailure::Other) => "could not be started".to_owned(),
+        ToolEnd::DirectoryGone => {
+            "could not be started: its directory is gone (the workspace or the place was removed since it was found)"
+                .to_owned()
+        }
+        ToolEnd::EndUnknown => {
+            "failed: how it ended could not be learned, so it was killed".to_owned()
+        }
+    }
+}
+
+/// One run of a tool: the program with its arguments, where, who asked for it,
+/// and how it ended, or that it would run.
+fn tool_text(run: &ToolRun) -> String {
+    let mut command = run.program.to_string();
+    for arg in &run.args {
+        command.push(' ');
+        command.push_str(arg);
+    }
+    let by = match &run.by {
+        ToolBy::Target => "a target rule".to_owned(),
+        ToolBy::Recipe(recipe) => recipe.to_string(),
+    };
+    let result = match run.result {
+        ToolResult::WouldRun => "would run".to_owned(),
+        ToolResult::Ran(end) => tool_end_text(end),
+    };
+    format!("tool {command}  (for {by}, in {}): {result}", run.place)
 }
 
 /// A directory under the roots that could not be read, in words: it was not
@@ -188,8 +259,9 @@ fn clean_text(report: &CleanReport) -> String {
     };
     let mut text = String::new();
     let (mut count, mut bytes) = (0_usize, 0_u64);
+    let mut tools = 0_usize;
     for workspace in &report.workspaces {
-        if workspace.removed.is_empty() && workspace.kept.is_empty() {
+        if workspace.removed.is_empty() && workspace.kept.is_empty() && workspace.tools.is_empty() {
             continue;
         }
         let _ = writeln!(text, "{}", workspace.workspace);
@@ -204,6 +276,10 @@ fn clean_text(report: &CleanReport) -> String {
                 removed.bytes
             );
         }
+        for run in &workspace.tools {
+            tools += 1;
+            let _ = writeln!(text, "  {}", tool_text(run));
+        }
         for kept in &workspace.kept {
             let _ = writeln!(text, "  {}", kept_text(kept, workspace));
         }
@@ -211,10 +287,17 @@ fn clean_text(report: &CleanReport) -> String {
     for dir in &report.unreadable {
         let _ = writeln!(text, "{}", unreadable_text(dir));
     }
-    if count == 0 {
+    if count == 0 && tools == 0 {
         text.push_str("nothing to remove\n");
-    } else {
+    } else if count > 0 {
         let _ = writeln!(text, "{verb} {count} directories, {}", Bytes::new(bytes));
+    }
+    if tools > 0 {
+        let what = match report.mode {
+            CleanMode::On => "ran",
+            CleanMode::DryRun | CleanMode::Off => "would run",
+        };
+        let _ = writeln!(text, "{what} {tools} tools");
     }
     text
 }
@@ -633,7 +716,33 @@ fn value_text(value: &ConfigValue) -> String {
             let shown: Vec<String> = rules.iter().map(artifact_text).collect();
             format!("[{}]", shown.join(", "))
         }
+        ConfigValue::Tool(Some(tool)) => tool_setting_text(tool),
+        ConfigValue::Tool(None) => "none".to_owned(),
+        ConfigValue::Targets(rules) => {
+            let shown: Vec<String> = rules
+                .iter()
+                .map(|rule| {
+                    format!(
+                        "{{ under = {:?}, tool = {} }}",
+                        rule.under.as_str(),
+                        tool_setting_text(&rule.tool)
+                    )
+                })
+                .collect();
+            format!("[{}]", shown.join(", "))
+        }
     }
+}
+
+/// A tool as the settings file writes it.
+fn tool_setting_text(tool: &CleanTool) -> String {
+    let args: Vec<String> = tool.args().iter().map(|arg| format!("{arg:?}")).collect();
+    format!(
+        "{{ program = {:?}, args = [{}], scope = {:?} }}",
+        tool.program().as_str(),
+        args.join(", "),
+        tool.scope().name()
+    )
 }
 
 /// An output directory as the settings file writes it.
@@ -805,6 +914,7 @@ mod tests {
             removed,
             kept,
             keeps: lanectl::domain::cleanup::Keeps::default(),
+            tools: Vec::new(),
         }
     }
 
@@ -819,6 +929,7 @@ mod tests {
                 workspace("/w/c", Vec::new(), Vec::new()),
             ],
             unreadable: Vec::new(),
+            end: lanectl::app::CleanEnd::Finished,
         };
         let would = stdout_text(&CliOutcome::Clean(report(CleanMode::DryRun)));
         assert_eq!(
@@ -830,6 +941,37 @@ mod tests {
         let done = stdout_text(&CliOutcome::Clean(report(CleanMode::On)));
         assert!(done.contains("  removed target (cargo)  3 MiB\n"), "{done}");
         assert!(done.ends_with("removed 1 directories, 3 MiB\n"), "{done}");
+    }
+
+    #[test]
+    fn a_directory_that_was_gone_is_not_said_to_be_a_program_that_was_not_found() {
+        use lanectl::domain::job::SpawnFailure;
+        let gone = tool_end_text(ToolEnd::DirectoryGone);
+        assert!(
+            gone.starts_with("could not be started: its directory is gone"),
+            "{gone}"
+        );
+        assert!(!gone.contains("program"), "{gone}");
+        assert_eq!(
+            tool_end_text(ToolEnd::NotStarted(SpawnFailure::NotFound)),
+            "could not be started: the program was not found"
+        );
+    }
+
+    #[test]
+    fn a_workspace_whose_means_could_not_be_told_says_which_setting_and_that_it_was_left_alone() {
+        let report = CleanReport {
+            mode: CleanMode::On,
+            workspaces: vec![workspace("/w/a", Vec::new(), vec![Kept::MeansUnknown])],
+            unreadable: Vec::new(),
+            end: lanectl::app::CleanEnd::Finished,
+        };
+        let text = stdout_text(&CliOutcome::Clean(report));
+        assert!(
+            text.contains("kept: whether a tool of cleanup.targets holds it could not be told"),
+            "{text}"
+        );
+        assert!(text.contains("not cleaned by any means"), "{text}");
     }
 
     #[test]
@@ -850,6 +992,7 @@ mod tests {
                 ],
             )],
             unreadable: Vec::new(),
+            end: lanectl::app::CleanEnd::Finished,
         };
         let text = stdout_text(&CliOutcome::Clean(none));
         assert_eq!(
@@ -875,6 +1018,7 @@ mod tests {
                 }],
             )],
             unreadable: Vec::new(),
+            end: lanectl::app::CleanEnd::Finished,
         };
         let text = stdout_text(&CliOutcome::Clean(report));
         assert_eq!(
@@ -899,6 +1043,7 @@ mod tests {
                 ],
             )],
             unreadable: vec![ScanDir::new("/w/secret").unwrap()],
+            end: lanectl::app::CleanEnd::Finished,
         };
         let text = stdout_text(&CliOutcome::Clean(report));
         assert_eq!(

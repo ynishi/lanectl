@@ -71,6 +71,15 @@
 //! # and dotnet were not measured, so they are "untrusted".
 //! output_clock = "trusted"
 //!
+//! # `artifacts` is another name for `clean.dirs`. A recipe's output is taken away
+//! # by directory rules or by a tool, not both: a layer that writes either replaces
+//! # the whole means of the layers below it. A tool is an absolute program, its
+//! # arguments, and a scope: "workspace" (run once, the arguments hold `{workspace}`)
+//! # or "place" (run for each place the recipe was found at, the arguments hold
+//! # `{place}`). A recipe cleaned by a tool has no `output_clock`.
+//! [recipes.node.clean]
+//! tool = { program = "/opt/tools/bin/cleaner", args = ["--clean", "{workspace}"], scope = "workspace" }
+//!
 //! [guard]
 //! mode = "shadow"          # off | shadow | enforce; only "enforce" stops a process
 //! confirm_after = 15       # seconds outside a lease before a build is flagged; at least 2 x guard_tick
@@ -95,6 +104,12 @@
 //! max_hold = 1800          # seconds a workspace is held for a cleaning at most (at least 1)
 //! keep = ["/work/main"]    # absolute paths whose build output is never removed (none by default)
 //! roots = ["/work"]        # absolute directories to look for git work trees under (none by default)
+//! work_budget = 900        # seconds the work of one workspace may take once held (not written: half of max_hold; with timing.signal_grace, shorter than max_hold)
+//!
+//! # The work trees at or below `under` are cleaned by this tool and not by their recipes' means.
+//! [[cleanup.targets]]
+//! under = "/work/big"
+//! tool = { program = "/opt/tools/bin/cleaner", args = ["--clean", "{workspace}"], scope = "workspace" }
 //!
 //! [health.memory]          # the memory available to programs
 //! below = "2GiB"
@@ -147,6 +162,18 @@
 //! it. `lanectl keep` and `lanectl unkeep` declare and take back keeps that
 //! are stored, beside these.
 //!
+//! A tool, in a recipe's `clean.tool` or in a `[[cleanup.targets]]` entry, names
+//! an absolute `program` (a bare name, which `PATH` would resolve differently for
+//! the daemon and for a shell, and a relative path are refused naming
+//! `<key>.program`), its `args`, and a `scope`: `"workspace"` runs it once and its
+//! `args` must hold `{workspace}`, `"place"` runs it for each place and its `args`
+//! must hold `{place}`; the marker of the other scope is refused (naming
+//! `<key>.args`). A tool's settings are read from the user's settings file only,
+//! and are checked when the layers are put together. A `[[cleanup.targets]]`
+//! `under` is an absolute directory written once; the deepest one that holds a
+//! workspace wins. `cleanup.work_budget` may also be set by
+//! `LANECTL_CLEANUP_WORK_BUDGET`.
+//!
 //! A recipe's `output_clock` is `"trusted"` or `"untrusted"` (the default). A
 //! cleaning counts the time a trusted recipe's `artifacts` were last written as
 //! a use of the workspace (a person may build there without lanectl), and does
@@ -188,9 +215,10 @@
 //! | `LANECTL_CLEANUP_MODE` | `cleanup.mode` | `off`, `dry_run` or `on` |
 //! | `LANECTL_CLEANUP_IDLE_AFTER` | `cleanup.idle_after` | seconds |
 //! | `LANECTL_CLEANUP_MAX_HOLD` | `cleanup.max_hold` | seconds |
+//! | `LANECTL_CLEANUP_WORK_BUDGET` | `cleanup.work_budget` | seconds |
 //!
 //! Lanes and recipes have structure, and so does `guard.exempt_ancestors`, the
-//! lists `cleanup.keep` and `cleanup.roots` and the rule of each resource under
+//! lists `cleanup.keep`, `cleanup.roots` and `cleanup.targets` and the rule of each resource under
 //! `health`, so they are set in the file only. Two
 //! more variables choose places rather than settings: `LANECTL_CONFIG` (the
 //! settings file) and `LANECTL_STATE_DIR` (the directory of the store). Any
@@ -231,6 +259,8 @@ mod values;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tool_tests;
 #[cfg(test)]
 mod watch_tests;
 

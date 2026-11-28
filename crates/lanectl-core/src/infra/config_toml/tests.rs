@@ -105,6 +105,7 @@ fn expected_full() -> PartialSettings {
         heavy: None,
         daemons: None,
         artifacts: None,
+        tool: None,
         output_clock: None,
     };
     let bazel = PartialRecipe {
@@ -114,6 +115,7 @@ fn expected_full() -> PartialSettings {
         heavy: None,
         daemons: None,
         artifacts: None,
+        tool: None,
         output_clock: None,
     };
     layer.recipes = [

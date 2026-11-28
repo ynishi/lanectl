@@ -31,7 +31,7 @@ use crate::app::settings::key::{
 };
 use crate::app::settings::{
     PartialCleanup, PartialDisk, PartialGuard, PartialHealth, PartialLane, PartialMemory,
-    PartialRecipe, PartialSettings, PartialSwap, PartialTiming,
+    PartialRecipe, PartialSettings, PartialSwap, PartialTarget, PartialTiming, PartialTool,
 };
 use crate::domain::cleanup::ArtifactRule;
 use crate::domain::guard::ProcessPattern;
@@ -65,8 +65,37 @@ struct CleanupDto {
     mode: Option<String>,
     idle_after: Option<Seconds>,
     max_hold: Option<Seconds>,
+    work_budget: Option<Seconds>,
     keep: Option<Vec<String>>,
     roots: Option<Vec<String>>,
+    targets: Option<Vec<TargetDto>>,
+}
+
+/// A tool as the file writes it. A field that is missing is refused naming the
+/// key of the tool, so that what is wrong is told by one message.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ToolDto {
+    program: Option<String>,
+    args: Option<Vec<String>>,
+    scope: Option<String>,
+}
+
+/// One entry of `[[cleanup.targets]]`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TargetDto {
+    under: Option<String>,
+    tool: Option<ToolDto>,
+}
+
+/// The `[recipes.<r>.clean]` table: the directory rules or the tool, which
+/// together are the recipe's means.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CleanDto {
+    dirs: Option<Vec<ArtifactDto>>,
+    tool: Option<ToolDto>,
 }
 
 /// One output directory of a recipe as the file writes it. A missing `beside`
@@ -218,6 +247,7 @@ struct RecipeDto {
     heavy: Option<Vec<PatternDto>>,
     daemons: Option<Vec<PatternDto>>,
     artifacts: Option<Vec<ArtifactDto>>,
+    clean: Option<CleanDto>,
     output_clock: Option<String>,
 }
 
@@ -261,12 +291,52 @@ fn cleanup(dto: CleanupDto) -> Result<PartialCleanup, ValueError> {
         mode,
         idle_after: span(CleanupKey::IdleAfter.key(), dto.idle_after)?,
         max_hold: span(CleanupKey::MaxHold.key(), dto.max_hold)?,
+        work_budget: span(CleanupKey::WorkBudget.key(), dto.work_budget)?,
         keep: dto
             .keep
             .map(|paths| paths.into_iter().map(PathBuf::from).collect()),
         roots: dto
             .roots
             .map(|paths| paths.into_iter().map(PathBuf::from).collect()),
+        targets: dto
+            .targets
+            .map(|entries| {
+                entries
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, entry)| target(index, entry))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose()?,
+    })
+}
+
+/// A tool from what the file wrote at `key`; the program, the scope and the
+/// arguments are what it is made of, and whether they fit each other is the
+/// layering's check.
+fn tool(key: &str, dto: ToolDto) -> Result<PartialTool, ValueError> {
+    let program = dto
+        .program
+        .ok_or_else(|| values::tool_missing(format!("{key}.program"), "a `program`"))?;
+    let scope = dto
+        .scope
+        .ok_or_else(|| values::tool_missing(format!("{key}.scope"), "a `scope`"))?;
+    Ok(PartialTool {
+        program: PathBuf::from(program),
+        args: dto.args.unwrap_or_default(),
+        scope: values::tool_scope(format!("{key}.scope"), &scope)?,
+    })
+}
+
+/// One entry of `[[cleanup.targets]]`, named by its position.
+fn target(index: usize, dto: TargetDto) -> Result<PartialTarget, ValueError> {
+    let key = key::cleanup_target(index);
+    let (Some(under), Some(tool_dto)) = (dto.under, dto.tool) else {
+        return Err(values::target_missing(key));
+    };
+    Ok(PartialTarget {
+        under: PathBuf::from(under),
+        tool: tool(&key::cleanup_target_tool(index), tool_dto)?,
     })
 }
 
@@ -502,13 +572,30 @@ fn recipes(
                     Ok((values::name(env_key, &variable, EnvName::new)?, value))
                 })
                 .collect::<Result<_, ValueError>>()?;
+            // `artifacts` is another name for `clean.dirs`: written in either
+            // place it is the recipe's directory rules, and not in both.
+            let (clean_dirs, clean_tool) = match dto.clean {
+                Some(clean) => (clean.dirs, clean.tool),
+                None => (None, None),
+            };
+            if dto.artifacts.is_some() && clean_dirs.is_some() {
+                return Err(values::dirs_twice(key::recipe_clean_dirs(&raw)));
+            }
+            let (dirs_key, dirs) = if clean_dirs.is_some() {
+                (key::recipe_clean_dirs(&raw), clean_dirs)
+            } else {
+                (key::recipe_artifacts(&raw), dto.artifacts)
+            };
             let recipe = PartialRecipe {
                 detect: dto.detect,
                 class,
                 env,
                 heavy: patterns(&key::recipe_heavy(&raw), dto.heavy)?,
                 daemons: patterns(&key::recipe_daemons(&raw), dto.daemons)?,
-                artifacts: artifacts(&key::recipe_artifacts(&raw), dto.artifacts)?,
+                artifacts: artifacts(&dirs_key, dirs)?,
+                tool: clean_tool
+                    .map(|tool_dto| tool(&key::recipe_clean_tool(&raw), tool_dto))
+                    .transpose()?,
                 output_clock: dto
                     .output_clock
                     .map(|text| values::output_clock(key::recipe_output_clock(&raw), &text))

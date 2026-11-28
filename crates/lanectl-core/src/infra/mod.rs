@@ -34,6 +34,7 @@
 //!   WorkspaceInspector   workspace_fs            directory -> WorkspaceKey, detected recipes, overlapping workspaces
 //!   WorkspaceFinder      workspace_find          directories under the roots -> the git work tree roots (Discovery)
 //!   Cleaner              cleaner_fs              directory -> Places, ArtifactCandidate; measures and removes build output
+//!   CleanTools           clean_tools             ToolStep -> a child of this process in its own group (ToolChild); a dropped one signals its group once
 //!   OutputClockReader    output_clock_fs         output directories -> the newest time they were written (OutputSeen)
 //!   ServiceManager       service_launchd        ServiceSpec -> a LaunchAgent plist, launchctl; the answer of `launchctl print` -> ServiceRun (macOS)
 //!                        service_systemd         ServiceSpec -> a `--user` unit, systemctl --user; the answer of `systemctl show` -> ServiceRun (Linux)
@@ -61,6 +62,7 @@
 //! two steps the command takes before any use case runs.
 
 pub mod assemble;
+pub mod clean_tools;
 pub mod cleaner_fs;
 pub mod clock_tokio;
 pub mod config_toml;

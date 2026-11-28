@@ -22,6 +22,7 @@
 //! | `reaction_abandoned` | the resource |
 //! | `artifacts_purged` | the workspace, each directory removed with its recipe, its place (a path below the workspace, left out for the workspace itself) and bytes, and whether it was a dry run |
 //! | `artifact_kept` | the workspace and what was left alone: the workspace and why, a refused hold and why, one directory (with its place) and why, or one directory that failed; never a workspace kept for the mode being off, for a recent use, for a keep, for no clue to its use or for another volume, and never a directory kept for a boundary (a reason that has no tag is refused when it is written) |
+//! | `clean_tool_ran` | the workspace, the place the tool was run for (left out for the workspace itself), the program, and how it ended (`exited` with its code, `signaled`, `stopped` with its cause `budget` or `cancelled`, `not_started`, `end_unknown`); a dry run starts no tool and has no row. A cleaning cut short is an `artifact_kept` of kind `stopped` with the same cause names |
 //! | `workspace_kept` | the place, who asked (`by`) and when it ends (`until`, empty when it does not) |
 //! | `workspace_unkept` | the place and whose declaration was taken back (`by`) |
 //!
@@ -35,7 +36,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::codes::{RowError, SpawnFailureDto, Tag, time, to_json};
-use crate::domain::cleanup::{KeepReason, Kept, Removed, SkipReason as DirSkip};
+use crate::domain::cleanup::{KeepReason, Kept, Removed, SkipReason as DirSkip, ToolEnd};
 use crate::domain::health::{GaugeKind, Reading, SkipReason};
 use crate::domain::job::{ChildExit, RunOutcome, SpawnFailure};
 use crate::domain::queue::InUse;
@@ -254,6 +255,82 @@ struct RemovedDto {
     bytes: u64,
 }
 
+/// How a run of a cleaning tool ended, as a document.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum ToolEndDto {
+    Exited { code: i32 },
+    Signaled { signal: u8 },
+    Stopped { cause: String },
+    NotStarted { failure: SpawnFailureDto },
+    DirectoryGone,
+    EndUnknown,
+}
+
+impl ToolEndDto {
+    fn from_domain(end: &ToolEnd) -> Self {
+        match end {
+            ToolEnd::Exited(code) => Self::Exited { code: *code },
+            ToolEnd::Signaled(signal) => Self::Signaled {
+                signal: signal.get(),
+            },
+            ToolEnd::Stopped(cause) => Self::Stopped {
+                cause: cause.name().to_owned(),
+            },
+            ToolEnd::NotStarted(failure) => Self::NotStarted {
+                failure: match failure {
+                    SpawnFailure::NotFound => SpawnFailureDto::NotFound,
+                    SpawnFailure::NotExecutable => SpawnFailureDto::NotExecutable,
+                    SpawnFailure::Other => SpawnFailureDto::Other,
+                },
+            },
+            ToolEnd::DirectoryGone => Self::DirectoryGone,
+            ToolEnd::EndUnknown => Self::EndUnknown,
+        }
+    }
+
+    #[cfg(test)]
+    fn into_domain(self) -> Result<ToolEnd, RowError> {
+        use crate::domain::cleanup::StopCause;
+        use crate::domain::job::TerminationSignal;
+        Ok(match self {
+            Self::Exited { code } => ToolEnd::Exited(code),
+            Self::Signaled { signal } => {
+                let signal = TerminationSignal::new(signal).map_err(|source| RowError::Signal {
+                    column: "detail",
+                    source,
+                })?;
+                ToolEnd::Signaled(signal)
+            }
+            Self::Stopped { cause } => {
+                ToolEnd::Stopped(StopCause::from_name(&cause).ok_or(RowError::Tag {
+                    column: "detail",
+                    value: cause,
+                })?)
+            }
+            Self::NotStarted { failure } => ToolEnd::NotStarted(match failure {
+                SpawnFailureDto::NotFound => SpawnFailure::NotFound,
+                SpawnFailureDto::NotExecutable => SpawnFailure::NotExecutable,
+                SpawnFailureDto::Other => SpawnFailure::Other,
+            }),
+            Self::DirectoryGone => ToolEnd::DirectoryGone,
+            Self::EndUnknown => ToolEnd::EndUnknown,
+        })
+    }
+}
+
+/// What a `clean_tool_ran` row says.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ToolRanDetail {
+    workspace: String,
+    /// The place the tool was run for, left out for the workspace itself.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    place: String,
+    program: String,
+    end: ToolEndDto,
+}
+
 /// What an `artifacts_purged` row says.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -286,6 +363,10 @@ enum KeptDto {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         place: String,
         dir: String,
+    },
+    MeansUnknown,
+    Stopped {
+        cause: String,
     },
 }
 
@@ -321,13 +402,22 @@ impl KeptDto {
                 place: place.as_str().to_owned(),
                 dir: dir.as_str().to_owned(),
             },
+            // A tool that was not run for a boundary is said at every run, so
+            // the record does not keep it ([`Kept::is_recorded`]).
+            Kept::ToolWouldReach { .. } => {
+                return Err(RowError::NotRecorded { column: "detail" });
+            }
+            Kept::MeansUnknown => Self::MeansUnknown,
+            Kept::Stopped(cause) => Self::Stopped {
+                cause: cause.name().to_owned(),
+            },
         })
     }
 
     #[cfg(test)]
     fn into_domain(self) -> Result<Kept, RowError> {
         use super::codes::name;
-        use crate::domain::cleanup::{ArtifactDir, PlaceDir};
+        use crate::domain::cleanup::{ArtifactDir, PlaceDir, StopCause};
         use crate::domain::ids::RecipeName;
         let directory = |text: String| {
             ArtifactDir::new(text).map_err(|_| RowError::Tag {
@@ -365,6 +455,13 @@ impl KeptDto {
                 place: place(at)?,
                 dir: directory(dir)?,
             },
+            Self::MeansUnknown => Kept::MeansUnknown,
+            Self::Stopped { cause } => {
+                Kept::Stopped(StopCause::from_name(&cause).ok_or(RowError::Tag {
+                    column: "detail",
+                    value: cause,
+                })?)
+            }
         })
     }
 }
@@ -548,6 +645,21 @@ impl WatchRow {
                 };
                 ("artifact_kept", Some(to_json(&detail, "detail")?))
             }
+            WatchEvent::CleanToolRan {
+                workspace,
+                place,
+                program,
+                end,
+                ..
+            } => {
+                let detail = ToolRanDetail {
+                    workspace: workspace.as_str().to_owned(),
+                    place: place.as_str().to_owned(),
+                    program: program.as_str().to_owned(),
+                    end: ToolEndDto::from_domain(end),
+                };
+                ("clean_tool_ran", Some(to_json(&detail, "detail")?))
+            }
             WatchEvent::WorkspaceKept {
                 path, by, until, ..
             } => {
@@ -581,9 +693,9 @@ pub(super) mod read {
     use super::{
         AbandonedDetail, AlertDetail, ClearedDetail, KeepDetail, KeptDetail, ProbeDetail,
         PurgedDetail, RanDetail, RecoveredDetail, SeenDetail, SkippedDetail, StopDetail,
-        StoppedDetail, UnkeepDetail,
+        StoppedDetail, ToolRanDetail, UnkeepDetail,
     };
-    use crate::domain::cleanup::{ArtifactDir, KeepPath, PlaceDir, Removed};
+    use crate::domain::cleanup::{ArtifactDir, KeepPath, PlaceDir, Removed, ToolProgram};
     use crate::domain::guard::{SightingEnd, StopKind};
     use crate::domain::health::{Bytes, GaugeKind, SkipReason};
     use crate::domain::ids::{OwnerName, RecipeName, WorkspaceKey};
@@ -762,6 +874,22 @@ pub(super) mod read {
                     at: when,
                     workspace: name(kept.workspace, "detail", WorkspaceKey::new)?,
                     reason: kept.because.into_domain()?,
+                })
+            }
+            "clean_tool_ran" => {
+                let ran: ToolRanDetail = from_json(document()?, "detail")?;
+                Ok(WatchEvent::CleanToolRan {
+                    at: when,
+                    workspace: name(ran.workspace, "detail", WorkspaceKey::new)?,
+                    place: PlaceDir::new(ran.place).map_err(|_| RowError::Tag {
+                        column: "detail",
+                        value: "place".to_owned(),
+                    })?,
+                    program: ToolProgram::new(ran.program).map_err(|_| RowError::Tag {
+                        column: "detail",
+                        value: "program".to_owned(),
+                    })?,
+                    end: ran.end.into_domain()?,
                 })
             }
             "workspace_kept" => {

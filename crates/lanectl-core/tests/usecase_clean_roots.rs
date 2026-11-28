@@ -71,6 +71,7 @@ fn everywhere(dry_run: bool) -> CleanRequest {
     CleanRequest {
         scope: CleanScope::All,
         dry_run,
+        cancel: lanectl_core::app::CleanCancel::never(),
     }
 }
 
@@ -498,6 +499,7 @@ async fn a_workspace_on_another_volume_is_in_the_report_and_not_in_the_record() 
         .clean(CleanRequest {
             scope: volume_scope(),
             dry_run: false,
+            cancel: lanectl_core::app::CleanCancel::never(),
         })
         .await
         .unwrap();

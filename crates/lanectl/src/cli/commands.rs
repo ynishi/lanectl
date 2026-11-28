@@ -9,7 +9,9 @@
 //!
 //!   daemon:  assemble ── instance lock of the state dir ──┬─ held by another ──> AlreadyRunning
 //!                                                         └─ taken ── App::daemon ── lock dropped ──> Ended
-//!   clean:   App::clean over every workspace (CleanScope::All); `--dry-run` only narrows the mode
+//!   clean:   App::clean over every workspace (CleanScope::All); `--dry-run` only narrows the mode;
+//!            the first signal raises the cleaning's cancel (it closes by itself) and the command
+//!            ends with the code of a signalled run
 //!   keep, unkeep: the directory made absolute against the working directory (as `service` does
 //!            for its paths), then App::keep / App::unkeep
 //!   service: ServiceRequest { the running executable, the state directory, the variables the
@@ -46,15 +48,16 @@
 use std::path::Path;
 
 use lanectl::app::ports::{
-    Cleaner, Clock, IdSource, OutputClockReader, Probe, ProcessStopper, ProcessTable, Runner,
-    Signals, Store, WorkspaceFinder, WorkspaceInspector,
+    CleanTools, Cleaner, Clock, IdSource, OutputClockReader, Probe, ProcessStopper, ProcessTable,
+    Runner, Signals, Store, WorkspaceFinder, WorkspaceInspector,
 };
 use lanectl::app::settings::{Settings, SourcedSettings};
 use lanectl::app::{
-    App, CleanRequest, ServiceMode, ServiceRequest, config_show, service_install, service_status,
-    service_uninstall,
+    App, CleanCancel, CleanEnd, CleanRequest, ServiceMode, ServiceRequest, config_show,
+    service_install, service_status, service_uninstall,
 };
 use lanectl::domain::cleanup::CleanScope;
+use lanectl::domain::job::Signal;
 use lanectl::infra::instance_lock;
 use lanectl::infra::{
     Assembled, Environment, InstanceLockError, Locations, assemble, local_service, read_layers,
@@ -109,7 +112,7 @@ where
     G: Signals,
     W: WorkspaceInspector + WorkspaceFinder,
     H: Probe,
-    L: Cleaner + OutputClockReader,
+    L: Cleaner + OutputClockReader + CleanTools,
     K: ProcessStopper,
 {
     let lock = match instance_lock::acquire(state_dir).await {
@@ -194,6 +197,50 @@ async fn service(
     })
 }
 
+/// Runs `clean` over every workspace, and cancels it on the first signal
+/// (SIGINT, SIGTERM or SIGHUP): the cleaning then closes by itself, as the
+/// use case says (the directory being removed is finished or the tool is asked
+/// to end, the hold is released, and no workspace after it is started), and the
+/// command ends as a run that a signal ended does. A later signal is not acted
+/// on while the cleaning closes: it is kept by the signal adapter and nothing
+/// more.
+async fn clean_until_signalled<S, C, I, P, R, G, W, H, L, K>(
+    app: &App<S, C, I, P, R, G, W, H, L, K>,
+    dry_run: bool,
+) -> Result<CliOutcome, CliError>
+where
+    S: Store,
+    C: Clock,
+    P: ProcessTable,
+    G: Signals,
+    W: WorkspaceInspector + WorkspaceFinder,
+    H: Probe,
+    L: Cleaner + OutputClockReader + CleanTools,
+{
+    let (switch, cancel) = CleanCancel::new();
+    let clean = app.clean(CleanRequest {
+        scope: CleanScope::All,
+        dry_run,
+        cancel,
+    });
+    tokio::pin!(clean);
+    let mut signalled: Option<Signal> = None;
+    let report = loop {
+        tokio::select! {
+            biased;
+            done = &mut clean => break done?,
+            signal = app.ports().signals.next(), if signalled.is_none() => {
+                switch.raise();
+                signalled = Some(signal);
+            }
+        }
+    };
+    Ok(match (report.end, signalled) {
+        (CleanEnd::Cancelled, Some(signal)) => CliOutcome::CleanCancelled { report, signal },
+        (CleanEnd::Cancelled | CleanEnd::Finished, _) => CliOutcome::Clean(report),
+    })
+}
+
 async fn dispatch<S, C, I, P, R, G, W, H, L, K>(
     app: &App<S, C, I, P, R, G, W, H, L, K>,
     sourced: &SourcedSettings,
@@ -210,7 +257,7 @@ where
     G: Signals,
     W: WorkspaceInspector + WorkspaceFinder,
     H: Probe,
-    L: Cleaner + OutputClockReader,
+    L: Cleaner + OutputClockReader + CleanTools,
     K: ProcessStopper,
 {
     Ok(match command {
@@ -223,13 +270,7 @@ where
         Command::Heartbeat(args) => CliOutcome::Heartbeat(app.heartbeat(args.lease).await?),
         Command::Status => CliOutcome::Status(app.status().await?),
         Command::Daemon => CliOutcome::Daemon(run_daemon(app, &locations.state_dir).await?),
-        Command::Clean(args) => {
-            let request = CleanRequest {
-                scope: CleanScope::All,
-                dry_run: args.dry_run,
-            };
-            CliOutcome::Clean(app.clean(request).await?)
-        }
+        Command::Clean(args) => clean_until_signalled(app, args.dry_run).await?,
         Command::Keep(args) => {
             let request = args.into_request(made_absolute)?;
             CliOutcome::Keep(app.keep(request).await?)

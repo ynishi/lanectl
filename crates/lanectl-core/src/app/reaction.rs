@@ -10,9 +10,10 @@
 //!                                     └─ child: wait ──> ReactionRan { Completed(exit) }
 //!                                       stop flag set while it runs
 //!                                          ──> pass_on(Terminate), then kill after timing.signal_grace
-//!            Clean:   App::clean over the volume of the alert
+//!            Clean:   App::clean over the volume of the alert, with a CleanCancel
 //!                     select! { clean ends ──> go on
-//!                               stop flag set and timing.signal_grace passed
+//!                               stop flag set ──> raise the cancel (the cleaning closes: between two
+//!                                  directories, or its tool is asked to end), then timing.signal_grace passed
 //!                                  ──> drop the clean, record ReactionAbandoned, leave the rest }
 //!        running := false
 //!   the channel is closed and empty ──> the loop ends: Finished, or Abandoned if a clean was given up
@@ -47,13 +48,23 @@
 //! - A cleaning is run as `lanectl clean` is, with the scope of the volume that
 //!   ran short and no `--dry-run`; what it does is still limited by
 //!   `cleanup.mode`, which is `dry_run` unless the user wrote otherwise. A
-//!   cleaning that the daemon's stop finds running is waited for for
-//!   `timing.signal_grace`, as a command is. If it is still running then, its
-//!   future is dropped (the last step of `clean`, which would end its hold, does
-//!   not run; the hold ends when its holder is gone or at its time limit),
-//!   [`ReactionAbandoned`](WatchEvent::ReactionAbandoned) is recorded, and the
-//!   loop reports that the daemon ended [`DaemonEnd::Abandoned`]. A removal
-//!   already started on its thread goes on until the process ends.
+//!   cleaning that the daemon's stop finds running is told to cancel (the
+//!   [`CleanCancel`] it was given is raised) and waited for for
+//!   `timing.signal_grace`, as a command is. The cleaning closes by itself when
+//!   it can: it stops between two directories, or asks the tool it runs to end
+//!   and kills it after `timing.signal_grace`, ends its hold and returns. If it
+//!   is still running when the grace period is over (a directory removal that
+//!   hangs, or a tool that ignores the request for as long as the grace
+//!   period, since the tool's own kill falls due just after the daemon's wait
+//!   is over), its future is dropped (the last step of `clean`, which would
+//!   end its hold, does not run; the hold ends when its holder is gone or at its
+//!   time limit), [`ReactionAbandoned`](WatchEvent::ReactionAbandoned) is
+//!   recorded, and the loop reports that the daemon ended
+//!   [`DaemonEnd::Abandoned`]. A removal already started on its thread goes on
+//!   until the process ends, and the handle of a tool that still runs KILLS its
+//!   process group when it is dropped (see the clean tools port): a tool that
+//!   ignored the request to end is not left running without the hold. The kill
+//!   is one system call and is not waited for.
 //! - A record that cannot be written is a warning; the loop goes on.
 
 use std::collections::BTreeMap;
@@ -62,11 +73,12 @@ use std::path::PathBuf;
 use tokio::sync::{mpsc, watch};
 
 use super::clean::CleanRequest;
+use super::clean_cancel::CleanCancel;
 use super::context::App;
 use super::daemon::DaemonEnd;
 use super::ports::{
-    Cleaner, Clock, OutputClockReader, Probe, ProcessTable, Runner, RunnerError, RunningChild,
-    Store, WorkspaceFinder, WorkspaceInspector, WorkspaceLocation,
+    CleanTools, Cleaner, Clock, OutputClockReader, Probe, ProcessTable, Runner, RunnerError,
+    RunningChild, Store, WorkspaceFinder, WorkspaceInspector, WorkspaceLocation,
 };
 use super::stop_child::Grace;
 use crate::domain::cleanup::CleanScope;
@@ -83,7 +95,7 @@ where
     R: Runner,
     W: WorkspaceInspector + WorkspaceFinder,
     H: Probe,
-    L: Cleaner + OutputClockReader,
+    L: Cleaner + OutputClockReader + CleanTools,
 {
     /// Takes the orders as they come and runs each to its end, until the
     /// channel is closed and empty. `running` is true while an order is
@@ -159,9 +171,11 @@ where
     ) -> DaemonEnd {
         let grace = self.settings.timing().signal_grace();
         let finished = {
+            let (switch, cancel) = CleanCancel::new();
             let clean = self.clean(CleanRequest {
                 scope,
                 dry_run: false,
+                cancel,
             });
             tokio::pin!(clean);
             let given_up = async {
@@ -170,6 +184,11 @@ where
                         std::future::pending::<()>().await;
                     }
                 }
+                // The stop cancels the cleaning, which then closes by itself:
+                // it stops between two directories, or asks a tool to end,
+                // releases its hold and returns. Only a cleaning that is still
+                // running when the grace period is over is given up.
+                switch.raise();
                 self.ports.clock.sleep(grace).await;
             };
             tokio::select! {
@@ -249,17 +268,8 @@ where
                 grace = self.pass_on(grace, child, Signal::Terminate);
             }
             grace = self.kill_when_due(grace, child);
-            let kill_at = grace.kill_at();
             let may_stop = matches!(grace, Grace::Idle);
-            let until_kill = async {
-                match kill_at {
-                    Some(at) => {
-                        let nap = at.since(self.ports.clock.now());
-                        self.ports.clock.sleep(nap).await;
-                    }
-                    None => std::future::pending::<()>().await,
-                }
-            };
+            let until_kill = self.sleep_until_due(grace.due(None));
             tokio::select! {
                 biased;
                 exit = child.wait() => return exit,

@@ -21,6 +21,7 @@
 //!                      ├──> ArtifactsPurged (what was removed, or would be)
 //!                      │    | ArtifactKept (and why; not for a mode that is off, a recent use, a keep,
 //!                      │      no clue to the use, another volume or a boundary: Kept::is_recorded)
+//!                      │    | CleanToolRan (a tool run for a workspace, and how it ended)
 //!                      │ `lanectl keep` and `lanectl unkeep`
 //!                      └──> WorkspaceKept (a place declared, and until when)
 //!                           | WorkspaceUnkept (a declaration taken back)
@@ -46,7 +47,7 @@
 
 use std::collections::HashMap;
 
-use super::cleanup::{KeepPath, Kept, Removed};
+use super::cleanup::{KeepPath, Kept, PlaceDir, Removed, ToolEnd, ToolProgram};
 use super::guard::{SightingEnd, StopKind};
 use super::health::{GaugeKind, Reading, SkipReason};
 use super::ids::{OwnerName, RecipeName, WorkspaceKey};
@@ -211,6 +212,21 @@ pub enum WatchEvent {
         /// What was left alone and why.
         reason: Kept,
     },
+    /// A cleaning ran a tool for a workspace, or tried to, and this is how it
+    /// ended. One event for each run; a dry run starts nothing, so it has none.
+    CleanToolRan {
+        /// When it ended.
+        at: Timestamp,
+        /// The workspace.
+        workspace: WorkspaceKey,
+        /// The place it was run for (the workspace itself for a tool of the
+        /// whole workspace).
+        place: PlaceDir,
+        /// The program.
+        program: ToolProgram,
+        /// How it ended.
+        end: ToolEnd,
+    },
     /// Someone asked that the build output of a place stay (`lanectl keep`).
     /// A place declared again by the same owner is another event, with the new
     /// end.
@@ -256,6 +272,7 @@ impl WatchEvent {
             | Self::ReactionAbandoned { at, .. }
             | Self::ArtifactsPurged { at, .. }
             | Self::ArtifactKept { at, .. }
+            | Self::CleanToolRan { at, .. }
             | Self::WorkspaceKept { at, .. }
             | Self::WorkspaceUnkept { at, .. } => *at,
         }
@@ -440,6 +457,13 @@ mod tests {
                 at: at(16),
                 process: pid(5, 1),
                 by: StopKind::Forced,
+            },
+            WatchEvent::CleanToolRan {
+                at: at(17),
+                workspace: WorkspaceKey::new("/work/ws").unwrap(),
+                place: PlaceDir::root(),
+                program: ToolProgram::new("/opt/tools/bin/cleaner").unwrap(),
+                end: ToolEnd::Exited(0),
             },
         ];
         for (event, secs) in events.iter().zip(5..) {

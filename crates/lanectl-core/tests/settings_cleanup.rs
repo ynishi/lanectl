@@ -55,7 +55,8 @@ fn artifacts_of(sourced: &SourcedSettings, name: &str) -> Vec<ArtifactRule> {
         .recipes()
         .get(&recipe(name))
         .unwrap()
-        .artifacts()
+        .clean()
+        .dir_rules()
         .to_vec()
 }
 
@@ -91,14 +92,15 @@ fn the_last_layer_that_wrote_a_key_gives_its_value_and_its_layer() {
     let mut env = PartialSettings::default();
     env.cleanup.idle_after = Some(Span::from_secs(0));
     let mut args = PartialSettings::default();
-    args.cleanup.max_hold = Some(Span::from_secs(5));
+    // Longer than twice `timing.signal_grace`, which a hold must outlast.
+    args.cleanup.max_hold = Some(Span::from_secs(60));
 
     let sourced = layered(file, env, args).unwrap();
     let cleanup = sourced.settings().cleanup();
 
     assert_eq!(cleanup.mode(), CleanMode::On);
     assert_eq!(cleanup.idle_after(), Span::from_secs(0));
-    assert_eq!(cleanup.max_hold(), Span::from_secs(5));
+    assert_eq!(cleanup.max_hold(), Span::from_secs(60));
     assert_eq!(sourced.layer_of("cleanup.mode"), Some(Layer::File));
     assert_eq!(sourced.layer_of("cleanup.idle_after"), Some(Layer::Env));
     assert_eq!(sourced.layer_of("cleanup.max_hold"), Some(Layer::Args));

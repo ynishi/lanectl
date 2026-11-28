@@ -19,6 +19,13 @@
 //!         neither                             ──> Apart       (a path that is not there is not unreadable)
 //!         the existing part could not be read ──> Unknown
 //!
+//!   target_match(workspace, rules)
+//!       spawn_blocking, for each rule: canonicalize as much of its `under` as exists, the rest as written
+//!            the existing part of an `under` could not be read ──> TargetMatch::Unknown (for the whole answer)
+//!       the workspace is `under` or inside it ──> a candidate; the one with the most path components wins
+//!       ──> TargetMatch::Rule(rule) | TargetMatch::None
+//!       the blocking task did not finish ──> TargetMatch::Unknown
+//!
 //!   resolve_dir(dir)
 //!       spawn_blocking: canonicalize as much of the path as exists, the rest as written
 //!       ──> the path   (what keep and unkeep store and look up; the existing part could not
@@ -50,6 +57,15 @@
 //!   after its existing part, so it covers nothing that exists (it is `Apart`,
 //!   or `Inside` a workspace it is written under). Only a path whose existing
 //!   part cannot be read (no permission, a loop of links) is `Unknown`.
+//! - A target rule's `under` is read the way a keep path is: canonical as far as
+//!   it exists, the rest as written, so one that does not exist matches nothing
+//!   that exists (as a keep path that does not exist covers nothing). "Absent"
+//!   and "failed" are not mixed: an `under` whose existing part cannot be read
+//!   (no permission, a loop of links), and a look that did not finish, are
+//!   [`TargetMatch::Unknown`], never `None`. What that means is not decided
+//!   here: it is
+//!   [`means_for`](crate::domain::cleanup::means_for)'s, which leaves the
+//!   workspace alone.
 //! - A place given to `keep` or `unkeep` is spelled the same way as a keep path
 //!   is compared (`resolve_dir`: canonical as far as it exists, the rest as
 //!   written), so what is stored and what is looked up are one spelling of one
@@ -70,7 +86,7 @@ use std::path::{Component, Path, PathBuf};
 use thiserror::Error;
 
 use crate::app::ports::{Located, WorkspaceError, WorkspaceInspector, WorkspaceLocation};
-use crate::domain::cleanup::{Keep, KeepRelation, WorkspaceGroup};
+use crate::domain::cleanup::{Keep, KeepRelation, TargetMatch, TargetRule, WorkspaceGroup};
 use crate::domain::ids::{RecipeName, WorkspaceKey};
 use crate::domain::recipe::Recipes;
 
@@ -255,6 +271,26 @@ impl WorkspaceInspector for FsWorkspaces {
         }
     }
 
+    fn target_match(
+        &self,
+        workspace: &WorkspaceKey,
+        rules: &[TargetRule],
+    ) -> impl Future<Output = TargetMatch> + Send {
+        let workspace = PathBuf::from(workspace.as_str());
+        let rules = rules.to_vec();
+        async move {
+            if rules.is_empty() {
+                return TargetMatch::None;
+            }
+            let matched =
+                tokio::task::spawn_blocking(move || deepest_rule(&workspace, rules)).await;
+            // A task that did not finish answers nothing, and nothing is not
+            // "no rule holds it": it could not be told, which is the domain's
+            // to give a meaning (rule AR-014).
+            matched.unwrap_or(TargetMatch::Unknown)
+        }
+    }
+
     fn resolve_dir(
         &self,
         dir: &Path,
@@ -282,9 +318,32 @@ fn keep_relation_of(workspace: &Path, keep: &Path) -> KeepRelation {
     }
 }
 
+/// The rule among `rules` whose directory is `workspace` or contains it, and
+/// the deepest one (the most path components) when several do. A directory is
+/// made canonical as far as it exists, as a keep is; one that does not exist
+/// holds nothing, and one that cannot be read cannot be compared, so the answer
+/// is [`TargetMatch::Unknown`] (not a guess from how it is written: it may lead
+/// to a place that holds the workspace). Blocks.
+fn deepest_rule(workspace: &Path, rules: Vec<TargetRule>) -> TargetMatch {
+    let mut best: Option<(usize, TargetRule)> = None;
+    for rule in rules {
+        let Ok(under) = resolved(Path::new(rule.under.as_str())) else {
+            return TargetMatch::Unknown;
+        };
+        if !workspace.starts_with(&under) {
+            continue;
+        }
+        let depth = under.components().count();
+        if best.as_ref().is_none_or(|(deepest, _)| depth > *deepest) {
+            best = Some((depth, rule));
+        }
+    }
+    best.map_or(TargetMatch::None, |(_, rule)| TargetMatch::Rule(rule))
+}
+
 /// Whether the error says the path is not there (or something on the way to it
 /// is not a directory): what does not exist is not unreadable.
-fn is_absent(error: &io::Error) -> bool {
+pub(super) fn is_absent(error: &io::Error) -> bool {
     matches!(
         error.kind(),
         io::ErrorKind::NotFound | io::ErrorKind::NotADirectory

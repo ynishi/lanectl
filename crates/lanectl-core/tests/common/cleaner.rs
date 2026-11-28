@@ -19,14 +19,21 @@ use std::future::Future;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use lanectl_core::app::ports::{Cleaner, CleanerError, OutputClockReader};
+use lanectl_core::app::ports::{
+    CleanTools, Cleaner, CleanerError, OutputClockReader, Runner, RunnerError, WorkspaceLocation,
+};
 use lanectl_core::domain::cleanup::{
-    ArtifactCandidate, ArtifactDir, ArtifactRule, Boundaries, BoundaryAnswer, Form, FoundPlace,
-    MarkerState, OutputSeen, PlaceDir, PlaceRecipe, Places, TagState,
+    ArtifactCandidate, ArtifactDir, ArtifactRule, Boundaries, BoundaryAnswer, DirState, Form,
+    FoundPlace, MarkerState, OutputSeen, PlaceDir, PlaceRecipe, Places, PlainDir, TagState,
 };
 use lanectl_core::domain::ids::{RecipeName, WorkspaceKey};
+use lanectl_core::domain::job::CommandLine;
 
+use super::clock::ManualClock;
 use super::process::Gate;
+use super::runner::{
+    ChildHandle, ChildScript, ScriptedChild, ScriptedRunner, Spawned, StartFailure,
+};
 
 type Dir = (WorkspaceKey, PlaceDir, ArtifactDir);
 
@@ -53,6 +60,15 @@ struct State {
     removed: Vec<Dir>,
     started_removing: Vec<Dir>,
     clock_reads: Vec<(WorkspaceKey, Vec<(PlaceDir, ArtifactDir)>)>,
+    /// The tools of the cleaning start as children of this runner, on the
+    /// clock of the test.
+    tools: Option<ScriptedRunner>,
+    boundary_questions: Vec<(WorkspaceKey, PlaceDir)>,
+    /// The output directories each boundary question was given.
+    boundary_outputs: Vec<Vec<ArtifactDir>>,
+    /// What runs once, while the nth boundary question (counting from 1) is
+    /// being answered: what happens during a look that takes time.
+    boundary_hooks: Vec<(usize, Box<dyn FnOnce() + Send>)>,
 }
 
 /// The cleaner the use cases run on in a test.
@@ -60,8 +76,64 @@ struct State {
 pub struct ScriptedCleaner(Arc<Mutex<State>>);
 
 impl ScriptedCleaner {
+    /// A cleaner whose tools run as children that end on `clock`.
+    pub fn with_clock(clock: ManualClock) -> Self {
+        let cleaner = Self::default();
+        cleaner.state().tools = Some(ScriptedRunner::new(clock));
+        cleaner
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         self.0.lock().unwrap()
+    }
+
+    fn tools(&self) -> ScriptedRunner {
+        self.state()
+            .tools
+            .clone()
+            .expect("the cleaner of this test has no clock: make it with `with_clock`")
+    }
+
+    /// The next tool that is started is a child that behaves like `script`.
+    pub fn script_tool(&self, script: ChildScript) {
+        self.tools().script_child(script);
+    }
+
+    /// The next tool that is started cannot be started.
+    pub fn script_tool_failure(&self, failure: StartFailure) {
+        self.tools().script_failure(failure);
+    }
+
+    /// Every tool started, with the command and where it was started.
+    pub fn tools_started(&self) -> Vec<Spawned> {
+        self.tools().spawned()
+    }
+
+    /// Every child a tool became, in order, to look at what it was sent.
+    pub fn tool_children(&self) -> Vec<ChildHandle> {
+        self.tools().children()
+    }
+
+    /// The workspaces and places a boundary was asked of, in order.
+    pub fn boundary_questions(&self) -> Vec<(WorkspaceKey, PlaceDir)> {
+        self.state().boundary_questions.clone()
+    }
+
+    /// The names of the output directories each boundary question was given,
+    /// in order.
+    pub fn boundary_outputs(&self) -> Vec<Vec<String>> {
+        self.state()
+            .boundary_outputs
+            .iter()
+            .map(|dirs| dirs.iter().map(ToString::to_string).collect())
+            .collect()
+    }
+
+    /// Runs `hook` once, while the `nth` boundary question (counting from 1,
+    /// over the life of the cleaner) is being answered: the look takes time, and
+    /// this is what happens meanwhile.
+    pub fn during_boundary_question(&self, nth: usize, hook: impl FnOnce() + Send + 'static) {
+        self.state().boundary_hooks.push((nth, Box::new(hook)));
     }
 
     /// `<workspace>/<dir>` of the recipe is a plain directory with its marker
@@ -122,10 +194,17 @@ impl ScriptedCleaner {
         let recipe = RecipeName::new(recipe).unwrap();
         let candidate = ArtifactCandidate {
             rule: (recipe.clone(), directory(dir)),
-            marker,
-            form,
-            tag,
-            boundary: BoundaryAnswer::Free,
+            state: match form {
+                Form::Plain => DirState::Plain(PlainDir {
+                    marker,
+                    tag,
+                    boundary: BoundaryAnswer::Free,
+                }),
+                Form::Redirected => DirState::Redirected,
+                Form::Elsewhere => DirState::Elsewhere,
+                Form::Absent => DirState::Absent,
+                Form::Unreadable => DirState::Unreadable,
+            },
         };
         self.state().planted.insert(
             (key(workspace), at(place), recipe, directory(dir)),
@@ -353,19 +432,42 @@ impl Cleaner for ScriptedCleaner {
                         .cloned()
                         .unwrap_or_else(|| ArtifactCandidate {
                             rule: (recipe.clone(), rule.dir().clone()),
-                            marker: MarkerState::Missing,
-                            form: Form::Absent,
-                            tag: TagState::NotAsked,
-                            boundary: BoundaryAnswer::Free,
+                            state: DirState::Absent,
                         });
-                if candidate.form == Form::Plain {
+                if let DirState::Plain(plain) = &mut candidate.state {
                     let path = format!("{}/{}", path_of(workspace, place), rule.dir());
-                    candidate.boundary = boundary_in(&path, boundaries);
+                    plain.boundary = boundary_in(&path, boundaries);
                 }
                 candidate
             })
             .collect();
         std::future::ready(found)
+    }
+
+    fn holds_boundary(
+        &self,
+        workspace: &WorkspaceKey,
+        place: &PlaceDir,
+        boundaries: &Boundaries,
+        outputs: &[ArtifactDir],
+    ) -> impl Future<Output = BoundaryAnswer> + Send {
+        let due = {
+            let mut state = self.state();
+            state
+                .boundary_questions
+                .push((workspace.clone(), place.clone()));
+            state.boundary_outputs.push(outputs.to_vec());
+            let asked = state.boundary_questions.len();
+            let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut state.boundary_hooks)
+                .into_iter()
+                .partition(|(nth, _)| *nth == asked);
+            state.boundary_hooks = later;
+            due
+        };
+        for (_, hook) in due {
+            hook();
+        }
+        std::future::ready(boundary_in(&path_of(workspace, place), boundaries))
     }
 
     fn measure(
@@ -407,6 +509,25 @@ impl Cleaner for ScriptedCleaner {
             }
             this.state().removed.push(at);
             Ok(())
+        }
+    }
+}
+
+impl CleanTools for ScriptedCleaner {
+    type Child = ScriptedChild;
+
+    fn start(
+        &self,
+        command: &CommandLine,
+        workspace: &WorkspaceKey,
+        place: &PlaceDir,
+    ) -> impl Future<Output = Result<ScriptedChild, RunnerError>> + Send {
+        let location = WorkspaceLocation::new(path_of(workspace, place).into());
+        let (runner, command) = (self.tools(), command.clone());
+        async move {
+            runner
+                .spawn(&command, &location, &std::collections::BTreeMap::new())
+                .await
         }
     }
 }

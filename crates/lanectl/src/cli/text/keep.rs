@@ -197,6 +197,7 @@ mod tests {
             removed: Vec::new(),
             kept: Vec::new(),
             keeps: Keeps::new(declared, lines.map(|raw| KeepPath::new(raw).unwrap())),
+            tools: Vec::new(),
         }
     }
 

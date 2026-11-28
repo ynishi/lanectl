@@ -63,9 +63,11 @@
 //!   period). The command itself is awaited to its end: a stop passes a signal
 //!   on, and the end of the grace period kills it, but nothing abandons it, so
 //!   what it did is recorded. The one thing that is abandoned is a cleaning
-//!   that outlasts `timing.signal_grace` after a stop: its future is dropped,
-//!   its last step does not run, and [`DaemonEnd::Abandoned`] is returned (see
-//!   the `reaction` module). A round that has started always runs to its end:
+//!   that outlasts `timing.signal_grace` after a stop, which it was told to
+//!   cancel when the stop came and so had that long to close: its future is dropped,
+//!   its last step does not run, a tool it was running is killed by the drop of
+//!   its handle, and [`DaemonEnd::Abandoned`] is returned (see the `reaction`
+//!   module). A round that has started always runs to its end:
 //!   it is awaited in the body of the loop, outside the `select!` that races
 //!   the sleep against the stop flag, so a signal that arrives during a round
 //!   is taken at the next turn of the loop and never cuts a round short. Since
@@ -115,8 +117,8 @@ use super::context::App;
 use super::error::DaemonError;
 use super::own::Own;
 use super::ports::{
-    Cleaner, Clock, OutputClockReader, Probe, ProcessStopper, ProcessTable, Runner, Signals, Store,
-    StoreError, WorkspaceFinder, WorkspaceInspector,
+    CleanTools, Cleaner, Clock, OutputClockReader, Probe, ProcessStopper, ProcessTable, Runner,
+    Signals, Store, StoreError, WorkspaceFinder, WorkspaceInspector,
 };
 use super::reclaim::Scope;
 use crate::domain::health::{ReactionOrder, SkipReason};
@@ -150,7 +152,7 @@ where
     G: Signals,
     W: WorkspaceInspector + WorkspaceFinder,
     H: Probe,
-    L: Cleaner + OutputClockReader,
+    L: Cleaner + OutputClockReader + CleanTools,
     K: ProcessStopper,
 {
     /// Runs the daemon until the first signal: records that it started, frees

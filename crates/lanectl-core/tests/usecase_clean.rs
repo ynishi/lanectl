@@ -82,6 +82,7 @@ fn everywhere(dry_run: bool) -> CleanRequest {
     CleanRequest {
         scope: CleanScope::All,
         dry_run,
+        cancel: lanectl_core::app::CleanCancel::never(),
     }
 }
 
@@ -723,6 +724,7 @@ async fn a_scope_over_a_volume_cleans_only_the_workspaces_on_it() {
     let request = CleanRequest {
         scope: volume_scope(),
         dry_run: false,
+        cancel: lanectl_core::app::CleanCancel::never(),
     };
     let report = h.app.clean(request).await.unwrap();
 
@@ -1275,6 +1277,7 @@ async fn with_the_mode_off_the_process_table_and_the_volumes_are_not_looked_at()
     let request = CleanRequest {
         scope: volume_scope(),
         dry_run: false,
+        cancel: lanectl_core::app::CleanCancel::never(),
     };
     let report = h.app.clean(request).await.unwrap();
 

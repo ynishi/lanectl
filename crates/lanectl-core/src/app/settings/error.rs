@@ -17,6 +17,14 @@
 //! `timing.guard_tick`: lengthen it or shorten the tick. Left unwritten, it
 //! follows the tick and is never refused for that.
 //!
+//! For the cleanup, [`SettingsError::Invalid`] also covers a
+//! `cleanup.work_budget` that with `timing.signal_grace` is not shorter than
+//! `cleanup.max_hold`: a tool that is asked to stop when the budget is over is
+//! killed that long after, and must be gone before its hold ends. The error
+//! names `cleanup.work_budget` and its reason names the other two; shorten the
+//! budget or the grace period, or lengthen the hold. A `cleanup.max_hold` that
+//! is no longer than `timing.signal_grace` is refused for every budget.
+//!
 //! For the health check, [`SettingsError::Invalid`] also covers a rule that
 //! lacks a key it needs (`health.disk.below`, `health.disk.recover_above`,
 //! `health.disk.path`, and the same under `memory` and `swap`), a disk `path`

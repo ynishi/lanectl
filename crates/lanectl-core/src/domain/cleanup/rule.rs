@@ -5,16 +5,18 @@
 //!   Recipe ──artifacts──> ArtifactRule { dir, beside, cachedir_tag }
 //!
 //!   the file system adapter looks at <workspace>/<place>/<dir> and reports
-//!        ArtifactCandidate { rule, marker, form, tag, boundary }
+//!        ArtifactCandidate { rule, state: DirState }
+//!             DirState::Plain(PlainDir { marker, tag, boundary })   only a plain directory has these
+//!             DirState::Redirected | Elsewhere | Absent | Unreadable
 //!
 //!   ArtifactRule::select(&candidate) ──> Selection
-//!        form Absent                                    ──> Skip(Absent)       nothing to do
-//!        form Unreadable | Redirected | Elsewhere       ──> Skip(the form)
-//!        form Plain, a boundary in it (Boundaries::allows) ──> Skip(HoldsBoundary)
-//!        form Plain, marker Missing                     ──> Skip(MarkerMissing)
-//!        form Plain, marker Found, tag Missing          ──> Skip(TagMissing)
-//!        form Plain, marker Found, tag Unreadable       ──> Skip(Unreadable)
-//!        form Plain, marker Found, tag Valid | NotAsked ──> Remove
+//!        Absent                                       ──> Skip(Absent)       nothing to do
+//!        Unreadable | Redirected | Elsewhere          ──> Skip(the state)
+//!        Plain, a boundary in it (Boundaries::allows) ──> Skip(HoldsBoundary)
+//!        Plain, marker Missing                        ──> Skip(MarkerMissing)
+//!        Plain, marker Found, tag Missing             ──> Skip(TagMissing)
+//!        Plain, marker Found, tag Unreadable          ──> Skip(Unreadable)
+//!        Plain, marker Found, tag Valid | NotAsked    ──> Remove
 //! ```
 //!
 //! # Invariants
@@ -40,10 +42,13 @@
 //!   for what is not there.
 //! - Whether a boundary (a keep inside the workspace, another workspace) is in
 //!   a directory is a question about paths, so the adapter answers it with the
-//!   candidate ([`ArtifactCandidate::boundary`]) and
+//!   candidate ([`PlainDir::boundary`]) and
 //!   [`Boundaries::allows`](super::Boundaries::allows) turns the answer into a
 //!   passage; [`ArtifactRule::select`] only maps that to
 //!   [`SkipReason::HoldsBoundary`] and judges no containment of its own. A
+//!   directory that is not plain carries no such answer: the marker, the tag
+//!   and the boundary are fields of [`PlainDir`], so no value stands in for one
+//!   that was never looked for. A
 //!   directory that holds a boundary is not removed, whatever its marker.
 //!
 //! # Errors
@@ -231,22 +236,65 @@ pub enum TagState {
     NotAsked,
 }
 
-/// What the adapter reports about one rule's directory at one place of one
-/// workspace.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ArtifactCandidate {
-    /// The recipe that names the directory and the directory.
-    pub rule: (RecipeName, ArtifactDir),
+/// What the adapter found of a plain directory: the facts that only mean
+/// something for a directory that is one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlainDir {
     /// Whether a marker stands beside it.
     pub marker: MarkerState,
-    /// What it is.
-    pub form: Form,
     /// Whether it holds a valid tag.
     pub tag: TagState,
     /// Whether a boundary (a keep inside the workspace, another workspace) is
     /// the directory or in it. An adapter that is given no boundary says
     /// [`BoundaryAnswer::Free`].
     pub boundary: BoundaryAnswer,
+}
+
+/// What the adapter found at `<workspace>/<place>/<dir>`. Only a plain
+/// directory has a marker, a tag and a boundary to tell of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DirState {
+    /// A real directory on the volume the workspace is on.
+    Plain(PlainDir),
+    /// A symbolic link, or anything that is not a real directory.
+    Redirected,
+    /// A directory on another volume than the workspace.
+    Elsewhere,
+    /// Nothing is there.
+    Absent,
+    /// It could not be looked at.
+    Unreadable,
+}
+
+impl DirState {
+    /// What it is, without the facts only a plain directory has.
+    pub fn form(&self) -> Form {
+        match self {
+            Self::Plain(_) => Form::Plain,
+            Self::Redirected => Form::Redirected,
+            Self::Elsewhere => Form::Elsewhere,
+            Self::Absent => Form::Absent,
+            Self::Unreadable => Form::Unreadable,
+        }
+    }
+
+    /// The facts of a plain directory; none for anything else.
+    pub fn plain(&self) -> Option<&PlainDir> {
+        match self {
+            Self::Plain(plain) => Some(plain),
+            Self::Redirected | Self::Elsewhere | Self::Absent | Self::Unreadable => None,
+        }
+    }
+}
+
+/// What the adapter reports about one rule's directory at one place of one
+/// workspace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtifactCandidate {
+    /// The recipe that names the directory and the directory.
+    pub rule: (RecipeName, ArtifactDir),
+    /// What it is, and for a plain directory its marker, tag and boundary.
+    pub state: DirState,
 }
 
 /// Why a directory is kept.
@@ -281,30 +329,30 @@ pub enum Selection {
 impl ArtifactRule {
     /// Decides what is removed of one candidate (rule R-C6).
     pub fn select(candidate: &ArtifactCandidate) -> Selection {
-        match candidate.form {
-            Form::Absent => Selection::Skip(SkipReason::Absent),
-            Form::Unreadable => Selection::Skip(SkipReason::Unreadable),
-            Form::Redirected => Selection::Skip(SkipReason::Redirected),
-            Form::Elsewhere => Selection::Skip(SkipReason::Elsewhere),
-            Form::Plain => match (
-                Boundaries::allows(candidate.boundary),
-                candidate.marker,
-                candidate.tag,
-            ) {
-                (Passage::HoldsBoundary, _, _) => Selection::Skip(SkipReason::HoldsBoundary),
-                (Passage::Allowed, MarkerState::Missing, _) => {
-                    Selection::Skip(SkipReason::MarkerMissing)
+        match candidate.state {
+            DirState::Absent => Selection::Skip(SkipReason::Absent),
+            DirState::Unreadable => Selection::Skip(SkipReason::Unreadable),
+            DirState::Redirected => Selection::Skip(SkipReason::Redirected),
+            DirState::Elsewhere => Selection::Skip(SkipReason::Elsewhere),
+            DirState::Plain(plain) => {
+                match (Boundaries::allows(plain.boundary), plain.marker, plain.tag) {
+                    (Passage::HoldsBoundary, _, _) => Selection::Skip(SkipReason::HoldsBoundary),
+                    (Passage::Allowed, MarkerState::Missing, _) => {
+                        Selection::Skip(SkipReason::MarkerMissing)
+                    }
+                    (Passage::Allowed, MarkerState::Found, TagState::Missing) => {
+                        Selection::Skip(SkipReason::TagMissing)
+                    }
+                    (Passage::Allowed, MarkerState::Found, TagState::Unreadable) => {
+                        Selection::Skip(SkipReason::Unreadable)
+                    }
+                    (
+                        Passage::Allowed,
+                        MarkerState::Found,
+                        TagState::Valid | TagState::NotAsked,
+                    ) => Selection::Remove,
                 }
-                (Passage::Allowed, MarkerState::Found, TagState::Missing) => {
-                    Selection::Skip(SkipReason::TagMissing)
-                }
-                (Passage::Allowed, MarkerState::Found, TagState::Unreadable) => {
-                    Selection::Skip(SkipReason::Unreadable)
-                }
-                (Passage::Allowed, MarkerState::Found, TagState::Valid | TagState::NotAsked) => {
-                    Selection::Remove
-                }
-            },
+            }
         }
     }
 }
@@ -324,12 +372,40 @@ mod tests {
         tag: TagState,
         boundary: BoundaryAnswer,
     ) -> ArtifactCandidate {
+        let state = match form {
+            Form::Plain => DirState::Plain(PlainDir {
+                marker,
+                tag,
+                boundary,
+            }),
+            Form::Redirected => DirState::Redirected,
+            Form::Elsewhere => DirState::Elsewhere,
+            Form::Absent => DirState::Absent,
+            Form::Unreadable => DirState::Unreadable,
+        };
         ArtifactCandidate {
             rule: (recipe_name("cargo"), ArtifactDir::new("target").unwrap()),
-            marker,
-            form,
-            tag,
-            boundary,
+            state,
+        }
+    }
+
+    #[test]
+    fn only_a_plain_directory_has_a_marker_a_tag_and_a_boundary_to_tell_of() {
+        let plain = PlainDir {
+            marker: MarkerState::Found,
+            tag: TagState::Valid,
+            boundary: BoundaryAnswer::Free,
+        };
+        assert_eq!(DirState::Plain(plain).form(), Form::Plain);
+        assert_eq!(DirState::Plain(plain).plain(), Some(&plain));
+        for (state, form) in [
+            (DirState::Redirected, Form::Redirected),
+            (DirState::Elsewhere, Form::Elsewhere),
+            (DirState::Absent, Form::Absent),
+            (DirState::Unreadable, Form::Unreadable),
+        ] {
+            assert_eq!(state.form(), form);
+            assert_eq!(state.plain(), None);
         }
     }
 

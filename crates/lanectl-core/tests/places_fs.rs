@@ -18,8 +18,9 @@ use std::path::PathBuf;
 
 use lanectl_core::app::ports::{Cleaner, CleanerError};
 use lanectl_core::domain::cleanup::{
-    ArtifactDir, ArtifactRule, Boundaries, BoundaryAnswer, Form, Keep, KeepAnswer, KeepPath,
-    MarkerState, OutputClock, PlaceDir, PlaceRecipe, Places, Selection, SkipReason, WorkspaceGroup,
+    ArtifactCandidate, ArtifactDir, ArtifactRule, Boundaries, BoundaryAnswer, CleanMeans, Form,
+    Keep, KeepAnswer, KeepPath, MarkerState, OutputClock, PlaceDir, PlaceRecipe, Places, Selection,
+    SkipReason, WorkspaceGroup,
 };
 use lanectl_core::domain::ids::{RecipeName, WorkspaceKey};
 use lanectl_core::infra::cleaner_fs::{FsCleaner, PLACE_SEARCH_DEPTH};
@@ -63,11 +64,34 @@ impl Area {
 
 fn recipe(name: &str, detect: &[&str], dir: &str, clock: OutputClock) -> PlaceRecipe {
     let detect: Vec<String> = detect.iter().map(|d| (*d).to_owned()).collect();
-    PlaceRecipe {
-        name: RecipeName::new(name).unwrap(),
-        rules: vec![ArtifactRule::new(dir, detect.clone(), false).unwrap()],
+    let rules = vec![ArtifactRule::new(dir, detect.clone(), false).unwrap()];
+    PlaceRecipe::new(
+        RecipeName::new(name).unwrap(),
         detect,
-        clock,
+        CleanMeans::dirs(rules, clock),
+    )
+}
+
+/// What the adapter reported of a directory, asked the way the tests ask it. A
+/// candidate is a sum now, so only a plain directory has a marker or a
+/// boundary to ask for.
+trait Seen {
+    fn form(&self) -> Form;
+    fn marker(&self) -> MarkerState;
+    fn boundary(&self) -> BoundaryAnswer;
+}
+
+impl Seen for ArtifactCandidate {
+    fn form(&self) -> Form {
+        self.state.form()
+    }
+
+    fn marker(&self) -> MarkerState {
+        self.state.plain().expect("a plain directory").marker
+    }
+
+    fn boundary(&self) -> BoundaryAnswer {
+        self.state.plain().expect("a plain directory").boundary
     }
 }
 
@@ -321,7 +345,7 @@ async fn a_keep_written_through_a_link_or_with_a_dot_dot_is_a_boundary_where_it_
         let seen = FsCleaner
             .inspect(&area.key(), &PlaceDir::root(), &root_rule, &bounded)
             .await;
-        assert_eq!(seen[0].boundary, BoundaryAnswer::Holds, "{written:?}");
+        assert_eq!(seen[0].boundary(), BoundaryAnswer::Holds, "{written:?}");
     }
     assert!(target.exists());
 }
@@ -486,7 +510,7 @@ async fn a_link_by_the_name_of_the_marker_beside_an_output_is_no_marker_either()
             &Boundaries::none(),
         )
         .await;
-    assert_eq!(linked[0].marker, MarkerState::Missing);
+    assert_eq!(linked[0].marker(), MarkerState::Missing);
     assert_eq!(
         ArtifactRule::select(&linked[0]),
         Selection::Skip(SkipReason::MarkerMissing)
@@ -502,7 +526,7 @@ async fn a_link_by_the_name_of_the_marker_beside_an_output_is_no_marker_either()
             &Boundaries::none(),
         )
         .await;
-    assert_eq!(regular[0].marker, MarkerState::Found);
+    assert_eq!(regular[0].marker(), MarkerState::Found);
 }
 
 #[tokio::test]
@@ -632,10 +656,10 @@ async fn the_marker_must_stand_beside_the_output_in_the_place_and_not_in_the_wor
         )
         .await;
 
-    assert_eq!(first[0].marker, MarkerState::Found);
-    assert_eq!(first[0].form, Form::Plain);
+    assert_eq!(first[0].marker(), MarkerState::Found);
+    assert_eq!(first[0].form(), Form::Plain);
     assert_eq!(
-        second[0].marker,
+        second[0].marker(),
         MarkerState::Missing,
         "the root's marker is not beside it"
     );
@@ -685,11 +709,11 @@ async fn a_directory_that_holds_a_boundary_is_reported_with_it_and_so_is_one_tha
         )
         .await;
 
-    assert_eq!(free[0].boundary, BoundaryAnswer::Free);
-    assert_eq!(holding[0].boundary, BoundaryAnswer::Holds);
-    assert_eq!(nested[0].boundary, BoundaryAnswer::Holds);
+    assert_eq!(free[0].boundary(), BoundaryAnswer::Free);
+    assert_eq!(holding[0].boundary(), BoundaryAnswer::Holds);
+    assert_eq!(nested[0].boundary(), BoundaryAnswer::Holds);
     assert_eq!(
-        sibling_with_the_same_prefix[0].boundary,
+        sibling_with_the_same_prefix[0].boundary(),
         BoundaryAnswer::Free,
         "compared by path components, not by text"
     );
@@ -726,7 +750,7 @@ async fn an_output_directory_with_a_work_tree_of_its_own_in_it_holds_a_boundary_
                 &Boundaries::none(),
             )
             .await;
-        answers.push((place, seen[0].boundary, ArtifactRule::select(&seen[0])));
+        answers.push((place, seen[0].boundary(), ArtifactRule::select(&seen[0])));
     }
 
     let holds = Selection::Skip(SkipReason::HoldsBoundary);
@@ -770,7 +794,7 @@ async fn an_output_directory_that_could_not_be_searched_for_a_work_tree_is_not_f
         // Running as a user who reads everything: nothing to say here.
         return;
     }
-    assert_eq!(seen[0].boundary, BoundaryAnswer::Unreadable);
+    assert_eq!(seen[0].boundary(), BoundaryAnswer::Unreadable);
     assert_eq!(
         ArtifactRule::select(&seen[0]),
         Selection::Skip(SkipReason::HoldsBoundary)
@@ -795,7 +819,7 @@ async fn a_place_below_a_link_is_refused_and_every_rule_is_unreadable() {
         )
         .await;
 
-    assert_eq!(candidates[0].form, Form::Unreadable);
+    assert_eq!(candidates[0].form(), Form::Unreadable);
     assert!(real.join("target").exists());
 }
 
@@ -810,7 +834,7 @@ async fn a_place_that_is_not_there_has_no_output_to_look_at() {
             &Boundaries::none(),
         )
         .await;
-    assert_eq!(candidates[0].form, Form::Absent);
+    assert_eq!(candidates[0].form(), Form::Absent);
 }
 
 #[tokio::test]

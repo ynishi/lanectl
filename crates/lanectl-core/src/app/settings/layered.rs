@@ -19,14 +19,14 @@
 
 use std::collections::BTreeSet;
 
-use super::cleanup::merge_cleanup;
+use super::cleanup::{clean_tool, merge_cleanup};
 use super::health::merge_health;
 use super::key::{self, DefaultsKey, GuardKey, TimingKey};
 use super::{
-    ConfigValue, GuardSettings, Layer, PartialSettings, SettingEntry, Settings, SettingsError,
-    Sourced, SourcedSettings, Timing,
+    ConfigValue, GuardSettings, Layer, PartialSettings, PartialTool, SettingEntry, Settings,
+    SettingsError, Sourced, SourcedSettings, Timing,
 };
-use crate::domain::cleanup::OutputClock;
+use crate::domain::cleanup::{ArtifactRule, CleanMeans, OutputClock};
 use crate::domain::guard::{GuardMode, ProcessPattern};
 use crate::domain::ids::{EnvName, LaneName, RecipeName, ResourceClass};
 use crate::domain::job::Priority;
@@ -127,7 +127,7 @@ impl Settings {
         let recipes = merge_recipes(&stack, &mut entries)?;
         let guard = merge_guard(&stack, &mut entries, &timing)?;
         let health = merge_health(&stack, &mut entries)?;
-        let cleanup = merge_cleanup(&stack, &mut entries)?;
+        let cleanup = merge_cleanup(&stack, &mut entries, &timing)?;
         entries.sort_by(|a, b| a.key.cmp(&b.key));
         Ok(SourcedSettings {
             settings: Settings {
@@ -148,11 +148,6 @@ impl Settings {
 /// How long a build must be outside a lease before it is flagged, when no
 /// layer says.
 const DEFAULT_CONFIRM_AFTER_SECS: u64 = 15;
-
-/// How long a build that was asked to stop has to end before it is forced to,
-/// when no layer says. It is the grace a child that `run` started has after a
-/// signal (`timing.signal_grace`).
-const DEFAULT_STOP_GRACE_SECS: u64 = 10;
 
 /// The program whose descendants the guard leaves alone, when no layer says.
 const DEFAULT_EXEMPT_ANCESTOR: &str = "rust-analyzer";
@@ -205,9 +200,10 @@ fn merge_guard(
         confirm.layer,
     );
 
-    let grace = stack.pick(Span::from_secs(DEFAULT_STOP_GRACE_SECS), |p| {
-        p.guard.stop_grace
-    });
+    // How long a build that was asked to stop has to end before it is forced
+    // to, when no layer says: the grace a child that `run` started has after
+    // a signal, so the default of `timing.signal_grace`, written once there.
+    let grace = stack.pick(Timing::default().signal_grace(), |p| p.guard.stop_grace);
     let grace_key = GuardKey::StopGrace.key();
     if grace.value.as_micros() == 0 {
         return Err(invalid(
@@ -463,60 +459,120 @@ fn merge_recipe(
         |recipe| recipe.daemons.clone(),
         name,
     );
-    let artifacts = stack.pick_opt(base.map(|recipe| recipe.artifacts().to_vec()), |p| {
-        p.recipes
-            .get(name)
-            .and_then(|recipe| recipe.artifacts.clone())
-    });
-    let artifacts_value = artifacts.value.unwrap_or_default();
+    let clean = merge_clean(stack, base, name)?;
     add(
         entries,
         key::recipe_artifacts(name),
-        ConfigValue::Artifacts(artifacts_value.clone()),
-        artifacts.layer,
+        ConfigValue::Artifacts(clean.means.dir_rules().to_vec()),
+        clean.means_layer,
     );
-    let clock = merge_output_clock(stack, base, name);
+    add(
+        entries,
+        key::recipe_clean_tool(name),
+        ConfigValue::Tool(clean.means.tool().cloned()),
+        clean.means_layer,
+    );
     add(
         entries,
         key::recipe_output_clock(name),
-        ConfigValue::OutputClock(clock.value),
-        clock.layer,
+        ConfigValue::OutputClock(clean.means.clock().unwrap_or_default()),
+        clean.clock_layer,
     );
     let recipe = Recipe::new(name.clone(), detect_value, class_value, env);
-    Ok(recipe
-        .with_patterns(heavy, daemons)
-        .with_artifacts(artifacts_value)
-        .with_output_clock(clock.value))
+    Ok(recipe.with_patterns(heavy, daemons).with_clean(clean.means))
 }
 
-/// The clock of a recipe's `artifacts`: it belongs to them, so a layer that
-/// writes the `artifacts` of the recipe sets the clock too, to what it says
-/// or, when it says nothing, to [`OutputClock::Untrusted`], and a layer that
-/// writes only the clock sets only that. Without a layer that writes either, it
-/// is the built-in recipe's, or `Untrusted` for a recipe of the user's own.
-fn merge_output_clock(
+/// How a recipe's output is taken away once the layers are put together, and
+/// which layer each part of it came from.
+struct MergedClean {
+    means: CleanMeans,
+    /// The last layer that wrote the directory rules or the tool.
+    means_layer: Layer,
+    /// The last layer that wrote the clock or rewrote the means.
+    clock_layer: Layer,
+}
+
+/// What the layers said of a recipe's means, so far.
+enum Means<'a> {
+    /// No layer wrote it: the built-in recipe's, or none.
+    Base,
+    /// The directory rules of the last layer that wrote them.
+    Dirs(&'a [ArtifactRule]),
+    /// The tool of the last layer that wrote it.
+    Tool(&'a PartialTool),
+    /// The last layer that wrote either wrote both.
+    Both,
+}
+
+/// A recipe's means is replaced as a whole by the layer that writes its
+/// directory rules (`artifacts`, also written `clean.dirs`) or its tool
+/// (`clean.tool`), and the layers are checked after they are put together, so
+/// a layer that wrote both is refused only if no layer above it rewrote the
+/// means. The clock belongs to the directory rules: a layer that rewrites the
+/// means sets it, to what it says or, when it says nothing, to
+/// [`OutputClock::Untrusted`] (a tool has none, so the clock of the layers
+/// below is dropped), and a layer that writes only the clock sets only that.
+/// Without a layer that writes either, the clock is the built-in recipe's, or
+/// `Untrusted` for a recipe of the user's own. A clock written for a recipe
+/// that a tool cleans is refused naming `output_clock`.
+fn merge_clean(
     stack: &Stack<'_>,
     base: Option<&Recipe>,
     name: &RecipeName,
-) -> Sourced<OutputClock> {
-    let start = Sourced {
-        value: base.map_or(OutputClock::Untrusted, Recipe::output_clock),
-        layer: Layer::Default,
-    };
-    stack.layers().fold(start, |picked, (layer, partial)| {
-        let written = partial.recipes.get(name);
-        let artifacts = written.is_some_and(|recipe| recipe.artifacts.is_some());
-        match written.and_then(|recipe| recipe.output_clock) {
-            Some(clock) => Sourced {
-                value: clock,
-                layer,
-            },
-            None if artifacts => Sourced {
-                value: OutputClock::Untrusted,
-                layer,
-            },
-            None => picked,
+) -> Result<MergedClean, SettingsError> {
+    let mut means = Means::Base;
+    let mut means_layer = Layer::Default;
+    let mut clock: Option<OutputClock> = None;
+    let mut clock_layer = Layer::Default;
+    for (layer, partial) in stack.layers() {
+        let Some(written) = partial.recipes.get(name) else {
+            continue;
+        };
+        match (&written.artifacts, &written.tool) {
+            (Some(_), Some(_)) => means = Means::Both,
+            (Some(rules), None) => means = Means::Dirs(rules),
+            (None, Some(tool)) => means = Means::Tool(tool),
+            (None, None) => {
+                if let Some(written_clock) = written.output_clock {
+                    clock = Some(written_clock);
+                    clock_layer = layer;
+                }
+                continue;
+            }
         }
+        means_layer = layer;
+        clock = written.output_clock;
+        clock_layer = layer;
+    }
+    let base_rules = base.map_or(&[][..], |recipe| recipe.clean().dir_rules());
+    let base_clock = base
+        .and_then(|recipe| recipe.clean().clock())
+        .unwrap_or_default();
+    let merged = match means {
+        Means::Both => {
+            return Err(invalid(
+                key::recipe_clean(name),
+                "writes directory rules (`artifacts` or `clean.dirs`) and a tool (`clean.tool`) together; a recipe's output is taken away by one of them",
+            ));
+        }
+        Means::Tool(tool) => {
+            if clock.is_some() {
+                return Err(invalid(
+                    key::recipe_output_clock(name),
+                    "a recipe cleaned by a tool has no output clock: lanectl cannot read the time of what a tool removes",
+                ));
+            }
+            CleanMeans::Tool(clean_tool(&key::recipe_clean_tool(name), tool)?)
+        }
+        Means::Dirs(rules) => {
+            CleanMeans::dirs(rules.to_vec(), clock.unwrap_or(OutputClock::Untrusted))
+        }
+        Means::Base => CleanMeans::dirs(base_rules.to_vec(), clock.unwrap_or(base_clock)),
+    };
+    Ok(MergedClean {
+        means: merged,
+        means_layer,
+        clock_layer,
     })
 }
 

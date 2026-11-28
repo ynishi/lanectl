@@ -67,11 +67,12 @@ struct Supervision {
 impl Supervision {
     /// The time left until something is due, from `now`.
     fn nap(&self, now: Timestamp) -> Span {
-        let wake = match self.grace.kill_at() {
-            Some(kill_at) => self.beat_at.min(kill_at),
-            None => self.beat_at,
-        };
-        wake.since(now)
+        // The heartbeat is always due, so there is always a moment to wake at;
+        // the kill, while the grace period runs, may come first.
+        self.grace
+            .due(Some(self.beat_at))
+            .unwrap_or(self.beat_at)
+            .since(now)
     }
 }
 

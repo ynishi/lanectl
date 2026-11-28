@@ -109,10 +109,10 @@ impl Harness {
         let clock = ManualClock::new(START);
         Self::build(
             MemoryStore::default(),
-            clock,
+            clock.clone(),
             FixedIds::default(),
             ScriptedWorkspaces::default(),
-            ScriptedCleaner::default(),
+            ScriptedCleaner::with_clock(clock),
             100,
             settings,
         )

@@ -10,7 +10,8 @@ use lanectl_core::app::ports::{
     Located, WorkspaceError, WorkspaceFinder, WorkspaceInspector, WorkspaceLocation,
 };
 use lanectl_core::domain::cleanup::{
-    ArtifactDir, Discovery, Keep, KeepPath, KeepRelation, ScanDir, WorkspaceGroup,
+    ArtifactDir, Discovery, Keep, KeepPath, KeepRelation, ScanDir, TargetMatch, TargetRule,
+    WorkspaceGroup,
 };
 use lanectl_core::domain::ids::{RecipeName, WorkspaceKey};
 use lanectl_core::domain::recipe::Recipes;
@@ -219,6 +220,36 @@ impl WorkspaceInspector for ScriptedWorkspaces {
             hook();
         }
         std::future::ready(relations)
+    }
+
+    /// The rule whose directory holds the workspace by path components, the
+    /// deepest one when several do, as the adapter answers it; and that it
+    /// could not tell when a rule's directory is at or under a place planted
+    /// as unreadable (`plant_unreadable`), as the adapter does for a directory
+    /// that cannot be read.
+    fn target_match(
+        &self,
+        workspace: &WorkspaceKey,
+        rules: &[TargetRule],
+    ) -> impl Future<Output = TargetMatch> + Send {
+        let unreadable = {
+            let state = self.0.lock().unwrap();
+            rules.iter().any(|rule| {
+                state
+                    .unreadable
+                    .iter()
+                    .any(|place| Path::new(rule.under.as_str()).starts_with(place))
+            })
+        };
+        if unreadable {
+            return std::future::ready(TargetMatch::Unknown);
+        }
+        let at = Path::new(workspace.as_str());
+        let best = rules
+            .iter()
+            .filter(|rule| at.starts_with(rule.under.as_str()))
+            .max_by_key(|rule| Path::new(rule.under.as_str()).components().count());
+        std::future::ready(best.map_or(TargetMatch::None, |rule| TargetMatch::Rule(rule.clone())))
     }
 
     /// A place is as written, except under a link planted by the test, which

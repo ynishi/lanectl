@@ -90,7 +90,9 @@ pub fn to_json(outcome: &CliOutcome) -> Result<Option<String>, serde_json::Error
         CliOutcome::Heartbeat(decision) => serde_json::to_string(&HeartbeatDto::from(decision)),
         CliOutcome::Status(report) => serde_json::to_string(&StatusDto::from(report)),
         CliOutcome::Daemon(outcome) => serde_json::to_string(&DaemonDto::from(outcome)),
-        CliOutcome::Clean(report) => serde_json::to_string(&CleanDto::from(report)),
+        CliOutcome::Clean(report) | CliOutcome::CleanCancelled { report, .. } => {
+            serde_json::to_string(&CleanDto::from(report))
+        }
         CliOutcome::Keep(declaration) => serde_json::to_string(&KeptDto::from(declaration)),
         CliOutcome::Unkeep(report) => serde_json::to_string(&UnkeptDto::from(report)),
         CliOutcome::ServiceInstall(report) => {

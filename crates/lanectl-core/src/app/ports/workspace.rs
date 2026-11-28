@@ -13,6 +13,10 @@
 //!   workspace key + keeps ──> keep_relation(workspace, keeps) ──> one KeepRelation per keep
 //!                              (Covers | Inside | Apart | Unknown, by the paths)
 //!
+//!   workspace key + target rules ──> target_match(workspace, rules) ──> TargetMatch
+//!                              (the rule whose `under` holds the workspace; the deepest one wins;
+//!                               None when none does; Unknown when it could not be told)
+//!
 //!   dir given to keep / unkeep ──> resolve_dir(dir) ──> the dir spelled as keys and keep_relation spell it
 //! ```
 //!
@@ -66,7 +70,7 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 use super::SourceError;
-use crate::domain::cleanup::{Keep, KeepRelation, WorkspaceGroup};
+use crate::domain::cleanup::{Keep, KeepRelation, TargetMatch, TargetRule, WorkspaceGroup};
 use crate::domain::ids::{InvalidName, RecipeName, WorkspaceKey};
 use crate::domain::recipe::Recipes;
 
@@ -136,6 +140,20 @@ pub trait WorkspaceInspector: Send + Sync {
         workspace: &WorkspaceKey,
         keeps: &[Keep],
     ) -> impl Future<Output = Vec<KeepRelation>> + Send;
+
+    /// Which of the target `rules` holds `workspace`: the one whose `under`
+    /// directory is the workspace or contains it, by path components and after
+    /// the directory is made canonical as far as it exists, and the deepest one
+    /// when several do. [`TargetMatch::None`] when none does (a directory that
+    /// does not exist holds nothing); [`TargetMatch::Unknown`] when it could not
+    /// be told (a directory that could not be read, or a look that did not
+    /// finish), which is never answered as `None`: what it means is the
+    /// domain's ([`means_for`](crate::domain::cleanup::means_for)).
+    fn target_match(
+        &self,
+        workspace: &WorkspaceKey,
+        rules: &[TargetRule],
+    ) -> impl Future<Output = TargetMatch> + Send;
 
     /// `dir` spelled the way a workspace key and [`keep_relation`] spell a
     /// place: the part of it that exists made canonical, the rest as written.

@@ -1,0 +1,34 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1795899502542,
+  "expires": null,
+  "frame": [
+    {
+      "address": "a700072f54d625b94c5db131056bea2fa87ff3a0",
+      "hash": "sha256:8d441d2c76b66cbde5ce72e39ea2cac343b11aed1c391484aba2fe860d39aa6f",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "11"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2233e-25bc-726d-b623-29192255d6c7"
+    }
+  ],
+  "id": "01a223f3-b021-7104-9a5d-b8f65ecc0e8f",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved again on 2026-11-29 after the change was checked: the text now says what the tool step built: how a tool is named, that it is given only a place that may be cleaned and holds no boundary, the time budget inside the hold, the cancel, the kill of the tool of a dropped cleaning, and that no means is used when the means cannot be told. The decision itself is unchanged.",
+  "revision": "aeec322092d0aac1c45819b65ce71689651fca5b",
+  "seen": "sha256:0c8b5a8efad21005a3bcfa75826a0bd90cda454599cc9207f3bf47406ae3ca12",
+  "seen_address": "10ad2dbce353555c91b0a56bdf1911f32d103a24",
+  "subject": "01a2233e-25bc-726d-b623-291af8341d2a",
+  "v": 1,
+  "verb": "approve"
+}

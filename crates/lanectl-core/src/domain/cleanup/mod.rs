@@ -24,10 +24,13 @@
 //!        ▼
 //!   Queue::hold_for_cleaning(WorkspaceGroup, ..)        (the queue's)
 //!        │ the places and the activity again, then plan again
-//!   adapter: ArtifactCandidate per ArtifactRule of the recipes at each place
-//!        │ ArtifactRule::select ──> Remove | Skip(reason)
+//!        │ means_for(TargetMatch, &Places) ──> WorkspaceMeans ──steps──> [Step], inside a WorkBudget
+//!        │      (a target match that could not be told: WorkspaceMeans::Unknown, no step, Kept::MeansUnknown)
+//!        │      Step::Dirs: adapter ArtifactCandidate per ArtifactRule of the recipes at the place
+//!        │           ArtifactRule::select ──> Remove | Skip(reason)
+//!        │      Step::Tool: Boundaries::allows (the place holds none) ──> the tool is run
 //!        ▼
-//!   measure, remove ──> Removed { recipe, place, dir, bytes }, Kept ──> the record
+//!   measure, remove ──> Removed { recipe, place, dir, bytes }, ToolRun, Kept ──> the record
 //! ```
 //!
 //! Submodules, one per decision:
@@ -45,6 +48,11 @@
 //! - `activity`: when a workspace was last used, from its jobs and from when
 //!   its output was written ([`OutputClock::for_recipes`], [`Activity::last`]).
 //! - `plan`: whether a workspace is a candidate now ([`plan`]).
+//! - `means`: how the output is taken away, by the rules of the recipes or by a
+//!   tool ([`CleanMeans`], [`means_for`], [`WorkspaceMeans::steps`]).
+//! - `tool_run`: what became of a run of a tool ([`ToolEnd`], [`ToolRun`]).
+//! - `budget`: how long the work of a workspace may take and when it is told to
+//!   stop ([`WorkBudget::standing`], [`Standing::of_run`]).
 //! - `mode`: how far a cleaning goes and over which workspaces
 //!   ([`CleanMode::effective`], [`CleanScope`]).
 //! - `group`: the workspaces held together ([`WorkspaceGroup`]).
@@ -64,11 +72,20 @@
 //!   [`ArtifactRule::select`] for each directory, [`CleanMode::effective`] for
 //!   the mode, [`Keeps::in_force`] for which keeps count, [`KeepAnswer::of`] for
 //!   what they say together.
-//! - Only the output a recipe names is ever removed, directly in a workspace or
-//!   beside the recipe's marker file in a directory below it, and the workspace
-//!   itself never is. A directory that holds a boundary is not removed, and the
-//!   search for places stops at a boundary (see [`Boundaries`] for why these
-//!   are two questions).
+//! - Only the output a recipe names is ever removed by lanectl, directly in a
+//!   workspace or beside the recipe's marker file in a directory below it, and
+//!   the workspace itself never is. A directory that holds a boundary is not
+//!   removed, and the search for places stops at a boundary (see [`Boundaries`]
+//!   for why these are two questions). What a tool removes is the tool's: lanectl
+//!   gives it only a workspace or a place that holds no boundary
+//!   ([`Boundaries::allows`]), and runs it only under the hold of the workspace.
+//!   That the tool stays inside what it was given is its own promise, which
+//!   lanectl does not check.
+//! - The work of a workspace after its hold is taken ends when its
+//!   [`WorkBudget`] is over or the caller cancels ([`WorkBudget::standing`]). A
+//!   directory whose removal has started is awaited, and the hold is not
+//!   released before it returns; a tool is asked to end and is killed after
+//!   `timing.signal_grace`.
 //! - A workspace that a keep covers is not cleaned. A keep inside a workspace
 //!   is a boundary: the rest of the workspace is cleaned and the kept
 //!   directory, and what is in it, stays; so does a work tree that lies inside
@@ -80,28 +97,37 @@
 
 mod activity;
 mod boundary;
+mod budget;
 mod group;
 mod keep;
+mod means;
 mod mode;
 mod outcome;
 mod place;
 mod plan;
 mod rule;
 mod target;
+mod tool_run;
 
 pub use activity::{Activity, ClockRead, LastUse, OutputClock, OutputSeen, UnknownOutputClock};
 pub use boundary::{Boundaries, BoundaryAnswer, Passage};
+pub use budget::{CancelState, Standing, StopCause, WorkBudget};
 pub use group::WorkspaceGroup;
 pub use keep::{
     Declaration, DeclaredKeep, Keep, KeepAnswer, KeepLookup, KeepPath, KeepRef, KeepRelation,
     Keeps, NotDeclared, Unkept,
+};
+pub use means::{
+    CleanMeans, CleanTool, InvalidCleanTool, Step, TargetDir, TargetMatch, TargetRule, ToolBy,
+    ToolProgram, ToolScope, ToolStep, WorkspaceMeans, means_for,
 };
 pub use mode::{CleanMode, CleanScope, DiskScope};
 pub use outcome::{Kept, Removed};
 pub use place::{FoundPlace, InvalidPlaceDir, PlaceDir, PlaceRecipe, Places};
 pub use plan::{Findings, Inspection, KeepReason, Plan, VolumeAnswer, VolumeFinding, plan};
 pub use rule::{
-    ArtifactCandidate, ArtifactDir, ArtifactRule, Form, InvalidArtifactRule, MarkerState,
-    Selection, SkipReason, TagState,
+    ArtifactCandidate, ArtifactDir, ArtifactRule, DirState, Form, InvalidArtifactRule, MarkerState,
+    PlainDir, Selection, SkipReason, TagState,
 };
 pub use target::{CleanTarget, Discovery, KnownSet, KnownWorkspace, ScanDir, WorkspaceUse};
+pub use tool_run::{ToolEnd, ToolResult, ToolRun};

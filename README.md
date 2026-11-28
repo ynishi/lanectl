@@ -49,6 +49,17 @@ including ones nested in another; a work tree no job was run in is cleaned only
 when the build system found in it has a trusted output time (`output_clock`, on
 by default for Cargo), because nothing else says it is not in use.
 
+To have a program of yours remove the output instead of lanectl's own rules,
+name it in your settings file, for one recipe or for every work tree under a
+directory. lanectl runs it only in a directory that holds no keep and no other
+work tree, under the same hold, and the first Ctrl-C ends the cleaning cleanly:
+
+```toml
+[[cleanup.targets]]
+under = "/work/big"
+tool = { program = "/opt/tools/bin/cleaner", args = ["--clean", "{workspace}"], scope = "workspace" }
+```
+
 ### Run it always
 
 `lanectl daemon` frees the slots of holders that died, records builds that run

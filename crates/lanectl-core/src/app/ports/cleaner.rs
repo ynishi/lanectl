@@ -5,6 +5,7 @@
 //!   places(workspace, recipes, boundaries)        ──> Places { found, unreadable }          (never fails)
 //!        the directories of the workspace where a recipe's marker file stands
 //!   inspect(workspace, place, rules, boundaries)  ──> one ArtifactCandidate per rule      (never fails)
+//!   holds_boundary(workspace, place, boundaries, outputs)  ──> BoundaryAnswer  (what a tool is asked before it is given the place)
 //!   measure(workspace, place, dir)                ──> the bytes the directory holds       Result<u64, CleanerError>
 //!   remove(workspace, place, dir)                 ──> the directory is gone               Result<(), CleanerError>
 //! ```
@@ -62,7 +63,8 @@ use thiserror::Error;
 
 use super::SourceError;
 use crate::domain::cleanup::{
-    ArtifactCandidate, ArtifactDir, ArtifactRule, Boundaries, PlaceDir, PlaceRecipe, Places,
+    ArtifactCandidate, ArtifactDir, ArtifactRule, Boundaries, BoundaryAnswer, PlaceDir,
+    PlaceRecipe, Places,
 };
 use crate::domain::ids::{RecipeName, WorkspaceKey};
 
@@ -105,6 +107,28 @@ pub trait Cleaner: Send + Sync {
         rules: &[(RecipeName, ArtifactRule)],
         boundaries: &Boundaries,
     ) -> impl Future<Output = Vec<ArtifactCandidate>> + Send;
+
+    /// Whether `<workspace>/<place>` holds a boundary: one of the `boundaries`
+    /// is at it or below it (compared by path, with no walk), or a work tree of
+    /// its own (a directory that directly holds a `.git`) lies below it. A
+    /// `.git` that the directory itself holds is not a boundary of it: a
+    /// workspace is a work tree. The search for a work tree of its own does not
+    /// go into the directories no walk of a source tree goes into
+    /// (`.git`, `node_modules`) or into the output directories `outputs` names
+    /// (the ones of the recipes found: they are not source, and a `.git` that
+    /// a build left in one is not a work tree to go around), and goes down a
+    /// bounded number of levels. This is what a tool is asked about before it
+    /// is given the directory, and the answer is turned into a passage by
+    /// [`Boundaries::allows`](crate::domain::cleanup::Boundaries::allows).
+    /// What could not be looked at is
+    /// [`BoundaryAnswer::Unreadable`](crate::domain::cleanup::BoundaryAnswer::Unreadable).
+    fn holds_boundary(
+        &self,
+        workspace: &WorkspaceKey,
+        place: &PlaceDir,
+        boundaries: &Boundaries,
+        outputs: &[ArtifactDir],
+    ) -> impl Future<Output = BoundaryAnswer> + Send;
 
     /// The bytes held by the files below `<workspace>/<place>/<dir>`, links not
     /// followed.

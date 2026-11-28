@@ -68,6 +68,19 @@
 //!   writes a recipe's `artifacts` without an `output_clock` makes it
 //!   `untrusted` again. `cleanup.roots`, the directories a cleaning looks for
 //!   work trees under, is empty unless written, and its paths are absolute.
+//!   A recipe's output is taken away by directory rules (`artifacts`, also
+//!   written `clean.dirs`) or by a tool (`clean.tool`), never both: a layer that
+//!   writes either replaces the whole means of the layers below it, a layer
+//!   that writes both is refused after the layers are put together if no layer
+//!   above it rewrites the means, and a recipe cleaned by a tool has no
+//!   `output_clock` (one that is written for it is refused). A tool's program
+//!   is an absolute path and its arguments hold the marker of its scope and not
+//!   the other one, or the settings are refused naming the key. `cleanup.targets`
+//!   (tools for the work trees under a directory) is empty unless written, and
+//!   `cleanup.work_budget` is half of `cleanup.max_hold` unless written, longer
+//!   than zero, and such that it plus `timing.signal_grace` is shorter than
+//!   `cleanup.max_hold` (a tool is killed that long after the budget, and must
+//!   be gone before its hold ends).
 //!
 //! # Errors
 //!
@@ -89,7 +102,7 @@ pub use error::SettingsError;
 pub use health::{DiskWatch, HealthSettings, Watch};
 pub use partial::{
     PartialCleanup, PartialDisk, PartialGuard, PartialHealth, PartialLane, PartialMemory,
-    PartialRecipe, PartialSettings, PartialSwap,
+    PartialRecipe, PartialSettings, PartialSwap, PartialTarget, PartialTool,
 };
 pub use timing::{PartialTiming, Timing};
 

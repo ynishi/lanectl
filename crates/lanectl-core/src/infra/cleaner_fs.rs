@@ -28,6 +28,13 @@
 //!             it could not be looked at or read (permissions, an I/O error)              ──> Unreadable
 //!        a Plain directory: does it hold a boundary: is the directory one, or does one lie
 //!        below it (one of the Boundaries, or a work tree of its own)?          ──> BoundaryAnswer
+//!   holds_boundary(workspace, place, boundaries, outputs)   spawn_blocking: what a tool is asked before
+//!        it is given a place: the place's path must be real directories all the way; then
+//!        one of the Boundaries is the place or lies below it (compared by path, nothing is
+//!        walked), or a work tree of its own lies below it (a directory that directly holds a
+//!        `.git`; the place's own `.git` is not counted, since a workspace is a work tree). That
+//!        walk goes down PLACE_SEARCH_DEPTH levels and does not go into `.git`, `node_modules`
+//!        or an output directory `outputs` names             ──> BoundaryAnswer
 //!   measure(workspace, place, dir)  spawn_blocking: the same check that it is plain, then a walk that
 //!                                   follows no link and adds the size of every regular file
 //!   remove(workspace, place, dir)   spawn_blocking: the same check again, at the moment of removing,
@@ -57,9 +64,12 @@
 //!   are `tree_names`' table, which the walk for work trees reads as well).
 //!   It does not follow a link or cross a device, so a mount point inside a
 //!   workspace is not searched.
-//! - **A boundary** is asked about in two ways, both by path components, and
-//!   the two answers differ on purpose (the reasoning is in the doc of
-//!   [`BoundaryAnswer`]). What this adapter answers:
+//! - **A boundary** is asked about in three ways, and the answers differ on
+//!   purpose (the reasoning is in the doc of [`BoundaryAnswer`]). A boundary
+//!   that lanectl KNOWS (a keep, another workspace of the group) is compared
+//!   with a directory by path components and nothing is walked for it; one it
+//!   does not know (a work tree of its own, a directory that holds a `.git`)
+//!   has to be looked for. What this adapter answers:
 //!   - *For the search for places, whether the directory IS one*: the search
 //!     stops AT a boundary and does not go into it, so nothing inside it is
 //!     reached. A boundary is a path of the [`Boundaries`], or a work tree of
@@ -78,7 +88,24 @@
 //!     is the directory or inside it, or a directory at or below it holds a
 //!     `.git`); the directory must not be removed, whatever else is in it. Telling
 //!     that last one reads the directories of the output (names only, no
-//!     file), about as much as measuring it does.
+//!     file), about as much as measuring it does, all the way down: the
+//!     output is what is about to be removed, so a work tree anywhere in it
+//!     counts.
+//!   - *For a directory handed to a tool, whether it HOLDS one*: one of the
+//!     [`Boundaries`] is the directory or lies anywhere below it (by path, with
+//!     no walk, so a keep inside an output directory or inside
+//!     `node_modules` still holds), or a work tree of its own lies below it
+//!     that the walk finds. The directory's own `.git` is not counted (a
+//!     workspace is a work tree). The walk is the search of the source of the
+//!     workspace and not of what is generated or installed: it does not go
+//!     into the names of `tree_names` (`.git`, `node_modules`) or into an output
+//!     directory of the recipes found, so a `.git` a package left deep in
+//!     `node_modules`, or one inside a `target`, is not a work tree to go
+//!     around, and it goes down [`PLACE_SEARCH_DEPTH`] levels below the
+//!     directory (a work tree deeper than that is not found, as a place deeper
+//!     than that is not). It reads the names of the entries of the directories
+//!     it goes into and nothing else, so a tool is not kept waiting by a walk of
+//!     the whole output of a build.
 //!
 //!   Each boundary path is first resolved once, the way `keep_relation`
 //!   resolves a keep (canonical as far as it exists, the rest as written),
@@ -137,8 +164,8 @@ use super::tree_names::{NEVER_ENTERED, WORK_TREE_MARK};
 use super::workspace_fs::matches;
 use crate::app::ports::{Cleaner, CleanerError};
 use crate::domain::cleanup::{
-    ArtifactCandidate, ArtifactDir, ArtifactRule, Boundaries, BoundaryAnswer, Form, FoundPlace,
-    MarkerState, Passage, PlaceDir, PlaceRecipe, Places, TagState,
+    ArtifactCandidate, ArtifactDir, ArtifactRule, Boundaries, BoundaryAnswer, DirState, Form,
+    FoundPlace, MarkerState, Passage, PlaceDir, PlaceRecipe, Places, PlainDir, TagState,
 };
 use crate::domain::ids::{RecipeName, WorkspaceKey};
 
@@ -309,20 +336,6 @@ fn tag_of(dir: &Path) -> TagState {
     }
 }
 
-/// What a rule that asks for a tag (or not) reports of a directory that was not
-/// looked into for one, because it is not a plain directory (or could not be
-/// looked at): the tag of a directory that could not be looked at is not
-/// known, and for any other the rule's answer does not read it.
-fn tag_not_read(rule: &ArtifactRule, form: Form) -> TagState {
-    match (rule.cachedir_tag(), form) {
-        (false, _) => TagState::NotAsked,
-        (true, Form::Unreadable) => TagState::Unreadable,
-        (true, Form::Plain | Form::Redirected | Form::Elsewhere | Form::Absent) => {
-            TagState::Missing
-        }
-    }
-}
-
 /// The names of the regular files directly in `dir`. A link by a name is not
 /// one, so it is not followed and not a marker; a directory and anything else
 /// that is not a file are not either. Blocks. A directory that cannot be
@@ -407,9 +420,46 @@ fn is_work_tree_root(dir: &Path) -> BoundaryAnswer {
 /// that could not be listed makes the answer [`BoundaryAnswer::Unreadable`]
 /// unless another is found. Blocks.
 fn work_tree_in(top: &Path) -> BoundaryAnswer {
+    work_tree_search(
+        top,
+        &Walk {
+            own: OwnMark::Counts,
+            skip: &[],
+            depth: None,
+        },
+    )
+}
+
+/// Whether `top`'s own entry called [`WORK_TREE_MARK`] counts as a work tree
+/// root found by [`work_tree_search`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OwnMark {
+    /// It does: the output directory that holds one is one.
+    Counts,
+    /// It does not: the directory of a work tree, which is a work tree itself,
+    /// holds one only if another lies below it.
+    Ignored,
+}
+
+/// How far [`work_tree_search`] goes.
+struct Walk<'a> {
+    /// Whether the entry `top` holds itself counts.
+    own: OwnMark,
+    /// The names of the directories it does not go into, at any level. An
+    /// entry called [`WORK_TREE_MARK`] is looked for in each directory it does
+    /// read, so the name of a directory it skips is not looked for inside it.
+    skip: &'a [&'a str],
+    /// How many levels below `top` it reads (`top` is the level 0), or all of
+    /// them.
+    depth: Option<usize>,
+}
+
+/// [`work_tree_in`], with the entry `top` holds itself counted or not, the
+/// names of directories not gone into, and a limit of levels.
+fn work_tree_search(top: &Path, walk: &Walk<'_>) -> BoundaryAnswer {
     let mut unreadable = false;
-    let mut pending = vec![top.to_path_buf()];
-    while let Some(dir) = pending.pop() {
+    let mut pending = vec![(top.to_path_buf(), 0_usize)];
+    while let Some((dir, level)) = pending.pop() {
         // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in inspect)"
         let entries = match std::fs::read_dir(&dir) {
             Ok(entries) => entries,
@@ -425,11 +475,23 @@ fn work_tree_in(top: &Path) -> BoundaryAnswer {
                 break;
             };
             if entry.file_name() == WORK_TREE_MARK {
+                if dir == top && walk.own == OwnMark::Ignored {
+                    continue;
+                }
                 return BoundaryAnswer::Holds;
             }
+            let goes_deeper = walk.depth.is_none_or(|depth| level < depth);
+            let skipped = entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| walk.skip.contains(&name));
             match entry.file_type() {
                 // arch-lint: allow(no-sync-io) reason="is_dir of a FileType already read; no I/O"
-                Ok(kind) if kind.is_dir() => pending.push(entry.path()),
+                Ok(kind) if kind.is_dir() => {
+                    if goes_deeper && !skipped {
+                        pending.push((entry.path(), level + 1));
+                    }
+                }
                 Ok(_) => {}
                 Err(_) => unreadable = true,
             }
@@ -440,6 +502,72 @@ fn work_tree_in(top: &Path) -> BoundaryAnswer {
     } else {
         BoundaryAnswer::Free
     }
+}
+
+/// What a tool is asked of a directory it would be given: whether one of the
+/// `boundaries` is the directory or lies below it (by path, nothing is
+/// walked), or a work tree of its own lies below it. The `.git` the directory
+/// holds itself is not counted: the workspace is a work tree. The search for a
+/// work tree of its own does not go into `skip` (the names no walk goes into,
+/// and the output directories of the recipes found) and goes down
+/// [`PLACE_SEARCH_DEPTH`] levels, as the search for places does. Blocks.
+fn boundary_for_tool(path: &Path, boundaries: &[Option<PathBuf>], skip: &[&str]) -> BoundaryAnswer {
+    match boundary_in(path, boundaries) {
+        BoundaryAnswer::Holds => BoundaryAnswer::Holds,
+        known => either(
+            known,
+            work_tree_search(
+                path,
+                &Walk {
+                    own: OwnMark::Ignored,
+                    skip,
+                    depth: Some(PLACE_SEARCH_DEPTH),
+                },
+            ),
+        ),
+    }
+}
+
+/// The names a walk of the source of a workspace does not go into: the ones no
+/// walk goes into ([`NEVER_ENTERED`]) and the output directories `outputs`
+/// names.
+fn never_entered_with(outputs: &[ArtifactDir]) -> Vec<&str> {
+    NEVER_ENTERED
+        .into_iter()
+        .chain(outputs.iter().map(ArtifactDir::as_str))
+        .collect()
+}
+
+/// Everything `holds_boundary` does. Blocks.
+fn holds_boundary_blocking(
+    workspace: &WorkspaceKey,
+    place: &PlaceDir,
+    boundaries: &Boundaries,
+    outputs: &[ArtifactDir],
+) -> BoundaryAnswer {
+    let root = match root_of(workspace) {
+        Rooted::Ready(root) => root,
+        // What is not there holds nothing, and a tool for it has nothing to
+        // do; but a workspace that cannot be looked at may hold anything.
+        Rooted::Gone => return BoundaryAnswer::Free,
+        Rooted::Unusable(refusal) => {
+            tracing::warn!(%refusal, "a workspace cannot be looked at for a tool");
+            return BoundaryAnswer::Unreadable;
+        }
+    };
+    let here = match place_path(&root, place) {
+        Ok(PlaceAt::At(here)) => here,
+        Ok(PlaceAt::Gone) => return BoundaryAnswer::Free,
+        Err(refusal) => {
+            tracing::warn!(%refusal, "a place of a workspace cannot be looked at for a tool");
+            return BoundaryAnswer::Unreadable;
+        }
+    };
+    boundary_for_tool(
+        &here,
+        &resolve_boundaries(boundaries),
+        &never_entered_with(outputs),
+    )
 }
 
 /// What the search for places asks of a subdirectory: whether it IS a
@@ -479,14 +607,13 @@ fn boundary_where(
     BoundaryAnswer::Free
 }
 
-/// A candidate that says nothing could be learned of the rule's directory.
-fn blind(recipe: &RecipeName, rule: &ArtifactRule, form: Form) -> ArtifactCandidate {
+/// A candidate that says nothing could be learned of the rule's directory but
+/// that `state` (it is not there, or it could not be looked at): a directory
+/// that is not plain has no marker, tag or boundary to tell of.
+fn blind(recipe: &RecipeName, rule: &ArtifactRule, state: DirState) -> ArtifactCandidate {
     ArtifactCandidate {
         rule: (recipe.clone(), rule.dir().clone()),
-        marker: MarkerState::Missing,
-        form,
-        tag: tag_not_read(rule, form),
-        boundary: BoundaryAnswer::Free,
+        state,
     }
 }
 
@@ -499,63 +626,64 @@ fn inspect_blocking(
 ) -> Vec<ArtifactCandidate> {
     let root = match root_of(workspace) {
         Rooted::Ready(root) => root,
-        Rooted::Gone => return all_of(rules, Form::Absent),
+        Rooted::Gone => return all_of(rules, DirState::Absent),
         Rooted::Unusable(refusal) => {
             tracing::warn!(%refusal, "a workspace cannot be looked at for cleaning");
-            return all_of(rules, Form::Unreadable);
+            return all_of(rules, DirState::Unreadable);
         }
     };
     let here = match place_path(&root, place) {
         Ok(PlaceAt::At(here)) => here,
-        Ok(PlaceAt::Gone) => return all_of(rules, Form::Absent),
+        Ok(PlaceAt::Gone) => return all_of(rules, DirState::Absent),
         Err(refusal) => {
             tracing::warn!(%refusal, "a place of a workspace cannot be looked at for cleaning");
-            return all_of(rules, Form::Unreadable);
+            return all_of(rules, DirState::Unreadable);
         }
     };
     let Some(names) = file_names(&here) else {
-        return all_of(rules, Form::Unreadable);
+        return all_of(rules, DirState::Unreadable);
     };
     let boundaries = resolve_boundaries(boundaries);
     rules
         .iter()
         .map(|(recipe, rule)| {
             let path = here.join(rule.dir().as_str());
-            let form = form_of(&root, &path);
-            let marker = if rule
-                .beside()
-                .iter()
-                .any(|pattern| names.iter().any(|name| matches(pattern, name)))
-            {
-                MarkerState::Found
-            } else {
-                MarkerState::Missing
-            };
-            let tag = match (rule.cachedir_tag(), form) {
-                (true, Form::Plain) => tag_of(&path),
-                _ => tag_not_read(rule, form),
-            };
-            let boundary = match form {
-                Form::Plain => boundary_for_output(&path, &boundaries),
-                Form::Redirected | Form::Elsewhere | Form::Absent | Form::Unreadable => {
-                    BoundaryAnswer::Free
+            let state = match form_of(&root, &path) {
+                Form::Plain => {
+                    let marker = if rule
+                        .beside()
+                        .iter()
+                        .any(|pattern| names.iter().any(|name| matches(pattern, name)))
+                    {
+                        MarkerState::Found
+                    } else {
+                        MarkerState::Missing
+                    };
+                    let tag = if rule.cachedir_tag() {
+                        tag_of(&path)
+                    } else {
+                        TagState::NotAsked
+                    };
+                    DirState::Plain(PlainDir {
+                        marker,
+                        tag,
+                        boundary: boundary_for_output(&path, &boundaries),
+                    })
                 }
+                Form::Redirected => DirState::Redirected,
+                Form::Elsewhere => DirState::Elsewhere,
+                Form::Absent => DirState::Absent,
+                Form::Unreadable => DirState::Unreadable,
             };
-            ArtifactCandidate {
-                rule: (recipe.clone(), rule.dir().clone()),
-                marker,
-                form,
-                tag,
-                boundary,
-            }
+            blind(recipe, rule, state)
         })
         .collect()
 }
 
-fn all_of(rules: &[(RecipeName, ArtifactRule)], form: Form) -> Vec<ArtifactCandidate> {
+fn all_of(rules: &[(RecipeName, ArtifactRule)], state: DirState) -> Vec<ArtifactCandidate> {
     rules
         .iter()
-        .map(|(recipe, rule)| blind(recipe, rule, form))
+        .map(|(recipe, rule)| blind(recipe, rule, state))
         .collect()
 }
 
@@ -582,7 +710,7 @@ fn places_blocking(
         .chain(
             recipes
                 .iter()
-                .flat_map(|recipe| &recipe.rules)
+                .flat_map(|recipe| recipe.rules())
                 .map(|rule| rule.dir().as_str()),
         )
         .collect();
@@ -831,7 +959,33 @@ impl Cleaner for FsCleaner {
             Ok(candidates) => candidates,
             Err(error) => {
                 tracing::warn!(%error, "looking at a workspace did not finish");
-                all_of(rules, Form::Unreadable)
+                all_of(rules, DirState::Unreadable)
+            }
+        }
+    }
+
+    async fn holds_boundary(
+        &self,
+        workspace: &WorkspaceKey,
+        place: &PlaceDir,
+        boundaries: &Boundaries,
+        outputs: &[ArtifactDir],
+    ) -> BoundaryAnswer {
+        let (key, place, bounded, outputs) = (
+            workspace.clone(),
+            place.clone(),
+            boundaries.clone(),
+            outputs.to_vec(),
+        );
+        let looked = tokio::task::spawn_blocking(move || {
+            holds_boundary_blocking(&key, &place, &bounded, &outputs)
+        })
+        .await;
+        match looked {
+            Ok(answer) => answer,
+            Err(error) => {
+                tracing::warn!(%error, "looking for a boundary did not finish");
+                BoundaryAnswer::Unreadable
             }
         }
     }
