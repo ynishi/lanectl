@@ -10,6 +10,7 @@ use lanectl_core::domain::time::{Span, Timestamp};
 
 use super::clock::ManualClock;
 use super::ids::FixedIds;
+use super::probe::ScriptedProbe;
 use super::process::ScriptedProcessTable;
 use super::runner::ScriptedRunner;
 use super::signals::ScriptedSignals;
@@ -25,6 +26,7 @@ pub type TestApp = App<
     ScriptedRunner,
     ScriptedSignals,
     ScriptedWorkspaces,
+    ScriptedProbe,
 >;
 
 /// When the fake clock starts.
@@ -83,6 +85,8 @@ pub struct Harness {
     pub signals: ScriptedSignals,
     /// The workspace inspector, shared with every process of the test.
     pub workspaces: ScriptedWorkspaces,
+    /// The probe of this process.
+    pub probe: ScriptedProbe,
     settings: Settings,
 }
 
@@ -130,6 +134,7 @@ impl Harness {
         processes.set_current(pid, EARLIER);
         let runner = ScriptedRunner::new(clock.clone());
         let signals = ScriptedSignals::new(clock.clone());
+        let probe = ScriptedProbe::default();
         let ports = Ports {
             store: store.clone(),
             clock: clock.clone(),
@@ -138,6 +143,7 @@ impl Harness {
             runner: runner.clone(),
             signals: signals.clone(),
             workspaces: workspaces.clone(),
+            probe: probe.clone(),
         };
         Self {
             app: App::new(ports, settings.clone()),
@@ -148,6 +154,7 @@ impl Harness {
             runner,
             signals,
             workspaces,
+            probe,
             settings,
         }
     }

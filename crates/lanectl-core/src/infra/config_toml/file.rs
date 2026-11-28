@@ -7,6 +7,10 @@
 //! # Invariants
 //!
 //! - The DTOs refuse a key they do not have, so a misspelt key is an error.
+//! - The three resources of `[health]` have a DTO of their own each, and so do
+//!   their `on_alert` entries: what the disk may do on an alert is read by the
+//!   disk's entry type alone, and the entries of memory and swap read only
+//!   `command`. A `do` that an entry does not know is refused naming its key.
 //! - The format is the one in [`config_toml`](super)'s module doc; only the
 //!   shape is read here.
 //!
@@ -16,19 +20,23 @@
 //! (with its line), or the key whose value has the wrong shape.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
 use super::values::{self, ValueError};
 use super::{ConfigOrigin, ConfigReadError};
-use crate::app::settings::key::{self, DefaultsKey, GuardKey, TimingKey};
+use crate::app::settings::key::{
+    self, DefaultsKey, GuardKey, HealthKey, RuleField, TimingKey, health_rule,
+};
 use crate::app::settings::{
-    PartialGuard, PartialLane, PartialRecipe, PartialSettings, PartialTiming,
+    PartialDisk, PartialGuard, PartialHealth, PartialLane, PartialMemory, PartialRecipe,
+    PartialSettings, PartialSwap, PartialTiming,
 };
 use crate::domain::guard::ProcessPattern;
+use crate::domain::health::{Bytes, DiskReaction, GaugeKind};
 use crate::domain::ids::{EnvName, LaneName, RecipeName, ResourceClass};
-use crate::domain::job::Priority;
+use crate::domain::job::{CommandLine, Priority};
 use crate::domain::time::Span;
 
 #[derive(Debug, Default, Deserialize)]
@@ -44,6 +52,73 @@ struct FileDto {
     recipes: BTreeMap<String, RecipeDto>,
     #[serde(default)]
     guard: GuardDto,
+    #[serde(default)]
+    health: HealthDto,
+}
+
+/// A size as the file writes it: a whole number of bytes, or text with a unit.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+enum SizeDto {
+    Bytes(u64),
+    Text(String),
+}
+
+/// One entry of the `on_alert` list of memory or swap. The only `do` they
+/// have is `command`. It is a type of its own, apart from the disk's, so that
+/// what only the disk may do is written in one place.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CommandActionDto {
+    #[serde(rename = "do")]
+    action: String,
+    argv: Option<Vec<String>>,
+}
+
+/// One entry of the `on_alert` list of the disk.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DiskActionDto {
+    #[serde(rename = "do")]
+    action: String,
+    argv: Option<Vec<String>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DiskDto {
+    path: Option<String>,
+    below: Option<SizeDto>,
+    recover_above: Option<SizeDto>,
+    hold: Option<Seconds>,
+    on_alert: Option<Vec<DiskActionDto>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MemoryDto {
+    below: Option<SizeDto>,
+    recover_above: Option<SizeDto>,
+    hold: Option<Seconds>,
+    on_alert: Option<Vec<CommandActionDto>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SwapDto {
+    above: Option<SizeDto>,
+    recover_below: Option<SizeDto>,
+    hold: Option<Seconds>,
+    on_alert: Option<Vec<CommandActionDto>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HealthDto {
+    repeat_after: Option<Seconds>,
+    disk: Option<DiskDto>,
+    memory: Option<MemoryDto>,
+    swap: Option<SwapDto>,
 }
 
 /// A process pattern as the file writes it. A missing list is empty, so a
@@ -94,6 +169,7 @@ struct TimingDto {
     store_busy_timeout: Option<Seconds>,
     daemon_tick: Option<Seconds>,
     guard_tick: Option<Seconds>,
+    probe_timeout: Option<Seconds>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -141,6 +217,109 @@ fn layer(dto: FileDto) -> Result<PartialSettings, ValueError> {
         timing: timing(dto.timing)?,
         recipes: recipes(dto.recipes)?,
         guard: guard(dto.guard)?,
+        health: health(dto.health)?,
+    })
+}
+
+/// A size of the rule at `key`, from the number or the text the file wrote.
+fn size(key: &str, dto: Option<SizeDto>) -> Result<Option<Bytes>, ValueError> {
+    dto.map(|dto| match dto {
+        SizeDto::Bytes(count) => Ok(Bytes::new(count)),
+        SizeDto::Text(text) => values::size(key, &text),
+    })
+    .transpose()
+}
+
+/// The commands of an `on_alert` list of memory or swap. `key` is the key of
+/// the list; each entry is named by its position when it is refused.
+fn commands(
+    key: &str,
+    entries: Option<Vec<CommandActionDto>>,
+) -> Result<Option<Vec<CommandLine>>, ValueError> {
+    entries
+        .map(|entries| {
+            entries
+                .into_iter()
+                .enumerate()
+                .map(|(at, entry)| {
+                    let entry_key = format!("{key}[{at}]");
+                    match entry.action.as_str() {
+                        COMMAND => values::command(&entry_key, entry.argv),
+                        other => Err(values::unknown_reaction(&entry_key, other)),
+                    }
+                })
+                .collect()
+        })
+        .transpose()
+}
+
+/// What an alert of the disk does, from its `on_alert` list.
+fn reactions(
+    key: &str,
+    entries: Option<Vec<DiskActionDto>>,
+) -> Result<Option<Vec<DiskReaction>>, ValueError> {
+    entries
+        .map(|entries| {
+            entries
+                .into_iter()
+                .enumerate()
+                .map(|(at, entry)| {
+                    let entry_key = format!("{key}[{at}]");
+                    match entry.action.as_str() {
+                        COMMAND => {
+                            values::command(&entry_key, entry.argv).map(DiskReaction::Command)
+                        }
+                        other => Err(values::unknown_reaction(&entry_key, other)),
+                    }
+                })
+                .collect()
+        })
+        .transpose()
+}
+
+/// The `do` that runs a command.
+const COMMAND: &str = "command";
+
+fn disk(dto: DiskDto) -> Result<PartialDisk, ValueError> {
+    let kind = GaugeKind::DiskFree;
+    let key = |field| health_rule(kind, field);
+    Ok(PartialDisk {
+        path: dto.path.map(PathBuf::from),
+        below: size(&key(RuleField::Enter), dto.below)?,
+        recover_above: size(&key(RuleField::Leave), dto.recover_above)?,
+        hold: span(&key(RuleField::Hold), dto.hold)?,
+        on_alert: reactions(&key(RuleField::OnAlert), dto.on_alert)?,
+    })
+}
+
+fn memory(dto: MemoryDto) -> Result<PartialMemory, ValueError> {
+    let kind = GaugeKind::MemoryAvailable;
+    let key = |field| health_rule(kind, field);
+    Ok(PartialMemory {
+        below: size(&key(RuleField::Enter), dto.below)?,
+        recover_above: size(&key(RuleField::Leave), dto.recover_above)?,
+        hold: span(&key(RuleField::Hold), dto.hold)?,
+        on_alert: commands(&key(RuleField::OnAlert), dto.on_alert)?,
+    })
+}
+
+fn swap(dto: SwapDto) -> Result<PartialSwap, ValueError> {
+    let kind = GaugeKind::SwapUsed;
+    let key = |field| health_rule(kind, field);
+    Ok(PartialSwap {
+        above: size(&key(RuleField::Enter), dto.above)?,
+        recover_below: size(&key(RuleField::Leave), dto.recover_below)?,
+        hold: span(&key(RuleField::Hold), dto.hold)?,
+        on_alert: commands(&key(RuleField::OnAlert), dto.on_alert)?,
+    })
+}
+
+fn health(dto: HealthDto) -> Result<PartialHealth, ValueError> {
+    Ok(PartialHealth {
+        repeat_after: span(HealthKey::RepeatAfter.key(), dto.repeat_after)?,
+        disk: dto.disk.map(disk).transpose()?,
+        memory: dto.memory.map(memory).transpose()?,
+        swap: dto.swap.map(swap).transpose()?,
     })
 }
 
@@ -196,6 +375,7 @@ fn timing(dto: TimingDto) -> Result<PartialTiming, ValueError> {
         (TimingKey::StoreBusyTimeout, dto.store_busy_timeout),
         (TimingKey::DaemonTick, dto.daemon_tick),
         (TimingKey::GuardTick, dto.guard_tick),
+        (TimingKey::ProbeTimeout, dto.probe_timeout),
     ];
     for (key, seconds) in written {
         *key.slot(&mut timing) = span(key.key(), seconds)?;

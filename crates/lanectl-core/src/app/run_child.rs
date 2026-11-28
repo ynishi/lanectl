@@ -32,7 +32,8 @@
 //! - A signal is forwarded to the child's process group once; a second one, or
 //!   the end of the grace period, kills it. The grace deadline is a
 //!   [`Timestamp`] made when the first signal arrived, so it does not move when
-//!   another branch of the `select!` wins.
+//!   another branch of the `select!` wins. How a child is stopped is the
+//!   `stop_child` module's, which the daemon's reactions use as well.
 //! - A failing heartbeat write is a warning and is tried again at the next
 //!   interval; the child goes on, and its end is still recorded. A lease that
 //!   has already ended stops the heartbeats, because there is nothing left to
@@ -48,21 +49,11 @@ use super::ports::{
 };
 use super::report::{RunReport, Untracked};
 use super::run::Launch;
+use super::stop_child::Grace;
 use crate::domain::ids::LeaseId;
 use crate::domain::job::{ChildExit, RunOutcome, Signal};
 use crate::domain::queue::HeartbeatDecision;
 use crate::domain::time::{Span, Timestamp};
-
-/// What the signals of the run so far have done to the child.
-#[derive(Debug, Clone, Copy)]
-enum Grace {
-    /// No signal was forwarded.
-    Idle,
-    /// A signal was forwarded; the child is killed at `kill_at`.
-    Forwarded { kill_at: Timestamp },
-    /// The child was sent SIGKILL.
-    Killed,
-}
 
 /// The state of the loop that watches the child.
 #[derive(Debug)]
@@ -76,19 +67,15 @@ struct Supervision {
 impl Supervision {
     /// The time left until something is due, from `now`.
     fn nap(&self, now: Timestamp) -> Span {
-        let wake = match self.grace {
-            Grace::Forwarded { kill_at } => self.beat_at.min(kill_at),
-            Grace::Idle | Grace::Killed => self.beat_at,
+        let wake = match self.grace.kill_at() {
+            Some(kill_at) => self.beat_at.min(kill_at),
+            None => self.beat_at,
         };
         wake.since(now)
     }
-
-    fn kill_due(&self, now: Timestamp) -> bool {
-        matches!(self.grace, Grace::Forwarded { kill_at } if now >= kill_at)
-    }
 }
 
-impl<S, C, I, P, R, G, W> App<S, C, I, P, R, G, W>
+impl<S, C, I, P, R, G, W, H> App<S, C, I, P, R, G, W, H>
 where
     S: Store,
     C: Clock,
@@ -162,12 +149,6 @@ where
         RunReport::ChildUntracked(why)
     }
 
-    fn kill_quietly(&self, child: &R::Child) {
-        if let Err(error) = child.kill() {
-            tracing::warn!(?error, "the child could not be killed");
-        }
-    }
-
     /// Watches the child until it ends, renewing the lease and passing signals
     /// on.
     async fn supervise(&self, child: &R::Child, lease: LeaseId) -> Result<ChildExit, RunnerError> {
@@ -193,10 +174,7 @@ where
     /// Kills the child when its grace period is over, and renews the lease when
     /// the interval is.
     async fn act_on_due(&self, state: &mut Supervision, child: &R::Child) {
-        if state.kill_due(self.ports.clock.now()) {
-            self.kill_quietly(child);
-            state.grace = Grace::Killed;
-        }
+        state.grace = self.kill_when_due(state.grace, child);
         if self.ports.clock.now() >= state.beat_at {
             if state.renewing {
                 state.renewing = self.heartbeat_while_running(state.lease).await;
@@ -228,27 +206,6 @@ where
     /// The first signal is passed on and starts the grace period; the second
     /// kills the child.
     fn forward(&self, state: &mut Supervision, child: &R::Child, signal: Signal) {
-        match state.grace {
-            Grace::Idle => {
-                if let Err(error) = child.signal(signal) {
-                    tracing::warn!(
-                        ?error,
-                        ?signal,
-                        "the signal could not be passed to the child"
-                    );
-                }
-                let kill_at = self
-                    .ports
-                    .clock
-                    .now()
-                    .saturating_add(self.settings.timing().signal_grace());
-                state.grace = Grace::Forwarded { kill_at };
-            }
-            Grace::Forwarded { .. } => {
-                self.kill_quietly(child);
-                state.grace = Grace::Killed;
-            }
-            Grace::Killed => {}
-        }
+        state.grace = self.pass_on(state.grace, child, signal);
     }
 }

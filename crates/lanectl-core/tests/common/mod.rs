@@ -9,6 +9,8 @@
 //!   FixedIds            ids that count up
 //!   ScriptedProcessTable  answers set by the test, with a listing and where processes work;
 //!                         observations and the listing can be held at a gate
+//!   ScriptedProbe       readings of disk, memory and swap set by the test, failures, and a count of
+//!                         what was read
 //!   ScriptedRunner      children that end as scripted; records signals and kills
 //!   ScriptedSignals     signals delivered now or at a time on the clock
 //!   ScriptedWorkspaces  one fixed workspace
@@ -19,6 +21,7 @@ pub mod clock;
 pub mod harness;
 pub mod ids;
 pub mod listing;
+pub mod probe;
 pub mod process;
 pub mod runner;
 pub mod signals;

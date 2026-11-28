@@ -18,11 +18,15 @@
 //!
 //! The daemon reads the same store on two cadences: a short one for the guard
 //! (process table against leases), and a long one for lease liveness, resource
-//! probes and artifact cleanup. [`App::daemon`] runs both as two loops of one
-//! process. At every `timing.daemon_tick` it frees the slots of holders that
-//! are gone, with the same reclaim a command runs; at every `timing.guard_tick`
-//! the guard ([`App::guard_tick`]) reads the process table, records the
-//! builds that no lease covers and counts the builds below each lease.
+//! probes and artifact cleanup. [`App::daemon`] runs both as loops of one
+//! process, with a third that runs what an alert asks for. At every
+//! `timing.daemon_tick` it frees the slots of holders that are gone, with the
+//! same reclaim a command runs, and then checks the resources the settings
+//! name ([`App::health_tick`]); at every `timing.guard_tick` the guard
+//! ([`App::guard_tick`]) reads the process table, records the builds that no
+//! lease covers and counts the builds below each lease. The commands an alert
+//! asks for run in the reaction loop, one order at a time, so a command that
+//! runs long delays neither check.
 //!
 //! # Use cases
 //!
@@ -36,8 +40,10 @@
 //!   heartbeat  say that the holder of a lease is alive                   ──> HeartbeatDecision
 //!   status     lanes, leases about to be reclaimed, the line, the daemon ──> StatusReport
 //!   daemon     run until a signal; free the slots of holders that are gone,
-//!              record the builds outside a lease                         ──> DaemonEnd
+//!              record the builds outside a lease, watch the resources
+//!              and run what their alerts ask for                         ──> DaemonEnd
 //!   guard_tick one round of the guard (the daemon's short loop)          ──> ()
+//!   health_tick one round of the health check (part of the slow loop)    ──> [ReactionOrder]
 //!   config_show  the effective settings and their layers                 ──> [ConfigLine]
 //!
 //!   shared:    reclaim (read ─> observe ─> write)      waiting (enter the line, poll, stop)
@@ -53,17 +59,17 @@
 //!   `heartbeat`) first reclaims the slots and places of owners that are gone,
 //!   with the same [`Queue::reap`](crate::domain::queue::Queue::reap) that
 //!   `status` shows.
-//! - Time, ids, processes, signals and sleeping come only from ports.
-//!   `tokio::select!`, `tokio::join!` and the channels of `tokio::sync`
-//!   (`watch`, `mpsc`) are the pieces of the runtime used here; no task is
-//!   spawned.
+//! - Time, ids, processes, resource readings, signals and sleeping come only
+//!   from ports. `tokio::select!`, `tokio::join!` and the channels of
+//!   `tokio::sync` (`watch`, `mpsc`) are the pieces of the runtime used here;
+//!   no task is spawned.
 //! - The result of the work is an `Ok` report; an `Err` is lanectl's own
 //!   failure ([`RunError`] and the other errors).
 //!
 //! # Errors
 //!
 //! One enum per use case ([`RunError`], [`AcquireError`], [`ReleaseError`],
-//! [`HeartbeatError`], [`StatusError`], [`DaemonError`], [`GuardError`]), keeping the failure of the port or the
+//! [`HeartbeatError`], [`StatusError`], [`DaemonError`], [`GuardError`], [`HealthError`]), keeping the failure of the port or the
 //! domain value that caused it as its source. A warning that a store failure did
 //! not stop a command is logged through `tracing`, never swallowed.
 
@@ -73,9 +79,12 @@ mod context;
 mod daemon;
 mod error;
 mod guard;
+mod health;
+mod health_status;
 mod heartbeat;
 mod own;
 pub mod ports;
+mod reaction;
 mod reclaim;
 mod release;
 mod report;
@@ -85,6 +94,7 @@ mod run_records;
 pub mod settings;
 mod signal_number;
 mod status;
+mod stop_child;
 mod waiting;
 
 pub use acquire::{AcquireHolder, AcquireRequest, WaitMode};
@@ -92,9 +102,11 @@ pub use config_show::{ConfigLine, config_show};
 pub use context::{App, Ports};
 pub use daemon::DaemonEnd;
 pub use error::{
-    AcquireError, DaemonError, GuardError, HeartbeatError, ReleaseError, RunError, StatusError,
+    AcquireError, DaemonError, GuardError, HealthError, HeartbeatError, ReleaseError, RunError,
+    StatusError,
 };
 pub use guard::KEPT_CLEARED_SIGHTINGS;
+pub use health_status::{HealthStatus, WatchedStatus};
 pub use report::{AcquireReport, RunReport, Untracked, WaitEnd, WaiterGone};
 pub use run::RunRequest;
 pub use settings::{Layer, Settings, SourcedSettings};

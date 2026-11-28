@@ -1,0 +1,168 @@
+//! A probe whose readings a test sets, and that records what it was asked.
+//!
+//! A reading stays what the test set until the test sets another, so a test
+//! moves a resource by setting it and then moving the clock. A kind the test
+//! did not script fails when it is read, as a machine that would not say; a
+//! kind that was scripted to fail does too, and one that was scripted to hang
+//! never returns (its future stays pending until it is dropped). Every read,
+//! successful or not, is counted, so a test can say that a resource nobody
+//! watches was never read.
+
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use lanectl_core::app::ports::{Probe, ProbeError};
+use lanectl_core::domain::health::{Bytes, GaugeKind, Reading, VolumeName};
+
+/// What the probe answers for one kind.
+#[derive(Clone)]
+enum Answer {
+    /// Nothing was scripted: the read fails.
+    Unscripted,
+    /// The read gives this many bytes (and, for the disk, this volume).
+    Reads { volume: String, bytes: u64 },
+    /// The read fails.
+    Fails,
+    /// The read never returns, as a mount that does not answer.
+    Hangs,
+}
+
+struct State {
+    disk: Answer,
+    memory: Answer,
+    swap: Answer,
+    calls: Vec<GaugeKind>,
+    disk_paths: Vec<PathBuf>,
+}
+
+/// The probe the use cases run on in a test.
+#[derive(Clone)]
+pub struct ScriptedProbe(Arc<Mutex<State>>);
+
+impl Default for ScriptedProbe {
+    fn default() -> Self {
+        Self(Arc::new(Mutex::new(State {
+            disk: Answer::Unscripted,
+            memory: Answer::Unscripted,
+            swap: Answer::Unscripted,
+            calls: Vec::new(),
+            disk_paths: Vec::new(),
+        })))
+    }
+}
+
+impl ScriptedProbe {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.0.lock().unwrap()
+    }
+
+    /// The disk reads as `free` bytes free on the volume `/`, from now on.
+    pub fn set_disk_free(&self, free: u64) {
+        self.state().disk = Answer::Reads {
+            volume: "/".to_owned(),
+            bytes: free,
+        };
+    }
+
+    /// The memory reads as `bytes` available, from now on.
+    pub fn set_memory_available(&self, bytes: u64) {
+        self.state().memory = Answer::Reads {
+            volume: String::new(),
+            bytes,
+        };
+    }
+
+    /// The swap reads as `bytes` in use, from now on.
+    pub fn set_swap_used(&self, bytes: u64) {
+        self.state().swap = Answer::Reads {
+            volume: String::new(),
+            bytes,
+        };
+    }
+
+    /// Reading `kind` fails, from now on.
+    pub fn fail(&self, kind: GaugeKind) {
+        let mut state = self.state();
+        match kind {
+            GaugeKind::DiskFree => state.disk = Answer::Fails,
+            GaugeKind::MemoryAvailable => state.memory = Answer::Fails,
+            GaugeKind::SwapUsed => state.swap = Answer::Fails,
+        }
+    }
+
+    /// Reading `kind` never returns, from now on: the future stays pending
+    /// until it is dropped.
+    pub fn hang(&self, kind: GaugeKind) {
+        let mut state = self.state();
+        match kind {
+            GaugeKind::DiskFree => state.disk = Answer::Hangs,
+            GaugeKind::MemoryAvailable => state.memory = Answer::Hangs,
+            GaugeKind::SwapUsed => state.swap = Answer::Hangs,
+        }
+    }
+
+    /// The kind of every read asked for so far, in order.
+    pub fn calls(&self) -> Vec<GaugeKind> {
+        self.state().calls.clone()
+    }
+
+    /// The path of every disk read asked for so far, in order.
+    pub fn disk_paths(&self) -> Vec<PathBuf> {
+        self.state().disk_paths.clone()
+    }
+}
+
+fn failure() -> Box<dyn std::error::Error + Send + Sync> {
+    "planted by the test".into()
+}
+
+/// The future of a read: ready with `result`, or never ready when it hangs.
+async fn answer(result: Option<Result<Reading, ProbeError>>) -> Result<Reading, ProbeError> {
+    match result {
+        Some(result) => result,
+        None => std::future::pending().await,
+    }
+}
+
+impl Probe for ScriptedProbe {
+    fn disk_free(&self, path: &Path) -> impl Future<Output = Result<Reading, ProbeError>> + Send {
+        let mut state = self.state();
+        state.calls.push(GaugeKind::DiskFree);
+        state.disk_paths.push(path.to_path_buf());
+        let result = match &state.disk {
+            Answer::Reads { volume, bytes } => Some(Ok(Reading::DiskFree {
+                volume: VolumeName::new(volume.clone()).unwrap(),
+                free: Bytes::new(*bytes),
+            })),
+            Answer::Unscripted | Answer::Fails => Some(Err(ProbeError::Disk {
+                path: path.to_path_buf(),
+                source: failure(),
+            })),
+            Answer::Hangs => None,
+        };
+        answer(result)
+    }
+
+    fn memory_available(&self) -> impl Future<Output = Result<Reading, ProbeError>> + Send {
+        let mut state = self.state();
+        state.calls.push(GaugeKind::MemoryAvailable);
+        let result = match &state.memory {
+            Answer::Reads { bytes, .. } => Some(Ok(Reading::MemoryAvailable(Bytes::new(*bytes)))),
+            Answer::Unscripted | Answer::Fails => Some(Err(ProbeError::Memory(failure()))),
+            Answer::Hangs => None,
+        };
+        answer(result)
+    }
+
+    fn swap_used(&self) -> impl Future<Output = Result<Reading, ProbeError>> + Send {
+        let mut state = self.state();
+        state.calls.push(GaugeKind::SwapUsed);
+        let result = match &state.swap {
+            Answer::Reads { bytes, .. } => Some(Ok(Reading::SwapUsed(Bytes::new(*bytes)))),
+            Answer::Unscripted | Answer::Fails => Some(Err(ProbeError::Swap(failure()))),
+            Answer::Hangs => None,
+        };
+        answer(result)
+    }
+}

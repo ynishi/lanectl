@@ -7,23 +7,27 @@
 //! environment reader and the error that points at it.
 //!
 //! ```text
-//!   TimingKey / DefaultsKey / GuardKey ──key()──> "timing.poll_interval", "defaults.class", "guard.mode"
+//!   TimingKey / DefaultsKey / GuardKey / HealthKey ──key()──> "timing.poll_interval", "defaults.class", "guard.mode"
 //!        │                                       │
 //!        │                                       └─> the LANECTL_* variable (derived by the environment reader)
 //!        └─ of / slot ──> the field of PartialTiming and Timing it names
 //!   lane / recipe ... ──format──> "lanes.<name>.capacity.<class>", "recipes.<name>.env.<VAR>"
+//!   health_rule(kind, field) ──> "health.disk.below", "health.swap.recover_below", "health.memory.on_alert"
 //! ```
 //!
 //! # Invariants
 //!
 //! - A key has no other spelling in the crate: the places that need one call
-//!   [`TimingKey::key`], [`DefaultsKey::key`], [`GuardKey::key`] or a builder
-//!   of this module.
+//!   [`TimingKey::key`], [`DefaultsKey::key`], [`GuardKey::key`],
+//!   [`HealthKey::key`] or a builder of this module. The rules of the health
+//!   check have structure and are set in the settings file only; the one
+//!   scalar under `health` can also be set by the environment.
 //! - [`TimingKey::ALL`] lists every field of [`Timing`] once, in field order.
 
 use core::fmt::Display;
 
 use super::timing::{PartialTiming, Timing};
+use crate::domain::health::GaugeKind;
 use crate::domain::time::Span;
 
 /// A key under `timing`: one length of time.
@@ -47,11 +51,13 @@ pub enum TimingKey {
     DaemonTick,
     /// See [`Timing::guard_tick`].
     GuardTick,
+    /// See [`Timing::probe_timeout`].
+    ProbeTimeout,
 }
 
 impl TimingKey {
     /// Every timing key, in the order of the fields of [`Timing`].
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::HeartbeatInterval,
         Self::HeartbeatWithin,
         Self::PollInterval,
@@ -61,6 +67,7 @@ impl TimingKey {
         Self::StoreBusyTimeout,
         Self::DaemonTick,
         Self::GuardTick,
+        Self::ProbeTimeout,
     ];
 
     /// The key as the user sees it, such as `timing.heartbeat_interval`.
@@ -75,6 +82,7 @@ impl TimingKey {
             Self::StoreBusyTimeout => "timing.store_busy_timeout",
             Self::DaemonTick => "timing.daemon_tick",
             Self::GuardTick => "timing.guard_tick",
+            Self::ProbeTimeout => "timing.probe_timeout",
         }
     }
 
@@ -90,6 +98,7 @@ impl TimingKey {
             Self::StoreBusyTimeout => timing.store_busy_timeout,
             Self::DaemonTick => timing.daemon_tick,
             Self::GuardTick => timing.guard_tick,
+            Self::ProbeTimeout => timing.probe_timeout,
         }
     }
 
@@ -105,6 +114,7 @@ impl TimingKey {
             Self::StoreBusyTimeout => &mut timing.store_busy_timeout,
             Self::DaemonTick => &mut timing.daemon_tick,
             Self::GuardTick => &mut timing.guard_tick,
+            Self::ProbeTimeout => &mut timing.probe_timeout,
         }
     }
 
@@ -120,6 +130,7 @@ impl TimingKey {
             Self::StoreBusyTimeout => timing.store_busy_timeout,
             Self::DaemonTick => timing.daemon_tick,
             Self::GuardTick => timing.guard_tick,
+            Self::ProbeTimeout => timing.probe_timeout,
         }
     }
 
@@ -135,6 +146,7 @@ impl TimingKey {
             Self::StoreBusyTimeout => &mut timing.store_busy_timeout,
             Self::DaemonTick => &mut timing.daemon_tick,
             Self::GuardTick => &mut timing.guard_tick,
+            Self::ProbeTimeout => &mut timing.probe_timeout,
         }
     }
 }
@@ -171,6 +183,67 @@ impl GuardKey {
             Self::ExemptAncestors => false,
         }
     }
+}
+
+/// A key directly under `health` that holds one scalar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HealthKey {
+    /// How long a shortage that goes on is reported again.
+    RepeatAfter,
+}
+
+impl HealthKey {
+    /// Every key directly under `health`.
+    pub const ALL: [Self; 1] = [Self::RepeatAfter];
+
+    /// The key as the user sees it, such as `health.repeat_after`.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::RepeatAfter => "health.repeat_after",
+        }
+    }
+}
+
+/// A field of the rule of one resource, under `health.<disk|memory|swap>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleField {
+    /// The path whose volume is watched (the disk only).
+    Path,
+    /// The limit a reading must pass to be short.
+    Enter,
+    /// The limit a reading must pass to be recovered.
+    Leave,
+    /// How long a shortage must last before it is reported.
+    Hold,
+    /// What an alert does.
+    OnAlert,
+}
+
+impl RuleField {
+    /// The field's name for `kind`. The limits are named for the way their
+    /// resource is short: `below` and `recover_above` for what runs out (disk,
+    /// memory), `above` and `recover_below` for what fills (swap).
+    pub const fn name(self, kind: GaugeKind) -> &'static str {
+        match (self, kind) {
+            (Self::Path, _) => "path",
+            (Self::Hold, _) => "hold",
+            (Self::OnAlert, _) => "on_alert",
+            (Self::Enter, GaugeKind::DiskFree | GaugeKind::MemoryAvailable) => "below",
+            (Self::Enter, GaugeKind::SwapUsed) => "above",
+            (Self::Leave, GaugeKind::DiskFree | GaugeKind::MemoryAvailable) => "recover_above",
+            (Self::Leave, GaugeKind::SwapUsed) => "recover_below",
+        }
+    }
+}
+
+/// The key of the table of a resource's rule, such as `health.disk`.
+pub fn health_table(kind: GaugeKind) -> String {
+    format!("health.{}", kind.name())
+}
+
+/// The key of one field of a resource's rule, such as `health.swap.above`.
+pub fn health_rule(kind: GaugeKind, field: RuleField) -> String {
+    format!("{}.{}", health_table(kind), field.name(kind))
 }
 
 /// A key under `defaults`: what a job gets when nothing else says.

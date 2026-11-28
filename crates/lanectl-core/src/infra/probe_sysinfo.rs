@@ -1,0 +1,395 @@
+//! The probe port over `sysinfo`.
+//!
+//! ```text
+//!   disk_free(path)        spawn_blocking ──> canonicalize(path) ──> the listed volume whose mount point
+//!                          holds it (the longest, by path components) ──> available_space()
+//!                          ──> Reading::DiskFree { volume: mount point, free }
+//!   memory_available()     spawn_blocking ──> System::new + refresh_memory(ram) ──> available_memory()
+//!   swap_used()            spawn_blocking ──> System::new + refresh_memory(swap) ──> used_swap()
+//!        each: a fresh read, nothing kept         failure ──> ProbeError (with the cause)
+//!
+//!   each kind has a flag "a read is on its thread":
+//!        flag set? ──> ProbeError "the previous read has not returned", no thread started
+//!        else      ──> set it, spawn_blocking(work); the thread clears it when `work` returns
+//!                      (or panics, or is never run)
+//! ```
+//!
+//! # Invariants
+//!
+//! - Reading blocks, so every read runs on tokio's blocking pool and the async
+//!   side only awaits it. Each call reads afresh; keeping a `System` or a disk
+//!   list between calls would make this adapter stateful. The only thing it
+//!   keeps is whether a read of each kind is still on its thread.
+//! - A read that does not return (the disk list stats every mount, and a mount
+//!   that does not answer blocks it for good) holds one thread, and no more: a
+//!   caller that gave up on the future and calls again while that thread is
+//!   still in the read gets an error, and no second thread is started. So a
+//!   dead mount costs one blocked thread and a failed read per round, never a
+//!   thread per round.
+//! - The flag is cleared by the thread that did the read, when it is done, and
+//!   not by the future that awaited it, so dropping the future does not free
+//!   the kind while its thread still reads.
+//! - The volume of a path is the listed mount point that is the longest
+//!   prefix of the canonical path, compared by path components, so `/a/b` is
+//!   not on a volume mounted at `/a/bc`. A path that does not exist, or that
+//!   no listed volume holds, is an error, not a guess.
+//! - The reading is `available_space`, the space the user lanectl runs as
+//!   may use, and not the free space of the whole volume.
+//! - A read that gives no total is an error. `sysinfo` leaves a value at zero
+//!   when the platform would not say, and a disk that reports no capacity or a
+//!   machine that reports no memory is a read that failed, not a shortage.
+//!   (Swap in use is zero on a machine with no swap, so no total is asked of
+//!   it.)
+//! - The name of a disk reading's volume is its mount point as the platform
+//!   lists it.
+//!
+//! # Errors
+//!
+//! [`ProbeError::Disk`]: the path cannot be resolved, the platform has no disk
+//! list, no volume holds the path, the volume reports no capacity, the previous
+//! read of the disk has not returned, or the blocking task failed.
+//! [`ProbeError::Memory`] and [`ProbeError::Swap`]: the platform cannot say,
+//! reports no total memory, the previous read has not returned, or the blocking
+//! task failed. A read that has not returned is a machine problem (a mount that
+//! does not answer); the adapter cannot end it, and tries again once it has
+//! returned.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use sysinfo::{DiskRefreshKind, Disks, MemoryRefreshKind, System};
+use thiserror::Error;
+
+use crate::app::ports::{Probe, ProbeError, SourceError};
+use crate::domain::health::{Bytes, Reading, VolumeName};
+use crate::domain::ids::InvalidName;
+
+/// Whether a read of one kind is still on its thread.
+#[derive(Debug, Clone, Default)]
+struct InFlight(Arc<AtomicBool>);
+
+/// Reads the disk, memory and swap of the machine lanectl runs on. Clones
+/// share what each kind has in flight.
+#[derive(Debug, Clone, Default)]
+pub struct SysinfoProbe {
+    disk: InFlight,
+    memory: InFlight,
+    swap: InFlight,
+}
+
+/// Why a disk could not be read.
+#[derive(Debug, Error)]
+enum DiskFailure {
+    #[error("the path could not be resolved")]
+    Resolve(#[source] io::Error),
+    #[error("the volumes could not be listed")]
+    List(#[source] sysinfo::Error),
+    #[error("no listed volume holds {}", .0.display())]
+    NoVolume(PathBuf),
+    #[error("the volume at {} reports no capacity", .0.display())]
+    NoCapacity(PathBuf),
+    #[error("the mount point is not usable as a name")]
+    Name(#[source] InvalidName),
+}
+
+/// Why memory could not be read.
+#[derive(Debug, Error)]
+enum MemoryFailure {
+    #[error("the memory of the machine could not be read")]
+    System(#[source] sysinfo::Error),
+    #[error("the machine reports no memory")]
+    NoTotal,
+}
+
+/// The blocking task did not return a result.
+#[derive(Debug, Error)]
+#[error("the blocking read did not finish")]
+struct TaskFailed(#[source] tokio::task::JoinError);
+
+/// A read of this kind was started earlier and its thread has not returned.
+#[derive(Debug, Error)]
+#[error("the previous read has not returned yet, so no new one was started")]
+struct StillReading;
+
+/// Clears an [`InFlight`] flag when dropped: when the read returns, when it
+/// panics, and when the pool drops the work without running it.
+struct Clear(Arc<AtomicBool>);
+
+impl Drop for Clear {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+/// The listed mount point that holds `canonical`: the longest one, by path
+/// components. The disks are given as (mount point, capacity, available).
+fn holder<'a>(
+    disks: &'a [(PathBuf, u64, u64)],
+    canonical: &Path,
+) -> Option<&'a (PathBuf, u64, u64)> {
+    disks
+        .iter()
+        .filter(|(mount, _, _)| canonical.starts_with(mount))
+        .max_by_key(|(mount, _, _)| mount.components().count())
+}
+
+/// Reads the free space of the volume that holds `path`. Blocks.
+fn read_disk(path: &Path) -> Result<Reading, DiskFailure> {
+    // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in disk_free)"
+    let canonical = std::fs::canonicalize(path).map_err(DiskFailure::Resolve)?;
+    let list = Disks::new_with_refreshed_list_specifics(DiskRefreshKind::nothing().with_storage())
+        .map_err(DiskFailure::List)?;
+    let disks: Vec<(PathBuf, u64, u64)> = list
+        .iter()
+        .map(|disk| {
+            (
+                disk.mount_point().to_path_buf(),
+                disk.total_space(),
+                disk.available_space(),
+            )
+        })
+        .collect();
+    let (mount, total, available) =
+        holder(&disks, &canonical).ok_or_else(|| DiskFailure::NoVolume(canonical.clone()))?;
+    if *total == 0 {
+        return Err(DiskFailure::NoCapacity(mount.clone()));
+    }
+    let volume =
+        VolumeName::new(mount.to_string_lossy().into_owned()).map_err(DiskFailure::Name)?;
+    Ok(Reading::DiskFree {
+        volume,
+        free: Bytes::new(*available),
+    })
+}
+
+/// Reads the memory available to programs. Blocks.
+fn read_memory() -> Result<Reading, MemoryFailure> {
+    let mut system = System::new().map_err(MemoryFailure::System)?;
+    system.refresh_memory_specifics(MemoryRefreshKind::nothing().with_ram());
+    if system.total_memory() == 0 {
+        return Err(MemoryFailure::NoTotal);
+    }
+    Ok(Reading::MemoryAvailable(Bytes::new(
+        system.available_memory(),
+    )))
+}
+
+/// Reads the swap in use. Blocks.
+fn read_swap() -> Result<Reading, MemoryFailure> {
+    let mut system = System::new().map_err(MemoryFailure::System)?;
+    system.refresh_memory_specifics(MemoryRefreshKind::nothing().with_swap());
+    Ok(Reading::SwapUsed(Bytes::new(system.used_swap())))
+}
+
+/// Runs a blocking read on the blocking pool, unless the previous read that
+/// `in_flight` stands for is still on its thread: then it is an error and no
+/// thread is started. The flag is set before the thread is asked for and
+/// cleared by the thread, so the future being dropped leaves it set until the
+/// read is really over.
+async fn blocking<T, E>(
+    in_flight: &InFlight,
+    work: impl FnOnce() -> Result<T, E> + Send + 'static,
+) -> Result<T, SourceError>
+where
+    T: Send + 'static,
+    E: std::error::Error + Send + Sync + 'static,
+{
+    if in_flight.0.swap(true, Ordering::AcqRel) {
+        return Err(Box::new(StillReading));
+    }
+    let clear = Clear(Arc::clone(&in_flight.0));
+    let task = tokio::task::spawn_blocking(move || {
+        let _clear = clear;
+        work()
+    });
+    match task.await {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(error)) => Err(Box::new(error)),
+        Err(error) => Err(Box::new(TaskFailed(error))),
+    }
+}
+
+impl Probe for SysinfoProbe {
+    async fn disk_free(&self, path: &Path) -> Result<Reading, ProbeError> {
+        let at = path.to_path_buf();
+        blocking(&self.disk, move || read_disk(&at))
+            .await
+            .map_err(|source| ProbeError::Disk {
+                path: path.to_path_buf(),
+                source,
+            })
+    }
+
+    async fn memory_available(&self) -> Result<Reading, ProbeError> {
+        blocking(&self.memory, read_memory)
+            .await
+            .map_err(ProbeError::Memory)
+    }
+
+    async fn swap_used(&self) -> Result<Reading, ProbeError> {
+        blocking(&self.swap, read_swap)
+            .await
+            .map_err(ProbeError::Swap)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn disk(mount: &str, total: u64, available: u64) -> (PathBuf, u64, u64) {
+        (PathBuf::from(mount), total, available)
+    }
+
+    #[test]
+    fn the_longest_mount_point_that_holds_the_path_is_its_volume() {
+        let disks = [
+            disk("/", 100, 50),
+            disk("/System/Volumes/Data", 100, 40),
+            disk("/mnt/big", 100, 30),
+        ];
+        let found = |path: &str| holder(&disks, Path::new(path)).map(|(mount, _, _)| mount.clone());
+        assert_eq!(found("/Users/me"), Some(PathBuf::from("/")));
+        assert_eq!(
+            found("/System/Volumes/Data/Users"),
+            Some(PathBuf::from("/System/Volumes/Data"))
+        );
+        assert_eq!(found("/mnt/big/a/b"), Some(PathBuf::from("/mnt/big")));
+        assert_eq!(found("/mnt/big"), Some(PathBuf::from("/mnt/big")));
+    }
+
+    #[test]
+    fn a_mount_point_is_compared_by_components_and_not_by_text() {
+        let disks = [disk("/a/bc", 100, 50)];
+        assert!(holder(&disks, Path::new("/a/b")).is_none());
+        assert!(holder(&disks, Path::new("/a/bcd")).is_none());
+        assert!(holder(&disks, Path::new("/a/bc/d")).is_some());
+    }
+
+    #[tokio::test]
+    async fn the_root_volume_can_be_read_and_has_a_name() {
+        let reading = SysinfoProbe::default()
+            .disk_free(Path::new("/"))
+            .await
+            .unwrap();
+        let Reading::DiskFree { volume, free } = reading else {
+            panic!("a disk reading was expected");
+        };
+        assert!(!volume.as_str().is_empty());
+        assert!(
+            free.get() > 0,
+            "a machine that runs this test has free space"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_path_that_does_not_exist_is_an_error_and_not_a_reading() {
+        let error = SysinfoProbe::default()
+            .disk_free(Path::new("/definitely/not/a/path/for/lanectl"))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, ProbeError::Disk { .. }), "{error:?}");
+        assert!(std::error::Error::source(&error).is_some());
+    }
+
+    #[tokio::test]
+    async fn memory_and_swap_read_as_their_own_kinds() {
+        let probe = SysinfoProbe::default();
+        let memory = probe.memory_available().await.unwrap();
+        assert!(matches!(memory, Reading::MemoryAvailable(bytes) if bytes.get() > 0));
+        let swap = probe.swap_used().await.unwrap();
+        assert!(matches!(swap, Reading::SwapUsed(_)));
+    }
+
+    fn is_set(in_flight: &InFlight) -> bool {
+        in_flight.0.load(Ordering::Acquire)
+    }
+
+    #[tokio::test]
+    async fn a_read_that_has_not_returned_is_not_started_again_and_the_kind_is_free_after_it() {
+        let in_flight = InFlight::default();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let first = tokio::spawn({
+            let in_flight = in_flight.clone();
+            async move {
+                blocking(&in_flight, move || {
+                    let _ = held.recv();
+                    Ok::<u8, io::Error>(1)
+                })
+                .await
+            }
+        });
+        while !is_set(&in_flight) {
+            tokio::task::yield_now().await;
+        }
+
+        let started = Arc::new(AtomicBool::new(false));
+        let second = blocking(&in_flight, {
+            let started = Arc::clone(&started);
+            move || {
+                started.store(true, Ordering::Release);
+                Ok::<u8, io::Error>(2)
+            }
+        })
+        .await;
+
+        let error = second.unwrap_err();
+        assert!(error.to_string().contains("has not returned"), "{error}");
+        assert!(
+            !started.load(Ordering::Acquire),
+            "no second read was started"
+        );
+        assert!(is_set(&in_flight), "the first read still holds the kind");
+
+        release.send(()).unwrap();
+        assert_eq!(first.await.unwrap().unwrap(), 1);
+        assert!(
+            !is_set(&in_flight),
+            "the thread cleared it when it was done"
+        );
+        let third = blocking(&in_flight, || Ok::<u8, io::Error>(3)).await;
+        assert_eq!(third.unwrap(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_read_whose_future_was_dropped_keeps_its_kind_until_the_thread_returns() {
+        let in_flight = InFlight::default();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let abandoned = tokio::spawn({
+            let in_flight = in_flight.clone();
+            async move {
+                blocking(&in_flight, move || {
+                    let _ = held.recv();
+                    Ok::<u8, io::Error>(1)
+                })
+                .await
+            }
+        });
+        while !is_set(&in_flight) {
+            tokio::task::yield_now().await;
+        }
+        abandoned.abort();
+        let _ = abandoned.await;
+        assert!(is_set(&in_flight), "the thread still reads");
+
+        release.send(()).unwrap();
+        while is_set(&in_flight) {
+            tokio::task::yield_now().await;
+        }
+        let after = blocking(&in_flight, || Ok::<u8, io::Error>(2)).await;
+        assert_eq!(after.unwrap(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_read_that_panics_does_not_keep_its_kind_for_good() {
+        let in_flight = InFlight::default();
+        let panicked = blocking(&in_flight, || -> Result<u8, io::Error> {
+            panic!("planted by the test")
+        })
+        .await;
+        assert!(panicked.is_err());
+        assert!(!is_set(&in_flight));
+    }
+}

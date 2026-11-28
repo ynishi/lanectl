@@ -8,7 +8,12 @@
 //! ```text
 //!   DaemonStarted ──> (rounds, each moving DaemonBeat::beat_at) ──> DaemonStopped
 //!                      │ the guard, when a sighting changes
-//!                      └──> StraySeen (flagged) ... StrayCleared (ended, with the reason)
+//!                      ├──> StraySeen (flagged) ... StrayCleared (ended, with the reason)
+//!                      │ the health check, when a resource's state changes
+//!                      ├──> GaugeAlert (first or repeated) ... GaugeRecovered
+//!                      ├──> ProbeFailing ... ProbeBack
+//!                      │ the reaction loop, for each order it takes
+//!                      └──> ReactionRan (a command, and how it ended) | ReactionSkipped (and why)
 //!
 //!   DaemonBeat { holder, started_at, beat_at }
 //!        │
@@ -32,7 +37,9 @@
 use std::collections::HashMap;
 
 use super::guard::SightingEnd;
+use super::health::{GaugeKind, Reading, SkipReason};
 use super::ids::{OwnerName, RecipeName};
+use super::job::{CommandLine, RunOutcome};
 use super::owner::{Evidence, Owner, OwnerObservation, OwnerState, ProcessIdentity};
 use super::time::Timestamp;
 
@@ -69,6 +76,62 @@ pub enum WatchEvent {
         /// Why it ended.
         reason: SightingEnd,
     },
+    /// A resource has been short for its holding time, or still is at the
+    /// repeat interval.
+    GaugeAlert {
+        /// When the reading was taken.
+        at: Timestamp,
+        /// Which resource.
+        kind: GaugeKind,
+        /// What was read.
+        reading: Reading,
+        /// Whether this repeats an alert already recorded for the same
+        /// shortage.
+        repeat: bool,
+    },
+    /// A resource that was alerting is past its leaving limit.
+    GaugeRecovered {
+        /// When the reading was taken.
+        at: Timestamp,
+        /// Which resource.
+        kind: GaugeKind,
+        /// What was read.
+        reading: Reading,
+    },
+    /// A resource could not be read for its holding time.
+    ProbeFailing {
+        /// When the failing was reported.
+        at: Timestamp,
+        /// Which resource.
+        kind: GaugeKind,
+    },
+    /// A resource whose failing was reported could be read again.
+    ProbeBack {
+        /// When it was read.
+        at: Timestamp,
+        /// Which resource.
+        kind: GaugeKind,
+    },
+    /// A command an alert asked for was run.
+    ReactionRan {
+        /// When it ended, or when it could not be started.
+        at: Timestamp,
+        /// The resource whose alert asked for it.
+        kind: GaugeKind,
+        /// The command.
+        command: CommandLine,
+        /// How it ended, or that it was never started.
+        outcome: RunOutcome,
+    },
+    /// An order that an alert made was not run.
+    ReactionSkipped {
+        /// When it was left out.
+        at: Timestamp,
+        /// The resource whose alert made the order.
+        kind: GaugeKind,
+        /// Why.
+        reason: SkipReason,
+    },
 }
 
 impl WatchEvent {
@@ -78,7 +141,13 @@ impl WatchEvent {
             Self::DaemonStarted { at }
             | Self::DaemonStopped { at }
             | Self::StraySeen { at, .. }
-            | Self::StrayCleared { at, .. } => *at,
+            | Self::StrayCleared { at, .. }
+            | Self::GaugeAlert { at, .. }
+            | Self::GaugeRecovered { at, .. }
+            | Self::ProbeFailing { at, .. }
+            | Self::ProbeBack { at, .. }
+            | Self::ReactionRan { at, .. }
+            | Self::ReactionSkipped { at, .. } => *at,
         }
     }
 }
@@ -172,6 +241,8 @@ impl DaemonBeat {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::health::Bytes;
+    use crate::domain::job::ChildExit;
     use crate::domain::testkit::{at, name, pid};
 
     fn beat() -> DaemonBeat {
@@ -198,6 +269,42 @@ mod tests {
             reason: SightingEnd::ExitedItself,
         };
         assert_eq!(cleared.at(), at(4));
+        let reading = Reading::MemoryAvailable(Bytes::new(1));
+        let events = [
+            WatchEvent::GaugeAlert {
+                at: at(5),
+                kind: GaugeKind::MemoryAvailable,
+                reading: reading.clone(),
+                repeat: false,
+            },
+            WatchEvent::GaugeRecovered {
+                at: at(6),
+                kind: GaugeKind::MemoryAvailable,
+                reading,
+            },
+            WatchEvent::ProbeFailing {
+                at: at(7),
+                kind: GaugeKind::SwapUsed,
+            },
+            WatchEvent::ProbeBack {
+                at: at(8),
+                kind: GaugeKind::SwapUsed,
+            },
+            WatchEvent::ReactionRan {
+                at: at(9),
+                kind: GaugeKind::DiskFree,
+                command: CommandLine::new("true", Vec::new()),
+                outcome: RunOutcome::Completed(ChildExit::Exited(0)),
+            },
+            WatchEvent::ReactionSkipped {
+                at: at(10),
+                kind: GaugeKind::DiskFree,
+                reason: SkipReason::Busy,
+            },
+        ];
+        for (event, secs) in events.iter().zip(5..) {
+            assert_eq!(event.at(), at(secs));
+        }
     }
 
     #[test]

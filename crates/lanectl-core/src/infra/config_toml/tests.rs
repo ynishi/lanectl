@@ -81,6 +81,7 @@ fn expected_full() -> PartialSettings {
             store_busy_timeout: Some(Span::from_micros(50_000)),
             daemon_tick: None,
             guard_tick: None,
+            probe_timeout: None,
         },
         ..PartialSettings::default()
     };

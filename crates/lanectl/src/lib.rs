@@ -37,6 +37,11 @@
 //!   a lease: a build is outside a lease when it is neither a process of a
 //!   lease's holder nor below one, and, for a lease whose holder has no process,
 //!   does not run in that lease's workspace.
+//! - **Health check**: the daemon's reading of the disk, the memory and the
+//!   swap, for the resources the settings have a rule for. A rule has a limit
+//!   to enter a shortage, a limit to leave it and a time the shortage must
+//!   last; a shortage that has lasted is an alert, and the rule may list
+//!   commands to run at an alert.
 //!
 //! # Map
 //!
@@ -129,7 +134,14 @@
 //! stored then is left over from before. When the daemon is not running, the
 //! builds listed are from its last round, and the line says so (`guard: shadow,
 //! 1 build outside a lease as of the daemon's last round (the daemon is not
-//! running)`). It writes nothing.
+//! running)`). The last block is the health check's: `health: nothing watched`
+//! when the settings have no rule, otherwise `health:` and one line for each
+//! watched resource (`  disk /: ok`, `  disk /: short since .. (alerting)`,
+//! `  memory: short since .. (not yet reported)`, `  swap: cannot be read since
+//! ..`, or `not read yet` until a read of it has worked, which stays so while
+//! its reads fail: `  disk /: not read yet (cannot be read since ..)`); with
+//! the daemon not running, the header says the lines are as of its last round
+//! (unless the daemon has read nothing yet). It writes nothing.
 //!
 //! **`daemon`** runs in the foreground until it gets SIGINT, SIGTERM or SIGHUP,
 //! and then exits 0. It does not put itself in the background: it is meant to be
@@ -155,6 +167,35 @@
 //! recorded again as cleared when it ends or a lease covers it. In the mode
 //! `shadow`, the default, this is all the guard does: nothing is signalled or
 //! stopped. `guard.mode = "off"` turns it off. `status` shows what it recorded.
+//!
+//! In its long round, the daemon also checks the resources of the machine, but
+//! only those the settings file has a rule for: `[health.disk]` (the free space
+//! of the volume that holds a path), `[health.memory]` (the memory available to
+//! programs) and `[health.swap]` (the swap in use). With no rule written, which
+//! is the default, nothing is read. A rule gives two limits and a holding time:
+//! a resource that is past the first limit for the whole of `hold` is recorded
+//! as an alert, the alert is recorded again every `health.repeat_after` while
+//! the shortage lasts, and a reading past the second limit records the
+//! recovery once. A reading between the two limits changes nothing, so a
+//! resource that hovers near the line does not alert and recover over and over.
+//! A resource that cannot be read is recorded as such, once, and its state is
+//! left as it was; a read that takes longer than `timing.probe_timeout` (10
+//! seconds unless set) is given up and counts as a read that cannot be done, so
+//! a disk that does not answer holds up neither the other resources nor the
+//! daemon's other work, and a resource that keeps failing is warned about once
+//! on stderr. A state belongs to the rule it was recorded under: when the
+//! `path` of the disk rule is changed the disk starts again as not read, and
+//! the state of a resource whose rule is removed is dropped. A rule's
+//! `on_alert` lists commands (`{ do = "command", argv =
+//! [".."] }`) that run at each alert, as the user the daemon runs as, in the
+//! directory it was started in, one command after the other. They run in a loop
+//! of their own, so a slow command delays neither the guard nor the next check;
+//! one alert's commands run at a time, and an alert that comes while another's
+//! commands still run is recorded as skipped and not run later, so no command
+//! answers a shortage that is over. When the daemon is stopped, a command that
+//! is running is sent SIGTERM and killed after `timing.signal_grace`, and the
+//! commands of the same alert that have not started are not run. The settings
+//! are described in [`infra::config_toml`].
 //!
 //! ```text
 //! lanectl daemon
@@ -196,7 +237,7 @@
 //! {"outcome":"busy","ahead":0,"reason":{"kind":"no_free_slot","holders":["agent-1"]}}
 //! {"outcome":"ran","child":{"state":"exited","code":7}}
 //! {"outcome":"cancelled","reason":{"kind":"timeout"}}
-//! {"outcome":"status","lanes":[],"expiring":[],"waiting":[],"daemon":{"state":"never_ran"},"guard":{"mode":"shadow","current":false,"strays":[],"recently_cleared":[],"loads":[]}}
+//! {"outcome":"status","lanes":[],"expiring":[],"waiting":[],"daemon":{"state":"never_ran"},"guard":{"mode":"shadow","current":false,"strays":[],"recently_cleared":[],"loads":[]},"health":{"current":false,"watched":[]}}
 //! {"outcome":"daemon_already_running","state_dir":"/var/lib/example/lanectl"}
 //! ```
 //!
@@ -208,7 +249,14 @@
 //! when the mode is `off`), the last ended ones in
 //! `recently_cleared` (newest first, each with an `end`: why it ended) and, in
 //! `loads`, the counts of each lease that has any. A build there
-//! has its `pid`, `program`, `args`, `recipe` and `outside_since_micros`.
+//! has its `pid`, `program`, `args`, `recipe` and `outside_since_micros`. Its
+//! `health` object has `current` (`false` when the daemon is not running, so
+//! the states are from its last round) and `watched`, one entry for each
+//! resource with a rule: its `kind` (`disk`, `memory` or `swap`), the `path`
+//! for the disk, its `state` (`not_read` until a read of it has worked, `ok`,
+//! `pending` for a shortage not yet reported, or `alerting`), `since_micros`
+//! for `pending` and `alerting` only, and a `probe` whose `state` is `readable`
+//! or `failing` (with `since_micros`).
 //!
 //! For `run`, the JSON follows the command's own output as the last line.
 //! Times in it are microseconds since the Unix epoch, in fields ending in
@@ -274,6 +322,15 @@
 //! kept, never what is run. A lane that sends work off the machine (a CI
 //! runner, a managed environment) is off until the user turns that lane on.
 //!
+//! The commands a rule lists in `on_alert` run as the user the daemon runs as.
+//! They come only from the user's own settings file, which lanectl finds by
+//! `LANECTL_CONFIG` or the user's configuration directory, and never from a
+//! repository: a file in the current directory or in a workspace is not read,
+//! and no environment variable and no command line argument can add one, so
+//! whoever writes a repository cannot make the daemon run anything. The
+//! settings file is as trusted as the user's shell profile: whoever can write
+//! it can run commands as the user.
+//!
 //! # Compatibility
 //!
 //! Before 1.0, a minor version may change the command line, the configuration
@@ -298,6 +355,17 @@
 //! - The daemon is not kept running by lanectl: the service manager of the
 //!   platform starts it and restarts it. A daemon that was killed leaves its last
 //!   record in the store, and `status` shows it as not running.
+//! - The health check reads a resource only when a rule is written for it, and
+//!   an alert only records and runs the commands the rule lists. It stops no
+//!   build and removes no file. The disk is read as the space available to the
+//!   user on the volume that holds the rule's `path`; a path on no volume the
+//!   platform lists is read as a failure and not as a shortage. A read of the
+//!   disk that does not return (a mount that does not answer) is given up after
+//!   `timing.probe_timeout`, but its thread cannot be stopped: it is left, no
+//!   second read of that resource is started while it lasts (those rounds fail
+//!   at once), and the `daemon` command does not wait for it when it ends. A command of
+//!   `on_alert` that is still running when the daemon is killed (SIGKILL) is
+//!   not stopped by lanectl, and its output goes where the daemon's does.
 //! - The guard only records. It stops no process. It sees only the processes of the user it runs as, and a process whose
 //!   command or start time the platform does not give is not judged. A heavy
 //!   build is found by the program name and the arguments of its recipe's

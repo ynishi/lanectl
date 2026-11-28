@@ -8,7 +8,6 @@
 //!
 //! ```text
 //!   stage   port             used by
-//!   2       Probe            the health check: resource readings
 //!   3       Cleaner          cleanup of a workspace's artifacts
 //!   later   HarnessEvents    sessions and workspaces a harness reports
 //!   later   Notifier         a notice that a lease was held past its limit
@@ -30,13 +29,6 @@ use std::future::Future;
 use super::SourceError;
 use crate::domain::ids::{LaneName, OwnerName, WorkspaceKey};
 use crate::domain::job::{ChildExit, CommandLine};
-
-/// Reads how loaded the machine is. Used by the health check of the second
-/// stage.
-pub trait Probe: Send + Sync {
-    /// The free disk space, in bytes, where lanectl keeps its data.
-    fn free_disk_bytes(&self) -> impl Future<Output = Result<u64, SourceError>> + Send;
-}
 
 /// Removes the artifacts of a workspace nobody claims. Used by the cleanup of
 /// the third stage.

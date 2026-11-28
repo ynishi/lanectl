@@ -1,7 +1,7 @@
 //! Values for the unit tests of the command, made through the domain's public
 //! transitions so that no test builds a decision by hand.
 
-use lanectl::app::{DaemonStatus, GuardStatus, LaneStatus, LoadStatus, StatusReport};
+use lanectl::app::{DaemonStatus, GuardStatus, HealthStatus, LaneStatus, LoadStatus, StatusReport};
 use lanectl::domain::guard::{
     CommandSummary, GuardMode, LeaseLoad, Sighting, SightingEnd, SightingState, Subject,
 };
@@ -98,6 +98,7 @@ pub fn status_holding(lease: ActiveLease) -> StatusReport {
         waiting: Vec::new(),
         daemon: DaemonStatus::NeverRan,
         guard: quiet_guard(),
+        health: nothing_watched(),
     }
 }
 
@@ -109,6 +110,15 @@ pub fn empty_status() -> StatusReport {
         waiting: Vec::new(),
         daemon: DaemonStatus::NeverRan,
         guard: quiet_guard(),
+        health: nothing_watched(),
+    }
+}
+
+/// A health check that watches nothing.
+pub fn nothing_watched() -> HealthStatus {
+    HealthStatus {
+        current: true,
+        watched: Vec::new(),
     }
 }
 

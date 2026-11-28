@@ -47,6 +47,14 @@
 //! - The recipes' `heavy` and `daemons` lists and `guard.exempt_ancestors`
 //!   are replaced as a whole by the layer that writes them, never merged
 //!   pattern by pattern.
+//! - Nothing is watched by default. The health check reads a resource only
+//!   when a layer wrote its table (`health.disk`, `health.memory`,
+//!   `health.swap`), and `health.repeat_after` is 15 minutes unless written.
+//!   A rule needs its two limits (and the disk its absolute `path`); its
+//!   holding time is 60 s unless written and may be zero; its leaving limit
+//!   is on the healthy side of its entering limit, or at it; its `on_alert`
+//!   replaces as a whole and is empty unless written (the alert is then only
+//!   recorded). `health.repeat_after` is longer than zero.
 //!
 //! # Errors
 //!
@@ -55,6 +63,7 @@
 
 mod entries;
 mod error;
+mod health;
 pub mod key;
 mod layered;
 mod partial;
@@ -62,7 +71,11 @@ mod timing;
 
 pub use entries::{ConfigValue, SettingEntry};
 pub use error::SettingsError;
-pub use partial::{PartialGuard, PartialLane, PartialRecipe, PartialSettings};
+pub use health::{DiskWatch, HealthSettings, Watch};
+pub use partial::{
+    PartialDisk, PartialGuard, PartialHealth, PartialLane, PartialMemory, PartialRecipe,
+    PartialSettings, PartialSwap,
+};
 pub use timing::{PartialTiming, Timing};
 
 use crate::domain::guard::{GuardMode, GuardPolicy, ProcessPattern};
@@ -149,6 +162,7 @@ pub struct Settings {
     timing: Timing,
     recipes: Recipes,
     guard: GuardSettings,
+    health: HealthSettings,
 }
 
 impl Settings {
@@ -180,6 +194,11 @@ impl Settings {
     /// How the guard behaves.
     pub fn guard(&self) -> &GuardSettings {
         &self.guard
+    }
+
+    /// The resources the health check watches, and what it does about them.
+    pub fn health(&self) -> &HealthSettings {
+        &self.health
     }
 }
 

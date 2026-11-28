@@ -51,6 +51,7 @@ fn migrations() -> Migrations<'static> {
         M::up(include_str!("migrations/0001_initial.sql")),
         M::up(include_str!("migrations/0002_watch.sql")),
         M::up(include_str!("migrations/0003_guard.sql")),
+        M::up(include_str!("migrations/0004_health.sql")),
     ])
 }
 

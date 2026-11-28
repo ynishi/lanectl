@@ -158,7 +158,7 @@ impl Reclaim {
     }
 }
 
-impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W> App<S, C, I, P, R, G, W> {
+impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H> App<S, C, I, P, R, G, W, H> {
     /// Steps 1 and 2: reads the processes that matter and observes them.
     pub(super) async fn reclaimed(&self) -> Result<Reclaim, StoreError> {
         Ok(self.observed(false).await?.0)

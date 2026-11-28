@@ -14,11 +14,13 @@
 //!   layer that wins is reported next to each value.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use super::timing::PartialTiming;
 use crate::domain::guard::{GuardMode, ProcessPattern};
+use crate::domain::health::{Bytes, DiskReaction};
 use crate::domain::ids::{EnvName, LaneName, RecipeName, ResourceClass};
-use crate::domain::job::Priority;
+use crate::domain::job::{CommandLine, Priority};
 use crate::domain::lane::LaneKind;
 use crate::domain::time::Span;
 
@@ -59,6 +61,62 @@ pub struct PartialGuard {
     pub exempt_ancestors: Option<Vec<ProcessPattern>>,
 }
 
+/// What one layer wrote about the disk rule.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PartialDisk {
+    /// The path whose volume is watched; it must be absolute.
+    pub path: Option<PathBuf>,
+    /// The free space below which the disk is short.
+    pub below: Option<Bytes>,
+    /// The free space above which the disk has recovered.
+    pub recover_above: Option<Bytes>,
+    /// How long the disk must be short before it is reported.
+    pub hold: Option<Span>,
+    /// What an alert does. Replaced as a whole.
+    pub on_alert: Option<Vec<DiskReaction>>,
+}
+
+/// What one layer wrote about the memory rule.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PartialMemory {
+    /// The available memory below which memory is short.
+    pub below: Option<Bytes>,
+    /// The available memory above which memory has recovered.
+    pub recover_above: Option<Bytes>,
+    /// How long memory must be short before it is reported.
+    pub hold: Option<Span>,
+    /// The commands an alert runs. Replaced as a whole.
+    pub on_alert: Option<Vec<CommandLine>>,
+}
+
+/// What one layer wrote about the swap rule.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PartialSwap {
+    /// The swap in use above which swap is short.
+    pub above: Option<Bytes>,
+    /// The swap in use below which swap has recovered.
+    pub recover_below: Option<Bytes>,
+    /// How long swap must be short before it is reported.
+    pub hold: Option<Span>,
+    /// The commands an alert runs. Replaced as a whole.
+    pub on_alert: Option<Vec<CommandLine>>,
+}
+
+/// What one layer wrote about the health check. A rule's table is `None`
+/// unless the layer wrote it, and a resource is watched only when some layer
+/// did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PartialHealth {
+    /// How long a shortage that goes on is reported again.
+    pub repeat_after: Option<Span>,
+    /// The disk rule.
+    pub disk: Option<PartialDisk>,
+    /// The memory rule.
+    pub memory: Option<PartialMemory>,
+    /// The swap rule.
+    pub swap: Option<PartialSwap>,
+}
+
 /// What one layer wrote.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PartialSettings {
@@ -74,4 +132,6 @@ pub struct PartialSettings {
     pub recipes: BTreeMap<RecipeName, PartialRecipe>,
     /// The guard.
     pub guard: PartialGuard,
+    /// The health check.
+    pub health: PartialHealth,
 }

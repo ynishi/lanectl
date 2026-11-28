@@ -16,6 +16,12 @@
 //! `guard.confirm_after` that a layer wrote and that is shorter than twice
 //! `timing.guard_tick`: lengthen it or shorten the tick. Left unwritten, it
 //! follows the tick and is never refused for that.
+//!
+//! For the health check, [`SettingsError::Invalid`] also covers a rule that
+//! lacks a key it needs (`health.disk.below`, `health.disk.recover_above`,
+//! `health.disk.path`, and the same under `memory` and `swap`), a disk `path`
+//! that is not absolute, a leaving limit on the wrong side of the entering one
+//! (the error names the leaving key), and a `health.repeat_after` of zero.
 
 use thiserror::Error;
 

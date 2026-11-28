@@ -31,7 +31,7 @@
 use std::path::Path;
 
 use lanectl::app::ports::{
-    Clock, IdSource, ProcessTable, Runner, Signals, Store, WorkspaceInspector,
+    Clock, IdSource, Probe, ProcessTable, Runner, Signals, Store, WorkspaceInspector,
 };
 use lanectl::app::settings::{Settings, SourcedSettings};
 use lanectl::app::{App, config_show};
@@ -72,15 +72,17 @@ fn show_config(sourced: &SourcedSettings, action: ConfigCommand) -> CliOutcome {
 
 /// Runs the daemon while holding the lock of the state directory. A lock that
 /// another daemon holds is an outcome, not a failure: nothing is started.
-async fn run_daemon<S, C, I, P, R, G, W>(
-    app: &App<S, C, I, P, R, G, W>,
+async fn run_daemon<S, C, I, P, R, G, W, H>(
+    app: &App<S, C, I, P, R, G, W, H>,
     state_dir: &Path,
 ) -> Result<DaemonOutcome, CliError>
 where
     S: Store,
     C: Clock,
     P: ProcessTable,
+    R: Runner,
     G: Signals,
+    H: Probe,
 {
     let lock = match instance_lock::acquire(state_dir).await {
         Ok(lock) => lock,
@@ -96,8 +98,8 @@ where
     Ok(DaemonOutcome::Ended(ended?))
 }
 
-async fn dispatch<S, C, I, P, R, G, W>(
-    app: &App<S, C, I, P, R, G, W>,
+async fn dispatch<S, C, I, P, R, G, W, H>(
+    app: &App<S, C, I, P, R, G, W, H>,
     sourced: &SourcedSettings,
     locations: &Locations,
     command: Command,
@@ -110,6 +112,7 @@ where
     R: Runner,
     G: Signals,
     W: WorkspaceInspector,
+    H: Probe,
 {
     Ok(match command {
         Command::Run(args) => {

@@ -15,6 +15,7 @@
 //!
 //!   the same read: recent_sightings(RECENTLY_CLEARED), lease_loads ──> GuardStatus
 //!                  (the flagged ones, the last ended ones, and the counts of the leases that survive)
+//!                  gauge_states ──> HealthStatus (the resources with a rule, and where each stands)
 //! ```
 //!
 //! # Invariants
@@ -44,11 +45,16 @@
 //!   call no stray is listed (the daemon ends them at its next round), and
 //!   [`GuardStatus::current`] is true only while the daemon runs, so a reader
 //!   can tell the strays of the last round of a daemon that has stopped.
+//! - The health part is decided the same way, by `HealthStatus::of`: only the
+//!   resources with a rule in the settings of this call are listed, a rule the
+//!   daemon has not read yet is "not read", and the states are current only
+//!   while the daemon runs.
 
 use std::collections::BTreeMap;
 
 use super::context::App;
 use super::error::StatusError;
+use super::health_status::HealthStatus;
 use super::ports::{Clock, ProcessTable, Store};
 use super::reclaim::Reclaim;
 use crate::domain::guard::{GuardMode, LeaseLoad, Sighting, Standing};
@@ -175,6 +181,8 @@ pub struct StatusReport {
     pub daemon: DaemonStatus,
     /// What the guard has seen.
     pub guard: GuardStatus,
+    /// The resources the health check watches.
+    pub health: HealthStatus,
 }
 
 impl GuardStatus {
@@ -232,6 +240,7 @@ impl StatusReport {
         reaped: Reaped,
         daemon: DaemonStatus,
         guard: GuardStatus,
+        health: HealthStatus,
     ) -> Self {
         let lanes = queue
             .lanes()
@@ -266,11 +275,12 @@ impl StatusReport {
             waiting,
             daemon,
             guard,
+            health,
         }
     }
 }
 
-impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W> App<S, C, I, P, R, G, W> {
+impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H> App<S, C, I, P, R, G, W, H> {
     /// Reports what each lane holds, what the next command will reclaim and
     /// who waits for what. Writes nothing.
     ///
@@ -281,6 +291,7 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W> App<S, C, I, P, R, G, W> {
         let (reclaim, beat) = self.reclaimed_with_beat().await?;
         let daemon = DaemonStatus::of(beat, &reclaim);
         let mode = self.settings.guard().mode();
+        let watched = self.settings.health().clone();
         let report = self
             .ports
             .store
@@ -288,8 +299,12 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W> App<S, C, I, P, R, G, W> {
                 let (queue, reaped) = reclaim.preview(tx)?;
                 let sightings = tx.recent_sightings(RECENTLY_CLEARED)?;
                 let counted = tx.lease_loads()?;
+                let records = tx.gauge_states()?;
                 let guard = GuardStatus::of(mode, &daemon, &queue, sightings, counted);
-                Ok(StatusReport::from_reaped(&queue, reaped, daemon, guard))
+                let health = HealthStatus::of(&watched, &daemon, &records);
+                Ok(StatusReport::from_reaped(
+                    &queue, reaped, daemon, guard, health,
+                ))
             })
             .await?;
         Ok(report)

@@ -6,7 +6,7 @@
 //!        default ──> file's value? ──> env's value? ──> args' value?   the last one found wins
 //!                                                                     and is returned with its Layer
 //!
-//!   merge_defaults / merge_timing / merge_lanes / merge_recipes
+//!   merge_defaults / merge_timing / merge_lanes / merge_recipes / merge_guard / merge_health
 //!        each picks every key it owns, checks the value, and adds one SettingEntry
 //! ```
 //!
@@ -19,6 +19,7 @@
 
 use std::collections::BTreeSet;
 
+use super::health::merge_health;
 use super::key::{self, DefaultsKey, GuardKey, TimingKey};
 use super::{
     ConfigValue, GuardSettings, Layer, PartialSettings, SettingEntry, Settings, SettingsError,
@@ -32,11 +33,15 @@ use crate::domain::recipe::{Recipe, Recipes};
 use crate::domain::time::Span;
 
 /// The layers above the defaults, weakest first.
-struct Stack<'a>([(Layer, &'a PartialSettings); 3]);
+pub(super) struct Stack<'a>([(Layer, &'a PartialSettings); 3]);
 
 impl Stack<'_> {
     /// The value of the last layer that wrote it, or `default`.
-    fn pick<T>(&self, default: T, get: impl Fn(&PartialSettings) -> Option<T>) -> Sourced<T> {
+    pub(super) fn pick<T>(
+        &self,
+        default: T,
+        get: impl Fn(&PartialSettings) -> Option<T>,
+    ) -> Sourced<T> {
         let start = Sourced {
             value: default,
             layer: Layer::Default,
@@ -53,7 +58,7 @@ impl Stack<'_> {
     }
 
     /// Like [`pick`](Self::pick) for a value that may be absent in every layer.
-    fn pick_opt<T>(
+    pub(super) fn pick_opt<T>(
         &self,
         default: Option<T>,
         get: impl Fn(&PartialSettings) -> Option<T>,
@@ -61,16 +66,16 @@ impl Stack<'_> {
         self.pick(default, |partial| get(partial).map(Some))
     }
 
-    fn partials(&self) -> impl Iterator<Item = &PartialSettings> {
+    pub(super) fn partials(&self) -> impl Iterator<Item = &PartialSettings> {
         self.0.iter().map(|(_, partial)| *partial)
     }
 }
 
-fn add(entries: &mut Vec<SettingEntry>, key: String, value: ConfigValue, layer: Layer) {
+pub(super) fn add(entries: &mut Vec<SettingEntry>, key: String, value: ConfigValue, layer: Layer) {
     entries.push(SettingEntry { key, value, layer });
 }
 
-fn invalid(key: String, reason: impl Into<String>) -> SettingsError {
+pub(super) fn invalid(key: String, reason: impl Into<String>) -> SettingsError {
     SettingsError::Invalid {
         key,
         reason: reason.into(),
@@ -114,6 +119,7 @@ impl Settings {
         let lanes = merge_lanes(&stack, &mut entries)?;
         let recipes = merge_recipes(&stack, &mut entries)?;
         let guard = merge_guard(&stack, &mut entries, &timing)?;
+        let health = merge_health(&stack, &mut entries)?;
         entries.sort_by(|a, b| a.key.cmp(&b.key));
         Ok(SourcedSettings {
             settings: Settings {
@@ -123,6 +129,7 @@ impl Settings {
                 timing,
                 recipes,
                 guard,
+                health,
             },
             entries,
         })

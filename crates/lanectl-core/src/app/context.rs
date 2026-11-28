@@ -5,11 +5,11 @@
 //! runner), because it is defined in an `impl` block that bounds just those.
 //!
 //! ```text
-//!   Ports { store, clock, ids, processes, runner, signals, workspaces }
+//!   Ports { store, clock, ids, processes, runner, signals, workspaces, probe }
 //!        │
 //!        ▼
 //!   App::new(ports, settings) ──> run  acquire  release  heartbeat
-//!                                 status  daemon
+//!                                 status  daemon  guard_tick  health_tick
 //!                                 (config_show takes settings alone)
 //! ```
 //!
@@ -23,7 +23,7 @@ use super::settings::Settings;
 
 /// One value of each port a use case may need.
 #[derive(Debug)]
-pub struct Ports<S, C, I, P, R, G, W> {
+pub struct Ports<S, C, I, P, R, G, W, H> {
     /// The durable record.
     pub store: S,
     /// Time and sleeping.
@@ -38,23 +38,25 @@ pub struct Ports<S, C, I, P, R, G, W> {
     pub signals: G,
     /// Locates workspaces.
     pub workspaces: W,
+    /// Reads disk, memory and swap.
+    pub probe: H,
 }
 
 /// The use cases, over a set of ports and the settings they run with.
 #[derive(Debug)]
-pub struct App<S, C, I, P, R, G, W> {
-    pub(super) ports: Ports<S, C, I, P, R, G, W>,
+pub struct App<S, C, I, P, R, G, W, H> {
+    pub(super) ports: Ports<S, C, I, P, R, G, W, H>,
     pub(super) settings: Settings,
 }
 
-impl<S, C, I, P, R, G, W> App<S, C, I, P, R, G, W> {
+impl<S, C, I, P, R, G, W, H> App<S, C, I, P, R, G, W, H> {
     /// An `App` that runs on `ports` with `settings`.
-    pub fn new(ports: Ports<S, C, I, P, R, G, W>, settings: Settings) -> Self {
+    pub fn new(ports: Ports<S, C, I, P, R, G, W, H>, settings: Settings) -> Self {
         Self { ports, settings }
     }
 
     /// The ports.
-    pub fn ports(&self) -> &Ports<S, C, I, P, R, G, W> {
+    pub fn ports(&self) -> &Ports<S, C, I, P, R, G, W, H> {
         &self.ports
     }
 

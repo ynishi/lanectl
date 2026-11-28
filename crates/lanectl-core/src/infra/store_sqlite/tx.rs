@@ -11,6 +11,7 @@
 //!   put_sighting / live_sightings / recent_sightings / delete_sighting ──mapper──> sightings
 //!   put_lease_load / lease_load / lease_loads ──mapper──> lease_loads
 //!   forget_cleared_sightings_beyond / forget_loads_of_inactive_leases ──DELETE──> sightings, lease_loads
+//!   put_gauge_state / gauge_states / delete_gauge_state ──mapper──> gauge_states (one row per resource)
 //! ```
 //!
 //! # Invariants
@@ -27,8 +28,9 @@
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Params};
 
 use super::beat_row::{self, BeatRow};
-use super::codes::{self, RowError};
+use super::codes::{self, RowError, Tag};
 use super::event_row::EventRow;
+use super::gauge_row::{self, GaugeRow};
 use super::job_row::{self, JobRow};
 use super::lease_row::{self, LeaseRow};
 use super::load_row::{self, LoadRow};
@@ -37,6 +39,7 @@ use super::watch_row::WatchRow;
 use crate::app::ports::{SourceError, StoreError, StoreTx};
 use crate::domain::event::Event;
 use crate::domain::guard::{LeaseLoad, Sighting, Standing};
+use crate::domain::health::{GaugeKind, GaugeRecord};
 use crate::domain::ids::{JobId, LeaseId, WorkspaceKey};
 use crate::domain::job::Job;
 use crate::domain::lease::Lease;
@@ -407,5 +410,53 @@ impl StoreTx for SqliteTx<'_> {
         rows.into_iter()
             .map(|row| row.into_load().map_err(corrupt))
             .collect()
+    }
+
+    fn gauge_states(&self) -> Result<Vec<GaugeRecord>, StoreError> {
+        let sql = format!("SELECT {} FROM gauge_states", gauge_row::COLUMNS);
+        let mut statement = self.conn.prepare(&sql).map_err(query)?;
+        let rows = statement
+            .query_map([], GaugeRow::from_row)
+            .map_err(query)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(query)?;
+        let mut records = rows
+            .into_iter()
+            .map(|row| row.into_record().map_err(corrupt))
+            .collect::<Result<Vec<_>, _>>()?;
+        // The order of the kinds is the domain's, not the table's.
+        records.sort_by_key(GaugeRecord::kind);
+        Ok(records)
+    }
+
+    fn put_gauge_state(&mut self, record: &GaugeRecord) -> Result<(), StoreError> {
+        let r = GaugeRow::from_record(record);
+        let sql = format!(
+            "INSERT OR REPLACE INTO gauge_states ({}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            gauge_row::COLUMNS
+        );
+        let mut statement = self.conn.prepare(&sql).map_err(query)?;
+        statement
+            .execute(rusqlite::params![
+                r.kind,
+                r.state,
+                r.since,
+                r.notified_at,
+                r.probe,
+                r.probe_since,
+                r.read_at,
+                r.subject,
+            ])
+            .map_err(query)?;
+        Ok(())
+    }
+
+    fn delete_gauge_state(&mut self, kind: GaugeKind) -> Result<(), StoreError> {
+        let mut statement = self
+            .conn
+            .prepare("DELETE FROM gauge_states WHERE kind = ?1")
+            .map_err(query)?;
+        statement.execute([kind.tag()]).map_err(query)?;
+        Ok(())
     }
 }

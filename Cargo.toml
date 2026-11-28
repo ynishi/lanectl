@@ -21,7 +21,7 @@ tokio = { version = "1.54", default-features = false, features = ["macros"] }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
 rusqlite_migration = { version = "2", default-features = false }
-sysinfo = { version = "0.40", default-features = false, features = ["system"] }
+sysinfo = { version = "0.40", default-features = false, features = ["system", "disk"] }
 nix = { version = "0.32", default-features = false, features = ["signal", "process"] }
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 serde = { version = "1", default-features = false, features = ["derive", "std"] }

@@ -2,7 +2,7 @@
 //!
 //! ```text
 //!   Environment ──layer──> LANECTL_DEFAULTS_* / LANECTL_TIMING_* / LANECTL_GUARD_MODE /
-//!                          LANECTL_GUARD_CONFIRM_AFTER ──values──> PartialSettings
+//!                          LANECTL_GUARD_CONFIRM_AFTER / LANECTL_HEALTH_REPEAT_AFTER ──values──> PartialSettings
 //!                └─ any other LANECTL_* ──> a warning, nothing set
 //! ```
 //!
@@ -26,7 +26,7 @@ use std::path::PathBuf;
 use super::values::{self, Problem, ValueError};
 use super::{ConfigOrigin, ConfigReadError, locations};
 use crate::app::settings::PartialSettings;
-use crate::app::settings::key::{DefaultsKey, GuardKey, TimingKey};
+use crate::app::settings::key::{DefaultsKey, GuardKey, HealthKey, TimingKey};
 use crate::domain::ids::ResourceClass;
 use crate::domain::job::Priority;
 
@@ -110,7 +110,8 @@ fn is_known(name: &str) -> bool {
                 .iter()
                 .filter(|key| key.in_environment())
                 .map(|key| key.key()),
-        );
+        )
+        .chain(HealthKey::ALL.iter().map(|key| key.key()));
     PLACES.contains(&name) || keys.into_iter().any(|key| variable(key) == name)
 }
 
@@ -166,6 +167,13 @@ pub(super) fn layer(env: &Environment) -> Result<PartialSettings, ConfigReadErro
         let span = values::seconds_text(confirm_key, raw)
             .map_err(|error| parse_error(&confirm_variable, error))?;
         layer.guard.confirm_after = Some(span);
+    }
+    let repeat_key = HealthKey::RepeatAfter.key();
+    let repeat_variable = variable(repeat_key);
+    if let Some(raw) = env.text(&repeat_variable)? {
+        let span = values::seconds_text(repeat_key, raw)
+            .map_err(|error| parse_error(&repeat_variable, error))?;
+        layer.health.repeat_after = Some(span);
     }
     Ok(layer)
 }

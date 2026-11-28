@@ -90,7 +90,7 @@ pub struct AcquireRequest {
     pub wait: WaitMode,
 }
 
-impl<S, C, I, P, R, G, W> App<S, C, I, P, R, G, W>
+impl<S, C, I, P, R, G, W, H> App<S, C, I, P, R, G, W, H>
 where
     S: Store,
     C: Clock,

@@ -9,3 +9,4 @@ expiring
 waiting: none
 daemon: never started
 guard: shadow, nothing outside a lease
+health: nothing watched

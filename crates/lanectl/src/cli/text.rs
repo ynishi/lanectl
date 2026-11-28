@@ -9,7 +9,9 @@
 //!               and the line of waiting jobs with where each stands; then one
 //!               line saying whether the daemon runs, and the guard's block:
 //!               the builds outside a lease, what was cleared lately and how
-//!               many builds ran below each lease
+//!               many builds ran below each lease; then the health block: one
+//!               line when nothing is watched, otherwise one line for each
+//!               watched resource
 //!   daemon      nothing: it runs until a signal and has no result to print
 //!   config show one `key = value` per line, with `(origin)` after it if asked
 //! ```
@@ -28,11 +30,12 @@ use std::fmt::Write as _;
 
 use lanectl::app::settings::ConfigValue;
 use lanectl::app::{
-    AcquireReport, ConfigLine, DaemonStatus, ExpiringLease, GuardStatus, LaneStatus, LoadStatus,
-    StatusReport, WaitingEntry,
+    AcquireReport, ConfigLine, DaemonStatus, ExpiringLease, GuardStatus, HealthStatus, LaneStatus,
+    LoadStatus, StatusReport, WaitingEntry, WatchedStatus,
 };
 use lanectl::domain::guard::{GuardMode, ProcessPattern, Sighting, SightingEnd, SightingState};
-use lanectl::domain::job::{JobState, Work, WorkKind};
+use lanectl::domain::health::{DiskReaction, GaugeView, ProbeView, Subject};
+use lanectl::domain::job::{CommandLine, JobState, Work, WorkKind};
 use lanectl::domain::lane::LaneKind;
 use lanectl::domain::lease::{ActiveLease, LeaseExpiry};
 use lanectl::domain::queue::{HeartbeatDecision, Placement, ReleaseDecision, WaitReason};
@@ -116,7 +119,73 @@ fn status_text(report: &StatusReport) -> String {
     }
     let _ = writeln!(text, "{}", daemon_text(&report.daemon));
     guard_text(&mut text, &report.guard);
+    health_text(&mut text, &report.health);
     text
+}
+
+/// What one watched resource is called on a line: the disk by the path it is
+/// watched at, the others by their name.
+fn watched_label(watched: &WatchedStatus) -> String {
+    let name = watched.subject.kind().name();
+    match &watched.subject {
+        Subject::Disk { path } => format!("{name} {path}"),
+        Subject::Memory | Subject::Swap => name.to_owned(),
+    }
+}
+
+/// Where one watched resource stands, in words.
+fn watched_text(watched: &WatchedStatus) -> String {
+    let short = |since, reported| {
+        let reported = if reported {
+            "alerting"
+        } else {
+            "not yet reported"
+        };
+        format!("short since {} ({reported})", utc(since))
+    };
+    let gauge = match watched.gauge {
+        GaugeView::NotRead => "not read yet".to_owned(),
+        GaugeView::Ok => "ok".to_owned(),
+        GaugeView::Short { since, reported } => short(since, reported),
+    };
+    match (watched.probe, watched.gauge) {
+        (ProbeView::Readable, _) => gauge,
+        (ProbeView::Failing { since }, GaugeView::Short { .. }) => {
+            format!("cannot be read since {} (last known: {gauge})", utc(since))
+        }
+        (ProbeView::Failing { since }, GaugeView::NotRead) => {
+            format!("{gauge} (cannot be read since {})", utc(since))
+        }
+        (ProbeView::Failing { since }, GaugeView::Ok) => {
+            format!("cannot be read since {}", utc(since))
+        }
+    }
+}
+
+/// The health check's block, which ends the text of `status`: one line saying
+/// nothing is watched, or a header and one line for each watched resource (and,
+/// when the daemon is not running, that they are as of its last round). Which
+/// resources are listed and whether they are current is decided in
+/// [`HealthStatus`]; this only words it.
+fn health_text(text: &mut String, health: &HealthStatus) {
+    if health.watched.is_empty() {
+        text.push_str("health: nothing watched\n");
+        return;
+    }
+    let stale = if health.is_stale() {
+        " as of the daemon's last round (the daemon is not running)"
+    } else {
+        ""
+    };
+    let _ = writeln!(text, "health:{stale}");
+    for watched in &health.watched {
+        let _ = writeln!(
+            text,
+            "  {}: {}",
+            watched_label(watched),
+            watched_text(watched)
+        );
+    }
 }
 
 /// The program and arguments of a sighted process, as one command line.
@@ -327,7 +396,29 @@ fn value_text(value: &ConfigValue) -> String {
             let shown: Vec<String> = patterns.iter().map(pattern_text).collect();
             format!("[{}]", shown.join(", "))
         }
+        ConfigValue::Size(size) => size.unit_text(),
+        ConfigValue::Path(path) => path.display().to_string(),
+        ConfigValue::Commands(commands) => {
+            let shown: Vec<String> = commands.iter().map(command_action_text).collect();
+            format!("[{}]", shown.join(", "))
+        }
+        ConfigValue::Reactions(reactions) => {
+            let shown: Vec<String> = reactions
+                .iter()
+                .map(|reaction| match reaction {
+                    DiskReaction::Command(line) => command_action_text(line),
+                })
+                .collect();
+            format!("[{}]", shown.join(", "))
+        }
     }
+}
+
+/// A command as the settings file writes it in an `on_alert` list.
+fn command_action_text(line: &CommandLine) -> String {
+    let mut words = vec![format!("{:?}", line.program())];
+    words.extend(line.args().iter().map(|arg| format!("{arg:?}")));
+    format!("{{ do = \"command\", argv = [{}] }}", words.join(", "))
 }
 
 /// A process pattern as the settings file writes it, leaving out the lists
@@ -446,7 +537,8 @@ mod tests {
              \x20 1. {job}  beta  build  priority 3  manual: testing, queued 1970-01-01T00:00:05Z\n\
              \x20    every slot is held (by alpha); 0 ahead\n\
              daemon: never started\n\
-             guard: shadow, nothing outside a lease\n",
+             guard: shadow, nothing outside a lease\n\
+             health: nothing watched\n",
             lease = lease.id(),
             job = job.id(),
         );

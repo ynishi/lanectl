@@ -18,6 +18,7 @@
 //!   SQLite: jobs (current state)  leases (current state)  events (append only)
 //!           watch_events (append only)  daemon_beat (one row)
 //!           sightings (one row per sighting, kept when it ends)  lease_loads (one row per lease)
+//!           gauge_states (one row per watched resource)
 //! ```
 //!
 //! # The tables
@@ -34,8 +35,14 @@
 //! `sightings` holds one row per sighting of a process outside a lease, keyed by
 //! the process (id and start time) and the time the sighting began, so a
 //! sighting that ended stays as a record when the same process is a stray again;
-//! `lease_loads` holds one row of counts per lease. The workspaces lanectl knows
-//! are the distinct `workspace` values of `jobs`.
+//! `lease_loads` holds one row of counts per lease. What the health check
+//! follows is one more table, added by the fourth migration: `gauge_states`
+//! holds one row per watched resource: whether it is short, whether it can be
+//! read, when it was last read and what the row was judged for (the disk's
+//! path), replaced after each round that read it and removed when its rule is
+//! gone; the events of the health check are rows of `watch_events` like the
+//! others. The workspaces lanectl knows are the
+//! distinct `workspace` values of `jobs`.
 //!
 //! Values with structure are one JSON column each, written from DTOs of this
 //! module (`codes`): an owner's evidence (`owner_evidence`,
@@ -86,6 +93,7 @@ mod beat_row;
 #[macro_use]
 mod codes;
 mod event_row;
+mod gauge_row;
 mod job_row;
 mod lease_row;
 mod load_row;
@@ -99,6 +107,8 @@ mod watch_row;
 mod concurrency_tests;
 #[cfg(test)]
 mod guard_tests;
+#[cfg(test)]
+mod health_tests;
 #[cfg(test)]
 mod open_tests;
 #[cfg(test)]

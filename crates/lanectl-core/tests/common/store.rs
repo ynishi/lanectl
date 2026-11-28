@@ -1,6 +1,7 @@
 //! A store that keeps domain values in memory, with failures a test can plant.
 //! Besides jobs, leases and events it keeps the daemon's watch events and beat,
-//! and what the guard follows: sightings and the load of each lease.
+//! what the guard follows (sightings and the load of each lease) and what the
+//! health check follows (one record per watched resource).
 //!
 //! A write works on a copy of the data and keeps it only when the closure
 //! returns `Ok`, as a transaction does. A failure can be planted for the nth
@@ -14,6 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use lanectl_core::app::ports::{Store, StoreError, StoreTx};
 use lanectl_core::domain::event::Event;
 use lanectl_core::domain::guard::{LeaseLoad, Sighting, SightingState, Standing};
+use lanectl_core::domain::health::{GaugeKind, GaugeRecord};
 use lanectl_core::domain::ids::{JobId, LeaseId, WorkspaceKey};
 use lanectl_core::domain::job::{Job, JobState};
 use lanectl_core::domain::lane::Lane;
@@ -32,6 +34,7 @@ struct Data {
     beat: Option<DaemonBeat>,
     sightings: Vec<Sighting>,
     loads: BTreeMap<LeaseId, LeaseLoad>,
+    gauges: BTreeMap<GaugeKind, GaugeRecord>,
 }
 
 /// How a planted failure looks to the caller.
@@ -257,6 +260,20 @@ impl StoreTx for Tx {
     fn lease_loads(&self) -> Result<Vec<LeaseLoad>, StoreError> {
         Ok(self.data.loads.values().copied().collect())
     }
+
+    fn gauge_states(&self) -> Result<Vec<GaugeRecord>, StoreError> {
+        Ok(self.data.gauges.values().cloned().collect())
+    }
+
+    fn put_gauge_state(&mut self, record: &GaugeRecord) -> Result<(), StoreError> {
+        self.data.gauges.insert(record.kind(), record.clone());
+        Ok(())
+    }
+
+    fn delete_gauge_state(&mut self, kind: GaugeKind) -> Result<(), StoreError> {
+        self.data.gauges.remove(&kind);
+        Ok(())
+    }
 }
 
 impl MemoryStore {
@@ -310,6 +327,17 @@ impl MemoryStore {
     /// What was counted below this lease, if anything.
     pub fn lease_load(&self, lease: LeaseId) -> Option<LeaseLoad> {
         self.state().data.loads.get(&lease).copied()
+    }
+
+    /// What is kept of each watched resource, in the order of the kinds.
+    pub fn gauge_states(&self) -> Vec<GaugeRecord> {
+        self.state().data.gauges.values().cloned().collect()
+    }
+
+    /// Plants a record of a watched resource, as the daemon of an earlier run
+    /// would have left it.
+    pub fn plant_gauge_state(&self, record: GaugeRecord) {
+        self.state().data.gauges.insert(record.kind(), record);
     }
 
     /// Plants a sighting, as the daemon of an earlier run would have left it.

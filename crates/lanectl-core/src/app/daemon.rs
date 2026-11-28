@@ -1,26 +1,38 @@
 //! `daemon`: the process that runs for as long as lanectl is on, records that
 //! it runs, frees the slots of holders that are gone without waiting for a
-//! command, and watches for builds that run outside a lease.
+//! command, watches for builds that run outside a lease, and watches the
+//! resources of the machine.
 //!
 //! ```text
 //!   start   own process ──> write: DaemonStarted, DaemonBeat::start
 //!                │ cannot be read ──> DaemonError::OwnProcessUnreadable, nothing written
 //!
 //!   run     select! ┬─ signal watcher: Signals::next() ──> stop flag (tokio::sync::watch) ──> never completes
-//!                   └─ join! ┬─ the slow loop:
-//!                            │    loop { one round;
+//!                   └─ join! ┬─ the slow loop (first drop the shortages and probe failings
+//!                            │  an earlier run left unreported, so their hold counts again):
+//!                            │    loop { reclaim round ─> health_tick ─> each order:
+//!                            │             "running" is set, or try_send on the mpsc (capacity 1) is full
+//!                            │                 ──> ReactionSkipped(Busy)
+//!                            │             otherwise the order is in the channel;
+//!                            │           select! { biased;
+//!                            │             stop flag changed ──> break (the sender of the mpsc is dropped)
+//!                            │             Clock::sleep(timing.daemon_tick) ──> next turn } }
+//!                            ├─ the guard loop (mode shadow: first drop the suspected
+//!                            │  sightings an earlier run left, so they are confirmed again):
+//!                            │    loop { guard_tick;
 //!                            │           select! { biased;
 //!                            │             stop flag changed ──> break
-//!                            │             Clock::sleep(timing.daemon_tick) ──> next turn } }
-//!                            └─ the guard loop (mode shadow: first drop the suspected
-//!                               sightings an earlier run left, so they are confirmed again):
-//!                                 loop { guard_tick;
-//!                                        select! { biased;
-//!                                          stop flag changed ──> break
-//!                                          Clock::sleep(timing.guard_tick) ──> next turn } }
+//!                            │             Clock::sleep(timing.guard_tick) ──> next turn } }
+//!                            └─ the reaction loop: see the `reaction` module
+//!                                 recv an order ─> "running" (a tokio::sync::watch) := true, at once
+//!                                 ─> run its commands in turn through the Runner (a stop passes SIGTERM
+//!                                    on, and kills after timing.signal_grace) ─> "running" := false
+//!                                 ends when the channel is closed and empty
 //!
 //!   round   reclaimed() ─> write: reclaim (empty scope) + put_daemon_beat(beat.round(now))
 //!                │ a failure ──> tracing::warn!, the beat stays as it was, the loop goes on
+//!   health  health_tick: see the `health` module (each read is given up after timing.probe_timeout)
+//!                │ a failure ──> tracing::warn!, no order is made, the loop goes on
 //!   guard   guard_tick: see the `guard` module
 //!                │ a failure ──> tracing::warn!, the loop goes on
 //!
@@ -35,17 +47,35 @@
 //!   after every tick of its loop (`timing.daemon_tick`, `timing.guard_tick`).
 //!   The round comes first in the loop, so a stop signal that arrived before
 //!   the loop began does not skip the first round: it runs once (it is short)
-//!   and the loop ends at the first sleep.
-//! - The two loops are one `join!`: neither waits for the other, so a slow
-//!   reclaim does not delay a round of the guard, and the daemon ends when both
-//!   have ended. With the guard `off` its loop makes one round, which ends what
-//!   was still followed, and then waits for the stop flag without sleeping.
+//!   and the loop ends at the first sleep. The health check is part of the
+//!   slow round and keeps to its tick: it has no timing of its own.
+//! - The three loops are one `join!`: none waits for another, so a slow
+//!   reclaim does not delay a round of the guard, a command that a reaction
+//!   runs for minutes delays neither, and the daemon ends when all have ended.
+//!   With the guard `off` its loop makes one round, which ends what was still
+//!   followed, and then waits for the stop flag without sleeping.
 //! - The only futures that are ever dropped are the sleep between two rounds,
-//!   the wait on the stop flag, and the signal watcher. A round that has
-//!   started always runs to its end: it is awaited in the body of the loop,
-//!   outside the `select!` that races the sleep against the stop flag, so a
-//!   signal that arrives during a round is taken at the next turn of the loop
-//!   and never cuts a round short.
+//!   the wait on the stop flag, the signal watcher, the wait for the next
+//!   order, a read of a resource that `timing.probe_timeout` gave up (the
+//!   [`Probe`] port allows it, and it only reads), and, while a reaction
+//!   command runs, the waits beside the command (the stop flag and the grace
+//!   period). The command itself is awaited to its end: a stop passes a signal
+//!   on, and the end of the grace period kills it, but nothing abandons it, so
+//!   what it did is recorded. A round that has started always runs to its end:
+//!   it is awaited in the body of the loop, outside the `select!` that races
+//!   the sleep against the stop flag, so a signal that arrives during a round
+//!   is taken at the next turn of the loop and never cuts a round short. Since
+//!   no read can last past `timing.probe_timeout`, no round lasts for ever
+//!   either: a read that never returns delays the round, the reclaim of the
+//!   next one and the end of the daemon by at most that long for each resource
+//!   that is watched, and no more.
+//! - At most one order runs at a time, and none is kept: while one runs, or
+//!   waits in the channel, the next is recorded as skipped. The slow loop only
+//!   passes on the orders `health_tick` returned; it makes none.
+//! - The daemon ends only after the reaction loop has: a running command has
+//!   been given the grace period and then killed, and an order that was still
+//!   in the channel at the stop is recorded as skipped for the shutdown and
+//!   not run.
 //! - One signal, whichever it is, ends the daemon. The signal watcher sets the
 //!   stop flag and then never completes, so a second signal makes nothing else
 //!   happen.
@@ -74,14 +104,16 @@
 
 use std::convert::Infallible;
 
-use tokio::sync::watch;
+use tokio::sync::mpsc::error::TrySendError;
+use tokio::sync::{mpsc, watch};
 
 use super::context::App;
 use super::error::DaemonError;
 use super::own::Own;
-use super::ports::{Clock, ProcessTable, Signals, Store, StoreError};
+use super::ports::{Clock, Probe, ProcessTable, Runner, Signals, Store, StoreError};
 use super::reclaim::Scope;
 use crate::domain::guard::GuardMode;
+use crate::domain::health::{ReactionOrder, SkipReason};
 use crate::domain::ids::OwnerName;
 use crate::domain::watch::{DaemonBeat, WatchEvent};
 
@@ -97,7 +129,15 @@ pub enum DaemonEnd {
     Finished,
 }
 
-impl<S: Store, C: Clock, I, P: ProcessTable, R, G: Signals, W> App<S, C, I, P, R, G, W> {
+impl<S, C, I, P, R, G, W, H> App<S, C, I, P, R, G, W, H>
+where
+    S: Store,
+    C: Clock,
+    P: ProcessTable,
+    R: Runner,
+    G: Signals,
+    H: Probe,
+{
     /// Runs the daemon until the first signal: records that it started, frees
     /// the slots of holders that are gone once at the start and then at every
     /// `timing.daemon_tick`, and records that it stopped.
@@ -144,10 +184,16 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G: Signals, W> App<S, C, I, P, R
             stop.send_replace(true);
             std::future::pending::<Infallible>().await
         };
+        // Orders go from the slow loop to the reaction loop through a channel
+        // that holds one; the reaction loop says through `running` that it has
+        // taken one and not yet finished it.
+        let (orders, taken) = mpsc::channel(1);
+        let (running_tx, running) = watch::channel(false);
         let loops = async {
-            let (beat, ()) = tokio::join!(
-                self.slow_loop(beat, stopped.clone()),
-                self.guard_loop(stopped.clone())
+            let (beat, (), ()) = tokio::join!(
+                self.slow_loop(beat, stopped.clone(), orders, running),
+                self.guard_loop(stopped.clone()),
+                self.reaction_loop(taken, running_tx, stopped.clone())
             );
             beat
         };
@@ -188,20 +234,67 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G: Signals, W> App<S, C, I, P, R
     }
 
     /// Runs a round at once, then at every tick, until the stop flag is set.
-    /// The sleep is the only thing the flag cuts short; a round is awaited
-    /// whole.
+    /// A round reclaims, then checks the resources and hands the orders the
+    /// check made to the reaction loop. The sleep is the only thing the flag
+    /// cuts short; a round is awaited whole. The sender of `orders` is dropped
+    /// when the loop ends, which tells the reaction loop that no order will
+    /// come.
     async fn slow_loop(
         &self,
         mut beat: DaemonBeat,
         mut stopped: watch::Receiver<bool>,
+        orders: mpsc::Sender<ReactionOrder>,
+        running: watch::Receiver<bool>,
     ) -> DaemonBeat {
         let tick = self.settings.timing().daemon_tick();
+        if let Err(error) = self.health_forget_unreported().await {
+            tracing::warn!(
+                ?error,
+                "the unreported shortages of an earlier run could not be dropped"
+            );
+        }
         loop {
             beat = self.round(beat).await;
+            self.health_round(&orders, &running).await;
             tokio::select! {
                 biased;
                 _ = stopped.changed() => return beat,
                 () = self.ports.clock.sleep(tick) => {}
+            }
+        }
+    }
+
+    /// One round of the health check, and what becomes of its orders: queued
+    /// for the reaction loop when it is idle, recorded as skipped when it
+    /// is not. A failure is a warning.
+    async fn health_round(
+        &self,
+        orders: &mpsc::Sender<ReactionOrder>,
+        running: &watch::Receiver<bool>,
+    ) {
+        let made = match self.health_tick().await {
+            Ok(made) => made,
+            Err(error) => {
+                tracing::warn!(?error, "a round of the health check failed; it goes on");
+                return;
+            }
+        };
+        for order in made {
+            let kind = order.kind();
+            let busy = *running.borrow();
+            let skipped = if busy {
+                Some(SkipReason::Busy)
+            } else {
+                match orders.try_send(order) {
+                    Ok(()) => None,
+                    Err(TrySendError::Full(_)) => Some(SkipReason::Busy),
+                    Err(TrySendError::Closed(_)) => Some(SkipReason::ShuttingDown),
+                }
+            };
+            if let Some(reason) = skipped {
+                let at = self.ports.clock.now();
+                self.record_watch(WatchEvent::ReactionSkipped { at, kind, reason })
+                    .await;
             }
         }
     }

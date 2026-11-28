@@ -40,6 +40,13 @@
 //! - What the daemon does is a watch event, not a job event, and whether it
 //!   runs is the owner's test of life applied to the process that wrote its
 //!   beat (watch).
+//! - A resource is short only after a reading has been past its entering limit
+//!   for the holding time; it is reported once, repeated at an interval, and
+//!   its end is reported once, past the leaving limit. A reading that could
+//!   not be taken changes nothing about the resource (health).
+//! - What may be done about a shortage depends on the resource, and the types
+//!   say so: only the disk rule can carry a reaction beyond running a command
+//!   (health).
 //!
 //! # Where each decision lives
 //!
@@ -60,6 +67,8 @@
 //!           judge ──────────────────────> Verdict           (uses Queue::workspaces_in_use)
 //!           lease_loads / LeaseLoad::observe
 //!           Sighting::step ─────────────> Step { next, event }
+//!   health  GaugeRecord::assess ────────> Checked           (GaugeState::assess, ProbeState::assess;
+//!                                                            the events and the ReactionOrder of an alert)
 //!   watch   DaemonBeat::state ──────────> DaemonState       (uses owner)
 //!   restore the way back from stored fields (crate-private)
 //! ```
@@ -71,6 +80,7 @@
 
 pub mod event;
 pub mod guard;
+pub mod health;
 pub mod ids;
 pub mod job;
 pub mod lane;

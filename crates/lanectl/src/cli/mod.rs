@@ -27,6 +27,14 @@
 //!   is only worded, serialized and mapped to an exit code.
 //! - The async runtime is a single thread, so the signals the library handles
 //!   and the child it watches are served by the same loop.
+//! - The runtime of every command but `daemon` ends the plain way, which waits
+//!   for the threads of its blocking pool: a command that has its answer has
+//!   nothing left on them. The `daemon` runtime is closed with
+//!   [`Runtime::shutdown_timeout`](tokio::runtime::Runtime::shutdown_timeout)
+//!   of [`DAEMON_SHUTDOWN_WAIT`], because the daemon reads the disk on that
+//!   pool and a read of a mount that does not answer never returns: the daemon
+//!   gives such a read up (`timing.probe_timeout`) and ends on its signal, and
+//!   the process must end with it, not wait for a thread nobody can stop.
 //! - Warnings the library logs (a store that was busy, a process that could not
 //!   be read) go to stderr through `tracing`, one line each.
 //!
@@ -48,17 +56,27 @@ mod daemon_tests;
 #[cfg(test)]
 mod guard_tests;
 #[cfg(test)]
+mod health_tests;
+#[cfg(test)]
 mod testkit;
 
 use std::io;
+use std::time::Duration;
 
 use clap::Parser as _;
 use lanectl::infra::Environment;
 
-use self::args::Cli;
+use self::args::{Cli, Command};
 use self::error::CliError;
 use self::exit::{CliOutcome, exit_code};
 use self::output::{Format, emit};
+
+/// How long the `daemon` command waits for the threads of the blocking pool
+/// when it ends, before it leaves them. The plain end of a runtime waits for
+/// them without limit, and a read of a disk that does not answer (a network
+/// mount that is gone) never returns, so the process would never end. A thread
+/// that is still there after this is abandoned and dies with the process.
+const DAEMON_SHUTDOWN_WAIT: Duration = Duration::from_secs(1);
 
 /// Runs the command line of this process and returns its exit code.
 pub fn main_code() -> u8 {
@@ -91,7 +109,12 @@ fn run_blocking(cli: Cli) -> Result<CliOutcome, CliError> {
         .enable_all()
         .build()
         .map_err(CliError::Runtime)?;
-    runtime.block_on(commands::execute(cli, Environment::from_process()))
+    let is_daemon = matches!(cli.command, Command::Daemon);
+    let result = runtime.block_on(commands::execute(cli, Environment::from_process()));
+    if is_daemon {
+        runtime.shutdown_timeout(DAEMON_SHUTDOWN_WAIT);
+    }
+    result
 }
 
 /// Shows the library's warnings on stderr, one line each.

@@ -27,6 +27,7 @@ async fn a_fresh_store_has_exactly_these_tables() {
         [
             "daemon_beat",
             "events",
+            "gauge_states",
             "jobs",
             "lease_loads",
             "leases",

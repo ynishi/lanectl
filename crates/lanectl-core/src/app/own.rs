@@ -34,7 +34,7 @@ impl Own {
     }
 }
 
-impl<S, C, I, P: ProcessTable, R, G, W> App<S, C, I, P, R, G, W> {
+impl<S, C, I, P: ProcessTable, R, G, W, H> App<S, C, I, P, R, G, W, H> {
     /// Reads the process lanectl itself runs as.
     pub(super) async fn own_process(&self) -> Own {
         match self.ports.processes.current().await {

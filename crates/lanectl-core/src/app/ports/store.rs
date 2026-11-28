@@ -19,8 +19,11 @@
 //! The daemon's life is kept beside the jobs: watch events (appended, never
 //! changed) and one beat, the record of the daemon that last started. What the
 //! guard follows is kept there too: the sightings of builds outside a lease,
-//! live and ended, and how many builds were seen below each lease. The
-//! workspaces lanectl knows are read from the jobs.
+//! live and ended, and how many builds were seen below each lease. What the
+//! health check follows is kept there too: one record per watched resource, of
+//! whether it is short, whether it can be read, when it was last read and what
+//! it was judged for. The workspaces lanectl knows
+//! are read from the jobs.
 //!
 //! # Invariants
 //!
@@ -54,6 +57,7 @@ use thiserror::Error;
 use super::SourceError;
 use crate::domain::event::Event;
 use crate::domain::guard::{LeaseLoad, Sighting};
+use crate::domain::health::{GaugeKind, GaugeRecord};
 use crate::domain::ids::{JobId, LeaseId, WorkspaceKey};
 use crate::domain::job::Job;
 use crate::domain::lease::Lease;
@@ -251,6 +255,32 @@ pub trait StoreTx {
     ///
     /// A [`StoreError`] when the read fails.
     fn lease_loads(&self) -> Result<Vec<LeaseLoad>, StoreError>;
+
+    /// What is kept of each watched resource, one record per kind, in the
+    /// order of [`GaugeKind::ALL`]. A kind nothing was stored for is not
+    /// listed.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the read fails.
+    fn gauge_states(&self) -> Result<Vec<GaugeRecord>, StoreError>;
+
+    /// Stores `record`: where its resource stands, whether it can be read,
+    /// when it was last read and what it was judged for, replacing the record
+    /// of that kind.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the write fails.
+    fn put_gauge_state(&mut self, record: &GaugeRecord) -> Result<(), StoreError>;
+
+    /// Removes the record of the resource `kind`; nothing happens when there
+    /// is none.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the write fails.
+    fn delete_gauge_state(&mut self, kind: GaugeKind) -> Result<(), StoreError>;
 }
 
 /// A durable store that runs closures inside transactions.

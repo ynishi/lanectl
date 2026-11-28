@@ -179,7 +179,7 @@ fn store_step(
     Ok(())
 }
 
-impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W> App<S, C, I, P, R, G, W> {
+impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H> App<S, C, I, P, R, G, W, H> {
     /// Runs one round of the guard: finds the builds that no lease covers,
     /// follows them and counts the builds below each lease. Records only; no
     /// process is stopped.

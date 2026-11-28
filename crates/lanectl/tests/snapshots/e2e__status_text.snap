@@ -9,3 +9,4 @@ waiting
      every slot is held (by alpha); 0 ahead
 daemon: never started
 guard: shadow, nothing outside a lease
+health: nothing watched

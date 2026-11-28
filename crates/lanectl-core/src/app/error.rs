@@ -25,6 +25,9 @@
 //!   the write that records the start or the stop. A round that fails while
 //!   the daemon runs is a warning, not an error: the daemon goes on and tries
 //!   again at the next tick.
+//! - [`GuardError`] and [`HealthError`] carry the store's failure of one round.
+//!   A resource that cannot be read is no error of a health round: it is
+//!   recorded as a state of its own.
 
 use thiserror::Error;
 
@@ -95,6 +98,15 @@ pub enum StatusError {
 pub enum GuardError {
     /// The store failed. A listing of the process table that fails is not an
     /// error: the round judges nothing and says so in a warning.
+    #[error("the store failed")]
+    Store(#[from] StoreError),
+}
+
+/// Why a round of the health check failed.
+#[derive(Debug, Error)]
+pub enum HealthError {
+    /// The store failed. A resource that could not be read is not an error:
+    /// the round leaves its state as it was and says so in a warning.
     #[error("the store failed")]
     Store(#[from] StoreError),
 }

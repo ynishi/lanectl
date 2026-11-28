@@ -14,13 +14,17 @@
 //!   `lanes.<lane>.kind`, `lanes.<lane>.capacity.<class>`,
 //!   `recipes.<recipe>.detect`, `recipes.<recipe>.class`,
 //!   `recipes.<recipe>.heavy`, `recipes.<recipe>.daemons`,
-//!   `recipes.<recipe>.env.<VARIABLE>`, `guard.mode`, `guard.confirm_after` and
-//!   `guard.exempt_ancestors`.
+//!   `recipes.<recipe>.env.<VARIABLE>`, `guard.mode`, `guard.confirm_after`,
+//!   `guard.exempt_ancestors`, `health.repeat_after` and, for each resource with
+//!   a rule, `health.<disk|memory|swap>.<field>` (see [`key`](super::key)).
+
+use std::path::PathBuf;
 
 use super::Layer;
 use crate::domain::guard::{GuardMode, ProcessPattern};
+use crate::domain::health::{Bytes, DiskReaction};
 use crate::domain::ids::ResourceClass;
-use crate::domain::job::Priority;
+use crate::domain::job::{CommandLine, Priority};
 use crate::domain::lane::{Capacity, LaneKind};
 use crate::domain::time::Span;
 
@@ -45,6 +49,14 @@ pub enum ConfigValue {
     GuardMode(GuardMode),
     /// Commands a rule looks for in the process table.
     Processes(Vec<ProcessPattern>),
+    /// An amount of data, such as a limit of a health rule.
+    Size(Bytes),
+    /// An absolute path.
+    Path(PathBuf),
+    /// Commands an alert of memory or swap runs, in order.
+    Commands(Vec<CommandLine>),
+    /// What an alert of the disk does, in order.
+    Reactions(Vec<DiskReaction>),
 }
 
 /// One effective setting with the layer it came from.

@@ -10,6 +10,7 @@
 //!            ──> Clock                now, and sleeping
 //!            ──> IdSource             fresh job and lease ids
 //!            ──> ProcessTable         who is alive, what runs, where (outside any transaction)
+//!            ──> Probe                disk, memory and swap readings (outside any transaction)
 //!            ──> Runner / RunningChild   the command a `run` starts
 //!            ──> Signals              signals lanectl receives
 //!            ──> WorkspaceInspector   where a command runs, which recipes fit
@@ -41,6 +42,7 @@
 mod clock;
 mod ids;
 mod later;
+mod probe;
 mod process;
 mod runner;
 mod signals;
@@ -49,7 +51,8 @@ mod workspace;
 
 pub use clock::Clock;
 pub use ids::IdSource;
-pub use later::{Cleaner, HarnessEvents, Notifier, Probe, RemoteLane};
+pub use later::{Cleaner, HarnessEvents, Notifier, RemoteLane};
+pub use probe::{Probe, ProbeError};
 pub use process::{IdentifyError, ListError, ProcessTable};
 pub use runner::{Runner, RunnerError, RunningChild};
 pub use signals::Signals;

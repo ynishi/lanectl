@@ -72,10 +72,6 @@ pub enum DaemonOutcome {
 
 /// What a command produced when lanectl itself did not fail.
 #[derive(Debug)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "an outcome is made once per process and matched at once; boxing would add an allocation for no gain"
-)]
 pub enum CliOutcome {
     /// The text of `--help` or `--version`.
     Help(String),

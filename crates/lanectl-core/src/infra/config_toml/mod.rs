@@ -44,6 +44,7 @@
 //! store_busy_timeout = 5
 //! daemon_tick = 60
 //! guard_tick = 5           # how often the daemon looks for builds outside a lease
+//! probe_timeout = 10       # how long the health check waits for one read of a resource
 //!
 //! [lanes.local]
 //! kind = "local"           # local | ssh | ci_runner | managed_env
@@ -63,10 +64,38 @@
 //! confirm_after = 15       # seconds outside a lease before a build is flagged; at least 2 x guard_tick
 //!                          # (not written: 15 s, or twice the guard tick when that is longer)
 //! exempt_ancestors = [{ program = ["rust-analyzer"] }]   # builds below these are left alone
+//!
+//! [health]
+//! repeat_after = 900       # seconds; a shortage that goes on is reported again this often
+//!
+//! # A resource is watched only when its table is written; by default none is.
+//! [health.disk]
+//! path = "/"               # required, absolute: the volume that holds it is watched
+//! below = "10GiB"          # short when the free space is below this
+//! recover_above = "12GiB"  # recovered when it is above this (at least `below`)
+//! hold = 60                # seconds it must stay short before it is reported; 0 reports at once
+//! on_alert = [{ do = "command", argv = ["notify-send", "disk is low"] }]
+//!
+//! [health.memory]          # the memory available to programs
+//! below = "2GiB"
+//! recover_above = "3GiB"
+//!
+//! [health.swap]            # the swap in use: short ABOVE `above`, recovered BELOW `recover_below`
+//! above = "8GiB"
+//! recover_below = "6GiB"   # at most `above`
 //! ```
 //!
 //! Each key is the dotted key `config show` prints: `lanes.local.capacity.build`
 //! is `capacity.build` of `[lanes.local]`.
+//!
+//! A size is a whole number of bytes, or a whole number with the unit `KiB`,
+//! `MiB`, `GiB` or `TiB` (1 KiB is 1024 bytes). `on_alert` lists what an alert
+//! does, in order; the only thing to do is `{ do = "command", argv = [..] }`,
+//! where the first word of `argv` is the program and the rest are its
+//! arguments. The command runs as the user the daemon runs as, in the
+//! directory the daemon was started in, and is not run through a shell. Leaving
+//! `on_alert` out records the alert and does nothing else. A rule is written in
+//! the file only: it has structure, so no variable sets it.
 //!
 //! A process pattern, `{ program = [..], any_arg = [..], no_arg = [..] }`,
 //! names the programs it accepts (at least one; the name of the program, not
@@ -92,11 +121,14 @@
 //! | `LANECTL_TIMING_STORE_BUSY_TIMEOUT` | `timing.store_busy_timeout` | seconds |
 //! | `LANECTL_TIMING_DAEMON_TICK` | `timing.daemon_tick` | seconds |
 //! | `LANECTL_TIMING_GUARD_TICK` | `timing.guard_tick` | seconds |
+//! | `LANECTL_TIMING_PROBE_TIMEOUT` | `timing.probe_timeout` | seconds |
 //! | `LANECTL_GUARD_MODE` | `guard.mode` | `off` or `shadow` |
 //! | `LANECTL_GUARD_CONFIRM_AFTER` | `guard.confirm_after` | seconds |
+//! | `LANECTL_HEALTH_REPEAT_AFTER` | `health.repeat_after` | seconds |
 //!
-//! Lanes and recipes have structure, and so does `guard.exempt_ancestors`, so
-//! they are set in the file only. Two
+//! Lanes and recipes have structure, and so does `guard.exempt_ancestors` and
+//! the rule of each resource under `health`, so they are set in the file
+//! only. Two
 //! more variables choose places rather than settings: `LANECTL_CONFIG` (the
 //! settings file) and `LANECTL_STATE_DIR` (the directory of the store). Any
 //! other `LANECTL_*` variable is ignored with a warning.
@@ -120,7 +152,9 @@
 //! has a key or a value of the wrong shape, or a `LANECTL_*` variable holds a
 //! value of the wrong shape; the origin names the file or the variable and the
 //! source names the key. Fix the value there (a `guard.mode` of `enforce` is
-//! refused this way: that mode is not available yet). [`LocationError`]: neither the
+//! refused this way: that mode is not available yet; so is a size with a
+//! unit that is not `KiB`, `MiB`, `GiB` or `TiB`, an `on_alert` entry whose
+//! `do` is not `command`, and a command whose `argv` is empty). [`LocationError`]: neither the
 //! `LANECTL_*` variable, the XDG variable nor `HOME` places a file; set one.
 
 mod env;

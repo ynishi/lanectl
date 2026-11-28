@@ -12,6 +12,7 @@
 //!   store busy timeout    5 s     how long the store waits for another process's write
 //!   daemon tick          60 s     how often the daemon frees the slots of holders that are gone
 //!   guard tick            5 s     how often the daemon reads the process table for builds outside a lease
+//!   probe timeout        10 s     how long the health check waits for one read of a resource
 //! ```
 //!
 //! # Invariants
@@ -39,6 +40,7 @@ pub struct Timing {
     pub(super) store_busy_timeout: Span,
     pub(super) daemon_tick: Span,
     pub(super) guard_tick: Span,
+    pub(super) probe_timeout: Span,
 }
 
 impl Default for Timing {
@@ -53,6 +55,7 @@ impl Default for Timing {
             store_busy_timeout: Span::from_secs(5),
             daemon_tick: Span::from_secs(60),
             guard_tick: Span::from_secs(5),
+            probe_timeout: Span::from_secs(10),
         }
     }
 }
@@ -109,6 +112,13 @@ impl Timing {
         self.guard_tick
     }
 
+    /// How long the health check waits for one read of one resource. A read
+    /// that takes longer is given up as a failed read, so a mount that does
+    /// not answer cannot hold the daemon's rounds.
+    pub const fn probe_timeout(&self) -> Span {
+        self.probe_timeout
+    }
+
     /// The limits [`Queue::reap`](crate::domain::queue::Queue::reap) applies.
     pub const fn reap_timing(&self) -> ReapTiming {
         ReapTiming::new(self.waiter_stale_after)
@@ -136,4 +146,6 @@ pub struct PartialTiming {
     pub daemon_tick: Option<Span>,
     /// See [`Timing::guard_tick`].
     pub guard_tick: Option<Span>,
+    /// See [`Timing::probe_timeout`].
+    pub probe_timeout: Option<Span>,
 }

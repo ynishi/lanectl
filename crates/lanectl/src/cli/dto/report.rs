@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 use lanectl::app::settings::ConfigValue;
 use lanectl::app::{ConfigLine, ExpiringLease, LaneStatus, StatusReport, WaitingEntry};
 use lanectl::domain::guard::ProcessPattern;
-use lanectl::domain::job::{JobState, Work, WorkKind};
+use lanectl::domain::health::DiskReaction;
+use lanectl::domain::job::{CommandLine, JobState, Work, WorkKind};
 use lanectl::domain::lane::LaneKind;
 use lanectl::domain::lease::ActiveLease;
 use lanectl::domain::queue::Placement;
@@ -13,6 +14,7 @@ use serde::Serialize;
 
 use super::daemon::DaemonStateDto;
 use super::guard::GuardDto;
+use super::health::HealthDto;
 use super::{LeaseExpiryDto, WaitReasonDto};
 use crate::cli::text::lane_kind;
 
@@ -196,6 +198,7 @@ pub(super) enum StatusDto {
         waiting: Vec<WaitingDto>,
         daemon: DaemonStateDto,
         guard: GuardDto,
+        health: HealthDto,
     },
 }
 
@@ -207,6 +210,26 @@ impl From<&StatusReport> for StatusDto {
             waiting: report.waiting.iter().map(WaitingDto::from).collect(),
             daemon: (&report.daemon).into(),
             guard: (&report.guard).into(),
+            health: (&report.health).into(),
+        }
+    }
+}
+
+/// What an alert does, as the settings file writes it.
+#[derive(Debug, Serialize)]
+struct ActionDto {
+    #[serde(rename = "do")]
+    action: &'static str,
+    argv: Vec<String>,
+}
+
+impl From<&CommandLine> for ActionDto {
+    fn from(line: &CommandLine) -> Self {
+        let mut argv = vec![line.program().to_owned()];
+        argv.extend(line.args().iter().cloned());
+        Self {
+            action: "command",
+            argv,
         }
     }
 }
@@ -219,6 +242,7 @@ enum ValueDto {
     Seconds(f64),
     List(Vec<String>),
     Processes(Vec<PatternDto>),
+    Actions(Vec<ActionDto>),
 }
 
 impl From<&ConfigValue> for ValueDto {
@@ -235,6 +259,19 @@ impl From<&ConfigValue> for ValueDto {
             ConfigValue::Processes(patterns) => {
                 Self::Processes(patterns.iter().map(PatternDto::from).collect())
             }
+            ConfigValue::Size(size) => Self::Text(size.unit_text()),
+            ConfigValue::Path(path) => Self::Text(path.display().to_string()),
+            ConfigValue::Commands(commands) => {
+                Self::Actions(commands.iter().map(ActionDto::from).collect())
+            }
+            ConfigValue::Reactions(reactions) => Self::Actions(
+                reactions
+                    .iter()
+                    .map(|reaction| match reaction {
+                        DiskReaction::Command(line) => ActionDto::from(line),
+                    })
+                    .collect(),
+            ),
         }
     }
 }
@@ -329,6 +366,7 @@ mod tests {
                     "recently_cleared": [],
                     "loads": [],
                 },
+                "health": {"current": true, "watched": []},
             })
         );
     }
@@ -373,6 +411,7 @@ mod tests {
                     "recently_cleared": [],
                     "loads": [],
                 },
+                "health": {"current": true, "watched": []},
             })
         );
     }

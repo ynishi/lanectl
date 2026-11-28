@@ -52,8 +52,9 @@ fn status_ends_with_one_line_about_the_daemon_in_each_of_its_four_states() {
     ];
     for (daemon, line) in cases {
         let text = stdout_text(&status_with(daemon));
-        let with_guard = format!("{line}guard: shadow, nothing outside a lease\n");
-        assert!(text.ends_with(&with_guard), "{text}");
+        let with_blocks =
+            format!("{line}guard: shadow, nothing outside a lease\nhealth: nothing watched\n");
+        assert!(text.ends_with(&with_blocks), "{text}");
     }
 }
 
@@ -64,7 +65,8 @@ fn a_daemon_that_has_not_finished_a_round_shows_its_start_as_the_last_round() {
     assert!(
         text.ends_with(
             "daemon: running (pid 4242), last round 1970-01-01T00:00:10Z\n\
-             guard: shadow, nothing outside a lease\n"
+             guard: shadow, nothing outside a lease\n\
+             health: nothing watched\n"
         ),
         "{text}"
     );

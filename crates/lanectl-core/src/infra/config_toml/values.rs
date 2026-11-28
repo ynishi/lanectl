@@ -3,7 +3,7 @@
 //! each came from.
 //!
 //! ```text
-//!   raw value + key ──name / kind / guard_mode / pattern / whole_seconds / fractional_seconds / seconds_text──> value | ValueError { key }
+//!   raw value + key ──name / kind / guard_mode / pattern / size / command / whole_seconds / fractional_seconds / seconds_text──> value | ValueError { key }
 //! ```
 //!
 //! # Invariants
@@ -11,6 +11,12 @@
 //! - A length is rounded to the microsecond and must be finite, not negative
 //!   and at most about 285 years; a zero is passed on, because refusing it is
 //!   the layering's check.
+//! - A size is a whole number of bytes, or a whole number and a unit of
+//!   [`Bytes`]; a fraction, another unit or a number past what a `u64` holds
+//!   is refused naming the key, and the refusal lists the units from the same
+//!   table. Whether two limits fit each other is the layering's check.
+//! - A command is the words of `argv`: the first is the program. An empty
+//!   `argv` or none is refused naming the key.
 //!
 //! # Errors
 //!
@@ -20,7 +26,9 @@
 use thiserror::Error;
 
 use crate::domain::guard::{GuardMode, InvalidPattern, ProcessPattern};
+use crate::domain::health::Bytes;
 use crate::domain::ids::InvalidName;
+use crate::domain::job::CommandLine;
 use crate::domain::lane::LaneKind;
 use crate::domain::time::Span;
 
@@ -52,6 +60,17 @@ pub(super) enum Problem {
     GuardModeNotAvailable,
     #[error("not a valid process pattern")]
     Pattern(#[source] InvalidPattern),
+    #[error(
+        "{text:?} is not a size; write a whole number of bytes, or a whole number with one of \
+         the units {units}"
+    )]
+    Size { text: String, units: String },
+    #[error("{0:?} is not something to do on an alert; the only one is \"command\"")]
+    Reaction(String),
+    #[error("a command needs a program: argv must name at least one word")]
+    EmptyArgv,
+    #[error("the command is missing its argv")]
+    NoArgv,
 }
 
 impl Problem {
@@ -90,6 +109,47 @@ pub(super) fn pattern(
     no_arg: Vec<String>,
 ) -> Result<ProcessPattern, ValueError> {
     ProcessPattern::new(program, any_arg, no_arg).map_err(|error| Problem::Pattern(error).at(key))
+}
+
+/// An amount of data: a whole number of bytes, or a whole number with one of
+/// the units [`Bytes::unit_names`] lists (binary, as [`Bytes::unit_text`]
+/// writes it). Space between the number and the unit is allowed. This only
+/// splits the text; which units there are and what each is worth is
+/// [`Bytes::of_unit`]'s.
+pub(super) fn size(key: impl Into<String>, raw: &str) -> Result<Bytes, ValueError> {
+    let text = raw.trim();
+    let (digits, unit) = text.split_at(
+        text.find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(text.len()),
+    );
+    digits
+        .parse::<u64>()
+        .ok()
+        .and_then(|count| Bytes::of_unit(count, unit.trim()))
+        .ok_or_else(|| {
+            Problem::Size {
+                text: raw.to_owned(),
+                units: Bytes::unit_names().collect::<Vec<_>>().join(", "),
+            }
+            .at(key)
+        })
+}
+
+/// A command from what an `on_alert` entry wrote: the first word of `argv` is
+/// the program and the rest are its arguments. `key` is the key of the entry.
+pub(super) fn command(key: &str, argv: Option<Vec<String>>) -> Result<CommandLine, ValueError> {
+    let argv_key = format!("{key}.argv");
+    let argv = argv.ok_or_else(|| Problem::NoArgv.at(argv_key.clone()))?;
+    let mut words = argv.into_iter();
+    let program = words
+        .next()
+        .ok_or_else(|| Problem::EmptyArgv.at(argv_key))?;
+    Ok(CommandLine::new(program, words.collect()))
+}
+
+/// The error for an `on_alert` entry whose `do` is not one this resource has.
+pub(super) fn unknown_reaction(key: &str, name: &str) -> ValueError {
+    Problem::Reaction(name.to_owned()).at(format!("{key}.do"))
 }
 
 /// A lane kind by its name.

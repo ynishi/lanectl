@@ -71,7 +71,8 @@ For a coding agent:
   free again, so a forgotten release does not block others.
 
   Builds started without `lanectl run` are recorded by the daemon and shown by
-  `lanectl status`.
+  `lanectl status`, which also shows a disk, memory or swap that the daemon
+  watches and finds short.
 
 Settings:
   `lanectl config show --origin` prints every setting and where its value came
@@ -101,6 +102,7 @@ The settings file:
 
       [timing]
       wait_timeout = 600                  # seconds
+      probe_timeout = 10                  # seconds the daemon waits for one read of disk, memory or swap
 
       [recipes.cargo]                     # applies where Cargo.toml is found
       env = { CARGO_BUILD_JOBS = \"4\" }    # added to the command `run` starts
@@ -115,14 +117,32 @@ The settings file:
       confirm_after = 15                  # seconds; at least twice timing.guard_tick
                                           # (not written: 15 s, or twice the guard tick when longer)
 
+      [health]                            # resources the daemon watches (none by default)
+      repeat_after = 900                  # seconds between repeats of an alert that goes on
+
+      [health.disk]                       # written only for a resource you want watched
+      path = \"/\"                          # absolute; the volume that holds it
+      below = \"10GiB\"                     # short below this (KiB, MiB, GiB, TiB, or bytes)
+      recover_above = \"12GiB\"             # recovered above this; at least `below`
+      hold = 60                           # seconds it stays short before the alert; 0 at once
+      on_alert = [{ do = \"command\", argv = [\"notify-send\", \"disk is low\"] }]
+
+      [health.swap]                       # short ABOVE `above`, recovered BELOW `recover_below`
+      above = \"8GiB\"
+      recover_below = \"6GiB\"
+
+  [health.memory] has `below` and `recover_above` like the disk. `on_alert`
+  commands run as you, from the daemon, and come only from this file.
+
   A key that does not exist is an error, so a misspelt key is reported.
 
 The environment:
-  A key under `defaults` or `timing`, and `guard.mode` and
-  `guard.confirm_after`, can also be set by a variable: LANECTL_ and the key in
-  capitals with `.` as `_`, so `timing.wait_timeout` is
+  A key under `defaults` or `timing`, and `guard.mode`, `guard.confirm_after`
+  and `health.repeat_after`, can also be set by a variable: LANECTL_ and the
+  key in capitals with `.` as `_`, so `timing.wait_timeout` is
   LANECTL_TIMING_WAIT_TIMEOUT. The command line wins over the environment, and
-  the environment over the file.";
+  the environment over the file. The rules of `health` have structure and are
+  set in the file only.";
 
 /// Build/Test lane manager for local coding agents.
 ///
@@ -164,8 +184,9 @@ pub enum Command {
     /// Tell lanectl that the holder of a lease is still alive.
     Heartbeat(HeartbeatArgs),
     /// Show what each lane holds, what the next command will reclaim, who
-    /// waits for what, whether the daemon runs, and the builds the daemon has
-    /// seen outside a lease.
+    /// waits for what, whether the daemon runs, the builds the daemon has
+    /// seen outside a lease, and the resources it watches that are running
+    /// short.
     Status,
     /// Run the daemon in the foreground until it gets a signal.
     ///
@@ -184,8 +205,25 @@ pub enum Command {
     /// `guard.confirm_after` is flagged. The guard only records (`guard.mode`
     /// `shadow`, the default) and stops nothing; `off` turns it off.
     /// `lanectl status` shows what it found and how many builds ran below each
-    /// lease. SIGINT, SIGTERM or SIGHUP ends the daemon with exit code 0, and
-    /// `lanectl status` shows whether it runs.
+    /// lease.
+    ///
+    /// It also watches the disk, the memory and the swap, but only those the
+    /// settings file has a rule for (`[health.disk]`, `[health.memory]`,
+    /// `[health.swap]`); with none written it reads nothing. A resource that is
+    /// past its limit for the rule's `hold` is recorded as an alert, again
+    /// every `health.repeat_after` while it lasts, and once more when it has
+    /// recovered. A read that takes longer than `timing.probe_timeout` is given
+    /// up and counts as a read that failed, which is recorded once and leaves
+    /// the state as it was; a resource that was never read is shown as not read,
+    /// not as ok. The commands a rule lists in `on_alert` run as the user the
+    /// daemon runs as, from the daemon, one alert's commands at a time; an
+    /// alert that comes while another's commands still run is skipped and
+    /// recorded as skipped. They come only from your own settings file, never
+    /// from a repository.
+    ///
+    /// SIGINT, SIGTERM or SIGHUP ends the daemon with exit code 0, and
+    /// `lanectl status` shows whether it runs. A command that is running then
+    /// is sent SIGTERM and killed when `timing.signal_grace` has passed.
     Daemon,
     /// Show the settings.
     Config {
@@ -476,6 +514,10 @@ mod tests {
             "LANECTL_TIMING_WAIT_TIMEOUT",
             "[lanes.local]",
             "[recipes.cargo]",
+            "[health.disk]",
+            "[health.swap]",
+            "LANECTL_",
+            "come only from this file",
         ] {
             assert!(help.contains(part), "{part} missing:\n{help}");
         }

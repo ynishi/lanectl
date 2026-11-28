@@ -24,6 +24,7 @@
 //!   Clock                clock_tokio             SystemTime, tokio timer <-> Timestamp, Span
 //!   IdSource             id_uuid                 UUID v7 -> JobId, LeaseId
 //!   ProcessTable         process_sysinfo         sysinfo -> ProcessIdentity, OwnerObservation
+//!   Probe                probe_sysinfo           sysinfo disks, memory, swap -> Reading
 //!   Runner/RunningChild  runner_local            exit status, spawn errors -> ChildExit, RunnerError
 //!   Signals              signals_tokio           SIGINT/SIGTERM/SIGHUP -> Signal
 //!   WorkspaceInspector   workspace_fs            directory -> WorkspaceKey, detected recipes
@@ -52,6 +53,7 @@ pub mod clock_tokio;
 pub mod config_toml;
 pub mod id_uuid;
 pub mod instance_lock;
+pub mod probe_sysinfo;
 pub mod process_sysinfo;
 pub mod runner_local;
 pub mod signals_tokio;
