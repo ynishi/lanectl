@@ -13,10 +13,14 @@
 //!                         what was read
 //!   ScriptedRunner      children that end as scripted; records signals and kills
 //!   ScriptedSignals     signals delivered now or at a time on the clock
-//!   ScriptedWorkspaces  one fixed workspace
-//!   Harness             the five above over an `App`
+//!   ScriptedWorkspaces  one fixed workspace, or the directory asked for, and the overlaps a
+//!                         test plants
+//!   ScriptedCleaner     the build output a test plants, what was measured and removed, and
+//!                         a gate that holds a removal
+//!   Harness             the fakes above over an `App`
 //! ```
 
+pub mod cleaner;
 pub mod clock;
 pub mod harness;
 pub mod ids;

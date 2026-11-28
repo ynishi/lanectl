@@ -5,11 +5,11 @@
 //! runner), because it is defined in an `impl` block that bounds just those.
 //!
 //! ```text
-//!   Ports { store, clock, ids, processes, runner, signals, workspaces, probe }
+//!   Ports { store, clock, ids, processes, runner, signals, workspaces, probe, cleaner }
 //!        │
 //!        ▼
 //!   App::new(ports, settings) ──> run  acquire  release  heartbeat
-//!                                 status  daemon  guard_tick  health_tick
+//!                                 status  daemon  guard_tick  health_tick  clean
 //!                                 (config_show takes settings alone)
 //! ```
 //!
@@ -23,7 +23,7 @@ use super::settings::Settings;
 
 /// One value of each port a use case may need.
 #[derive(Debug)]
-pub struct Ports<S, C, I, P, R, G, W, H> {
+pub struct Ports<S, C, I, P, R, G, W, H, L> {
     /// The durable record.
     pub store: S,
     /// Time and sleeping.
@@ -40,23 +40,25 @@ pub struct Ports<S, C, I, P, R, G, W, H> {
     pub workspaces: W,
     /// Reads disk, memory and swap.
     pub probe: H,
+    /// Looks at and removes the build output of a workspace.
+    pub cleaner: L,
 }
 
 /// The use cases, over a set of ports and the settings they run with.
 #[derive(Debug)]
-pub struct App<S, C, I, P, R, G, W, H> {
-    pub(super) ports: Ports<S, C, I, P, R, G, W, H>,
+pub struct App<S, C, I, P, R, G, W, H, L> {
+    pub(super) ports: Ports<S, C, I, P, R, G, W, H, L>,
     pub(super) settings: Settings,
 }
 
-impl<S, C, I, P, R, G, W, H> App<S, C, I, P, R, G, W, H> {
+impl<S, C, I, P, R, G, W, H, L> App<S, C, I, P, R, G, W, H, L> {
     /// An `App` that runs on `ports` with `settings`.
-    pub fn new(ports: Ports<S, C, I, P, R, G, W, H>, settings: Settings) -> Self {
+    pub fn new(ports: Ports<S, C, I, P, R, G, W, H, L>, settings: Settings) -> Self {
         Self { ports, settings }
     }
 
     /// The ports.
-    pub fn ports(&self) -> &Ports<S, C, I, P, R, G, W, H> {
+    pub fn ports(&self) -> &Ports<S, C, I, P, R, G, W, H, L> {
         &self.ports
     }
 

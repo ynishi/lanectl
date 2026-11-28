@@ -55,12 +55,19 @@
 //!   is on the healthy side of its entering limit, or at it; its `on_alert`
 //!   replaces as a whole and is empty unless written (the alert is then only
 //!   recorded). `health.repeat_after` is longer than zero.
+//! - Nothing is removed by default. `cleanup.mode` is `dry_run` unless written,
+//!   so `lanectl clean` and a disk alert's cleaning only say what they would
+//!   remove; `cleanup.idle_after` (30 minutes, may be zero) and
+//!   `cleanup.max_hold` (30 minutes, longer than zero) are lengths of time. The
+//!   directories a recipe removes are its `artifacts`, replaced as a whole by
+//!   the layer that writes them.
 //!
 //! # Errors
 //!
 //! [`SettingsError`] names the key that is wrong and what is wrong with it, or
 //! the lane that has an unsupported kind.
 
+mod cleanup;
 mod entries;
 mod error;
 mod health;
@@ -69,12 +76,13 @@ mod layered;
 mod partial;
 mod timing;
 
+pub use cleanup::CleanupSettings;
 pub use entries::{ConfigValue, SettingEntry};
 pub use error::SettingsError;
 pub use health::{DiskWatch, HealthSettings, Watch};
 pub use partial::{
-    PartialDisk, PartialGuard, PartialHealth, PartialLane, PartialMemory, PartialRecipe,
-    PartialSettings, PartialSwap,
+    PartialCleanup, PartialDisk, PartialGuard, PartialHealth, PartialLane, PartialMemory,
+    PartialRecipe, PartialSettings, PartialSwap,
 };
 pub use timing::{PartialTiming, Timing};
 
@@ -163,6 +171,7 @@ pub struct Settings {
     recipes: Recipes,
     guard: GuardSettings,
     health: HealthSettings,
+    cleanup: CleanupSettings,
 }
 
 impl Settings {
@@ -199,6 +208,11 @@ impl Settings {
     /// The resources the health check watches, and what it does about them.
     pub fn health(&self) -> &HealthSettings {
         &self.health
+    }
+
+    /// What the cleanup does and when.
+    pub fn cleanup(&self) -> &CleanupSettings {
+        &self.cleanup
     }
 }
 

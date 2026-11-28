@@ -58,6 +58,12 @@
 //! # list written here replaces the whole built-in list of the recipe.
 //! heavy = [{ program = ["cargo"], any_arg = ["build", "test"], no_arg = [] }]
 //! daemons = []
+//! # The directories this recipe's build writes output to, which `lanectl clean`
+//! # may remove; a list written here replaces the whole built-in list. A directory
+//! # is one name (no separator), removed only when a file matching one of `beside`
+//! # stands beside it, and, with `cachedir_tag`, only when it holds a valid
+//! # CACHEDIR.TAG. `cachedir_tag` is false when left out.
+//! artifacts = [{ dir = "target", beside = ["Cargo.toml"], cachedir_tag = true }]
 //!
 //! [guard]
 //! mode = "shadow"          # off | shadow; "enforce" is not available yet
@@ -74,7 +80,12 @@
 //! below = "10GiB"          # short when the free space is below this
 //! recover_above = "12GiB"  # recovered when it is above this (at least `below`)
 //! hold = 60                # seconds it must stay short before it is reported; 0 reports at once
-//! on_alert = [{ do = "command", argv = ["notify-send", "disk is low"] }]
+//! on_alert = [{ do = "command", argv = ["notify-send", "disk is low"] }, { do = "clean" }]
+//!
+//! [cleanup]                # build output removed from workspaces lanectl has run jobs in
+//! mode = "dry_run"         # off | dry_run | on; with the default nothing is removed
+//! idle_after = 1800        # seconds a workspace must have gone unused (0 is allowed)
+//! max_hold = 1800          # seconds a workspace is held for a cleaning at most (at least 1)
 //!
 //! [health.memory]          # the memory available to programs
 //! below = "2GiB"
@@ -90,12 +101,21 @@
 //!
 //! A size is a whole number of bytes, or a whole number with the unit `KiB`,
 //! `MiB`, `GiB` or `TiB` (1 KiB is 1024 bytes). `on_alert` lists what an alert
-//! does, in order; the only thing to do is `{ do = "command", argv = [..] }`,
-//! where the first word of `argv` is the program and the rest are its
-//! arguments. The command runs as the user the daemon runs as, in the
-//! directory the daemon was started in, and is not run through a shell. Leaving
+//! does, in order. `{ do = "command", argv = [..] }` runs a command: the first
+//! word of `argv` is the program and the rest are its arguments; it runs as the
+//! user the daemon runs as, in the directory the daemon was started in, and is
+//! not run through a shell. `{ do = "clean" }` (the disk's rule only; memory and
+//! swap refuse it, naming the key) cleans the workspaces on the volume that ran
+//! short, as `lanectl clean` does, and takes no `argv`; what it does still
+//! depends on `cleanup.mode`, which removes nothing unless it is `on`. Leaving
 //! `on_alert` out records the alert and does nothing else. A rule is written in
 //! the file only: it has structure, so no variable sets it.
+//!
+//! `cleanup.mode` is the upper limit of what a cleaning may do: `off` does
+//! nothing, `dry_run` (the default) says what would be removed, `on` removes it;
+//! `lanectl clean --dry-run` narrows `on` to `dry_run` for one run. A
+//! cleaning looks only at workspaces lanectl has run a job in, and removes only
+//! the `artifacts` a recipe names.
 //!
 //! A process pattern, `{ program = [..], any_arg = [..], no_arg = [..] }`,
 //! names the programs it accepts (at least one; the name of the program, not
@@ -125,6 +145,9 @@
 //! | `LANECTL_GUARD_MODE` | `guard.mode` | `off` or `shadow` |
 //! | `LANECTL_GUARD_CONFIRM_AFTER` | `guard.confirm_after` | seconds |
 //! | `LANECTL_HEALTH_REPEAT_AFTER` | `health.repeat_after` | seconds |
+//! | `LANECTL_CLEANUP_MODE` | `cleanup.mode` | `off`, `dry_run` or `on` |
+//! | `LANECTL_CLEANUP_IDLE_AFTER` | `cleanup.idle_after` | seconds |
+//! | `LANECTL_CLEANUP_MAX_HOLD` | `cleanup.max_hold` | seconds |
 //!
 //! Lanes and recipes have structure, and so does `guard.exempt_ancestors` and
 //! the rule of each resource under `health`, so they are set in the file
@@ -154,7 +177,10 @@
 //! source names the key. Fix the value there (a `guard.mode` of `enforce` is
 //! refused this way: that mode is not available yet; so is a size with a
 //! unit that is not `KiB`, `MiB`, `GiB` or `TiB`, an `on_alert` entry whose
-//! `do` is not `command`, and a command whose `argv` is empty). [`LocationError`]: neither the
+//! `do` is not `command` (or `clean`, for the disk), a `clean` that has an
+//! `argv`, a command whose `argv` is empty, a `cleanup.mode` that is not
+//! `off`, `dry_run` or `on`, and an `artifacts` entry whose `dir` is not one
+//! name or whose `beside` is empty). [`LocationError`]: neither the
 //! `LANECTL_*` variable, the XDG variable nor `HOME` places a file; set one.
 
 mod env;

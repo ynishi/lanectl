@@ -51,7 +51,7 @@ impl Grace {
     }
 }
 
-impl<S, C: Clock, I, P, R: Runner, G, W, H> App<S, C, I, P, R, G, W, H> {
+impl<S, C: Clock, I, P, R: Runner, G, W, H, L> App<S, C, I, P, R, G, W, H, L> {
     /// Passes `signal` on as the first signal, which starts the grace period,
     /// or kills the child when a signal was already passed on.
     pub(super) fn pass_on(&self, grace: Grace, child: &R::Child, signal: Signal) -> Grace {

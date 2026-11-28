@@ -25,7 +25,11 @@
 //! # Invariants
 //!
 //! - The decision of what to reclaim is [`Queue::reap`] alone; this module loads
-//!   the queue, calls it and stores the jobs, leases and events it returns.
+//!   the queue, calls it and stores the jobs, leases and events it returns, and
+//!   forgets the holds for a cleaning it ended.
+//! - Every queue this module loads holds the cleanings that are stored, so a
+//!   use case that places a job sees a workspace held for a cleaning, and one
+//!   that reaps ends a hold whose holder is gone or whose time is up.
 //! - A lease or a wait that appeared between step 1 and step 3 is not in the
 //!   observations, so it counts as not observed and is judged on its deadline,
 //!   never as dead.
@@ -102,10 +106,12 @@ pub(super) fn load_queue(
     {
         leases.push(lease);
     }
-    Queue::new(lanes, jobs, leases).map_err(corrupt)
+    let queue = Queue::new(lanes, jobs, leases).map_err(corrupt)?;
+    Ok(queue.with_cleanings(tx.cleanings()?))
 }
 
-/// Stores the jobs, ended leases and events a reap returned.
+/// Stores the jobs, ended leases and events a reap returned, and forgets the
+/// holds it ended.
 fn record_reaped(tx: &mut dyn StoreTx, reaped: &Reaped) -> Result<(), StoreError> {
     for job in &reaped.jobs {
         tx.put_job(job)?;
@@ -115,6 +121,9 @@ fn record_reaped(tx: &mut dyn StoreTx, reaped: &Reaped) -> Result<(), StoreError
     }
     for event in &reaped.events {
         tx.append_event(event)?;
+    }
+    for (cleaning, _) in &reaped.cleanings {
+        tx.delete_cleaning(cleaning.target())?;
     }
     Ok(())
 }
@@ -158,7 +167,7 @@ impl Reclaim {
     }
 }
 
-impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H> App<S, C, I, P, R, G, W, H> {
+impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L> App<S, C, I, P, R, G, W, H, L> {
     /// Steps 1 and 2: reads the processes that matter and observes them.
     pub(super) async fn reclaimed(&self) -> Result<Reclaim, StoreError> {
         Ok(self.observed(false).await?.0)

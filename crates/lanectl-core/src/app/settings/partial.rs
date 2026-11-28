@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use super::timing::PartialTiming;
+use crate::domain::cleanup::{ArtifactRule, CleanMode};
 use crate::domain::guard::{GuardMode, ProcessPattern};
 use crate::domain::health::{Bytes, DiskReaction};
 use crate::domain::ids::{EnvName, LaneName, RecipeName, ResourceClass};
@@ -48,6 +49,20 @@ pub struct PartialRecipe {
     pub heavy: Option<Vec<ProcessPattern>>,
     /// The recipe's build daemons. Replaced as a whole like `heavy`.
     pub daemons: Option<Vec<ProcessPattern>>,
+    /// The directories the recipe's build writes output to. Replaced as a
+    /// whole like `heavy`.
+    pub artifacts: Option<Vec<ArtifactRule>>,
+}
+
+/// What one layer wrote about the cleanup.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PartialCleanup {
+    /// The upper limit of what a cleaning may do.
+    pub mode: Option<CleanMode>,
+    /// How long a workspace must have gone unused to be a candidate.
+    pub idle_after: Option<Span>,
+    /// How long a hold on a workspace lasts at most.
+    pub max_hold: Option<Span>,
 }
 
 /// What one layer wrote about the guard.
@@ -134,4 +149,6 @@ pub struct PartialSettings {
     pub guard: PartialGuard,
     /// The health check.
     pub health: PartialHealth,
+    /// The cleanup.
+    pub cleanup: PartialCleanup,
 }

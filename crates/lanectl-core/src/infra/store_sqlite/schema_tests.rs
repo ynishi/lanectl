@@ -25,6 +25,7 @@ async fn a_fresh_store_has_exactly_these_tables() {
     assert_eq!(
         tables,
         [
+            "cleanings",
             "daemon_beat",
             "events",
             "gauge_states",

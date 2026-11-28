@@ -8,7 +8,6 @@
 //!
 //! ```text
 //!   stage   port             used by
-//!   3       Cleaner          cleanup of a workspace's artifacts
 //!   later   HarnessEvents    sessions and workspaces a harness reports
 //!   later   Notifier         a notice that a lease was held past its limit
 //!   later   RemoteLane       a lane that runs work off the machine
@@ -27,18 +26,8 @@
 use std::future::Future;
 
 use super::SourceError;
-use crate::domain::ids::{LaneName, OwnerName, WorkspaceKey};
+use crate::domain::ids::{LaneName, OwnerName};
 use crate::domain::job::{ChildExit, CommandLine};
-
-/// Removes the artifacts of a workspace nobody claims. Used by the cleanup of
-/// the third stage.
-pub trait Cleaner: Send + Sync {
-    /// Removes the artifacts of `workspace`, leaving the workspace itself.
-    fn clean(
-        &self,
-        workspace: &WorkspaceKey,
-    ) -> impl Future<Output = Result<(), SourceError>> + Send;
-}
 
 /// Receives what a coding-agent harness reports about its sessions.
 pub trait HarnessEvents: Send + Sync {

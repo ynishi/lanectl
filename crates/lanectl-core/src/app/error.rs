@@ -28,6 +28,12 @@
 //! - [`GuardError`] and [`HealthError`] carry the store's failure of one round.
 //!   A resource that cannot be read is no error of a health round: it is
 //!   recorded as a state of its own.
+//! - [`CleanError::Store`] means the store failed before the run began or when
+//!   a hold was to be written, so nothing was held; what the workspaces
+//!   before it did stays done and recorded. A directory that could not be
+//!   removed, a process table that could not be listed and a record that could
+//!   not be written are warnings, and the report says what was kept.
+//!   [`CleanError::Name`] is the domain refusing a name written into the code.
 
 use thiserror::Error;
 
@@ -109,6 +115,17 @@ pub enum HealthError {
     /// the round leaves its state as it was and says so in a warning.
     #[error("the store failed")]
     Store(#[from] StoreError),
+}
+
+/// Why `clean` failed.
+#[derive(Debug, Error)]
+pub enum CleanError {
+    /// The store failed: before the run, or when a hold was to be taken.
+    #[error("the store failed")]
+    Store(#[from] StoreError),
+    /// The name a cleaning holds a workspace under was refused by the domain.
+    #[error("the name of the hold was refused")]
+    Name(#[from] InvalidName),
 }
 
 /// Why `daemon` failed.

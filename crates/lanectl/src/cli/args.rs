@@ -14,6 +14,7 @@
 //!   lanectl [--json] heartbeat --lease ID
 //!   lanectl [--json] status
 //!   lanectl [--json] daemon
+//!   lanectl [--json] clean [--dry-run]
 //!   lanectl [--json] config show [--origin]
 //! ```
 //!
@@ -131,8 +132,20 @@ The settings file:
       above = \"8GiB\"
       recover_below = \"6GiB\"
 
+      [cleanup]                           # what `lanectl clean` and a disk alert's { do = \"clean\" } do
+      mode = \"dry_run\"                    # off | dry_run | on; only `on` removes anything
+      idle_after = 1800                   # seconds a workspace must have gone unused (0 is allowed)
+      max_hold = 1800                     # seconds a workspace is held while it is cleaned, at most
+
+      [recipes.cargo]                     # the directories a recipe's build writes output to
+      artifacts = [{ dir = \"target\", beside = [\"Cargo.toml\"], cachedir_tag = true }]
+
   [health.memory] has `below` and `recover_above` like the disk. `on_alert`
-  commands run as you, from the daemon, and come only from this file.
+  commands run as you, from the daemon, and come only from this file. The
+  disk's `on_alert` also takes `{ do = \"clean\" }`, which cleans the workspaces on
+  the volume that ran short; memory and swap refuse it. The directories a
+  cleaning may remove are only the `artifacts` of recipes, which come only from
+  this file as well.
 
   A key that does not exist is an error, so a misspelt key is reported.
 
@@ -223,8 +236,34 @@ pub enum Command {
     ///
     /// SIGINT, SIGTERM or SIGHUP ends the daemon with exit code 0, and
     /// `lanectl status` shows whether it runs. A command that is running then
-    /// is sent SIGTERM and killed when `timing.signal_grace` has passed.
+    /// is sent SIGTERM and killed when `timing.signal_grace` has passed. A
+    /// cleaning that is still running then (a disk alert's `{ do = "clean" }`)
+    /// is given up after the same time, with a note on stderr; the workspace it
+    /// holds is released by itself.
     Daemon,
+    /// Remove the build output of workspaces nobody is using.
+    ///
+    /// Removes only the directories a recipe names as output (`target` beside a
+    /// `Cargo.toml`, `build` and `.gradle` of Gradle, `bin` and `obj` of .NET,
+    /// and what a recipe's `artifacts` setting lists), only beside the marker
+    /// file that recipe names, and only from workspaces lanectl has run a job
+    /// in that have been idle for `cleanup.idle_after`. `node_modules`, source
+    /// files and the workspace itself are never removed. A workspace with a
+    /// lease or a waiting job, or in which (or in one that overlaps it) a build
+    /// or its daemon runs, is left alone, and so is a directory that is a link,
+    /// on another volume, or lacks a valid CACHEDIR.TAG when the recipe asks for
+    /// one. While a workspace is cleaned, jobs for it wait.
+    ///
+    /// With the default `cleanup.mode = "dry_run"` nothing is removed: the
+    /// command prints what it would remove, and which workspaces it keeps and
+    /// why. To remove, set `cleanup.mode = "on"` in the settings file.
+    /// `--dry-run` shows what would be removed without removing it when the
+    /// mode is `on`; `cleanup.mode = "off"` does nothing. The command line can
+    /// not turn the mode up.
+    ///
+    /// Exits 0 when it ran, also when nothing was removed, and 125 when lanectl
+    /// itself failed.
+    Clean(CleanArgs),
     /// Show the settings.
     Config {
         /// What to show.
@@ -332,6 +371,14 @@ pub struct ReleaseArgs {
     /// What the holder says about its work, kept in the record.
     #[arg(long, value_name = "TEXT")]
     pub result: Option<String>,
+}
+
+/// The arguments of `clean`.
+#[derive(Debug, Args)]
+pub struct CleanArgs {
+    /// Only show what would be removed, even when `cleanup.mode` is `on`.
+    #[arg(long)]
+    pub dry_run: bool,
 }
 
 /// The arguments of `heartbeat`.
@@ -615,6 +662,43 @@ mod tests {
                 .unwrap()
                 .json
         );
+    }
+
+    #[test]
+    fn clean_takes_a_dry_run_flag_and_nothing_else() {
+        let Command::Clean(plain) = parse(&["clean"]).unwrap().command else {
+            panic!("not clean");
+        };
+        assert!(!plain.dry_run);
+        let Command::Clean(dry) = parse(&["clean", "--dry-run"]).unwrap().command else {
+            panic!("not clean");
+        };
+        assert!(dry.dry_run);
+        assert!(parse(&["clean", "--workspace", "/x"]).is_err());
+        assert!(parse(&["clean", "/x"]).is_err());
+        assert!(parse(&["--json", "clean"]).unwrap().json);
+    }
+
+    #[test]
+    fn the_help_of_clean_says_what_is_removed_and_that_nothing_is_by_default() {
+        let help = long_help(&["clean"]);
+        for part in [
+            "dry_run",
+            "nothing is removed",
+            "cleanup.mode = \"on\"",
+            "--dry-run",
+            "cleanup.mode = \"off\"",
+            "node_modules",
+            "CACHEDIR.TAG",
+            "idle_after",
+            "125",
+        ] {
+            assert!(help.contains(part), "{part} missing:\n{help}");
+        }
+        let settings = long_help(&["config", "show"]);
+        for part in ["[cleanup]", "artifacts", "{ do = \"clean\" }"] {
+            assert!(settings.contains(part), "{part} missing:\n{settings}");
+        }
     }
 
     #[test]

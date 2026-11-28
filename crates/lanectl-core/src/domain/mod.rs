@@ -47,6 +47,15 @@
 //! - What may be done about a shortage depends on the resource, and the types
 //!   say so: only the disk rule can carry a reaction beyond running a command
 //!   (health).
+//! - Only the output directories a recipe names are removed, only beside their
+//!   marker, only when they are plain directories on the workspace's own
+//!   volume (with a valid tag when the recipe asks for one), and never the
+//!   workspace itself (cleanup).
+//! - A workspace is cleaned only when it has been idle for a set time and no
+//!   process that may write is inside it or an overlapping workspace, and it is
+//!   held in the queue while it is cleaned: no job for it, or for one that
+//!   overlaps it, is given a slot, and the hold ends when its holder is gone or
+//!   at its time limit (queue, cleanup).
 //!
 //! # Where each decision lives
 //!
@@ -58,15 +67,21 @@
 //!   lease   ActiveLease::liveness ──────> Liveness
 //!   job     Job::waiter_liveness ───────> WaiterLiveness
 //!   lane    Lane::room, Lane::usable
-//!   queue   Queue::reap ────────────────> Reaped            (uses the three above)
-//!           Queue::place ───────────────> Placement         (uses Lane::room, Lane::usable)
+//!   queue   Queue::reap ────────────────> Reaped            (uses the three above, and Cleaning::liveness)
+//!           Queue::place ───────────────> Placement         (uses Lane::room, Lane::usable, and the holds)
 //!           Queue::enqueue / keep_waiting / Waiter::try_grant / Waiter::cancel
 //!           Queue::attach_child / heartbeat / finish_run / release
+//!           Queue::hold_for_cleaning ───> HoldDecision      (Queue::release_cleaning ends a hold)
+//!           Cleaning::liveness ─────────> CleaningLiveness  (uses owner)
 //!   recipe  Recipes::resolve ───────────> ResolvedRecipe
 //!   guard   classify_all ───────────────> Classified        (uses recipe)
 //!           judge ──────────────────────> Verdict           (uses Queue::workspaces_in_use)
+//!           busy ───────────────────────> Busy              (uses Classified, for the cleanup)
 //!           lease_loads / LeaseLoad::observe
 //!           Sighting::step ─────────────> Step { next, event }
+//!   cleanup plan ───────────────────────> Plan              (uses guard::busy's answer)
+//!           ArtifactRule::select ───────> Selection
+//!           CleanMode::effective ───────> CleanMode
 //!   health  GaugeRecord::assess ────────> Checked           (GaugeState::assess, ProbeState::assess;
 //!                                                            the events and the ReactionOrder of an alert)
 //!   watch   DaemonBeat::state ──────────> DaemonState       (uses owner)
@@ -78,6 +93,7 @@
 //! clock or serializes a value: ids and times come in as arguments, and storing
 //! is the job of the adapters that use these types.
 
+pub mod cleanup;
 pub mod event;
 pub mod guard;
 pub mod health;

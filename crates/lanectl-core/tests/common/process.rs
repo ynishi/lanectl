@@ -1,7 +1,7 @@
 //! A process table whose answers a test sets, and a gate that holds an
 //! observation, or a listing, until the test lets it go.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Poll, Waker};
@@ -53,7 +53,8 @@ impl Gate {
         })
     }
 
-    async fn pass(&self) {
+    /// Waits at the gate until it is opened.
+    pub async fn pass(&self) {
         let mut counted = false;
         let gate = self.clone();
         std::future::poll_fn(move |cx| {
@@ -102,6 +103,7 @@ struct State {
     blind: bool,
     gate: Option<Gate>,
     listing: Listing,
+    scripted_listings: VecDeque<Vec<ProcessSeen>>,
     list_gate: Option<Gate>,
     list_calls: usize,
     locations: HashMap<ProcessIdentity, Location>,
@@ -167,6 +169,12 @@ impl ScriptedProcessTable {
         self.state().listing = Listing::Processes(listing);
     }
 
+    /// The listings the next calls of `list` return, one for each call and in
+    /// order; once they are used up, `list` returns the listing that was set.
+    pub fn script_listings(&self, listings: Vec<Vec<ProcessSeen>>) {
+        self.state().scripted_listings = listings.into();
+    }
+
     /// The table cannot be listed: `list` fails until a listing is set.
     pub fn fail_listing(&self) {
         self.state().listing = Listing::Unreadable;
@@ -223,9 +231,12 @@ impl ProcessTable for ScriptedProcessTable {
         let (gate, answer) = {
             let mut state = self.state();
             state.list_calls += 1;
-            let answer = match &state.listing {
-                Listing::Processes(processes) => Ok(processes.clone()),
-                Listing::Unreadable => Err(ListError::Unreadable("planted by the test".into())),
+            let answer = match state.scripted_listings.pop_front() {
+                Some(processes) => Ok(processes),
+                None => match &state.listing {
+                    Listing::Processes(processes) => Ok(processes.clone()),
+                    Listing::Unreadable => Err(ListError::Unreadable("planted by the test".into())),
+                },
             };
             (state.list_gate.clone(), answer)
         };

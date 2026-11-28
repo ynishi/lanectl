@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "15be3c157b9a1c67b73b32207fbcf3b81330cb9a",
+      "hash": "sha256:316d9bf1e0847ca8c531c910bc44d9d27ff5dd343da3b3c12bb79b0512edf298",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/recipe.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "b52671e43e395f6aead2d2e8c1af9be754e1b6a6",
+      "hash": "sha256:b9b6455de2b7ad37785e701b5334c8bbb0d66cdb28341e469d974314c81d5fd3",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/settings.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "471db7a4c2be9355973e75894e63e2157177f511",
+      "hash": "sha256:20020399e61837f5fb1dcdd98fbfd409884fd28bc4085c76a5f83691bb49a346",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_run.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "6064e100fecb542465256ccc9facffb752326b25",
+      "hash": "sha256:baaa8febbfd8a189cf25ebdebee78e8e22128978f4e643aa9fda35dac61f4e34",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1795868224850,
+  "expires": null,
+  "frame": [
+    {
+      "address": "ac13ea34fb1a6cf4d855daa1021241d2d5b426a1",
+      "hash": "sha256:1792caaa905837220ea130e7ce106d6fa9c4c1d2d8ed02be5bc0e070ff46bea8",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "5"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a21c0d-8844-777d-ae4c-595e5527ebad"
+    }
+  ],
+  "id": "01a22216-6e1c-7080-98f6-6d11a6cb1452",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner read the change on 2026-11-28 and approves again: a recipe gained the rules that name its build output, which DEC-5 said would be added with the step that uses them, and one test literal names the new field. What V-5 checks is unchanged.",
+  "revision": "94633090b6abcd503ecfe998647be22bbbe5ede8",
+  "seen": "sha256:ff2997b81ce85f8bb0a52e79b335d867e1a42925c48bfbda5d6956fc1f4da0f1",
+  "seen_address": "63ea7ade3c21baf100da924eff9dcdf45585f0ac",
+  "subject": "01a21c0d-8860-7034-82a4-68a5747efc7b",
+  "v": 1,
+  "verb": "approve"
+}

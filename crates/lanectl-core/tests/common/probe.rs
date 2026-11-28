@@ -8,12 +8,15 @@
 //! successful or not, is counted, so a test can say that a resource nobody
 //! watches was never read.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use lanectl_core::app::ports::{Probe, ProbeError};
+use lanectl_core::domain::cleanup::VolumeAnswer;
 use lanectl_core::domain::health::{Bytes, GaugeKind, Reading, VolumeName};
+use lanectl_core::domain::ids::WorkspaceKey;
 
 /// What the probe answers for one kind.
 #[derive(Clone)]
@@ -34,6 +37,8 @@ struct State {
     swap: Answer,
     calls: Vec<GaugeKind>,
     disk_paths: Vec<PathBuf>,
+    volumes: BTreeMap<WorkspaceKey, VolumeAnswer>,
+    volume_asked: Vec<(WorkspaceKey, VolumeName)>,
 }
 
 /// The probe the use cases run on in a test.
@@ -48,6 +53,8 @@ impl Default for ScriptedProbe {
             swap: Answer::Unscripted,
             calls: Vec::new(),
             disk_paths: Vec::new(),
+            volumes: BTreeMap::new(),
+            volume_asked: Vec::new(),
         })))
     }
 }
@@ -111,6 +118,19 @@ impl ScriptedProbe {
     pub fn disk_paths(&self) -> Vec<PathBuf> {
         self.state().disk_paths.clone()
     }
+
+    /// The workspace is, or is not, on the volume the test asks about; a
+    /// workspace nothing was said about is on an unknown volume.
+    pub fn set_volume_of(&self, workspace: &str, answer: VolumeAnswer) {
+        self.state()
+            .volumes
+            .insert(WorkspaceKey::new(workspace).unwrap(), answer);
+    }
+
+    /// Every question about a workspace's volume asked so far, in order.
+    pub fn volume_questions(&self) -> Vec<(WorkspaceKey, VolumeName)> {
+        self.state().volume_asked.clone()
+    }
 }
 
 fn failure() -> Box<dyn std::error::Error + Send + Sync> {
@@ -164,5 +184,20 @@ impl Probe for ScriptedProbe {
             Answer::Hangs => None,
         };
         answer(result)
+    }
+
+    fn same_volume(
+        &self,
+        workspace: &WorkspaceKey,
+        volume: &VolumeName,
+    ) -> impl Future<Output = VolumeAnswer> + Send {
+        let mut state = self.state();
+        state.volume_asked.push((workspace.clone(), volume.clone()));
+        let found = state
+            .volumes
+            .get(workspace)
+            .copied()
+            .unwrap_or(VolumeAnswer::Unknown);
+        std::future::ready(found)
     }
 }

@@ -37,6 +37,7 @@
 //!                │ a failure ──> tracing::warn!, the loop goes on
 //!
 //!   stop    write: DaemonStopped, the final beat ──> Ok(DaemonEnd::Finished)
+//!                                                    Ok(DaemonEnd::Abandoned) when a cleaning was given up
 //! ```
 //!
 //! # Invariants
@@ -61,7 +62,10 @@
 //!   command runs, the waits beside the command (the stop flag and the grace
 //!   period). The command itself is awaited to its end: a stop passes a signal
 //!   on, and the end of the grace period kills it, but nothing abandons it, so
-//!   what it did is recorded. A round that has started always runs to its end:
+//!   what it did is recorded. The one thing that is abandoned is a cleaning
+//!   that outlasts `timing.signal_grace` after a stop: its future is dropped,
+//!   its last step does not run, and [`DaemonEnd::Abandoned`] is returned (see
+//!   the `reaction` module). A round that has started always runs to its end:
 //!   it is awaited in the body of the loop, outside the `select!` that races
 //!   the sleep against the stop flag, so a signal that arrives during a round
 //!   is taken at the next turn of the loop and never cuts a round short. Since
@@ -110,7 +114,9 @@ use tokio::sync::{mpsc, watch};
 use super::context::App;
 use super::error::DaemonError;
 use super::own::Own;
-use super::ports::{Clock, Probe, ProcessTable, Runner, Signals, Store, StoreError};
+use super::ports::{
+    Cleaner, Clock, Probe, ProcessTable, Runner, Signals, Store, StoreError, WorkspaceInspector,
+};
 use super::reclaim::Scope;
 use crate::domain::guard::GuardMode;
 use crate::domain::health::{ReactionOrder, SkipReason};
@@ -123,20 +129,28 @@ const DAEMON_NAME: &str = "lanectl-daemon";
 /// How `daemon` ended when lanectl itself did not fail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DaemonEnd {
-    /// A signal told it to stop, and it did, with the stop recorded. A later
-    /// step adds a second way to end, so a caller matches this and does not
-    /// assume it is the only one.
+    /// A signal told it to stop, and it did, with the stop recorded. Whatever
+    /// it had running ended first.
     Finished,
+    /// A signal told it to stop, and the stop is recorded, but a cleaning that
+    /// was running was given up when `timing.signal_grace` passed: its
+    /// removal may still be running on a thread that the end of the process
+    /// stops, and its hold on the workspace ends by itself, when its holder is
+    /// gone or at its time limit. The command ends the process at once, and
+    /// does not wait for that thread.
+    Abandoned,
 }
 
-impl<S, C, I, P, R, G, W, H> App<S, C, I, P, R, G, W, H>
+impl<S, C, I, P, R, G, W, H, L> App<S, C, I, P, R, G, W, H, L>
 where
     S: Store,
     C: Clock,
     P: ProcessTable,
     R: Runner,
     G: Signals,
+    W: WorkspaceInspector,
     H: Probe,
+    L: Cleaner,
 {
     /// Runs the daemon until the first signal: records that it started, frees
     /// the slots of holders that are gone once at the start and then at every
@@ -151,9 +165,9 @@ where
     /// when the start or the stop is recorded.
     pub async fn daemon(&self) -> Result<DaemonEnd, DaemonError> {
         let beat = self.start_daemon().await?;
-        let beat = self.run_daemon(beat).await;
+        let (beat, end) = self.run_daemon(beat).await;
         self.stop_daemon(&beat).await?;
-        Ok(DaemonEnd::Finished)
+        Ok(end)
     }
 
     /// Records the start and returns the beat it wrote.
@@ -175,8 +189,9 @@ where
         Ok(beat)
     }
 
-    /// Runs the loops until the first signal, and returns the last beat.
-    async fn run_daemon(&self, beat: DaemonBeat) -> DaemonBeat {
+    /// Runs the loops until the first signal, and returns the last beat and
+    /// how the reaction loop ended.
+    async fn run_daemon(&self, beat: DaemonBeat) -> (DaemonBeat, DaemonEnd) {
         let (stop, stopped) = watch::channel(false);
         let signalled = async {
             let signal = self.ports.signals.next().await;
@@ -190,15 +205,15 @@ where
         let (orders, taken) = mpsc::channel(1);
         let (running_tx, running) = watch::channel(false);
         let loops = async {
-            let (beat, (), ()) = tokio::join!(
+            let (beat, (), end) = tokio::join!(
                 self.slow_loop(beat, stopped.clone(), orders, running),
                 self.guard_loop(stopped.clone()),
                 self.reaction_loop(taken, running_tx, stopped.clone())
             );
-            beat
+            (beat, end)
         };
         tokio::select! {
-            beat = loops => beat,
+            ended = loops => ended,
             never = signalled => match never {},
         }
     }

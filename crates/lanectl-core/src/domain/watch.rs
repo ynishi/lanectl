@@ -13,7 +13,11 @@
 //!                      ├──> GaugeAlert (first or repeated) ... GaugeRecovered
 //!                      ├──> ProbeFailing ... ProbeBack
 //!                      │ the reaction loop, for each order it takes
-//!                      └──> ReactionRan (a command, and how it ended) | ReactionSkipped (and why)
+//!                      ├──> ReactionRan (a command, and how it ended) | ReactionSkipped (and why)
+//!                      │    | ReactionAbandoned (a cleaning left running at the stop)
+//!                      │ the cleanup, for each workspace it looks at
+//!                      └──> ArtifactsPurged (what was removed, or would be)
+//!                           | ArtifactKept (and why; not for a mode that is off or a recent use)
 //!
 //!   DaemonBeat { holder, started_at, beat_at }
 //!        │
@@ -36,9 +40,10 @@
 
 use std::collections::HashMap;
 
+use super::cleanup::{Kept, Removed};
 use super::guard::SightingEnd;
 use super::health::{GaugeKind, Reading, SkipReason};
-use super::ids::{OwnerName, RecipeName};
+use super::ids::{OwnerName, RecipeName, WorkspaceKey};
 use super::job::{CommandLine, RunOutcome};
 use super::owner::{Evidence, Owner, OwnerObservation, OwnerState, ProcessIdentity};
 use super::time::Timestamp;
@@ -132,6 +137,43 @@ pub enum WatchEvent {
         /// Why.
         reason: SkipReason,
     },
+    /// A cleaning that was running when the daemon was told to stop was given
+    /// up, because the grace period was over. Its hold on the workspace is left
+    /// to end by itself.
+    ReactionAbandoned {
+        /// When it was given up.
+        at: Timestamp,
+        /// The resource whose alert asked for it.
+        kind: GaugeKind,
+    },
+    /// A cleaning removed directories of a workspace, or, in a dry run, found
+    /// what it would remove. One event for each workspace that had any.
+    ArtifactsPurged {
+        /// When the removal ended.
+        at: Timestamp,
+        /// The workspace.
+        workspace: WorkspaceKey,
+        /// What was removed, in the order of the rules. Only what was removed
+        /// (or would be, in a dry run): a directory that could not be
+        /// removed is an [`ArtifactKept`](WatchEvent::ArtifactKept).
+        removed: Vec<Removed>,
+        /// Whether nothing was removed because it was a dry run.
+        dry_run: bool,
+    },
+    /// A cleaning left something alone: a whole workspace, or one directory of
+    /// it. One event for each thing and its reason; a directory that is not
+    /// there is not one, and neither is a workspace kept because cleaning is
+    /// off or because it was used recently ([`Kept::is_recorded`]): the report
+    /// of a run lists those, the record does not, so that a cleaning that a
+    /// disk alert repeats does not add an event for every workspace each time.
+    ArtifactKept {
+        /// When it was decided.
+        at: Timestamp,
+        /// The workspace.
+        workspace: WorkspaceKey,
+        /// What was left alone and why.
+        reason: Kept,
+    },
 }
 
 impl WatchEvent {
@@ -147,7 +189,10 @@ impl WatchEvent {
             | Self::ProbeFailing { at, .. }
             | Self::ProbeBack { at, .. }
             | Self::ReactionRan { at, .. }
-            | Self::ReactionSkipped { at, .. } => *at,
+            | Self::ReactionSkipped { at, .. }
+            | Self::ReactionAbandoned { at, .. }
+            | Self::ArtifactsPurged { at, .. }
+            | Self::ArtifactKept { at, .. } => *at,
         }
     }
 }
@@ -300,6 +345,21 @@ mod tests {
                 at: at(10),
                 kind: GaugeKind::DiskFree,
                 reason: SkipReason::Busy,
+            },
+            WatchEvent::ReactionAbandoned {
+                at: at(11),
+                kind: GaugeKind::DiskFree,
+            },
+            WatchEvent::ArtifactsPurged {
+                at: at(12),
+                workspace: WorkspaceKey::new("/work/ws").unwrap(),
+                removed: Vec::new(),
+                dry_run: true,
+            },
+            WatchEvent::ArtifactKept {
+                at: at(13),
+                workspace: WorkspaceKey::new("/work/ws").unwrap(),
+                reason: Kept::OwnProcessUnreadable,
             },
         ];
         for (event, secs) in events.iter().zip(5..) {

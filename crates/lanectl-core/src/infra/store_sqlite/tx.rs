@@ -8,6 +8,8 @@
 //!   append_watch_event ──mapper──> row ──INSERT──> watch_events
 //!   put_daemon_beat / daemon_beat ──mapper──> the one row of daemon_beat (id 1)
 //!   known_workspaces ──SELECT DISTINCT workspace──> jobs
+//!   workspace_uses ──SELECT workspace, the newest time of any job──> jobs
+//!   put_cleaning / cleanings / delete_cleaning ──mapper──> cleanings (one row per target)
 //!   put_sighting / live_sightings / recent_sightings / delete_sighting ──mapper──> sightings
 //!   put_lease_load / lease_load / lease_loads ──mapper──> lease_loads
 //!   forget_cleared_sightings_beyond / forget_loads_of_inactive_leases ──DELETE──> sightings, lease_loads
@@ -28,6 +30,7 @@
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Params};
 
 use super::beat_row::{self, BeatRow};
+use super::cleaning_row::{self, CleaningRow};
 use super::codes::{self, RowError, Tag};
 use super::event_row::EventRow;
 use super::gauge_row::{self, GaugeRow};
@@ -37,6 +40,7 @@ use super::load_row::{self, LoadRow};
 use super::sighting_row::{self, SightingRow};
 use super::watch_row::WatchRow;
 use crate::app::ports::{SourceError, StoreError, StoreTx};
+use crate::domain::cleanup::WorkspaceUse;
 use crate::domain::event::Event;
 use crate::domain::guard::{LeaseLoad, Sighting, Standing};
 use crate::domain::health::{GaugeKind, GaugeRecord};
@@ -44,6 +48,7 @@ use crate::domain::ids::{JobId, LeaseId, WorkspaceKey};
 use crate::domain::job::Job;
 use crate::domain::lease::Lease;
 use crate::domain::owner::ProcessIdentity;
+use crate::domain::queue::Cleaning;
 use crate::domain::watch::{DaemonBeat, WatchEvent};
 
 /// `error` as the variant `kind`, unless SQLite reported the database busy.
@@ -279,6 +284,82 @@ impl StoreTx for SqliteTx<'_> {
         keys.into_iter()
             .map(|key| codes::name(key, "workspace", WorkspaceKey::new).map_err(corrupt))
             .collect()
+    }
+
+    fn workspace_uses(&self) -> Result<Vec<WorkspaceUse>, StoreError> {
+        // The newest time any column of a job records, as `Job::last_activity`
+        // reads it from the job's state: a time column a state does not own is
+        // NULL, so it counts as the time the job was queued, which every state
+        // has.
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT workspace, MAX(MAX(queued_at, COALESCE(seen_at, queued_at), \
+                 COALESCE(started_at, queued_at), COALESCE(ended_at, queued_at))) \
+                 FROM jobs GROUP BY workspace ORDER BY workspace",
+            )
+            .map_err(query)?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .map_err(query)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(query)?;
+        rows.into_iter()
+            .map(|(workspace, last_used)| {
+                Ok(WorkspaceUse {
+                    workspace: codes::name(workspace, "workspace", WorkspaceKey::new)
+                        .map_err(corrupt)?,
+                    last_used: codes::timestamp(last_used),
+                })
+            })
+            .collect()
+    }
+
+    fn cleanings(&self) -> Result<Vec<Cleaning>, StoreError> {
+        let sql = format!(
+            "SELECT {} FROM cleanings ORDER BY target",
+            cleaning_row::COLUMNS
+        );
+        let mut statement = self.conn.prepare(&sql).map_err(query)?;
+        let rows = statement
+            .query_map([], CleaningRow::from_row)
+            .map_err(query)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(query)?;
+        rows.into_iter()
+            .map(|row| row.into_cleaning().map_err(corrupt))
+            .collect()
+    }
+
+    fn put_cleaning(&mut self, cleaning: &Cleaning) -> Result<(), StoreError> {
+        let r = CleaningRow::from_cleaning(cleaning).map_err(unstorable)?;
+        let sql = format!(
+            "INSERT OR REPLACE INTO cleanings ({}) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            cleaning_row::COLUMNS
+        );
+        let mut statement = self.conn.prepare(&sql).map_err(query)?;
+        statement
+            .execute(rusqlite::params![
+                r.target,
+                r.workspaces,
+                r.holder_name,
+                r.holder_evidence,
+                r.began_at,
+                r.until,
+            ])
+            .map_err(query)?;
+        Ok(())
+    }
+
+    fn delete_cleaning(&mut self, target: &WorkspaceKey) -> Result<(), StoreError> {
+        let mut statement = self
+            .conn
+            .prepare("DELETE FROM cleanings WHERE target = ?1")
+            .map_err(query)?;
+        statement.execute([target.as_str()]).map_err(query)?;
+        Ok(())
     }
 
     fn live_sightings(&self) -> Result<Vec<Sighting>, StoreError> {

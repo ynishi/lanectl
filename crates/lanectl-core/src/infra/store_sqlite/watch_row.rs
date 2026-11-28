@@ -17,6 +17,9 @@
 //! | `probe_failing`, `probe_back` | the resource |
 //! | `reaction_ran` | the resource, the command and how it ended |
 //! | `reaction_skipped` | the resource and why |
+//! | `reaction_abandoned` | the resource |
+//! | `artifacts_purged` | the workspace, each directory removed with its recipe and bytes, and whether it was a dry run |
+//! | `artifact_kept` | the workspace and what was left alone: the workspace and why, a refused hold and why, one directory and why, or one directory that failed; never a workspace kept for the mode being off or for a recent use |
 //!
 //! # Invariants
 //!
@@ -28,8 +31,10 @@
 use serde::{Deserialize, Serialize};
 
 use super::codes::{RowError, SpawnFailureDto, Tag, time, to_json};
+use crate::domain::cleanup::{KeepReason, Kept, Removed, SkipReason as DirSkip};
 use crate::domain::health::{GaugeKind, Reading, SkipReason};
 use crate::domain::job::{ChildExit, RunOutcome, SpawnFailure};
+use crate::domain::queue::InUse;
 use crate::domain::watch::WatchEvent;
 
 /// What a `stray_seen` row says: which process, and the recipe it matched.
@@ -179,6 +184,143 @@ tags!(SkipReason {
     SkipReason::ShuttingDown => "shutting_down",
 });
 
+tags!(KeepReason {
+    KeepReason::ModeOff => "mode_off",
+    KeepReason::RecentlyUsed => "recently_used",
+    KeepReason::OtherVolume => "other_volume",
+    KeepReason::VolumeUnknown => "volume_unknown",
+    KeepReason::Busy => "busy",
+    KeepReason::BusyUnknown => "busy_unknown",
+});
+
+tags!(InUse {
+    InUse::Leased => "leased",
+    InUse::Waiting => "waiting",
+    InUse::AlreadyHeld => "already_held",
+});
+
+tags!(DirSkip {
+    DirSkip::Absent => "absent",
+    DirSkip::Unreadable => "unreadable",
+    DirSkip::Redirected => "redirected",
+    DirSkip::Elsewhere => "elsewhere",
+    DirSkip::MarkerMissing => "marker_missing",
+    DirSkip::TagMissing => "tag_missing",
+});
+
+/// What a `reaction_abandoned` row says.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AbandonedDetail {
+    resource: String,
+}
+
+/// One directory a cleaning removed, as a document.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RemovedDto {
+    recipe: String,
+    dir: String,
+    bytes: u64,
+}
+
+/// What an `artifacts_purged` row says.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PurgedDetail {
+    workspace: String,
+    removed: Vec<RemovedDto>,
+    dry_run: bool,
+}
+
+/// What a cleaning left alone, as a document.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum KeptDto {
+    Workspace {
+        reason: String,
+    },
+    InUse {
+        why: String,
+    },
+    OwnProcessUnreadable,
+    Directory {
+        recipe: String,
+        dir: String,
+        why: String,
+    },
+    Failed {
+        recipe: String,
+        dir: String,
+    },
+}
+
+impl KeptDto {
+    fn from_domain(kept: &Kept) -> Self {
+        match kept {
+            Kept::Workspace(reason) => Self::Workspace {
+                reason: reason.tag().to_owned(),
+            },
+            Kept::InUse(why) => Self::InUse {
+                why: why.tag().to_owned(),
+            },
+            Kept::OwnProcessUnreadable => Self::OwnProcessUnreadable,
+            Kept::Directory { recipe, dir, why } => Self::Directory {
+                recipe: recipe.as_str().to_owned(),
+                dir: dir.as_str().to_owned(),
+                why: why.tag().to_owned(),
+            },
+            Kept::Failed { recipe, dir } => Self::Failed {
+                recipe: recipe.as_str().to_owned(),
+                dir: dir.as_str().to_owned(),
+            },
+        }
+    }
+
+    #[cfg(test)]
+    fn into_domain(self) -> Result<Kept, RowError> {
+        use super::codes::name;
+        use crate::domain::cleanup::ArtifactDir;
+        use crate::domain::ids::RecipeName;
+        let directory = |text: String| {
+            ArtifactDir::new(text).map_err(|_| RowError::Tag {
+                column: "detail",
+                value: "dir".to_owned(),
+            })
+        };
+        Ok(match self {
+            Self::Workspace { reason } => Kept::Workspace(KeepReason::from_tag("detail", &reason)?),
+            Self::InUse { why } => Kept::InUse(InUse::from_tag("detail", &why)?),
+            Self::OwnProcessUnreadable => Kept::OwnProcessUnreadable,
+            Self::Directory { recipe, dir, why } => Kept::Directory {
+                recipe: name(recipe, "detail", RecipeName::new)?,
+                dir: directory(dir)?,
+                why: DirSkip::from_tag("detail", &why)?,
+            },
+            Self::Failed { recipe, dir } => Kept::Failed {
+                recipe: name(recipe, "detail", RecipeName::new)?,
+                dir: directory(dir)?,
+            },
+        })
+    }
+}
+
+/// What an `artifact_kept` row says.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeptDetail {
+    workspace: String,
+    because: KeptDto,
+}
+
+fn removed_dto(removed: &Removed) -> RemovedDto {
+    RemovedDto {
+        recipe: removed.recipe.as_str().to_owned(),
+        dir: removed.dir.as_str().to_owned(),
+        bytes: removed.bytes.get(),
+    }
+}
+
 /// The resource of an event, as the name the settings and the output use.
 fn resource(kind: GaugeKind) -> String {
     kind.name().to_owned()
@@ -271,6 +413,34 @@ impl WatchRow {
                 };
                 ("reaction_skipped", Some(to_json(&detail, "detail")?))
             }
+            WatchEvent::ReactionAbandoned { kind, .. } => {
+                let detail = AbandonedDetail {
+                    resource: resource(*kind),
+                };
+                ("reaction_abandoned", Some(to_json(&detail, "detail")?))
+            }
+            WatchEvent::ArtifactsPurged {
+                workspace,
+                removed,
+                dry_run,
+                ..
+            } => {
+                let detail = PurgedDetail {
+                    workspace: workspace.as_str().to_owned(),
+                    removed: removed.iter().map(removed_dto).collect(),
+                    dry_run: *dry_run,
+                };
+                ("artifacts_purged", Some(to_json(&detail, "detail")?))
+            }
+            WatchEvent::ArtifactKept {
+                workspace, reason, ..
+            } => {
+                let detail = KeptDetail {
+                    workspace: workspace.as_str().to_owned(),
+                    because: KeptDto::from_domain(reason),
+                };
+                ("artifact_kept", Some(to_json(&detail, "detail")?))
+            }
         };
         Ok(Self {
             at: time(event.at()),
@@ -285,12 +455,13 @@ impl WatchRow {
 pub(super) mod read {
     use super::super::codes::{RowError, Tag, from_json, name, timestamp};
     use super::{
-        AlertDetail, ClearedDetail, ProbeDetail, RanDetail, RecoveredDetail, SeenDetail,
-        SkippedDetail,
+        AbandonedDetail, AlertDetail, ClearedDetail, KeptDetail, ProbeDetail, PurgedDetail,
+        RanDetail, RecoveredDetail, SeenDetail, SkippedDetail,
     };
+    use crate::domain::cleanup::{ArtifactDir, Removed};
     use crate::domain::guard::SightingEnd;
-    use crate::domain::health::{GaugeKind, SkipReason};
-    use crate::domain::ids::RecipeName;
+    use crate::domain::health::{Bytes, GaugeKind, SkipReason};
+    use crate::domain::ids::{RecipeName, WorkspaceKey};
     use crate::domain::job::CommandLine;
     use crate::domain::owner::ProcessIdentity;
     use crate::domain::watch::WatchEvent;
@@ -392,6 +563,44 @@ pub(super) mod read {
                     at: when,
                     kind: resource(&skipped.resource)?,
                     reason: SkipReason::from_tag("detail", &skipped.reason)?,
+                })
+            }
+            "reaction_abandoned" => {
+                let abandoned: AbandonedDetail = from_json(document()?, "detail")?;
+                Ok(WatchEvent::ReactionAbandoned {
+                    at: when,
+                    kind: resource(&abandoned.resource)?,
+                })
+            }
+            "artifacts_purged" => {
+                let purged: PurgedDetail = from_json(document()?, "detail")?;
+                let removed = purged
+                    .removed
+                    .into_iter()
+                    .map(|dto| {
+                        Ok(Removed {
+                            recipe: name(dto.recipe, "detail", RecipeName::new)?,
+                            dir: ArtifactDir::new(dto.dir).map_err(|_| RowError::Tag {
+                                column: "detail",
+                                value: "dir".to_owned(),
+                            })?,
+                            bytes: Bytes::new(dto.bytes),
+                        })
+                    })
+                    .collect::<Result<Vec<_>, RowError>>()?;
+                Ok(WatchEvent::ArtifactsPurged {
+                    at: when,
+                    workspace: name(purged.workspace, "detail", WorkspaceKey::new)?,
+                    removed,
+                    dry_run: purged.dry_run,
+                })
+            }
+            "artifact_kept" => {
+                let kept: KeptDetail = from_json(document()?, "detail")?;
+                Ok(WatchEvent::ArtifactKept {
+                    at: when,
+                    workspace: name(kept.workspace, "detail", WorkspaceKey::new)?,
+                    reason: kept.because.into_domain()?,
                 })
             }
             _ => event(at, kind),

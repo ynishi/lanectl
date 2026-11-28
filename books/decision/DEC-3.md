@@ -9,4 +9,6 @@ Whether a job gets a slot is decided in one place: a pure function of the domain
 
 The function grants only while the lane has room for the class, takes the higher priority first and the earlier arrival among equals, and considers only lanes that are on and meet the job's requirements. It is called inside the store transaction that then writes the lease, so two commands never both see the same free slot.
 
+A job also waits while its workspace is held for cleanup (DEC-11): the same function answers waiting, with the reason that the workspace is being cleaned, before it looks at any slot, and such a job is not counted ahead of the jobs of other workspaces. The hold lives in the queue beside the leases, so the function still decides from one value, inside the same transaction. A hold ends when the cleanup releases it, when its holder is gone, or when its time limit passes, so a job never waits for it without end.
+
 Deciding in each command was rejected: the same judgement written in several places drifts apart, and the reason a job waits is lost between them. A yes or no with a position was rejected: the caller cannot tell a busy slot from a request no lane can ever meet.

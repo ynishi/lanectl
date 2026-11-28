@@ -1,0 +1,34 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1795868223605,
+  "expires": null,
+  "frame": [
+    {
+      "address": "82750fd5816c22e3f361b2419e7dde109fb1321e",
+      "hash": "sha256:f972164f262ef5df96714f5970d2729bcbc64e288f0bbf90cf858a1a52f9925d",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "3"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a21b0b-f724-708b-988e-ce371a7e59e8"
+    }
+  ],
+  "id": "01a22216-698a-724f-a446-146106514ebb",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner read the change on 2026-11-28 and approves again: one paragraph says that the same function answers waiting, with its own reason, while the job's workspace is held for cleanup, that the hold lives in the queue beside the leases, and that a hold always ends. The decision itself, one function of the domain that places a job, is unchanged.",
+  "revision": "94633090b6abcd503ecfe998647be22bbbe5ede8",
+  "seen": "sha256:a05777db8d338ed8f2170931168ba35567090d23d6124070b2c91a35b0f88ce6",
+  "seen_address": "f11847bd64b30e99131715276c7e52efdd7aba30",
+  "subject": "01a21b0c-8249-7766-9d0a-87cdb17b056f",
+  "v": 1,
+  "verb": "approve"
+}

@@ -20,7 +20,7 @@
 //! - `reading`: what a probe gave ([`Reading`], [`Probe`], [`VolumeName`]).
 //! - `rule`: the limits and times of a resource, and what to do ([`GaugeRule`]).
 //! - `order`: the reactions a rule carries and the order one alert makes
-//!   ([`DiskReaction`], [`ReactionOrder`], [`SkipReason`]).
+//!   ([`DiskReaction`], [`Reaction`], [`ReactionOrder`], [`SkipReason`]).
 //! - `state`: where a resource stands, and the one function that moves it
 //!   ([`GaugeState::assess`]).
 //! - `probe_state`: whether it can be read ([`ProbeState::assess`]).
@@ -57,7 +57,7 @@ mod view;
 
 pub use bytes::Bytes;
 pub use kind::{Direction, GaugeKind};
-pub use order::{DiskReaction, ReactionOrder, SkipReason};
+pub use order::{DiskReaction, Reaction, ReactionOrder, SkipReason};
 pub use probe_state::ProbeState;
 pub use reading::{Probe, Reading, VolumeName};
 pub use record::{Checked, GaugeRecord};

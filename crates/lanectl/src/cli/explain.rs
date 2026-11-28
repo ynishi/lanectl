@@ -14,8 +14,9 @@
 //! - A result that went as asked says nothing.
 
 use lanectl::app::{
-    AcquireReport, DaemonEnd, RunReport, Untracked, WaitEnd, WaiterGone, signal_name,
+    AcquireReport, CleanReport, DaemonEnd, RunReport, Untracked, WaitEnd, WaiterGone, signal_name,
 };
+use lanectl::domain::cleanup::CleanMode;
 use lanectl::domain::job::WaiterExpiry;
 use lanectl::domain::lease::LeaseEnd;
 use lanectl::domain::queue::{HeartbeatDecision, ReleaseDecision};
@@ -33,6 +34,7 @@ pub fn stderr_text(outcome: &CliOutcome) -> String {
         CliOutcome::Release(decision) => release_message(decision),
         CliOutcome::Heartbeat(decision) => heartbeat_message(decision),
         CliOutcome::Daemon(outcome) => daemon_message(outcome),
+        CliOutcome::Clean(report) => clean_message(report),
         CliOutcome::Help(_) | CliOutcome::Status(_) | CliOutcome::ConfigShow(_) => None,
     };
     message.map_or_else(String::new, |text| format!("lanectl: {text}\n"))
@@ -90,9 +92,28 @@ fn heartbeat_message(decision: &HeartbeatDecision) -> Option<String> {
     }
 }
 
+/// What a cleaning that removed nothing by design says: why, and how to have
+/// it remove.
+fn clean_message(report: &CleanReport) -> Option<String> {
+    match report.mode {
+        CleanMode::On => None,
+        CleanMode::DryRun => Some(
+            "dry run: nothing was removed; set cleanup.mode = \"on\" (and leave out --dry-run) to remove what is listed"
+                .to_owned(),
+        ),
+        CleanMode::Off => Some(
+            "cleanup is off (cleanup.mode = \"off\"): nothing was removed".to_owned(),
+        ),
+    }
+}
+
 fn daemon_message(outcome: &DaemonOutcome) -> Option<String> {
     match outcome {
         DaemonOutcome::Ended(DaemonEnd::Finished) => None,
+        DaemonOutcome::Ended(DaemonEnd::Abandoned) => Some(
+            "stopped while a cleaning was still running and gave it up; the workspace it holds is released by itself when cleanup.max_hold is over"
+                .to_owned(),
+        ),
         DaemonOutcome::AlreadyRunning { state_dir } => Some(format!(
             "a daemon is already running for {}",
             state_dir.display()
@@ -168,6 +189,35 @@ mod tests {
             stderr_text(&CliOutcome::Run(report)),
             "lanectl: the command could not be started: the program was not found: No such file\n"
         );
+    }
+
+    #[test]
+    fn a_clean_that_removes_nothing_by_design_says_how_to_have_it_remove() {
+        let report = |mode| {
+            CliOutcome::Clean(CleanReport {
+                mode,
+                workspaces: Vec::new(),
+            })
+        };
+        let dry = stderr_text(&report(CleanMode::DryRun));
+        assert!(
+            dry.starts_with("lanectl: dry run: nothing was removed"),
+            "{dry}"
+        );
+        assert!(dry.contains("cleanup.mode = \"on\""), "{dry}");
+        let off = stderr_text(&report(CleanMode::Off));
+        assert!(off.contains("cleanup is off"), "{off}");
+        assert_eq!(stderr_text(&report(CleanMode::On)), "");
+    }
+
+    #[test]
+    fn a_daemon_that_gave_up_a_cleaning_says_so_and_the_hold_ending_by_itself() {
+        let abandoned = CliOutcome::Daemon(DaemonOutcome::Ended(DaemonEnd::Abandoned));
+        let text = stderr_text(&abandoned);
+        assert!(text.contains("gave it up"), "{text}");
+        assert!(text.contains("cleanup.max_hold"), "{text}");
+        let finished = CliOutcome::Daemon(DaemonOutcome::Ended(DaemonEnd::Finished));
+        assert_eq!(stderr_text(&finished), "");
     }
 
     #[test]

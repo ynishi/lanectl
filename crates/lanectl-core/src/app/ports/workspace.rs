@@ -6,6 +6,9 @@
 //!                                                          ├─ key       the WorkspaceKey the domain compares
 //!                                                          ├─ location  where the child runs (opaque here)
 //!                                                          └─ detected  recipes whose marker files exist
+//!
+//!   target key + known keys ──> overlapping(target, known) ──> WorkspaceGroup
+//!                                (the known workspaces that contain the target or lie inside it)
 //! ```
 //!
 //! # Invariants
@@ -20,6 +23,12 @@
 //!   receives the names of the recipes that matched.
 //! - [`WorkspaceInspector::locate`] is `async` and does not block the polling
 //!   thread. Dropping its future loses nothing; it only reads.
+//! - Which workspaces overlap is a question about paths, so the adapter answers
+//!   it: [`WorkspaceInspector::overlapping`] gives the known workspaces that
+//!   are an ancestor or a descendant of the target, by path components (not by
+//!   text, so `/a/bc` is not inside `/a/b`), in a
+//!   [`WorkspaceGroup`] with the target. It never fails: keys are canonical
+//!   paths already, and a key that is no path of the platform overlaps nothing.
 //!
 //! # Errors
 //!
@@ -32,6 +41,7 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 use super::SourceError;
+use crate::domain::cleanup::WorkspaceGroup;
 use crate::domain::ids::{InvalidName, RecipeName, WorkspaceKey};
 use crate::domain::recipe::Recipes;
 
@@ -84,4 +94,12 @@ pub trait WorkspaceInspector: Send + Sync {
         dir: Option<&Path>,
         recipes: &Recipes,
     ) -> impl Future<Output = Result<Located, WorkspaceError>> + Send;
+
+    /// The group of `target`: the workspaces among `known` that contain it or
+    /// lie inside it, with the target itself.
+    fn overlapping(
+        &self,
+        target: &WorkspaceKey,
+        known: &[WorkspaceKey],
+    ) -> impl Future<Output = WorkspaceGroup> + Send;
 }

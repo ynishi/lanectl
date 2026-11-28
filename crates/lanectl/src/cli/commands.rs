@@ -8,6 +8,7 @@
 //!
 //!   daemon:  assemble ── instance lock of the state dir ──┬─ held by another ──> AlreadyRunning
 //!                                                         └─ taken ── App::daemon ── lock dropped ──> Ended
+//!   clean:   App::clean over every workspace (CleanScope::All); `--dry-run` only narrows the mode
 //! ```
 //!
 //! # Invariants
@@ -31,10 +32,11 @@
 use std::path::Path;
 
 use lanectl::app::ports::{
-    Clock, IdSource, Probe, ProcessTable, Runner, Signals, Store, WorkspaceInspector,
+    Cleaner, Clock, IdSource, Probe, ProcessTable, Runner, Signals, Store, WorkspaceInspector,
 };
 use lanectl::app::settings::{Settings, SourcedSettings};
-use lanectl::app::{App, config_show};
+use lanectl::app::{App, CleanRequest, config_show};
+use lanectl::domain::cleanup::CleanScope;
 use lanectl::infra::instance_lock;
 use lanectl::infra::{Assembled, Environment, InstanceLockError, Locations, assemble, read_layers};
 
@@ -72,8 +74,8 @@ fn show_config(sourced: &SourcedSettings, action: ConfigCommand) -> CliOutcome {
 
 /// Runs the daemon while holding the lock of the state directory. A lock that
 /// another daemon holds is an outcome, not a failure: nothing is started.
-async fn run_daemon<S, C, I, P, R, G, W, H>(
-    app: &App<S, C, I, P, R, G, W, H>,
+async fn run_daemon<S, C, I, P, R, G, W, H, L>(
+    app: &App<S, C, I, P, R, G, W, H, L>,
     state_dir: &Path,
 ) -> Result<DaemonOutcome, CliError>
 where
@@ -82,7 +84,9 @@ where
     P: ProcessTable,
     R: Runner,
     G: Signals,
+    W: WorkspaceInspector,
     H: Probe,
+    L: Cleaner,
 {
     let lock = match instance_lock::acquire(state_dir).await {
         Ok(lock) => lock,
@@ -98,8 +102,8 @@ where
     Ok(DaemonOutcome::Ended(ended?))
 }
 
-async fn dispatch<S, C, I, P, R, G, W, H>(
-    app: &App<S, C, I, P, R, G, W, H>,
+async fn dispatch<S, C, I, P, R, G, W, H, L>(
+    app: &App<S, C, I, P, R, G, W, H, L>,
     sourced: &SourcedSettings,
     locations: &Locations,
     command: Command,
@@ -113,6 +117,7 @@ where
     G: Signals,
     W: WorkspaceInspector,
     H: Probe,
+    L: Cleaner,
 {
     Ok(match command {
         Command::Run(args) => {
@@ -124,6 +129,13 @@ where
         Command::Heartbeat(args) => CliOutcome::Heartbeat(app.heartbeat(args.lease).await?),
         Command::Status => CliOutcome::Status(app.status().await?),
         Command::Daemon => CliOutcome::Daemon(run_daemon(app, &locations.state_dir).await?),
+        Command::Clean(args) => {
+            let request = CleanRequest {
+                scope: CleanScope::All,
+                dry_run: args.dry_run,
+            };
+            CliOutcome::Clean(app.clean(request).await?)
+        }
         Command::Config { action } => show_config(sourced, action),
     })
 }

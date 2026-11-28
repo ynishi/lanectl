@@ -10,15 +10,20 @@ use crate::cli::exit::DaemonOutcome;
 #[derive(Debug, Serialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub(super) enum DaemonDto {
-    DaemonFinished,
-    DaemonAlreadyRunning { state_dir: String },
+    #[serde(rename = "daemon_finished")]
+    Finished,
+    #[serde(rename = "daemon_abandoned")]
+    Abandoned,
+    #[serde(rename = "daemon_already_running")]
+    AlreadyRunning { state_dir: String },
 }
 
 impl From<&DaemonOutcome> for DaemonDto {
     fn from(outcome: &DaemonOutcome) -> Self {
         match outcome {
-            DaemonOutcome::Ended(DaemonEnd::Finished) => Self::DaemonFinished,
-            DaemonOutcome::AlreadyRunning { state_dir } => Self::DaemonAlreadyRunning {
+            DaemonOutcome::Ended(DaemonEnd::Finished) => Self::Finished,
+            DaemonOutcome::Ended(DaemonEnd::Abandoned) => Self::Abandoned,
+            DaemonOutcome::AlreadyRunning { state_dir } => Self::AlreadyRunning {
                 state_dir: state_dir.display().to_string(),
             },
         }

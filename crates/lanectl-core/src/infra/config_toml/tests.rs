@@ -104,6 +104,7 @@ fn expected_full() -> PartialSettings {
         env: [(EnvName::new("CARGO_BUILD_JOBS").unwrap(), "4".to_owned())].into(),
         heavy: None,
         daemons: None,
+        artifacts: None,
     };
     let bazel = PartialRecipe {
         detect: Some(vec!["WORKSPACE".into(), "*.bzl".into()]),
@@ -111,6 +112,7 @@ fn expected_full() -> PartialSettings {
         env: [].into(),
         heavy: None,
         daemons: None,
+        artifacts: None,
     };
     layer.recipes = [
         (RecipeName::new("cargo").unwrap(), cargo),

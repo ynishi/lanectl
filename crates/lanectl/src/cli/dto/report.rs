@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use lanectl::app::settings::ConfigValue;
 use lanectl::app::{ConfigLine, ExpiringLease, LaneStatus, StatusReport, WaitingEntry};
+use lanectl::domain::cleanup::ArtifactRule;
 use lanectl::domain::guard::ProcessPattern;
 use lanectl::domain::health::DiskReaction;
 use lanectl::domain::job::{CommandLine, JobState, Work, WorkKind};
@@ -12,6 +13,7 @@ use lanectl::domain::lease::ActiveLease;
 use lanectl::domain::queue::Placement;
 use serde::Serialize;
 
+use super::clean::CleaningDto;
 use super::daemon::DaemonStateDto;
 use super::guard::GuardDto;
 use super::health::HealthDto;
@@ -196,6 +198,7 @@ pub(super) enum StatusDto {
         lanes: Vec<LaneDto>,
         expiring: Vec<ExpiringDto>,
         waiting: Vec<WaitingDto>,
+        cleaning: Vec<CleaningDto>,
         daemon: DaemonStateDto,
         guard: GuardDto,
         health: HealthDto,
@@ -208,6 +211,7 @@ impl From<&StatusReport> for StatusDto {
             lanes: report.lanes.iter().map(LaneDto::from).collect(),
             expiring: report.expiring.iter().map(ExpiringDto::from).collect(),
             waiting: report.waiting.iter().map(WaitingDto::from).collect(),
+            cleaning: report.cleanings.iter().map(CleaningDto::from).collect(),
             daemon: (&report.daemon).into(),
             guard: (&report.guard).into(),
             health: (&report.health).into(),
@@ -215,11 +219,13 @@ impl From<&StatusReport> for StatusDto {
     }
 }
 
-/// What an alert does, as the settings file writes it.
+/// What an alert does, as the settings file writes it. A cleaning has no
+/// `argv`, and a command always has at least its program.
 #[derive(Debug, Serialize)]
 struct ActionDto {
     #[serde(rename = "do")]
     action: &'static str,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     argv: Vec<String>,
 }
 
@@ -234,6 +240,24 @@ impl From<&CommandLine> for ActionDto {
     }
 }
 
+/// One output directory of a recipe, as the settings file writes it.
+#[derive(Debug, Serialize)]
+struct ArtifactDto {
+    dir: String,
+    beside: Vec<String>,
+    cachedir_tag: bool,
+}
+
+impl From<&ArtifactRule> for ArtifactDto {
+    fn from(rule: &ArtifactRule) -> Self {
+        Self {
+            dir: rule.dir().to_string(),
+            beside: rule.beside().to_vec(),
+            cachedir_tag: rule.cachedir_tag(),
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 enum ValueDto {
@@ -243,6 +267,7 @@ enum ValueDto {
     List(Vec<String>),
     Processes(Vec<PatternDto>),
     Actions(Vec<ActionDto>),
+    Artifacts(Vec<ArtifactDto>),
 }
 
 impl From<&ConfigValue> for ValueDto {
@@ -269,9 +294,17 @@ impl From<&ConfigValue> for ValueDto {
                     .iter()
                     .map(|reaction| match reaction {
                         DiskReaction::Command(line) => ActionDto::from(line),
+                        DiskReaction::Clean => ActionDto {
+                            action: "clean",
+                            argv: Vec::new(),
+                        },
                     })
                     .collect(),
             ),
+            ConfigValue::CleanMode(mode) => Self::Text(mode.name().to_owned()),
+            ConfigValue::Artifacts(rules) => {
+                Self::Artifacts(rules.iter().map(ArtifactDto::from).collect())
+            }
         }
     }
 }
@@ -358,6 +391,7 @@ mod tests {
                 }],
                 "expiring": [],
                 "waiting": [],
+                "cleaning": [],
                 "daemon": {"state": "never_ran"},
                 "guard": {
                     "mode": "shadow",
@@ -403,6 +437,7 @@ mod tests {
                         "reason": {"kind": "behind_others"},
                     },
                 }],
+                "cleaning": [],
                 "daemon": {"state": "never_ran"},
                 "guard": {
                     "mode": "shadow",

@@ -1,17 +1,21 @@
-//! The reaction loop of the daemon: runs the commands an alert asked for, one
-//! order at a time, apart from every check.
+//! The reaction loop of the daemon: runs what an alert asked for (commands, and
+//! the cleaning of a disk alert), one order at a time, apart from every check.
 //!
 //! ```text
 //!   mpsc (capacity 1) ──recv──> order
 //!        running := true                       before any await, so the slow loop sees it
-//!        for each command of the order, in turn:
+//!        for each reaction of the order, in turn:
 //!            stop flag set? ──> record ReactionSkipped(ShuttingDown), leave the rest
-//!            Runner::spawn ──┬─ Err ──> ReactionRan { NotStarted }
-//!                            └─ child: wait ──> ReactionRan { Completed(exit) }
+//!            Command: Runner::spawn ──┬─ Err ──> ReactionRan { NotStarted }
+//!                                     └─ child: wait ──> ReactionRan { Completed(exit) }
 //!                                       stop flag set while it runs
 //!                                          ──> pass_on(Terminate), then kill after timing.signal_grace
+//!            Clean:   App::clean over the volume of the alert
+//!                     select! { clean ends ──> go on
+//!                               stop flag set and timing.signal_grace passed
+//!                                  ──> drop the clean, record ReactionAbandoned, leave the rest }
 //!        running := false
-//!   the channel is closed and empty ──> the loop ends
+//!   the channel is closed and empty ──> the loop ends: Finished, or Abandoned if a clean was given up
 //! ```
 //!
 //! # Invariants
@@ -40,6 +44,16 @@
 //!   repository.
 //! - A command whose end cannot be learned is killed and not recorded as run:
 //!   a [`RunOutcome`] says how a command ended, and here nothing is known.
+//! - A cleaning is run as `lanectl clean` is, with the scope of the volume that
+//!   ran short and no `--dry-run`; what it does is still limited by
+//!   `cleanup.mode`, which is `dry_run` unless the user wrote otherwise. A
+//!   cleaning that the daemon's stop finds running is waited for for
+//!   `timing.signal_grace`, as a command is. If it is still running then, its
+//!   future is dropped (the last step of `clean`, which would end its hold, does
+//!   not run; the hold ends when its holder is gone or at its time limit),
+//!   [`ReactionAbandoned`](WatchEvent::ReactionAbandoned) is recorded, and the
+//!   loop reports that the daemon ended [`DaemonEnd::Abandoned`]. A removal
+//!   already started on its thread goes on until the process ends.
 //! - A record that cannot be written is a warning; the loop goes on.
 
 use std::collections::BTreeMap;
@@ -47,36 +61,62 @@ use std::path::PathBuf;
 
 use tokio::sync::{mpsc, watch};
 
+use super::clean::CleanRequest;
 use super::context::App;
-use super::ports::{Clock, Runner, RunnerError, RunningChild, Store, WorkspaceLocation};
+use super::daemon::DaemonEnd;
+use super::ports::{
+    Cleaner, Clock, Probe, ProcessTable, Runner, RunnerError, RunningChild, Store,
+    WorkspaceInspector, WorkspaceLocation,
+};
 use super::stop_child::Grace;
-use crate::domain::health::{ReactionOrder, SkipReason};
+use crate::domain::cleanup::CleanScope;
+use crate::domain::health::{GaugeKind, Reaction, ReactionOrder, SkipReason};
 use crate::domain::ids::EnvName;
 use crate::domain::job::{ChildExit, CommandLine, RunOutcome, Signal};
 use crate::domain::watch::WatchEvent;
 
-impl<S: Store, C: Clock, I, P, R: Runner, G, W, H> App<S, C, I, P, R, G, W, H> {
+impl<S, C, I, P, R, G, W, H, L> App<S, C, I, P, R, G, W, H, L>
+where
+    S: Store,
+    C: Clock,
+    P: ProcessTable,
+    R: Runner,
+    W: WorkspaceInspector,
+    H: Probe,
+    L: Cleaner,
+{
     /// Takes the orders as they come and runs each to its end, until the
     /// channel is closed and empty. `running` is true while an order is
     /// taken or runs; `stopped` turns true when the daemon is told to stop.
+    /// It says whether a cleaning was given up on the way.
     pub(super) async fn reaction_loop(
         &self,
         mut orders: mpsc::Receiver<ReactionOrder>,
         running: watch::Sender<bool>,
         mut stopped: watch::Receiver<bool>,
-    ) {
+    ) -> DaemonEnd {
+        let mut end = DaemonEnd::Finished;
         while let Some(order) = orders.recv().await {
             running.send_replace(true);
-            self.run_order(&order, &mut stopped).await;
+            if self.run_order(&order, &mut stopped).await == DaemonEnd::Abandoned {
+                end = DaemonEnd::Abandoned;
+            }
             running.send_replace(false);
         }
+        end
     }
 
-    /// Runs the commands of one order in turn, recording how each ended.
-    async fn run_order(&self, order: &ReactionOrder, stopped: &mut watch::Receiver<bool>) {
+    /// Runs the reactions of one order in turn, recording how each ended.
+    /// `Abandoned` when a cleaning was given up, and then the rest of the order
+    /// is not run.
+    async fn run_order(
+        &self,
+        order: &ReactionOrder,
+        stopped: &mut watch::Receiver<bool>,
+    ) -> DaemonEnd {
         let kind = order.kind();
         let location = WorkspaceLocation::new(PathBuf::from("."));
-        for line in order.commands() {
+        for reaction in order.reactions() {
             if *stopped.borrow() {
                 self.record_watch(WatchEvent::ReactionSkipped {
                     at: self.ports.clock.now(),
@@ -84,16 +124,79 @@ impl<S: Store, C: Clock, I, P, R: Runner, G, W, H> App<S, C, I, P, R, G, W, H> {
                     reason: SkipReason::ShuttingDown,
                 })
                 .await;
-                return;
+                return DaemonEnd::Finished;
             }
-            if let Some(outcome) = self.run_command(line, &location, stopped).await {
-                self.record_watch(WatchEvent::ReactionRan {
+            match reaction {
+                Reaction::Command(line) => {
+                    if let Some(outcome) = self.run_command(line, &location, stopped).await {
+                        self.record_watch(WatchEvent::ReactionRan {
+                            at: self.ports.clock.now(),
+                            kind,
+                            command: line.clone(),
+                            outcome,
+                        })
+                        .await;
+                    }
+                }
+                Reaction::Clean(scope) => {
+                    if self.run_clean(kind, scope, stopped).await == DaemonEnd::Abandoned {
+                        return DaemonEnd::Abandoned;
+                    }
+                }
+            }
+        }
+        DaemonEnd::Finished
+    }
+
+    /// Runs a cleaning of `scope` and waits for it, unless the daemon is
+    /// stopped and `timing.signal_grace` passes first: then the cleaning is
+    /// given up.
+    async fn run_clean(
+        &self,
+        kind: GaugeKind,
+        scope: CleanScope,
+        stopped: &mut watch::Receiver<bool>,
+    ) -> DaemonEnd {
+        let grace = self.settings.timing().signal_grace();
+        let finished = {
+            let clean = self.clean(CleanRequest {
+                scope,
+                dry_run: false,
+            });
+            tokio::pin!(clean);
+            let given_up = async {
+                while !*stopped.borrow() {
+                    if stopped.changed().await.is_err() {
+                        std::future::pending::<()>().await;
+                    }
+                }
+                self.ports.clock.sleep(grace).await;
+            };
+            tokio::select! {
+                biased;
+                done = &mut clean => Some(done),
+                () = given_up => None,
+            }
+        };
+        match finished {
+            Some(Ok(report)) => {
+                tracing::debug!(mode = ?report.mode, "a cleaning of a disk alert ended");
+                DaemonEnd::Finished
+            }
+            Some(Err(error)) => {
+                tracing::warn!(?error, "a cleaning of a disk alert failed");
+                DaemonEnd::Finished
+            }
+            None => {
+                tracing::warn!(
+                    "a cleaning was still running when the daemon stopped; it was given up"
+                );
+                self.record_watch(WatchEvent::ReactionAbandoned {
                     at: self.ports.clock.now(),
                     kind,
-                    command: line.clone(),
-                    outcome,
                 })
                 .await;
+                DaemonEnd::Abandoned
             }
         }
     }

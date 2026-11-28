@@ -2,7 +2,8 @@
 //!
 //! ```text
 //!   Environment ──layer──> LANECTL_DEFAULTS_* / LANECTL_TIMING_* / LANECTL_GUARD_MODE /
-//!                          LANECTL_GUARD_CONFIRM_AFTER / LANECTL_HEALTH_REPEAT_AFTER ──values──> PartialSettings
+//!                          LANECTL_GUARD_CONFIRM_AFTER / LANECTL_HEALTH_REPEAT_AFTER /
+//!                          LANECTL_CLEANUP_* ──values──> PartialSettings
 //!                └─ any other LANECTL_* ──> a warning, nothing set
 //! ```
 //!
@@ -26,7 +27,7 @@ use std::path::PathBuf;
 use super::values::{self, Problem, ValueError};
 use super::{ConfigOrigin, ConfigReadError, locations};
 use crate::app::settings::PartialSettings;
-use crate::app::settings::key::{DefaultsKey, GuardKey, HealthKey, TimingKey};
+use crate::app::settings::key::{CleanupKey, DefaultsKey, GuardKey, HealthKey, TimingKey};
 use crate::domain::ids::ResourceClass;
 use crate::domain::job::Priority;
 
@@ -111,7 +112,8 @@ fn is_known(name: &str) -> bool {
                 .filter(|key| key.in_environment())
                 .map(|key| key.key()),
         )
-        .chain(HealthKey::ALL.iter().map(|key| key.key()));
+        .chain(HealthKey::ALL.iter().map(|key| key.key()))
+        .chain(CleanupKey::ALL.iter().map(|key| key.key()));
     PLACES.contains(&name) || keys.into_iter().any(|key| variable(key) == name)
 }
 
@@ -175,5 +177,28 @@ pub(super) fn layer(env: &Environment) -> Result<PartialSettings, ConfigReadErro
             .map_err(|error| parse_error(&repeat_variable, error))?;
         layer.health.repeat_after = Some(span);
     }
+    cleanup_layer(env, &mut layer)?;
     Ok(layer)
+}
+
+/// What the `LANECTL_CLEANUP_*` variables write.
+fn cleanup_layer(env: &Environment, layer: &mut PartialSettings) -> Result<(), ConfigReadError> {
+    let mode_key = CleanupKey::Mode.key();
+    let mode_variable = variable(mode_key);
+    if let Some(raw) = env.text(&mode_variable)? {
+        let mode = values::clean_mode(mode_key, raw);
+        layer.cleanup.mode = Some(mode.map_err(|error| parse_error(&mode_variable, error))?);
+    }
+    for (key, slot) in [
+        (CleanupKey::IdleAfter, &mut layer.cleanup.idle_after),
+        (CleanupKey::MaxHold, &mut layer.cleanup.max_hold),
+    ] {
+        let name = variable(key.key());
+        if let Some(raw) = env.text(&name)? {
+            let span =
+                values::seconds_text(key.key(), raw).map_err(|error| parse_error(&name, error))?;
+            *slot = Some(span);
+        }
+    }
+    Ok(())
 }

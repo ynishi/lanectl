@@ -27,12 +27,13 @@ use serde::Deserialize;
 use super::values::{self, ValueError};
 use super::{ConfigOrigin, ConfigReadError};
 use crate::app::settings::key::{
-    self, DefaultsKey, GuardKey, HealthKey, RuleField, TimingKey, health_rule,
+    self, CleanupKey, DefaultsKey, GuardKey, HealthKey, RuleField, TimingKey, health_rule,
 };
 use crate::app::settings::{
-    PartialDisk, PartialGuard, PartialHealth, PartialLane, PartialMemory, PartialRecipe,
-    PartialSettings, PartialSwap, PartialTiming,
+    PartialCleanup, PartialDisk, PartialGuard, PartialHealth, PartialLane, PartialMemory,
+    PartialRecipe, PartialSettings, PartialSwap, PartialTiming,
 };
+use crate::domain::cleanup::ArtifactRule;
 use crate::domain::guard::ProcessPattern;
 use crate::domain::health::{Bytes, DiskReaction, GaugeKind};
 use crate::domain::ids::{EnvName, LaneName, RecipeName, ResourceClass};
@@ -54,6 +55,30 @@ struct FileDto {
     guard: GuardDto,
     #[serde(default)]
     health: HealthDto,
+    #[serde(default)]
+    cleanup: CleanupDto,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CleanupDto {
+    mode: Option<String>,
+    idle_after: Option<Seconds>,
+    max_hold: Option<Seconds>,
+}
+
+/// One output directory of a recipe as the file writes it. A missing `beside`
+/// is empty, so the domain refuses it with its own message, and a missing
+/// `cachedir_tag` is `false`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ArtifactDto {
+    #[serde(default)]
+    dir: String,
+    #[serde(default)]
+    beside: Vec<String>,
+    #[serde(default)]
+    cachedir_tag: bool,
 }
 
 /// A size as the file writes it: a whole number of bytes, or text with a unit.
@@ -189,6 +214,7 @@ struct RecipeDto {
     env: BTreeMap<String, String>,
     heavy: Option<Vec<PatternDto>>,
     daemons: Option<Vec<PatternDto>>,
+    artifacts: Option<Vec<ArtifactDto>>,
 }
 
 /// The layer the file at `path` writes, from its text.
@@ -218,7 +244,42 @@ fn layer(dto: FileDto) -> Result<PartialSettings, ValueError> {
         recipes: recipes(dto.recipes)?,
         guard: guard(dto.guard)?,
         health: health(dto.health)?,
+        cleanup: cleanup(dto.cleanup)?,
     })
+}
+
+fn cleanup(dto: CleanupDto) -> Result<PartialCleanup, ValueError> {
+    let mode = dto
+        .mode
+        .map(|raw| values::clean_mode(CleanupKey::Mode.key(), &raw))
+        .transpose()?;
+    Ok(PartialCleanup {
+        mode,
+        idle_after: span(CleanupKey::IdleAfter.key(), dto.idle_after)?,
+        max_hold: span(CleanupKey::MaxHold.key(), dto.max_hold)?,
+    })
+}
+
+/// The output directories of the list at `key`; each is named by its position
+/// when it is refused.
+fn artifacts(
+    key: &str,
+    dtos: Option<Vec<ArtifactDto>>,
+) -> Result<Option<Vec<ArtifactRule>>, ValueError> {
+    dtos.map(|dtos| {
+        dtos.into_iter()
+            .enumerate()
+            .map(|(at, dto)| {
+                values::artifact(
+                    format!("{key}[{at}]"),
+                    dto.dir,
+                    dto.beside,
+                    dto.cachedir_tag,
+                )
+            })
+            .collect()
+    })
+    .transpose()
 }
 
 /// A size of the rule at `key`, from the number or the text the file wrote.
@@ -269,7 +330,9 @@ fn reactions(
                         COMMAND => {
                             values::command(&entry_key, entry.argv).map(DiskReaction::Command)
                         }
-                        other => Err(values::unknown_reaction(&entry_key, other)),
+                        CLEAN if entry.argv.is_some() => Err(values::clean_with_argv(&entry_key)),
+                        CLEAN => Ok(DiskReaction::Clean),
+                        other => Err(values::unknown_disk_reaction(&entry_key, other)),
                     }
                 })
                 .collect()
@@ -279,6 +342,10 @@ fn reactions(
 
 /// The `do` that runs a command.
 const COMMAND: &str = "command";
+
+/// The `do` that cleans the workspaces on the volume that ran short. Only the
+/// disk's entry type reads it.
+const CLEAN: &str = "clean";
 
 fn disk(dto: DiskDto) -> Result<PartialDisk, ValueError> {
     let kind = GaugeKind::DiskFree;
@@ -430,6 +497,7 @@ fn recipes(
                 env,
                 heavy: patterns(&key::recipe_heavy(&raw), dto.heavy)?,
                 daemons: patterns(&key::recipe_daemons(&raw), dto.daemons)?,
+                artifacts: artifacts(&key::recipe_artifacts(&raw), dto.artifacts)?,
             };
             Ok((name, recipe))
         })

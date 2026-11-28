@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "2f9c29abd0f6cc0d13d04162356b1c826b6c0c93",
+      "hash": "sha256:eeead1113d9364e6cd0ae25e0b07f8262b72b91755a52780fedea9e89904f3de",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/lease.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "4835af8a98e0f11dbb789b688caf0ea4746892cb",
+      "hash": "sha256:2c1adfe868661afe61a9913fffa1f668d7af45ec1d056ed54b71801c17e9135f",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/owner.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "e72a98d045e137852330fe8bb6d31824f36436b9",
+      "hash": "sha256:a421e21ed9e22a7a37772797c58dd42c34c35d99b7e48c3edf837ccae079be3c",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/queue/reap.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "81ad9ab1951f21612a087d2e1557bb791ee57766",
+      "hash": "sha256:bcffdf0aa776f5005f2447df2879b793e7c6ac2f07873960441dc7b1ed8224e7",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/infra/store_sqlite/concurrency_tests.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1795868224551,
+  "expires": null,
+  "frame": [
+    {
+      "address": "aade347983bd261787621abd5a9de4111b944062",
+      "hash": "sha256:547039d5af8a729e4246dc7d36b7c55ccd546caf24ccf6347cc6473c23ef81db",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "1"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a21af6-73f1-77ca-ae49-fa94548a3bee"
+    }
+  ],
+  "id": "01a22216-6ce6-7348-b12f-53422b71f1c1",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner read the change on 2026-11-28 and approves again: reap.rs also returns the cleanup holds that ended; how leases and waits are judged and removed is unchanged.",
+  "revision": "94633090b6abcd503ecfe998647be22bbbe5ede8",
+  "seen": "sha256:2e42b862b775ccaacd9e18b63e162a19df49b69970de0a4dc8545c55861fa796",
+  "seen_address": "081044492476a85e989561bc4abeaf48f4e40e0e",
+  "subject": "01a21af6-73f1-77ca-ae49-fa95147d6a23",
+  "v": 1,
+  "verb": "approve"
+}

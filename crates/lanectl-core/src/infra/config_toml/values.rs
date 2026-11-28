@@ -25,6 +25,7 @@
 
 use thiserror::Error;
 
+use crate::domain::cleanup::{ArtifactRule, CleanMode, InvalidArtifactRule};
 use crate::domain::guard::{GuardMode, InvalidPattern, ProcessPattern};
 use crate::domain::health::Bytes;
 use crate::domain::ids::InvalidName;
@@ -67,10 +68,20 @@ pub(super) enum Problem {
     Size { text: String, units: String },
     #[error("{0:?} is not something to do on an alert; the only one is \"command\"")]
     Reaction(String),
+    #[error(
+        "{0:?} is not something to do on an alert of the disk; the ones are \"command\" and \"clean\""
+    )]
+    DiskReaction(String),
+    #[error("cleaning takes no argv: write `{{ do = \"clean\" }}`")]
+    CleanWithArgv,
     #[error("a command needs a program: argv must name at least one word")]
     EmptyArgv,
     #[error("the command is missing its argv")]
     NoArgv,
+    #[error("{0:?} is not a cleanup mode; the modes are \"off\", \"dry_run\" and \"on\"")]
+    CleanMode(String),
+    #[error("not a valid rule for build output")]
+    Artifact(#[source] InvalidArtifactRule),
 }
 
 impl Problem {
@@ -150,6 +161,31 @@ pub(super) fn command(key: &str, argv: Option<Vec<String>>) -> Result<CommandLin
 /// The error for an `on_alert` entry whose `do` is not one this resource has.
 pub(super) fn unknown_reaction(key: &str, name: &str) -> ValueError {
     Problem::Reaction(name.to_owned()).at(format!("{key}.do"))
+}
+
+/// The error for an `on_alert` entry of the disk whose `do` is not one it has.
+pub(super) fn unknown_disk_reaction(key: &str, name: &str) -> ValueError {
+    Problem::DiskReaction(name.to_owned()).at(format!("{key}.do"))
+}
+
+/// The error for a `clean` entry of the disk that also gave an `argv`.
+pub(super) fn clean_with_argv(key: &str) -> ValueError {
+    Problem::CleanWithArgv.at(format!("{key}.argv"))
+}
+
+/// The cleanup mode a setting names.
+pub(super) fn clean_mode(key: impl Into<String>, raw: &str) -> Result<CleanMode, ValueError> {
+    CleanMode::from_name(raw).ok_or_else(|| Problem::CleanMode(raw.to_owned()).at(key))
+}
+
+/// A rule for the output of a build from the keys of its entry.
+pub(super) fn artifact(
+    key: impl Into<String>,
+    dir: String,
+    beside: Vec<String>,
+    cachedir_tag: bool,
+) -> Result<ArtifactRule, ValueError> {
+    ArtifactRule::new(dir, beside, cachedir_tag).map_err(|error| Problem::Artifact(error).at(key))
 }
 
 /// A lane kind by its name.

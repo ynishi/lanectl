@@ -5,6 +5,7 @@
 //! listing, so the slot a status shows is the slot the job will take.
 //!
 //! ```text
+//!   job's workspace in the group of a hold ──────────────────────────────> WorkspaceBeingCleaned
 //!   job's class ──> lanes that run it and are usable ──┬─ none, some run it but all off ─> LaneOff
 //!                                                      ├─ none run it ──────────────────> NoCapableLane
 //!                                                      └─ some:
@@ -19,9 +20,14 @@
 //! # Invariants
 //!
 //! - Order is compared only among waiting jobs of the same class that could use
-//!   a common lane. A job of another class, and a job that no lane can take
-//!   (`NoCapableLane`, `LaneOff`), is never counted ahead of another, so it
+//!   a common lane. A job of another class, a job that no lane can take
+//!   (`NoCapableLane`, `LaneOff`) and a job for a workspace held for a cleaning
+//!   (`WorkspaceBeingCleaned`) is never counted ahead of another, so it
 //!   cannot hold up jobs it does not compete with.
+//! - A job for a workspace in the group of a hold in force waits, whatever the
+//!   free slots are: this is checked first, and it is the only way a hold
+//!   stops a job, because this function is the only one that grants a slot.
+//!   The holds are those in the queue, so a caller reaps before it asks.
 //! - `Open { lane }` names the lane deterministically: the usable lanes in
 //!   name order, free slots counted from the first, skipping one slot for each
 //!   job ahead. The job takes the next free slot, so two jobs never get the
@@ -47,6 +53,9 @@ pub enum WaitReason {
     NoCapableLane,
     /// Some lane runs this class, but every such lane is turned off.
     LaneOff,
+    /// The workspace is held for a cleaning that removes its output; the job
+    /// waits until the hold ends.
+    WorkspaceBeingCleaned,
 }
 
 /// Where a waiting job stands with regard to a slot.
@@ -71,6 +80,12 @@ impl Queue {
     /// Decides whether `entry` can take a slot now. `entry` is a waiting job of
     /// this queue.
     pub(in crate::domain) fn place(&self, entry: &QueuedJob) -> Placement {
+        if self.is_being_cleaned(entry.job().workspace()) {
+            return Placement::Waiting {
+                ahead: 0,
+                reason: WaitReason::WorkspaceBeingCleaned,
+            };
+        }
         let class = entry.job().class();
         let candidates = self.usable_lanes_for(class);
         if candidates.is_empty() {
@@ -86,7 +101,11 @@ impl Queue {
             .waiting
             .iter()
             .take_while(|other| other.id() != entry.id())
-            .filter(|other| other.job().class() == class && self.shares_a_lane(other, &candidates))
+            .filter(|other| {
+                other.job().class() == class
+                    && self.shares_a_lane(other, &candidates)
+                    && !self.is_being_cleaned(other.job().workspace())
+            })
             .count();
 
         let (mut skip, mut free, mut chosen) = (ahead, 0_usize, None);
@@ -340,5 +359,119 @@ mod tests {
         let mut queue = queue_with(vec![remote_lane("remote", &[("gpu", 1)], true)]);
         enqueue_job(&mut queue, 1, Priority::default(), "gpu", at(1));
         assert_eq!(placements(&queue), vec![open("remote")]);
+    }
+
+    /// Queues job `n` of class `build` for the workspace `workspace`.
+    fn enqueue_in(queue: &mut Queue, n: u8, priority: Priority, workspace: &str) {
+        let spec = crate::domain::job::JobSpec::new(
+            owner_named("agent"),
+            crate::domain::testkit::command_work(),
+            crate::domain::ids::WorkspaceKey::new(workspace).unwrap(),
+            crate::domain::testkit::class("build"),
+            priority,
+        );
+        queue.enqueue(spec, crate::domain::testkit::job_id(n), at(i64::from(n)));
+    }
+
+    /// Holds the workspaces `target` and `others` for a cleaning.
+    fn hold(queue: &mut Queue, target: &str, others: &[&str]) {
+        let key = |raw: &str| crate::domain::ids::WorkspaceKey::new(raw).unwrap();
+        let group = crate::domain::cleanup::WorkspaceGroup::new(
+            key(target),
+            others.iter().map(|other| key(other)),
+        );
+        let decision = queue.hold_for_cleaning(
+            group,
+            crate::domain::testkit::name("lanectl-daemon"),
+            crate::domain::testkit::pid(7, 1),
+            at(0),
+            at(1000),
+        );
+        assert!(matches!(
+            decision,
+            crate::domain::queue::HoldDecision::Held(_)
+        ));
+    }
+
+    #[test]
+    fn a_job_for_a_held_workspace_waits_for_the_cleaning_however_many_slots_are_free() {
+        let mut queue = queue_of(&[("local", &[("build", 4)])]);
+        hold(&mut queue, "/w/a", &["/w/a/inner"]);
+        enqueue_in(&mut queue, 1, Priority::default(), "/w/a");
+        enqueue_in(&mut queue, 2, Priority::default(), "/w/a/inner");
+        let cleaned = Placement::Waiting {
+            ahead: 0,
+            reason: WaitReason::WorkspaceBeingCleaned,
+        };
+        assert_eq!(placements(&queue), vec![cleaned.clone(), cleaned]);
+    }
+
+    #[test]
+    fn jobs_for_a_held_workspace_are_not_counted_ahead_of_jobs_for_another() {
+        let mut queue = queue_of(&[("local", &[("build", 1)])]);
+        hold(&mut queue, "/w/a", &[]);
+        // Two high-priority jobs for the held workspace, then two for another.
+        enqueue_in(&mut queue, 1, Priority::new(9), "/w/a");
+        enqueue_in(&mut queue, 2, Priority::new(9), "/w/a");
+        enqueue_in(&mut queue, 3, Priority::new(0), "/w/b");
+        enqueue_in(&mut queue, 4, Priority::new(0), "/w/b");
+        let held = Placement::Waiting {
+            ahead: 0,
+            reason: WaitReason::WorkspaceBeingCleaned,
+        };
+        assert_eq!(
+            placements(&queue),
+            vec![
+                held.clone(),
+                held,
+                open("local"),
+                Placement::Waiting {
+                    ahead: 1,
+                    reason: WaitReason::BehindOthers
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn a_hold_changes_neither_the_order_nor_the_place_of_jobs_for_other_workspaces() {
+        let mut queue = queue_of(&[("local", &[("build", 1)])]);
+        enqueue_in(&mut queue, 1, Priority::new(0), "/w/b");
+        enqueue_in(&mut queue, 2, Priority::new(0), "/w/b");
+        let before = placements(&queue);
+        let order = |queue: &Queue| -> Vec<_> {
+            queue
+                .waiting()
+                .into_iter()
+                .map(|(job, _)| job.id())
+                .collect()
+        };
+        let order_before = order(&queue);
+        // A hold of another workspace is taken, and a held job joins the line.
+        hold(&mut queue, "/w/a", &[]);
+        enqueue_in(&mut queue, 3, Priority::new(9), "/w/a");
+        let after: Vec<_> = placements(&queue).into_iter().skip(1).collect();
+        assert_eq!(after, before);
+        assert_eq!(
+            order(&queue).into_iter().skip(1).collect::<Vec<_>>(),
+            order_before
+        );
+    }
+
+    #[test]
+    fn when_the_hold_is_released_the_job_is_placed_as_any_other() {
+        let mut queue = queue_of(&[("local", &[("build", 1)])]);
+        hold(&mut queue, "/w/a", &[]);
+        enqueue_in(&mut queue, 1, Priority::default(), "/w/a");
+        assert_eq!(
+            placements(&queue),
+            vec![Placement::Waiting {
+                ahead: 0,
+                reason: WaitReason::WorkspaceBeingCleaned
+            }]
+        );
+        let key = crate::domain::ids::WorkspaceKey::new("/w/a").unwrap();
+        assert!(queue.release_cleaning(&key).is_some());
+        assert_eq!(placements(&queue), vec![open("local")]);
     }
 }

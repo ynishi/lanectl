@@ -1,0 +1,60 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "57d55743777b3f125144aa00a4bc98c91cae760c",
+      "hash": "sha256:aedfd4dbdbf013daa3ed234d020db0d15acc395dd366013a386801c521f08cc2",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/queue/place.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "8443c20e2dc49c111dbecd088f67964c8259aca0",
+      "hash": "sha256:05dbc680956f909289edc8a7fb739383b317bf4c807728ac5c730d8b787c53d4",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/queue/waiter.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "6064e100fecb542465256ccc9facffb752326b25",
+      "hash": "sha256:baaa8febbfd8a189cf25ebdebee78e8e22128978f4e643aa9fda35dac61f4e34",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1795868224098,
+  "expires": null,
+  "frame": [
+    {
+      "address": "f11847bd64b30e99131715276c7e52efdd7aba30",
+      "hash": "sha256:a05777db8d338ed8f2170931168ba35567090d23d6124070b2c91a35b0f88ce6",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "3"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a21b0c-8249-7766-9d0a-87cdb17b056f"
+    }
+  ],
+  "id": "01a22216-6b11-7715-9139-be8a41104180",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner read the change on 2026-11-28 and approves again: place.rs gained the check that a job of a held workspace waits and is not counted ahead of others, with four new tests; the existing tests are unchanged. DEC-3 gained the paragraph that says so.",
+  "revision": "94633090b6abcd503ecfe998647be22bbbe5ede8",
+  "seen": "sha256:357f4b9ab7474f06167a5333f8f02db6ce3339b53555ceaf890210462d7c8172",
+  "seen_address": "c9db895fd825444d90fed3cccb88f7c4052cf465",
+  "subject": "01a21b0c-d96a-77d2-9352-7442a51d3da3",
+  "v": 1,
+  "verb": "approve"
+}

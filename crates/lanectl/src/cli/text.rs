@@ -13,6 +13,10 @@
 //!               line when nothing is watched, otherwise one line for each
 //!               watched resource
 //!   daemon      nothing: it runs until a signal and has no result to print
+//!   clean       each workspace that has something to say: the directories removed (or that
+//!               would be, in a dry run) with their sizes and what was kept and why; then
+//!               one line with the total, or `nothing to remove`. `status` adds a block
+//!               of the workspaces held for a cleaning, when there are any
 //!   config show one `key = value` per line, with `(origin)` after it if asked
 //! ```
 //!
@@ -30,15 +34,18 @@ use std::fmt::Write as _;
 
 use lanectl::app::settings::ConfigValue;
 use lanectl::app::{
-    AcquireReport, ConfigLine, DaemonStatus, ExpiringLease, GuardStatus, HealthStatus, LaneStatus,
-    LoadStatus, StatusReport, WaitingEntry, WatchedStatus,
+    AcquireReport, CleanReport, ConfigLine, DaemonStatus, ExpiringLease, GuardStatus, HealthStatus,
+    LaneStatus, LoadStatus, StatusReport, WaitingEntry, WatchedStatus,
 };
+use lanectl::domain::cleanup::{ArtifactRule, CleanMode, KeepReason, Kept, SkipReason};
 use lanectl::domain::guard::{GuardMode, ProcessPattern, Sighting, SightingEnd, SightingState};
-use lanectl::domain::health::{DiskReaction, GaugeView, ProbeView, Subject};
+use lanectl::domain::health::{Bytes, DiskReaction, GaugeView, ProbeView, Subject};
 use lanectl::domain::job::{CommandLine, JobState, Work, WorkKind};
 use lanectl::domain::lane::LaneKind;
 use lanectl::domain::lease::{ActiveLease, LeaseExpiry};
-use lanectl::domain::queue::{HeartbeatDecision, Placement, ReleaseDecision, WaitReason};
+use lanectl::domain::queue::{
+    Cleaning, HeartbeatDecision, InUse, Placement, ReleaseDecision, WaitReason,
+};
 use lanectl::domain::time::Timestamp;
 
 use super::exit::CliOutcome;
@@ -62,6 +69,7 @@ pub fn stdout_text(outcome: &CliOutcome) -> String {
         CliOutcome::Heartbeat(_) => String::new(),
         CliOutcome::Status(report) => status_text(report),
         CliOutcome::Daemon(_) => String::new(),
+        CliOutcome::Clean(report) => clean_text(report),
         CliOutcome::ConfigShow(lines) => config_text(lines),
     }
 }
@@ -82,7 +90,126 @@ pub fn wait_reason_text(reason: &WaitReason) -> String {
         WaitReason::BehindOthers => "free slots are taken by the jobs ahead".to_owned(),
         WaitReason::NoCapableLane => "no lane runs this class".to_owned(),
         WaitReason::LaneOff => "every lane that runs this class is turned off".to_owned(),
+        WaitReason::WorkspaceBeingCleaned => {
+            "its workspace is held while build output is removed".to_owned()
+        }
     }
+}
+
+/// Why a workspace is left alone, in words.
+pub fn keep_reason_text(reason: KeepReason) -> &'static str {
+    match reason {
+        KeepReason::ModeOff => "cleaning is off (cleanup.mode = \"off\")",
+        KeepReason::RecentlyUsed => "used less than cleanup.idle_after ago",
+        KeepReason::OtherVolume => "on another volume than the one that ran short",
+        KeepReason::VolumeUnknown => "which volume it is on could not be told",
+        KeepReason::Busy => {
+            "a build, or a process of a build system, runs in it or in a workspace that overlaps it"
+        }
+        KeepReason::BusyUnknown => {
+            "whether a build runs in it or in a workspace that overlaps it could not be told"
+        }
+    }
+}
+
+/// What stopped a workspace from being held, in words.
+pub fn in_use_text(why: InUse) -> &'static str {
+    match why {
+        InUse::Leased => "a lease runs a job in it or in a workspace that overlaps it",
+        InUse::Waiting => "a job waits for it or for a workspace that overlaps it",
+        InUse::AlreadyHeld => "another cleaning holds it or a workspace that overlaps it",
+    }
+}
+
+/// Why a directory is not removed, in words.
+pub fn skip_reason_text(why: SkipReason) -> &'static str {
+    match why {
+        SkipReason::Absent => "it is not there",
+        SkipReason::Unreadable => "it could not be looked at",
+        SkipReason::Redirected => "it is a link, or not a directory",
+        SkipReason::Elsewhere => "it is on another volume than the workspace",
+        SkipReason::MarkerMissing => "the file that marks a build beside it is missing",
+        SkipReason::TagMissing => "it has no valid CACHEDIR.TAG",
+    }
+}
+
+/// What was left alone, in words, without the workspace.
+fn kept_text(kept: &Kept) -> String {
+    match kept {
+        Kept::Workspace(reason) => format!("kept: {}", keep_reason_text(*reason)),
+        Kept::InUse(why) => format!("kept: {}", in_use_text(*why)),
+        Kept::OwnProcessUnreadable => {
+            "kept: the process lanectl runs as could not be read, so it could not hold the workspace"
+                .to_owned()
+        }
+        Kept::Directory { recipe, dir, why } => {
+            format!("kept {dir} ({recipe}): {}", skip_reason_text(*why))
+        }
+        Kept::Failed { recipe, dir } => {
+            format!("kept {dir} ({recipe}): it could not be measured or removed")
+        }
+    }
+}
+
+/// The text of `clean`: each workspace that has something to say, with the
+/// directories removed (or that would be, in a dry run) and what was kept, and
+/// a last line with the total.
+fn clean_text(report: &CleanReport) -> String {
+    let verb = match report.mode {
+        CleanMode::On => "removed",
+        CleanMode::DryRun | CleanMode::Off => "would remove",
+    };
+    let mut text = String::new();
+    let (mut count, mut bytes) = (0_usize, 0_u64);
+    for workspace in &report.workspaces {
+        if workspace.removed.is_empty() && workspace.kept.is_empty() {
+            continue;
+        }
+        let _ = writeln!(text, "{}", workspace.workspace);
+        for removed in &workspace.removed {
+            count += 1;
+            bytes = bytes.saturating_add(removed.bytes.get());
+            let _ = writeln!(
+                text,
+                "  {verb} {} ({})  {}",
+                removed.dir, removed.recipe, removed.bytes
+            );
+        }
+        for kept in &workspace.kept {
+            let _ = writeln!(text, "  {}", kept_text(kept));
+        }
+    }
+    if count == 0 {
+        text.push_str("nothing to remove\n");
+    } else {
+        let _ = writeln!(text, "{verb} {count} directories, {}", Bytes::new(bytes));
+    }
+    text
+}
+
+/// The hold of a cleaning, in words: the workspace, who holds it and until
+/// when.
+fn cleaning_text(cleaning: &Cleaning) -> String {
+    let overlapping = cleaning.group().overlapping();
+    let also = if overlapping.is_empty() {
+        String::new()
+    } else {
+        let names: Vec<String> = overlapping.iter().map(ToString::to_string).collect();
+        format!(" (with {})", names.join(", "))
+    };
+    let pid = cleaning
+        .holder()
+        .evidence()
+        .identities()
+        .next()
+        .map_or_else(String::new, |process| format!(" (pid {})", process.pid()));
+    format!(
+        "{}{also}  held by {}{pid} since {}, at most until {}",
+        cleaning.target(),
+        cleaning.holder().name(),
+        utc(cleaning.began_at()),
+        utc(cleaning.until()),
+    )
 }
 
 /// Why a lease is about to be reclaimed, in words.
@@ -115,6 +242,12 @@ fn status_text(report: &StatusReport) -> String {
         text.push_str("waiting\n");
         for (index, entry) in report.waiting.iter().enumerate() {
             waiting_text(&mut text, index + 1, entry);
+        }
+    }
+    if !report.cleanings.is_empty() {
+        text.push_str("cleaning\n");
+        for cleaning in &report.cleanings {
+            let _ = writeln!(text, "  {}", cleaning_text(cleaning));
         }
     }
     let _ = writeln!(text, "{}", daemon_text(&report.daemon));
@@ -407,11 +540,32 @@ fn value_text(value: &ConfigValue) -> String {
                 .iter()
                 .map(|reaction| match reaction {
                     DiskReaction::Command(line) => command_action_text(line),
+                    DiskReaction::Clean => "{ do = \"clean\" }".to_owned(),
                 })
                 .collect();
             format!("[{}]", shown.join(", "))
         }
+        ConfigValue::CleanMode(mode) => mode.name().to_owned(),
+        ConfigValue::Artifacts(rules) => {
+            let shown: Vec<String> = rules.iter().map(artifact_text).collect();
+            format!("[{}]", shown.join(", "))
+        }
     }
+}
+
+/// An output directory as the settings file writes it.
+fn artifact_text(rule: &ArtifactRule) -> String {
+    let beside: Vec<String> = rule
+        .beside()
+        .iter()
+        .map(|marker| format!("{marker:?}"))
+        .collect();
+    format!(
+        "{{ dir = {:?}, beside = [{}], cachedir_tag = {} }}",
+        rule.dir().as_str(),
+        beside.join(", "),
+        rule.cachedir_tag()
+    )
 }
 
 /// A command as the settings file writes it in an `on_alert` list.
@@ -543,6 +697,98 @@ mod tests {
             job = job.id(),
         );
         assert_eq!(text, expected);
+    }
+
+    fn removed(dir: &str, bytes: u64) -> lanectl::domain::cleanup::Removed {
+        lanectl::domain::cleanup::Removed {
+            recipe: lanectl::domain::ids::RecipeName::new("cargo").unwrap(),
+            dir: lanectl::domain::cleanup::ArtifactDir::new(dir).unwrap(),
+            bytes: Bytes::new(bytes),
+        }
+    }
+
+    fn workspace(
+        path: &str,
+        removed: Vec<lanectl::domain::cleanup::Removed>,
+        kept: Vec<Kept>,
+    ) -> lanectl::app::WorkspaceReport {
+        lanectl::app::WorkspaceReport {
+            workspace: lanectl::domain::ids::WorkspaceKey::new(path).unwrap(),
+            removed,
+            kept,
+        }
+    }
+
+    #[test]
+    fn clean_says_what_it_removed_or_would_and_what_it_kept_and_the_total() {
+        let kept_why = Kept::Workspace(KeepReason::Busy);
+        let report = |mode| CleanReport {
+            mode,
+            workspaces: vec![
+                workspace("/w/a", vec![removed("target", 3 * 1024 * 1024)], Vec::new()),
+                workspace("/w/b", Vec::new(), vec![kept_why.clone()]),
+                workspace("/w/c", Vec::new(), Vec::new()),
+            ],
+        };
+        let would = stdout_text(&CliOutcome::Clean(report(CleanMode::DryRun)));
+        assert_eq!(
+            would,
+            "/w/a\n  would remove target (cargo)  3 MiB\n\
+             /w/b\n  kept: a build, or a process of a build system, runs in it or in a workspace that overlaps it\n\
+             would remove 1 directories, 3 MiB\n"
+        );
+        let done = stdout_text(&CliOutcome::Clean(report(CleanMode::On)));
+        assert!(done.contains("  removed target (cargo)  3 MiB\n"), "{done}");
+        assert!(done.ends_with("removed 1 directories, 3 MiB\n"), "{done}");
+    }
+
+    #[test]
+    fn a_clean_that_removed_nothing_says_so_and_names_what_it_kept_by_directory() {
+        let none = CleanReport {
+            mode: CleanMode::On,
+            workspaces: vec![workspace(
+                "/w/a",
+                Vec::new(),
+                vec![
+                    Kept::InUse(InUse::Leased),
+                    Kept::Directory {
+                        recipe: lanectl::domain::ids::RecipeName::new("cargo").unwrap(),
+                        dir: lanectl::domain::cleanup::ArtifactDir::new("target").unwrap(),
+                        why: SkipReason::Redirected,
+                    },
+                ],
+            )],
+        };
+        let text = stdout_text(&CliOutcome::Clean(none));
+        assert_eq!(
+            text,
+            "/w/a\n  kept: a lease runs a job in it or in a workspace that overlaps it\n\
+             \x20 kept target (cargo): it is a link, or not a directory\n\
+             nothing to remove\n"
+        );
+    }
+
+    #[test]
+    fn status_lists_a_workspace_held_for_a_cleaning_before_the_daemon_line() {
+        let mut report = testkit::empty_status();
+        report.cleanings.push(testkit::held_workspace());
+        let text = stdout_text(&CliOutcome::Status(report));
+        assert!(
+            text.starts_with(
+                "waiting: none\ncleaning\n  /work/a (with /work/a/inner)  held by lanectl-clean (pid 4242) since 1970-01-01T00:00:10Z, at most until 1970-01-01T00:30:10Z\ndaemon: never started\n"
+            ),
+            "{text}"
+        );
+        let quiet = stdout_text(&CliOutcome::Status(testkit::empty_status()));
+        assert!(!quiet.contains("cleaning"), "{quiet}");
+    }
+
+    #[test]
+    fn a_job_for_a_held_workspace_says_why_it_waits() {
+        assert_eq!(
+            wait_reason_text(&WaitReason::WorkspaceBeingCleaned),
+            "its workspace is held while build output is removed"
+        );
     }
 
     #[test]

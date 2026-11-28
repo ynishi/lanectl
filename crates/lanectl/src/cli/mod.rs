@@ -34,7 +34,10 @@
 //!   of [`DAEMON_SHUTDOWN_WAIT`], because the daemon reads the disk on that
 //!   pool and a read of a mount that does not answer never returns: the daemon
 //!   gives such a read up (`timing.probe_timeout`) and ends on its signal, and
-//!   the process must end with it, not wait for a thread nobody can stop.
+//!   the process must end with it, not wait for a thread nobody can stop. The
+//!   same holds for a removal that a cleaning left on that pool when the daemon
+//!   gave it up (`DaemonEnd::Abandoned`): the process ends with exit 0 and a
+//!   note on stderr, and the hold on the workspace ends by itself.
 //! - Warnings the library logs (a store that was busy, a process that could not
 //!   be read) go to stderr through `tracing`, one line each.
 //!

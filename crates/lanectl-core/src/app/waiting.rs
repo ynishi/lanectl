@@ -169,7 +169,9 @@ fn grant_or_keep(
     }
 }
 
-impl<S: Store, C: Clock, I, P: ProcessTable, R, G: Signals, W, H> App<S, C, I, P, R, G, W, H> {
+impl<S: Store, C: Clock, I, P: ProcessTable, R, G: Signals, W, H, L>
+    App<S, C, I, P, R, G, W, H, L>
+{
     /// Reclaims, queues the job and asks for its slot in one write. A job that
     /// gets no slot stays in the line.
     pub(super) async fn enter_line(&self, entry: &Entry) -> Result<PollStep, StoreError> {

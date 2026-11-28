@@ -16,18 +16,21 @@
 //!                 │                                NoCapableLane | LaneOff
 //!                 └──cancel──> Cancelled
 //!
-//!   reap(observations) ──> expires leases, drops waiters ──> Reaped
+//!   reap(observations) ──> expires leases, drops waiters, ends holds ──> Reaped
 //!   heartbeat / attach_child / finish_run / release  (by lease id)
 //!   keep_waiting(job id) ──> Waiter | Dropped | NotFound
+//!   hold_for_cleaning / release_cleaning  (a workspace held for a cleaning)
 //! ```
 //!
 //! Submodules, one per decision:
 //!
 //! - `place`: whether a waiting job gets a slot now ([`Placement`]).
 //! - `waiter`: the handle to one waiting job and the changes made through it.
-//! - `reap`: removing leases and waiters whose owner is lost.
+//! - `reap`: removing leases and waiters whose owner is lost, and the holds
+//!   that are over.
 //! - `lease_ops`: finding a lease by its id, and the changes that keep it alive.
 //! - `ending`: ending a lease and its job together.
+//! - `cleaning`: holding workspaces for a cleaning ([`Cleaning`]).
 //!
 //! # Invariants
 //!
@@ -42,6 +45,9 @@
 //!   expiring each return both new values from one call.
 //! - A [`Waiter`] borrows the queue exclusively, so a "this job is in the line"
 //!   fact cannot be kept past the next change to the line.
+//! - A workspace held for a cleaning has no lease and no waiting job, and a job
+//!   for it is not given a slot while the hold lasts; the hold ends when its
+//!   holder is gone or at its time limit, whichever is first (see `cleaning`).
 //!
 //! # Errors
 //!
@@ -49,6 +55,7 @@
 //! [`Queue::new`] can fail, with a [`RestoreError`], when the stored jobs and
 //! leases it is given contradict each other.
 
+mod cleaning;
 mod ending;
 mod lease_ops;
 mod place;
@@ -57,6 +64,7 @@ mod waiter;
 
 use std::collections::BTreeSet;
 
+pub use cleaning::{Cleaning, CleaningExpiry, CleaningLiveness, HoldDecision, InUse};
 pub use ending::{FinishDecision, ReleaseDecision};
 pub use lease_ops::{AttachDecision, HeartbeatDecision, LeaseLookup};
 pub use place::{Placement, WaitReason};
@@ -87,10 +95,13 @@ pub struct Queue {
     held: Vec<Held>,
     ended: Vec<EndedLease>,
     dropped: Vec<(JobId, WaiterExpiry)>,
+    /// The workspaces held for a cleaning, in order of their target.
+    cleanings: Vec<Cleaning>,
 }
 
 impl Queue {
-    /// Assembles a queue from stored values.
+    /// Assembles a queue from stored values, with no workspace held; the holds
+    /// in force are given by [`Queue::with_cleanings`].
     ///
     /// `jobs` may hold jobs in any state: waiting and running ones are kept,
     /// dropped ones are remembered so [`Queue::keep_waiting`] can say so, and
@@ -117,6 +128,7 @@ impl Queue {
             held,
             ended,
             dropped,
+            cleanings: Vec::new(),
         })
     }
 
@@ -139,9 +151,9 @@ impl Queue {
     }
 
     /// The processes whose state [`Queue::reap`] needs observed: those that
-    /// tell whether a lease holder or a waiting job's owner is alive, each once.
-    /// The caller looks them up outside any transaction and passes the result
-    /// to `reap`.
+    /// tell whether a lease holder, a waiting job's owner or the holder of a
+    /// cleaning is alive, each once. The caller looks them up outside any
+    /// transaction and passes the result to `reap`.
     pub fn owners_to_observe(&self) -> Vec<ProcessIdentity> {
         let holders = self
             .held
@@ -151,7 +163,12 @@ impl Queue {
             .waiting
             .iter()
             .flat_map(|entry| entry.job().owner().evidence().identities());
-        let unique: BTreeSet<ProcessIdentity> = holders.chain(waiters).copied().collect();
+        let cleaners = self
+            .cleanings
+            .iter()
+            .flat_map(|cleaning| cleaning.holder().evidence().identities());
+        let unique: BTreeSet<ProcessIdentity> =
+            holders.chain(waiters).chain(cleaners).copied().collect();
         unique.into_iter().collect()
     }
 }

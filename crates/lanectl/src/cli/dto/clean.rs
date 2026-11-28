@@ -1,0 +1,300 @@
+//! The JSON of `clean`, and of the holds in `status`.
+
+use lanectl::app::{CleanReport, WorkspaceReport};
+use lanectl::domain::cleanup::{KeepReason, Kept, Removed, SkipReason};
+use lanectl::domain::queue::{Cleaning, InUse};
+use serde::Serialize;
+
+/// Why a workspace was left alone, as a tag.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum KeepReasonDto {
+    ModeOff,
+    RecentlyUsed,
+    OtherVolume,
+    VolumeUnknown,
+    Busy,
+    BusyUnknown,
+}
+
+impl From<KeepReason> for KeepReasonDto {
+    fn from(reason: KeepReason) -> Self {
+        match reason {
+            KeepReason::ModeOff => Self::ModeOff,
+            KeepReason::RecentlyUsed => Self::RecentlyUsed,
+            KeepReason::OtherVolume => Self::OtherVolume,
+            KeepReason::VolumeUnknown => Self::VolumeUnknown,
+            KeepReason::Busy => Self::Busy,
+            KeepReason::BusyUnknown => Self::BusyUnknown,
+        }
+    }
+}
+
+/// What in the queue stopped a hold, as a tag.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum InUseDto {
+    Leased,
+    Waiting,
+    AlreadyHeld,
+}
+
+impl From<InUse> for InUseDto {
+    fn from(why: InUse) -> Self {
+        match why {
+            InUse::Leased => Self::Leased,
+            InUse::Waiting => Self::Waiting,
+            InUse::AlreadyHeld => Self::AlreadyHeld,
+        }
+    }
+}
+
+/// Why a directory was not selected, as a tag.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum SkipReasonDto {
+    Absent,
+    Unreadable,
+    Redirected,
+    Elsewhere,
+    MarkerMissing,
+    TagMissing,
+}
+
+impl From<SkipReason> for SkipReasonDto {
+    fn from(why: SkipReason) -> Self {
+        match why {
+            SkipReason::Absent => Self::Absent,
+            SkipReason::Unreadable => Self::Unreadable,
+            SkipReason::Redirected => Self::Redirected,
+            SkipReason::Elsewhere => Self::Elsewhere,
+            SkipReason::MarkerMissing => Self::MarkerMissing,
+            SkipReason::TagMissing => Self::TagMissing,
+        }
+    }
+}
+
+/// What was left alone and why.
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum KeptDto {
+    Workspace {
+        reason: KeepReasonDto,
+    },
+    InUse {
+        why: InUseDto,
+    },
+    OwnProcessUnreadable,
+    Directory {
+        recipe: String,
+        dir: String,
+        why: SkipReasonDto,
+    },
+    Failed {
+        recipe: String,
+        dir: String,
+    },
+}
+
+impl From<&Kept> for KeptDto {
+    fn from(kept: &Kept) -> Self {
+        match kept {
+            Kept::Workspace(reason) => Self::Workspace {
+                reason: (*reason).into(),
+            },
+            Kept::InUse(why) => Self::InUse { why: (*why).into() },
+            Kept::OwnProcessUnreadable => Self::OwnProcessUnreadable,
+            Kept::Directory { recipe, dir, why } => Self::Directory {
+                recipe: recipe.to_string(),
+                dir: dir.to_string(),
+                why: (*why).into(),
+            },
+            Kept::Failed { recipe, dir } => Self::Failed {
+                recipe: recipe.to_string(),
+                dir: dir.to_string(),
+            },
+        }
+    }
+}
+
+/// One directory removed, or that would be.
+#[derive(Debug, Serialize)]
+struct RemovedDto {
+    recipe: String,
+    dir: String,
+    bytes: u64,
+}
+
+impl From<&Removed> for RemovedDto {
+    fn from(removed: &Removed) -> Self {
+        Self {
+            recipe: removed.recipe.to_string(),
+            dir: removed.dir.to_string(),
+            bytes: removed.bytes.get(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct WorkspaceDto {
+    workspace: String,
+    removed: Vec<RemovedDto>,
+    kept: Vec<KeptDto>,
+}
+
+impl From<&WorkspaceReport> for WorkspaceDto {
+    fn from(report: &WorkspaceReport) -> Self {
+        Self {
+            workspace: report.workspace.to_string(),
+            removed: report.removed.iter().map(RemovedDto::from).collect(),
+            kept: report.kept.iter().map(KeptDto::from).collect(),
+        }
+    }
+}
+
+/// The JSON of `clean`. With the mode `dry_run`, `removed` lists what would be
+/// removed.
+#[derive(Debug, Serialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub(super) enum CleanDto {
+    Clean {
+        mode: &'static str,
+        workspaces: Vec<WorkspaceDto>,
+    },
+}
+
+impl From<&CleanReport> for CleanDto {
+    fn from(report: &CleanReport) -> Self {
+        Self::Clean {
+            mode: report.mode.name(),
+            workspaces: report.workspaces.iter().map(WorkspaceDto::from).collect(),
+        }
+    }
+}
+
+/// A workspace held for a cleaning, as `status` shows it.
+#[derive(Debug, Serialize)]
+pub(super) struct CleaningDto {
+    workspace: String,
+    overlapping: Vec<String>,
+    holder: String,
+    pid: Option<u32>,
+    began_at_micros: i64,
+    until_micros: i64,
+}
+
+impl From<&Cleaning> for CleaningDto {
+    fn from(cleaning: &Cleaning) -> Self {
+        Self {
+            workspace: cleaning.target().to_string(),
+            overlapping: cleaning
+                .group()
+                .overlapping()
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+            holder: cleaning.holder().name().to_string(),
+            pid: cleaning
+                .holder()
+                .evidence()
+                .identities()
+                .next()
+                .map(|process| process.pid()),
+            began_at_micros: cleaning.began_at().as_micros(),
+            until_micros: cleaning.until().as_micros(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::json_of;
+    use crate::cli::exit::CliOutcome;
+    use lanectl::app::{CleanReport, WorkspaceReport};
+    use lanectl::domain::cleanup::{ArtifactDir, CleanMode, KeepReason, Kept, Removed, SkipReason};
+    use lanectl::domain::health::Bytes;
+    use lanectl::domain::ids::{RecipeName, WorkspaceKey};
+    use lanectl::domain::queue::InUse;
+    use serde_json::json;
+
+    fn removed(dir: &str, bytes: u64) -> Removed {
+        Removed {
+            recipe: RecipeName::new("cargo").unwrap(),
+            dir: ArtifactDir::new(dir).unwrap(),
+            bytes: Bytes::new(bytes),
+        }
+    }
+
+    fn workspace(path: &str, removed: Vec<Removed>, kept: Vec<Kept>) -> WorkspaceReport {
+        WorkspaceReport {
+            workspace: WorkspaceKey::new(path).unwrap(),
+            removed,
+            kept,
+        }
+    }
+
+    #[test]
+    fn clean_lists_each_workspace_with_what_was_removed_and_what_was_kept_and_why() {
+        let report = CleanReport {
+            mode: CleanMode::DryRun,
+            workspaces: vec![
+                workspace("/w/a", vec![removed("target", 1_500)], Vec::new()),
+                workspace(
+                    "/w/b",
+                    Vec::new(),
+                    vec![
+                        Kept::Workspace(KeepReason::RecentlyUsed),
+                        Kept::InUse(InUse::Leased),
+                        Kept::OwnProcessUnreadable,
+                        Kept::Directory {
+                            recipe: RecipeName::new("gradle").unwrap(),
+                            dir: ArtifactDir::new(".gradle").unwrap(),
+                            why: SkipReason::Redirected,
+                        },
+                        Kept::Failed {
+                            recipe: RecipeName::new("gradle").unwrap(),
+                            dir: ArtifactDir::new("build").unwrap(),
+                        },
+                    ],
+                ),
+            ],
+        };
+        assert_eq!(
+            json_of(CliOutcome::Clean(report)),
+            json!({
+                "outcome": "clean",
+                "mode": "dry_run",
+                "workspaces": [
+                    {
+                        "workspace": "/w/a",
+                        "removed": [{"recipe": "cargo", "dir": "target", "bytes": 1500}],
+                        "kept": [],
+                    },
+                    {
+                        "workspace": "/w/b",
+                        "removed": [],
+                        "kept": [
+                            {"kind": "workspace", "reason": "recently_used"},
+                            {"kind": "in_use", "why": "leased"},
+                            {"kind": "own_process_unreadable"},
+                            {"kind": "directory", "recipe": "gradle", "dir": ".gradle", "why": "redirected"},
+                            {"kind": "failed", "recipe": "gradle", "dir": "build"},
+                        ],
+                    },
+                ],
+            })
+        );
+    }
+
+    #[test]
+    fn a_clean_of_nothing_is_an_empty_list() {
+        let report = CleanReport {
+            mode: CleanMode::On,
+            workspaces: Vec::new(),
+        };
+        assert_eq!(
+            json_of(CliOutcome::Clean(report)),
+            json!({"outcome": "clean", "mode": "on", "workspaces": []})
+        );
+    }
+}

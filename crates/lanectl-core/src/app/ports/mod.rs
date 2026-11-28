@@ -13,7 +13,8 @@
 //!            ──> Probe                disk, memory and swap readings (outside any transaction)
 //!            ──> Runner / RunningChild   the command a `run` starts
 //!            ──> Signals              signals lanectl receives
-//!            ──> WorkspaceInspector   where a command runs, which recipes fit
+//!            ──> WorkspaceInspector   where a command runs, which recipes fit, which workspaces overlap
+//!            ──> Cleaner              the build output of a workspace: look, measure, remove
 //!            ··> later                traits for stages that come after the first
 //! ```
 //!
@@ -39,6 +40,7 @@
 //! Each port has its own error type, one variant per kind of operation that can
 //! fail, so a message says which step failed and the source says why.
 
+mod cleaner;
 mod clock;
 mod ids;
 mod later;
@@ -49,9 +51,10 @@ mod signals;
 mod store;
 mod workspace;
 
+pub use cleaner::{Cleaner, CleanerError};
 pub use clock::Clock;
 pub use ids::IdSource;
-pub use later::{Cleaner, HarnessEvents, Notifier, RemoteLane};
+pub use later::{HarnessEvents, Notifier, RemoteLane};
 pub use probe::{Probe, ProbeError};
 pub use process::{IdentifyError, ListError, ProcessTable};
 pub use runner::{Runner, RunnerError, RunningChild};

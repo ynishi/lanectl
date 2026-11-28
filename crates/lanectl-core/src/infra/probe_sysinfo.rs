@@ -7,6 +7,9 @@
 //!   memory_available()     spawn_blocking ──> System::new + refresh_memory(ram) ──> available_memory()
 //!   swap_used()            spawn_blocking ──> System::new + refresh_memory(swap) ──> used_swap()
 //!        each: a fresh read, nothing kept         failure ──> ProbeError (with the cause)
+//!   same_volume(workspace, volume)
+//!                          spawn_blocking ──> the volume that holds the workspace's canonical path
+//!                          (the same rule as disk_free) ──> Same | Other; any failure ──> Unknown
 //!
 //!   each kind has a flag "a read is on its thread":
 //!        flag set? ──> ProbeError "the previous read has not returned", no thread started
@@ -41,7 +44,15 @@
 //!   (Swap in use is zero on a machine with no swap, so no total is asked of
 //!   it.)
 //! - The name of a disk reading's volume is its mount point as the platform
-//!   lists it.
+//!   lists it. A workspace is on a volume exactly when the longest listed
+//!   mount point that holds its canonical path has that name, which is what a
+//!   disk reading of the workspace's own path would name. A workspace that
+//!   cannot be resolved, a platform with no disk list and a read that is still
+//!   on its thread are `Unknown`, which the cleanup treats as "not this
+//!   volume", never as "this one". The question has an in-flight flag of its
+//!   own, so it starts no second thread while one of its own has not
+//!   returned, and it never makes a reading of the disk by the health check
+//!   fail because a cleaning is asking at the same moment.
 //!
 //! # Errors
 //!
@@ -63,8 +74,9 @@ use sysinfo::{DiskRefreshKind, Disks, MemoryRefreshKind, System};
 use thiserror::Error;
 
 use crate::app::ports::{Probe, ProbeError, SourceError};
+use crate::domain::cleanup::VolumeAnswer;
 use crate::domain::health::{Bytes, Reading, VolumeName};
-use crate::domain::ids::InvalidName;
+use crate::domain::ids::{InvalidName, WorkspaceKey};
 
 /// Whether a read of one kind is still on its thread.
 #[derive(Debug, Clone, Default)]
@@ -77,6 +89,7 @@ pub struct SysinfoProbe {
     disk: InFlight,
     memory: InFlight,
     swap: InFlight,
+    volume: InFlight,
 }
 
 /// Why a disk could not be read.
@@ -135,9 +148,11 @@ fn holder<'a>(
         .max_by_key(|(mount, _, _)| mount.components().count())
 }
 
-/// Reads the free space of the volume that holds `path`. Blocks.
-fn read_disk(path: &Path) -> Result<Reading, DiskFailure> {
-    // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in disk_free)"
+/// The listed volume that holds `path`, as (mount point, capacity, available).
+/// Blocks. This is the one rule for which volume holds a path, shared by the
+/// reading of a disk and the question whether a workspace is on a volume.
+fn holding_volume(path: &Path) -> Result<(PathBuf, u64, u64), DiskFailure> {
+    // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in the port methods)"
     let canonical = std::fs::canonicalize(path).map_err(DiskFailure::Resolve)?;
     let list = Disks::new_with_refreshed_list_specifics(DiskRefreshKind::nothing().with_storage())
         .map_err(DiskFailure::List)?;
@@ -151,16 +166,33 @@ fn read_disk(path: &Path) -> Result<Reading, DiskFailure> {
             )
         })
         .collect();
-    let (mount, total, available) =
-        holder(&disks, &canonical).ok_or_else(|| DiskFailure::NoVolume(canonical.clone()))?;
-    if *total == 0 {
-        return Err(DiskFailure::NoCapacity(mount.clone()));
+    holder(&disks, &canonical)
+        .cloned()
+        .ok_or(DiskFailure::NoVolume(canonical))
+}
+
+/// Reads the free space of the volume that holds `path`. Blocks.
+fn read_disk(path: &Path) -> Result<Reading, DiskFailure> {
+    let (mount, total, available) = holding_volume(path)?;
+    if total == 0 {
+        return Err(DiskFailure::NoCapacity(mount));
     }
     let volume =
         VolumeName::new(mount.to_string_lossy().into_owned()).map_err(DiskFailure::Name)?;
     Ok(Reading::DiskFree {
         volume,
-        free: Bytes::new(*available),
+        free: Bytes::new(available),
+    })
+}
+
+/// Whether the workspace is on the volume named `volume`: the volume that
+/// holds its path is the one a disk reading of that path would name. Blocks.
+fn on_volume(workspace: &Path, volume: &VolumeName) -> Result<VolumeAnswer, DiskFailure> {
+    let (mount, _, _) = holding_volume(workspace)?;
+    Ok(if mount.to_string_lossy() == volume.as_str() {
+        VolumeAnswer::Same
+    } else {
+        VolumeAnswer::Other
     })
 }
 
@@ -233,6 +265,17 @@ impl Probe for SysinfoProbe {
             .await
             .map_err(ProbeError::Swap)
     }
+
+    async fn same_volume(&self, workspace: &WorkspaceKey, volume: &VolumeName) -> VolumeAnswer {
+        let (path, volume) = (PathBuf::from(workspace.as_str()), volume.clone());
+        match blocking(&self.volume, move || on_volume(&path, &volume)).await {
+            Ok(answer) => answer,
+            Err(error) => {
+                tracing::warn!(%error, %workspace, "which volume a workspace is on could not be told");
+                VolumeAnswer::Unknown
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -292,6 +335,30 @@ mod tests {
             .unwrap_err();
         assert!(matches!(error, ProbeError::Disk { .. }), "{error:?}");
         assert!(std::error::Error::source(&error).is_some());
+    }
+
+    #[tokio::test]
+    async fn a_workspace_is_on_the_volume_a_disk_reading_of_its_path_names_and_not_on_another() {
+        let here = tokio::fs::canonicalize(std::env::temp_dir()).await.unwrap();
+        let key = WorkspaceKey::new(here.to_str().unwrap()).unwrap();
+        let probe = SysinfoProbe::default();
+        let Reading::DiskFree { volume, .. } = probe.disk_free(&here).await.unwrap() else {
+            panic!("a disk reading was expected");
+        };
+        assert_eq!(probe.same_volume(&key, &volume).await, VolumeAnswer::Same);
+        let elsewhere = VolumeName::new("/definitely/not/a/mount/point").unwrap();
+        assert_eq!(
+            probe.same_volume(&key, &elsewhere).await,
+            VolumeAnswer::Other
+        );
+    }
+
+    #[tokio::test]
+    async fn a_workspace_that_cannot_be_resolved_is_on_an_unknown_volume() {
+        let key = WorkspaceKey::new("/definitely/not/a/path/for/lanectl").unwrap();
+        let volume = VolumeName::new("/").unwrap();
+        let answer = SysinfoProbe::default().same_volume(&key, &volume).await;
+        assert_eq!(answer, VolumeAnswer::Unknown);
     }
 
     #[tokio::test]
@@ -380,6 +447,76 @@ mod tests {
         }
         let after = blocking(&in_flight, || Ok::<u8, io::Error>(2)).await;
         assert_eq!(after.unwrap(), 2);
+    }
+
+    /// Starts a read of `in_flight`'s kind that does not return until the
+    /// returned sender is used, and waits until its thread holds the kind.
+    async fn hold_kind(
+        in_flight: &InFlight,
+    ) -> (
+        std::sync::mpsc::Sender<()>,
+        tokio::task::JoinHandle<Result<u8, SourceError>>,
+    ) {
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let reading = tokio::spawn({
+            let in_flight = in_flight.clone();
+            async move {
+                blocking(&in_flight, move || {
+                    let _ = held.recv();
+                    Ok::<u8, io::Error>(1)
+                })
+                .await
+            }
+        });
+        while !is_set(in_flight) {
+            tokio::task::yield_now().await;
+        }
+        (release, reading)
+    }
+
+    #[tokio::test]
+    async fn a_volume_question_that_has_not_returned_does_not_make_a_disk_reading_fail() {
+        let dir = tempfile::tempdir().unwrap();
+        let here = tokio::fs::canonicalize(dir.path()).await.unwrap();
+        let key = WorkspaceKey::new(here.to_str().unwrap()).unwrap();
+        let probe = SysinfoProbe::default();
+        let Reading::DiskFree { volume, .. } = probe.disk_free(&here).await.unwrap() else {
+            panic!("a disk reading was expected");
+        };
+        let (release, question) = hold_kind(&probe.volume).await;
+
+        let reading = probe.disk_free(&here).await;
+        let again = probe.same_volume(&key, &volume).await;
+
+        assert!(reading.is_ok(), "{reading:?}");
+        assert_eq!(
+            again,
+            VolumeAnswer::Unknown,
+            "the question has one thread at a time"
+        );
+        release.send(()).unwrap();
+        question.await.unwrap().unwrap();
+        assert_eq!(probe.same_volume(&key, &volume).await, VolumeAnswer::Same);
+    }
+
+    #[tokio::test]
+    async fn a_disk_reading_that_has_not_returned_does_not_make_a_volume_question_unknown() {
+        let dir = tempfile::tempdir().unwrap();
+        let here = tokio::fs::canonicalize(dir.path()).await.unwrap();
+        let key = WorkspaceKey::new(here.to_str().unwrap()).unwrap();
+        let probe = SysinfoProbe::default();
+        let Reading::DiskFree { volume, .. } = probe.disk_free(&here).await.unwrap() else {
+            panic!("a disk reading was expected");
+        };
+        let (release, reading) = hold_kind(&probe.disk).await;
+
+        let answer = probe.same_volume(&key, &volume).await;
+        let refused = probe.disk_free(&here).await;
+
+        assert_eq!(answer, VolumeAnswer::Same);
+        assert!(refused.is_err(), "the disk kind is still held");
+        release.send(()).unwrap();
+        reading.await.unwrap().unwrap();
     }
 
     #[tokio::test]

@@ -5,6 +5,7 @@
 //!   memory_available()    ──> Reading::MemoryAvailable(bytes)
 //!   swap_used()           ──> Reading::SwapUsed(bytes)
 //!        each: Err(ProbeError) when the machine would not say
+//!   same_volume(workspace, volume) ──> VolumeAnswer { Same | Other | Unknown }
 //! ```
 //!
 //! # Invariants
@@ -17,6 +18,12 @@
 //!   the volume that holds the path, and its [`VolumeName`] is the name the
 //!   adapter gives that volume (its mount point). Which volume holds a path is
 //!   the adapter's decision, because it needs the file system.
+//! - [`Probe::same_volume`] names a volume the way a disk reading does, and
+//!   decides by the same rule as [`Probe::disk_free`] which volume holds a
+//!   workspace, so a workspace is on the volume of a reading exactly when a
+//!   reading of the workspace's own path would name that volume. It does not
+//!   fail: what it could not tell is [`VolumeAnswer::Unknown`], which is not
+//!   "another volume".
 //! - Each method is `async` and does not block the polling thread; an adapter
 //!   that has to block moves the read to a thread meant for it. Dropping the
 //!   future abandons the read: nothing is lost, because the port only reads,
@@ -39,7 +46,9 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 use super::SourceError;
-use crate::domain::health::Reading;
+use crate::domain::cleanup::VolumeAnswer;
+use crate::domain::health::{Reading, VolumeName};
+use crate::domain::ids::WorkspaceKey;
 
 /// Why a resource could not be read.
 #[derive(Debug, Error)]
@@ -84,4 +93,12 @@ pub trait Probe: Send + Sync {
     ///
     /// [`ProbeError::Swap`] when the read fails.
     fn swap_used(&self) -> impl Future<Output = Result<Reading, ProbeError>> + Send;
+
+    /// Whether the workspace is on the volume `volume`, as named by a disk
+    /// reading.
+    fn same_volume(
+        &self,
+        workspace: &WorkspaceKey,
+        volume: &VolumeName,
+    ) -> impl Future<Output = VolumeAnswer> + Send;
 }

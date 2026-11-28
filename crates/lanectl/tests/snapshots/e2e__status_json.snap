@@ -3,6 +3,7 @@ source: crates/lanectl/tests/e2e.rs
 expression: redact(&pretty)
 ---
 {
+  "cleaning": [],
   "daemon": {
     "state": "never_ran"
   },

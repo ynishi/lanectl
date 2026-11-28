@@ -27,7 +27,8 @@
 //!   Probe                probe_sysinfo           sysinfo disks, memory, swap -> Reading
 //!   Runner/RunningChild  runner_local            exit status, spawn errors -> ChildExit, RunnerError
 //!   Signals              signals_tokio           SIGINT/SIGTERM/SIGHUP -> Signal
-//!   WorkspaceInspector   workspace_fs            directory -> WorkspaceKey, detected recipes
+//!   WorkspaceInspector   workspace_fs            directory -> WorkspaceKey, detected recipes, overlapping workspaces
+//!   Cleaner              cleaner_fs              directory -> ArtifactCandidate; measures and removes build output
 //!   (settings layers)    config_toml             TOML, LANECTL_* -> PartialSettings
 //!   (one daemon)         instance_lock           flock on <state dir>/daemon.lock -> InstanceLock
 //! ```
@@ -49,6 +50,7 @@
 //! two steps the command takes before any use case runs.
 
 pub mod assemble;
+pub mod cleaner_fs;
 pub mod clock_tokio;
 pub mod config_toml;
 pub mod id_uuid;

@@ -152,6 +152,35 @@ impl Job {
         &self.state
     }
 
+    /// The newest time recorded in the job's state: when it was queued, last
+    /// seen waiting, started, ended or removed. It says when the job last made
+    /// use of its workspace, for deciding whether the workspace has been idle.
+    pub fn last_activity(&self) -> Timestamp {
+        match &self.state {
+            JobState::Queued { queued_at, seen_at } => (*queued_at).max(*seen_at),
+            JobState::Running {
+                queued_at,
+                started_at,
+                ..
+            } => (*queued_at).max(*started_at),
+            JobState::Finished {
+                queued_at,
+                started_at,
+                finished_at,
+                ..
+            } => (*queued_at).max(*started_at).max(*finished_at),
+            JobState::Cancelled { queued_at, at, .. } | JobState::Dropped { queued_at, at, .. } => {
+                (*queued_at).max(*at)
+            }
+            JobState::Expired {
+                queued_at,
+                started_at,
+                at,
+                ..
+            } => (*queued_at).max(*started_at).max(*at),
+        }
+    }
+
     /// Decides whether a waiting job stays in the queue.
     ///
     /// - An owner that is gone or replaced ends the wait: nobody is left to be
@@ -257,6 +286,20 @@ mod tests {
             job.job().waiter_liveness(at(156), OwnerState::Alive, STALE),
             WaiterLiveness::Expired(WaiterExpiry::SeenStale)
         );
+    }
+
+    #[test]
+    fn the_last_activity_of_a_job_is_the_newest_time_its_state_records() {
+        let (mut queued, _) = queued_job(1, at(100));
+        assert_eq!(queued.job().last_activity(), at(100));
+        queued.seen(at(125));
+        assert_eq!(queued.job().last_activity(), at(125));
+        let (running, _) = queued.start(crate::domain::testkit::lease_id(1), at(130));
+        assert_eq!(running.job().last_activity(), at(130));
+        let (cancelled, _) = queued_job(2, at(10)).0.cancel(at(40), CancelReason::NoWait);
+        assert_eq!(cancelled.last_activity(), at(40));
+        let dropped = crate::domain::testkit::dropped_job(3, WaiterExpiry::SeenStale);
+        assert_eq!(dropped.last_activity(), at(1));
     }
 
     #[test]

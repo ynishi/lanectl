@@ -44,6 +44,8 @@
 //!              and run what their alerts ask for                         ──> DaemonEnd
 //!   guard_tick one round of the guard (the daemon's short loop)          ──> ()
 //!   health_tick one round of the health check (part of the slow loop)    ──> [ReactionOrder]
+//!   clean      remove the build output of idle workspaces, holding each
+//!              in the queue while it works (or say what would be removed) ──> CleanReport
 //!   config_show  the effective settings and their layers                 ──> [ConfigLine]
 //!
 //!   shared:    reclaim (read ─> observe ─> write)      waiting (enter the line, poll, stop)
@@ -69,11 +71,13 @@
 //! # Errors
 //!
 //! One enum per use case ([`RunError`], [`AcquireError`], [`ReleaseError`],
-//! [`HeartbeatError`], [`StatusError`], [`DaemonError`], [`GuardError`], [`HealthError`]), keeping the failure of the port or the
+//! [`HeartbeatError`], [`StatusError`], [`DaemonError`], [`GuardError`],
+//! [`HealthError`], [`CleanError`]), keeping the failure of the port or the
 //! domain value that caused it as its source. A warning that a store failure did
 //! not stop a command is logged through `tracing`, never swallowed.
 
 mod acquire;
+mod clean;
 mod config_show;
 mod context;
 mod daemon;
@@ -98,12 +102,13 @@ mod stop_child;
 mod waiting;
 
 pub use acquire::{AcquireHolder, AcquireRequest, WaitMode};
+pub use clean::{CleanReport, CleanRequest, WorkspaceReport};
 pub use config_show::{ConfigLine, config_show};
 pub use context::{App, Ports};
 pub use daemon::DaemonEnd;
 pub use error::{
-    AcquireError, DaemonError, GuardError, HealthError, HeartbeatError, ReleaseError, RunError,
-    StatusError,
+    AcquireError, CleanError, DaemonError, GuardError, HealthError, HeartbeatError, ReleaseError,
+    RunError, StatusError,
 };
 pub use guard::KEPT_CLEARED_SIGHTINGS;
 pub use health_status::{HealthStatus, WatchedStatus};

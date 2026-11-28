@@ -194,8 +194,13 @@ fn a_rule_the_settings_refuse_stops_the_command_and_names_the_key() {
     let cases = [
         (
             "[health.disk]\npath = \"/\"\nbelow = \"1GiB\"\nrecover_above = \"2GiB\"\n\
-             on_alert = [{ do = \"clean\" }]\n",
+             on_alert = [{ do = \"reboot\" }]\n",
             "health.disk.on_alert[0].do",
+        ),
+        (
+            "[health.memory]\nbelow = \"1GiB\"\nrecover_above = \"2GiB\"\n\
+             on_alert = [{ do = \"clean\" }]\n",
+            "health.memory.on_alert[0].do",
         ),
         (
             "[health.disk]\npath = \"/\"\nbelow = \"2GiB\"\nrecover_above = \"1GiB\"\n",

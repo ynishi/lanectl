@@ -9,7 +9,9 @@
 //!   release    0 released, already released | 1 expired, not releasable, not found
 //!   heartbeat  0 renewed | 1 ended, not found
 //!   status, config show, --help, --version    0
-//!   daemon     0 it ended on a signal | 0 another daemon already runs for the state directory
+//!   clean      0 it ran, whatever it removed or kept (also nothing)
+//!   daemon     0 it ended on a signal (also when it gave up a cleaning)
+//!              | 0 another daemon already runs for the state directory
 //!   any failure of lanectl itself             125
 //! ```
 //!
@@ -33,8 +35,8 @@
 
 use std::path::PathBuf;
 
-use lanectl::app::ConfigLine;
 use lanectl::app::{AcquireReport, DaemonEnd, RunReport, StatusReport, WaitEnd, signal_number};
+use lanectl::app::{CleanReport, ConfigLine};
 use lanectl::domain::job::{ChildExit, SpawnFailure};
 use lanectl::domain::queue::{HeartbeatDecision, ReleaseDecision};
 
@@ -87,6 +89,8 @@ pub enum CliOutcome {
     Status(StatusReport),
     /// How `daemon` ended.
     Daemon(DaemonOutcome),
+    /// What `clean` removed and kept.
+    Clean(CleanReport),
     /// The effective settings.
     ConfigShow(Vec<ConfigLine>),
 }
@@ -103,6 +107,7 @@ pub fn exit_code(result: &Result<CliOutcome, CliError>) -> u8 {
             CliOutcome::Help(_)
             | CliOutcome::Status(_)
             | CliOutcome::Daemon(_)
+            | CliOutcome::Clean(_)
             | CliOutcome::ConfigShow(_),
         ) => EXIT_OK,
     }
@@ -285,6 +290,19 @@ mod tests {
         assert_eq!(code(renewed), 0);
         assert_eq!(code(HeartbeatDecision::Ended(LeaseEnd::Released)), 1);
         assert_eq!(code(HeartbeatDecision::NotFound), 1);
+    }
+
+    #[test]
+    fn clean_gives_0_whatever_it_removed_or_kept_and_a_daemon_that_gave_up_a_cleaning_too() {
+        use lanectl::app::DaemonEnd;
+        use lanectl::domain::cleanup::CleanMode;
+        let nothing = CleanReport {
+            mode: CleanMode::DryRun,
+            workspaces: Vec::new(),
+        };
+        assert_eq!(exit_code(&Ok(CliOutcome::Clean(nothing))), 0);
+        let abandoned = CliOutcome::Daemon(DaemonOutcome::Ended(DaemonEnd::Abandoned));
+        assert_eq!(exit_code(&Ok(abandoned)), 0);
     }
 
     #[test]

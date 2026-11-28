@@ -28,7 +28,9 @@
 //!   about to be reclaimed is shown as free, and the job behind it as open.
 //! - The waiting list is [`Queue::waiting`](crate::domain::queue::Queue::waiting)
 //!   as it is. Whether a job is in the line and whether it can have a slot are
-//!   not decided here.
+//!   not decided here. A job for a workspace held for a cleaning is shown
+//!   waiting with the reason that says so, and the holds themselves are the
+//!   queue's after the same reaping.
 //! - Whether the daemon runs is [`DaemonBeat::state`], which asks the owner's
 //!   test of life about the process that wrote the beat; the process is
 //!   observed outside any transaction, in the same call as the lease holders'.
@@ -62,7 +64,7 @@ use crate::domain::ids::{LaneName, LeaseId, OwnerName, ResourceClass};
 use crate::domain::job::{Job, WorkKind};
 use crate::domain::lane::{Capacity, LaneKind};
 use crate::domain::lease::{ActiveLease, LeaseExpiry};
-use crate::domain::queue::{Placement, Queue, Reaped};
+use crate::domain::queue::{Cleaning, Placement, Queue, Reaped};
 use crate::domain::watch::{DaemonBeat, DaemonState};
 
 /// One lane and the leases it holds.
@@ -177,6 +179,9 @@ pub struct StatusReport {
     pub expiring: Vec<ExpiringLease>,
     /// The waiting jobs in line order.
     pub waiting: Vec<WaitingEntry>,
+    /// The workspaces held for a cleaning, as they stand after the reaping:
+    /// a hold whose holder is gone or whose time is up is not listed.
+    pub cleanings: Vec<Cleaning>,
     /// Whether the daemon runs.
     pub daemon: DaemonStatus,
     /// What the guard has seen.
@@ -273,6 +278,7 @@ impl StatusReport {
             lanes,
             expiring,
             waiting,
+            cleanings: queue.cleanings().to_vec(),
             daemon,
             guard,
             health,
@@ -280,7 +286,7 @@ impl StatusReport {
     }
 }
 
-impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H> App<S, C, I, P, R, G, W, H> {
+impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L> App<S, C, I, P, R, G, W, H, L> {
     /// Reports what each lane holds, what the next command will reclaim and
     /// who waits for what. Writes nothing.
     ///

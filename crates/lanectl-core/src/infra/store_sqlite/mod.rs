@@ -19,6 +19,7 @@
 //!           watch_events (append only)  daemon_beat (one row)
 //!           sightings (one row per sighting, kept when it ends)  lease_loads (one row per lease)
 //!           gauge_states (one row per watched resource)
+//!           cleanings (one row per workspace held for a cleaning)
 //! ```
 //!
 //! # The tables
@@ -41,8 +42,14 @@
 //! read, when it was last read and what the row was judged for (the disk's
 //! path), replaced after each round that read it and removed when its rule is
 //! gone; the events of the health check are rows of `watch_events` like the
-//! others. The workspaces lanectl knows are the
-//! distinct `workspace` values of `jobs`.
+//! others. What the cleanup follows is one more table, added by the fifth
+//! migration: `cleanings` holds one row per workspace held for a cleaning,
+//! keyed by the workspace being cleaned, with every workspace the hold covers,
+//! its holder and when it began and ends; a row is removed when the cleaning
+//! ends or a reap ends the hold, and what a cleaning did is rows of
+//! `watch_events`. The workspaces lanectl knows are the
+//! distinct `workspace` values of `jobs`, and when each was last used is the
+//! newest time any of its jobs records.
 //!
 //! Values with structure are one JSON column each, written from DTOs of this
 //! module (`codes`): an owner's evidence (`owner_evidence`,
@@ -90,6 +97,7 @@
 //!   the next open.
 
 mod beat_row;
+mod cleaning_row;
 #[macro_use]
 mod codes;
 mod event_row;
@@ -103,6 +111,8 @@ mod thread;
 mod tx;
 mod watch_row;
 
+#[cfg(test)]
+mod cleanup_tests;
 #[cfg(test)]
 mod concurrency_tests;
 #[cfg(test)]

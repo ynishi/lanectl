@@ -109,3 +109,44 @@ async fn recipes_whose_markers_are_at_the_top_are_detected() {
         .unwrap();
     assert!(located.detected.is_empty());
 }
+
+fn key(raw: &str) -> WorkspaceKey {
+    WorkspaceKey::new(raw).unwrap()
+}
+
+#[tokio::test]
+async fn the_group_of_a_workspace_is_the_known_workspaces_that_contain_it_or_lie_inside_it() {
+    let known = [
+        key("/w/a"),
+        key("/w/a/inner"),
+        key("/w/a/inner/deep"),
+        key("/w/ab"),
+        key("/w/b"),
+        key("/w"),
+        key("/x"),
+    ];
+    let group = FsWorkspaces.overlapping(&key("/w/a"), &known).await;
+    assert_eq!(group.target(), &key("/w/a"));
+    assert_eq!(
+        group.overlapping(),
+        [key("/w"), key("/w/a/inner"), key("/w/a/inner/deep")]
+    );
+    // From the inside the group holds the ancestors, not the siblings.
+    let inner = FsWorkspaces.overlapping(&key("/w/a/inner"), &known).await;
+    assert_eq!(
+        inner.overlapping(),
+        [key("/w"), key("/w/a"), key("/w/a/inner/deep")]
+    );
+    // A workspace that nothing else overlaps is alone in its group.
+    let alone = FsWorkspaces.overlapping(&key("/x"), &known).await;
+    assert!(alone.overlapping().is_empty());
+}
+
+#[tokio::test]
+async fn a_text_prefix_is_not_an_overlap_and_a_target_unknown_to_the_list_still_has_a_group() {
+    let known = [key("/w/ab"), key("/w/a-b")];
+    let group = FsWorkspaces.overlapping(&key("/w/a"), &known).await;
+    assert!(group.overlapping().is_empty());
+    let none = FsWorkspaces.overlapping(&key("/w/a"), &[]).await;
+    assert_eq!(none.members().count(), 1);
+}

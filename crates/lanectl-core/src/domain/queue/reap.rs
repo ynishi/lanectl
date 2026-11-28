@@ -12,14 +12,19 @@
 //!                                  Expired ──> lease ended, job Expired, LeaseExpired
 //!                      for each waiting job:   owner.assess  ─> Job::waiter_liveness
 //!                                  Expired ──> job Dropped, WaiterDropped
+//!                      for each hold:          holder.assess ─> Cleaning::liveness
+//!                                  Expired ──> hold ended
 //! ```
 //!
 //! # Invariants
 //!
-//! - A lease or a wait is removed only on the verdict of
-//!   [`ActiveLease::liveness`](crate::domain::lease::ActiveLease::liveness) or
-//!   [`Job::waiter_liveness`](crate::domain::job::Job::waiter_liveness). This
+//! - A lease, a wait or a hold is removed only on the verdict of
+//!   [`ActiveLease::liveness`](crate::domain::lease::ActiveLease::liveness),
+//!   [`Job::waiter_liveness`](crate::domain::job::Job::waiter_liveness) or
+//!   [`Cleaning::liveness`](crate::domain::queue::Cleaning::liveness). This
 //!   module does not look at an owner's evidence itself.
+//! - What is decided for leases and for waits does not depend on the holds: a
+//!   hold is judged after them and changes nothing about them.
 //! - For each lease removed, the expired job, the ended lease and the
 //!   `LeaseExpired` event come back together; for each wait removed, the
 //!   dropped job and the `WaiterDropped` event do.
@@ -30,6 +35,7 @@
 use std::collections::HashMap;
 
 use super::Queue;
+use super::cleaning::{Cleaning, CleaningExpiry, CleaningLiveness};
 use crate::domain::event::Event;
 use crate::domain::job::{Job, WaiterExpiry, WaiterLiveness};
 use crate::domain::lease::{ActiveLease, EndedLease, LeaseExpiry, Liveness};
@@ -71,6 +77,9 @@ pub struct Reaped {
     pub leases: Vec<EndedLease>,
     /// The `LeaseExpired` and `WaiterDropped` events.
     pub events: Vec<Event>,
+    /// The holds that were ended, as they were, with the reason. The caller
+    /// removes them from its store.
+    pub cleanings: Vec<(Cleaning, CleaningExpiry)>,
 }
 
 impl Queue {
@@ -92,6 +101,7 @@ impl Queue {
             jobs: Vec::new(),
             leases: Vec::new(),
             events: Vec::new(),
+            cleanings: Vec::new(),
         };
 
         for held in std::mem::take(&mut self.held) {
@@ -124,6 +134,14 @@ impl Queue {
                     reaped.jobs.push(job);
                     reaped.events.push(event);
                 }
+            }
+        }
+
+        for cleaning in std::mem::take(&mut self.cleanings) {
+            let state = cleaning.holder().assess(observations);
+            match cleaning.liveness(state, now) {
+                CleaningLiveness::Alive => self.cleanings.push(cleaning),
+                CleaningLiveness::Expired(reason) => reaped.cleanings.push((cleaning, reason)),
             }
         }
         reaped

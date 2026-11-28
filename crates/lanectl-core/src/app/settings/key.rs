@@ -7,7 +7,7 @@
 //! environment reader and the error that points at it.
 //!
 //! ```text
-//!   TimingKey / DefaultsKey / GuardKey / HealthKey ──key()──> "timing.poll_interval", "defaults.class", "guard.mode"
+//!   TimingKey / DefaultsKey / GuardKey / HealthKey / CleanupKey ──key()──> "timing.poll_interval", "defaults.class", "guard.mode", "cleanup.mode"
 //!        │                                       │
 //!        │                                       └─> the LANECTL_* variable (derived by the environment reader)
 //!        └─ of / slot ──> the field of PartialTiming and Timing it names
@@ -19,9 +19,10 @@
 //!
 //! - A key has no other spelling in the crate: the places that need one call
 //!   [`TimingKey::key`], [`DefaultsKey::key`], [`GuardKey::key`],
-//!   [`HealthKey::key`] or a builder of this module. The rules of the health
-//!   check have structure and are set in the settings file only; the one
-//!   scalar under `health` can also be set by the environment.
+//!   [`HealthKey::key`], [`CleanupKey::key`] or a builder of this module. The
+//!   rules of the health check have structure and are set in the settings file
+//!   only; the one scalar under `health` can also be set by the environment, and
+//!   so can every key under `cleanup`.
 //! - [`TimingKey::ALL`] lists every field of [`Timing`] once, in field order.
 
 use core::fmt::Display;
@@ -185,6 +186,31 @@ impl GuardKey {
     }
 }
 
+/// A key under `cleanup`: how build output is removed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CleanupKey {
+    /// The upper limit of what a cleaning may do.
+    Mode,
+    /// How long a workspace must have gone unused to be a candidate.
+    IdleAfter,
+    /// How long a hold on a workspace lasts at most.
+    MaxHold,
+}
+
+impl CleanupKey {
+    /// Every key under `cleanup`.
+    pub const ALL: [Self; 3] = [Self::Mode, Self::IdleAfter, Self::MaxHold];
+
+    /// The key as the user sees it, such as `cleanup.mode`.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Mode => "cleanup.mode",
+            Self::IdleAfter => "cleanup.idle_after",
+            Self::MaxHold => "cleanup.max_hold",
+        }
+    }
+}
+
 /// A key directly under `health` that holds one scalar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HealthKey {
@@ -306,6 +332,11 @@ pub fn recipe_heavy(name: impl Display) -> String {
 /// The key of a recipe's daemon process patterns.
 pub fn recipe_daemons(name: impl Display) -> String {
     format!("{}.daemons", recipe(name))
+}
+
+/// The key of a recipe's output directories.
+pub fn recipe_artifacts(name: impl Display) -> String {
+    format!("{}.artifacts", recipe(name))
 }
 
 /// The key of one environment variable of a recipe.

@@ -6,6 +6,10 @@
 //!         canonicalize ──> must be a directory ──> names of its direct entries (not directories)
 //!         each recipe: does any `detect` pattern match any name?
 //!       ──> Located { key: the canonical path, location: the canonical path, detected }
+//!
+//!   overlapping(target, known)
+//!       the known keys that are an ancestor or a descendant of the target, by path components
+//!       ──> WorkspaceGroup { target, overlapping }     (no file system is read)
 //! ```
 //!
 //! # Invariants
@@ -21,6 +25,9 @@
 //!   Names are compared exactly, with case.
 //! - The file system is read on tokio's blocking pool, so the async side does
 //!   not block; nothing is written.
+//! - Two keys overlap when one path is a prefix of the other by whole path
+//!   components (`/a/b` holds `/a/b/c`, and not `/a/bc`), whichever is the
+//!   target. Keys are canonical already, so this reads nothing.
 //!
 //! # Errors
 //!
@@ -36,6 +43,7 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 use crate::app::ports::{Located, WorkspaceError, WorkspaceInspector, WorkspaceLocation};
+use crate::domain::cleanup::WorkspaceGroup;
 use crate::domain::ids::{RecipeName, WorkspaceKey};
 use crate::domain::recipe::Recipes;
 
@@ -73,7 +81,7 @@ fn locate_error(error: LocateError) -> WorkspaceError {
 }
 
 /// Whether `name` matches `pattern`, where `*` matches any run of characters.
-fn matches(pattern: &str, name: &str) -> bool {
+pub(super) fn matches(pattern: &str, name: &str) -> bool {
     let mut parts = pattern.split('*');
     let Some(first) = parts.next() else {
         return pattern == name;
@@ -183,6 +191,26 @@ impl WorkspaceInspector for FsWorkspaces {
                 .map_err(|error| locate_error(LocateError::Task(error)))?
         }
     }
+
+    fn overlapping(
+        &self,
+        target: &WorkspaceKey,
+        known: &[WorkspaceKey],
+    ) -> impl Future<Output = WorkspaceGroup> + Send {
+        std::future::ready(group_of(target, known))
+    }
+}
+
+/// The target and the known workspaces that contain it or lie inside it.
+/// Keys are canonical paths, compared by path components, so `/a/bc` is not
+/// inside `/a/b`; no file system is read.
+fn group_of(target: &WorkspaceKey, known: &[WorkspaceKey]) -> WorkspaceGroup {
+    let at = Path::new(target.as_str());
+    let overlapping = known.iter().filter(|key| {
+        let other = Path::new(key.as_str());
+        other.starts_with(at) || at.starts_with(other)
+    });
+    WorkspaceGroup::new(target.clone(), overlapping.cloned())
 }
 
 #[cfg(test)]

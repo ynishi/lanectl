@@ -32,7 +32,15 @@
 //! - **Workspace**: the directory a job runs in, usually a git worktree. It is
 //!   claimed by an owner or unclaimed, and it is managed by the agent's
 //!   harness, by lanectl, or by neither.
-//! - **Artifact**: output inside a workspace that a build can regenerate.
+//! - **Artifact**: output inside a workspace that a build can regenerate. A
+//!   recipe names the directories its build writes output to (`target` of
+//!   Cargo, `build` and `.gradle` of Gradle, `bin` and `obj` of .NET), each
+//!   with the file that must stand beside it; nothing else is ever removed.
+//! - **Hold**: the fact that a workspace is held for a cleaning, kept in the
+//!   queue beside the leases. While it lasts, no job for that workspace, or for
+//!   one that contains it or lies inside it, is given a slot; it ends when the
+//!   process that took it is gone, and at a time limit whether or not that
+//!   process is alive.
 //! - **Guard**: the check, made by the daemon, that finds heavy builds outside
 //!   a lease: a build is outside a lease when it is neither a process of a
 //!   lease's holder nor below one, and, for a lease whose holder has no process,
@@ -74,6 +82,7 @@
 //! lanectl [--json] heartbeat --lease ID
 //! lanectl [--json] status
 //! lanectl [--json] daemon
+//! lanectl [--json] clean [--dry-run]
 //! lanectl [--json] config show [--origin]
 //! ```
 //!
@@ -122,7 +131,10 @@
 //!
 //! **`status`** shows each lane with the leases it holds, the leases the next
 //! command will reclaim and why, and the waiting jobs in line order with where
-//! each stands, and ends with one line saying whether the daemon runs
+//! each stands (a job for a workspace that is held for a cleaning waits with
+//! `its workspace is held while build output is removed`; the held workspaces
+//! are listed under `cleaning` with their holder and the time the hold ends at
+//! the latest, when there are any), and ends with one line saying whether the daemon runs
 //! (`daemon: running (pid 123), last round ..`, `daemon: not running (..)`,
 //! `daemon: unknown (..)` when its process could not be read, or
 //! `daemon: never started`), and then the guard's block (`guard: shadow, nothing
@@ -194,11 +206,57 @@
 //! commands still run is recorded as skipped and not run later, so no command
 //! answers a shortage that is over. When the daemon is stopped, a command that
 //! is running is sent SIGTERM and killed after `timing.signal_grace`, and the
-//! commands of the same alert that have not started are not run. The settings
+//! commands of the same alert that have not started are not run. The disk's
+//! `on_alert` can also list `{ do = "clean" }`, which cleans the workspaces on
+//! the volume that ran short, as `clean` does below; a cleaning that is still
+//! running when the daemon is stopped is given `timing.signal_grace` too, and
+//! is then given up: the daemon ends with exit 0 and a note on stderr, and the
+//! workspace it holds is released by itself (see `clean`). The settings
 //! are described in [`infra::config_toml`].
 //!
 //! ```text
 //! lanectl daemon
+//! ```
+//!
+//! **`clean`** removes the build output of the workspaces lanectl has run jobs
+//! in. It removes only the directories a recipe names as its output
+//! (`artifacts`: `target` beside a `Cargo.toml`, `build` and `.gradle` of Gradle,
+//! `bin` and `obj` beside a `*.csproj` or `*.fsproj`, and what a recipe of your
+//! own lists), each only beside the marker file the recipe names, only when it is
+//! a plain directory on the workspace's own volume (not a link), and, when the
+//! recipe asks for it, only with a valid `CACHEDIR.TAG`. `node_modules`, source
+//! files, the markers and the workspace itself are never removed. A workspace is
+//! cleaned only when it has been idle for `cleanup.idle_after` and no process
+//! that may write is in it or in a workspace that overlaps it (one that
+//! contains it or lies inside it): a heavy build of a recipe, a build daemon, a
+//! build that the guard leaves alone (an editor's language server), or a
+//! process whose command or place could not be read, which keeps the workspace
+//! as well. It takes a hold on the workspace in the queue first, so that while
+//! its output is removed a job for it waits (`status` shows the reason), and a
+//! workspace with a lease, with a waiting job, or whose overlapping workspace has
+//! either, is kept. It looks at the processes once more after the hold and
+//! before it removes anything, and the hold ends when the cleaning is done,
+//! however it ended. What it removed, and what it kept except a workspace kept
+//! because cleaning is off or because it was used recently, is recorded; the
+//! report of the run lists every workspace.
+//!
+//! What it does is limited by the setting `cleanup.mode`, which is `dry_run` by
+//! default: with it `lanectl clean` removes nothing, and prints the directories
+//! it would remove with their sizes and the workspaces it keeps with the reason.
+//! To remove, set `cleanup.mode = "on"` in the settings file. `--dry-run` shows
+//! what would be removed without removing it when the mode is `on` (the command
+//! line can narrow the mode and never widen it), and `cleanup.mode = "off"` does
+//! nothing. The exit code is 0 whenever it ran, also when nothing was removed,
+//! and 125 when lanectl itself failed. The same cleaning runs for a disk alert
+//! whose `on_alert` lists `{ do = "clean" }`, over the workspaces on the volume
+//! that ran short, in the same mode.
+//!
+//! ```text
+//! lanectl clean --dry-run
+//! dry run: nothing was removed; set cleanup.mode = "on" ...   (stderr)
+//! /work/project
+//!   would remove target (cargo)  1.5 GiB
+//! would remove 1 directories, 1.5 GiB
 //! ```
 //!
 //! **`config show`** shows the settings that apply; with `--origin`, each value
@@ -237,9 +295,21 @@
 //! {"outcome":"busy","ahead":0,"reason":{"kind":"no_free_slot","holders":["agent-1"]}}
 //! {"outcome":"ran","child":{"state":"exited","code":7}}
 //! {"outcome":"cancelled","reason":{"kind":"timeout"}}
-//! {"outcome":"status","lanes":[],"expiring":[],"waiting":[],"daemon":{"state":"never_ran"},"guard":{"mode":"shadow","current":false,"strays":[],"recently_cleared":[],"loads":[]},"health":{"current":false,"watched":[]}}
+//! {"outcome":"status","lanes":[],"expiring":[],"waiting":[],"cleaning":[],"daemon":{"state":"never_ran"},"guard":{"mode":"shadow","current":false,"strays":[],"recently_cleared":[],"loads":[]},"health":{"current":false,"watched":[]}}
 //! {"outcome":"daemon_already_running","state_dir":"/var/lib/example/lanectl"}
+//! {"outcome":"clean","mode":"dry_run","workspaces":[{"workspace":"/work/project","removed":[{"recipe":"cargo","dir":"target","bytes":1610612736}],"kept":[]}]}
 //! ```
+//!
+//! The `clean` object has the `mode` the run went by (`off`, `dry_run` or `on`;
+//! with `dry_run`, `removed` lists what would be removed) and one entry for each
+//! workspace lanectl knows: the directories in `removed` with their `recipe`,
+//! `dir` and `bytes`, and what was left alone in `kept`, each item with a
+//! `kind` (`workspace` with a `reason`, `in_use` with a `why`,
+//! `own_process_unreadable`, `directory` with its `recipe`, `dir` and `why`, or
+//! `failed`). The `cleaning` array of `status` has the holds: each with its
+//! `workspace`, the workspaces that `overlapping` it, its `holder`, the `pid`,
+//! and `began_at_micros` and `until_micros`. A job waiting for a held workspace
+//! has the reason `workspace_being_cleaned`.
 //!
 //! The `daemon` object of `status` has a `state` of `never_ran`, `running`,
 //! `not_running` or `unknown`; the last three also carry `pid`,
@@ -267,7 +337,7 @@
 //!
 //! | code | meaning |
 //! |---|---|
-//! | 0 | `run`: the command exited 0. `acquire`: a slot was granted. `release`: released or already released. `heartbeat`: renewed. `daemon`: it ended on a signal, or another daemon already runs for the state directory. `status`, `config show`, `--help`, `--version` |
+//! | 0 | `run`: the command exited 0. `acquire`: a slot was granted. `release`: released or already released. `heartbeat`: renewed. `daemon`: it ended on a signal (also when it gave up a cleaning), or another daemon already runs for the state directory. `clean`: it ran, whatever it removed or kept. `status`, `config show`, `--help`, `--version` |
 //! | 1 | `release`: the lease had expired, is a command's lease, or does not exist. `heartbeat`: the lease is over or does not exist |
 //! | 2 | `acquire` without `--wait`: no slot is free |
 //! | 124 | the wait for a slot ran out of time (`--wait-timeout`) |
@@ -331,6 +401,20 @@
 //! settings file is as trusted as the user's shell profile: whoever can write
 //! it can run commands as the user.
 //!
+//! What `clean` can delete is bounded, and what bounds it comes only from that
+//! file. It deletes only a directory that a recipe's `artifacts` names, by one
+//! name (no separator, not `.` or `..`) directly in a workspace lanectl has
+//! run a job in, and only when the file the recipe names stands beside it, the
+//! directory is a real directory (never a link, never a mount point of another
+//! volume) and, if the recipe asks, holds a valid `CACHEDIR.TAG`. The check is
+//! made again at the moment of removing, and a link inside the directory is
+//! unlinked and never entered. A file in a workspace or a repository cannot add
+//! a rule or widen a name, because the rules are read from the user's own file
+//! and nowhere else, and cleaning is a dry run until the user writes
+//! `cleanup.mode = "on"`. Workspaces that lanectl never ran a job in are not
+//! looked at, and neither are the source files, `node_modules` and the
+//! workspace itself.
+//!
 //! # Compatibility
 //!
 //! Before 1.0, a minor version may change the command line, the configuration
@@ -356,8 +440,9 @@
 //!   platform starts it and restarts it. A daemon that was killed leaves its last
 //!   record in the store, and `status` shows it as not running.
 //! - The health check reads a resource only when a rule is written for it, and
-//!   an alert only records and runs the commands the rule lists. It stops no
-//!   build and removes no file. The disk is read as the space available to the
+//!   an alert only records and runs what the rule lists: commands and, for the
+//!   disk, a cleaning (see `clean`). It stops no build and removes no file of
+//!   its own. The disk is read as the space available to the
 //!   user on the volume that holds the rule's `path`; a path on no volume the
 //!   platform lists is read as a failure and not as a shortage. A read of the
 //!   disk that does not return (a mount that does not answer) is given up after
@@ -388,6 +473,28 @@
 //! - A process's start time is read to the second. If the same process id is
 //!   reused within the same second, the new process cannot be told from the old
 //!   one.
+//! - Cleaning holds a workspace in the queue, which stops only what goes
+//!   through lanectl: a process that does not (a build started without
+//!   `lanectl run`, an editor) can still enter a held workspace. lanectl looks
+//!   for such processes before it takes the hold and once more right after it,
+//!   not while the removal runs, and processes of other users are not looked at
+//!   at all, so one of theirs that writes in a workspace is not counted. A look
+//!   that could not tell whether a build runs in a workspace is made again, twice,
+//!   a fraction of a second apart, so a process caught between `fork` and `exec`
+//!   does not keep it. On a machine where some of the user's processes always have
+//!   a command or a working directory that cannot be read, a cleaning keeps every
+//!   workspace with the reason that it could not tell whether a build runs there.
+//! - A hold lasts at most `cleanup.max_hold`, whether or not its holder is
+//!   alive. A removal that takes longer loses its hold part way, and a job for
+//!   that workspace can then start while the rest is still being removed. A
+//!   hold covers the workspace keys of its group and nothing else, each
+//!   compared exactly: the workspace and the known workspaces that overlap it
+//!   when the group is built, which is just before that workspace is looked at.
+//!   A job for a path inside the held workspace that was never seen as a
+//!   workspace before the hold has another key, so it is not made to wait; one
+//!   that is first used after the hold is taken is not covered either. A cleaning that
+//!   the daemon gives up at its stop keeps its hold until its holder is gone or
+//!   its time is up.
 //! - The evidence that a `run` is alive is the `lanectl run` process and the
 //!   command it started (the leader of its process group). If the leader ends
 //!   while other processes of its group go on, the slot is given up.

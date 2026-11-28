@@ -20,9 +20,9 @@
 //! - [`CliError::Assemble`]: the state directory or the store could not be set
 //!   up.
 //! - [`CliError::Run`], [`CliError::Acquire`], [`CliError::Release`],
-//!   [`CliError::Heartbeat`], [`CliError::Status`] and [`CliError::Daemon`]: the
-//!   use case failed (the store, the workspace, the recipes, the process named
-//!   by `--pid`, the process the daemon runs as).
+//!   [`CliError::Heartbeat`], [`CliError::Status`], [`CliError::Daemon`] and
+//!   [`CliError::Clean`]: the use case failed (the store, the workspace, the
+//!   recipes, the process named by `--pid`, the process the daemon runs as).
 //! - [`CliError::Lock`]: the daemon's lock file in the state directory could not
 //!   be made or locked. A lock that another daemon holds is not an error: it is
 //!   an outcome that exits 0.
@@ -34,7 +34,7 @@ use std::io;
 
 use lanectl::app::settings::SettingsError;
 use lanectl::app::{
-    AcquireError, DaemonError, HeartbeatError, ReleaseError, RunError, StatusError,
+    AcquireError, CleanError, DaemonError, HeartbeatError, ReleaseError, RunError, StatusError,
 };
 use lanectl::domain::ids::InvalidName;
 use lanectl::infra::{AssembleError, ConfigReadError, InstanceLockError, LocationError};
@@ -76,6 +76,9 @@ pub enum CliError {
     /// `daemon` failed.
     #[error(transparent)]
     Daemon(#[from] DaemonError),
+    /// `clean` failed.
+    #[error(transparent)]
+    Clean(#[from] CleanError),
     /// The daemon's lock could not be taken for a reason other than another
     /// daemon holding it.
     #[error(transparent)]

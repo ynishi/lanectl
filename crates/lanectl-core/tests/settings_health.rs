@@ -629,11 +629,11 @@ async fn a_value_of_the_wrong_shape_is_a_parse_error_naming_the_key() {
         ("[health.swap]\nhold = -1", "health.swap.hold"),
         ("[health]\nrepeat_after = \"soon\"", "repeat_after"),
         (
-            "[health.disk]\non_alert = [{ do = \"clean\" }]",
+            "[health.disk]\non_alert = [{ do = \"reboot\" }]",
             "health.disk.on_alert[0].do",
         ),
         (
-            "[health.disk]\non_alert = [{ do = \"command\", argv = [\"a\"] }, { do = \"clean\" }]",
+            "[health.disk]\non_alert = [{ do = \"command\", argv = [\"a\"] }, { do = \"reboot\" }]",
             "health.disk.on_alert[1].do",
         ),
         (
@@ -672,12 +672,20 @@ async fn a_value_of_the_wrong_shape_is_a_parse_error_naming_the_key() {
 }
 
 #[tokio::test]
-async fn clean_is_not_something_an_alert_can_do_yet() {
-    let (_, cause) = read_file("[health.disk]\non_alert = [{ do = \"clean\" }]")
+async fn clean_is_something_only_the_alert_of_the_disk_can_do() {
+    for resource in ["memory", "swap"] {
+        let (_, cause) = read_file(&format!(
+            "[health.{resource}]\non_alert = [{{ do = \"clean\" }}]"
+        ))
         .await
         .unwrap_err();
-    assert!(cause.contains("\"clean\""), "{cause}");
-    assert!(cause.contains("the only one is \"command\""), "{cause}");
+        assert!(cause.contains("\"clean\""), "{cause}");
+        assert!(cause.contains("the only one is \"command\""), "{cause}");
+    }
+    let (_, cause) = read_file("[health.disk]\non_alert = [{ do = \"reboot\" }]")
+        .await
+        .unwrap_err();
+    assert!(cause.contains("\"command\" and \"clean\""), "{cause}");
 }
 
 #[tokio::test]

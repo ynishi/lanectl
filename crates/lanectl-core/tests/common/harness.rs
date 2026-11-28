@@ -8,6 +8,7 @@ use lanectl_core::domain::ids::{LaneName, LeaseId, OwnerName, ResourceClass};
 use lanectl_core::domain::job::CommandLine;
 use lanectl_core::domain::time::{Span, Timestamp};
 
+use super::cleaner::ScriptedCleaner;
 use super::clock::ManualClock;
 use super::ids::FixedIds;
 use super::probe::ScriptedProbe;
@@ -27,6 +28,7 @@ pub type TestApp = App<
     ScriptedSignals,
     ScriptedWorkspaces,
     ScriptedProbe,
+    ScriptedCleaner,
 >;
 
 /// When the fake clock starts.
@@ -87,6 +89,8 @@ pub struct Harness {
     pub workspaces: ScriptedWorkspaces,
     /// The probe of this process.
     pub probe: ScriptedProbe,
+    /// The cleaner, shared with every process of the test.
+    pub cleaner: ScriptedCleaner,
     settings: Settings,
 }
 
@@ -104,6 +108,7 @@ impl Harness {
             clock,
             FixedIds::default(),
             ScriptedWorkspaces::default(),
+            ScriptedCleaner::default(),
             100,
             settings,
         )
@@ -117,6 +122,7 @@ impl Harness {
             self.clock.clone(),
             self.ids.clone(),
             self.workspaces.clone(),
+            self.cleaner.clone(),
             pid,
             self.settings.clone(),
         )
@@ -127,6 +133,7 @@ impl Harness {
         clock: ManualClock,
         ids: FixedIds,
         workspaces: ScriptedWorkspaces,
+        cleaner: ScriptedCleaner,
         pid: u32,
         settings: Settings,
     ) -> Self {
@@ -144,6 +151,7 @@ impl Harness {
             signals: signals.clone(),
             workspaces: workspaces.clone(),
             probe: probe.clone(),
+            cleaner: cleaner.clone(),
         };
         Self {
             app: App::new(ports, settings.clone()),
@@ -155,6 +163,7 @@ impl Harness {
             signals,
             workspaces,
             probe,
+            cleaner,
             settings,
         }
     }

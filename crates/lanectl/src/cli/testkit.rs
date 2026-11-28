@@ -2,6 +2,7 @@
 //! transitions so that no test builds a decision by hand.
 
 use lanectl::app::{DaemonStatus, GuardStatus, HealthStatus, LaneStatus, LoadStatus, StatusReport};
+use lanectl::domain::cleanup::WorkspaceGroup;
 use lanectl::domain::guard::{
     CommandSummary, GuardMode, LeaseLoad, Sighting, SightingEnd, SightingState, Subject,
 };
@@ -12,7 +13,7 @@ use lanectl::domain::job::{Job, JobSpec, Priority, Work};
 use lanectl::domain::lane::{Capacity, Lane, LaneKind};
 use lanectl::domain::lease::{ActiveLease, LeaseTerms};
 use lanectl::domain::owner::{Evidence, Owner, ProcessIdentity};
-use lanectl::domain::queue::{GrantDecision, Queue};
+use lanectl::domain::queue::{Cleaning, GrantDecision, HoldDecision, Queue};
 use lanectl::domain::time::{Span, Timestamp};
 use lanectl::domain::watch::DaemonBeat;
 use uuid::Uuid;
@@ -84,6 +85,27 @@ pub fn waiting_behind(queue: &mut Queue) -> Job {
     queue.enqueue(spec("beta", "testing"), job_id, at(5)).job
 }
 
+/// The hold that process 4242 took of `/work/a` and `/work/a/inner` at second
+/// 10, to end at second 1810 at the latest.
+pub fn held_workspace() -> Cleaning {
+    let mut queue = must(Queue::new(vec![lane()], Vec::new(), Vec::new()));
+    let group = WorkspaceGroup::new(
+        must(WorkspaceKey::new("/work/a")),
+        [must(WorkspaceKey::new("/work/a/inner"))],
+    );
+    let decision = queue.hold_for_cleaning(
+        group,
+        must(OwnerName::new("lanectl-clean")),
+        ProcessIdentity::new(4242, at(5)),
+        at(10),
+        at(1810),
+    );
+    match decision {
+        HoldDecision::Held(cleaning) => cleaning,
+        HoldDecision::InUse(why) => panic!("not held: {why:?}"),
+    }
+}
+
 /// A status report of one lane that holds `lease`.
 pub fn status_holding(lease: ActiveLease) -> StatusReport {
     let lane = lane();
@@ -96,6 +118,7 @@ pub fn status_holding(lease: ActiveLease) -> StatusReport {
         }],
         expiring: Vec::new(),
         waiting: Vec::new(),
+        cleanings: Vec::new(),
         daemon: DaemonStatus::NeverRan,
         guard: quiet_guard(),
         health: nothing_watched(),
@@ -108,6 +131,7 @@ pub fn empty_status() -> StatusReport {
         lanes: Vec::new(),
         expiring: Vec::new(),
         waiting: Vec::new(),
+        cleanings: Vec::new(),
         daemon: DaemonStatus::NeverRan,
         guard: quiet_guard(),
         health: nothing_watched(),

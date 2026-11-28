@@ -3,11 +3,13 @@
 //!
 //! A [`Recipe`] is one build system's habits in one value: how to recognize it
 //! in a workspace (`detect`), the kind of slot its jobs need (`class`), the
-//! environment variables its child process gets (`env`), and how to recognize
+//! environment variables its child process gets (`env`), how to recognize
 //! its processes in the process table: the commands that are heavy work
-//! (`heavy`) and the helper daemons it leaves running (`daemons`).
+//! (`heavy`) and the helper daemons it leaves running (`daemons`), and the
+//! directories its build writes output to (`artifacts`).
 //! [`Recipes::resolve`] decides which recipes apply to one request and what
-//! they add up to; the guard reads `heavy` and `daemons`.
+//! they add up to; the guard reads `heavy` and `daemons`, and the cleanup
+//! reads `artifacts`.
 //!
 //! ```text
 //!   named (--recipe) ──┐
@@ -36,6 +38,11 @@
 //!   request. The built-in recipes name the commands that start a build or a
 //!   test run, not every command of the tool (`cargo fmt` is not heavy), and a
 //!   settings layer replaces the whole list of a recipe.
+//! - `artifacts` are stored as given and never used to resolve a request
+//!   either, and a settings layer replaces the whole list as well. The built-in
+//!   recipes name only what a build regenerates: `target` of Cargo, `build` and
+//!   `.gradle` of Gradle, `bin` and `obj` of .NET. Node names none, so
+//!   `node_modules` is never removed.
 //!
 //! # Errors
 //!
@@ -48,6 +55,7 @@ use std::collections::BTreeMap;
 
 use thiserror::Error;
 
+use super::cleanup::ArtifactRule;
 use super::guard::ProcessPattern;
 use super::ids::{EnvName, RecipeName, ResourceClass};
 
@@ -60,12 +68,14 @@ pub struct Recipe {
     env: BTreeMap<EnvName, String>,
     heavy: Vec<ProcessPattern>,
     daemons: Vec<ProcessPattern>,
+    artifacts: Vec<ArtifactRule>,
 }
 
 impl Recipe {
     /// A recipe. `detect` lists file name patterns (`Cargo.toml`, `*.csproj`)
     /// whose presence in a workspace means the build system is used there.
-    /// It has no process patterns until [`Recipe::with_patterns`] gives it some.
+    /// It has no process patterns until [`Recipe::with_patterns`] gives it some
+    /// and no output directory until [`Recipe::with_artifacts`] does.
     pub fn new(
         name: RecipeName,
         detect: Vec<String>,
@@ -79,6 +89,7 @@ impl Recipe {
             env,
             heavy: Vec::new(),
             daemons: Vec::new(),
+            artifacts: Vec::new(),
         }
     }
 
@@ -92,6 +103,14 @@ impl Recipe {
     ) -> Self {
         self.heavy = heavy;
         self.daemons = daemons;
+        self
+    }
+
+    /// This recipe with the directories its build writes output to, replacing
+    /// the ones it had.
+    #[must_use]
+    pub fn with_artifacts(mut self, artifacts: Vec<ArtifactRule>) -> Self {
+        self.artifacts = artifacts;
         self
     }
 
@@ -126,6 +145,13 @@ impl Recipe {
     /// They are never judged: they outlive the build that started them.
     pub fn daemons(&self) -> &[ProcessPattern] {
         &self.daemons
+    }
+
+    /// The directories this build system's builds write output to, which a
+    /// cleaning may remove when their marker stands beside them. Nothing else
+    /// in a workspace is ever removed.
+    pub fn artifacts(&self) -> &[ArtifactRule] {
+        &self.artifacts
     }
 }
 
@@ -289,7 +315,46 @@ fn builtin_recipe(name: &str, markers: &[&str]) -> Option<Recipe> {
         ResourceClass::builtin().ok()?,
         BTreeMap::new(),
     );
-    Some(recipe.with_patterns(heavy, daemons))
+    Some(
+        recipe
+            .with_patterns(heavy, daemons)
+            .with_artifacts(builtin_artifacts(name)),
+    )
+}
+
+/// A rule from words, or `None` for a rule the domain refuses, which no
+/// built-in one is.
+fn artifact(dir: &str, beside: &[&str], cachedir_tag: bool) -> Option<ArtifactRule> {
+    let beside = beside.iter().map(|marker| (*marker).to_owned()).collect();
+    ArtifactRule::new(dir, beside, cachedir_tag).ok()
+}
+
+/// The output directories of a built-in recipe. Node has none: `node_modules`
+/// is an input as much as an output, and removing it frees little for what it
+/// costs to fetch again.
+fn builtin_artifacts(name: &str) -> Vec<ArtifactRule> {
+    let rules = match name {
+        "cargo" => vec![artifact("target", &["Cargo.toml"], true)],
+        "gradle" => vec![
+            artifact("build", &["build.gradle", "build.gradle.kts"], false),
+            artifact(
+                ".gradle",
+                &[
+                    "settings.gradle",
+                    "settings.gradle.kts",
+                    "build.gradle",
+                    "build.gradle.kts",
+                ],
+                false,
+            ),
+        ],
+        "dotnet" => vec![
+            artifact("bin", &["*.csproj", "*.fsproj"], false),
+            artifact("obj", &["*.csproj", "*.fsproj"], false),
+        ],
+        _ => Vec::new(),
+    };
+    rules.into_iter().flatten().collect()
 }
 
 /// A pattern from words, or `None` for the empty program list that no
@@ -687,6 +752,78 @@ mod tests {
             assert!(!heavy_of("node", tool, &["--version"]), "{tool}");
         }
         assert!(!heavy_of("node", "node", &["build"]));
+    }
+
+    fn artifacts_of(name: &str) -> Vec<(String, Vec<String>, bool)> {
+        Recipes::builtin()
+            .get(&recipe_name(name))
+            .unwrap()
+            .artifacts()
+            .iter()
+            .map(|rule| {
+                (
+                    rule.dir().as_str().to_owned(),
+                    rule.beside().to_vec(),
+                    rule.cachedir_tag(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_builtin_recipes_name_only_the_directories_their_builds_regenerate() {
+        let words = |list: &[&str]| list.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            artifacts_of("cargo"),
+            [("target".to_owned(), words(&["Cargo.toml"]), true)]
+        );
+        assert_eq!(
+            artifacts_of("gradle"),
+            [
+                (
+                    "build".to_owned(),
+                    words(&["build.gradle", "build.gradle.kts"]),
+                    false
+                ),
+                (
+                    ".gradle".to_owned(),
+                    words(&[
+                        "settings.gradle",
+                        "settings.gradle.kts",
+                        "build.gradle",
+                        "build.gradle.kts"
+                    ]),
+                    false
+                ),
+            ]
+        );
+        assert_eq!(
+            artifacts_of("dotnet"),
+            [
+                ("bin".to_owned(), words(&["*.csproj", "*.fsproj"]), false),
+                ("obj".to_owned(), words(&["*.csproj", "*.fsproj"]), false),
+            ]
+        );
+    }
+
+    #[test]
+    fn node_has_no_output_directory_so_node_modules_is_never_removed() {
+        assert_eq!(artifacts_of("node"), []);
+        let everything: Vec<String> = Recipes::builtin()
+            .iter()
+            .flat_map(|recipe| recipe.artifacts().iter())
+            .map(|rule| rule.dir().as_str().to_owned())
+            .collect();
+        assert!(!everything.iter().any(|dir| dir == "node_modules"));
+    }
+
+    #[test]
+    fn a_recipe_has_the_output_directories_it_is_given_and_none_before() {
+        let bare = recipe("a", "build", &[]);
+        assert!(bare.artifacts().is_empty());
+        let rule = ArtifactRule::new("out", vec!["a.marker".to_owned()], false).unwrap();
+        let given = bare.with_artifacts(vec![rule.clone()]);
+        assert_eq!(given.artifacts(), [rule]);
     }
 
     #[test]

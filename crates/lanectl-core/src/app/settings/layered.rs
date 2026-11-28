@@ -19,6 +19,7 @@
 
 use std::collections::BTreeSet;
 
+use super::cleanup::merge_cleanup;
 use super::health::merge_health;
 use super::key::{self, DefaultsKey, GuardKey, TimingKey};
 use super::{
@@ -120,6 +121,7 @@ impl Settings {
         let recipes = merge_recipes(&stack, &mut entries)?;
         let guard = merge_guard(&stack, &mut entries, &timing)?;
         let health = merge_health(&stack, &mut entries)?;
+        let cleanup = merge_cleanup(&stack, &mut entries)?;
         entries.sort_by(|a, b| a.key.cmp(&b.key));
         Ok(SourcedSettings {
             settings: Settings {
@@ -130,6 +132,7 @@ impl Settings {
                 recipes,
                 guard,
                 health,
+                cleanup,
             },
             entries,
         })
@@ -431,8 +434,22 @@ fn merge_recipe(
         |recipe| recipe.daemons.clone(),
         name,
     );
+    let artifacts = stack.pick_opt(base.map(|recipe| recipe.artifacts().to_vec()), |p| {
+        p.recipes
+            .get(name)
+            .and_then(|recipe| recipe.artifacts.clone())
+    });
+    let artifacts_value = artifacts.value.unwrap_or_default();
+    add(
+        entries,
+        key::recipe_artifacts(name),
+        ConfigValue::Artifacts(artifacts_value.clone()),
+        artifacts.layer,
+    );
     let recipe = Recipe::new(name.clone(), detect_value, class_value, env);
-    Ok(recipe.with_patterns(heavy, daemons))
+    Ok(recipe
+        .with_patterns(heavy, daemons)
+        .with_artifacts(artifacts_value))
 }
 
 /// One list of process patterns of a recipe: the whole list of the last layer

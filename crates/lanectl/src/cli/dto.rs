@@ -11,16 +11,19 @@
 //!   {"outcome":"ran","child":{"state":"exited","code":7}}
 //!   {"outcome":"cancelled","reason":{"kind":"timeout"}}
 //!   {"outcome":"released","lease":"<uuid>"}
-//!   {"outcome":"status","lanes":[..],"expiring":[..],"waiting":[..],"daemon":{"state":"never_ran"},
+//!   {"outcome":"status","lanes":[..],"expiring":[..],"waiting":[..],"cleaning":[..],"daemon":{"state":"never_ran"},
 //!    "guard":{"mode":"shadow","current":false,"strays":[..],"recently_cleared":[..],"loads":[..]},
 //!    "health":{"current":false,"watched":[{"kind":"disk","path":"/","state":"ok","probe":{"state":"readable"}}]}}
 //!   {"outcome":"daemon_finished"}
+//!   {"outcome":"daemon_abandoned"}
 //!   {"outcome":"daemon_already_running","state_dir":".."}
+//!   {"outcome":"clean","mode":"dry_run","workspaces":[{"workspace":"..","removed":[{"recipe":"cargo","dir":"target","bytes":0}],"kept":[{"kind":"workspace","reason":"recently_used"}]}]}
 //!   {"outcome":"config","settings":[{"key":"..","value":..,"origin":".."}]}
 //!
 //!   dto.rs          to_json, and the reasons several results share
 //!   dto/results     run, acquire, release, heartbeat
 //!   dto/report      status, config show
+//!   dto/clean       clean, and the holds of status
 //!   dto/daemon      daemon, and the daemon's part of status
 //!   dto/guard       the guard's part of status
 //!   dto/health      the health check's part of status
@@ -36,6 +39,7 @@
 //!   is decided by [`exit_code`](super::exit::exit_code) and given to the
 //!   shell.
 
+mod clean;
 mod daemon;
 mod guard;
 mod health;
@@ -48,6 +52,7 @@ use lanectl::domain::lease::{LeaseEnd, LeaseExpiry};
 use lanectl::domain::queue::WaitReason;
 use serde::Serialize;
 
+use self::clean::CleanDto;
 use self::daemon::DaemonDto;
 use self::report::{ConfigDto, StatusDto};
 use self::results::{AcquireDto, HeartbeatDto, ReleaseDto, RunDto};
@@ -68,6 +73,7 @@ pub fn to_json(outcome: &CliOutcome) -> Result<Option<String>, serde_json::Error
         CliOutcome::Heartbeat(decision) => serde_json::to_string(&HeartbeatDto::from(decision)),
         CliOutcome::Status(report) => serde_json::to_string(&StatusDto::from(report)),
         CliOutcome::Daemon(outcome) => serde_json::to_string(&DaemonDto::from(outcome)),
+        CliOutcome::Clean(report) => serde_json::to_string(&CleanDto::from(report)),
         CliOutcome::ConfigShow(lines) => serde_json::to_string(&ConfigDto::from(lines.as_slice())),
     };
     json.map(Some)
@@ -186,6 +192,7 @@ enum WaitReasonDto {
     BehindOthers,
     NoCapableLane,
     LaneOff,
+    WorkspaceBeingCleaned,
 }
 
 impl From<&WaitReason> for WaitReasonDto {
@@ -197,6 +204,7 @@ impl From<&WaitReason> for WaitReasonDto {
             WaitReason::BehindOthers => Self::BehindOthers,
             WaitReason::NoCapableLane => Self::NoCapableLane,
             WaitReason::LaneOff => Self::LaneOff,
+            WaitReason::WorkspaceBeingCleaned => Self::WorkspaceBeingCleaned,
         }
     }
 }

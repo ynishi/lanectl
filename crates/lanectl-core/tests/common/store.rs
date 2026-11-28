@@ -13,6 +13,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use lanectl_core::app::ports::{Store, StoreError, StoreTx};
+use lanectl_core::domain::cleanup::WorkspaceUse;
 use lanectl_core::domain::event::Event;
 use lanectl_core::domain::guard::{LeaseLoad, Sighting, SightingState, Standing};
 use lanectl_core::domain::health::{GaugeKind, GaugeRecord};
@@ -21,7 +22,7 @@ use lanectl_core::domain::job::{Job, JobState};
 use lanectl_core::domain::lane::Lane;
 use lanectl_core::domain::lease::Lease;
 use lanectl_core::domain::owner::{OwnerObservation, ProcessIdentity};
-use lanectl_core::domain::queue::{Queue, ReapTiming};
+use lanectl_core::domain::queue::{Cleaning, Queue, ReapTiming};
 use lanectl_core::domain::time::{Span, Timestamp};
 use lanectl_core::domain::watch::{DaemonBeat, WatchEvent};
 
@@ -35,6 +36,7 @@ struct Data {
     sightings: Vec<Sighting>,
     loads: BTreeMap<LeaseId, LeaseLoad>,
     gauges: BTreeMap<GaugeKind, GaugeRecord>,
+    cleanings: BTreeMap<WorkspaceKey, Cleaning>,
 }
 
 /// How a planted failure looks to the caller.
@@ -160,6 +162,39 @@ impl StoreTx for Tx {
             .map(|job| job.workspace().clone())
             .collect();
         Ok(known.into_iter().collect())
+    }
+
+    fn workspace_uses(&self) -> Result<Vec<WorkspaceUse>, StoreError> {
+        let mut newest: BTreeMap<WorkspaceKey, Timestamp> = BTreeMap::new();
+        for job in self.data.jobs.values() {
+            let last = newest
+                .entry(job.workspace().clone())
+                .or_insert_with(|| job.last_activity());
+            *last = (*last).max(job.last_activity());
+        }
+        Ok(newest
+            .into_iter()
+            .map(|(workspace, last_used)| WorkspaceUse {
+                workspace,
+                last_used,
+            })
+            .collect())
+    }
+
+    fn cleanings(&self) -> Result<Vec<Cleaning>, StoreError> {
+        Ok(self.data.cleanings.values().cloned().collect())
+    }
+
+    fn put_cleaning(&mut self, cleaning: &Cleaning) -> Result<(), StoreError> {
+        self.data
+            .cleanings
+            .insert(cleaning.target().clone(), cleaning.clone());
+        Ok(())
+    }
+
+    fn delete_cleaning(&mut self, target: &WorkspaceKey) -> Result<(), StoreError> {
+        self.data.cleanings.remove(target);
+        Ok(())
     }
 
     fn live_sightings(&self) -> Result<Vec<Sighting>, StoreError> {
@@ -343,6 +378,20 @@ impl MemoryStore {
     /// Plants a sighting, as the daemon of an earlier run would have left it.
     pub fn plant_sighting(&self, sighting: Sighting) {
         self.state().data.sightings.push(sighting);
+    }
+
+    /// The holds for a cleaning that are stored, in order of their target.
+    pub fn cleanings(&self) -> Vec<Cleaning> {
+        self.state().data.cleanings.values().cloned().collect()
+    }
+
+    /// Plants a hold for a cleaning, as another lanectl process would have
+    /// left it.
+    pub fn plant_cleaning(&self, cleaning: Cleaning) {
+        self.state()
+            .data
+            .cleanings
+            .insert(cleaning.target().clone(), cleaning);
     }
 
     /// Every job, in id order.

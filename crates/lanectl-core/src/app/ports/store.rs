@@ -22,8 +22,11 @@
 //! live and ended, and how many builds were seen below each lease. What the
 //! health check follows is kept there too: one record per watched resource, of
 //! whether it is short, whether it can be read, when it was last read and what
-//! it was judged for. The workspaces lanectl knows
-//! are read from the jobs.
+//! it was judged for. What a cleaning holds is kept there too: one row per
+//! workspace held for a cleaning, which every use case that loads the queue
+//! reads back, so a hold stops a job whichever command places it. The
+//! workspaces lanectl knows, and when each was last used, are read from the
+//! jobs.
 //!
 //! # Invariants
 //!
@@ -55,6 +58,7 @@ use std::future::Future;
 use thiserror::Error;
 
 use super::SourceError;
+use crate::domain::cleanup::WorkspaceUse;
 use crate::domain::event::Event;
 use crate::domain::guard::{LeaseLoad, Sighting};
 use crate::domain::health::{GaugeKind, GaugeRecord};
@@ -62,6 +66,7 @@ use crate::domain::ids::{JobId, LeaseId, WorkspaceKey};
 use crate::domain::job::Job;
 use crate::domain::lease::Lease;
 use crate::domain::owner::ProcessIdentity;
+use crate::domain::queue::Cleaning;
 use crate::domain::watch::{DaemonBeat, WatchEvent};
 
 /// Why a store operation failed.
@@ -182,6 +187,37 @@ pub trait StoreTx {
     ///
     /// A [`StoreError`] when the read fails.
     fn known_workspaces(&self) -> Result<Vec<WorkspaceKey>, StoreError>;
+
+    /// Each workspace of any job ever recorded, with the newest time any job
+    /// in it was queued, seen waiting, started or ended, in workspace order.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the read fails.
+    fn workspace_uses(&self) -> Result<Vec<WorkspaceUse>, StoreError>;
+
+    /// The holds for a cleaning that are stored, in order of their target.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the read fails, or [`StoreError::Corrupt`] when a
+    /// row is not a hold a cleaning could have made.
+    fn cleanings(&self) -> Result<Vec<Cleaning>, StoreError>;
+
+    /// Stores `cleaning`, replacing the hold of the same target.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the write fails.
+    fn put_cleaning(&mut self, cleaning: &Cleaning) -> Result<(), StoreError>;
+
+    /// Removes the hold whose target is `target`; nothing happens when there
+    /// is none.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the write fails.
+    fn delete_cleaning(&mut self, target: &WorkspaceKey) -> Result<(), StoreError>;
 
     /// The sightings that are still followed: suspected and flagged ones.
     ///
