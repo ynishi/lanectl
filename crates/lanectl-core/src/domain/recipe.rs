@@ -2,9 +2,12 @@
 //! its child gets.
 //!
 //! A [`Recipe`] is one build system's habits in one value: how to recognize it
-//! in a workspace (`detect`), the kind of slot its jobs need (`class`) and the
-//! environment variables its child process gets (`env`). [`Recipes::resolve`]
-//! decides which recipes apply to one request and what they add up to.
+//! in a workspace (`detect`), the kind of slot its jobs need (`class`), the
+//! environment variables its child process gets (`env`), and how to recognize
+//! its processes in the process table: the commands that are heavy work
+//! (`heavy`) and the helper daemons it leaves running (`daemons`).
+//! [`Recipes::resolve`] decides which recipes apply to one request and what
+//! they add up to; the guard reads `heavy` and `daemons`.
 //!
 //! ```text
 //!   named (--recipe) ──┐
@@ -29,6 +32,10 @@
 //!   machine without that tool is never broken by a default.
 //! - `detect` patterns are only stored. Matching them against files is the
 //!   infrastructure's job, which reports the names of the recipes it found.
+//! - `heavy` and `daemons` are stored as given and never used to resolve a
+//!   request. The built-in recipes name the commands that start a build or a
+//!   test run, not every command of the tool (`cargo fmt` is not heavy), and a
+//!   settings layer replaces the whole list of a recipe.
 //!
 //! # Errors
 //!
@@ -41,6 +48,7 @@ use std::collections::BTreeMap;
 
 use thiserror::Error;
 
+use super::guard::ProcessPattern;
 use super::ids::{EnvName, RecipeName, ResourceClass};
 
 /// One build system's habits.
@@ -50,11 +58,14 @@ pub struct Recipe {
     detect: Vec<String>,
     class: ResourceClass,
     env: BTreeMap<EnvName, String>,
+    heavy: Vec<ProcessPattern>,
+    daemons: Vec<ProcessPattern>,
 }
 
 impl Recipe {
     /// A recipe. `detect` lists file name patterns (`Cargo.toml`, `*.csproj`)
     /// whose presence in a workspace means the build system is used there.
+    /// It has no process patterns until [`Recipe::with_patterns`] gives it some.
     pub fn new(
         name: RecipeName,
         detect: Vec<String>,
@@ -66,7 +77,22 @@ impl Recipe {
             detect,
             class,
             env,
+            heavy: Vec::new(),
+            daemons: Vec::new(),
         }
+    }
+
+    /// This recipe with the patterns of its heavy processes and of its
+    /// daemons, replacing the ones it had.
+    #[must_use]
+    pub fn with_patterns(
+        mut self,
+        heavy: Vec<ProcessPattern>,
+        daemons: Vec<ProcessPattern>,
+    ) -> Self {
+        self.heavy = heavy;
+        self.daemons = daemons;
+        self
     }
 
     /// The recipe's name.
@@ -87,6 +113,19 @@ impl Recipe {
     /// The environment variables added to the child process.
     pub fn env(&self) -> &BTreeMap<EnvName, String> {
         &self.env
+    }
+
+    /// The commands that are an entry of this build system's heavy work (a
+    /// `cargo build`, a `gradle` run). The guard looks for them outside a
+    /// lease.
+    pub fn heavy(&self) -> &[ProcessPattern] {
+        &self.heavy
+    }
+
+    /// The long-lived helper processes of this build system (a build daemon).
+    /// They are never judged: they outlive the build that started them.
+    pub fn daemons(&self) -> &[ProcessPattern] {
+        &self.daemons
     }
 }
 
@@ -243,12 +282,86 @@ impl Recipes {
 }
 
 fn builtin_recipe(name: &str, markers: &[&str]) -> Option<Recipe> {
-    Some(Recipe::new(
+    let (heavy, daemons) = builtin_patterns(name);
+    let recipe = Recipe::new(
         RecipeName::new(name).ok()?,
         markers.iter().map(|marker| (*marker).to_owned()).collect(),
         ResourceClass::builtin().ok()?,
         BTreeMap::new(),
-    ))
+    );
+    Some(recipe.with_patterns(heavy, daemons))
+}
+
+/// A pattern from words, or `None` for the empty program list that no
+/// built-in pattern has.
+fn pattern(program: &[&str], any_arg: &[&str], no_arg: &[&str]) -> Option<ProcessPattern> {
+    let owned = |words: &[&str]| words.iter().map(|word| (*word).to_owned()).collect();
+    ProcessPattern::new(owned(program), owned(any_arg), owned(no_arg)).ok()
+}
+
+/// The arguments that make a Gradle command line ask something instead of
+/// building.
+const GRADLE_NOT_BUILDING: [&str; 7] = [
+    "--status",
+    "--stop",
+    "--version",
+    "-v",
+    "--help",
+    "-h",
+    "-?",
+];
+
+/// The heavy patterns and the daemon patterns of a built-in recipe, in that
+/// order.
+fn builtin_patterns(name: &str) -> (Vec<ProcessPattern>, Vec<ProcessPattern>) {
+    let heavy = match name {
+        "cargo" => vec![pattern(
+            &["cargo"],
+            &[
+                "build", "test", "check", "clippy", "run", "bench", "doc", "nextest", "install",
+            ],
+            &[],
+        )],
+        "gradle" => vec![
+            pattern(
+                &["java"],
+                &[
+                    "org.gradle.wrapper.GradleWrapperMain",
+                    "org.gradle.launcher.GradleMain",
+                ],
+                &GRADLE_NOT_BUILDING,
+            ),
+            pattern(&["gradle", "gradlew"], &[], &GRADLE_NOT_BUILDING),
+        ],
+        "dotnet" => vec![pattern(
+            &["dotnet"],
+            &[
+                "build", "test", "restore", "publish", "pack", "run", "msbuild", "vstest",
+            ],
+            &[],
+        )],
+        "node" => vec![pattern(
+            &["npm", "pnpm", "yarn"],
+            &["build", "test", "ci", "install"],
+            &[],
+        )],
+        _ => Vec::new(),
+    };
+    let daemons = match name {
+        "gradle" => vec![pattern(
+            &["java"],
+            &[
+                "org.gradle.launcher.daemon.bootstrap.GradleDaemon",
+                "org.jetbrains.kotlin.daemon.KotlinCompileDaemon",
+            ],
+            &[],
+        )],
+        _ => Vec::new(),
+    };
+    (
+        heavy.into_iter().flatten().collect(),
+        daemons.into_iter().flatten().collect(),
+    )
 }
 
 fn merged_class(
@@ -463,6 +576,117 @@ mod tests {
         let recipes = Recipes::new([recipe("a", "build", &[("A", "1")])]);
         let resolved = resolve(&recipes, &["a", "a"], &[], None).unwrap();
         assert_eq!(resolved.sources, names(&["a"]));
+    }
+
+    fn words(list: &[&str]) -> Vec<String> {
+        list.iter().map(|word| (*word).to_owned()).collect()
+    }
+
+    fn heavy_of(name: &str, program: &str, args: &[&str]) -> bool {
+        let builtin = Recipes::builtin();
+        let args = words(args);
+        builtin
+            .get(&recipe_name(name))
+            .unwrap()
+            .heavy()
+            .iter()
+            .any(|pattern| pattern.matches(program, &args))
+    }
+
+    fn daemon_of(name: &str, program: &str, args: &[&str]) -> bool {
+        let builtin = Recipes::builtin();
+        let args = words(args);
+        builtin
+            .get(&recipe_name(name))
+            .unwrap()
+            .daemons()
+            .iter()
+            .any(|pattern| pattern.matches(program, &args))
+    }
+
+    #[test]
+    fn a_recipe_made_by_new_has_no_process_patterns_until_it_is_given_some() {
+        let bare = recipe("a", "build", &[]);
+        assert!(bare.heavy().is_empty() && bare.daemons().is_empty());
+        let pattern = ProcessPattern::new(words(&["a"]), Vec::new(), Vec::new()).unwrap();
+        let given = bare.with_patterns(vec![pattern.clone()], vec![pattern.clone()]);
+        assert_eq!(given.heavy(), std::slice::from_ref(&pattern));
+        assert_eq!(given.daemons(), [pattern]);
+    }
+
+    #[test]
+    fn cargo_is_heavy_for_the_commands_that_build_or_run_and_not_for_the_others() {
+        for sub in [
+            "build", "test", "check", "clippy", "run", "bench", "doc", "nextest", "install",
+        ] {
+            assert!(heavy_of("cargo", "cargo", &[sub]), "{sub}");
+        }
+        assert!(heavy_of("cargo", "cargo", &["+nightly", "test", "-p", "x"]));
+        for sub in ["fmt", "metadata", "tree", "--version"] {
+            assert!(!heavy_of("cargo", "cargo", &[sub]), "{sub}");
+        }
+        assert!(!heavy_of("cargo", "rustc", &["build"]));
+    }
+
+    #[test]
+    fn gradle_is_heavy_through_its_wrapper_or_launcher_unless_it_only_asks_something() {
+        let wrapper = "org.gradle.wrapper.GradleWrapperMain";
+        let launcher = "org.gradle.launcher.GradleMain";
+        assert!(heavy_of(
+            "gradle",
+            "java",
+            &["-cp", "x.jar", wrapper, "build"]
+        ));
+        assert!(heavy_of("gradle", "java", &[launcher, "test"]));
+        assert!(heavy_of("gradle", "gradle", &["build"]));
+        assert!(heavy_of("gradle", "gradlew", &["test"]));
+        for asking in [
+            "--status",
+            "--stop",
+            "--version",
+            "-v",
+            "--help",
+            "-h",
+            "-?",
+        ] {
+            assert!(!heavy_of("gradle", "java", &[wrapper, asking]), "{asking}");
+            assert!(!heavy_of("gradle", "gradle", &[asking]), "{asking}");
+            assert!(!heavy_of("gradle", "gradlew", &[asking]), "{asking}");
+        }
+        assert!(!heavy_of("gradle", "java", &["-jar", "app.jar"]));
+    }
+
+    #[test]
+    fn the_gradle_and_kotlin_daemons_are_daemons_and_not_heavy() {
+        let gradle = "org.gradle.launcher.daemon.bootstrap.GradleDaemon";
+        let kotlin = "org.jetbrains.kotlin.daemon.KotlinCompileDaemon";
+        assert!(daemon_of("gradle", "java", &["-Xmx1g", gradle, "8.5"]));
+        assert!(daemon_of("gradle", "java", &[kotlin]));
+        assert!(!heavy_of("gradle", "java", &[gradle]));
+        assert!(!daemon_of("gradle", "java", &["-jar", "app.jar"]));
+        assert!(
+            Recipes::builtin()
+                .iter()
+                .filter(|r| r.name().as_str() != "gradle")
+                .all(|r| r.daemons().is_empty())
+        );
+    }
+
+    #[test]
+    fn dotnet_and_node_are_heavy_for_their_build_and_test_commands() {
+        for sub in [
+            "build", "test", "restore", "publish", "pack", "run", "msbuild", "vstest",
+        ] {
+            assert!(heavy_of("dotnet", "dotnet", &[sub]), "{sub}");
+        }
+        assert!(!heavy_of("dotnet", "dotnet", &["--info"]));
+        for tool in ["npm", "pnpm", "yarn"] {
+            for sub in ["build", "test", "ci", "install"] {
+                assert!(heavy_of("node", tool, &[sub]), "{tool} {sub}");
+            }
+            assert!(!heavy_of("node", tool, &["--version"]), "{tool}");
+        }
+        assert!(!heavy_of("node", "node", &["build"]));
     }
 
     #[test]

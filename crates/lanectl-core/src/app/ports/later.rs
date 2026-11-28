@@ -8,7 +8,6 @@
 //!
 //! ```text
 //!   stage   port             used by
-//!   2       HeavyProcesses   the guard: heavy processes outside any leased workspace
 //!   2       Probe            the health check: resource readings
 //!   3       Cleaner          cleanup of a workspace's artifacts
 //!   later   HarnessEvents    sessions and workspaces a harness reports
@@ -31,14 +30,6 @@ use std::future::Future;
 use super::SourceError;
 use crate::domain::ids::{LaneName, OwnerName, WorkspaceKey};
 use crate::domain::job::{ChildExit, CommandLine};
-use crate::domain::owner::ProcessIdentity;
-
-/// Finds heavy processes (compilers, test runners, servers) on the machine.
-/// Used by the guard of the second stage.
-pub trait HeavyProcesses: Send + Sync {
-    /// The heavy processes running now.
-    fn heavy(&self) -> impl Future<Output = Result<Vec<ProcessIdentity>, SourceError>> + Send;
-}
 
 /// Reads how loaded the machine is. Used by the health check of the second
 /// stage.

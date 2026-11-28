@@ -11,7 +11,8 @@
 //!   {"outcome":"ran","child":{"state":"exited","code":7}}
 //!   {"outcome":"cancelled","reason":{"kind":"timeout"}}
 //!   {"outcome":"released","lease":"<uuid>"}
-//!   {"outcome":"status","lanes":[..],"expiring":[..],"waiting":[..],"daemon":{"state":"never_ran"}}
+//!   {"outcome":"status","lanes":[..],"expiring":[..],"waiting":[..],"daemon":{"state":"never_ran"},
+//!    "guard":{"mode":"shadow","current":false,"strays":[..],"recently_cleared":[..],"loads":[..]}}
 //!   {"outcome":"daemon_finished"}
 //!   {"outcome":"daemon_already_running","state_dir":".."}
 //!   {"outcome":"config","settings":[{"key":"..","value":..,"origin":".."}]}
@@ -20,6 +21,7 @@
 //!   dto/results     run, acquire, release, heartbeat
 //!   dto/report      status, config show
 //!   dto/daemon      daemon, and the daemon's part of status
+//!   dto/guard       the guard's part of status
 //! ```
 //!
 //! # Invariants
@@ -33,6 +35,7 @@
 //!   shell.
 
 mod daemon;
+mod guard;
 mod report;
 mod results;
 

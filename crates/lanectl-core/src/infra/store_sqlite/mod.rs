@@ -17,6 +17,7 @@
 //!
 //!   SQLite: jobs (current state)  leases (current state)  events (append only)
 //!           watch_events (append only)  daemon_beat (one row)
+//!           sightings (one row per sighting, kept when it ends)  lease_loads (one row per lease)
 //! ```
 //!
 //! # The tables
@@ -28,7 +29,13 @@
 //! changed: triggers refuse an update or a delete. The daemon's own life is two
 //! more tables, added by the second migration: `watch_events` is appended to
 //! and never changed, like `events` but about no job, and `daemon_beat` holds
-//! one row, the daemon that last started, replaced at each of its rounds.
+//! one row, the daemon that last started, replaced at each of its rounds. What
+//! the guard follows is two more tables, added by the third migration:
+//! `sightings` holds one row per sighting of a process outside a lease, keyed by
+//! the process (id and start time) and the time the sighting began, so a
+//! sighting that ended stays as a record when the same process is a stray again;
+//! `lease_loads` holds one row of counts per lease. The workspaces lanectl knows
+//! are the distinct `workspace` values of `jobs`.
 //!
 //! Values with structure are one JSON column each, written from DTOs of this
 //! module (`codes`): an owner's evidence (`owner_evidence`,
@@ -81,13 +88,17 @@ mod codes;
 mod event_row;
 mod job_row;
 mod lease_row;
+mod load_row;
 mod open_lock;
+mod sighting_row;
 mod thread;
 mod tx;
 mod watch_row;
 
 #[cfg(test)]
 mod concurrency_tests;
+#[cfg(test)]
+mod guard_tests;
 #[cfg(test)]
 mod open_tests;
 #[cfg(test)]

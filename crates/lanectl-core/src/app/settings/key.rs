@@ -7,7 +7,7 @@
 //! environment reader and the error that points at it.
 //!
 //! ```text
-//!   TimingKey / DefaultsKey ──key()──> "timing.poll_interval", "defaults.class"
+//!   TimingKey / DefaultsKey / GuardKey ──key()──> "timing.poll_interval", "defaults.class", "guard.mode"
 //!        │                                       │
 //!        │                                       └─> the LANECTL_* variable (derived by the environment reader)
 //!        └─ of / slot ──> the field of PartialTiming and Timing it names
@@ -17,7 +17,8 @@
 //! # Invariants
 //!
 //! - A key has no other spelling in the crate: the places that need one call
-//!   [`TimingKey::key`], [`DefaultsKey::key`] or a builder of this module.
+//!   [`TimingKey::key`], [`DefaultsKey::key`], [`GuardKey::key`] or a builder
+//!   of this module.
 //! - [`TimingKey::ALL`] lists every field of [`Timing`] once, in field order.
 
 use core::fmt::Display;
@@ -44,11 +45,13 @@ pub enum TimingKey {
     StoreBusyTimeout,
     /// See [`Timing::daemon_tick`].
     DaemonTick,
+    /// See [`Timing::guard_tick`].
+    GuardTick,
 }
 
 impl TimingKey {
     /// Every timing key, in the order of the fields of [`Timing`].
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::HeartbeatInterval,
         Self::HeartbeatWithin,
         Self::PollInterval,
@@ -57,6 +60,7 @@ impl TimingKey {
         Self::SignalGrace,
         Self::StoreBusyTimeout,
         Self::DaemonTick,
+        Self::GuardTick,
     ];
 
     /// The key as the user sees it, such as `timing.heartbeat_interval`.
@@ -70,6 +74,7 @@ impl TimingKey {
             Self::SignalGrace => "timing.signal_grace",
             Self::StoreBusyTimeout => "timing.store_busy_timeout",
             Self::DaemonTick => "timing.daemon_tick",
+            Self::GuardTick => "timing.guard_tick",
         }
     }
 
@@ -84,6 +89,7 @@ impl TimingKey {
             Self::SignalGrace => timing.signal_grace,
             Self::StoreBusyTimeout => timing.store_busy_timeout,
             Self::DaemonTick => timing.daemon_tick,
+            Self::GuardTick => timing.guard_tick,
         }
     }
 
@@ -98,6 +104,7 @@ impl TimingKey {
             Self::SignalGrace => &mut timing.signal_grace,
             Self::StoreBusyTimeout => &mut timing.store_busy_timeout,
             Self::DaemonTick => &mut timing.daemon_tick,
+            Self::GuardTick => &mut timing.guard_tick,
         }
     }
 
@@ -112,6 +119,7 @@ impl TimingKey {
             Self::SignalGrace => timing.signal_grace,
             Self::StoreBusyTimeout => timing.store_busy_timeout,
             Self::DaemonTick => timing.daemon_tick,
+            Self::GuardTick => timing.guard_tick,
         }
     }
 
@@ -126,6 +134,41 @@ impl TimingKey {
             Self::SignalGrace => &mut timing.signal_grace,
             Self::StoreBusyTimeout => &mut timing.store_busy_timeout,
             Self::DaemonTick => &mut timing.daemon_tick,
+            Self::GuardTick => &mut timing.guard_tick,
+        }
+    }
+}
+
+/// A key under `guard`: how the guard behaves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuardKey {
+    /// The guard's mode.
+    Mode,
+    /// How long a build must be outside a lease before it is flagged.
+    ConfirmAfter,
+    /// The programs whose descendants the guard leaves alone.
+    ExemptAncestors,
+}
+
+impl GuardKey {
+    /// Every key under `guard`.
+    pub const ALL: [Self; 3] = [Self::Mode, Self::ConfirmAfter, Self::ExemptAncestors];
+
+    /// The key as the user sees it, such as `guard.mode`.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Mode => "guard.mode",
+            Self::ConfirmAfter => "guard.confirm_after",
+            Self::ExemptAncestors => "guard.exempt_ancestors",
+        }
+    }
+
+    /// Whether the environment can set the key: only the keys that hold one
+    /// scalar can.
+    pub const fn in_environment(self) -> bool {
+        match self {
+            Self::Mode | Self::ConfirmAfter => true,
+            Self::ExemptAncestors => false,
         }
     }
 }
@@ -180,6 +223,16 @@ pub fn recipe_detect(name: impl Display) -> String {
 /// The key of a recipe's class.
 pub fn recipe_class(name: impl Display) -> String {
     format!("{}.class", recipe(name))
+}
+
+/// The key of a recipe's heavy process patterns.
+pub fn recipe_heavy(name: impl Display) -> String {
+    format!("{}.heavy", recipe(name))
+}
+
+/// The key of a recipe's daemon process patterns.
+pub fn recipe_daemons(name: impl Display) -> String {
+    format!("{}.daemons", recipe(name))
 }
 
 /// The key of one environment variable of a recipe.

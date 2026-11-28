@@ -16,7 +16,11 @@
 //! caller. [`App::status`](super::App::status) runs the same steps and the same
 //! `Queue::reap`, and writes nothing; it also reads the daemon's beat in step 1
 //! and has its process observed in step 2, because a process is never looked at
-//! inside a transaction.
+//! inside a transaction. The guard's round runs them as well, and reads what
+//! else it needs of the store (the workspaces lanectl knows, the sightings it
+//! follows) in the same transaction as step 1; the listing of the process table
+//! and the working directories are read after step 2, still outside any
+//! transaction, and step 3 is the one write of the round.
 //!
 //! # Invariants
 //!
@@ -168,16 +172,36 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W> App<S, C, I, P, R, G, W> {
         self.observed(true).await
     }
 
+    /// Steps 1 and 2 as [`App::reclaimed`], and `extra` run in the same read
+    /// transaction, so a use case that needs more of the store before it
+    /// looks at processes reads it in the one transaction of step 1.
+    pub(super) async fn reclaimed_reading<T: Send + 'static>(
+        &self,
+        extra: impl FnOnce(&dyn StoreTx) -> Result<T, StoreError> + Send + 'static,
+    ) -> Result<(Reclaim, T), StoreError> {
+        let (reclaim, _, read) = self.observed_with(false, extra).await?;
+        Ok((reclaim, read))
+    }
+
     async fn observed(&self, with_beat: bool) -> Result<(Reclaim, Option<DaemonBeat>), StoreError> {
+        let (reclaim, beat, ()) = self.observed_with(with_beat, |_| Ok(())).await?;
+        Ok((reclaim, beat))
+    }
+
+    async fn observed_with<T: Send + 'static>(
+        &self,
+        with_beat: bool,
+        extra: impl FnOnce(&dyn StoreTx) -> Result<T, StoreError> + Send + 'static,
+    ) -> Result<(Reclaim, Option<DaemonBeat>, T), StoreError> {
         let lanes = self.settings.lanes().to_vec();
         let for_read = lanes.clone();
-        let (mut owners, beat) = self
+        let (mut owners, beat, read) = self
             .ports
             .store
             .read(move |tx| {
                 let owners = load_queue(tx, for_read, Scope::default())?.owners_to_observe();
                 let beat = if with_beat { tx.daemon_beat()? } else { None };
-                Ok((owners, beat))
+                Ok((owners, beat, extra(tx)?))
             })
             .await?;
         if let Some(beat) = &beat {
@@ -190,6 +214,6 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W> App<S, C, I, P, R, G, W> {
             observations,
             now: self.ports.clock.now(),
         };
-        Ok((reclaim, beat))
+        Ok((reclaim, beat, read))
     }
 }

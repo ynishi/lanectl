@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "dad76bd3e6e34b15b5eba5af7588614c6af72ffb",
+      "hash": "sha256:13a5a47e39ce2bb46fc499ab8878d1d822986e69e9e636943f9f649e1fb8926d",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/recipe.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "1f69810a9fa0ee40c86e7c5738396e535937e1a1",
+      "hash": "sha256:9919a098c2c9dd70674b93b33089b17ef5d821d64c3967dbb0417ec2fa78cfa6",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/settings.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "471db7a4c2be9355973e75894e63e2157177f511",
+      "hash": "sha256:20020399e61837f5fb1dcdd98fbfd409884fd28bc4085c76a5f83691bb49a346",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_run.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "6064e100fecb542465256ccc9facffb752326b25",
+      "hash": "sha256:baaa8febbfd8a189cf25ebdebee78e8e22128978f4e643aa9fda35dac61f4e34",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1795858369589,
+  "expires": null,
+  "frame": [
+    {
+      "address": "ac13ea34fb1a6cf4d855daa1021241d2d5b426a1",
+      "hash": "sha256:1792caaa905837220ea130e7ce106d6fa9c4c1d2d8ed02be5bc0e070ff46bea8",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "5"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a21c0d-8844-777d-ae4c-595e5527ebad"
+    }
+  ],
+  "id": "01a22180-0c8f-7163-bcd5-c06e6127eada",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner read the change on 2026-11-28 and approves again: a recipe gained the patterns of its heavy processes and of its daemons, which DEC-5 said would be added with the step that uses them, and one test literal names the two new fields. What V-5 checks is unchanged.",
+  "revision": "8c664bfdfc6746bd604d48ad9291f6ab9d27b99e",
+  "seen": "sha256:ff2997b81ce85f8bb0a52e79b335d867e1a42925c48bfbda5d6956fc1f4da0f1",
+  "seen_address": "63ea7ade3c21baf100da924eff9dcdf45585f0ac",
+  "subject": "01a21c0d-8860-7034-82a4-68a5747efc7b",
+  "v": 1,
+  "verb": "approve"
+}

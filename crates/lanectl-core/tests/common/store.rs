@@ -1,18 +1,20 @@
 //! A store that keeps domain values in memory, with failures a test can plant.
-//! Besides jobs, leases and events it keeps the daemon's watch events and beat.
+//! Besides jobs, leases and events it keeps the daemon's watch events and beat,
+//! and what the guard follows: sightings and the load of each lease.
 //!
 //! A write works on a copy of the data and keeps it only when the closure
 //! returns `Ok`, as a transaction does. A failure can be planted for the nth
 //! write: either before the closure runs (the store was busy) or after it ran
 //! (the commit failed), and a hook can run after the nth write.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use lanectl_core::app::ports::{Store, StoreError, StoreTx};
 use lanectl_core::domain::event::Event;
-use lanectl_core::domain::ids::{JobId, LeaseId};
+use lanectl_core::domain::guard::{LeaseLoad, Sighting, SightingState, Standing};
+use lanectl_core::domain::ids::{JobId, LeaseId, WorkspaceKey};
 use lanectl_core::domain::job::{Job, JobState};
 use lanectl_core::domain::lane::Lane;
 use lanectl_core::domain::lease::Lease;
@@ -28,6 +30,8 @@ struct Data {
     events: Vec<Event>,
     watch_events: Vec<WatchEvent>,
     beat: Option<DaemonBeat>,
+    sightings: Vec<Sighting>,
+    loads: BTreeMap<LeaseId, LeaseLoad>,
 }
 
 /// How a planted failure looks to the caller.
@@ -132,7 +136,7 @@ impl StoreTx for Tx {
     }
 
     fn append_watch_event(&mut self, event: &WatchEvent) -> Result<(), StoreError> {
-        self.data.watch_events.push(*event);
+        self.data.watch_events.push(event.clone());
         Ok(())
     }
 
@@ -143,6 +147,115 @@ impl StoreTx for Tx {
 
     fn daemon_beat(&self) -> Result<Option<DaemonBeat>, StoreError> {
         Ok(self.data.beat.clone())
+    }
+
+    fn known_workspaces(&self) -> Result<Vec<WorkspaceKey>, StoreError> {
+        let known: BTreeSet<WorkspaceKey> = self
+            .data
+            .jobs
+            .values()
+            .map(|job| job.workspace().clone())
+            .collect();
+        Ok(known.into_iter().collect())
+    }
+
+    fn live_sightings(&self) -> Result<Vec<Sighting>, StoreError> {
+        let mut live: Vec<Sighting> = self
+            .data
+            .sightings
+            .iter()
+            .filter(|sighting| sighting.is_live())
+            .cloned()
+            .collect();
+        live.sort_by_key(|sighting| (sighting.began_at(), sighting.process()));
+        Ok(live)
+    }
+
+    fn recent_sightings(&self, limit: usize) -> Result<Vec<Sighting>, StoreError> {
+        let ended_at = |sighting: &Sighting| match sighting.state() {
+            SightingState::Ended { at, .. } => Some(at),
+            SightingState::Suspected { .. } | SightingState::Flagged { .. } => None,
+        };
+        let mut flagged: Vec<Sighting> = self
+            .data
+            .sightings
+            .iter()
+            .filter(|s| s.standing() == Standing::Stray)
+            .cloned()
+            .collect();
+        flagged.sort_by_key(|s| (s.began_at(), s.process()));
+        let mut ended: Vec<Sighting> = self
+            .data
+            .sightings
+            .iter()
+            .filter(|s| ended_at(s).is_some())
+            .cloned()
+            .collect();
+        ended.sort_by_key(|s| std::cmp::Reverse((ended_at(s), s.began_at(), s.process())));
+        flagged.extend(ended.into_iter().take(limit));
+        Ok(flagged)
+    }
+
+    fn put_sighting(&mut self, sighting: &Sighting) -> Result<(), StoreError> {
+        let same = |other: &Sighting| {
+            other.process() == sighting.process() && other.began_at() == sighting.began_at()
+        };
+        match self.data.sightings.iter_mut().find(|other| same(other)) {
+            Some(stored) => *stored = sighting.clone(),
+            None => self.data.sightings.push(sighting.clone()),
+        }
+        Ok(())
+    }
+
+    fn delete_sighting(&mut self, process: &ProcessIdentity) -> Result<(), StoreError> {
+        self.data.sightings.retain(|sighting| {
+            let suspected = sighting.standing() == Standing::Suspected;
+            !(sighting.process() == *process && suspected)
+        });
+        Ok(())
+    }
+
+    fn forget_cleared_sightings_beyond(&mut self, keep: usize) -> Result<(), StoreError> {
+        let mut cleared: Vec<(Timestamp, Sighting)> = self
+            .data
+            .sightings
+            .iter()
+            .filter_map(|sighting| match sighting.state() {
+                SightingState::Ended { at, .. } => Some((at, sighting.clone())),
+                SightingState::Suspected { .. } | SightingState::Flagged { .. } => None,
+            })
+            .collect();
+        cleared.sort_by_key(|(at, s)| std::cmp::Reverse((*at, s.began_at(), s.process())));
+        let forgotten: Vec<Sighting> = cleared
+            .into_iter()
+            .skip(keep)
+            .map(|(_, sighting)| sighting)
+            .collect();
+        self.data
+            .sightings
+            .retain(|sighting| !forgotten.contains(sighting));
+        Ok(())
+    }
+
+    fn forget_loads_of_inactive_leases(&mut self) -> Result<(), StoreError> {
+        let leases = &self.data.leases;
+        self.data
+            .loads
+            .retain(|lease, _| matches!(leases.get(lease), Some(Lease::Active(_))));
+        Ok(())
+    }
+
+    fn lease_load(&self, lease: LeaseId) -> Result<Option<LeaseLoad>, StoreError> {
+        Ok(self.data.loads.get(&lease).copied())
+    }
+
+    fn put_lease_load(&mut self, load: &LeaseLoad) -> Result<(), StoreError> {
+        self.data.loads.insert(load.lease, *load);
+        Ok(())
+    }
+
+    fn lease_loads(&self) -> Result<Vec<LeaseLoad>, StoreError> {
+        Ok(self.data.loads.values().copied().collect())
     }
 }
 
@@ -182,6 +295,26 @@ impl MemoryStore {
     /// How many writes were asked for.
     pub fn writes(&self) -> usize {
         self.state().writes
+    }
+
+    /// How many reads were asked for.
+    pub fn reads(&self) -> usize {
+        self.state().reads
+    }
+
+    /// Every sighting, live and ended, in the order each was first stored.
+    pub fn sightings(&self) -> Vec<Sighting> {
+        self.state().data.sightings.clone()
+    }
+
+    /// What was counted below this lease, if anything.
+    pub fn lease_load(&self, lease: LeaseId) -> Option<LeaseLoad> {
+        self.state().data.loads.get(&lease).copied()
+    }
+
+    /// Plants a sighting, as the daemon of an earlier run would have left it.
+    pub fn plant_sighting(&self, sighting: Sighting) {
+        self.state().data.sightings.push(sighting);
     }
 
     /// Every job, in id order.

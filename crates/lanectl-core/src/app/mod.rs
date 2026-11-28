@@ -18,9 +18,11 @@
 //!
 //! The daemon reads the same store on two cadences: a short one for the guard
 //! (process table against leases), and a long one for lease liveness, resource
-//! probes and artifact cleanup. The long one is [`App::daemon`]: at every
-//! `timing.daemon_tick` it frees the slots of holders that are gone, with the
-//! same reclaim a command runs.
+//! probes and artifact cleanup. [`App::daemon`] runs both as two loops of one
+//! process. At every `timing.daemon_tick` it frees the slots of holders that
+//! are gone, with the same reclaim a command runs; at every `timing.guard_tick`
+//! the guard ([`App::guard_tick`]) reads the process table, records the
+//! builds that no lease covers and counts the builds below each lease.
 //!
 //! # Use cases
 //!
@@ -33,7 +35,9 @@
 //!   release    give back a manual lease                                  ──> ReleaseDecision
 //!   heartbeat  say that the holder of a lease is alive                   ──> HeartbeatDecision
 //!   status     lanes, leases about to be reclaimed, the line, the daemon ──> StatusReport
-//!   daemon     run until a signal; free the slots of holders that are gone ──> DaemonEnd
+//!   daemon     run until a signal; free the slots of holders that are gone,
+//!              record the builds outside a lease                         ──> DaemonEnd
+//!   guard_tick one round of the guard (the daemon's short loop)          ──> ()
 //!   config_show  the effective settings and their layers                 ──> [ConfigLine]
 //!
 //!   shared:    reclaim (read ─> observe ─> write)      waiting (enter the line, poll, stop)
@@ -59,7 +63,7 @@
 //! # Errors
 //!
 //! One enum per use case ([`RunError`], [`AcquireError`], [`ReleaseError`],
-//! [`HeartbeatError`], [`StatusError`], [`DaemonError`]), keeping the failure of the port or the
+//! [`HeartbeatError`], [`StatusError`], [`DaemonError`], [`GuardError`]), keeping the failure of the port or the
 //! domain value that caused it as its source. A warning that a store failure did
 //! not stop a command is logged through `tracing`, never swallowed.
 
@@ -68,6 +72,7 @@ mod config_show;
 mod context;
 mod daemon;
 mod error;
+mod guard;
 mod heartbeat;
 mod own;
 pub mod ports;
@@ -86,9 +91,15 @@ pub use acquire::{AcquireHolder, AcquireRequest, WaitMode};
 pub use config_show::{ConfigLine, config_show};
 pub use context::{App, Ports};
 pub use daemon::DaemonEnd;
-pub use error::{AcquireError, DaemonError, HeartbeatError, ReleaseError, RunError, StatusError};
+pub use error::{
+    AcquireError, DaemonError, GuardError, HeartbeatError, ReleaseError, RunError, StatusError,
+};
+pub use guard::KEPT_CLEARED_SIGHTINGS;
 pub use report::{AcquireReport, RunReport, Untracked, WaitEnd, WaiterGone};
 pub use run::RunRequest;
 pub use settings::{Layer, Settings, SourcedSettings};
 pub use signal_number::{signal_name, signal_number};
-pub use status::{DaemonStatus, ExpiringLease, LaneStatus, StatusReport, WaitingEntry};
+pub use status::{
+    DaemonStatus, ExpiringLease, GuardStatus, LaneStatus, LoadStatus, RECENTLY_CLEARED,
+    StatusReport, WaitingEntry,
+};

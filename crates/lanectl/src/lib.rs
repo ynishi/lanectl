@@ -33,7 +33,10 @@
 //!   claimed by an owner or unclaimed, and it is managed by the agent's
 //!   harness, by lanectl, or by neither.
 //! - **Artifact**: output inside a workspace that a build can regenerate.
-//! - **Guard**: the check that finds heavy processes holding no lease.
+//! - **Guard**: the check, made by the daemon, that finds heavy builds outside
+//!   a lease: a build is outside a lease when it is neither a process of a
+//!   lease's holder nor below one, and, for a lease whose holder has no process,
+//!   does not run in that lease's workspace.
 //!
 //! # Map
 //!
@@ -117,7 +120,16 @@
 //! each stands, and ends with one line saying whether the daemon runs
 //! (`daemon: running (pid 123), last round ..`, `daemon: not running (..)`,
 //! `daemon: unknown (..)` when its process could not be read, or
-//! `daemon: never started`). It writes nothing.
+//! `daemon: never started`), and then the guard's block (`guard: shadow, nothing
+//! outside a lease`, or `guard: shadow, 1 build outside a lease` with one line
+//! per build, a `recently cleared` list, and a `lease loads` list that says, for
+//! each lease, in how many rounds builds ran below it, in how many two or more
+//! ran at once, and the most at once). With the guard off in the settings of the
+//! call it says `guard: off` and lists no build outside a lease, since what is
+//! stored then is left over from before. When the daemon is not running, the
+//! builds listed are from its last round, and the line says so (`guard: shadow,
+//! 1 build outside a lease as of the daemon's last round (the daemon is not
+//! running)`). It writes nothing.
 //!
 //! **`daemon`** runs in the foreground until it gets SIGINT, SIGTERM or SIGHUP,
 //! and then exits 0. It does not put itself in the background: it is meant to be
@@ -130,6 +142,19 @@
 //! without waiting for a command. It records when it started, when it stopped
 //! and when it last finished a round; `status` reads that record and the
 //! process table to say whether it runs.
+//!
+//! In a second loop, at every `timing.guard_tick`, the daemon reads the process
+//! table and looks for heavy builds outside a lease: the commands that each
+//! recipe names as heavy (a `cargo build`, a Gradle run, a `dotnet test`, an
+//! `npm test`), except those below a program the user leaves alone
+//! (`guard.exempt_ancestors`, by default `rust-analyzer`) and the build daemons
+//! of a recipe. A build is outside a lease when it is neither a process of the
+//! holder of a lease nor below one, and, for a lease whose holder has no
+//! process (`acquire --ttl`), does not run in the workspace of that lease. One
+//! that stays outside for `guard.confirm_after` is flagged and recorded, and
+//! recorded again as cleared when it ends or a lease covers it. In the mode
+//! `shadow`, the default, this is all the guard does: nothing is signalled or
+//! stopped. `guard.mode = "off"` turns it off. `status` shows what it recorded.
 //!
 //! ```text
 //! lanectl daemon
@@ -171,13 +196,19 @@
 //! {"outcome":"busy","ahead":0,"reason":{"kind":"no_free_slot","holders":["agent-1"]}}
 //! {"outcome":"ran","child":{"state":"exited","code":7}}
 //! {"outcome":"cancelled","reason":{"kind":"timeout"}}
-//! {"outcome":"status","lanes":[],"expiring":[],"waiting":[],"daemon":{"state":"never_ran"}}
+//! {"outcome":"status","lanes":[],"expiring":[],"waiting":[],"daemon":{"state":"never_ran"},"guard":{"mode":"shadow","current":false,"strays":[],"recently_cleared":[],"loads":[]}}
 //! {"outcome":"daemon_already_running","state_dir":"/var/lib/example/lanectl"}
 //! ```
 //!
 //! The `daemon` object of `status` has a `state` of `never_ran`, `running`,
 //! `not_running` or `unknown`; the last three also carry `pid`,
-//! `started_at_micros` and `beat_at_micros`.
+//! `started_at_micros` and `beat_at_micros`. Its `guard` object has the `mode`
+//! (`off` or `shadow`), `current` (`false` when the daemon is not running, so
+//! the `strays` are from its last round), the flagged builds in `strays` (none
+//! when the mode is `off`), the last ended ones in
+//! `recently_cleared` (newest first, each with an `end`: why it ended) and, in
+//! `loads`, the counts of each lease that has any. A build there
+//! has its `pid`, `program`, `args`, `recipe` and `outside_since_micros`.
 //!
 //! For `run`, the JSON follows the command's own output as the last line.
 //! Times in it are microseconds since the Unix epoch, in fields ending in
@@ -267,6 +298,25 @@
 //! - The daemon is not kept running by lanectl: the service manager of the
 //!   platform starts it and restarts it. A daemon that was killed leaves its last
 //!   record in the store, and `status` shows it as not running.
+//! - The guard only records. It stops no process. It sees only the processes of the user it runs as, and a process whose
+//!   command or start time the platform does not give is not judged. A heavy
+//!   build is found by the program name and the arguments of its recipe's
+//!   patterns, so a build started through a wrapper that changes them (a script
+//!   run by an interpreter, which the table shows as the interpreter) is not
+//!   found until a pattern names it.
+//! - A process whose start time cannot be read (mostly the processes of other
+//!   users) is not in the listing. A build started below such a process is not
+//!   seen as a descendant of a lease holder above it, and can be recorded as
+//!   outside a lease.
+//! - A lease whose holder has no process (`acquire --ttl`) covers every heavy
+//!   build in its workspace, whoever started it. A lease whose holder is a
+//!   long-lived process (`acquire --pid` of an agent) covers every heavy build
+//!   below that process, in any directory and however many, and lanectl does
+//!   not limit them; `status` counts, for each lease, how often more than one
+//!   ran at once. The workspace is the innermost one lanectl has run a job in:
+//!   a build in a directory it has never seen is taken to be in the enclosing
+//!   workspace. A build whose parent is gone (a build the holder left behind)
+//!   is outside a lease.
 //! - A process's start time is read to the second. If the same process id is
 //!   reused within the same second, the new process cannot be told from the old
 //!   one.

@@ -17,7 +17,10 @@
 //! how a state is composed, are the domain's decisions.
 //!
 //! The daemon's life is kept beside the jobs: watch events (appended, never
-//! changed) and one beat, the record of the daemon that last started.
+//! changed) and one beat, the record of the daemon that last started. What the
+//! guard follows is kept there too: the sightings of builds outside a lease,
+//! live and ended, and how many builds were seen below each lease. The
+//! workspaces lanectl knows are read from the jobs.
 //!
 //! # Invariants
 //!
@@ -50,9 +53,11 @@ use thiserror::Error;
 
 use super::SourceError;
 use crate::domain::event::Event;
-use crate::domain::ids::{JobId, LeaseId};
+use crate::domain::guard::{LeaseLoad, Sighting};
+use crate::domain::ids::{JobId, LeaseId, WorkspaceKey};
 use crate::domain::job::Job;
 use crate::domain::lease::Lease;
+use crate::domain::owner::ProcessIdentity;
 use crate::domain::watch::{DaemonBeat, WatchEvent};
 
 /// Why a store operation failed.
@@ -164,6 +169,88 @@ pub trait StoreTx {
     ///
     /// A [`StoreError`] when the read fails.
     fn daemon_beat(&self) -> Result<Option<DaemonBeat>, StoreError>;
+
+    /// The distinct workspaces of every job ever recorded, in no set order.
+    /// These are the workspaces lanectl knows, from which the guard picks the
+    /// innermost one around a process.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the read fails.
+    fn known_workspaces(&self) -> Result<Vec<WorkspaceKey>, StoreError>;
+
+    /// The sightings that are still followed: suspected and flagged ones.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the read fails.
+    fn live_sightings(&self) -> Result<Vec<Sighting>, StoreError>;
+
+    /// What `status` shows of the guard: every flagged sighting, oldest first,
+    /// then the `limit` sightings that ended last, newest first.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the read fails.
+    fn recent_sightings(&self, limit: usize) -> Result<Vec<Sighting>, StoreError>;
+
+    /// Stores `sighting`, replacing the record of the same process and
+    /// `began_at`. A sighting of the same process that began at another time is
+    /// another record and is left as it is.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the write fails.
+    fn put_sighting(&mut self, sighting: &Sighting) -> Result<(), StoreError>;
+
+    /// Removes the suspected sighting of `process`, which the guard dropped. A
+    /// flagged sighting is changed by storing it again, and a sighting that
+    /// ended is a record: only
+    /// [`forget_cleared_sightings_beyond`](Self::forget_cleared_sightings_beyond)
+    /// removes it.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the write fails.
+    fn delete_sighting(&mut self, process: &ProcessIdentity) -> Result<(), StoreError>;
+
+    /// Removes the sightings that ended, except the `keep` that ended last
+    /// (the order of [`recent_sightings`](Self::recent_sightings)). Sightings
+    /// that are still followed are not touched.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the write fails.
+    fn forget_cleared_sightings_beyond(&mut self, keep: usize) -> Result<(), StoreError>;
+
+    /// What was counted below the lease, or `None` when nothing was.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the read fails.
+    fn lease_load(&self, lease: LeaseId) -> Result<Option<LeaseLoad>, StoreError>;
+
+    /// Stores `load`, replacing the one of the same lease.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the write fails.
+    fn put_lease_load(&mut self, load: &LeaseLoad) -> Result<(), StoreError>;
+
+    /// Removes the loads of the leases that are not active: ended ones, and
+    /// ones the store does not know.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the write fails.
+    fn forget_loads_of_inactive_leases(&mut self) -> Result<(), StoreError>;
+
+    /// Every stored load, in lease id order.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the read fails.
+    fn lease_loads(&self) -> Result<Vec<LeaseLoad>, StoreError>;
 }
 
 /// A durable store that runs closures inside transactions.

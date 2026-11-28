@@ -27,6 +27,7 @@ use common::{
 use lanectl_core::app::{
     AcquireHolder, AcquireReport, DaemonEnd, DaemonError, DaemonStatus, WaitMode,
 };
+use lanectl_core::domain::guard::GuardMode;
 use lanectl_core::domain::ids::LeaseId;
 use lanectl_core::domain::job::Signal;
 use lanectl_core::domain::lease::{LeaseEnd, LeaseExpiry};
@@ -37,8 +38,14 @@ use lanectl_core::domain::watch::{DaemonBeat, WatchEvent};
 const TICK: Span = Span::from_secs(5);
 
 /// A process with a tick short enough to read, on a clock moved by the test.
+/// The guard is off, so that the reads, writes and sleeps these tests count are
+/// the ones of the slow loop; the guard loop has its own tests in
+/// `usecase_guard`.
 fn manual_daemon() -> Harness {
-    let h = Harness::with_settings(settings(|args| args.timing.daemon_tick = Some(TICK)));
+    let h = Harness::with_settings(settings(|args| {
+        args.timing.daemon_tick = Some(TICK);
+        args.guard.mode = Some(GuardMode::Off);
+    }));
     h.clock.set_auto(false);
     h
 }

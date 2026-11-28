@@ -3,7 +3,7 @@
 //! each came from.
 //!
 //! ```text
-//!   raw value + key ──name / kind / whole_seconds / fractional_seconds / seconds_text──> value | ValueError { key }
+//!   raw value + key ──name / kind / guard_mode / pattern / whole_seconds / fractional_seconds / seconds_text──> value | ValueError { key }
 //! ```
 //!
 //! # Invariants
@@ -19,6 +19,7 @@
 
 use thiserror::Error;
 
+use crate::domain::guard::{GuardMode, InvalidPattern, ProcessPattern};
 use crate::domain::ids::InvalidName;
 use crate::domain::lane::LaneKind;
 use crate::domain::time::Span;
@@ -45,6 +46,12 @@ pub(super) enum Problem {
     Priority(String),
     #[error("the value is not valid UTF-8")]
     NotUnicode,
+    #[error("{0:?} is not a guard mode; the modes are \"off\" and \"shadow\"")]
+    GuardMode(String),
+    #[error("the mode \"enforce\" is not available yet; the modes are \"off\" and \"shadow\"")]
+    GuardModeNotAvailable,
+    #[error("not a valid process pattern")]
+    Pattern(#[source] InvalidPattern),
 }
 
 impl Problem {
@@ -63,6 +70,26 @@ pub(super) fn name<T>(
     make: impl FnOnce(String) -> Result<T, InvalidName>,
 ) -> Result<T, ValueError> {
     make(raw.to_owned()).map_err(|error| Problem::Name(error).at(key))
+}
+
+/// The guard mode a setting names. `enforce` is refused with its own message:
+/// it is a mode the guard is meant to have, and is not available yet.
+pub(super) fn guard_mode(key: impl Into<String>, raw: &str) -> Result<GuardMode, ValueError> {
+    match GuardMode::from_name(raw) {
+        Some(mode) => Ok(mode),
+        None if raw == "enforce" => Err(Problem::GuardModeNotAvailable.at(key)),
+        None => Err(Problem::GuardMode(raw.to_owned()).at(key)),
+    }
+}
+
+/// A process pattern from its three lists.
+pub(super) fn pattern(
+    key: impl Into<String>,
+    program: Vec<String>,
+    any_arg: Vec<String>,
+    no_arg: Vec<String>,
+) -> Result<ProcessPattern, ValueError> {
+    ProcessPattern::new(program, any_arg, no_arg).map_err(|error| Problem::Pattern(error).at(key))
 }
 
 /// A lane kind by its name.

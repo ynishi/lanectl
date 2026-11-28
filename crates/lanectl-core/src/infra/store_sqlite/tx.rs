@@ -7,6 +7,10 @@
 //!   append_event ──mapper──> row ──INSERT──> events
 //!   append_watch_event ──mapper──> row ──INSERT──> watch_events
 //!   put_daemon_beat / daemon_beat ──mapper──> the one row of daemon_beat (id 1)
+//!   known_workspaces ──SELECT DISTINCT workspace──> jobs
+//!   put_sighting / live_sightings / recent_sightings / delete_sighting ──mapper──> sightings
+//!   put_lease_load / lease_load / lease_loads ──mapper──> lease_loads
+//!   forget_cleared_sightings_beyond / forget_loads_of_inactive_leases ──DELETE──> sightings, lease_loads
 //! ```
 //!
 //! # Invariants
@@ -17,20 +21,26 @@
 //!   database busy, and [`StoreError::Query`] otherwise. A row that does not
 //!   map is [`StoreError::Corrupt`]; a value too large for its column on the
 //!   way in is [`StoreError::Query`], because nothing was stored.
+//! - No state tag of a sighting is typed here: every condition on it comes from
+//!   `sighting_row` (see its invariants).
 
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Params};
 
 use super::beat_row::{self, BeatRow};
-use super::codes::RowError;
+use super::codes::{self, RowError};
 use super::event_row::EventRow;
 use super::job_row::{self, JobRow};
 use super::lease_row::{self, LeaseRow};
+use super::load_row::{self, LoadRow};
+use super::sighting_row::{self, SightingRow};
 use super::watch_row::WatchRow;
 use crate::app::ports::{SourceError, StoreError, StoreTx};
 use crate::domain::event::Event;
-use crate::domain::ids::{JobId, LeaseId};
+use crate::domain::guard::{LeaseLoad, Sighting, Standing};
+use crate::domain::ids::{JobId, LeaseId, WorkspaceKey};
 use crate::domain::job::Job;
 use crate::domain::lease::Lease;
+use crate::domain::owner::ProcessIdentity;
 use crate::domain::watch::{DaemonBeat, WatchEvent};
 
 /// `error` as the variant `kind`, unless SQLite reported the database busy.
@@ -41,6 +51,9 @@ pub(super) fn classify(error: rusqlite::Error, kind: fn(SourceError) -> StoreErr
         kind(Box::new(error))
     }
 }
+
+/// The order of the sightings that ended, last first.
+const NEWEST_CLEARED_FIRST: &str = "ORDER BY at DESC, began_at DESC, pid DESC, started_at DESC";
 
 fn query(error: rusqlite::Error) -> StoreError {
     classify(error, StoreError::Query)
@@ -74,6 +87,19 @@ impl<'c> SqliteTx<'c> {
             .map_err(query)?;
         rows.into_iter()
             .map(|row| row.into_job().map_err(corrupt))
+            .collect()
+    }
+
+    fn sightings(&self, filter: &str, params: impl Params) -> Result<Vec<Sighting>, StoreError> {
+        let sql = format!("SELECT {} FROM sightings {filter}", sighting_row::COLUMNS);
+        let mut statement = self.conn.prepare(&sql).map_err(query)?;
+        let rows = statement
+            .query_map(params, SightingRow::from_row)
+            .map_err(query)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(query)?;
+        rows.into_iter()
+            .map(|row| row.into_sighting().map_err(corrupt))
             .collect()
     }
 
@@ -198,7 +224,7 @@ impl StoreTx for SqliteTx<'_> {
     }
 
     fn append_watch_event(&mut self, event: &WatchEvent) -> Result<(), StoreError> {
-        let r = WatchRow::from_event(event);
+        let r = WatchRow::from_event(event).map_err(unstorable)?;
         let mut statement = self
             .conn
             .prepare("INSERT INTO watch_events (at, kind, detail) VALUES (?1, ?2, ?3)")
@@ -235,5 +261,151 @@ impl StoreTx for SqliteTx<'_> {
             .optional()
             .map_err(query)?;
         row.map(|row| row.into_beat().map_err(corrupt)).transpose()
+    }
+
+    fn known_workspaces(&self) -> Result<Vec<WorkspaceKey>, StoreError> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT DISTINCT workspace FROM jobs ORDER BY workspace")
+            .map_err(query)?;
+        let keys = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(query)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(query)?;
+        keys.into_iter()
+            .map(|key| codes::name(key, "workspace", WorkspaceKey::new).map_err(corrupt))
+            .collect()
+    }
+
+    fn live_sightings(&self) -> Result<Vec<Sighting>, StoreError> {
+        let live = sighting_row::live_condition();
+        self.sightings(
+            &format!("WHERE {live} ORDER BY began_at, pid, started_at"),
+            [],
+        )
+    }
+
+    fn recent_sightings(&self, limit: usize) -> Result<Vec<Sighting>, StoreError> {
+        let stray = sighting_row::standing_condition(Standing::Stray);
+        let cleared = sighting_row::standing_condition(Standing::Cleared);
+        let mut shown = self.sightings(
+            &format!("WHERE {stray} ORDER BY began_at, pid, started_at"),
+            [],
+        )?;
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        shown.extend(self.sightings(
+            &format!("WHERE {cleared} {NEWEST_CLEARED_FIRST} LIMIT ?1"),
+            [limit],
+        )?);
+        Ok(shown)
+    }
+
+    fn put_sighting(&mut self, sighting: &Sighting) -> Result<(), StoreError> {
+        let r = SightingRow::from_sighting(sighting).map_err(unstorable)?;
+        let sql = format!(
+            "INSERT OR REPLACE INTO sightings ({}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            sighting_row::COLUMNS
+        );
+        let mut statement = self.conn.prepare(&sql).map_err(query)?;
+        statement
+            .execute(rusqlite::params![
+                r.pid,
+                r.started_at,
+                r.began_at,
+                r.state,
+                r.at,
+                r.end_reason,
+                r.recipe,
+                r.program,
+                r.args,
+            ])
+            .map_err(query)?;
+        Ok(())
+    }
+
+    fn delete_sighting(&mut self, process: &ProcessIdentity) -> Result<(), StoreError> {
+        let suspected = sighting_row::standing_condition(Standing::Suspected);
+        let sql =
+            format!("DELETE FROM sightings WHERE pid = ?1 AND started_at = ?2 AND {suspected}");
+        let mut statement = self.conn.prepare(&sql).map_err(query)?;
+        statement
+            .execute(rusqlite::params![
+                i64::from(process.pid()),
+                codes::time(process.started_at())
+            ])
+            .map_err(query)?;
+        Ok(())
+    }
+
+    fn forget_cleared_sightings_beyond(&mut self, keep: usize) -> Result<(), StoreError> {
+        let cleared = sighting_row::standing_condition(Standing::Cleared);
+        let sql = format!(
+            "DELETE FROM sightings WHERE {cleared} AND rowid NOT IN \
+             (SELECT rowid FROM sightings WHERE {cleared} {NEWEST_CLEARED_FIRST} LIMIT ?1)"
+        );
+        let keep = i64::try_from(keep).unwrap_or(i64::MAX);
+        let mut statement = self.conn.prepare(&sql).map_err(query)?;
+        statement.execute([keep]).map_err(query)?;
+        Ok(())
+    }
+
+    fn lease_load(&self, lease: LeaseId) -> Result<Option<LeaseLoad>, StoreError> {
+        let sql = format!(
+            "SELECT {} FROM lease_loads WHERE lease_id = ?1",
+            load_row::COLUMNS
+        );
+        let mut statement = self.conn.prepare(&sql).map_err(query)?;
+        let row = statement
+            .query_row([lease.as_uuid().to_string()], LoadRow::from_row)
+            .optional()
+            .map_err(query)?;
+        row.map(|row| row.into_load().map_err(corrupt)).transpose()
+    }
+
+    fn put_lease_load(&mut self, load: &LeaseLoad) -> Result<(), StoreError> {
+        let r = LoadRow::from_load(load).map_err(unstorable)?;
+        let sql = format!(
+            "INSERT OR REPLACE INTO lease_loads ({}) VALUES (?1, ?2, ?3, ?4)",
+            load_row::COLUMNS
+        );
+        let mut statement = self.conn.prepare(&sql).map_err(query)?;
+        statement
+            .execute(rusqlite::params![
+                r.lease_id,
+                r.ticks_with_entries,
+                r.ticks_shared,
+                r.max_entries,
+            ])
+            .map_err(query)?;
+        Ok(())
+    }
+
+    fn forget_loads_of_inactive_leases(&mut self) -> Result<(), StoreError> {
+        let mut statement = self
+            .conn
+            .prepare(
+                "DELETE FROM lease_loads WHERE lease_id NOT IN \
+                 (SELECT id FROM leases WHERE status = 'active')",
+            )
+            .map_err(query)?;
+        statement.execute([]).map_err(query)?;
+        Ok(())
+    }
+
+    fn lease_loads(&self) -> Result<Vec<LeaseLoad>, StoreError> {
+        let sql = format!(
+            "SELECT {} FROM lease_loads ORDER BY lease_id",
+            load_row::COLUMNS
+        );
+        let mut statement = self.conn.prepare(&sql).map_err(query)?;
+        let rows = statement
+            .query_map([], LoadRow::from_row)
+            .map_err(query)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(query)?;
+        rows.into_iter()
+            .map(|row| row.into_load().map_err(corrupt))
+            .collect()
     }
 }

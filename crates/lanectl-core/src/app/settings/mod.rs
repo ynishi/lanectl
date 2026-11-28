@@ -26,7 +26,10 @@
 //! - The built-in defaults are written where the layers are put together, and
 //!   nowhere else: one `local` lane with one `build` slot, the `build` class
 //!   (named by [`ResourceClass::BUILTIN`]), priority 0 and the built-in
-//!   recipes, with the lengths of time in [`Timing`]'s default.
+//!   recipes, with the lengths of time in [`Timing`]'s default, and a guard in
+//!   `shadow` mode that confirms a build outside a lease after 15 s, or twice the guard
+//!   tick when that is longer, and leaves the descendants of `rust-analyzer`
+//!   alone.
 //! - The name of a key is spelt in [`key`] and nowhere else.
 //! - A key written by more than one layer takes the value of the last layer,
 //!   and [`SourcedSettings`] says which layer that was. Lanes, capacities,
@@ -35,6 +38,15 @@
 //! - Every lane is a local lane. A lane of another kind is refused, because
 //!   nothing here can run work off the machine.
 //! - Every length of time is greater than zero and every capacity is at least 1.
+//! - `guard.confirm_after` is at least twice `timing.guard_tick`, so a build
+//!   is read as a stray at two rounds, at least, before it is flagged, and a
+//!   workspace first used between two rounds cannot be flagged by one. A
+//!   layer that wrote it is held to this; when no layer wrote it, its value is
+//!   the longer of 15 s and twice the tick, so a longer tick alone is never an
+//!   error.
+//! - The recipes' `heavy` and `daemons` lists and `guard.exempt_ancestors`
+//!   are replaced as a whole by the layer that writes them, never merged
+//!   pattern by pattern.
 //!
 //! # Errors
 //!
@@ -50,13 +62,15 @@ mod timing;
 
 pub use entries::{ConfigValue, SettingEntry};
 pub use error::SettingsError;
-pub use partial::{PartialLane, PartialRecipe, PartialSettings};
+pub use partial::{PartialGuard, PartialLane, PartialRecipe, PartialSettings};
 pub use timing::{PartialTiming, Timing};
 
+use crate::domain::guard::{GuardMode, GuardPolicy, ProcessPattern};
 use crate::domain::ids::ResourceClass;
 use crate::domain::job::Priority;
 use crate::domain::lane::Lane;
 use crate::domain::recipe::Recipes;
+use crate::domain::time::Span;
 
 /// A layer of settings, from the weakest to the strongest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -92,6 +106,40 @@ pub struct Sourced<T> {
     pub layer: Layer,
 }
 
+/// How the guard behaves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuardSettings {
+    mode: GuardMode,
+    confirm_after: Span,
+    exempt_ancestors: Vec<ProcessPattern>,
+}
+
+impl GuardSettings {
+    /// What the guard does with what it sees.
+    pub fn mode(&self) -> GuardMode {
+        self.mode
+    }
+
+    /// How long a build must be judged outside a lease at every round before
+    /// it is flagged. It is at least two `timing.guard_tick`.
+    pub fn confirm_after(&self) -> Span {
+        self.confirm_after
+    }
+
+    /// The programs whose descendants the guard leaves alone.
+    pub fn exempt_ancestors(&self) -> &[ProcessPattern] {
+        &self.exempt_ancestors
+    }
+
+    /// The mode and the confirming time as the domain takes them.
+    pub fn policy(&self) -> GuardPolicy {
+        GuardPolicy {
+            mode: self.mode,
+            confirm_after: self.confirm_after,
+        }
+    }
+}
+
 /// The settings a use case runs with.
 #[derive(Debug, Clone)]
 pub struct Settings {
@@ -100,6 +148,7 @@ pub struct Settings {
     default_priority: Priority,
     timing: Timing,
     recipes: Recipes,
+    guard: GuardSettings,
 }
 
 impl Settings {
@@ -126,6 +175,11 @@ impl Settings {
     /// The recipes: the built-in ones and those the layers add.
     pub fn recipes(&self) -> &Recipes {
         &self.recipes
+    }
+
+    /// How the guard behaves.
+    pub fn guard(&self) -> &GuardSettings {
+        &self.guard
     }
 }
 

@@ -7,6 +7,8 @@
 //!
 //! ```text
 //!   DaemonStarted ──> (rounds, each moving DaemonBeat::beat_at) ──> DaemonStopped
+//!                      │ the guard, when a sighting changes
+//!                      └──> StraySeen (flagged) ... StrayCleared (ended, with the reason)
 //!
 //!   DaemonBeat { holder, started_at, beat_at }
 //!        │
@@ -29,12 +31,13 @@
 
 use std::collections::HashMap;
 
-use super::ids::OwnerName;
+use super::guard::SightingEnd;
+use super::ids::{OwnerName, RecipeName};
 use super::owner::{Evidence, Owner, OwnerObservation, OwnerState, ProcessIdentity};
 use super::time::Timestamp;
 
-/// One thing the daemon did, with its time.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// One thing the daemon did or saw, with its time.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WatchEvent {
     /// The daemon started.
     DaemonStarted {
@@ -46,13 +49,36 @@ pub enum WatchEvent {
         /// When it stopped.
         at: Timestamp,
     },
+    /// The guard flagged a build that no lease covers, after it had been seen
+    /// so for the confirming time.
+    StraySeen {
+        /// When it was flagged.
+        at: Timestamp,
+        /// The process.
+        process: ProcessIdentity,
+        /// The recipe whose heavy pattern it matched.
+        recipe: RecipeName,
+    },
+    /// A flagged build is no longer outside a lease, or the guard no longer
+    /// follows it.
+    StrayCleared {
+        /// When the sighting ended.
+        at: Timestamp,
+        /// The process.
+        process: ProcessIdentity,
+        /// Why it ended.
+        reason: SightingEnd,
+    },
 }
 
 impl WatchEvent {
     /// When it happened.
     pub fn at(&self) -> Timestamp {
         match self {
-            Self::DaemonStarted { at } | Self::DaemonStopped { at } => *at,
+            Self::DaemonStarted { at }
+            | Self::DaemonStopped { at }
+            | Self::StraySeen { at, .. }
+            | Self::StrayCleared { at, .. } => *at,
         }
     }
 }
@@ -160,6 +186,18 @@ mod tests {
     fn every_watch_event_reports_its_time() {
         assert_eq!(WatchEvent::DaemonStarted { at: at(1) }.at(), at(1));
         assert_eq!(WatchEvent::DaemonStopped { at: at(2) }.at(), at(2));
+        let seen = WatchEvent::StraySeen {
+            at: at(3),
+            process: pid(5, 1),
+            recipe: crate::domain::testkit::recipe_name("cargo"),
+        };
+        assert_eq!(seen.at(), at(3));
+        let cleared = WatchEvent::StrayCleared {
+            at: at(4),
+            process: pid(5, 1),
+            reason: SightingEnd::ExitedItself,
+        };
+        assert_eq!(cleared.at(), at(4));
     }
 
     #[test]

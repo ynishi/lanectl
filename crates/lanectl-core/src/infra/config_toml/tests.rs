@@ -80,6 +80,7 @@ fn expected_full() -> PartialSettings {
             signal_grace: Some(Span::from_secs(4)),
             store_busy_timeout: Some(Span::from_micros(50_000)),
             daemon_tick: None,
+            guard_tick: None,
         },
         ..PartialSettings::default()
     };
@@ -100,11 +101,15 @@ fn expected_full() -> PartialSettings {
         detect: Some(vec!["Cargo.toml".into()]),
         class: Some(class("build")),
         env: [(EnvName::new("CARGO_BUILD_JOBS").unwrap(), "4".to_owned())].into(),
+        heavy: None,
+        daemons: None,
     };
     let bazel = PartialRecipe {
         detect: Some(vec!["WORKSPACE".into(), "*.bzl".into()]),
         class: None,
         env: [].into(),
+        heavy: None,
+        daemons: None,
     };
     layer.recipes = [
         (RecipeName::new("cargo").unwrap(), cargo),

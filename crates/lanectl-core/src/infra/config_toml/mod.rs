@@ -43,6 +43,7 @@
 //! signal_grace = 10
 //! store_busy_timeout = 5
 //! daemon_tick = 60
+//! guard_tick = 5           # how often the daemon looks for builds outside a lease
 //!
 //! [lanes.local]
 //! kind = "local"           # local | ssh | ci_runner | managed_env
@@ -52,10 +53,26 @@
 //! detect = ["Cargo.toml"]  # marker file names; `*` matches any run of characters
 //! class = "build"
 //! env = { CARGO_BUILD_JOBS = "4" }
+//! # The commands that are this recipe's heavy work, and its build daemons. A
+//! # list written here replaces the whole built-in list of the recipe.
+//! heavy = [{ program = ["cargo"], any_arg = ["build", "test"], no_arg = [] }]
+//! daemons = []
+//!
+//! [guard]
+//! mode = "shadow"          # off | shadow; "enforce" is not available yet
+//! confirm_after = 15       # seconds outside a lease before a build is flagged; at least 2 x guard_tick
+//!                          # (not written: 15 s, or twice the guard tick when that is longer)
+//! exempt_ancestors = [{ program = ["rust-analyzer"] }]   # builds below these are left alone
 //! ```
 //!
 //! Each key is the dotted key `config show` prints: `lanes.local.capacity.build`
 //! is `capacity.build` of `[lanes.local]`.
+//!
+//! A process pattern, `{ program = [..], any_arg = [..], no_arg = [..] }`,
+//! names the programs it accepts (at least one; the name of the program, not
+//! its path), arguments of which at least one must be present (none listed
+//! means no requirement) and arguments none of which may be present. Names are
+//! compared whole and with case; there is no wildcard.
 //!
 //! # The environment
 //!
@@ -74,8 +91,12 @@
 //! | `LANECTL_TIMING_SIGNAL_GRACE` | `timing.signal_grace` | seconds |
 //! | `LANECTL_TIMING_STORE_BUSY_TIMEOUT` | `timing.store_busy_timeout` | seconds |
 //! | `LANECTL_TIMING_DAEMON_TICK` | `timing.daemon_tick` | seconds |
+//! | `LANECTL_TIMING_GUARD_TICK` | `timing.guard_tick` | seconds |
+//! | `LANECTL_GUARD_MODE` | `guard.mode` | `off` or `shadow` |
+//! | `LANECTL_GUARD_CONFIRM_AFTER` | `guard.confirm_after` | seconds |
 //!
-//! Lanes and recipes have structure, so they are set in the file only. Two
+//! Lanes and recipes have structure, and so does `guard.exempt_ancestors`, so
+//! they are set in the file only. Two
 //! more variables choose places rather than settings: `LANECTL_CONFIG` (the
 //! settings file) and `LANECTL_STATE_DIR` (the directory of the store). Any
 //! other `LANECTL_*` variable is ignored with a warning.
@@ -98,7 +119,8 @@
 //! names is missing. [`ConfigReadError::Parse`]: the file is not valid TOML,
 //! has a key or a value of the wrong shape, or a `LANECTL_*` variable holds a
 //! value of the wrong shape; the origin names the file or the variable and the
-//! source names the key. Fix the value there. [`LocationError`]: neither the
+//! source names the key. Fix the value there (a `guard.mode` of `enforce` is
+//! refused this way: that mode is not available yet). [`LocationError`]: neither the
 //! `LANECTL_*` variable, the XDG variable nor `HOME` places a file; set one.
 
 mod env;

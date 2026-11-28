@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::domain::RestoreError;
+use crate::domain::guard::SightingEnd;
 use crate::domain::ids::InvalidName;
 use crate::domain::job::{
     CancelReason, ChildExit, CommandLine, InvalidSignalNumber, JobEnd, RunOutcome, Signal,
@@ -68,6 +69,10 @@ pub(super) enum RowError {
     /// A process list that should have at least one process is empty.
     #[error("column {column} holds an empty process list")]
     NoProcesses { column: &'static str },
+    /// A column is set that the row's state does not have, or empty that it
+    /// has.
+    #[error("column {column} does not fit a row in the state {state:?}")]
+    Shape { column: &'static str, state: String },
     /// The fields do not form a record the domain could have produced.
     #[error("the row is not a valid record")]
     Restore(#[source] RestoreError),
@@ -131,6 +136,12 @@ tags!(LeaseExpiry {
     LeaseExpiry::OwnerGone => "owner_gone",
     LeaseExpiry::OwnerReplaced => "owner_replaced",
     LeaseExpiry::HeartbeatOverdue => "heartbeat_overdue",
+});
+tags!(SightingEnd {
+    SightingEnd::CoveredLater => "covered_later",
+    SightingEnd::NoLongerJudged => "no_longer_judged",
+    SightingEnd::ExitedItself => "exited_itself",
+    SightingEnd::GuardOff => "guard_off",
 });
 
 /// A time as stored: microseconds since the Unix epoch.

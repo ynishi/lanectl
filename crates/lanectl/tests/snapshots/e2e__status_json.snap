@@ -7,6 +7,13 @@ expression: redact(&pretty)
     "state": "never_ran"
   },
   "expiring": [],
+  "guard": {
+    "current": false,
+    "loads": [],
+    "mode": "shadow",
+    "recently_cleared": [],
+    "strays": []
+  },
   "lanes": [
     {
       "capacities": {

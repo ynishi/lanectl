@@ -90,6 +90,15 @@ pub enum StatusError {
     Store(#[from] StoreError),
 }
 
+/// Why a round of the guard failed.
+#[derive(Debug, Error)]
+pub enum GuardError {
+    /// The store failed. A listing of the process table that fails is not an
+    /// error: the round judges nothing and says so in a warning.
+    #[error("the store failed")]
+    Store(#[from] StoreError),
+}
+
 /// Why `daemon` failed.
 #[derive(Debug, Error)]
 pub enum DaemonError {

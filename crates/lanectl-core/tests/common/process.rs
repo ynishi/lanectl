@@ -1,12 +1,14 @@
 //! A process table whose answers a test sets, and a gate that holds an
-//! observation until the test lets it go.
+//! observation, or a listing, until the test lets it go.
 
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Poll, Waker};
 
-use lanectl_core::app::ports::{IdentifyError, ProcessTable};
+use lanectl_core::app::ports::{IdentifyError, ListError, ProcessTable};
+use lanectl_core::domain::guard::{Location, ProcessSeen};
+use lanectl_core::domain::ids::WorkspaceKey;
 use lanectl_core::domain::owner::{OwnerObservation, ProcessIdentity};
 use lanectl_core::domain::time::Timestamp;
 
@@ -80,12 +82,30 @@ enum Proc {
     Unreadable,
 }
 
+/// What `list` answers.
+#[derive(Clone)]
+enum Listing {
+    Processes(Vec<ProcessSeen>),
+    Unreadable,
+}
+
+impl Default for Listing {
+    fn default() -> Self {
+        Self::Processes(Vec::new())
+    }
+}
+
 #[derive(Default)]
 struct State {
     current: Option<ProcessIdentity>,
     procs: HashMap<u32, Proc>,
     blind: bool,
     gate: Option<Gate>,
+    listing: Listing,
+    list_gate: Option<Gate>,
+    list_calls: usize,
+    locations: HashMap<ProcessIdentity, Location>,
+    located: Vec<(Vec<ProcessIdentity>, Vec<WorkspaceKey>)>,
 }
 
 /// The process table the use cases run on in a test. A process id that was not
@@ -141,6 +161,39 @@ impl ScriptedProcessTable {
     fn unreadable() -> IdentifyError {
         IdentifyError::Unreadable("planted by the test".into())
     }
+
+    /// The whole listing the next calls of `list` return.
+    pub fn set_listing(&self, listing: Vec<ProcessSeen>) {
+        self.state().listing = Listing::Processes(listing);
+    }
+
+    /// The table cannot be listed: `list` fails until a listing is set.
+    pub fn fail_listing(&self) {
+        self.state().listing = Listing::Unreadable;
+    }
+
+    /// How many times `list` was called.
+    pub fn list_calls(&self) -> usize {
+        self.state().list_calls
+    }
+
+    /// Makes the next calls of `list` wait at the returned gate.
+    pub fn hold_listing(&self) -> Gate {
+        let gate = Gate::default();
+        self.state().list_gate = Some(gate.clone());
+        gate
+    }
+
+    /// Where `locate` places this process. A process not set is outside every
+    /// workspace.
+    pub fn set_location(&self, process: ProcessIdentity, location: Location) {
+        self.state().locations.insert(process, location);
+    }
+
+    /// What each call of `locate` was asked, in order.
+    pub fn located(&self) -> Vec<(Vec<ProcessIdentity>, Vec<WorkspaceKey>)> {
+        self.state().located.clone()
+    }
 }
 
 impl ProcessTable for ScriptedProcessTable {
@@ -164,6 +217,43 @@ impl ProcessTable for ScriptedProcessTable {
             (false, None) => Err(IdentifyError::NotFound),
         };
         std::future::ready(result)
+    }
+
+    fn list(&self) -> impl Future<Output = Result<Vec<ProcessSeen>, ListError>> + Send {
+        let (gate, answer) = {
+            let mut state = self.state();
+            state.list_calls += 1;
+            let answer = match &state.listing {
+                Listing::Processes(processes) => Ok(processes.clone()),
+                Listing::Unreadable => Err(ListError::Unreadable("planted by the test".into())),
+            };
+            (state.list_gate.clone(), answer)
+        };
+        async move {
+            if let Some(gate) = gate {
+                gate.pass().await;
+            }
+            answer
+        }
+    }
+
+    fn locate(
+        &self,
+        processes: &[ProcessIdentity],
+        workspaces: &[WorkspaceKey],
+    ) -> impl Future<Output = HashMap<ProcessIdentity, Location>> + Send {
+        let mut state = self.state();
+        state
+            .located
+            .push((processes.to_vec(), workspaces.to_vec()));
+        let places: HashMap<_, _> = processes
+            .iter()
+            .map(|process| {
+                let place = state.locations.get(process).cloned();
+                (*process, place.unwrap_or(Location::Outside))
+            })
+            .collect();
+        std::future::ready(places)
     }
 
     fn observe(

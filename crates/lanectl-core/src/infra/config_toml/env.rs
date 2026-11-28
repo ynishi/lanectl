@@ -1,7 +1,8 @@
 //! The environment as a value, and the layer its `LANECTL_*` variables write.
 //!
 //! ```text
-//!   Environment ──layer──> LANECTL_DEFAULTS_* / LANECTL_TIMING_* ──values──> PartialSettings
+//!   Environment ──layer──> LANECTL_DEFAULTS_* / LANECTL_TIMING_* / LANECTL_GUARD_MODE /
+//!                          LANECTL_GUARD_CONFIRM_AFTER ──values──> PartialSettings
 //!                └─ any other LANECTL_* ──> a warning, nothing set
 //! ```
 //!
@@ -25,7 +26,7 @@ use std::path::PathBuf;
 use super::values::{self, Problem, ValueError};
 use super::{ConfigOrigin, ConfigReadError, locations};
 use crate::app::settings::PartialSettings;
-use crate::app::settings::key::{DefaultsKey, TimingKey};
+use crate::app::settings::key::{DefaultsKey, GuardKey, TimingKey};
 use crate::domain::ids::ResourceClass;
 use crate::domain::job::Priority;
 
@@ -103,7 +104,13 @@ fn is_known(name: &str) -> bool {
     let keys = DefaultsKey::ALL
         .iter()
         .map(|key| key.key())
-        .chain(TimingKey::ALL.iter().map(|key| key.key()));
+        .chain(TimingKey::ALL.iter().map(|key| key.key()))
+        .chain(
+            GuardKey::ALL
+                .iter()
+                .filter(|key| key.in_environment())
+                .map(|key| key.key()),
+        );
     PLACES.contains(&name) || keys.into_iter().any(|key| variable(key) == name)
 }
 
@@ -146,6 +153,19 @@ pub(super) fn layer(env: &Environment) -> Result<PartialSettings, ConfigReadErro
                 .map_err(|error| parse_error(&name, error))?;
             *timing_key.slot(&mut layer.timing) = Some(span);
         }
+    }
+    let mode_key = GuardKey::Mode.key();
+    let mode_variable = variable(mode_key);
+    if let Some(raw) = env.text(&mode_variable)? {
+        let mode = values::guard_mode(mode_key, raw);
+        layer.guard.mode = Some(mode.map_err(|error| parse_error(&mode_variable, error))?);
+    }
+    let confirm_key = GuardKey::ConfirmAfter.key();
+    let confirm_variable = variable(confirm_key);
+    if let Some(raw) = env.text(&confirm_variable)? {
+        let span = values::seconds_text(confirm_key, raw)
+            .map_err(|error| parse_error(&confirm_variable, error))?;
+        layer.guard.confirm_after = Some(span);
     }
     Ok(layer)
 }

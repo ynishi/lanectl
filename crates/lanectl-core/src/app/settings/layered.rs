@@ -19,15 +19,17 @@
 
 use std::collections::BTreeSet;
 
-use super::key::{self, DefaultsKey, TimingKey};
+use super::key::{self, DefaultsKey, GuardKey, TimingKey};
 use super::{
-    ConfigValue, Layer, PartialSettings, SettingEntry, Settings, SettingsError, Sourced,
-    SourcedSettings, Timing,
+    ConfigValue, GuardSettings, Layer, PartialSettings, SettingEntry, Settings, SettingsError,
+    Sourced, SourcedSettings, Timing,
 };
+use crate::domain::guard::{GuardMode, ProcessPattern};
 use crate::domain::ids::{EnvName, LaneName, RecipeName, ResourceClass};
 use crate::domain::job::Priority;
 use crate::domain::lane::{Capacity, Lane, LaneKind};
 use crate::domain::recipe::{Recipe, Recipes};
+use crate::domain::time::Span;
 
 /// The layers above the defaults, weakest first.
 struct Stack<'a>([(Layer, &'a PartialSettings); 3]);
@@ -111,6 +113,7 @@ impl Settings {
         let timing = merge_timing(&stack, &mut entries)?;
         let lanes = merge_lanes(&stack, &mut entries)?;
         let recipes = merge_recipes(&stack, &mut entries)?;
+        let guard = merge_guard(&stack, &mut entries, &timing)?;
         entries.sort_by(|a, b| a.key.cmp(&b.key));
         Ok(SourcedSettings {
             settings: Settings {
@@ -119,10 +122,82 @@ impl Settings {
                 default_priority,
                 timing,
                 recipes,
+                guard,
             },
             entries,
         })
     }
+}
+
+/// How long a build must be outside a lease before it is flagged, when no
+/// layer says.
+const DEFAULT_CONFIRM_AFTER_SECS: u64 = 15;
+
+/// The program whose descendants the guard leaves alone, when no layer says.
+const DEFAULT_EXEMPT_ANCESTOR: &str = "rust-analyzer";
+
+fn default_exempt_ancestors() -> Result<Vec<ProcessPattern>, SettingsError> {
+    let pattern = ProcessPattern::new(
+        vec![DEFAULT_EXEMPT_ANCESTOR.to_owned()],
+        Vec::new(),
+        Vec::new(),
+    )?;
+    Ok(vec![pattern])
+}
+
+fn merge_guard(
+    stack: &Stack<'_>,
+    entries: &mut Vec<SettingEntry>,
+    timing: &Timing,
+) -> Result<GuardSettings, SettingsError> {
+    let mode = stack.pick(GuardMode::Shadow, |p| p.guard.mode);
+    let mode_value = ConfigValue::GuardMode(mode.value);
+    add(entries, GuardKey::Mode.key().into(), mode_value, mode.layer);
+
+    let tick = TimingKey::GuardTick.value(timing);
+    let two_ticks = Span::from_micros(tick.as_micros().saturating_mul(2));
+    // When no layer wrote it, the confirming time follows the tick instead of
+    // failing a check the user never asked for.
+    let default_confirm = Span::from_secs(DEFAULT_CONFIRM_AFTER_SECS).max(two_ticks);
+    let confirm = stack.pick(default_confirm, |p| p.guard.confirm_after);
+    let confirm_key = GuardKey::ConfirmAfter.key();
+    if confirm.value.as_micros() == 0 {
+        return Err(invalid(
+            confirm_key.into(),
+            "a length of time must be longer than zero",
+        ));
+    }
+    // A build is flagged only when it was read as a stray at two rounds or
+    // more. With less, one round that found a workspace in use for the first
+    // time (a lease granted between the read of the known workspaces and the
+    // write) could flag it.
+    if confirm.value < two_ticks {
+        return Err(invalid(
+            confirm_key.into(),
+            format!("must be at least twice {}", TimingKey::GuardTick.key()),
+        ));
+    }
+    add(
+        entries,
+        confirm_key.into(),
+        ConfigValue::Span(confirm.value),
+        confirm.layer,
+    );
+
+    let exempt = stack.pick(default_exempt_ancestors()?, |p| {
+        p.guard.exempt_ancestors.clone()
+    });
+    add(
+        entries,
+        GuardKey::ExemptAncestors.key().into(),
+        ConfigValue::Processes(exempt.value.clone()),
+        exempt.layer,
+    );
+    Ok(GuardSettings {
+        mode: mode.value,
+        confirm_after: confirm.value,
+        exempt_ancestors: exempt.value,
+    })
 }
 
 fn merge_defaults(
@@ -333,7 +408,45 @@ fn merge_recipe(
         class.layer,
     );
     let env = merge_env(stack, entries, base, name);
-    Ok(Recipe::new(name.clone(), detect_value, class_value, env))
+    let heavy = merge_patterns(
+        stack,
+        entries,
+        key::recipe_heavy(name),
+        base.map(|recipe| recipe.heavy().to_vec()),
+        |recipe| recipe.heavy.clone(),
+        name,
+    );
+    let daemons = merge_patterns(
+        stack,
+        entries,
+        key::recipe_daemons(name),
+        base.map(|recipe| recipe.daemons().to_vec()),
+        |recipe| recipe.daemons.clone(),
+        name,
+    );
+    let recipe = Recipe::new(name.clone(), detect_value, class_value, env);
+    Ok(recipe.with_patterns(heavy, daemons))
+}
+
+/// One list of process patterns of a recipe: the whole list of the last layer
+/// that wrote it, or the built-in one.
+fn merge_patterns(
+    stack: &Stack<'_>,
+    entries: &mut Vec<SettingEntry>,
+    key: String,
+    base: Option<Vec<ProcessPattern>>,
+    get: impl Fn(&super::PartialRecipe) -> Option<Vec<ProcessPattern>>,
+    name: &RecipeName,
+) -> Vec<ProcessPattern> {
+    let picked = stack.pick_opt(base, |p| p.recipes.get(name).and_then(&get));
+    let patterns = picked.value.unwrap_or_default();
+    add(
+        entries,
+        key,
+        ConfigValue::Processes(patterns.clone()),
+        picked.layer,
+    );
+    patterns
 }
 
 fn merge_env(

@@ -1,8 +1,13 @@
 //! Values for the unit tests of the command, made through the domain's public
 //! transitions so that no test builds a decision by hand.
 
-use lanectl::app::{DaemonStatus, LaneStatus, StatusReport};
-use lanectl::domain::ids::{JobId, LaneName, LeaseId, OwnerName, ResourceClass, WorkspaceKey};
+use lanectl::app::{DaemonStatus, GuardStatus, LaneStatus, LoadStatus, StatusReport};
+use lanectl::domain::guard::{
+    CommandSummary, GuardMode, LeaseLoad, Sighting, SightingEnd, SightingState, Subject,
+};
+use lanectl::domain::ids::{
+    JobId, LaneName, LeaseId, OwnerName, RecipeName, ResourceClass, WorkspaceKey,
+};
 use lanectl::domain::job::{Job, JobSpec, Priority, Work};
 use lanectl::domain::lane::{Capacity, Lane, LaneKind};
 use lanectl::domain::lease::{ActiveLease, LeaseTerms};
@@ -92,6 +97,7 @@ pub fn status_holding(lease: ActiveLease) -> StatusReport {
         expiring: Vec::new(),
         waiting: Vec::new(),
         daemon: DaemonStatus::NeverRan,
+        guard: quiet_guard(),
     }
 }
 
@@ -102,6 +108,58 @@ pub fn empty_status() -> StatusReport {
         expiring: Vec::new(),
         waiting: Vec::new(),
         daemon: DaemonStatus::NeverRan,
+        guard: quiet_guard(),
+    }
+}
+
+/// A guard in the mode `shadow` that has seen nothing.
+pub fn quiet_guard() -> GuardStatus {
+    GuardStatus {
+        mode: GuardMode::Shadow,
+        current: true,
+        strays: Vec::new(),
+        recently_cleared: Vec::new(),
+        loads: Vec::new(),
+    }
+}
+
+/// The sighting of `cargo build` as process `pid`, which began outside a lease
+/// at second `began` and was flagged at second `flagged`.
+pub fn flagged(pid: u32, began: i64, flagged: i64) -> Sighting {
+    Sighting::from_parts(
+        subject(pid),
+        at(began),
+        SightingState::Flagged { at: at(flagged) },
+    )
+}
+
+/// The same sighting ended at second `when` for `end`.
+pub fn ended(pid: u32, began: i64, when: i64, end: SightingEnd) -> Sighting {
+    Sighting::from_parts(
+        subject(pid),
+        at(began),
+        SightingState::Ended { at: at(when), end },
+    )
+}
+
+fn subject(pid: u32) -> Subject {
+    Subject {
+        process: ProcessIdentity::new(pid, at(1)),
+        recipe: must(RecipeName::new("cargo")),
+        command: CommandSummary {
+            program: "cargo".into(),
+            args: vec!["build".into(), "--release".into()],
+        },
+    }
+}
+
+/// What was counted below `lease`, as `status` shows it for its holder `alpha`.
+pub fn load_of(lease: &ActiveLease, load: LeaseLoad) -> LoadStatus {
+    LoadStatus {
+        lease: lease.id(),
+        owner: lease.holder().name().clone(),
+        kind: lease.kind(),
+        load,
     }
 }
 

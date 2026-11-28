@@ -22,8 +22,11 @@ use serde::Deserialize;
 
 use super::values::{self, ValueError};
 use super::{ConfigOrigin, ConfigReadError};
-use crate::app::settings::key::{self, DefaultsKey, TimingKey};
-use crate::app::settings::{PartialLane, PartialRecipe, PartialSettings, PartialTiming};
+use crate::app::settings::key::{self, DefaultsKey, GuardKey, TimingKey};
+use crate::app::settings::{
+    PartialGuard, PartialLane, PartialRecipe, PartialSettings, PartialTiming,
+};
+use crate::domain::guard::ProcessPattern;
 use crate::domain::ids::{EnvName, LaneName, RecipeName, ResourceClass};
 use crate::domain::job::Priority;
 use crate::domain::time::Span;
@@ -39,6 +42,29 @@ struct FileDto {
     lanes: BTreeMap<String, LaneDto>,
     #[serde(default)]
     recipes: BTreeMap<String, RecipeDto>,
+    #[serde(default)]
+    guard: GuardDto,
+}
+
+/// A process pattern as the file writes it. A missing list is empty, so a
+/// pattern without `program` is refused by the domain with its own message.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PatternDto {
+    #[serde(default)]
+    program: Vec<String>,
+    #[serde(default)]
+    any_arg: Vec<String>,
+    #[serde(default)]
+    no_arg: Vec<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GuardDto {
+    mode: Option<String>,
+    confirm_after: Option<Seconds>,
+    exempt_ancestors: Option<Vec<PatternDto>>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -67,6 +93,7 @@ struct TimingDto {
     signal_grace: Option<Seconds>,
     store_busy_timeout: Option<Seconds>,
     daemon_tick: Option<Seconds>,
+    guard_tick: Option<Seconds>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -84,6 +111,8 @@ struct RecipeDto {
     class: Option<String>,
     #[serde(default)]
     env: BTreeMap<String, String>,
+    heavy: Option<Vec<PatternDto>>,
+    daemons: Option<Vec<PatternDto>>,
 }
 
 /// The layer the file at `path` writes, from its text.
@@ -111,6 +140,36 @@ fn layer(dto: FileDto) -> Result<PartialSettings, ValueError> {
         default_priority: dto.defaults.priority.map(Priority::new),
         timing: timing(dto.timing)?,
         recipes: recipes(dto.recipes)?,
+        guard: guard(dto.guard)?,
+    })
+}
+
+/// The patterns of the list at `key`; each is named by its position when it is
+/// refused.
+fn patterns(
+    key: &str,
+    dtos: Option<Vec<PatternDto>>,
+) -> Result<Option<Vec<ProcessPattern>>, ValueError> {
+    dtos.map(|dtos| {
+        dtos.into_iter()
+            .enumerate()
+            .map(|(at, dto)| {
+                values::pattern(format!("{key}[{at}]"), dto.program, dto.any_arg, dto.no_arg)
+            })
+            .collect()
+    })
+    .transpose()
+}
+
+fn guard(dto: GuardDto) -> Result<PartialGuard, ValueError> {
+    let mode = dto
+        .mode
+        .map(|raw| values::guard_mode(GuardKey::Mode.key(), &raw))
+        .transpose()?;
+    Ok(PartialGuard {
+        mode,
+        confirm_after: span(GuardKey::ConfirmAfter.key(), dto.confirm_after)?,
+        exempt_ancestors: patterns(GuardKey::ExemptAncestors.key(), dto.exempt_ancestors)?,
     })
 }
 
@@ -136,6 +195,7 @@ fn timing(dto: TimingDto) -> Result<PartialTiming, ValueError> {
         (TimingKey::SignalGrace, dto.signal_grace),
         (TimingKey::StoreBusyTimeout, dto.store_busy_timeout),
         (TimingKey::DaemonTick, dto.daemon_tick),
+        (TimingKey::GuardTick, dto.guard_tick),
     ];
     for (key, seconds) in written {
         *key.slot(&mut timing) = span(key.key(), seconds)?;
@@ -188,6 +248,8 @@ fn recipes(
                 detect: dto.detect,
                 class,
                 env,
+                heavy: patterns(&key::recipe_heavy(&raw), dto.heavy)?,
+                daemons: patterns(&key::recipe_daemons(&raw), dto.daemons)?,
             };
             Ok((name, recipe))
         })

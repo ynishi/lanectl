@@ -8,11 +8,18 @@
 //! - [`SettingsError::UnsupportedLaneKind`] means a lane is not a local lane.
 //!   Lanes that leave the machine are not supported yet; remove the lane or
 //!   its kind.
-//! - [`SettingsError::Name`] means a name written into the code was rejected by
-//!   the domain. It is a defect in the code, reported instead of hidden.
+//! - [`SettingsError::Name`] and [`SettingsError::Pattern`] mean a name or a
+//!   process pattern written into the code was rejected by the domain. It is a
+//!   defect in the code, reported instead of hidden.
+//!
+//! For the guard, [`SettingsError::Invalid`] also covers a
+//! `guard.confirm_after` that a layer wrote and that is shorter than twice
+//! `timing.guard_tick`: lengthen it or shorten the tick. Left unwritten, it
+//! follows the tick and is never refused for that.
 
 use thiserror::Error;
 
+use crate::domain::guard::InvalidPattern;
 use crate::domain::ids::{InvalidName, LaneName};
 use crate::domain::lane::LaneKind;
 
@@ -39,4 +46,7 @@ pub enum SettingsError {
     /// A name written into the code was refused by the domain.
     #[error("a built-in name was refused")]
     Name(#[from] InvalidName),
+    /// A process pattern written into the code was refused by the domain.
+    #[error("a built-in process pattern was refused")]
+    Pattern(#[from] InvalidPattern),
 }

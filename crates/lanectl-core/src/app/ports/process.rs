@@ -1,9 +1,13 @@
-//! The process-table port: which processes exist, and since when.
+//! The process-table port: which processes exist, since when, and what they
+//! are.
 //!
 //! ```text
 //!   current()          ──> this process                 ProcessIdentity | IdentifyError
 //!   identify(pid)      ──> the process with that id     ProcessIdentity | IdentifyError
 //!   observe(identities)──> one OwnerObservation each    (never fails)
+//!   list()             ──> every process of the table   Vec<ProcessSeen> | ListError
+//!   locate(identities, workspaces)
+//!                      ──> where each one works         one Location each (never fails)
 //! ```
 //!
 //! # Invariants
@@ -16,7 +20,18 @@
 //!   all reports every process that way, and the adapter says why once, in a
 //!   warning. A command therefore still runs on a platform whose process table
 //!   is closed to it.
-//! - All three methods are `async` and do not block the polling thread: an
+//! - [`ProcessTable::list`] is the one method that fails when the table cannot
+//!   be read, because a listing with nothing in it would say that no build
+//!   runs. A process whose command cannot be read is in the listing with
+//!   [`Command::Unreadable`](crate::domain::guard::Command::Unreadable); it is
+//!   not left out. The program in a command is a name, never a path.
+//! - [`ProcessTable::locate`] does not fail either. A process that has gone, or
+//!   whose working directory cannot be read, is
+//!   [`Location::Unreadable`]; a directory in none of the given workspaces is
+//!   [`Location::Outside`]; otherwise it is the innermost of the given
+//!   workspaces that contains the directory, compared the way the workspaces
+//!   were made (canonical paths).
+//! - All the methods are `async` and do not block the polling thread: an
 //!   adapter wraps its one blocking read of the process list in a thread meant
 //!   for blocking work, and reads the table afresh on each call instead of
 //!   keeping one open.
@@ -26,7 +41,8 @@
 //!
 //! [`IdentifyError::NotFound`] means no process has that id now.
 //! [`IdentifyError::Unreadable`] means the table could not answer, so nothing
-//! is known about the process.
+//! is known about the process. [`ListError::Unreadable`] means the whole table
+//! could not be read: the guard then changes nothing for that round.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -34,6 +50,8 @@ use std::future::Future;
 use thiserror::Error;
 
 use super::SourceError;
+use crate::domain::guard::{Location, ProcessSeen};
+use crate::domain::ids::WorkspaceKey;
 use crate::domain::owner::{OwnerObservation, ProcessIdentity};
 
 /// Why a process could not be identified.
@@ -45,6 +63,15 @@ pub enum IdentifyError {
     NotFound,
     /// The process table could not answer, or not for this process.
     #[error("the process could not be read")]
+    Unreadable(#[source] SourceError),
+}
+
+/// Why the process table could not be listed.
+#[derive(Debug, Error)]
+pub enum ListError {
+    /// The platform has no process table the adapter supports, or reading it
+    /// failed.
+    #[error("the process table could not be read")]
     Unreadable(#[source] SourceError),
 }
 
@@ -64,4 +91,16 @@ pub trait ProcessTable: Send + Sync {
         &self,
         identities: &[ProcessIdentity],
     ) -> impl Future<Output = HashMap<ProcessIdentity, OwnerObservation>> + Send;
+
+    /// Every process of the table, read afresh: its identity, its parent, its
+    /// command and whose it is.
+    fn list(&self) -> impl Future<Output = Result<Vec<ProcessSeen>, ListError>> + Send;
+
+    /// Where each of `processes` works: the innermost of `workspaces` that
+    /// contains its working directory. One entry per process asked about.
+    fn locate(
+        &self,
+        processes: &[ProcessIdentity],
+        workspaces: &[WorkspaceKey],
+    ) -> impl Future<Output = HashMap<ProcessIdentity, Location>> + Send;
 }

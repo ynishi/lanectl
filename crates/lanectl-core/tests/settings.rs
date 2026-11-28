@@ -137,6 +137,8 @@ fn lanes_and_recipes_merge_key_by_key() {
             detect: None,
             class: None,
             env: BTreeMap::from([(EnvName::new("CARGO_BUILD_JOBS").unwrap(), "2".to_owned())]),
+            heavy: None,
+            daemons: None,
         },
     );
 

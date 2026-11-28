@@ -9,7 +9,7 @@
 //!   use case ──> Store / StoreTx      the durable record (transaction per call)
 //!            ──> Clock                now, and sleeping
 //!            ──> IdSource             fresh job and lease ids
-//!            ──> ProcessTable         who is alive (outside any transaction)
+//!            ──> ProcessTable         who is alive, what runs, where (outside any transaction)
 //!            ──> Runner / RunningChild   the command a `run` starts
 //!            ──> Signals              signals lanectl receives
 //!            ──> WorkspaceInspector   where a command runs, which recipes fit
@@ -49,8 +49,8 @@ mod workspace;
 
 pub use clock::Clock;
 pub use ids::IdSource;
-pub use later::{Cleaner, HarnessEvents, HeavyProcesses, Notifier, Probe, RemoteLane};
-pub use process::{IdentifyError, ProcessTable};
+pub use later::{Cleaner, HarnessEvents, Notifier, Probe, RemoteLane};
+pub use process::{IdentifyError, ListError, ProcessTable};
 pub use runner::{Runner, RunnerError, RunningChild};
 pub use signals::Signals;
 pub use store::{Store, StoreError, StoreTx};

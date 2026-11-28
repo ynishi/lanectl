@@ -19,8 +19,9 @@
 //! - A waiting job whose owner is dead leaves the queue (queue, using the
 //!   lease's test of death).
 //! - A lease held past its limit raises a notice; it is not cut short (lease).
-//! - A heavy process inside no leased workspace is flagged, and stopped when
-//!   the policy says so (guard).
+//! - A heavy process that no lease covers, by the lease holder's processes or
+//!   for a lease with no process by its workspace, is flagged after it has been
+//!   seen so for a set time; nothing is stopped yet (guard).
 //! - Every change of a job's state is an event with its time: queued, started,
 //!   finished, expired (job).
 //! - Artifacts of a workspace with no lease may be removed; those of a
@@ -55,6 +56,10 @@
 //!           Queue::enqueue / keep_waiting / Waiter::try_grant / Waiter::cancel
 //!           Queue::attach_child / heartbeat / finish_run / release
 //!   recipe  Recipes::resolve ───────────> ResolvedRecipe
+//!   guard   classify_all ───────────────> Classified        (uses recipe)
+//!           judge ──────────────────────> Verdict           (uses Queue::workspaces_in_use)
+//!           lease_loads / LeaseLoad::observe
+//!           Sighting::step ─────────────> Step { next, event }
 //!   watch   DaemonBeat::state ──────────> DaemonState       (uses owner)
 //!   restore the way back from stored fields (crate-private)
 //! ```
@@ -65,6 +70,7 @@
 //! is the job of the adapters that use these types.
 
 pub mod event;
+pub mod guard;
 pub mod ids;
 pub mod job;
 pub mod lane;

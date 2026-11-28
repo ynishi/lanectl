@@ -70,6 +70,9 @@ For a coding agent:
   PID is a process that lives as long as the work; when it is gone the slot is
   free again, so a forgotten release does not block others.
 
+  Builds started without `lanectl run` are recorded by the daemon and shown by
+  `lanectl status`.
+
 Settings:
   `lanectl config show --origin` prints every setting and where its value came
   from. `lanectl config show --help` says where the settings file is and how to
@@ -105,12 +108,19 @@ The settings file:
       [recipes.bazel]                     # a recipe of your own
       detect = [\"MODULE.bazel\"]
       class = \"build\"
+      heavy = [{ program = [\"bazel\"], any_arg = [\"build\", \"test\"] }]
+
+      [guard]                             # builds outside a lease, seen by the daemon
+      mode = \"shadow\"                     # off | shadow: it only records
+      confirm_after = 15                  # seconds; at least twice timing.guard_tick
+                                          # (not written: 15 s, or twice the guard tick when longer)
 
   A key that does not exist is an error, so a misspelt key is reported.
 
 The environment:
-  A key under `defaults` or `timing` can also be set by a variable: LANECTL_
-  and the key in capitals with `.` as `_`, so `timing.wait_timeout` is
+  A key under `defaults` or `timing`, and `guard.mode` and
+  `guard.confirm_after`, can also be set by a variable: LANECTL_ and the key in
+  capitals with `.` as `_`, so `timing.wait_timeout` is
   LANECTL_TIMING_WAIT_TIMEOUT. The command line wins over the environment, and
   the environment over the file.";
 
@@ -154,7 +164,8 @@ pub enum Command {
     /// Tell lanectl that the holder of a lease is still alive.
     Heartbeat(HeartbeatArgs),
     /// Show what each lane holds, what the next command will reclaim, who
-    /// waits for what, and whether the daemon runs.
+    /// waits for what, whether the daemon runs, and the builds the daemon has
+    /// seen outside a lease.
     Status,
     /// Run the daemon in the foreground until it gets a signal.
     ///
@@ -163,8 +174,18 @@ pub enum Command {
     /// runs per state directory: a second one prints that a daemon already runs
     /// and exits 0, so a service manager that restarts on failure does not loop.
     /// Once at start and then at every `timing.daemon_tick` it frees the slots
-    /// of holders that are gone, so they do not wait for the next command. SIGINT, SIGTERM or
-    /// SIGHUP ends it with exit code 0. `lanectl status` shows whether it runs.
+    /// of holders that are gone, so they do not wait for the next command.
+    ///
+    /// It also watches for builds that run outside a lease: at every
+    /// `timing.guard_tick` it reads the process table and records each heavy
+    /// build (a `cargo build`, a Gradle run) that is neither a process of a
+    /// lease's holder nor below one, and, for a lease with no process, is not in
+    /// the workspace of that lease. A build outside a lease for
+    /// `guard.confirm_after` is flagged. The guard only records (`guard.mode`
+    /// `shadow`, the default) and stops nothing; `off` turns it off.
+    /// `lanectl status` shows what it found and how many builds ran below each
+    /// lease. SIGINT, SIGTERM or SIGHUP ends the daemon with exit code 0, and
+    /// `lanectl status` shows whether it runs.
     Daemon,
     /// Show the settings.
     Config {

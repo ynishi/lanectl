@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use lanectl::app::settings::ConfigValue;
 use lanectl::app::{ConfigLine, ExpiringLease, LaneStatus, StatusReport, WaitingEntry};
+use lanectl::domain::guard::ProcessPattern;
 use lanectl::domain::job::{JobState, Work, WorkKind};
 use lanectl::domain::lane::LaneKind;
 use lanectl::domain::lease::ActiveLease;
@@ -11,6 +12,7 @@ use lanectl::domain::queue::Placement;
 use serde::Serialize;
 
 use super::daemon::DaemonStateDto;
+use super::guard::GuardDto;
 use super::{LeaseExpiryDto, WaitReasonDto};
 use crate::cli::text::lane_kind;
 
@@ -193,6 +195,7 @@ pub(super) enum StatusDto {
         expiring: Vec<ExpiringDto>,
         waiting: Vec<WaitingDto>,
         daemon: DaemonStateDto,
+        guard: GuardDto,
     },
 }
 
@@ -203,6 +206,7 @@ impl From<&StatusReport> for StatusDto {
             expiring: report.expiring.iter().map(ExpiringDto::from).collect(),
             waiting: report.waiting.iter().map(WaitingDto::from).collect(),
             daemon: (&report.daemon).into(),
+            guard: (&report.guard).into(),
         }
     }
 }
@@ -214,6 +218,7 @@ enum ValueDto {
     Integer(i64),
     Seconds(f64),
     List(Vec<String>),
+    Processes(Vec<PatternDto>),
 }
 
 impl From<&ConfigValue> for ValueDto {
@@ -226,6 +231,28 @@ impl From<&ConfigValue> for ValueDto {
             ConfigValue::Kind(kind) => Self::Text(lane_kind(*kind).to_owned()),
             ConfigValue::Patterns(patterns) => Self::List(patterns.clone()),
             ConfigValue::Text(text) => Self::Text(text.clone()),
+            ConfigValue::GuardMode(mode) => Self::Text(mode.name().to_owned()),
+            ConfigValue::Processes(patterns) => {
+                Self::Processes(patterns.iter().map(PatternDto::from).collect())
+            }
+        }
+    }
+}
+
+/// A process pattern, as the settings file writes it.
+#[derive(Debug, Serialize)]
+struct PatternDto {
+    program: Vec<String>,
+    any_arg: Vec<String>,
+    no_arg: Vec<String>,
+}
+
+impl From<&ProcessPattern> for PatternDto {
+    fn from(pattern: &ProcessPattern) -> Self {
+        Self {
+            program: pattern.program().to_vec(),
+            any_arg: pattern.any_arg().to_vec(),
+            no_arg: pattern.no_arg().to_vec(),
         }
     }
 }
@@ -295,6 +322,13 @@ mod tests {
                 "expiring": [],
                 "waiting": [],
                 "daemon": {"state": "never_ran"},
+                "guard": {
+                    "mode": "shadow",
+                    "current": true,
+                    "strays": [],
+                    "recently_cleared": [],
+                    "loads": [],
+                },
             })
         );
     }
@@ -332,6 +366,13 @@ mod tests {
                     },
                 }],
                 "daemon": {"state": "never_ran"},
+                "guard": {
+                    "mode": "shadow",
+                    "current": true,
+                    "strays": [],
+                    "recently_cleared": [],
+                    "loads": [],
+                },
             })
         );
     }

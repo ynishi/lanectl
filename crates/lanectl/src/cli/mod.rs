@@ -46,6 +46,8 @@ mod text;
 #[cfg(test)]
 mod daemon_tests;
 #[cfg(test)]
+mod guard_tests;
+#[cfg(test)]
 mod testkit;
 
 use std::io;

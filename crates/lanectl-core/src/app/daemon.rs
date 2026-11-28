@@ -1,32 +1,45 @@
 //! `daemon`: the process that runs for as long as lanectl is on, records that
-//! it runs, and frees the slots of holders that are gone without waiting for a
-//! command.
+//! it runs, frees the slots of holders that are gone without waiting for a
+//! command, and watches for builds that run outside a lease.
 //!
 //! ```text
 //!   start   own process ──> write: DaemonStarted, DaemonBeat::start
 //!                │ cannot be read ──> DaemonError::OwnProcessUnreadable, nothing written
 //!
 //!   run     select! ┬─ signal watcher: Signals::next() ──> stop flag (tokio::sync::watch) ──> never completes
-//!                   └─ the slow loop:
-//!                        loop { one round;
-//!                               select! { biased;
-//!                                 stop flag changed ──> break
-//!                                 Clock::sleep(timing.daemon_tick) ──> next turn } }
+//!                   └─ join! ┬─ the slow loop:
+//!                            │    loop { one round;
+//!                            │           select! { biased;
+//!                            │             stop flag changed ──> break
+//!                            │             Clock::sleep(timing.daemon_tick) ──> next turn } }
+//!                            └─ the guard loop (mode shadow: first drop the suspected
+//!                               sightings an earlier run left, so they are confirmed again):
+//!                                 loop { guard_tick;
+//!                                        select! { biased;
+//!                                          stop flag changed ──> break
+//!                                          Clock::sleep(timing.guard_tick) ──> next turn } }
 //!
 //!   round   reclaimed() ─> write: reclaim (empty scope) + put_daemon_beat(beat.round(now))
 //!                │ a failure ──> tracing::warn!, the beat stays as it was, the loop goes on
+//!   guard   guard_tick: see the `guard` module
+//!                │ a failure ──> tracing::warn!, the loop goes on
 //!
 //!   stop    write: DaemonStopped, the final beat ──> Ok(DaemonEnd::Finished)
 //! ```
 //!
 //! # Invariants
 //!
-//! - The first round runs once at the start, right after the start is
-//!   recorded and before the first sleep, so a slot whose holder died before
-//!   the daemon started is not held for a whole tick. Then a round runs after
-//!   every `timing.daemon_tick`. The round comes first in the loop, so a stop
-//!   signal that arrived before the loop began does not skip the first round:
-//!   it runs once (it is short) and the loop ends at the first sleep.
+//! - The first round of each loop runs once at the start, right after the
+//!   start is recorded and before the first sleep, so a slot whose holder died
+//!   before the daemon started is not held for a whole tick. Then a round runs
+//!   after every tick of its loop (`timing.daemon_tick`, `timing.guard_tick`).
+//!   The round comes first in the loop, so a stop signal that arrived before
+//!   the loop began does not skip the first round: it runs once (it is short)
+//!   and the loop ends at the first sleep.
+//! - The two loops are one `join!`: neither waits for the other, so a slow
+//!   reclaim does not delay a round of the guard, and the daemon ends when both
+//!   have ended. With the guard `off` its loop makes one round, which ends what
+//!   was still followed, and then waits for the stop flag without sleeping.
 //! - The only futures that are ever dropped are the sleep between two rounds,
 //!   the wait on the stop flag, and the signal watcher. A round that has
 //!   started always runs to its end: it is awaited in the body of the loop,
@@ -56,8 +69,8 @@
 //! this process is. A daemon that cannot name itself cannot be told from a dead
 //! one by `status`, so it does not start and writes nothing.
 //! [`DaemonError::Store`]: the write of the start or of the stop failed. A
-//! round that fails is not an error: it is a warning, and the daemon tries
-//! again at the next tick.
+//! round that fails, of either loop, is not an error: it is a warning, and the
+//! daemon tries again at the next tick.
 
 use std::convert::Infallible;
 
@@ -68,6 +81,7 @@ use super::error::DaemonError;
 use super::own::Own;
 use super::ports::{Clock, ProcessTable, Signals, Store, StoreError};
 use super::reclaim::Scope;
+use crate::domain::guard::GuardMode;
 use crate::domain::ids::OwnerName;
 use crate::domain::watch::{DaemonBeat, WatchEvent};
 
@@ -130,9 +144,46 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G: Signals, W> App<S, C, I, P, R
             stop.send_replace(true);
             std::future::pending::<Infallible>().await
         };
+        let loops = async {
+            let (beat, ()) = tokio::join!(
+                self.slow_loop(beat, stopped.clone()),
+                self.guard_loop(stopped.clone())
+            );
+            beat
+        };
         tokio::select! {
-            beat = self.slow_loop(beat, stopped) => beat,
+            beat = loops => beat,
             never = signalled => match never {},
+        }
+    }
+
+    /// Runs a round of the guard at once, then at every guard tick, until the
+    /// stop flag is set. The sleep is the only thing the flag cuts short; a
+    /// round is awaited whole. With the guard off, one round ends what is
+    /// still followed and the loop then only waits for the flag.
+    async fn guard_loop(&self, mut stopped: watch::Receiver<bool>) {
+        let tick = self.settings.timing().guard_tick();
+        let off = self.settings.guard().mode() == GuardMode::Off;
+        if !off && let Err(error) = self.guard_forget_suspected().await {
+            tracing::warn!(
+                ?error,
+                "the suspected builds of an earlier run could not be dropped"
+            );
+        }
+        loop {
+            if let Err(error) = self.guard_tick().await {
+                tracing::warn!(?error, "a round of the guard failed; it goes on");
+            }
+            if off {
+                // Nothing to repeat: the mode does not change while it runs.
+                let _ = stopped.changed().await;
+                return;
+            }
+            tokio::select! {
+                biased;
+                _ = stopped.changed() => return,
+                () = self.ports.clock.sleep(tick) => {}
+            }
         }
     }
 

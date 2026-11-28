@@ -12,10 +12,13 @@
 //!   that wrote that key, or [`Layer::Default`] when none did.
 //! - A key is a dotted path: `defaults.class`, `timing.poll_interval`,
 //!   `lanes.<lane>.kind`, `lanes.<lane>.capacity.<class>`,
-//!   `recipes.<recipe>.detect`, `recipes.<recipe>.class` and
-//!   `recipes.<recipe>.env.<VARIABLE>`.
+//!   `recipes.<recipe>.detect`, `recipes.<recipe>.class`,
+//!   `recipes.<recipe>.heavy`, `recipes.<recipe>.daemons`,
+//!   `recipes.<recipe>.env.<VARIABLE>`, `guard.mode`, `guard.confirm_after` and
+//!   `guard.exempt_ancestors`.
 
 use super::Layer;
+use crate::domain::guard::{GuardMode, ProcessPattern};
 use crate::domain::ids::ResourceClass;
 use crate::domain::job::Priority;
 use crate::domain::lane::{Capacity, LaneKind};
@@ -38,6 +41,10 @@ pub enum ConfigValue {
     Patterns(Vec<String>),
     /// Text, such as the value of an environment variable.
     Text(String),
+    /// What the guard does with what it sees.
+    GuardMode(GuardMode),
+    /// Commands a rule looks for in the process table.
+    Processes(Vec<ProcessPattern>),
 }
 
 /// One effective setting with the layer it came from.

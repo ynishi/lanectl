@@ -6,8 +6,10 @@
 //!   release     "released <id>" or "already released"
 //!   heartbeat   "renewed <id>"
 //!   status      each lane with its leases, the leases the next command reclaims,
-//!               and the line of waiting jobs with where each stands; the last
-//!               line says whether the daemon runs
+//!               and the line of waiting jobs with where each stands; then one
+//!               line saying whether the daemon runs, and the guard's block:
+//!               the builds outside a lease, what was cleared lately and how
+//!               many builds ran below each lease
 //!   daemon      nothing: it runs until a signal and has no result to print
 //!   config show one `key = value` per line, with `(origin)` after it if asked
 //! ```
@@ -26,8 +28,10 @@ use std::fmt::Write as _;
 
 use lanectl::app::settings::ConfigValue;
 use lanectl::app::{
-    AcquireReport, ConfigLine, DaemonStatus, ExpiringLease, LaneStatus, StatusReport, WaitingEntry,
+    AcquireReport, ConfigLine, DaemonStatus, ExpiringLease, GuardStatus, LaneStatus, LoadStatus,
+    StatusReport, WaitingEntry,
 };
+use lanectl::domain::guard::{GuardMode, ProcessPattern, Sighting, SightingEnd, SightingState};
 use lanectl::domain::job::{JobState, Work, WorkKind};
 use lanectl::domain::lane::LaneKind;
 use lanectl::domain::lease::{ActiveLease, LeaseExpiry};
@@ -111,7 +115,94 @@ fn status_text(report: &StatusReport) -> String {
         }
     }
     let _ = writeln!(text, "{}", daemon_text(&report.daemon));
+    guard_text(&mut text, &report.guard);
     text
+}
+
+/// The program and arguments of a sighted process, as one command line.
+fn command_text(sighting: &Sighting) -> String {
+    let command = sighting.command();
+    let mut words = vec![command.program.clone()];
+    words.extend(command.args.iter().cloned());
+    words.join(" ")
+}
+
+fn sighting_text(sighting: &Sighting) -> String {
+    format!(
+        "pid {} {} (recipe {}), outside since {}",
+        sighting.process().pid(),
+        command_text(sighting),
+        sighting.recipe(),
+        utc(sighting.began_at()),
+    )
+}
+
+/// Why a sighting ended, in words.
+fn sighting_end_text(end: SightingEnd) -> &'static str {
+    match end {
+        SightingEnd::CoveredLater => "a lease covers it now",
+        SightingEnd::NoLongerJudged => "it is no longer one the guard judges",
+        SightingEnd::ExitedItself => "it ended",
+        SightingEnd::GuardOff => "the guard was turned off",
+    }
+}
+
+fn cleared_text(sighting: &Sighting) -> String {
+    let ended = match sighting.state() {
+        SightingState::Ended { at, end } => {
+            format!(", cleared {} ({})", utc(at), sighting_end_text(end))
+        }
+        SightingState::Suspected { .. } | SightingState::Flagged { .. } => String::new(),
+    };
+    format!("{}{ended}", sighting_text(sighting))
+}
+
+fn load_text(status: &LoadStatus) -> String {
+    format!(
+        "lease {} {} {}: build entries seen in {} rounds, 2 or more at once in {}, at most {}",
+        status.lease,
+        status.owner,
+        work_kind(status.kind),
+        status.load.ticks_with_entries,
+        status.load.ticks_shared,
+        status.load.max_entries,
+    )
+}
+
+/// The guard's block, which ends the text of `status`: a line saying what it
+/// found outside a lease (and, when the daemon is not running, that this is as
+/// of its last round), then each such build, what was cleared lately and how
+/// many builds ran below each lease. Which of them are shown is decided in
+/// [`GuardStatus`]; this only words it.
+fn guard_text(text: &mut String, guard: &GuardStatus) {
+    let found = match (guard.mode, guard.strays.len()) {
+        (GuardMode::Off, _) => "guard: off".to_owned(),
+        (GuardMode::Shadow, 0) => "guard: shadow, nothing outside a lease".to_owned(),
+        (GuardMode::Shadow, 1) => "guard: shadow, 1 build outside a lease".to_owned(),
+        (GuardMode::Shadow, count) => format!("guard: shadow, {count} builds outside a lease"),
+    };
+    // Strays that a daemon that is not running left are from its last round.
+    let stale = if guard.current || guard.strays.is_empty() {
+        ""
+    } else {
+        " as of the daemon's last round (the daemon is not running)"
+    };
+    let _ = writeln!(text, "{found}{stale}");
+    for stray in &guard.strays {
+        let _ = writeln!(text, "  {}", sighting_text(stray));
+    }
+    if !guard.recently_cleared.is_empty() {
+        text.push_str("recently cleared\n");
+        for cleared in &guard.recently_cleared {
+            let _ = writeln!(text, "  {}", cleared_text(cleared));
+        }
+    }
+    if !guard.loads.is_empty() {
+        text.push_str("lease loads\n");
+        for load in &guard.loads {
+            let _ = writeln!(text, "  {}", load_text(load));
+        }
+    }
 }
 
 /// The one line about the daemon that ends the text of `status`.
@@ -231,7 +322,29 @@ fn value_text(value: &ConfigValue) -> String {
             format!("[{}]", quoted.join(", "))
         }
         ConfigValue::Text(text) => text.clone(),
+        ConfigValue::GuardMode(mode) => mode.name().to_owned(),
+        ConfigValue::Processes(patterns) => {
+            let shown: Vec<String> = patterns.iter().map(pattern_text).collect();
+            format!("[{}]", shown.join(", "))
+        }
     }
+}
+
+/// A process pattern as the settings file writes it, leaving out the lists
+/// that are empty.
+fn pattern_text(pattern: &ProcessPattern) -> String {
+    let list = |words: &[String]| {
+        let quoted: Vec<String> = words.iter().map(|word| format!("{word:?}")).collect();
+        format!("[{}]", quoted.join(", "))
+    };
+    let mut parts = vec![format!("program = {}", list(pattern.program()))];
+    if !pattern.any_arg().is_empty() {
+        parts.push(format!("any_arg = {}", list(pattern.any_arg())));
+    }
+    if !pattern.no_arg().is_empty() {
+        parts.push(format!("no_arg = {}", list(pattern.no_arg())));
+    }
+    format!("{{ {} }}", parts.join(", "))
 }
 
 /// A length of time in seconds, with a fraction only when there is one.
@@ -332,7 +445,8 @@ mod tests {
              waiting\n\
              \x20 1. {job}  beta  build  priority 3  manual: testing, queued 1970-01-01T00:00:05Z\n\
              \x20    every slot is held (by alpha); 0 ahead\n\
-             daemon: never started\n",
+             daemon: never started\n\
+             guard: shadow, nothing outside a lease\n",
             lease = lease.id(),
             job = job.id(),
         );

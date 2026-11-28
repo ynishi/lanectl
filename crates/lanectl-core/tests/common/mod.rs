@@ -7,7 +7,8 @@
 //!   MemoryStore         domain values in memory; a write that errs is rolled back; failures planted
 //!   ManualClock         time moves when told to, or when something sleeps on it
 //!   FixedIds            ids that count up
-//!   ScriptedProcessTable  answers set by the test; observations can be held at a gate
+//!   ScriptedProcessTable  answers set by the test, with a listing and where processes work;
+//!                         observations and the listing can be held at a gate
 //!   ScriptedRunner      children that end as scripted; records signals and kills
 //!   ScriptedSignals     signals delivered now or at a time on the clock
 //!   ScriptedWorkspaces  one fixed workspace
@@ -17,6 +18,7 @@
 pub mod clock;
 pub mod harness;
 pub mod ids;
+pub mod listing;
 pub mod process;
 pub mod runner;
 pub mod signals;

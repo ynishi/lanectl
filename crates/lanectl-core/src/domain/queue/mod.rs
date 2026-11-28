@@ -63,7 +63,7 @@ pub use place::{Placement, WaitReason};
 pub use reap::{ReapTiming, Reaped};
 pub use waiter::{Cancelled, Enqueued, GrantDecision, Waiter, WaiterLookup};
 
-use super::ids::{JobId, LeaseId};
+use super::ids::{JobId, LeaseId, WorkspaceKey};
 use super::job::{Job, JobStage, QueuedJob, RunningJob, WaiterExpiry};
 use super::lane::Lane;
 use super::lease::{ActiveLease, EndedLease, Lease};
@@ -128,6 +128,14 @@ impl Queue {
     /// The active leases, for showing who holds what.
     pub fn active_leases(&self) -> impl Iterator<Item = &ActiveLease> {
         self.held.iter().map(|held| &held.lease)
+    }
+
+    /// Each active lease with the workspace its job runs in, which is the
+    /// pairing the guard judges a lease that names no process by.
+    pub fn workspaces_in_use(&self) -> impl Iterator<Item = (&ActiveLease, &WorkspaceKey)> {
+        self.held
+            .iter()
+            .map(|held| (&held.lease, held.job.job().workspace()))
     }
 
     /// The processes whose state [`Queue::reap`] needs observed: those that
@@ -328,6 +336,29 @@ mod tests {
             queue.owners_to_observe(),
             vec![shared, holder_only, waiter_only]
         );
+    }
+
+    #[test]
+    fn each_active_lease_is_paired_with_the_workspace_its_job_runs_in() {
+        let mut queue = queue_of(&[("local", &[("build", 2)])]);
+        assert_eq!(queue.workspaces_in_use().count(), 0);
+        grant_as(&mut queue, 1, owner_named_agent("a"), at(0));
+        grant_as(&mut queue, 2, owner_named_agent("b"), at(1));
+        let pairs: Vec<_> = queue
+            .workspaces_in_use()
+            .map(|(lease, workspace)| (lease.id(), workspace.as_str().to_owned()))
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![
+                (lease_id(1), "/work/ws".to_owned()),
+                (lease_id(2), "/work/ws".to_owned())
+            ]
+        );
+    }
+
+    fn owner_named_agent(name: &str) -> crate::domain::owner::Owner {
+        owner_with(name, Evidence::HeartbeatOnly)
     }
 
     #[test]

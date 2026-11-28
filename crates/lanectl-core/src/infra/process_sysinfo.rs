@@ -9,6 +9,12 @@
 //!        ▼
 //!   identify: Running ──> ProcessIdentity   Gone ──> NotFound   Unreadable / table error ──> Unreadable
 //!   observe:  Running ──> Present{started_at}   Gone ──> Absent   Unreadable / table error ──> Unreadable
+//!
+//!   list()    spawn_blocking ──> System::new() + refresh of every process (command, user)
+//!               ──> one ProcessSeen each: identity, parent pid, program name + args, owner
+//!   locate(identities, workspaces)
+//!             spawn_blocking ──> refresh of those pids (working directory) ──> canonicalize
+//!               ──> Within(innermost workspace) | Outside | Unreadable
 //! ```
 //!
 //! # Invariants
@@ -27,22 +33,44 @@
 //!   knowing is not the same as knowing it is dead.
 //! - When the table cannot be read at all, `observe` reports every process as
 //!   unreadable and logs the reason once per table value.
+//! - `list` reads every process once and keeps nothing. The program of a
+//!   command is the file name of its first word (the name the table gives the
+//!   process when that word has none), and the rest are its arguments, as
+//!   `sysinfo` reports them. A process whose command line is empty, which is
+//!   what the table gives for a process it may not read, is
+//!   [`Command::Unreadable`] and is kept in the listing. A zombie and a process
+//!   with no start time are left out, as `observe` counts the zombie as gone.
+//! - A process is `Mine` when its user is the user of this process, `Other`
+//!   when it is another, and `Unreadable` when either user cannot be read.
+//! - `locate` finds a working directory only for the process that was asked
+//!   about, with the same start time, and compares canonical paths by their
+//!   components, so a workspace `/a/b` does not contain `/a/bc`. A workspace
+//!   key is the canonical path that `workspace_fs` made of a directory, so the
+//!   same spelling is compared.
 //!
 //! # Errors
 //!
 //! [`IdentifyError::NotFound`]: no live process has the pid.
 //! [`IdentifyError::Unreadable`]: the platform has no process table `sysinfo`
 //! supports, the blocking task failed, or the process has no readable start
-//! time; the source says which.
+//! time; the source says which. [`ListError::Unreadable`]: the platform has no
+//! process table `sysinfo` supports, or the blocking task failed. `locate`
+//! never fails: it answers `Unreadable` for what it could not read.
 
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
+use sysinfo::{
+    Pid, Process, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System, Uid, UpdateKind,
+};
 use thiserror::Error;
 
-use crate::app::ports::{IdentifyError, ProcessTable, SourceError};
+use crate::app::ports::{IdentifyError, ListError, ProcessTable, SourceError};
+use crate::domain::guard::{Command, Location, ProcessOwner, ProcessSeen};
+use crate::domain::ids::WorkspaceKey;
 use crate::domain::owner::{OwnerObservation, ProcessIdentity};
 use crate::domain::time::Timestamp;
 
@@ -129,6 +157,151 @@ async fn identify_pid(pid: u32) -> Result<ProcessIdentity, IdentifyError> {
     }
 }
 
+/// The name of the program a command line starts: the file name of its first
+/// word, or the name the table gives the process when that word has none.
+fn program_name(first: &OsStr, fallback: &OsStr) -> String {
+    Path::new(first)
+        .file_name()
+        .unwrap_or(fallback)
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// Whose process it is, by comparing its user with the user lanectl runs as.
+fn owner_of(process: &Process, me: Option<&Uid>) -> ProcessOwner {
+    match (process.user_id(), me) {
+        (Some(user), Some(me)) if user == me => ProcessOwner::Mine,
+        (Some(_), Some(_)) => ProcessOwner::Other,
+        _ => ProcessOwner::Unreadable,
+    }
+}
+
+fn command_of(process: &Process) -> Command {
+    let mut words = process.cmd().iter();
+    match words.next() {
+        Some(first) => Command::Read {
+            program: program_name(first, process.name()),
+            args: words
+                .map(|word| word.to_string_lossy().into_owned())
+                .collect(),
+        },
+        None => Command::Unreadable,
+    }
+}
+
+/// Every process of a fresh table, with its command and its owner. Blocks.
+///
+/// A zombie runs nothing and is left out. So is a process with no start time:
+/// without one it cannot be told from a later process that has its id.
+fn list_table() -> Result<Vec<ProcessSeen>, sysinfo::Error> {
+    let mut system = System::new()?;
+    let kind = ProcessRefreshKind::nothing()
+        .with_cmd(UpdateKind::Always)
+        .with_user(UpdateKind::Always)
+        .without_tasks();
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
+    let me = system
+        .process(Pid::from_u32(std::process::id()))
+        .and_then(|process| process.user_id());
+    let mut listed = Vec::new();
+    for (pid, process) in system.processes() {
+        let Seen::Running(started_at) = seen(&system, pid.as_u32()) else {
+            continue;
+        };
+        listed.push(ProcessSeen {
+            identity: ProcessIdentity::new(pid.as_u32(), started_at),
+            parent: process.parent().map(Pid::as_u32),
+            command: command_of(process),
+            owner: owner_of(process, me),
+        });
+    }
+    listed.sort_by_key(|process| process.identity);
+    Ok(listed)
+}
+
+/// Lists the table on the blocking pool.
+async fn list_all() -> Result<Vec<ProcessSeen>, ListError> {
+    match tokio::task::spawn_blocking(list_table).await {
+        Ok(Ok(processes)) => Ok(processes),
+        Ok(Err(error)) => Err(ListError::Unreadable(Box::new(error))),
+        Err(error) => Err(ListError::Unreadable(Box::new(error))),
+    }
+}
+
+/// Every process asked about, with no known place.
+fn unknown_places(processes: Vec<ProcessIdentity>) -> HashMap<ProcessIdentity, Location> {
+    processes
+        .into_iter()
+        .map(|process| (process, Location::Unreadable))
+        .collect()
+}
+
+/// The innermost of `workspaces` that contains `directory`: the longest path
+/// of which `directory` is a descendant, compared by path components.
+fn innermost<'a>(
+    workspaces: &'a [(WorkspaceKey, PathBuf)],
+    directory: &Path,
+) -> Option<&'a WorkspaceKey> {
+    workspaces
+        .iter()
+        .filter(|(_, path)| directory.starts_with(path))
+        .max_by_key(|(_, path)| path.components().count())
+        .map(|(key, _)| key)
+}
+
+/// Where each of `processes` works. Blocks.
+fn locate_in(
+    processes: &[ProcessIdentity],
+    workspaces: &[WorkspaceKey],
+) -> Result<HashMap<ProcessIdentity, Location>, sysinfo::Error> {
+    let mut system = System::new()?;
+    let wanted: Vec<Pid> = processes
+        .iter()
+        .map(|process| Pid::from_u32(process.pid()))
+        .collect();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&wanted),
+        true,
+        ProcessRefreshKind::nothing()
+            .with_cwd(UpdateKind::Always)
+            .without_tasks(),
+    );
+    let places: Vec<(WorkspaceKey, PathBuf)> = workspaces
+        .iter()
+        .map(|key| (key.clone(), PathBuf::from(key.as_str())))
+        .collect();
+    Ok(processes
+        .iter()
+        .map(|identity| (*identity, place_of(&system, identity, &places)))
+        .collect())
+}
+
+/// Where one process works, when it is still the process asked about.
+fn place_of(
+    system: &System,
+    identity: &ProcessIdentity,
+    places: &[(WorkspaceKey, PathBuf)],
+) -> Location {
+    match seen(system, identity.pid()) {
+        Seen::Running(started_at) if started_at == identity.started_at() => {}
+        Seen::Running(_) | Seen::Gone | Seen::Unreadable => return Location::Unreadable,
+    }
+    let Some(cwd) = system
+        .process(Pid::from_u32(identity.pid()))
+        .and_then(Process::cwd)
+    else {
+        return Location::Unreadable;
+    };
+    // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in locate)"
+    let Ok(directory) = std::fs::canonicalize(cwd) else {
+        return Location::Unreadable;
+    };
+    match innermost(places, &directory) {
+        Some(key) => Location::Within(key.clone()),
+        None => Location::Outside,
+    }
+}
+
 fn observation(seen: Seen) -> OwnerObservation {
     match seen {
         Seen::Running(started_at) => OwnerObservation::Present { started_at },
@@ -147,6 +320,38 @@ impl ProcessTable for SysinfoProcesses {
         pid: u32,
     ) -> impl Future<Output = Result<ProcessIdentity, IdentifyError>> + Send {
         identify_pid(pid)
+    }
+
+    fn list(&self) -> impl Future<Output = Result<Vec<ProcessSeen>, ListError>> + Send {
+        list_all()
+    }
+
+    fn locate(
+        &self,
+        processes: &[ProcessIdentity],
+        workspaces: &[WorkspaceKey],
+    ) -> impl Future<Output = HashMap<ProcessIdentity, Location>> + Send {
+        let processes = processes.to_vec();
+        let workspaces = workspaces.to_vec();
+        async move {
+            if processes.is_empty() {
+                return HashMap::new();
+            }
+            let asked = processes.clone();
+            let found =
+                tokio::task::spawn_blocking(move || locate_in(&processes, &workspaces)).await;
+            match found {
+                Ok(Ok(found)) => found,
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "the process table cannot be read; no working directory is known");
+                    unknown_places(asked)
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "looking for working directories did not finish");
+                    unknown_places(asked)
+                }
+            }
+        }
     }
 
     fn observe(

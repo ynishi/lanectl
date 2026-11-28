@@ -1,5 +1,5 @@
 //! `status`: what each lane holds, what is about to be reclaimed, who waits
-//! for what and whether the daemon runs.
+//! for what, whether the daemon runs and what the guard has seen.
 //!
 //! The report is built from the queue after the same reaping a writing command
 //! would do, and nothing is written:
@@ -12,6 +12,9 @@
 //!                       │                                              │
 //!                       │                                         Queue::waiting() ──> each waiting job with its Placement
 //!                       └─> DaemonBeat::state(observations) ──> DaemonStatus
+//!
+//!   the same read: recent_sightings(RECENTLY_CLEARED), lease_loads ──> GuardStatus
+//!                  (the flagged ones, the last ended ones, and the counts of the leases that survive)
 //! ```
 //!
 //! # Invariants
@@ -30,6 +33,17 @@
 //!   observed outside any transaction, in the same call as the lease holders'.
 //!   A store that never held a beat is [`DaemonStatus::NeverRan`], a different
 //!   answer from a daemon that is not running now.
+//! - The guard's part is what the daemon stored, shown by what each sighting
+//!   [stands for](crate::domain::guard::Sighting::standing): a stray is a
+//!   finding, a cleared one is recently cleared, and a suspected one is not
+//!   shown, because it is not yet a finding. A load is shown only for a lease
+//!   that is active after the reaping. Whether a process is a stray is the
+//!   guard's decision and is not made again here.
+//! - A stored stray is not presented as current when it may not be.
+//!   One function, `GuardStatus::of`, decides it: with the guard mode `off` of this
+//!   call no stray is listed (the daemon ends them at its next round), and
+//!   [`GuardStatus::current`] is true only while the daemon runs, so a reader
+//!   can tell the strays of the last round of a daemon that has stopped.
 
 use std::collections::BTreeMap;
 
@@ -37,8 +51,9 @@ use super::context::App;
 use super::error::StatusError;
 use super::ports::{Clock, ProcessTable, Store};
 use super::reclaim::Reclaim;
-use crate::domain::ids::{LaneName, ResourceClass};
-use crate::domain::job::Job;
+use crate::domain::guard::{GuardMode, LeaseLoad, Sighting, Standing};
+use crate::domain::ids::{LaneName, LeaseId, OwnerName, ResourceClass};
+use crate::domain::job::{Job, WorkKind};
 use crate::domain::lane::{Capacity, LaneKind};
 use crate::domain::lease::{ActiveLease, LeaseExpiry};
 use crate::domain::queue::{Placement, Queue, Reaped};
@@ -111,6 +126,42 @@ impl DaemonStatus {
     }
 }
 
+/// How many build entries were seen below one active lease.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadStatus {
+    /// The lease.
+    pub lease: LeaseId,
+    /// Who holds it.
+    pub owner: OwnerName,
+    /// Whether it holds a command lanectl runs or a manual hold.
+    pub kind: WorkKind,
+    /// What was counted below it.
+    pub load: LeaseLoad,
+}
+
+/// What the guard has seen: the builds outside a lease and the builds below
+/// each lease.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuardStatus {
+    /// What the guard does with what it sees.
+    pub mode: GuardMode,
+    /// Whether the strays are what a running daemon found at its latest
+    /// round. When the daemon is not running (or its state is not known) they
+    /// are from its last round, and may no longer be true.
+    pub current: bool,
+    /// The flagged builds that no lease covers, oldest first. Empty when
+    /// `mode` is `off`: what is stored then is left over from before.
+    pub strays: Vec<Sighting>,
+    /// The sightings that ended last, newest first, at most
+    /// [`RECENTLY_CLEARED`].
+    pub recently_cleared: Vec<Sighting>,
+    /// The leases that have a count, with what was counted.
+    pub loads: Vec<LoadStatus>,
+}
+
+/// How many ended sightings `status` shows.
+pub const RECENTLY_CLEARED: usize = 10;
+
 /// What `status` reports.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusReport {
@@ -122,10 +173,66 @@ pub struct StatusReport {
     pub waiting: Vec<WaitingEntry>,
     /// Whether the daemon runs.
     pub daemon: DaemonStatus,
+    /// What the guard has seen.
+    pub guard: GuardStatus,
+}
+
+impl GuardStatus {
+    /// The guard's part of the report, and the one place that decides what of
+    /// the stored record is shown as current:
+    ///
+    /// - a stray is listed only when `mode` is not `off`; with the mode `off`
+    ///   the stored strays are leftovers that the daemon ends at its next
+    ///   round;
+    /// - the strays are `current` only while the daemon runs; otherwise they
+    ///   are from its last round.
+    fn of(
+        mode: GuardMode,
+        daemon: &DaemonStatus,
+        queue: &Queue,
+        sightings: Vec<Sighting>,
+        counted: Vec<LeaseLoad>,
+    ) -> Self {
+        let mut strays = Vec::new();
+        let mut ended = Vec::new();
+        for sighting in sightings {
+            match sighting.standing() {
+                Standing::Stray if mode != GuardMode::Off => strays.push(sighting),
+                Standing::Stray | Standing::Suspected => {}
+                Standing::Cleared => ended.push(sighting),
+            }
+        }
+        let loads = counted
+            .into_iter()
+            .filter_map(|load| {
+                let lease = queue
+                    .active_leases()
+                    .find(|lease| lease.id() == load.lease)?;
+                Some(LoadStatus {
+                    lease: load.lease,
+                    owner: lease.holder().name().clone(),
+                    kind: lease.kind(),
+                    load,
+                })
+            })
+            .collect();
+        Self {
+            mode,
+            current: matches!(daemon, DaemonStatus::Running { .. }),
+            strays,
+            recently_cleared: ended,
+            loads,
+        }
+    }
 }
 
 impl StatusReport {
-    fn from_reaped(queue: &Queue, reaped: Reaped, daemon: DaemonStatus) -> Self {
+    fn from_reaped(
+        queue: &Queue,
+        reaped: Reaped,
+        daemon: DaemonStatus,
+        guard: GuardStatus,
+    ) -> Self {
         let lanes = queue
             .lanes()
             .iter()
@@ -158,6 +265,7 @@ impl StatusReport {
             expiring,
             waiting,
             daemon,
+            guard,
         }
     }
 }
@@ -172,12 +280,16 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W> App<S, C, I, P, R, G, W> {
     pub async fn status(&self) -> Result<StatusReport, StatusError> {
         let (reclaim, beat) = self.reclaimed_with_beat().await?;
         let daemon = DaemonStatus::of(beat, &reclaim);
+        let mode = self.settings.guard().mode();
         let report = self
             .ports
             .store
             .read(move |tx| {
                 let (queue, reaped) = reclaim.preview(tx)?;
-                Ok(StatusReport::from_reaped(&queue, reaped, daemon))
+                let sightings = tx.recent_sightings(RECENTLY_CLEARED)?;
+                let counted = tx.lease_loads()?;
+                let guard = GuardStatus::of(mode, &daemon, &queue, sightings, counted);
+                Ok(StatusReport::from_reaped(&queue, reaped, daemon, guard))
             })
             .await?;
         Ok(report)

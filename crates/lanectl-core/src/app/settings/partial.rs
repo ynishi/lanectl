@@ -16,9 +16,11 @@
 use std::collections::BTreeMap;
 
 use super::timing::PartialTiming;
+use crate::domain::guard::{GuardMode, ProcessPattern};
 use crate::domain::ids::{EnvName, LaneName, RecipeName, ResourceClass};
 use crate::domain::job::Priority;
 use crate::domain::lane::LaneKind;
+use crate::domain::time::Span;
 
 /// What one layer wrote about one lane.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -39,6 +41,22 @@ pub struct PartialRecipe {
     pub class: Option<ResourceClass>,
     /// Environment variables the recipe adds to a child.
     pub env: BTreeMap<EnvName, String>,
+    /// The commands that are the recipe's heavy work. A layer that writes the
+    /// list replaces the whole list of the layers below it.
+    pub heavy: Option<Vec<ProcessPattern>>,
+    /// The recipe's build daemons. Replaced as a whole like `heavy`.
+    pub daemons: Option<Vec<ProcessPattern>>,
+}
+
+/// What one layer wrote about the guard.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PartialGuard {
+    /// What the guard does with what it sees.
+    pub mode: Option<GuardMode>,
+    /// How long a build must be outside a lease before it is flagged.
+    pub confirm_after: Option<Span>,
+    /// The programs whose descendants are left alone. Replaced as a whole.
+    pub exempt_ancestors: Option<Vec<ProcessPattern>>,
 }
 
 /// What one layer wrote.
@@ -54,4 +72,6 @@ pub struct PartialSettings {
     pub timing: PartialTiming,
     /// Recipes by name.
     pub recipes: BTreeMap<RecipeName, PartialRecipe>,
+    /// The guard.
+    pub guard: PartialGuard,
 }
