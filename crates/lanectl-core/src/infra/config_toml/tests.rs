@@ -79,6 +79,7 @@ fn expected_full() -> PartialSettings {
             wait_timeout: Some(Span::from_secs(600)),
             signal_grace: Some(Span::from_secs(4)),
             store_busy_timeout: Some(Span::from_micros(50_000)),
+            daemon_tick: None,
         },
         ..PartialSettings::default()
     };

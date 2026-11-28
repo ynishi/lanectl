@@ -13,6 +13,7 @@
 //!   lanectl [--json] release --lease ID [--result TEXT]
 //!   lanectl [--json] heartbeat --lease ID
 //!   lanectl [--json] status
+//!   lanectl [--json] daemon
 //!   lanectl [--json] config show [--origin]
 //! ```
 //!
@@ -152,9 +153,19 @@ pub enum Command {
     Release(ReleaseArgs),
     /// Tell lanectl that the holder of a lease is still alive.
     Heartbeat(HeartbeatArgs),
-    /// Show what each lane holds, what the next command will reclaim, and who
-    /// waits for what.
+    /// Show what each lane holds, what the next command will reclaim, who
+    /// waits for what, and whether the daemon runs.
     Status,
+    /// Run the daemon in the foreground until it gets a signal.
+    ///
+    /// It is meant to be started by the service manager of the platform
+    /// (launchd, systemd) and does not put itself in the background. Only one
+    /// runs per state directory: a second one prints that a daemon already runs
+    /// and exits 0, so a service manager that restarts on failure does not loop.
+    /// Once at start and then at every `timing.daemon_tick` it frees the slots
+    /// of holders that are gone, so they do not wait for the next command. SIGINT, SIGTERM or
+    /// SIGHUP ends it with exit code 0. `lanectl status` shows whether it runs.
+    Daemon,
     /// Show the settings.
     Config {
         /// What to show.

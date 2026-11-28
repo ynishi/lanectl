@@ -28,6 +28,7 @@
 //!   Signals              signals_tokio           SIGINT/SIGTERM/SIGHUP -> Signal
 //!   WorkspaceInspector   workspace_fs            directory -> WorkspaceKey, detected recipes
 //!   (settings layers)    config_toml             TOML, LANECTL_* -> PartialSettings
+//!   (one daemon)         instance_lock           flock on <state dir>/daemon.lock -> InstanceLock
 //! ```
 //!
 //! # Invariants
@@ -50,6 +51,7 @@ pub mod assemble;
 pub mod clock_tokio;
 pub mod config_toml;
 pub mod id_uuid;
+pub mod instance_lock;
 pub mod process_sysinfo;
 pub mod runner_local;
 pub mod signals_tokio;
@@ -61,3 +63,4 @@ pub use config_toml::{
     ConfigFile, ConfigOrigin, ConfigReadError, Environment, Layers, LocationError, Locations,
     read_layers,
 };
+pub use instance_lock::{InstanceLock, InstanceLockError};

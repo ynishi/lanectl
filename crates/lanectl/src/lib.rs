@@ -65,6 +65,7 @@
 //! lanectl [--json] release --lease ID [--result TEXT]
 //! lanectl [--json] heartbeat --lease ID
 //! lanectl [--json] status
+//! lanectl [--json] daemon
 //! lanectl [--json] config show [--origin]
 //! ```
 //!
@@ -113,7 +114,26 @@
 //!
 //! **`status`** shows each lane with the leases it holds, the leases the next
 //! command will reclaim and why, and the waiting jobs in line order with where
-//! each stands. It writes nothing.
+//! each stands, and ends with one line saying whether the daemon runs
+//! (`daemon: running (pid 123), last round ..`, `daemon: not running (..)`,
+//! `daemon: unknown (..)` when its process could not be read, or
+//! `daemon: never started`). It writes nothing.
+//!
+//! **`daemon`** runs in the foreground until it gets SIGINT, SIGTERM or SIGHUP,
+//! and then exits 0. It does not put itself in the background: it is meant to be
+//! started by the service manager of the platform (launchd, systemd). Only one
+//! runs per state directory, decided by a lock on `daemon.lock` in it; a second
+//! prints `lanectl: a daemon is already running for <state dir>` and exits 0, so
+//! a service manager that restarts a failed process does not start it again in
+//! a loop. Once at start and then at every `timing.daemon_tick` it frees the
+//! slots of holders that are gone, with the same reclaim a command runs, so a dead holder's slot is free
+//! without waiting for a command. It records when it started, when it stopped
+//! and when it last finished a round; `status` reads that record and the
+//! process table to say whether it runs.
+//!
+//! ```text
+//! lanectl daemon
+//! ```
 //!
 //! **`config show`** shows the settings that apply; with `--origin`, each value
 //! is followed by the layer it came from (`default`, `file`, `env` or `args`).
@@ -151,8 +171,13 @@
 //! {"outcome":"busy","ahead":0,"reason":{"kind":"no_free_slot","holders":["agent-1"]}}
 //! {"outcome":"ran","child":{"state":"exited","code":7}}
 //! {"outcome":"cancelled","reason":{"kind":"timeout"}}
-//! {"outcome":"status","lanes":[],"expiring":[],"waiting":[]}
+//! {"outcome":"status","lanes":[],"expiring":[],"waiting":[],"daemon":{"state":"never_ran"}}
+//! {"outcome":"daemon_already_running","state_dir":"/var/lib/example/lanectl"}
 //! ```
+//!
+//! The `daemon` object of `status` has a `state` of `never_ran`, `running`,
+//! `not_running` or `unknown`; the last three also carry `pid`,
+//! `started_at_micros` and `beat_at_micros`.
 //!
 //! For `run`, the JSON follows the command's own output as the last line.
 //! Times in it are microseconds since the Unix epoch, in fields ending in
@@ -163,7 +188,7 @@
 //!
 //! | code | meaning |
 //! |---|---|
-//! | 0 | `run`: the command exited 0. `acquire`: a slot was granted. `release`: released or already released. `heartbeat`: renewed. `status`, `config show`, `--help`, `--version` |
+//! | 0 | `run`: the command exited 0. `acquire`: a slot was granted. `release`: released or already released. `heartbeat`: renewed. `daemon`: it ended on a signal, or another daemon already runs for the state directory. `status`, `config show`, `--help`, `--version` |
 //! | 1 | `release`: the lease had expired, is a command's lease, or does not exist. `heartbeat`: the lease is over or does not exist |
 //! | 2 | `acquire` without `--wait`: no slot is free |
 //! | 124 | the wait for a slot ran out of time (`--wait-timeout`) |
@@ -232,10 +257,16 @@
 //!   reach.
 //! - Incremental compiles while an agent is still writing code are not what
 //!   the queue is for; it is for the build and test run at the end of a change.
-//! - No process runs in the background: the slot of a holder that died is
-//!   reclaimed by the next lanectl command, not at the moment it died, so until
-//!   some command runs the record still shows the slot as held. `status` shows
-//!   a slot that is about to be reclaimed as such.
+//! - lanectl starts nothing in the background by itself. Without the daemon,
+//!   the slot of a holder that died is reclaimed by the next lanectl command,
+//!   not at the moment it died, so until some command runs the record still
+//!   shows the slot as held; with the daemon running, it is reclaimed at the
+//!   daemon's next round, which is at most one `timing.daemon_tick` away (and
+//!   at once when the daemon starts). `status` shows a slot that is about to be
+//!   reclaimed as such.
+//! - The daemon is not kept running by lanectl: the service manager of the
+//!   platform starts it and restarts it. A daemon that was killed leaves its last
+//!   record in the store, and `status` shows it as not running.
 //! - A process's start time is read to the second. If the same process id is
 //!   reused within the same second, the new process cannot be told from the old
 //!   one.

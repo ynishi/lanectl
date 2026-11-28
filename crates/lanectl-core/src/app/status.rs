@@ -1,16 +1,17 @@
-//! `status`: what each lane holds, what is about to be reclaimed and who waits
-//! for what.
+//! `status`: what each lane holds, what is about to be reclaimed, who waits
+//! for what and whether the daemon runs.
 //!
 //! The report is built from the queue after the same reaping a writing command
 //! would do, and nothing is written:
 //!
 //! ```text
-//!   Store::read: owners ─> ProcessTable::observe ─> Store::read: Queue::new ─> Queue::reap
-//!                                                                       │            │
-//!                                                      lanes and the leases    Reaped::expired
-//!                                                      that survive            (reported, not applied)
-//!                                                           │
-//!                                                      Queue::waiting() ──> each waiting job with its Placement
+//!   Store::read: owners, daemon beat ─> ProcessTable::observe ─> Store::read: Queue::new ─> Queue::reap
+//!                       │                  (one call for both)                 │                │
+//!                       │                                         lanes and the leases    Reaped::expired
+//!                       │                                         that survive            (reported, not applied)
+//!                       │                                              │
+//!                       │                                         Queue::waiting() ──> each waiting job with its Placement
+//!                       └─> DaemonBeat::state(observations) ──> DaemonStatus
 //! ```
 //!
 //! # Invariants
@@ -24,6 +25,11 @@
 //! - The waiting list is [`Queue::waiting`](crate::domain::queue::Queue::waiting)
 //!   as it is. Whether a job is in the line and whether it can have a slot are
 //!   not decided here.
+//! - Whether the daemon runs is [`DaemonBeat::state`], which asks the owner's
+//!   test of life about the process that wrote the beat; the process is
+//!   observed outside any transaction, in the same call as the lease holders'.
+//!   A store that never held a beat is [`DaemonStatus::NeverRan`], a different
+//!   answer from a daemon that is not running now.
 
 use std::collections::BTreeMap;
 
@@ -36,6 +42,7 @@ use crate::domain::job::Job;
 use crate::domain::lane::{Capacity, LaneKind};
 use crate::domain::lease::{ActiveLease, LeaseExpiry};
 use crate::domain::queue::{Placement, Queue, Reaped};
+use crate::domain::watch::{DaemonBeat, DaemonState};
 
 /// One lane and the leases it holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,6 +75,42 @@ pub struct WaitingEntry {
     pub placement: Placement,
 }
 
+/// Whether the daemon runs, and the record it left.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DaemonStatus {
+    /// No daemon ever wrote a beat in this store.
+    NeverRan,
+    /// The process that wrote the beat is there.
+    Running {
+        /// What the daemon last wrote.
+        beat: DaemonBeat,
+    },
+    /// The process that wrote the beat is gone, or its id belongs to another
+    /// process now.
+    NotRunning {
+        /// What the daemon last wrote.
+        beat: DaemonBeat,
+    },
+    /// The process that wrote the beat could not be read, so nothing is known.
+    Unknown {
+        /// What the daemon last wrote.
+        beat: DaemonBeat,
+    },
+}
+
+impl DaemonStatus {
+    fn of(beat: Option<DaemonBeat>, reclaim: &Reclaim) -> Self {
+        let Some(beat) = beat else {
+            return Self::NeverRan;
+        };
+        match reclaim.daemon_state(&beat) {
+            DaemonState::Running => Self::Running { beat },
+            DaemonState::NotRunning => Self::NotRunning { beat },
+            DaemonState::Unknown => Self::Unknown { beat },
+        }
+    }
+}
+
 /// What `status` reports.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusReport {
@@ -77,10 +120,12 @@ pub struct StatusReport {
     pub expiring: Vec<ExpiringLease>,
     /// The waiting jobs in line order.
     pub waiting: Vec<WaitingEntry>,
+    /// Whether the daemon runs.
+    pub daemon: DaemonStatus,
 }
 
 impl StatusReport {
-    fn from_reaped(queue: &Queue, reaped: Reaped) -> Self {
+    fn from_reaped(queue: &Queue, reaped: Reaped, daemon: DaemonStatus) -> Self {
         let lanes = queue
             .lanes()
             .iter()
@@ -112,6 +157,7 @@ impl StatusReport {
             lanes,
             expiring,
             waiting,
+            daemon,
         }
     }
 }
@@ -124,13 +170,14 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W> App<S, C, I, P, R, G, W> {
     ///
     /// [`StatusError`] when the store fails.
     pub async fn status(&self) -> Result<StatusReport, StatusError> {
-        let reclaim: Reclaim = self.reclaimed().await?;
+        let (reclaim, beat) = self.reclaimed_with_beat().await?;
+        let daemon = DaemonStatus::of(beat, &reclaim);
         let report = self
             .ports
             .store
             .read(move |tx| {
                 let (queue, reaped) = reclaim.preview(tx)?;
-                Ok(StatusReport::from_reaped(&queue, reaped))
+                Ok(StatusReport::from_reaped(&queue, reaped, daemon))
             })
             .await?;
         Ok(report)

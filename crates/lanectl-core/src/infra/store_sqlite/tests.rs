@@ -12,7 +12,7 @@ use crate::domain::time::Span;
 const BUSY: Span = Span::from_secs(5);
 
 #[tokio::test]
-async fn migration_makes_the_three_tables_and_reopening_keeps_them() {
+async fn migration_makes_the_tables_of_the_first_step_and_reopening_keeps_them() {
     let store = opened(BUSY).await;
     let db = store.db();
     store.driver.shutdown().await.unwrap();
@@ -25,7 +25,9 @@ async fn migration_makes_the_three_tables_and_reopening_keeps_them() {
         .map(Result::unwrap)
         .collect();
     tables.sort();
-    assert_eq!(tables, ["events", "jobs", "leases"]);
+    for first in ["events", "jobs", "leases"] {
+        assert!(tables.iter().any(|table| table == first), "{tables:?}");
+    }
     let mode: String = raw(&db)
         .query_row("PRAGMA journal_mode", [], |row| row.get(0))
         .unwrap();

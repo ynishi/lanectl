@@ -1,0 +1,231 @@
+//! What the daemon sees and does, and the record that it is running.
+//!
+//! These are records of the daemon's own life. They have no job, so they are
+//! kept apart from [`event::Event`](super::event::Event), whose rule is one
+//! event per change of one job; a [`WatchEvent`] is never about a job, and a
+//! job's history never mentions the daemon.
+//!
+//! ```text
+//!   DaemonStarted ──> (rounds, each moving DaemonBeat::beat_at) ──> DaemonStopped
+//!
+//!   DaemonBeat { holder, started_at, beat_at }
+//!        │
+//!        └─ state(observations) ──> Owner::assess(holder) ──> DaemonState { Running | NotRunning | Unknown }
+//! ```
+//!
+//! # Invariants
+//!
+//! - A [`DaemonBeat`] always names a process: it is made from a
+//!   [`ProcessIdentity`], so whether the daemon is running is asked of the same
+//!   evidence as whether a lease holder is alive.
+//! - [`DaemonBeat::state`] has no liveness rule of its own. It calls
+//!   [`Owner::assess`] on the holder and renames the answer, so a process that
+//!   could not be read is [`DaemonState::Unknown`] here exactly as it is
+//!   [`OwnerState::Unknown`] for a lease.
+//! - The beat is a record, not a lock: it says what the daemon last wrote, and
+//!   nothing in it decides whether a daemon may start.
+//! - The time of the last round never moves backwards, whatever the clock
+//!   does.
+
+use std::collections::HashMap;
+
+use super::ids::OwnerName;
+use super::owner::{Evidence, Owner, OwnerObservation, OwnerState, ProcessIdentity};
+use super::time::Timestamp;
+
+/// One thing the daemon did, with its time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WatchEvent {
+    /// The daemon started.
+    DaemonStarted {
+        /// When it started.
+        at: Timestamp,
+    },
+    /// The daemon ended on a signal.
+    DaemonStopped {
+        /// When it stopped.
+        at: Timestamp,
+    },
+}
+
+impl WatchEvent {
+    /// When it happened.
+    pub fn at(&self) -> Timestamp {
+        match self {
+            Self::DaemonStarted { at } | Self::DaemonStopped { at } => *at,
+        }
+    }
+}
+
+/// Whether the daemon is running, as far as the process table can say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DaemonState {
+    /// The process that wrote the beat is there.
+    Running,
+    /// The process that wrote the beat is gone, or its id belongs to another
+    /// process now.
+    NotRunning,
+    /// The process could not be read, so nothing is known.
+    Unknown,
+}
+
+/// The record that a daemon started, and when it last finished a round.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DaemonBeat {
+    holder: Owner,
+    started_at: Timestamp,
+    beat_at: Timestamp,
+}
+
+impl DaemonBeat {
+    /// The beat of a daemon that starts now: its last round is the start.
+    pub fn start(name: OwnerName, process: ProcessIdentity, now: Timestamp) -> Self {
+        Self {
+            holder: Owner::new(name, Evidence::process(process)),
+            started_at: now,
+            beat_at: now,
+        }
+    }
+
+    /// Puts a beat together from its stored parts, for
+    /// [`restore`](super::restore), which has checked them.
+    #[cfg(any(feature = "infra", test))]
+    pub(in crate::domain) fn from_parts(
+        holder: Owner,
+        started_at: Timestamp,
+        beat_at: Timestamp,
+    ) -> Self {
+        Self {
+            holder,
+            started_at,
+            beat_at,
+        }
+    }
+
+    /// The beat after a round that finished at `now`. The time never moves
+    /// backwards: a clock that stepped back leaves the last round where it
+    /// was.
+    #[must_use]
+    pub fn round(self, now: Timestamp) -> Self {
+        Self {
+            beat_at: self.beat_at.max(now),
+            ..self
+        }
+    }
+
+    /// The daemon as an owner: its name and the process that proves it runs.
+    pub fn holder(&self) -> &Owner {
+        &self.holder
+    }
+
+    /// The process of the daemon.
+    pub fn process(&self) -> Option<ProcessIdentity> {
+        self.holder.evidence().identities().next().copied()
+    }
+
+    /// When the daemon started.
+    pub fn started_at(&self) -> Timestamp {
+        self.started_at
+    }
+
+    /// When the daemon last finished a round; the start time before the first.
+    pub fn beat_at(&self) -> Timestamp {
+        self.beat_at
+    }
+
+    /// Whether the daemon is running, from what was observed of its process.
+    pub fn state(&self, observations: &HashMap<ProcessIdentity, OwnerObservation>) -> DaemonState {
+        match self.holder.assess(observations) {
+            OwnerState::Alive => DaemonState::Running,
+            OwnerState::Gone | OwnerState::Replaced => DaemonState::NotRunning,
+            OwnerState::Unknown => DaemonState::Unknown,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::testkit::{at, name, pid};
+
+    fn beat() -> DaemonBeat {
+        DaemonBeat::start(name("lanectl-daemon"), pid(7, 10), at(100))
+    }
+
+    fn seen(observation: OwnerObservation) -> HashMap<ProcessIdentity, OwnerObservation> {
+        HashMap::from([(pid(7, 10), observation)])
+    }
+
+    #[test]
+    fn every_watch_event_reports_its_time() {
+        assert_eq!(WatchEvent::DaemonStarted { at: at(1) }.at(), at(1));
+        assert_eq!(WatchEvent::DaemonStopped { at: at(2) }.at(), at(2));
+    }
+
+    #[test]
+    fn a_new_beat_names_its_process_and_has_its_start_as_the_last_round() {
+        let beat = beat();
+        assert_eq!(beat.holder().name().as_str(), "lanectl-daemon");
+        assert_eq!(beat.process(), Some(pid(7, 10)));
+        assert_eq!(beat.started_at(), at(100));
+        assert_eq!(beat.beat_at(), at(100));
+    }
+
+    #[test]
+    fn a_round_moves_the_last_round_and_not_the_start() {
+        let beat = beat().round(at(160));
+        assert_eq!(beat.started_at(), at(100));
+        assert_eq!(beat.beat_at(), at(160));
+    }
+
+    #[test]
+    fn a_clock_that_stepped_back_leaves_the_last_round_where_it_was() {
+        let beat = beat().round(at(160)).round(at(120));
+        assert_eq!(beat.beat_at(), at(160));
+    }
+
+    #[test]
+    fn the_daemon_is_running_while_its_process_is_there_with_its_start_time() {
+        let present = OwnerObservation::Present { started_at: at(10) };
+        assert_eq!(beat().state(&seen(present)), DaemonState::Running);
+    }
+
+    #[test]
+    fn the_daemon_is_not_running_when_its_process_is_absent_or_replaced() {
+        let replaced = OwnerObservation::Present { started_at: at(99) };
+        assert_eq!(
+            beat().state(&seen(OwnerObservation::Absent)),
+            DaemonState::NotRunning
+        );
+        assert_eq!(beat().state(&seen(replaced)), DaemonState::NotRunning);
+    }
+
+    #[test]
+    fn a_process_that_could_not_be_read_or_was_not_looked_at_is_unknown() {
+        assert_eq!(
+            beat().state(&seen(OwnerObservation::Unreadable)),
+            DaemonState::Unknown
+        );
+        assert_eq!(beat().state(&HashMap::new()), DaemonState::Unknown);
+    }
+
+    #[test]
+    fn the_state_is_the_answer_of_assess_on_the_holder() {
+        let cases = [
+            OwnerObservation::Present { started_at: at(10) },
+            OwnerObservation::Present { started_at: at(99) },
+            OwnerObservation::Absent,
+            OwnerObservation::Unreadable,
+            OwnerObservation::NotObserved,
+        ];
+        for observation in cases {
+            let map = seen(observation);
+            let expected = match beat().holder().assess(&map) {
+                OwnerState::Alive => DaemonState::Running,
+                OwnerState::Gone | OwnerState::Replaced => DaemonState::NotRunning,
+                OwnerState::Unknown => DaemonState::Unknown,
+            };
+            assert_eq!(beat().state(&map), expected, "{observation:?}");
+        }
+    }
+}

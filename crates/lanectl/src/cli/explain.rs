@@ -13,13 +13,15 @@
 //! - A cause is printed with its whole chain, from the failure down to its root.
 //! - A result that went as asked says nothing.
 
-use lanectl::app::{AcquireReport, RunReport, Untracked, WaitEnd, WaiterGone, signal_name};
+use lanectl::app::{
+    AcquireReport, DaemonEnd, RunReport, Untracked, WaitEnd, WaiterGone, signal_name,
+};
 use lanectl::domain::job::WaiterExpiry;
 use lanectl::domain::lease::LeaseEnd;
 use lanectl::domain::queue::{HeartbeatDecision, ReleaseDecision};
 
 use super::error::chain;
-use super::exit::CliOutcome;
+use super::exit::{CliOutcome, DaemonOutcome};
 use super::text::{lease_expiry_text, wait_reason_text};
 
 /// The lines for stderr, each ending with a newline; empty when there is
@@ -30,6 +32,7 @@ pub fn stderr_text(outcome: &CliOutcome) -> String {
         CliOutcome::Acquire(report) => acquire_message(report),
         CliOutcome::Release(decision) => release_message(decision),
         CliOutcome::Heartbeat(decision) => heartbeat_message(decision),
+        CliOutcome::Daemon(outcome) => daemon_message(outcome),
         CliOutcome::Help(_) | CliOutcome::Status(_) | CliOutcome::ConfigShow(_) => None,
     };
     message.map_or_else(String::new, |text| format!("lanectl: {text}\n"))
@@ -84,6 +87,16 @@ fn heartbeat_message(decision: &HeartbeatDecision) -> Option<String> {
             Some(format!("the lease is over: {}", lease_end_text(*end)))
         }
         HeartbeatDecision::NotFound => Some("no such lease".to_owned()),
+    }
+}
+
+fn daemon_message(outcome: &DaemonOutcome) -> Option<String> {
+    match outcome {
+        DaemonOutcome::Ended(DaemonEnd::Finished) => None,
+        DaemonOutcome::AlreadyRunning { state_dir } => Some(format!(
+            "a daemon is already running for {}",
+            state_dir.display()
+        )),
     }
 }
 

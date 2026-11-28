@@ -6,7 +6,9 @@
 //!   release     "released <id>" or "already released"
 //!   heartbeat   "renewed <id>"
 //!   status      each lane with its leases, the leases the next command reclaims,
-//!               and the line of waiting jobs with where each stands
+//!               and the line of waiting jobs with where each stands; the last
+//!               line says whether the daemon runs
+//!   daemon      nothing: it runs until a signal and has no result to print
 //!   config show one `key = value` per line, with `(origin)` after it if asked
 //! ```
 //!
@@ -24,7 +26,7 @@ use std::fmt::Write as _;
 
 use lanectl::app::settings::ConfigValue;
 use lanectl::app::{
-    AcquireReport, ConfigLine, ExpiringLease, LaneStatus, StatusReport, WaitingEntry,
+    AcquireReport, ConfigLine, DaemonStatus, ExpiringLease, LaneStatus, StatusReport, WaitingEntry,
 };
 use lanectl::domain::job::{JobState, Work, WorkKind};
 use lanectl::domain::lane::LaneKind;
@@ -52,6 +54,7 @@ pub fn stdout_text(outcome: &CliOutcome) -> String {
         }
         CliOutcome::Heartbeat(_) => String::new(),
         CliOutcome::Status(report) => status_text(report),
+        CliOutcome::Daemon(_) => String::new(),
         CliOutcome::ConfigShow(lines) => config_text(lines),
     }
 }
@@ -107,7 +110,28 @@ fn status_text(report: &StatusReport) -> String {
             waiting_text(&mut text, index + 1, entry);
         }
     }
+    let _ = writeln!(text, "{}", daemon_text(&report.daemon));
     text
+}
+
+/// The one line about the daemon that ends the text of `status`.
+fn daemon_text(daemon: &DaemonStatus) -> String {
+    match daemon {
+        DaemonStatus::NeverRan => "daemon: never started".to_owned(),
+        DaemonStatus::Running { beat } => {
+            let pid = beat
+                .process()
+                .map_or_else(String::new, |process| format!(" (pid {})", process.pid()));
+            format!("daemon: running{pid}, last round {}", utc(beat.beat_at()))
+        }
+        DaemonStatus::NotRunning { beat } => {
+            format!("daemon: not running (last round {})", utc(beat.beat_at()))
+        }
+        DaemonStatus::Unknown { beat } => format!(
+            "daemon: unknown (its process could not be read; last round {})",
+            utc(beat.beat_at())
+        ),
+    }
 }
 
 fn lane_text(text: &mut String, lane: &LaneStatus) {
@@ -307,7 +331,8 @@ mod tests {
              \x20 {lease}  alpha  build  manual  since 1970-01-01T00:00:01Z, last heartbeat 1970-01-01T00:00:01Z\n\
              waiting\n\
              \x20 1. {job}  beta  build  priority 3  manual: testing, queued 1970-01-01T00:00:05Z\n\
-             \x20    every slot is held (by alpha); 0 ahead\n",
+             \x20    every slot is held (by alpha); 0 ahead\n\
+             daemon: never started\n",
             lease = lease.id(),
             job = job.id(),
         );

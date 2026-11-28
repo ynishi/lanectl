@@ -12,8 +12,11 @@
 //!
 //! Every use case that writes starts with these steps, and the polling write of
 //! a waiting job repeats them, so a slot whose owner died is free for the next
-//! caller without a daemon. [`App::status`](super::App::status) runs the same
-//! steps and the same `Queue::reap`, and writes nothing.
+//! caller. The daemon's round runs them too, so the slot is free without any
+//! caller. [`App::status`](super::App::status) runs the same steps and the same
+//! `Queue::reap`, and writes nothing; it also reads the daemon's beat in step 1
+//! and has its process observed in step 2, because a process is never looked at
+//! inside a transaction.
 //!
 //! # Invariants
 //!
@@ -39,6 +42,7 @@ use crate::domain::lease::Lease;
 use crate::domain::owner::{OwnerObservation, ProcessIdentity};
 use crate::domain::queue::{Queue, ReapTiming, Reaped};
 use crate::domain::time::Timestamp;
+use crate::domain::watch::{DaemonBeat, DaemonState};
 
 /// The job and the lease a use case asks the queue about by id.
 #[derive(Debug, Clone, Copy, Default)]
@@ -140,22 +144,52 @@ impl Reclaim {
     }
 }
 
+impl Reclaim {
+    /// Whether the daemon of `beat` is running, by the processes observed in
+    /// steps 1 and 2. The beat's process is observed there only when the
+    /// caller asked for it ([`App::reclaimed_with_beat`]); otherwise it counts
+    /// as not observed, which is [`DaemonState::Unknown`].
+    pub(super) fn daemon_state(&self, beat: &DaemonBeat) -> DaemonState {
+        beat.state(&self.observations)
+    }
+}
+
 impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W> App<S, C, I, P, R, G, W> {
     /// Steps 1 and 2: reads the processes that matter and observes them.
     pub(super) async fn reclaimed(&self) -> Result<Reclaim, StoreError> {
+        Ok(self.observed(false).await?.0)
+    }
+
+    /// Steps 1 and 2 as [`App::reclaimed`], and the daemon's beat read in the
+    /// same transaction, its process observed together with the others.
+    pub(super) async fn reclaimed_with_beat(
+        &self,
+    ) -> Result<(Reclaim, Option<DaemonBeat>), StoreError> {
+        self.observed(true).await
+    }
+
+    async fn observed(&self, with_beat: bool) -> Result<(Reclaim, Option<DaemonBeat>), StoreError> {
         let lanes = self.settings.lanes().to_vec();
         let for_read = lanes.clone();
-        let owners = self
+        let (mut owners, beat) = self
             .ports
             .store
-            .read(move |tx| Ok(load_queue(tx, for_read, Scope::default())?.owners_to_observe()))
+            .read(move |tx| {
+                let owners = load_queue(tx, for_read, Scope::default())?.owners_to_observe();
+                let beat = if with_beat { tx.daemon_beat()? } else { None };
+                Ok((owners, beat))
+            })
             .await?;
+        if let Some(beat) = &beat {
+            owners.extend(beat.holder().evidence().identities().copied());
+        }
         let observations = self.ports.processes.observe(&owners).await;
-        Ok(Reclaim {
+        let reclaim = Reclaim {
             lanes,
             timing: self.settings.timing().reap_timing(),
             observations,
             now: self.ports.clock.now(),
-        })
+        };
+        Ok((reclaim, beat))
     }
 }

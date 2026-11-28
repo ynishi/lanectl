@@ -5,12 +5,19 @@
 //!       ── Settings::layered(file, env, the command line's layer)
 //!       ── config show? ──────────────────────────────────────> ConfigShow
 //!       ── assemble ── App::new ── one use case ── driver.shutdown ──> CliOutcome
+//!
+//!   daemon:  assemble ── instance lock of the state dir ──┬─ held by another ──> AlreadyRunning
+//!                                                         └─ taken ── App::daemon ── lock dropped ──> Ended
 //! ```
 //!
 //! # Invariants
 //!
 //! - Which adapter answers which port is `assemble`'s decision; nothing here
 //!   names an adapter.
+//! - `daemon` takes the instance lock of the state directory before the use
+//!   case and keeps it until the use case has returned. The lock alone decides
+//!   whether this daemon may run; a daemon that finds it held says so and
+//!   exits 0.
 //! - `config show` reads only the layers, so it neither creates the state
 //!   directory nor opens the store.
 //! - The store's thread is shut down after the use case, whatever its result.
@@ -21,16 +28,19 @@
 //!
 //! Every failure is a [`CliError`]; see there for what each means.
 
+use std::path::Path;
+
 use lanectl::app::ports::{
     Clock, IdSource, ProcessTable, Runner, Signals, Store, WorkspaceInspector,
 };
 use lanectl::app::settings::{Settings, SourcedSettings};
 use lanectl::app::{App, config_show};
-use lanectl::infra::{Assembled, Environment, Locations, assemble, read_layers};
+use lanectl::infra::instance_lock;
+use lanectl::infra::{Assembled, Environment, InstanceLockError, Locations, assemble, read_layers};
 
 use super::args::{Cli, Command, ConfigCommand};
 use super::error::CliError;
-use super::exit::CliOutcome;
+use super::exit::{CliOutcome, DaemonOutcome};
 
 /// Runs the command `cli` asks for.
 ///
@@ -46,7 +56,7 @@ pub async fn execute(cli: Cli, env: Environment) -> Result<CliOutcome, CliError>
     }
     let Assembled { ports, driver } = assemble(sourced.settings(), &locations).await?;
     let app = App::new(ports, sourced.settings().clone());
-    let result = dispatch(&app, &sourced, cli.command).await;
+    let result = dispatch(&app, &sourced, &locations, cli.command).await;
     drop(app);
     if let Err(error) = driver.shutdown().await {
         tracing::warn!("the store could not be closed cleanly: {error}");
@@ -60,9 +70,36 @@ fn show_config(sourced: &SourcedSettings, action: ConfigCommand) -> CliOutcome {
     }
 }
 
+/// Runs the daemon while holding the lock of the state directory. A lock that
+/// another daemon holds is an outcome, not a failure: nothing is started.
+async fn run_daemon<S, C, I, P, R, G, W>(
+    app: &App<S, C, I, P, R, G, W>,
+    state_dir: &Path,
+) -> Result<DaemonOutcome, CliError>
+where
+    S: Store,
+    C: Clock,
+    P: ProcessTable,
+    G: Signals,
+{
+    let lock = match instance_lock::acquire(state_dir).await {
+        Ok(lock) => lock,
+        Err(InstanceLockError::AlreadyRunning { .. }) => {
+            return Ok(DaemonOutcome::AlreadyRunning {
+                state_dir: state_dir.to_path_buf(),
+            });
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let ended = app.daemon().await;
+    drop(lock);
+    Ok(DaemonOutcome::Ended(ended?))
+}
+
 async fn dispatch<S, C, I, P, R, G, W>(
     app: &App<S, C, I, P, R, G, W>,
     sourced: &SourcedSettings,
+    locations: &Locations,
     command: Command,
 ) -> Result<CliOutcome, CliError>
 where
@@ -83,6 +120,7 @@ where
         Command::Release(args) => CliOutcome::Release(app.release(args.lease, args.result).await?),
         Command::Heartbeat(args) => CliOutcome::Heartbeat(app.heartbeat(args.lease).await?),
         Command::Status => CliOutcome::Status(app.status().await?),
+        Command::Daemon => CliOutcome::Daemon(run_daemon(app, &locations.state_dir).await?),
         Command::Config { action } => show_config(sourced, action),
     })
 }

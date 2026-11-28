@@ -19,10 +19,17 @@
 //!   named and lanectl cannot check is refused.
 //! - [`ReleaseError`], [`HeartbeatError`] and [`StatusError`] carry the store's
 //!   failure.
+//! - [`DaemonError::OwnProcessUnreadable`] means the daemon could not read the
+//!   process it runs as, and a daemon that cannot name itself cannot be told
+//!   from a dead one; nothing was written. [`DaemonError::Store`] comes from
+//!   the write that records the start or the stop. A round that fails while
+//!   the daemon runs is a warning, not an error: the daemon goes on and tries
+//!   again at the next tick.
 
 use thiserror::Error;
 
 use super::ports::{IdentifyError, RunnerError, StoreError, WorkspaceError};
+use crate::domain::ids::InvalidName;
 use crate::domain::recipe::ResolveError;
 
 /// Why `run` failed.
@@ -79,6 +86,20 @@ pub enum HeartbeatError {
 #[derive(Debug, Error)]
 pub enum StatusError {
     /// The store failed.
+    #[error("the store failed")]
+    Store(#[from] StoreError),
+}
+
+/// Why `daemon` failed.
+#[derive(Debug, Error)]
+pub enum DaemonError {
+    /// The process the daemon runs as could not be read.
+    #[error("the process the daemon runs as could not be read")]
+    OwnProcessUnreadable,
+    /// The name the daemon records itself under was refused by the domain.
+    #[error("the daemon's name was refused")]
+    Name(#[from] InvalidName),
+    /// The store failed when the start or the stop was recorded.
     #[error("the store failed")]
     Store(#[from] StoreError),
 }

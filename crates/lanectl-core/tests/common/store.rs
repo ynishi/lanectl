@@ -1,4 +1,5 @@
 //! A store that keeps domain values in memory, with failures a test can plant.
+//! Besides jobs, leases and events it keeps the daemon's watch events and beat.
 //!
 //! A write works on a copy of the data and keeps it only when the closure
 //! returns `Ok`, as a transaction does. A failure can be planted for the nth
@@ -18,12 +19,15 @@ use lanectl_core::domain::lease::Lease;
 use lanectl_core::domain::owner::{OwnerObservation, ProcessIdentity};
 use lanectl_core::domain::queue::{Queue, ReapTiming};
 use lanectl_core::domain::time::{Span, Timestamp};
+use lanectl_core::domain::watch::{DaemonBeat, WatchEvent};
 
 #[derive(Clone, Default)]
 struct Data {
     jobs: BTreeMap<JobId, Job>,
     leases: BTreeMap<LeaseId, Lease>,
     events: Vec<Event>,
+    watch_events: Vec<WatchEvent>,
+    beat: Option<DaemonBeat>,
 }
 
 /// How a planted failure looks to the caller.
@@ -126,6 +130,20 @@ impl StoreTx for Tx {
         self.data.events.push(event.clone());
         Ok(())
     }
+
+    fn append_watch_event(&mut self, event: &WatchEvent) -> Result<(), StoreError> {
+        self.data.watch_events.push(*event);
+        Ok(())
+    }
+
+    fn put_daemon_beat(&mut self, beat: &DaemonBeat) -> Result<(), StoreError> {
+        self.data.beat = Some(beat.clone());
+        Ok(())
+    }
+
+    fn daemon_beat(&self) -> Result<Option<DaemonBeat>, StoreError> {
+        Ok(self.data.beat.clone())
+    }
 }
 
 impl MemoryStore {
@@ -179,6 +197,16 @@ impl MemoryStore {
     /// Every event, in the order it was appended.
     pub fn events(&self) -> Vec<Event> {
         self.state().data.events.clone()
+    }
+
+    /// Every watch event of the daemon, in the order it was appended.
+    pub fn watch_events(&self) -> Vec<WatchEvent> {
+        self.state().data.watch_events.clone()
+    }
+
+    /// The daemon's beat, or `None` when no daemon wrote one.
+    pub fn daemon_beat(&self) -> Option<DaemonBeat> {
+        self.state().data.beat.clone()
     }
 
     /// The job with this id.

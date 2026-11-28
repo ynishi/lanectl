@@ -9,6 +9,7 @@
 //!   release    0 released, already released | 1 expired, not releasable, not found
 //!   heartbeat  0 renewed | 1 ended, not found
 //!   status, config show, --help, --version    0
+//!   daemon     0 it ended on a signal | 0 another daemon already runs for the state directory
 //!   any failure of lanectl itself             125
 //! ```
 //!
@@ -26,9 +27,14 @@
 //! - The mapping reads the variants of the use cases' results and decides
 //!   nothing about slots or leases: whether a slot could be given or a lease
 //!   released was decided by the domain.
+//! - A second `daemon` for a state directory is not a failure: it exits 0, so a
+//!   service manager that restarts a process that failed does not start it
+//!   again in a loop.
+
+use std::path::PathBuf;
 
 use lanectl::app::ConfigLine;
-use lanectl::app::{AcquireReport, RunReport, StatusReport, WaitEnd, signal_number};
+use lanectl::app::{AcquireReport, DaemonEnd, RunReport, StatusReport, WaitEnd, signal_number};
 use lanectl::domain::job::{ChildExit, SpawnFailure};
 use lanectl::domain::queue::{HeartbeatDecision, ReleaseDecision};
 
@@ -51,6 +57,19 @@ pub const EXIT_NOT_FOUND: u8 = 127;
 /// Added to a signal number for a process that a signal ended.
 pub const EXIT_SIGNAL_BASE: u8 = 128;
 
+/// How `daemon` ended when lanectl itself did not fail.
+#[derive(Debug)]
+pub enum DaemonOutcome {
+    /// The daemon ran and ended this way.
+    Ended(DaemonEnd),
+    /// Another daemon holds the lock of this state directory, so this one did
+    /// not start.
+    AlreadyRunning {
+        /// The state directory the lock is in.
+        state_dir: PathBuf,
+    },
+}
+
 /// What a command produced when lanectl itself did not fail.
 #[derive(Debug)]
 #[expect(
@@ -70,6 +89,8 @@ pub enum CliOutcome {
     Heartbeat(HeartbeatDecision),
     /// What `status` found.
     Status(StatusReport),
+    /// How `daemon` ended.
+    Daemon(DaemonOutcome),
     /// The effective settings.
     ConfigShow(Vec<ConfigLine>),
 }
@@ -82,7 +103,12 @@ pub fn exit_code(result: &Result<CliOutcome, CliError>) -> u8 {
         Ok(CliOutcome::Acquire(report)) => acquire_code(report),
         Ok(CliOutcome::Release(decision)) => release_code(decision),
         Ok(CliOutcome::Heartbeat(decision)) => heartbeat_code(decision),
-        Ok(CliOutcome::Help(_) | CliOutcome::Status(_) | CliOutcome::ConfigShow(_)) => EXIT_OK,
+        Ok(
+            CliOutcome::Help(_)
+            | CliOutcome::Status(_)
+            | CliOutcome::Daemon(_)
+            | CliOutcome::ConfigShow(_),
+        ) => EXIT_OK,
     }
 }
 

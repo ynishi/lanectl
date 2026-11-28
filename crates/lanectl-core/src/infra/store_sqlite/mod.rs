@@ -16,6 +16,7 @@
 //!   StoreDriver::shutdown(): Shutdown message ──> thread closes the connection ──> join
 //!
 //!   SQLite: jobs (current state)  leases (current state)  events (append only)
+//!           watch_events (append only)  daemon_beat (one row)
 //! ```
 //!
 //! # The tables
@@ -24,11 +25,15 @@
 //! with `rusqlite_migration` every time the store opens. `jobs` and `leases`
 //! hold the current state of each record, one row per id, replaced as the
 //! domain's transitions return new values. `events` is appended to and never
-//! changed: triggers refuse an update or a delete.
+//! changed: triggers refuse an update or a delete. The daemon's own life is two
+//! more tables, added by the second migration: `watch_events` is appended to
+//! and never changed, like `events` but about no job, and `daemon_beat` holds
+//! one row, the daemon that last started, replaced at each of its rounds.
 //!
 //! Values with structure are one JSON column each, written from DTOs of this
 //! module (`codes`): an owner's evidence (`owner_evidence`,
-//! `holder_evidence`: heartbeat only, or the list of processes), a job's work
+//! `holder_evidence` of a lease and of the beat: heartbeat only, or the list of
+//! processes), a job's work
 //! (`work`: the command line, or what a manual hold is for) and how a job
 //! ended (`job_end`, and `detail` of a `job_finished` event). They are not
 //! child tables because no query looks inside them: they are read and written
@@ -70,6 +75,7 @@
 //!   thread panicked. Written data is not lost: SQLite's WAL recovers it on
 //!   the next open.
 
+mod beat_row;
 #[macro_use]
 mod codes;
 mod event_row;
@@ -78,15 +84,20 @@ mod lease_row;
 mod open_lock;
 mod thread;
 mod tx;
+mod watch_row;
 
 #[cfg(test)]
 mod concurrency_tests;
 #[cfg(test)]
 mod open_tests;
 #[cfg(test)]
+mod schema_tests;
+#[cfg(test)]
 mod test_fixtures;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod watch_tests;
 
 use std::future::Future;
 use std::path::Path;

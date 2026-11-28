@@ -38,7 +38,7 @@ infra = [
 [dependencies]
 uuid.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["sync"] }
 tracing.workspace = true
 rusqlite = { workspace = true, optional = true }
 rusqlite_migration = { workspace = true, optional = true }

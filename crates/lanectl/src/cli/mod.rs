@@ -11,7 +11,7 @@
 //!                                                        └─ exit::exit_code ─> the process's exit code
 //!
 //!   args     the clap definition: the one description of the commands
-//!   commands settings layers, `assemble`, one use case, shutdown
+//!   commands settings layers, `assemble`, one use case, shutdown (`daemon` also takes the instance lock)
 //!   exit     CliOutcome and `exit_code`
 //!   dto      the shape of `--json`
 //!   text     the text of stdout
@@ -43,6 +43,8 @@ mod explain;
 mod output;
 mod text;
 
+#[cfg(test)]
+mod daemon_tests;
 #[cfg(test)]
 mod testkit;
 

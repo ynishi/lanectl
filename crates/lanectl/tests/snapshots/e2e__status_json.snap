@@ -3,6 +3,9 @@ source: crates/lanectl/tests/e2e.rs
 expression: redact(&pretty)
 ---
 {
+  "daemon": {
+    "state": "never_ran"
+  },
   "expiring": [],
   "lanes": [
     {

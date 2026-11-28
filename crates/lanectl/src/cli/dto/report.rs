@@ -10,6 +10,7 @@ use lanectl::domain::lease::ActiveLease;
 use lanectl::domain::queue::Placement;
 use serde::Serialize;
 
+use super::daemon::DaemonStateDto;
 use super::{LeaseExpiryDto, WaitReasonDto};
 use crate::cli::text::lane_kind;
 
@@ -191,6 +192,7 @@ pub(super) enum StatusDto {
         lanes: Vec<LaneDto>,
         expiring: Vec<ExpiringDto>,
         waiting: Vec<WaitingDto>,
+        daemon: DaemonStateDto,
     },
 }
 
@@ -200,6 +202,7 @@ impl From<&StatusReport> for StatusDto {
             lanes: report.lanes.iter().map(LaneDto::from).collect(),
             expiring: report.expiring.iter().map(ExpiringDto::from).collect(),
             waiting: report.waiting.iter().map(WaitingDto::from).collect(),
+            daemon: (&report.daemon).into(),
         }
     }
 }
@@ -291,6 +294,7 @@ mod tests {
                 }],
                 "expiring": [],
                 "waiting": [],
+                "daemon": {"state": "never_ran"},
             })
         );
     }
@@ -327,6 +331,7 @@ mod tests {
                         "reason": {"kind": "behind_others"},
                     },
                 }],
+                "daemon": {"state": "never_ran"},
             })
         );
     }

@@ -1,7 +1,8 @@
-//! Rebuilding a job or a lease from what a store kept.
+//! Rebuilding a job, a lease or the daemon's beat from what a store kept.
 //!
 //! A store keeps flat fields. This module is the one way back from them to a
-//! [`Job`](super::job::Job) or a [`Lease`](super::lease::Lease), and it refuses
+//! [`Job`](super::job::Job), a [`Lease`](super::lease::Lease) or a
+//! [`DaemonBeat`](super::watch::DaemonBeat), and it refuses
 //! a combination of fields that no sequence of transitions could have produced.
 //! Every other way to make a job or a lease is a transition of the
 //! [`Queue`](super::queue::Queue), which changes a job and its lease together;
@@ -16,8 +17,9 @@
 //!                                                                end does not fit the work
 //! ```
 //!
-//! The checks for a job are in `stored_job` and those for a lease in
-//! `stored_lease`; both report through [`RestoreError`].
+//! The checks for a job are in `stored_job`, those for a lease in
+//! `stored_lease` and those for the beat in `stored_beat`; all report through
+//! [`RestoreError`].
 //!
 //! # Invariants
 //!
@@ -36,6 +38,8 @@
 //! field so the store adapter can report which row is wrong.
 
 #[cfg(any(feature = "infra", test))]
+mod stored_beat;
+#[cfg(any(feature = "infra", test))]
 mod stored_job;
 #[cfg(any(feature = "infra", test))]
 mod stored_lease;
@@ -45,6 +49,8 @@ use thiserror::Error;
 use super::ids::{JobId, LeaseId};
 use super::job::WorkKind;
 
+#[cfg(feature = "infra")]
+pub(crate) use stored_beat::{BeatRecord, beat};
 #[cfg(feature = "infra")]
 pub(crate) use stored_job::{JobRecord, JobStatus, job};
 #[cfg(feature = "infra")]

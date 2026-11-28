@@ -47,7 +47,10 @@ use crate::app::ports::{StoreError, StoreTx};
 
 /// The schema, one file per step, applied in order on every open.
 fn migrations() -> Migrations<'static> {
-    Migrations::new(vec![M::up(include_str!("migrations/0001_initial.sql"))])
+    Migrations::new(vec![
+        M::up(include_str!("migrations/0001_initial.sql")),
+        M::up(include_str!("migrations/0002_watch.sql")),
+    ])
 }
 
 /// The longest busy timeout SQLite takes (`i32::MAX` milliseconds).

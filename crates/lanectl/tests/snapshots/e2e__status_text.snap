@@ -7,3 +7,4 @@ lane local (local) capacity: build 1
 waiting
   1. [id2]  beta  build  priority 5  manual: queued work, queued [time]
      every slot is held (by alpha); 0 ahead
+daemon: never started

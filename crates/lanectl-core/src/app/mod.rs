@@ -18,7 +18,9 @@
 //!
 //! The daemon reads the same store on two cadences: a short one for the guard
 //! (process table against leases), and a long one for lease liveness, resource
-//! probes and artifact cleanup.
+//! probes and artifact cleanup. The long one is [`App::daemon`]: at every
+//! `timing.daemon_tick` it frees the slots of holders that are gone, with the
+//! same reclaim a command runs.
 //!
 //! # Use cases
 //!
@@ -30,7 +32,8 @@
 //!   acquire    take a slot for work the caller runs itself               ──> AcquireReport
 //!   release    give back a manual lease                                  ──> ReleaseDecision
 //!   heartbeat  say that the holder of a lease is alive                   ──> HeartbeatDecision
-//!   status     lanes, leases about to be reclaimed, the line             ──> StatusReport
+//!   status     lanes, leases about to be reclaimed, the line, the daemon ──> StatusReport
+//!   daemon     run until a signal; free the slots of holders that are gone ──> DaemonEnd
 //!   config_show  the effective settings and their layers                 ──> [ConfigLine]
 //!
 //!   shared:    reclaim (read ─> observe ─> write)      waiting (enter the line, poll, stop)
@@ -47,20 +50,23 @@
 //!   with the same [`Queue::reap`](crate::domain::queue::Queue::reap) that
 //!   `status` shows.
 //! - Time, ids, processes, signals and sleeping come only from ports.
-//!   `tokio::select!` is the one piece of the runtime used here.
+//!   `tokio::select!`, `tokio::join!` and the channels of `tokio::sync`
+//!   (`watch`, `mpsc`) are the pieces of the runtime used here; no task is
+//!   spawned.
 //! - The result of the work is an `Ok` report; an `Err` is lanectl's own
 //!   failure ([`RunError`] and the other errors).
 //!
 //! # Errors
 //!
 //! One enum per use case ([`RunError`], [`AcquireError`], [`ReleaseError`],
-//! [`HeartbeatError`], [`StatusError`]), keeping the failure of the port or the
+//! [`HeartbeatError`], [`StatusError`], [`DaemonError`]), keeping the failure of the port or the
 //! domain value that caused it as its source. A warning that a store failure did
 //! not stop a command is logged through `tracing`, never swallowed.
 
 mod acquire;
 mod config_show;
 mod context;
+mod daemon;
 mod error;
 mod heartbeat;
 mod own;
@@ -79,9 +85,10 @@ mod waiting;
 pub use acquire::{AcquireHolder, AcquireRequest, WaitMode};
 pub use config_show::{ConfigLine, config_show};
 pub use context::{App, Ports};
-pub use error::{AcquireError, HeartbeatError, ReleaseError, RunError, StatusError};
+pub use daemon::DaemonEnd;
+pub use error::{AcquireError, DaemonError, HeartbeatError, ReleaseError, RunError, StatusError};
 pub use report::{AcquireReport, RunReport, Untracked, WaitEnd, WaiterGone};
 pub use run::RunRequest;
 pub use settings::{Layer, Settings, SourcedSettings};
 pub use signal_number::{signal_name, signal_number};
-pub use status::{ExpiringLease, LaneStatus, StatusReport, WaitingEntry};
+pub use status::{DaemonStatus, ExpiringLease, LaneStatus, StatusReport, WaitingEntry};

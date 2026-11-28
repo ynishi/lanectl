@@ -42,11 +42,13 @@ pub enum TimingKey {
     SignalGrace,
     /// See [`Timing::store_busy_timeout`].
     StoreBusyTimeout,
+    /// See [`Timing::daemon_tick`].
+    DaemonTick,
 }
 
 impl TimingKey {
     /// Every timing key, in the order of the fields of [`Timing`].
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::HeartbeatInterval,
         Self::HeartbeatWithin,
         Self::PollInterval,
@@ -54,6 +56,7 @@ impl TimingKey {
         Self::WaitTimeout,
         Self::SignalGrace,
         Self::StoreBusyTimeout,
+        Self::DaemonTick,
     ];
 
     /// The key as the user sees it, such as `timing.heartbeat_interval`.
@@ -66,6 +69,7 @@ impl TimingKey {
             Self::WaitTimeout => "timing.wait_timeout",
             Self::SignalGrace => "timing.signal_grace",
             Self::StoreBusyTimeout => "timing.store_busy_timeout",
+            Self::DaemonTick => "timing.daemon_tick",
         }
     }
 
@@ -79,6 +83,7 @@ impl TimingKey {
             Self::WaitTimeout => timing.wait_timeout,
             Self::SignalGrace => timing.signal_grace,
             Self::StoreBusyTimeout => timing.store_busy_timeout,
+            Self::DaemonTick => timing.daemon_tick,
         }
     }
 
@@ -92,6 +97,7 @@ impl TimingKey {
             Self::WaitTimeout => &mut timing.wait_timeout,
             Self::SignalGrace => &mut timing.signal_grace,
             Self::StoreBusyTimeout => &mut timing.store_busy_timeout,
+            Self::DaemonTick => &mut timing.daemon_tick,
         }
     }
 
@@ -105,6 +111,7 @@ impl TimingKey {
             Self::WaitTimeout => timing.wait_timeout,
             Self::SignalGrace => timing.signal_grace,
             Self::StoreBusyTimeout => timing.store_busy_timeout,
+            Self::DaemonTick => timing.daemon_tick,
         }
     }
 
@@ -118,6 +125,7 @@ impl TimingKey {
             Self::WaitTimeout => &mut timing.wait_timeout,
             Self::SignalGrace => &mut timing.signal_grace,
             Self::StoreBusyTimeout => &mut timing.store_busy_timeout,
+            Self::DaemonTick => &mut timing.daemon_tick,
         }
     }
 }

@@ -1,5 +1,5 @@
-//! The store port: the durable record of jobs, leases and events, read and
-//! written one transaction at a time.
+//! The store port: the durable record of jobs, leases, events and the
+//! daemon's own life, read and written one transaction at a time.
 //!
 //! The caller hands the store a closure and the store runs it inside one
 //! transaction, so reading, deciding with the domain and writing happen
@@ -15,6 +15,9 @@
 //! [`StoreTx`] reads, calls the queue's transitions and writes the values they
 //! return. [`StoreTx`] has no search of its own: which lease an id points at, and
 //! how a state is composed, are the domain's decisions.
+//!
+//! The daemon's life is kept beside the jobs: watch events (appended, never
+//! changed) and one beat, the record of the daemon that last started.
 //!
 //! # Invariants
 //!
@@ -50,6 +53,7 @@ use crate::domain::event::Event;
 use crate::domain::ids::{JobId, LeaseId};
 use crate::domain::job::Job;
 use crate::domain::lease::Lease;
+use crate::domain::watch::{DaemonBeat, WatchEvent};
 
 /// Why a store operation failed.
 #[derive(Debug, Error)]
@@ -137,6 +141,29 @@ pub trait StoreTx {
     ///
     /// A [`StoreError`] when the write fails.
     fn append_event(&mut self, event: &Event) -> Result<(), StoreError>;
+
+    /// Appends `event` to the record of what the daemon did. Like the events of
+    /// jobs, watch events are never changed or removed.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the write fails.
+    fn append_watch_event(&mut self, event: &WatchEvent) -> Result<(), StoreError>;
+
+    /// Stores `beat` as the one record of the daemon, replacing the one that
+    /// was there.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the write fails.
+    fn put_daemon_beat(&mut self, beat: &DaemonBeat) -> Result<(), StoreError>;
+
+    /// The daemon's beat, or `None` when no daemon ever wrote one.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the read fails.
+    fn daemon_beat(&self) -> Result<Option<DaemonBeat>, StoreError>;
 }
 
 /// A durable store that runs closures inside transactions.

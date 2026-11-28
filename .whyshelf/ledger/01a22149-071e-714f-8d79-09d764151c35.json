@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "db301a9083e80071ad0ac1688319a53285768fe3",
+      "hash": "sha256:9660cbe8086f3cf7dff40dc0e1859e4f6f5ae428c393f4201292cfc5f760aa86",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/job/stage.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "7a65c798bd917238c349613cf30d775d8f8d4495",
+      "hash": "sha256:fdf3f61ece3cf003a93ce6ebd47b1271629bc51deea9e56437a762314f5aa1bd",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/queue/ending.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "ba5c1602bc345cb2c5fb91b73083687902b59a0e",
+      "hash": "sha256:a6c3a1f5977929e3ac221554ffa18948a3c338e582ce3681238a28b0af5dfb1a",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/restore/stored_job.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "62abd6efec67e24d3bff45cbf2ddc07fc84a4bda",
+      "hash": "sha256:8a8d880b28726a4e724b5bb09d3511eedb61e6a73ca1f6367d380dc2ce8d33c3",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/infra/store_sqlite/tests.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1795854763703,
+  "expires": null,
+  "frame": [
+    {
+      "address": "5034bb4ced26e01434a440ebca4c516ff110b14b",
+      "hash": "sha256:88e2082f6767e4136a0ca30ae83107e3f048f1010e26f55e8a395f3153c8432c",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "4"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a21b0c-82da-770c-9dd6-23c889f3fd6b"
+    }
+  ],
+  "id": "01a22149-071e-714f-8d79-09d764151c35",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner read the change on 2026-11-28 and approves again: the test of the first migration now checks that its three tables are present, because a second migration adds tables; the full list of tables is checked in schema_tests.rs. What V-4 and V-6 check is unchanged.",
+  "revision": "bae0d10af68374e8876f7280764f4da95435d7f9",
+  "seen": "sha256:6652e1fd8140e65fc50dcbbb20102d49f6fbb5d06c330fc6dbfa4d9f5f935849",
+  "seen_address": "dab011a9d960af693debd79566a1bdaff80fa6e7",
+  "subject": "01a21b0c-d9e8-77bb-8318-1838e004bd0a",
+  "v": 1,
+  "verb": "approve"
+}

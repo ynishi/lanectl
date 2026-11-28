@@ -11,12 +11,15 @@
 //!   {"outcome":"ran","child":{"state":"exited","code":7}}
 //!   {"outcome":"cancelled","reason":{"kind":"timeout"}}
 //!   {"outcome":"released","lease":"<uuid>"}
-//!   {"outcome":"status","lanes":[..],"expiring":[..],"waiting":[..]}
+//!   {"outcome":"status","lanes":[..],"expiring":[..],"waiting":[..],"daemon":{"state":"never_ran"}}
+//!   {"outcome":"daemon_finished"}
+//!   {"outcome":"daemon_already_running","state_dir":".."}
 //!   {"outcome":"config","settings":[{"key":"..","value":..,"origin":".."}]}
 //!
 //!   dto.rs          to_json, and the reasons several results share
 //!   dto/results     run, acquire, release, heartbeat
 //!   dto/report      status, config show
+//!   dto/daemon      daemon, and the daemon's part of status
 //! ```
 //!
 //! # Invariants
@@ -29,6 +32,7 @@
 //!   is decided by [`exit_code`](super::exit::exit_code) and given to the
 //!   shell.
 
+mod daemon;
 mod report;
 mod results;
 
@@ -38,6 +42,7 @@ use lanectl::domain::lease::{LeaseEnd, LeaseExpiry};
 use lanectl::domain::queue::WaitReason;
 use serde::Serialize;
 
+use self::daemon::DaemonDto;
 use self::report::{ConfigDto, StatusDto};
 use self::results::{AcquireDto, HeartbeatDto, ReleaseDto, RunDto};
 use super::exit::CliOutcome;
@@ -56,6 +61,7 @@ pub fn to_json(outcome: &CliOutcome) -> Result<Option<String>, serde_json::Error
         CliOutcome::Release(decision) => serde_json::to_string(&ReleaseDto::from(decision)),
         CliOutcome::Heartbeat(decision) => serde_json::to_string(&HeartbeatDto::from(decision)),
         CliOutcome::Status(report) => serde_json::to_string(&StatusDto::from(report)),
+        CliOutcome::Daemon(outcome) => serde_json::to_string(&DaemonDto::from(outcome)),
         CliOutcome::ConfigShow(lines) => serde_json::to_string(&ConfigDto::from(lines.as_slice())),
     };
     json.map(Some)

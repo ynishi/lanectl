@@ -5,6 +5,8 @@
 //!   live_jobs / active_leases / job / lease ──SELECT──> row ──mapper──> domain value
 //!   put_job / put_lease ──mapper──> row ──INSERT OR REPLACE──>
 //!   append_event ──mapper──> row ──INSERT──> events
+//!   append_watch_event ──mapper──> row ──INSERT──> watch_events
+//!   put_daemon_beat / daemon_beat ──mapper──> the one row of daemon_beat (id 1)
 //! ```
 //!
 //! # Invariants
@@ -18,15 +20,18 @@
 
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Params};
 
+use super::beat_row::{self, BeatRow};
 use super::codes::RowError;
 use super::event_row::EventRow;
 use super::job_row::{self, JobRow};
 use super::lease_row::{self, LeaseRow};
+use super::watch_row::WatchRow;
 use crate::app::ports::{SourceError, StoreError, StoreTx};
 use crate::domain::event::Event;
 use crate::domain::ids::{JobId, LeaseId};
 use crate::domain::job::Job;
 use crate::domain::lease::Lease;
+use crate::domain::watch::{DaemonBeat, WatchEvent};
 
 /// `error` as the variant `kind`, unless SQLite reported the database busy.
 pub(super) fn classify(error: rusqlite::Error, kind: fn(SourceError) -> StoreError) -> StoreError {
@@ -190,5 +195,45 @@ impl StoreTx for SqliteTx<'_> {
             .execute(rusqlite::params![r.job_id, r.at, r.kind, r.detail])
             .map_err(query)?;
         Ok(())
+    }
+
+    fn append_watch_event(&mut self, event: &WatchEvent) -> Result<(), StoreError> {
+        let r = WatchRow::from_event(event);
+        let mut statement = self
+            .conn
+            .prepare("INSERT INTO watch_events (at, kind, detail) VALUES (?1, ?2, ?3)")
+            .map_err(query)?;
+        statement
+            .execute(rusqlite::params![r.at, r.kind, r.detail])
+            .map_err(query)?;
+        Ok(())
+    }
+
+    fn put_daemon_beat(&mut self, beat: &DaemonBeat) -> Result<(), StoreError> {
+        let r = BeatRow::from_beat(beat).map_err(unstorable)?;
+        let sql = format!(
+            "INSERT OR REPLACE INTO daemon_beat (id, {}) VALUES (1, ?1, ?2, ?3, ?4)",
+            beat_row::COLUMNS
+        );
+        let mut statement = self.conn.prepare(&sql).map_err(query)?;
+        statement
+            .execute(rusqlite::params![
+                r.holder_name,
+                r.holder_evidence,
+                r.started_at,
+                r.beat_at,
+            ])
+            .map_err(query)?;
+        Ok(())
+    }
+
+    fn daemon_beat(&self) -> Result<Option<DaemonBeat>, StoreError> {
+        let sql = format!("SELECT {} FROM daemon_beat WHERE id = 1", beat_row::COLUMNS);
+        let mut statement = self.conn.prepare(&sql).map_err(query)?;
+        let row = statement
+            .query_row([], BeatRow::from_row)
+            .optional()
+            .map_err(query)?;
+        row.map(|row| row.into_beat().map_err(corrupt)).transpose()
     }
 }

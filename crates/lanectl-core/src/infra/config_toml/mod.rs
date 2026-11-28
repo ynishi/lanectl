@@ -42,6 +42,7 @@
 //! wait_timeout = 3600
 //! signal_grace = 10
 //! store_busy_timeout = 5
+//! daemon_tick = 60
 //!
 //! [lanes.local]
 //! kind = "local"           # local | ssh | ci_runner | managed_env
@@ -72,6 +73,7 @@
 //! | `LANECTL_TIMING_WAIT_TIMEOUT` | `timing.wait_timeout` | seconds |
 //! | `LANECTL_TIMING_SIGNAL_GRACE` | `timing.signal_grace` | seconds |
 //! | `LANECTL_TIMING_STORE_BUSY_TIMEOUT` | `timing.store_busy_timeout` | seconds |
+//! | `LANECTL_TIMING_DAEMON_TICK` | `timing.daemon_tick` | seconds |
 //!
 //! Lanes and recipes have structure, so they are set in the file only. Two
 //! more variables choose places rather than settings: `LANECTL_CONFIG` (the
@@ -106,6 +108,8 @@ mod values;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod watch_tests;
 
 use std::fmt;
 use std::io;

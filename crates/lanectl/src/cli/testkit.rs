@@ -1,14 +1,15 @@
 //! Values for the unit tests of the command, made through the domain's public
 //! transitions so that no test builds a decision by hand.
 
-use lanectl::app::{LaneStatus, StatusReport};
+use lanectl::app::{DaemonStatus, LaneStatus, StatusReport};
 use lanectl::domain::ids::{JobId, LaneName, LeaseId, OwnerName, ResourceClass, WorkspaceKey};
 use lanectl::domain::job::{Job, JobSpec, Priority, Work};
 use lanectl::domain::lane::{Capacity, Lane, LaneKind};
 use lanectl::domain::lease::{ActiveLease, LeaseTerms};
-use lanectl::domain::owner::{Evidence, Owner};
+use lanectl::domain::owner::{Evidence, Owner, ProcessIdentity};
 use lanectl::domain::queue::{GrantDecision, Queue};
 use lanectl::domain::time::{Span, Timestamp};
+use lanectl::domain::watch::DaemonBeat;
 use uuid::Uuid;
 
 /// Unwraps a value a test knows to be valid, failing the test with the error
@@ -90,6 +91,7 @@ pub fn status_holding(lease: ActiveLease) -> StatusReport {
         }],
         expiring: Vec::new(),
         waiting: Vec::new(),
+        daemon: DaemonStatus::NeverRan,
     }
 }
 
@@ -99,5 +101,17 @@ pub fn empty_status() -> StatusReport {
         lanes: Vec::new(),
         expiring: Vec::new(),
         waiting: Vec::new(),
+        daemon: DaemonStatus::NeverRan,
     }
+}
+
+/// The beat of a daemon that started at second 10 as process 4242, and whose
+/// last round was at second `last_round`.
+pub fn beat(last_round: i64) -> DaemonBeat {
+    DaemonBeat::start(
+        must(OwnerName::new("lanectl-daemon")),
+        ProcessIdentity::new(4242, at(5)),
+        at(10),
+    )
+    .round(at(last_round))
 }

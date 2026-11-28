@@ -8,7 +8,8 @@
 //!   Ports { store, clock, ids, processes, runner, signals, workspaces }
 //!        │
 //!        ▼
-//!   App::new(ports, settings) ──> run  acquire  release  heartbeat  status
+//!   App::new(ports, settings) ──> run  acquire  release  heartbeat
+//!                                 status  daemon
 //!                                 (config_show takes settings alone)
 //! ```
 //!

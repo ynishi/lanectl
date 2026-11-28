@@ -36,6 +36,9 @@
 //!   has reached its cost limit (host).
 //! - A job is placed only on a lane that meets its requirements; when none
 //!   does, it waits and says why (queue, using the lane's capabilities).
+//! - What the daemon does is a watch event, not a job event, and whether it
+//!   runs is the owner's test of life applied to the process that wrote its
+//!   beat (watch).
 //!
 //! # Where each decision lives
 //!
@@ -52,6 +55,7 @@
 //!           Queue::enqueue / keep_waiting / Waiter::try_grant / Waiter::cancel
 //!           Queue::attach_child / heartbeat / finish_run / release
 //!   recipe  Recipes::resolve ───────────> ResolvedRecipe
+//!   watch   DaemonBeat::state ──────────> DaemonState       (uses owner)
 //!   restore the way back from stored fields (crate-private)
 //! ```
 //!
@@ -70,6 +74,7 @@ pub mod queue;
 pub mod recipe;
 pub(crate) mod restore;
 pub mod time;
+pub mod watch;
 
 pub use restore::RestoreError;
 

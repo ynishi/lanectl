@@ -20,8 +20,12 @@
 //! - [`CliError::Assemble`]: the state directory or the store could not be set
 //!   up.
 //! - [`CliError::Run`], [`CliError::Acquire`], [`CliError::Release`],
-//!   [`CliError::Heartbeat`] and [`CliError::Status`]: the use case failed
-//!   (the store, the workspace, the recipes, the process named by `--pid`).
+//!   [`CliError::Heartbeat`], [`CliError::Status`] and [`CliError::Daemon`]: the
+//!   use case failed (the store, the workspace, the recipes, the process named
+//!   by `--pid`, the process the daemon runs as).
+//! - [`CliError::Lock`]: the daemon's lock file in the state directory could not
+//!   be made or locked. A lock that another daemon holds is not an error: it is
+//!   an outcome that exits 0.
 //! - [`CliError::Name`]: a name made by the command was refused by the domain.
 //! - [`CliError::Runtime`]: the async runtime could not be started.
 //! - [`CliError::Output`]: the result could not be written to stdout.
@@ -29,9 +33,11 @@
 use std::io;
 
 use lanectl::app::settings::SettingsError;
-use lanectl::app::{AcquireError, HeartbeatError, ReleaseError, RunError, StatusError};
+use lanectl::app::{
+    AcquireError, DaemonError, HeartbeatError, ReleaseError, RunError, StatusError,
+};
 use lanectl::domain::ids::InvalidName;
-use lanectl::infra::{AssembleError, ConfigReadError, LocationError};
+use lanectl::infra::{AssembleError, ConfigReadError, InstanceLockError, LocationError};
 use thiserror::Error;
 
 /// Why the command failed, as opposed to what became of the work.
@@ -67,6 +73,13 @@ pub enum CliError {
     /// `status` failed.
     #[error(transparent)]
     Status(#[from] StatusError),
+    /// `daemon` failed.
+    #[error(transparent)]
+    Daemon(#[from] DaemonError),
+    /// The daemon's lock could not be taken for a reason other than another
+    /// daemon holding it.
+    #[error(transparent)]
+    Lock(#[from] InstanceLockError),
     /// A name the command made was refused by the domain.
     #[error(transparent)]
     Name(#[from] InvalidName),
