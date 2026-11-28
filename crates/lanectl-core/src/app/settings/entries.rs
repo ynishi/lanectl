@@ -19,13 +19,14 @@
 //!   `recipes.<recipe>.env.<VARIABLE>`, `guard.mode`, `guard.confirm_after`,
 //!   `guard.stop_grace`, `guard.exempt_ancestors`, `cleanup.mode`, `cleanup.idle_after`,
 //!   `cleanup.max_hold`, `cleanup.keep`, `cleanup.roots`, `cleanup.work_budget`,
-//!   `cleanup.targets`, `health.repeat_after` and, for each resource with
+//!   `cleanup.targets`, `cleanup.sweep_budget`, `cleanup.sweeps`,
+//!   `health.repeat_after` and, for each resource with
 //!   a rule, `health.<disk|memory|swap>.<field>` (see [`key`](super::key)).
 
 use std::path::PathBuf;
 
 use super::Layer;
-use crate::domain::cleanup::{ArtifactRule, CleanMode, CleanTool, OutputClock, TargetRule};
+use crate::domain::cleanup::{ArtifactRule, CleanMode, CleanTool, OutputClock, Sweep, TargetRule};
 use crate::domain::guard::{GuardMode, ProcessPattern};
 use crate::domain::health::{Bytes, DiskReaction};
 use crate::domain::ids::ResourceClass;
@@ -73,6 +74,9 @@ pub enum ConfigValue {
     /// The tools that clean the work trees under a directory, in the order
     /// written.
     Targets(Vec<TargetRule>),
+    /// The programs that clean what belongs to no workspace, in the order
+    /// written.
+    Sweeps(Vec<Sweep>),
     /// Whether the time of a recipe's output directories shows a build.
     OutputClock(OutputClock),
 }

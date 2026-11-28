@@ -143,6 +143,8 @@ mod open_tests;
 #[cfg(test)]
 mod schema_tests;
 #[cfg(test)]
+mod sweep_tests;
+#[cfg(test)]
 mod test_fixtures;
 #[cfg(test)]
 mod tests;

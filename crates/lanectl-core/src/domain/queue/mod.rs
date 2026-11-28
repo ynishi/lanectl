@@ -20,6 +20,7 @@
 //!   heartbeat / attach_child / finish_run / release  (by lease id)
 //!   keep_waiting(job id) ──> Waiter | Dropped | NotFound
 //!   hold_for_cleaning / release_cleaning  (a workspace held for a cleaning)
+//!   hold_all  (every known workspace held at once, for a sweep)
 //! ```
 //!
 //! Submodules, one per decision:
@@ -64,7 +65,7 @@ mod waiter;
 
 use std::collections::BTreeSet;
 
-pub use cleaning::{Cleaning, CleaningExpiry, CleaningLiveness, HoldDecision, InUse};
+pub use cleaning::{AllHold, Cleaning, CleaningExpiry, CleaningLiveness, HoldDecision, InUse};
 pub use ending::{FinishDecision, ReleaseDecision};
 pub use lease_ops::{AttachDecision, HeartbeatDecision, LeaseLookup};
 pub use place::{Placement, WaitReason};

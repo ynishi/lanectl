@@ -10,8 +10,8 @@
 //!   module never generates one: a random or time-based id would make the
 //!   domain impure, so the application obtains ids from a port and passes them
 //!   in.
-//! - [`OwnerName`], [`ResourceClass`], [`LaneName`], [`RecipeName`] and
-//!   [`EnvName`] are 1 to 64 characters of ASCII letters, digits, `-`, `_` and
+//! - [`OwnerName`], [`ResourceClass`], [`LaneName`], [`RecipeName`],
+//!   [`EnvName`] and [`SweepName`] are 1 to 64 characters of ASCII letters, digits, `-`, `_` and
 //!   `.`. The set is closed on purpose: these names appear in file names,
 //!   command lines and environment variables, and a name that needs quoting
 //!   somewhere is a name that breaks somewhere.
@@ -218,6 +218,12 @@ name_type! {
 name_type! {
     /// The name of an environment variable a recipe adds to a child process.
     EnvName, "environment variable name"
+}
+
+name_type! {
+    /// The name of a sweep (`cleanup.sweeps`), unique among the sweeps of the
+    /// settings. It is how the report and the record say which sweep.
+    SweepName, "sweep name"
 }
 
 /// The normalized name of a workspace.

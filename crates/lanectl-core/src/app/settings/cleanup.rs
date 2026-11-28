@@ -8,6 +8,12 @@
 //!   max_hold   = 1800          seconds a hold on a workspace lasts at most (at least 1)
 //!   keep       = ["/abs/path"] places whose build output is never removed (absolute paths)
 //!   roots      = ["/abs/dir"]  directories whose work trees a cleaning looks for (absolute paths)
+//!   work_budget  = 900         seconds the work of one workspace may take once held
+//!   sweep_budget = 900         seconds a sweep may take once the workspaces are held for it
+//!
+//!   [[cleanup.targets]]        the work trees under `under` are cleaned by `tool`
+//!   [[cleanup.sweeps]]         a program for what belongs to no workspace:
+//!   name = "caches", program = "/abs/program", args = [..], frees = "/abs/dir", blocked_by = ["gradle"]
 //! ```
 //!
 //! # Invariants
@@ -69,21 +75,45 @@
 //!   a whole by the layer that writes it, the file is the only layer that can
 //!   write it, and it is empty by default: a tool is never configured unless
 //!   the user writes one.
+//! - `sweeps` is a list of programs for what belongs to no workspace (a cache
+//!   that every build system shares). Each entry has a `name` (a simple name,
+//!   used once), a `program` (an absolute path, checked by the same function as
+//!   a tool's), `args` (plain text: a marker of a tool's scope, `{workspace}` or
+//!   `{place}`, is refused, because a sweep is given no directory), `frees` (the
+//!   absolute directory of the volume it frees space on, written the way a keep
+//!   is; it is required, and is used only to tell which volume, and as the
+//!   directory the program starts in) and `blocked_by` (the recipes whose heavy
+//!   processes stop it; left out it is every recipe, and a list is not empty and
+//!   names only recipes there are, because a misspelt name would otherwise leave
+//!   the sweep blocked by nothing it was meant to wait for). Each refusal names
+//!   the key of the field (`cleanup.sweeps[0].frees`). The list is replaced as a
+//!   whole by the layer that writes it, the file is the only layer that can write
+//!   it, and it is empty by default: a sweep is never configured unless the user
+//!   writes one.
+//! - `sweep_budget` is how long a sweep may take once the workspaces are held
+//!   for it. It is picked and checked by the same function as `work_budget`:
+//!   the same default, longer than zero, and with `timing.signal_grace` shorter
+//!   than `cleanup.max_hold`, the refusal naming `cleanup.sweep_budget`.
 //! - The directories a recipe removes are not here: they are the recipe's
 //!   `artifacts` (`clean.dirs`), picked with the other keys of the recipe, and
 //!   whether their time is trusted is the recipe's `output_clock`. A recipe's
 //!   `clean.tool` is picked there too and checked by the same function as the
 //!   tool of a target.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use super::key::{self, CleanupKey, TimingKey};
+use super::key::{self, CleanupKey, SweepField, TimingKey};
 use super::layered::{Stack, add, invalid};
-use super::{ConfigValue, Layer, PartialTarget, PartialTool, SettingEntry, SettingsError, Timing};
+use super::{
+    ConfigValue, Layer, PartialSettings, PartialSweep, PartialTarget, PartialTool, SettingEntry,
+    SettingsError, Timing,
+};
 use crate::app::keep::keep_path;
 use crate::domain::cleanup::{
-    CleanMode, CleanTool, KeepPath, ScanDir, TargetDir, TargetRule, ToolProgram,
+    CleanMode, CleanTool, KeepPath, ScanDir, Sweep, SweepDir, TargetDir, TargetRule, ToolProgram,
 };
+use crate::domain::ids::RecipeName;
+use crate::domain::recipe::Recipes;
 use crate::domain::time::Span;
 
 /// How long a workspace must have gone unused before it may be cleaned, when
@@ -100,9 +130,11 @@ pub struct CleanupSettings {
     idle_after: Span,
     max_hold: Span,
     work_budget: Span,
+    sweep_budget: Span,
     keep: Vec<KeepPath>,
     roots: Vec<ScanDir>,
     targets: Vec<TargetRule>,
+    sweeps: Vec<Sweep>,
 }
 
 impl CleanupSettings {
@@ -129,10 +161,24 @@ impl CleanupSettings {
         self.work_budget
     }
 
+    /// How long a sweep may take, counted from the moment the workspaces were
+    /// held for it: half of [`max_hold`](Self::max_hold) unless written (the
+    /// same default and the same limit as [`work_budget`](Self::work_budget)),
+    /// and always shorter than it.
+    pub fn sweep_budget(&self) -> Span {
+        self.sweep_budget
+    }
+
     /// The tools that clean the work trees under a directory, in the order
     /// written; each directory once. None by default.
     pub fn targets(&self) -> &[TargetRule] {
         &self.targets
+    }
+
+    /// The programs that clean what belongs to no workspace, in the order
+    /// written; each name once. None by default.
+    pub fn sweeps(&self) -> &[Sweep] {
+        &self.sweeps
     }
 
     /// The places whose build output is never removed, each once, in the
@@ -155,6 +201,7 @@ pub(super) fn merge_cleanup(
     stack: &Stack<'_>,
     entries: &mut Vec<SettingEntry>,
     timing: &Timing,
+    recipes: &Recipes,
 ) -> Result<CleanupSettings, SettingsError> {
     let mode = stack.pick(CleanMode::DryRun, |p| p.cleanup.mode);
     add(
@@ -203,26 +250,20 @@ pub(super) fn merge_cleanup(
     // asked to stop (see `default_budget`); a budget a layer wrote is held to
     // the same limit.
     let grace = timing.signal_grace();
-    let budget = stack.pick(default_budget(hold.value, grace), |p| p.cleanup.work_budget);
-    let written = budget.layer != Layer::Default;
-    if written && budget.value.as_micros() == 0 {
-        return Err(invalid(
-            CleanupKey::WorkBudget.key().into(),
-            "a length of time must be longer than zero",
-        ));
-    }
-    if !leaves_room(budget.value, grace, hold.value) {
-        return Err(invalid(
-            CleanupKey::WorkBudget.key().into(),
-            no_room(budget.value, grace, hold.value, written),
-        ));
-    }
-    add(
+    let work_budget = merge_budget(
+        stack,
         entries,
-        CleanupKey::WorkBudget.key().into(),
-        ConfigValue::Span(budget.value),
-        budget.layer,
-    );
+        CleanupKey::WorkBudget,
+        |p| p.cleanup.work_budget,
+        (hold.value, grace),
+    )?;
+    let sweep_budget = merge_budget(
+        stack,
+        entries,
+        CleanupKey::SweepBudget,
+        |p| p.cleanup.sweep_budget,
+        (hold.value, grace),
+    )?;
     let written_targets = stack.pick(Vec::new(), |p| p.cleanup.targets.clone());
     let targets = targets(&written_targets.value)?;
     add(
@@ -243,15 +284,61 @@ pub(super) fn merge_cleanup(
         ConfigValue::Paths(shown),
         written_roots.layer,
     );
+    let written_sweeps = stack.pick(Vec::new(), |p| p.cleanup.sweeps.clone());
+    let sweeps = sweeps(&written_sweeps.value, recipes)?;
+    add(
+        entries,
+        CleanupKey::Sweeps.key().into(),
+        ConfigValue::Sweeps(sweeps.clone()),
+        written_sweeps.layer,
+    );
     Ok(CleanupSettings {
         mode: mode.value,
         idle_after: idle.value,
         max_hold: hold.value,
-        work_budget: budget.value,
+        work_budget,
+        sweep_budget,
         keep,
         roots,
         targets,
+        sweeps,
     })
+}
+
+/// A budget (`cleanup.work_budget`, `cleanup.sweep_budget`) of the layers put
+/// together, and the entry that says which layer it came from. `hold` is
+/// `cleanup.max_hold` and `grace` is `timing.signal_grace`. This is the one
+/// function that picks and checks a budget, so both are held to the same
+/// limit: longer than zero when written, and with the grace period shorter than
+/// the hold.
+fn merge_budget(
+    stack: &Stack<'_>,
+    entries: &mut Vec<SettingEntry>,
+    key: CleanupKey,
+    get: impl Fn(&PartialSettings) -> Option<Span>,
+    (hold, grace): (Span, Span),
+) -> Result<Span, SettingsError> {
+    let budget = stack.pick(default_budget(hold, grace), get);
+    let written = budget.layer != Layer::Default;
+    if written && budget.value.as_micros() == 0 {
+        return Err(invalid(
+            key.key().into(),
+            "a length of time must be longer than zero",
+        ));
+    }
+    if !leaves_room(budget.value, grace, hold) {
+        return Err(invalid(
+            key.key().into(),
+            no_room(key, budget.value, grace, hold, written),
+        ));
+    }
+    add(
+        entries,
+        key.key().into(),
+        ConfigValue::Span(budget.value),
+        budget.layer,
+    );
+    Ok(budget.value)
 }
 
 /// The budget when no layer wrote one: half of the hold, or, when that leaves
@@ -287,9 +374,9 @@ fn seconds(span: Span) -> String {
 
 /// Why the budget and the grace period do not fit in the hold. It names the
 /// three keys that decide it, whichever of them the user has to change.
-fn no_room(budget: Span, grace: Span, hold: Span, written: bool) -> String {
+fn no_room(key: CleanupKey, budget: Span, grace: Span, hold: Span, written: bool) -> String {
     let (budget_key, hold_key, grace_key) = (
-        CleanupKey::WorkBudget.key(),
+        key.key(),
         CleanupKey::MaxHold.key(),
         TimingKey::SignalGrace.key(),
     );
@@ -315,23 +402,98 @@ fn no_room(budget: Span, grace: Span, hold: Span, written: bool) -> String {
 /// and not the marker of the other one. `key` is the key of the tool, which
 /// the refusal names.
 pub(super) fn clean_tool(key: &str, written: &PartialTool) -> Result<CleanTool, SettingsError> {
-    let program_key = format!("{key}.program");
-    if !written.program.is_absolute() {
+    let program = tool_program(format!("{key}.program"), &written.program)?;
+    CleanTool::new(program, written.args.clone(), written.scope)
+        .map_err(|error| invalid(format!("{key}.args"), error.to_string()))
+}
+
+/// The program of a tool or of a sweep, checked: an absolute path of valid
+/// UTF-8 text (a bare name would be looked up through `PATH`, which the daemon
+/// and a shell resolve differently, and a relative path through the directory
+/// it is started in). `key` is the key of the program, which the refusal
+/// names. This is the one check of a program, for a tool and for a sweep.
+fn tool_program(key: String, written: &Path) -> Result<ToolProgram, SettingsError> {
+    if !written.is_absolute() {
         return Err(invalid(
-            program_key,
+            key,
             format!(
                 "{}: must be an absolute path (a name looked up through PATH, or a path relative to anything, is refused)",
-                written.program.display()
+                written.display()
             ),
         ));
     }
-    let Some(text) = written.program.to_str() else {
-        return Err(invalid(program_key, "must be valid UTF-8"));
+    let Some(text) = written.to_str() else {
+        return Err(invalid(key, "must be valid UTF-8"));
     };
-    let program =
-        ToolProgram::new(text).map_err(|error| invalid(program_key.clone(), error.to_string()))?;
-    CleanTool::new(program, written.args.clone(), written.scope)
-        .map_err(|error| invalid(format!("{key}.args"), error.to_string()))
+    ToolProgram::new(text).map_err(|error| invalid(key, error.to_string()))
+}
+
+/// The entries of `cleanup.sweeps` as sweeps, in the order written. A name is
+/// used once; the program is checked as a tool's is; `frees` is an absolute
+/// directory written the way a keep is; `blocked_by`, when written, names at
+/// least one recipe and only recipes there are (a name that is not one is
+/// refused, because a typo would otherwise leave the sweep blocked by nothing
+/// it was meant to wait for). Each refusal names the key of the field.
+fn sweeps(written: &[PartialSweep], recipes: &Recipes) -> Result<Vec<Sweep>, SettingsError> {
+    let mut sweeps: Vec<Sweep> = Vec::new();
+    for (index, entry) in written.iter().enumerate() {
+        let at = |field| key::cleanup_sweep_field(index, field);
+        if sweeps.iter().any(|sweep| *sweep.name() == entry.name) {
+            return Err(invalid(
+                at(SweepField::Name),
+                format!("{}: is named by an earlier entry", entry.name),
+            ));
+        }
+        let program = tool_program(at(SweepField::Program), &entry.program)?;
+        let refused_frees = |reason: String| {
+            invalid(
+                at(SweepField::Frees),
+                format!("{}: {reason}", entry.frees.display()),
+            )
+        };
+        let spelled = keep_path(&entry.frees).map_err(|error| refused_frees(error.to_string()))?;
+        let frees =
+            SweepDir::new(spelled.as_str()).map_err(|error| refused_frees(error.to_string()))?;
+        let blocked_by = blocked_by(index, entry.blocked_by.as_deref(), recipes)?;
+        let sweep = Sweep::new(
+            entry.name.clone(),
+            program,
+            entry.args.clone(),
+            frees,
+            blocked_by,
+        )
+        .map_err(|error| invalid(at(SweepField::Args), error.to_string()))?;
+        sweeps.push(sweep);
+    }
+    Ok(sweeps)
+}
+
+/// The recipes that stop the sweep at `index`: none named is every recipe.
+fn blocked_by(
+    index: usize,
+    written: Option<&[RecipeName]>,
+    recipes: &Recipes,
+) -> Result<Vec<RecipeName>, SettingsError> {
+    let key = key::cleanup_sweep_field(index, SweepField::BlockedBy);
+    let Some(names) = written else {
+        return Ok(Vec::new());
+    };
+    if names.is_empty() {
+        return Err(invalid(
+            key,
+            "must name at least one recipe (leave `blocked_by` out for every recipe)",
+        ));
+    }
+    let mut listed: Vec<RecipeName> = Vec::new();
+    for name in names {
+        if recipes.get(name).is_none() {
+            return Err(invalid(key, format!("{name}: there is no such recipe")));
+        }
+        if !listed.contains(name) {
+            listed.push(name.clone());
+        }
+    }
+    Ok(listed)
 }
 
 /// The entries of `cleanup.targets` as rules, in the order written. A

@@ -53,7 +53,9 @@
 //!              in the queue while it works (or say what would be removed);
 //!              a workspace a keep covers is left alone, and a keep inside one
 //!              is gone around; the work trees under `cleanup.roots` are
-//!              looked at too                                              ──> CleanReport
+//!              looked at too; then each sweep (a program for what belongs
+//!              to no workspace) that nothing stops: no build anywhere,
+//!              every known workspace held                                 ──> CleanReport
 //!   keep       say that the build output of a place stays, until a time or
 //!              until it is taken back                                       ──> Declaration
 //!   unkeep     take back the owner's own word, and say which keeps still

@@ -41,6 +41,11 @@
 //!   a directory, instead of lanectl's own directory rules. It runs under the
 //!   hold of the workspace, in a place that holds no boundary, once for the
 //!   workspace or once for each place; it is not a build and takes no slot.
+//! - **Sweep**: a program the user names, by an absolute path in their own
+//!   settings file, for what belongs to no workspace (a cache every build system
+//!   shares). It runs after the workspaces, only when no build runs anywhere on
+//!   the machine and every known workspace is held for it, and it is given no
+//!   workspace.
 //! - **Root**: a directory named in `cleanup.roots` (none by default) under
 //!   which `lanectl clean` looks for git work trees (a directory that holds a
 //!   `.git`), so that it can clean work trees no job of lanectl was run in.
@@ -55,7 +60,8 @@
 //!   queue beside the leases. While it lasts, no job for that workspace, or for
 //!   one that contains it or lies inside it, is given a slot; it ends when the
 //!   process that took it is gone, and at a time limit whether or not that
-//!   process is alive.
+//!   process is alive. A sweep holds every workspace lanectl knows at once, as
+//!   one hold.
 //! - **Keep**: the word that the build output of a directory must stay. It is
 //!   declared with `lanectl keep` (one for each directory and owner, with an
 //!   optional end) or written as a line of `cleanup.keep` in the settings. A
@@ -439,6 +445,58 @@
 //! daemon, when it is stopped, cancels the cleaning it runs and waits for it to
 //! close for `timing.signal_grace`.
 //!
+//! **Sweeps.** Some of what a build leaves belongs to no workspace: a cache that
+//! every build system of the machine shares, a package cache. A program that
+//! cleans such a thing is named in the user's own settings file, one
+//! `[[cleanup.sweeps]]` entry for each, and is run by `lanectl clean` after the
+//! workspaces, and by a disk alert's `{ do = "clean" }` the same way:
+//!
+//! ```toml
+//! [cleanup]
+//! sweep_budget = 900   # seconds a sweep may take once the workspaces are held; half of max_hold if left out
+//!
+//! [[cleanup.sweeps]]
+//! name = "caches"                           # used once
+//! program = "/opt/tools/bin/free-caches"    # an absolute path
+//! args = ["--all"]                          # plain text: no {workspace} or {place}
+//! frees = "/"                               # absolute: the volume it frees space on, and where it starts
+//! blocked_by = ["gradle", "node"]           # recipes whose heavy processes stop it; every recipe if left out
+//! ```
+//!
+//! What it removes can be in use by a build anywhere, so a sweep is the most
+//! disruptive cleaning there is and runs only when two things hold. Every workspace
+//! lanectl knows (the ones a job was run in and the work trees under
+//! `cleanup.roots`) must be held for it at once, or none is: a lease, a waiting
+//! job or another hold in any one of them, or a directory under a root that
+//! could not be read (so that the workspaces are not all known), stops it. And no
+//! build may run anywhere on the machine, in a workspace or not, looked at after
+//! the hold is taken, once more a fraction of a second later when a process could
+//! not be read: a heavy process of a recipe `blocked_by` names (every recipe when
+//! it names none), a build that the guard leaves alone because of an ancestor (an
+//! editor's language server, which has no recipe to be left out by), and a
+//! process whose command could not be read (which is not known not to be a
+//! build) stop it. A build daemon does not, because a daemon stays idle for hours
+//! and would keep a sweep from ever running, and a keep does not either, because
+//! a sweep touches no workspace; a sweep that stops daemons is the one the user
+//! wrote. Under a disk alert only the sweeps whose `frees` is on the volume that ran
+//! short run, and one whose volume could not be told does not. The report has a
+//! line for each sweep (`sweep caches  /opt/tools/bin/free-caches --all: ended with
+//! status 0`, or `would run`, or `not run: a build runs on the machine`), and the
+//! record keeps how each ended and every reason it did not run but a mode that is
+//! off.
+//!
+//! While the sweep runs, a job for any known workspace waits (`status` shows the
+//! workspace as held), for at most `cleanup.sweep_budget`, which is half of
+//! `cleanup.max_hold` unless written and obeys the same limit as `cleanup.work_budget`.
+//! The program starts in the directory `frees` names, with the environment of the
+//! process that runs it, in a process group of its own, and is stopped as a tool
+//! is: asked to end (SIGTERM) when the budget is over or the cleaning is
+//! cancelled, killed `timing.signal_grace` later. Every hold is released
+//! afterwards, whatever came of it, and a sweep that fails does not stop the next.
+//! `--dry-run` decides each sweep the same way and says which would run, and
+//! starts nothing. A sweep is not a tool of a workspace: it is given no directory
+//! and no workspace, and it takes no slot of a lane.
+//!
 //! ```text
 //! lanectl clean --dry-run
 //! dry run: nothing was removed; set cleanup.mode = "on" ...   (stderr)
@@ -633,8 +691,18 @@
 //! `would_run: true` (a dry run) or an `end`: `exited` with its `code`,
 //! `signaled` with its `signal`, `stopped` with its `cause`, `not_started`
 //! with its `failure` (`not_found`, `not_executable` or `other`) or
-//! `end_unknown`. The object has `cancelled: true` when a signal cancelled the
-//! cleaning, and no such field otherwise. The `reason` of a
+//! `end_unknown`. When the settings name sweeps, the object has `sweeps`, one
+//! entry for each with its `name`, `program` and `args`, and what came of it:
+//! the same `end` fields as a tool's, `would_run: true` (a dry run), or
+//! `skipped`, an object whose `why` says why it did not run and that carries
+//! only what that reason has: `in_use` (with `in_use`: `leased`, `waiting` or
+//! `already_held`, what in the queue uses a workspace), `builds_running` (with
+//! `builds`, how many builds run), `stopped` (with `cause`, `budget` or
+//! `cancelled`, for a budget that was over or a cancel raised before the
+//! program was started), or one of `mode_off`, `discovery_incomplete`,
+//! `other_volume`, `volume_unknown`, `own_process_unreadable` and
+//! `builds_unknown` (no other field). The object has `cancelled: true` when a
+//! signal cancelled the cleaning, and no such field otherwise. The `reason` of a
 //! `workspace` item is one of `mode_off`, `declared`, `keep_unknown`,
 //! `activity_unknown` (a directory, or the time of the output, could not be
 //! read), `not_tracked` (no job is known and the time of the output is not
@@ -856,6 +924,21 @@
 //! is the tool's promise. Whoever can write the user's settings file can run a
 //! program as the user, as they could without lanectl.
 //!
+//! A sweep is the same kind of thing, and a more disruptive one, because what it
+//! removes belongs to no workspace and lanectl gives it nothing. Its program is an
+//! absolute path written in a `[[cleanup.sweeps]]` entry of the user's own
+//! settings file, and nothing in a repository, a `LANECTL_CLEANUP_*` variable or
+//! the command line can name one or change its arguments (a name that `PATH`
+//! would resolve and a relative path are refused when the settings are read, as
+//! for a tool; so is a marker of a tool's scope in its arguments, and a
+//! `blocked_by` that names no recipe, which a typo would otherwise leave
+//! unblocked). lanectl decides when it runs (only when no build runs anywhere and
+//! every known workspace is held, see Limitations for what that cannot see), runs it
+//! as the user lanectl runs as, with the environment of the process that runs it and
+//! no argument but the ones written, and stops it with its budget or a cancel;
+//! what it removes, and whether it stops build daemons, is its own and is not
+//! checked.
+//!
 //! # Compatibility
 //!
 //! Before 1.0, a minor version may change the command line, the configuration
@@ -1051,6 +1134,31 @@
 //!   shell: another program may be found, or none. The program lanectl starts is
 //!   a path and does not depend on it; a tool that fails for this reason ends
 //!   with its status and is in the report and the record.
+//! - A sweep is told that no build runs by the processes the table lists at the
+//!   moment of the look, after the hold. A build that starts after it, while the
+//!   sweep runs, is not stopped by the sweep and is made to wait only if it goes
+//!   through lanectl in a workspace lanectl knows: one in a workspace lanectl does
+//!   not know (no job was run in it and it is under no root), or started without
+//!   `lanectl run`, is not made to wait, and neither is one for a workspace
+//!   first used after the hold was taken, which is not in it. What the sweep
+//!   removes can also be in
+//!   use by a process that is not a heavy process of any recipe (an editor, a
+//!   build daemon, a language server that is not below another build): the table
+//!   cannot tell a cache that is in use from one that is not, so a daemon is not
+//!   counted, and such a process is not seen. Whether the sweep stops daemons is
+//!   what the user wrote it to do. The processes of other users are not looked at.
+//!   A directory under a root that could not be read, and a process that could
+//!   not be read, keep a sweep from running rather than being taken for
+//!   nothing; on a machine where some of the user's processes always have a command
+//!   that cannot be read, no sweep runs.
+//! - A sweep's own lookups (a program it runs by name, a library it loads) use
+//!   the environment of the process that runs it, which for the daemon is the
+//!   `PATH` the service was installed with, as for a tool: another program may
+//!   be found, or none. The program lanectl starts is a path and does not depend
+//!   on it. A sweep that is still running when the daemon gives up the cleaning
+//!   (one that does not close within `timing.signal_grace` of its stop) has its
+//!   process group killed, as a tool has, and the holds it took end by themselves
+//!   when their holder is gone or at `cleanup.max_hold`.
 //! - A tool given the root place of a repository that has work trees nested in
 //!   it (a `<repo>/trees/<name>`, a submodule) is never run there, because the
 //!   root holds those boundaries (`no tool was run for .: ..`, at every run).

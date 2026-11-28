@@ -48,6 +48,18 @@
 //!                        killed after timing.signal_grace); a dry run reports the tool and starts nothing
 //!   7      write: Queue::release_held ─> delete_cleaning (mode On, a hold was taken)
 //!                 ArtifactsPurged / ArtifactKept appended (a Kept that is_recorded only)
+//!
+//!   then, when the run was not cancelled, each sweep in order, one at a time:
+//!   8      Sweep::decide(SweepFacts) ─ Ask ─> the volume of the directory it frees space on (Probe::same_volume;
+//!                                              a scope over a volume only)
+//!                                          ─> Queue::hold_all of every known workspace (one transaction, the
+//!                                              preview queue in a dry run; the uses read in that transaction)
+//!                                          ─> the process table once more: list ─> classify_all ─> builds_anywhere
+//!                                              (looked at again while Unknown, as a workspace's look is)
+//!             Skip(why) ──────────────────────────────────────────────────────────────> 9
+//!             Run: a dry run says it would run; mode On starts the program (run_program, in the directory it
+//!                  frees space on) inside a WorkBudget of cleanup.sweep_budget counted from the hold
+//!   9      write: every hold released in one transaction (mode On), SweepRan / SweepSkipped appended
 //! ```
 //!
 //! # Invariants
@@ -170,6 +182,32 @@
 //!   does not stop the others.
 //! - Workspaces are cleaned one after the other, never at once, so at most one
 //!   hold of this run exists at a time.
+//! - A sweep is the most disruptive thing a cleaning runs, and whether it runs
+//!   is [`Sweep::decide`] alone: the use case asks what it says to ask, puts the
+//!   answers in the facts, asks again, and matches on `Run` or `Skip`; it
+//!   compares no mode, volume, hold or count of builds itself. So nothing is
+//!   held, and no process table is listed, for a sweep that the mode, an
+//!   unreadable root or the volume already rules out. Every known workspace is
+//!   held for it as one hold ([`Queue::hold_all`](crate::domain::queue::Queue::hold_all);
+//!   the workspaces are read in the transaction that takes the hold, so one first
+//!   used meanwhile is in it), and the builds are looked at after the hold, once
+//!   more while the answer is unknown, with the same function that repeats a
+//!   workspace's look. What runs below the process lanectl runs as is not a build
+//!   the sweep waits for. A keep does not stop a sweep.
+//! - A sweep's program is started by the function that starts a tool
+//!   (`run_program`), so with the same port, in a process group of its own, and
+//!   stopped as a tool is: asked to end when its budget (`cleanup.sweep_budget`,
+//!   counted from the hold) is over or the cleaning is cancelled, and killed after
+//!   `timing.signal_grace`. It starts in the directory it frees space on. Every
+//!   hold it took is released afterwards in one transaction, whatever came of the
+//!   program: it failed, could not be started or was stopped. A budget that is over, or a
+//!   cancel that is raised, before the program is started is a skip
+//!   ([`SweepSkip::Stopped`](crate::domain::cleanup::SweepSkip::Stopped)), also with every hold
+//!   released. A sweep that fails does not stop the next, and a cancel that is
+//!   raised closes the run: no sweep after it is started.
+//! - A dry run decides a sweep on the same facts by the same function and starts
+//!   nothing: the hold is made on the queue that is not stored, and the report
+//!   says the sweep would run.
 //!
 //! # Errors
 //!
@@ -181,6 +219,9 @@
 //! is a warning, and the report says what was kept.
 
 use std::collections::{BTreeSet, HashMap};
+use std::future::Future;
+
+mod sweep;
 
 use super::clean_cancel::CleanCancel;
 use super::context::App;
@@ -195,15 +236,15 @@ use crate::domain::cleanup::{
     Activity, ArtifactDir, ArtifactRule, Boundaries, CleanMode, CleanScope, CleanTarget, ClockRead,
     DeclaredKeep, Discovery, Findings, Inspection, KeepAnswer, KeepRelation, Keeps, Kept, KnownSet,
     KnownWorkspace, OutputClock, OutputSeen, Passage, PlaceDir, PlaceRecipe, Places, Plan, Removed,
-    ScanDir, Selection, Standing, Step, StopCause, ToolResult, ToolRun, ToolStep, VolumeFinding,
-    WorkBudget, WorkspaceGroup, WorkspaceMeans, WorkspaceUse, means_for, plan,
+    ScanDir, Selection, Standing, Step, StopCause, SweepRun, ToolResult, ToolRun, ToolStep,
+    VolumeFinding, WorkBudget, WorkspaceGroup, WorkspaceMeans, WorkspaceUse, means_for, plan,
 };
 use crate::domain::guard::{Busy, Classified, Location, ProcessSeen, busy, classify_all};
 use crate::domain::health::Bytes;
 use crate::domain::ids::RecipeName;
 use crate::domain::ids::{OwnerName, WorkspaceKey};
 use crate::domain::owner::ProcessIdentity;
-use crate::domain::queue::{Cleaning, HoldDecision};
+use crate::domain::queue::{Cleaning, HoldDecision, Queue};
 use crate::domain::time::{Span, Timestamp};
 use crate::domain::watch::WatchEvent;
 
@@ -292,6 +333,11 @@ pub struct CleanReport {
     /// workspace a job was run in is known from its record and was judged on
     /// its own, also when it lies in one of them.
     pub unreadable: Vec<ScanDir>,
+    /// What came of each sweep the settings name (`cleanup.sweeps`), in the
+    /// order written: that it ran and how it ended, that it would run in a dry
+    /// run, or why it did not. Empty when none is named, and for a sweep that
+    /// came after a cancel, which is not started and not listed.
+    pub sweeps: Vec<SweepRun>,
     /// Whether it went through every workspace, or the caller cancelled it.
     pub end: CleanEnd,
 }
@@ -504,6 +550,15 @@ where
             }
             workspaces.extend(self.clean_workspace(&run, entry, &first).await?);
         }
+        // The sweeps come after the workspaces of the run, one at a time, and
+        // only while the run is not cancelled: one that was cancelled is closed.
+        let mut sweeps = Vec::new();
+        for sweep in self.settings.cleanup().sweeps() {
+            if let Standing::Stop(_) = Standing::of_run(run.cancel.state()) {
+                break;
+            }
+            sweeps.push(self.sweep(&run, sweep).await?);
+        }
         let end = match Standing::of_run(run.cancel.state()) {
             Standing::Go => CleanEnd::Finished,
             Standing::Stop(_) => CleanEnd::Cancelled,
@@ -512,6 +567,7 @@ where
             mode,
             workspaces,
             unreadable: run.discovery.unreadable,
+            sweeps,
             end,
         })
     }
@@ -551,24 +607,33 @@ where
         self.ports.workspaces.find(roots, &skip).await
     }
 
-    /// Lists the process table, classifies it once and finds where its
-    /// processes work among the known workspaces.
-    async fn look(&self, known: &[WorkspaceKey]) -> Looked {
+    /// Lists the process table and classifies it once: the first two steps of
+    /// every look, for a workspace and for a sweep. `None` when the table could
+    /// not be listed.
+    async fn classified(&self) -> Option<Classified> {
         let listing: Vec<ProcessSeen> = match self.ports.processes.list().await {
             Ok(listing) => listing,
             Err(error) => {
                 tracing::warn!(
                     ?error,
-                    "the process table could not be listed; no workspace can be cleaned"
+                    "the process table could not be listed; nothing is cleaned that needs to know what runs"
                 );
-                return Looked::Unlisted;
+                return None;
             }
         };
-        let classified = classify_all(
+        Some(classify_all(
             &listing,
             self.settings.recipes(),
             self.settings.guard().exempt_ancestors(),
-        );
+        ))
+    }
+
+    /// Lists the process table, classifies it once and finds where its
+    /// processes work among the known workspaces.
+    async fn look(&self, known: &[WorkspaceKey]) -> Looked {
+        let Some(classified) = self.classified().await else {
+            return Looked::Unlisted;
+        };
         let located = self
             .ports
             .processes
@@ -747,15 +812,34 @@ where
     /// [`UNKNOWN_LOOK_WAIT`] between the looks, while the answer `busy` is that
     /// it could not be told. Gives the last answer.
     async fn settled(&self, known: &[WorkspaceKey], group: &WorkspaceGroup, busy: Busy) -> Busy {
-        let mut busy = busy;
+        self.settle(busy, Busy::is_unknown, move || async move {
+            self.look(known).await.busy_in(group)
+        })
+        .await
+    }
+
+    /// The one place a look that could not tell is made again: up to
+    /// [`UNKNOWN_LOOKS_AGAIN`] times, with [`UNKNOWN_LOOK_WAIT`] between the
+    /// looks, while `unknown` says the answer is one that could not be told.
+    /// The last answer. A workspace's look and a sweep's both go through here.
+    async fn settle<A, F>(
+        &self,
+        first: A,
+        unknown: fn(&A) -> bool,
+        mut look_again: impl FnMut() -> F,
+    ) -> A
+    where
+        F: Future<Output = A>,
+    {
+        let mut answer = first;
         for _ in 0..UNKNOWN_LOOKS_AGAIN {
-            if !busy.is_unknown() {
+            if !unknown(&answer) {
                 break;
             }
             self.ports.clock.sleep(UNKNOWN_LOOK_WAIT).await;
-            busy = self.look(known).await.busy_in(group);
+            answer = look_again().await;
         }
-        busy
+        answer
     }
 
     /// Whether the workspace is on the volume the scope is about; not asked
@@ -780,49 +864,125 @@ where
         group: &WorkspaceGroup,
         process: ProcessIdentity,
     ) -> Result<(HoldDecision, Fresh), StoreError> {
-        let reclaim = self.reclaimed().await?;
-        let until = reclaim
-            .now
-            .saturating_add(self.settings.cleanup().max_hold());
         let (group, name) = (group.clone(), run.holder.clone());
         let target = group.target().clone();
-        let taken = reclaim.now;
-        let fresh = move |tx: &dyn StoreTx| -> Result<Fresh, StoreError> {
-            let job = tx
-                .workspace_uses()?
-                .into_iter()
-                .find(|use_| use_.workspace == target)
-                .map(|use_| use_.last_used);
-            Ok(Fresh {
-                job,
-                declared: tx.keeps()?,
-                taken,
+        let (answer, _) = self
+            .take_hold(run.mode, move |tx, queue, taken, until| {
+                let decision = queue.hold_for_cleaning(group, name, process, taken, until);
+                let job = tx
+                    .workspace_uses()?
+                    .into_iter()
+                    .find(|use_| use_.workspace == target)
+                    .map(|use_| use_.last_used);
+                let fresh = Fresh {
+                    job,
+                    declared: tx.keeps()?,
+                    taken,
+                };
+                let holds = match &decision {
+                    HoldDecision::Held(cleaning) => vec![cleaning.clone()],
+                    HoldDecision::InUse(_) => Vec::new(),
+                };
+                Ok(((decision, fresh), holds))
             })
-        };
-        if run.mode.removes() {
+            .await?;
+        Ok(answer)
+    }
+
+    /// The one way a hold is taken, for a workspace and for a sweep: the
+    /// processes are observed and the queue is reaped ([`Reclaim`](super::reclaim::Reclaim)),
+    /// then `ask` puts its question to that queue, and the holds it answers
+    /// with are stored. `ask` is given the transaction (to read what its
+    /// question needs in the same one), the reaped queue, and the moment the
+    /// hold is taken and the moment it ends (`cleanup.max_hold` later); it
+    /// gives its answer and the holds to store. Mode On stores them in a write
+    /// transaction; a dry run asks the same question of the same reaped queue
+    /// in a read transaction and stores nothing, so every reason is the one
+    /// mode On would give. Also gives the moment the hold was taken, where the
+    /// time budget of the work counts from.
+    async fn take_hold<A>(
+        &self,
+        mode: CleanMode,
+        ask: impl FnOnce(
+            &dyn StoreTx,
+            &mut Queue,
+            Timestamp,
+            Timestamp,
+        ) -> Result<(A, Vec<Cleaning>), StoreError>
+        + Send
+        + 'static,
+    ) -> Result<(A, Timestamp), StoreError>
+    where
+        A: Send + 'static,
+    {
+        let reclaim = self.reclaimed().await?;
+        let taken = reclaim.now;
+        let until = taken.saturating_add(self.settings.cleanup().max_hold());
+        if mode.removes() {
             return self
                 .ports
                 .store
                 .write(move |tx| {
-                    let now = reclaim.now;
                     let mut queue = reclaim.apply(tx, Scope::default())?;
-                    let decision = queue.hold_for_cleaning(group, name, process, now, until);
-                    if let HoldDecision::Held(cleaning) = &decision {
+                    let (answer, holds) = ask(&*tx, &mut queue, taken, until)?;
+                    for cleaning in &holds {
                         tx.put_cleaning(cleaning)?;
                     }
-                    Ok((decision, fresh(&*tx)?))
+                    Ok((answer, taken))
                 })
                 .await;
         }
         self.ports
             .store
             .read(move |tx| {
-                let now = reclaim.now;
                 let (mut queue, _) = reclaim.preview(tx)?;
-                let decision = queue.hold_for_cleaning(group, name, process, now, until);
-                Ok((decision, fresh(tx)?))
+                let (answer, _) = ask(tx, &mut queue, taken, until)?;
+                Ok((answer, taken))
             })
             .await
+    }
+
+    /// The one way a hold ends, for a workspace and for a sweep: in one write
+    /// transaction every hold of `held` that is still the hold of its target
+    /// is ended and forgotten ([`Queue::release_held`]: one that ended at its
+    /// time limit and was taken by another process is left alone), and
+    /// `events` are appended. Nothing is written when there is neither. A
+    /// failure is a warning, and a hold that is not released ends at its time
+    /// limit. `what` names the workspace or the sweep for that warning.
+    async fn release_and_record(
+        &self,
+        held: Vec<Cleaning>,
+        events: Vec<WatchEvent>,
+        what: &(impl std::fmt::Display + Sync),
+    ) {
+        if held.is_empty() && events.is_empty() {
+            return;
+        }
+        let lanes = self.settings.lanes().to_vec();
+        let written = self
+            .ports
+            .store
+            .write(move |tx| {
+                if !held.is_empty() {
+                    let mut queue = load_queue(tx, lanes, Scope::default())?;
+                    for cleaning in &held {
+                        if queue.release_held(cleaning).is_some() {
+                            tx.delete_cleaning(cleaning.target())?;
+                        }
+                    }
+                }
+                events
+                    .iter()
+                    .try_for_each(|event| tx.append_watch_event(event))
+            })
+            .await;
+        if let Err(error) = written {
+            tracing::warn!(
+                ?error,
+                %what,
+                "the end of a cleaning could not be recorded or its holds released; they end at their time limit"
+            );
+        }
     }
 
     /// What the second look at `workspace` found, for the second plan: the
@@ -1134,31 +1294,8 @@ where
     ) -> WorkspaceReport {
         let at = self.ports.clock.now();
         let events = events_of(at, workspace, run.mode, &worked);
-        let written = self
-            .ports
-            .store
-            .write({
-                let lanes = self.settings.lanes().to_vec();
-                move |tx| {
-                    if let Some(cleaning) = &held {
-                        let mut queue = load_queue(tx, lanes, Scope::default())?;
-                        if queue.release_held(cleaning).is_some() {
-                            tx.delete_cleaning(cleaning.target())?;
-                        }
-                    }
-                    events
-                        .iter()
-                        .try_for_each(|event| tx.append_watch_event(event))
-                }
-            })
+        self.release_and_record(held.into_iter().collect(), events, workspace)
             .await;
-        if let Err(error) = written {
-            tracing::warn!(
-                ?error,
-                %workspace,
-                "the end of a cleaning could not be recorded; its hold ends at its time limit"
-            );
-        }
         WorkspaceReport {
             workspace: workspace.clone(),
             removed: worked.removed,
@@ -1185,22 +1322,10 @@ where
         };
         let at = self.ports.clock.now();
         let events = events_of(at, workspace, run.mode, &worked);
-        // Nothing to record (a workspace kept for the mode, a keep, a recent
-        // use or a volume): no transaction is made for it.
-        if !events.is_empty() {
-            let written = self
-                .ports
-                .store
-                .write(move |tx| {
-                    events
-                        .iter()
-                        .try_for_each(|event| tx.append_watch_event(event))
-                })
-                .await;
-            if let Err(error) = written {
-                tracing::warn!(?error, %workspace, "what a cleaning kept could not be recorded");
-            }
-        }
+        // No hold was taken, so there is only the record to write; with nothing
+        // to record (a workspace kept for the mode, a keep, a recent use or a
+        // volume) no transaction is made.
+        self.release_and_record(Vec::new(), events, workspace).await;
         WorkspaceReport {
             workspace: workspace.clone(),
             removed: Vec::new(),

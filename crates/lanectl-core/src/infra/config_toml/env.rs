@@ -206,6 +206,7 @@ fn cleanup_layer(env: &Environment, layer: &mut PartialSettings) -> Result<(), C
         (CleanupKey::IdleAfter, &mut layer.cleanup.idle_after),
         (CleanupKey::MaxHold, &mut layer.cleanup.max_hold),
         (CleanupKey::WorkBudget, &mut layer.cleanup.work_budget),
+        (CleanupKey::SweepBudget, &mut layer.cleanup.sweep_budget),
     ] {
         let name = variable(key.key());
         if let Some(raw) = env.text(&name)? {

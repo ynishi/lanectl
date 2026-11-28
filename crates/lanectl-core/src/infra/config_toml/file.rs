@@ -27,16 +27,18 @@ use serde::Deserialize;
 use super::values::{self, ValueError};
 use super::{ConfigOrigin, ConfigReadError};
 use crate::app::settings::key::{
-    self, CleanupKey, DefaultsKey, GuardKey, HealthKey, RuleField, TimingKey, health_rule,
+    self, CleanupKey, DefaultsKey, GuardKey, HealthKey, RuleField, SweepField, TimingKey,
+    health_rule,
 };
 use crate::app::settings::{
     PartialCleanup, PartialDisk, PartialGuard, PartialHealth, PartialLane, PartialMemory,
-    PartialRecipe, PartialSettings, PartialSwap, PartialTarget, PartialTiming, PartialTool,
+    PartialRecipe, PartialSettings, PartialSwap, PartialSweep, PartialTarget, PartialTiming,
+    PartialTool,
 };
 use crate::domain::cleanup::ArtifactRule;
 use crate::domain::guard::ProcessPattern;
 use crate::domain::health::{Bytes, DiskReaction, GaugeKind};
-use crate::domain::ids::{EnvName, LaneName, RecipeName, ResourceClass};
+use crate::domain::ids::{EnvName, LaneName, RecipeName, ResourceClass, SweepName};
 use crate::domain::job::{CommandLine, Priority};
 use crate::domain::time::Span;
 
@@ -69,6 +71,20 @@ struct CleanupDto {
     keep: Option<Vec<String>>,
     roots: Option<Vec<String>>,
     targets: Option<Vec<TargetDto>>,
+    sweep_budget: Option<Seconds>,
+    sweeps: Option<Vec<SweepDto>>,
+}
+
+/// One entry of `[[cleanup.sweeps]]`. A field that is missing is refused naming
+/// its key.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SweepDto {
+    name: Option<String>,
+    program: Option<String>,
+    args: Option<Vec<String>>,
+    frees: Option<String>,
+    blocked_by: Option<Vec<String>>,
 }
 
 /// A tool as the file writes it. A field that is missing is refused naming the
@@ -308,6 +324,52 @@ fn cleanup(dto: CleanupDto) -> Result<PartialCleanup, ValueError> {
                     .collect::<Result<Vec<_>, _>>()
             })
             .transpose()?,
+        sweep_budget: span(CleanupKey::SweepBudget.key(), dto.sweep_budget)?,
+        sweeps: dto
+            .sweeps
+            .map(|entries| {
+                entries
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, entry)| sweep(index, entry))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose()?,
+    })
+}
+
+/// One entry of `[[cleanup.sweeps]]`, named by its position. Whether the
+/// program and the directory are absolute, and whether `blocked_by` names
+/// recipes that exist, are the layering's checks.
+fn sweep(index: usize, dto: SweepDto) -> Result<PartialSweep, ValueError> {
+    let at = |field| key::cleanup_sweep_field(index, field);
+    let name = dto
+        .name
+        .ok_or_else(|| values::sweep_missing(at(SweepField::Name), "a `name`"))?;
+    let program = dto
+        .program
+        .ok_or_else(|| values::sweep_missing(at(SweepField::Program), "a `program`"))?;
+    let frees = dto.frees.ok_or_else(|| {
+        values::sweep_missing(
+            at(SweepField::Frees),
+            "`frees`, the directory it frees space on",
+        )
+    })?;
+    let blocked_by = dto
+        .blocked_by
+        .map(|names| {
+            names
+                .iter()
+                .map(|raw| values::name(at(SweepField::BlockedBy), raw, RecipeName::new))
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .transpose()?;
+    Ok(PartialSweep {
+        name: values::name(at(SweepField::Name), &name, SweepName::new)?,
+        program: PathBuf::from(program),
+        args: dto.args.unwrap_or_default(),
+        frees: PathBuf::from(frees),
+        blocked_by,
     })
 }
 

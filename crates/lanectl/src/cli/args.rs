@@ -170,10 +170,18 @@ The settings file:
       keep = [\"/work/main\"]               # absolute paths whose build output is never removed
       roots = [\"/work\"]                   # absolute directories to look for git work trees under (none by default)
       work_budget = 900                   # seconds the work of one workspace may take once held (default: half of max_hold)
+      sweep_budget = 900                  # seconds a sweep may take once every workspace is held (default: half of max_hold)
 
       [[cleanup.targets]]                 # the work trees at or below `under` are cleaned by this tool instead
       under = \"/work/big\"
       tool = { program = \"/opt/tools/bin/cleaner\", args = [\"--clean\", \"{workspace}\"], scope = \"workspace\" }
+
+      [[cleanup.sweeps]]                  # a program for what belongs to no workspace; runs only when no build runs anywhere
+      name = \"caches\"
+      program = \"/opt/tools/bin/free-caches\"   # absolute path
+      args = []                           # no {workspace} or {place}: a sweep is given no directory
+      frees = \"/\"                         # absolute; the volume it frees space on, and where it starts
+      blocked_by = [\"gradle\"]             # recipes whose heavy processes stop it (default: every recipe)
 
       [recipes.cargo]                     # the directories a recipe's build writes output to
       artifacts = [{ dir = \"target\", beside = [\"Cargo.toml\"], cachedir_tag = true }]
@@ -200,6 +208,20 @@ The settings file:
   work tree, and what it removes is its own promise; it is a tool for removing
   what a build left, not a build, and takes no slot. These come only from this
   file.
+
+  A sweep (`[[cleanup.sweeps]]`) is a program for what belongs to no workspace,
+  such as a cache every build system shares. It runs after the workspaces, and
+  only when no build runs anywhere on the machine (a build daemon does not
+  count, and what you name in `blocked_by` narrows it to the recipes you list)
+  and every workspace lanectl knows could be held: while it runs, a job for any
+  of them waits, for at most `cleanup.sweep_budget`. A keep does not stop it.
+  It is not a tool of a workspace: it is given no directory (`{workspace}` and
+  `{place}` are refused), its program is an absolute path, `frees` is the
+  absolute directory of the volume it frees space on (a disk alert runs only the
+  sweeps whose `frees` is on the volume that ran short) and is where it starts,
+  and its name is used once. What it removes, and whether it stops build
+  daemons, is its own: that is your choice. A name in `blocked_by` that is no
+  recipe is refused. Without a sweep nothing of this happens.
 
   A key that does not exist is an error, so a misspelt key is reported.
 
@@ -336,10 +358,15 @@ pub enum Command {
     /// workspace or once for each place, never in a directory that holds a
     /// keep or another work tree, and `--dry-run` says which program with which
     /// arguments would run and starts nothing. The work of one workspace has a
-    /// time budget (`cleanup.work_budget`). The first SIGINT, SIGTERM or SIGHUP
+    /// time budget (`cleanup.work_budget`). After the workspaces, each sweep
+    /// of `[[cleanup.sweeps]]` (a program for what belongs to no workspace) runs
+    /// only when no build runs anywhere on the machine and every workspace
+    /// lanectl knows could be held, and a job for any of them waits while it
+    /// runs; the output says why a sweep did not run. The first SIGINT, SIGTERM
+    /// or SIGHUP
     /// cancels the cleaning: it finishes the directory it is removing or asks
-    /// the tool to end, releases every hold, starts no other workspace and
-    /// exits 128 plus the signal number.
+    /// the tool to end, releases every hold, starts no other workspace or sweep
+    /// and exits 128 plus the signal number.
     ///
     /// Exits 0 when it ran, also when nothing was removed or a tool failed,
     /// and 125 when lanectl itself failed.

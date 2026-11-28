@@ -336,6 +336,7 @@ mod tests {
             mode: CleanMode::DryRun,
             workspaces: Vec::new(),
             unreadable: Vec::new(),
+            sweeps: Vec::new(),
             end: lanectl::app::CleanEnd::Finished,
         };
         assert_eq!(exit_code(&Ok(CliOutcome::Clean(nothing.clone()))), 0);

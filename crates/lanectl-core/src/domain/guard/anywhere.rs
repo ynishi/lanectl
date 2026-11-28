@@ -54,12 +54,17 @@
 //!   cleanings run is counted.
 //! - The answer is one of three values and the caller matches on it; nothing
 //!   decides from the count.
+//! - A listing that could not be read at all is [`BuildsAnywhere::unlisted`]:
+//!   not knowing, as for [`Busy::unlisted`](super::Busy::unlisted). An answer
+//!   that is [`BuildsAnywhere::Unknown`] may be replaced by a later look
+//!   ([`BuildsAnywhere::is_unknown`]), as a [`Busy`](super::Busy) one may.
 //!
 //! # Use
 //!
 //! This is the one entry for the question, and a use case does not rebuild it
-//! from the classes. Nothing in the library calls it outside its tests yet: it
-//! is public for the sweep that asks it.
+//! from the classes. The sweep asks it (see
+//! [`Sweep::decide`](crate::domain::cleanup::Sweep::decide), which takes the
+//! answer as a value).
 
 use super::classify::{Class, Classified, Exemption};
 use super::seen::ProcessSeen;
@@ -78,6 +83,19 @@ pub enum BuildsAnywhere {
     Unknown,
 }
 
+impl BuildsAnywhere {
+    /// The answer when the process table could not be listed.
+    pub fn unlisted() -> Self {
+        Self::Unknown
+    }
+
+    /// Whether this answer is "could not be told", which a later look may
+    /// replace by a real one.
+    pub fn is_unknown(&self) -> bool {
+        matches!(self, Self::Unknown)
+    }
+}
+
 /// Whether a build runs anywhere (rule R-U10), from one classification of the
 /// process listing.
 ///
@@ -85,9 +103,6 @@ pub enum BuildsAnywhere {
 /// means every recipe. `own_holders` are the processes that hold the asking
 /// cleaning's holds: what is, or is below, one of them is not counted. See the
 /// module documentation for the rest.
-///
-/// Nothing in the library asks this yet outside its tests; it is the entry the
-/// sweep will use.
 pub fn builds_anywhere(
     classified: &Classified,
     blocked_by: &[RecipeName],
@@ -357,6 +372,15 @@ mod tests {
             answer(&processes, &[], &[id(10)]),
             BuildsAnywhere::Running(1)
         );
+    }
+
+    #[test]
+    fn a_listing_that_could_not_be_read_is_unknown_and_only_unknown_is_looked_at_again() {
+        assert_eq!(BuildsAnywhere::unlisted(), BuildsAnywhere::Unknown);
+        assert!(BuildsAnywhere::unlisted().is_unknown());
+        assert!(BuildsAnywhere::Unknown.is_unknown());
+        assert!(!BuildsAnywhere::None.is_unknown());
+        assert!(!BuildsAnywhere::Running(1).is_unknown());
     }
 
     #[test]

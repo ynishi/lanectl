@@ -20,7 +20,7 @@ use super::timing::PartialTiming;
 use crate::domain::cleanup::{ArtifactRule, CleanMode, OutputClock, ToolScope};
 use crate::domain::guard::{GuardMode, ProcessPattern};
 use crate::domain::health::{Bytes, DiskReaction};
-use crate::domain::ids::{EnvName, LaneName, RecipeName, ResourceClass};
+use crate::domain::ids::{EnvName, LaneName, RecipeName, ResourceClass, SweepName};
 use crate::domain::job::{CommandLine, Priority};
 use crate::domain::lane::LaneKind;
 use crate::domain::time::Span;
@@ -55,6 +55,23 @@ pub struct PartialTarget {
     pub under: PathBuf,
     /// The tool that cleans the work trees at or below it.
     pub tool: PartialTool,
+}
+
+/// One entry of `cleanup.sweeps` as one layer wrote it, before it is checked:
+/// the paths are as written, which [`Settings::layered`](super::Settings::layered)
+/// refuses unless they are absolute.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartialSweep {
+    /// The sweep's name, unique among the entries.
+    pub name: SweepName,
+    /// The program, as written.
+    pub program: PathBuf,
+    /// Its arguments, which hold no marker of a tool's scope.
+    pub args: Vec<String>,
+    /// The directory it frees space on, as written.
+    pub frees: PathBuf,
+    /// The recipes whose heavy processes stop it. `None` is every recipe.
+    pub blocked_by: Option<Vec<RecipeName>>,
 }
 
 /// What one layer wrote about one recipe.
@@ -109,6 +126,11 @@ pub struct PartialCleanup {
     /// The tools that clean the work trees under a directory, as written.
     /// Replaced as a whole like the other lists.
     pub targets: Option<Vec<PartialTarget>>,
+    /// How long a sweep may take after the workspaces are held for it.
+    pub sweep_budget: Option<Span>,
+    /// The programs that clean what belongs to no workspace, as written.
+    /// Replaced as a whole like the other lists.
+    pub sweeps: Option<Vec<PartialSweep>>,
 }
 
 /// What one layer wrote about the guard.

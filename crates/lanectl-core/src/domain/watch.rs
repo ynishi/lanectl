@@ -22,6 +22,8 @@
 //!                      │    | ArtifactKept (and why; not for a mode that is off, a recent use, a keep,
 //!                      │      no clue to the use, another volume or a boundary: Kept::is_recorded)
 //!                      │    | CleanToolRan (a tool run for a workspace, and how it ended)
+//!                      │    | SweepRan (a sweep's program, and how it ended)
+//!                      │    | SweepSkipped (a sweep that did not run, and why; not for a mode that is off)
 //!                      │ `lanectl keep` and `lanectl unkeep`
 //!                      └──> WorkspaceKept (a place declared, and until when)
 //!                           | WorkspaceUnkept (a declaration taken back)
@@ -47,10 +49,10 @@
 
 use std::collections::HashMap;
 
-use super::cleanup::{KeepPath, Kept, PlaceDir, Removed, ToolEnd, ToolProgram};
+use super::cleanup::{KeepPath, Kept, PlaceDir, Removed, SweepSkip, ToolEnd, ToolProgram};
 use super::guard::{SightingEnd, StopKind};
 use super::health::{GaugeKind, Reading, SkipReason};
-use super::ids::{OwnerName, RecipeName, WorkspaceKey};
+use super::ids::{OwnerName, RecipeName, SweepName, WorkspaceKey};
 use super::job::{CommandLine, RunOutcome};
 use super::owner::{Evidence, Owner, OwnerObservation, OwnerState, ProcessIdentity};
 use super::time::Timestamp;
@@ -227,6 +229,27 @@ pub enum WatchEvent {
         /// How it ended.
         end: ToolEnd,
     },
+    /// A cleaning ran a sweep's program, or tried to, and this is how it
+    /// ended. One event for each run; a dry run starts nothing, so it has none.
+    SweepRan {
+        /// When it ended.
+        at: Timestamp,
+        /// The sweep.
+        name: SweepName,
+        /// How it ended.
+        end: ToolEnd,
+    },
+    /// A cleaning did not run a sweep, and this is why. Not recorded for a mode
+    /// that is off ([`SweepSkip::is_recorded`]): that is said at every run and
+    /// the report lists it.
+    SweepSkipped {
+        /// When it was decided.
+        at: Timestamp,
+        /// The sweep.
+        name: SweepName,
+        /// Why it did not run.
+        why: SweepSkip,
+    },
     /// Someone asked that the build output of a place stay (`lanectl keep`).
     /// A place declared again by the same owner is another event, with the new
     /// end.
@@ -273,6 +296,8 @@ impl WatchEvent {
             | Self::ArtifactsPurged { at, .. }
             | Self::ArtifactKept { at, .. }
             | Self::CleanToolRan { at, .. }
+            | Self::SweepRan { at, .. }
+            | Self::SweepSkipped { at, .. }
             | Self::WorkspaceKept { at, .. }
             | Self::WorkspaceUnkept { at, .. } => *at,
         }
@@ -464,6 +489,16 @@ mod tests {
                 place: PlaceDir::root(),
                 program: ToolProgram::new("/opt/tools/bin/cleaner").unwrap(),
                 end: ToolEnd::Exited(0),
+            },
+            WatchEvent::SweepRan {
+                at: at(18),
+                name: SweepName::new("caches").unwrap(),
+                end: ToolEnd::Exited(0),
+            },
+            WatchEvent::SweepSkipped {
+                at: at(19),
+                name: SweepName::new("caches").unwrap(),
+                why: SweepSkip::BuildsUnknown,
             },
         ];
         for (event, secs) in events.iter().zip(5..) {

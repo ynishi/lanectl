@@ -31,6 +31,10 @@
 //!        │      Step::Tool: Boundaries::allows (the place holds none) ──> the tool is run
 //!        ▼
 //!   measure, remove ──> Removed { recipe, place, dir, bytes }, ToolRun, Kept ──> the record
+//!
+//!   after the workspaces, for each sweep the user named (what belongs to no workspace):
+//!   Sweep::decide(&SweepFacts) ─ Ask ─> the volume, Queue::hold_all, builds_anywhere ─> Run | Skip(why)
+//!        Run: the program, inside a WorkBudget of its own  ──> SweepRun { result }, the holds released
 //! ```
 //!
 //! Submodules, one per decision:
@@ -51,6 +55,8 @@
 //! - `means`: how the output is taken away, by the rules of the recipes or by a
 //!   tool ([`CleanMeans`], [`means_for`], [`WorkspaceMeans::steps`]).
 //! - `tool_run`: what became of a run of a tool ([`ToolEnd`], [`ToolRun`]).
+//! - `sweep`: a program for what belongs to no workspace, and whether it runs
+//!   now ([`Sweep::decide`]).
 //! - `budget`: how long the work of a workspace may take and when it is told to
 //!   stop ([`WorkBudget::standing`], [`Standing::of_run`]).
 //! - `mode`: how far a cleaning goes and over which workspaces
@@ -71,7 +77,7 @@
 //!   [`Boundaries::allows`] for whether a directory may be gone into,
 //!   [`ArtifactRule::select`] for each directory, [`CleanMode::effective`] for
 //!   the mode, [`Keeps::in_force`] for which keeps count, [`KeepAnswer::of`] for
-//!   what they say together.
+//!   what they say together, [`Sweep::decide`] for whether a sweep runs.
 //! - Only the output a recipe names is ever removed by lanectl, directly in a
 //!   workspace or beside the recipe's marker file in a directory below it, and
 //!   the workspace itself never is. A directory that holds a boundary is not
@@ -80,7 +86,10 @@
 //!   gives it only a workspace or a place that holds no boundary
 //!   ([`Boundaries::allows`]), and runs it only under the hold of the workspace.
 //!   That the tool stays inside what it was given is its own promise, which
-//!   lanectl does not check.
+//!   lanectl does not check. A sweep is given nothing: what it removes belongs to
+//!   no workspace, and lanectl guarantees only when it runs (when no build runs
+//!   anywhere and every known workspace is held, see [`Sweep::decide`]) and that
+//!   it is started with the arguments written.
 //! - The work of a workspace after its hold is taken ends when its
 //!   [`WorkBudget`] is over or the caller cancels ([`WorkBudget::standing`]). A
 //!   directory whose removal has started is awaited, and the hold is not
@@ -106,6 +115,7 @@ mod outcome;
 mod place;
 mod plan;
 mod rule;
+mod sweep;
 mod target;
 mod tool_run;
 
@@ -128,6 +138,10 @@ pub use plan::{Findings, Inspection, KeepReason, Plan, VolumeAnswer, VolumeFindi
 pub use rule::{
     ArtifactCandidate, ArtifactDir, ArtifactRule, DirState, Form, InvalidArtifactRule, MarkerState,
     PlainDir, Selection, SkipReason, TagState,
+};
+pub use sweep::{
+    Fact, Holder, InvalidSweep, Sweep, SweepAsk, SweepDir, SweepFacts, SweepResult, SweepRun,
+    SweepSkip, SweepSkipKind, SweepStep,
 };
 pub use target::{CleanTarget, Discovery, KnownSet, KnownWorkspace, ScanDir, WorkspaceUse};
 pub use tool_run::{ToolEnd, ToolResult, ToolRun};

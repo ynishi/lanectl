@@ -106,6 +106,8 @@ struct State {
     scripted_listings: VecDeque<Vec<ProcessSeen>>,
     list_gate: Option<Gate>,
     list_calls: usize,
+    /// What runs once, when the nth call of `list` (counting from 1) is made.
+    list_hooks: Vec<(usize, Box<dyn FnOnce() + Send>)>,
     locations: HashMap<ProcessIdentity, Location>,
     located: Vec<(Vec<ProcessIdentity>, Vec<WorkspaceKey>)>,
 }
@@ -185,6 +187,13 @@ impl ScriptedProcessTable {
         self.state().list_calls
     }
 
+    /// Runs `hook` once, when the `nth` call of `list` (counting from 1, over
+    /// the whole life of the table) is made: what the rest of the world looks
+    /// like while the table is listed.
+    pub fn during_listing(&self, nth: usize, hook: impl FnOnce() + Send + 'static) {
+        self.state().list_hooks.push((nth, Box::new(hook)));
+    }
+
     /// Makes the next calls of `list` wait at the returned gate.
     pub fn hold_listing(&self) -> Gate {
         let gate = Gate::default();
@@ -228,9 +237,14 @@ impl ProcessTable for ScriptedProcessTable {
     }
 
     fn list(&self) -> impl Future<Output = Result<Vec<ProcessSeen>, ListError>> + Send {
-        let (gate, answer) = {
+        let (gate, answer, hooks) = {
             let mut state = self.state();
             state.list_calls += 1;
+            let calls = state.list_calls;
+            let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut state.list_hooks)
+                .into_iter()
+                .partition(|(nth, _)| *nth == calls);
+            state.list_hooks = later;
             let answer = match state.scripted_listings.pop_front() {
                 Some(processes) => Ok(processes),
                 None => match &state.listing {
@@ -238,8 +252,11 @@ impl ProcessTable for ScriptedProcessTable {
                     Listing::Unreadable => Err(ListError::Unreadable("planted by the test".into())),
                 },
             };
-            (state.list_gate.clone(), answer)
+            (state.list_gate.clone(), answer, due)
         };
+        for (_, hook) in hooks {
+            hook();
+        }
         async move {
             if let Some(gate) = gate {
                 gate.pass().await;

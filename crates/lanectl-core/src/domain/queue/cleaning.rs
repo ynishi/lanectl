@@ -11,6 +11,12 @@
 //!        another cleaning shares a workspace with it   ──> InUse(AlreadyHeld)
 //!        otherwise                                      ──> Held(Cleaning)   (kept in the queue)
 //!
+//!   hold_all(workspaces, name, process, now, until)     for a sweep, which touches no workspace
+//!        no workspace                                  ──> AllHeld([])        (nothing to hold)
+//!        else one group of every workspace, held by hold_for_cleaning
+//!             Held(cleaning)                            ──> AllHeld([cleaning])
+//!             InUse(why)                                ──> Refused(why)       (nothing is kept)
+//!
 //!   place(job)            a job for a workspace of a cleaning's group waits:
 //!                         Waiting { ahead: 0, reason: WorkspaceBeingCleaned }
 //!
@@ -46,6 +52,22 @@
 //! - A hold is made and ended inside the same transaction as the use case's
 //!   other changes to the queue; the queue does not see the clock or the
 //!   process table, so the caller gives the time and has reaped first.
+//! - [`Queue::hold_all`] holds every workspace it is given or none (rule
+//!   R-U11), and it does so as ONE hold whose group is all of them, not as one
+//!   hold for each. A hold refuses another that shares a workspace with it, so
+//!   holds taken one by one over workspaces that nest (`/w/a` and `/w/a/b`, each
+//!   with the other in its group) would refuse each other, and a refusal half
+//!   way would leave some of them held. One hold has none of that: it is refused
+//!   as a whole by the same three questions as any hold, and when it is refused
+//!   nothing is kept in the queue. It is a hold like any other, so a job for any
+//!   workspace of it waits for the same reason ([`WaitReason`](super::WaitReason)'s
+//!   `WorkspaceBeingCleaned`, which `place` gives for a workspace of any hold's
+//!   group), the reap ends it when its holder is gone or its time is up, the
+//!   guard covers what its holder starts ([`Queue::cleaning_holders`]), and the
+//!   store keeps it in one row of the table it keeps the others in. Its
+//!   [`target`](Cleaning::target) is the first workspace in key order, which
+//!   names it for the store and for [`Queue::release_held`]; the group is the
+//!   set that matters.
 
 use super::Queue;
 use crate::domain::cleanup::WorkspaceGroup;
@@ -123,7 +145,8 @@ impl Cleaning {
         &self.group
     }
 
-    /// The workspace that is being cleaned.
+    /// The workspace that is being cleaned; for a hold of [`Queue::hold_all`],
+    /// the first of the workspaces in key order.
     pub fn target(&self) -> &WorkspaceKey {
         self.group.target()
     }
@@ -178,6 +201,26 @@ pub enum HoldDecision {
     Held(Cleaning),
     /// It is not, because something in the queue uses it.
     InUse(InUse),
+}
+
+/// The answer to a request to hold every one of a set of workspaces.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AllHold {
+    /// Every workspace is held: these are the holds, which are in the queue.
+    /// Empty when there was no workspace to hold.
+    AllHeld(Vec<Cleaning>),
+    /// None is held, because something in the queue uses one of them.
+    Refused(InUse),
+}
+
+impl AllHold {
+    /// The holds taken: none for a refusal and for nothing to hold.
+    pub fn holds(&self) -> &[Cleaning] {
+        match self {
+            Self::AllHeld(holds) => holds,
+            Self::Refused(_) => &[],
+        }
+    }
 }
 
 impl Queue {
@@ -235,6 +278,34 @@ impl Queue {
         self.cleanings.push(cleaning.clone());
         self.cleanings.sort_by(|a, b| a.target().cmp(b.target()));
         HoldDecision::Held(cleaning)
+    }
+
+    /// Holds every one of `workspaces` for a cleaning that touches none of
+    /// them in particular, or none (rule R-U11).
+    ///
+    /// It is all or nothing: the workspaces are one group of one hold (see the
+    /// module doc for why one), refused as a whole when a lease runs a job in
+    /// one of them, a job waits for one, or another hold shares one, and when it
+    /// is refused nothing is kept. With no workspace there is nothing to hold,
+    /// and that counts as all held. The same call is made on the queue of a
+    /// dry run, which stores nothing; `holder`, `now` and `until` are as for
+    /// [`Queue::hold_for_cleaning`].
+    pub fn hold_all(
+        &mut self,
+        workspaces: &[WorkspaceKey],
+        holder_name: OwnerName,
+        holder: ProcessIdentity,
+        now: Timestamp,
+        until: Timestamp,
+    ) -> AllHold {
+        let Some(first) = workspaces.iter().min() else {
+            return AllHold::AllHeld(Vec::new());
+        };
+        let group = WorkspaceGroup::new(first.clone(), workspaces.iter().cloned());
+        match self.hold_for_cleaning(group, holder_name, holder, now, until) {
+            HoldDecision::Held(cleaning) => AllHold::AllHeld(vec![cleaning]),
+            HoldDecision::InUse(why) => AllHold::Refused(why),
+        }
     }
 
     /// Ends the hold whose target is `target`, and returns it; `None` when
@@ -625,6 +696,143 @@ mod tests {
         assert_eq!(queue.release_held(&first), None);
         assert_eq!(queue.cleanings(), std::slice::from_ref(&second));
         assert_eq!(queue.release_held(&second), Some(second));
+    }
+
+    fn keys(raws: &[&str]) -> Vec<WorkspaceKey> {
+        raws.iter().map(|raw| key(raw)).collect()
+    }
+
+    fn hold_everything(queue: &mut Queue, raws: &[&str]) -> AllHold {
+        queue.hold_all(
+            &keys(raws),
+            name("lanectl-clean"),
+            pid(7, 1),
+            at(10),
+            at(100),
+        )
+    }
+
+    #[test]
+    fn with_no_workspace_there_is_nothing_to_hold_and_that_counts_as_all_held() {
+        let mut queue = roomy();
+        assert_eq!(
+            hold_everything(&mut queue, &[]),
+            AllHold::AllHeld(Vec::new())
+        );
+        assert!(queue.cleanings().is_empty());
+        assert!(AllHold::AllHeld(Vec::new()).holds().is_empty());
+    }
+
+    #[test]
+    fn workspaces_that_nest_are_held_together_as_one_hold_that_covers_each_of_them() {
+        let mut queue = roomy();
+        let all = ["/w/b", "/w/a/b", "/w/a", "/w/a/b", "/w/z"];
+        let AllHold::AllHeld(holds) = hold_everything(&mut queue, &all) else {
+            panic!("not held");
+        };
+        assert_eq!(holds.len(), 1, "one hold, whatever the nesting");
+        let hold = &holds[0];
+        assert_eq!(hold.target(), &key("/w/a"), "the first in key order");
+        let members: Vec<_> = hold.group().members().map(|k| k.as_str()).collect();
+        assert_eq!(members, ["/w/a", "/w/a/b", "/w/b", "/w/z"]);
+        assert_eq!(hold.holder().name().as_str(), "lanectl-clean");
+        assert_eq!((hold.began_at(), hold.until()), (at(10), at(100)));
+        assert_eq!(queue.cleanings(), holds.as_slice());
+        assert_eq!(AllHold::AllHeld(holds.clone()).holds(), holds.as_slice());
+    }
+
+    #[test]
+    fn one_workspace_with_a_lease_a_waiting_job_or_a_hold_refuses_all_and_keeps_nothing() {
+        let all = ["/w/a", "/w/a/b", "/w/c"];
+        for member in all {
+            let mut leased = roomy();
+            lease_in(&mut leased, 1, member);
+            assert_eq!(
+                hold_everything(&mut leased, &all),
+                AllHold::Refused(InUse::Leased),
+                "{member}"
+            );
+            assert!(leased.cleanings().is_empty(), "{member}");
+
+            let mut waiting = roomy();
+            work_in(&mut waiting, 1, member);
+            assert_eq!(
+                hold_everything(&mut waiting, &all),
+                AllHold::Refused(InUse::Waiting),
+                "{member}"
+            );
+            assert!(waiting.cleanings().is_empty(), "{member}");
+
+            let mut held = roomy();
+            assert!(matches!(
+                hold(&mut held, group(member, &[])),
+                HoldDecision::Held(_)
+            ));
+            assert_eq!(
+                hold_everything(&mut held, &all),
+                AllHold::Refused(InUse::AlreadyHeld),
+                "{member}"
+            );
+            assert_eq!(held.cleanings().len(), 1, "only the hold that was there");
+        }
+        assert!(AllHold::Refused(InUse::Leased).holds().is_empty());
+    }
+
+    #[test]
+    fn a_workspace_outside_the_set_does_not_refuse_it() {
+        let mut queue = roomy();
+        lease_in(&mut queue, 1, "/w/other");
+        assert!(matches!(
+            hold_everything(&mut queue, &["/w/a", "/w/a/b"]),
+            AllHold::AllHeld(_)
+        ));
+    }
+
+    #[test]
+    fn a_job_for_any_workspace_of_the_set_waits_and_gets_its_slot_when_the_hold_is_released() {
+        let mut queue = roomy();
+        let AllHold::AllHeld(holds) = hold_everything(&mut queue, &["/w/a", "/w/a/b", "/w/c"])
+        else {
+            panic!("not held");
+        };
+        for (n, workspace) in (1..).zip(["/w/a", "/w/a/b", "/w/c"]) {
+            work_in(&mut queue, n, workspace);
+        }
+        work_in(&mut queue, 9, "/w/free");
+        let placements: Vec<_> = queue.waiting().into_iter().map(|(_, p)| p).collect();
+        let waits = Placement::Waiting {
+            ahead: 0,
+            reason: WaitReason::WorkspaceBeingCleaned,
+        };
+        assert_eq!(placements[..3], [waits.clone(), waits.clone(), waits]);
+        assert!(
+            matches!(placements[3], Placement::Open { .. }),
+            "a job for a workspace outside the set is not held back"
+        );
+        assert_eq!(queue.release_held(&holds[0]), Some(holds[0].clone()));
+        assert!(queue.cleanings().is_empty());
+        let placements: Vec<_> = queue.waiting().into_iter().map(|(_, p)| p).collect();
+        assert!(
+            placements
+                .iter()
+                .all(|placement| matches!(placement, Placement::Open { .. })),
+            "{placements:?}"
+        );
+    }
+
+    #[test]
+    fn the_hold_of_all_has_its_holder_for_the_guard_and_ends_by_the_reap_like_any_hold() {
+        let mut queue = roomy();
+        let AllHold::AllHeld(holds) = hold_everything(&mut queue, &["/w/a", "/w/b"]) else {
+            panic!("not held");
+        };
+        assert_eq!(queue.cleaning_holders().collect::<Vec<_>>(), [pid(7, 1)]);
+        assert_eq!(queue.owners_to_observe(), vec![pid(7, 1)]);
+        let seen = HashMap::from([(pid(7, 1), OwnerObservation::Absent)]);
+        let reaped = queue.reap(at(20), &seen, ReapTiming::new(Span::from_secs(30)));
+        let ended: Vec<_> = reaped.cleanings.iter().map(|(c, _)| c.clone()).collect();
+        assert_eq!(ended, holds);
+        assert!(queue.cleanings().is_empty());
     }
 
     #[test]

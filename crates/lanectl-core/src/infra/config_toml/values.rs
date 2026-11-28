@@ -92,6 +92,8 @@ pub(super) enum Problem {
     DirsTwice,
     #[error("a target needs a directory in `under` and a `tool`")]
     TargetMissing,
+    #[error("a sweep needs {0}")]
+    SweepMissing(&'static str),
 }
 
 impl Problem {
@@ -223,6 +225,12 @@ pub(super) fn dirs_twice(key: impl Into<String>) -> ValueError {
 /// The error for an entry of `cleanup.targets` without its directory or tool.
 pub(super) fn target_missing(key: impl Into<String>) -> ValueError {
     Problem::TargetMissing.at(key)
+}
+
+/// The error for an entry of `cleanup.sweeps` that lacks a field (`what` is
+/// "a `name`" and the like).
+pub(super) fn sweep_missing(key: impl Into<String>, what: &'static str) -> ValueError {
+    Problem::SweepMissing(what).at(key)
 }
 
 /// A rule for the output of a build from the keys of its entry.

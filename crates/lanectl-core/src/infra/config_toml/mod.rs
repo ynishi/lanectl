@@ -105,11 +105,20 @@
 //! keep = ["/work/main"]    # absolute paths whose build output is never removed (none by default)
 //! roots = ["/work"]        # absolute directories to look for git work trees under (none by default)
 //! work_budget = 900        # seconds the work of one workspace may take once held (not written: half of max_hold; with timing.signal_grace, shorter than max_hold)
+//! sweep_budget = 900       # seconds a sweep may take once every workspace is held for it (the same default and limit)
 //!
 //! # The work trees at or below `under` are cleaned by this tool and not by their recipes' means.
 //! [[cleanup.targets]]
 //! under = "/work/big"
 //! tool = { program = "/opt/tools/bin/cleaner", args = ["--clean", "{workspace}"], scope = "workspace" }
+//!
+//! # A program for what belongs to no workspace; it runs only when no build runs anywhere.
+//! [[cleanup.sweeps]]
+//! name = "caches"
+//! program = "/opt/tools/bin/free-caches"
+//! args = []
+//! frees = "/"              # required, absolute: the volume it frees space on, and where it starts
+//! blocked_by = ["gradle"]  # recipes whose heavy processes stop it (not written: every recipe)
 //!
 //! [health.memory]          # the memory available to programs
 //! below = "2GiB"
@@ -130,7 +139,8 @@
 //! user the daemon runs as, in the directory the daemon was started in, and is
 //! not run through a shell. `{ do = "clean" }` (the disk's rule only; memory and
 //! swap refuse it, naming the key) cleans the workspaces on the volume that ran
-//! short, as `lanectl clean` does, and takes no `argv`; what it does still
+//! short, as `lanectl clean` does (and runs the sweeps whose `frees` is on that
+//! volume, when nothing stops them), and takes no `argv`; what it does still
 //! depends on `cleanup.mode`, which removes nothing unless it is `on`. Leaving
 //! `on_alert` out records the alert and does nothing else. A rule is written in
 //! the file only: it has structure, so no variable sets it.
@@ -174,6 +184,16 @@
 //! workspace wins. `cleanup.work_budget` may also be set by
 //! `LANECTL_CLEANUP_WORK_BUDGET`.
 //!
+//! A sweep, a `[[cleanup.sweeps]]` entry, names a `name` (used once), an absolute
+//! `program`, its `args` (no `{workspace}` or `{place}`: it is given no
+//! directory), `frees` (the absolute directory of the volume it frees space on:
+//! required, and where the program starts) and, optionally, `blocked_by`, the
+//! recipes whose heavy processes stop it (every recipe when left out; a name
+//! that is no recipe is refused naming `cleanup.sweeps[N].blocked_by`). A sweep
+//! runs only when no build runs anywhere and every known workspace could be held.
+//! It is read from the user's settings file only, and its budget,
+//! `cleanup.sweep_budget`, may also be set by `LANECTL_CLEANUP_SWEEP_BUDGET`.
+//!
 //! A recipe's `output_clock` is `"trusted"` or `"untrusted"` (the default). A
 //! cleaning counts the time a trusted recipe's `artifacts` were last written as
 //! a use of the workspace (a person may build there without lanectl), and does
@@ -216,9 +236,10 @@
 //! | `LANECTL_CLEANUP_IDLE_AFTER` | `cleanup.idle_after` | seconds |
 //! | `LANECTL_CLEANUP_MAX_HOLD` | `cleanup.max_hold` | seconds |
 //! | `LANECTL_CLEANUP_WORK_BUDGET` | `cleanup.work_budget` | seconds |
+//! | `LANECTL_CLEANUP_SWEEP_BUDGET` | `cleanup.sweep_budget` | seconds |
 //!
 //! Lanes and recipes have structure, and so does `guard.exempt_ancestors`, the
-//! lists `cleanup.keep`, `cleanup.roots` and `cleanup.targets` and the rule of each resource under
+//! lists `cleanup.keep`, `cleanup.roots`, `cleanup.targets` and `cleanup.sweeps` and the rule of each resource under
 //! `health`, so they are set in the file only. Two
 //! more variables choose places rather than settings: `LANECTL_CONFIG` (the
 //! settings file) and `LANECTL_STATE_DIR` (the directory of the store). Any
@@ -257,6 +278,8 @@ mod file;
 mod locations;
 mod values;
 
+#[cfg(test)]
+mod sweep_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

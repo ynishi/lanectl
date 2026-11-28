@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use lanectl::app::settings::ConfigValue;
 use lanectl::app::{ConfigLine, ExpiringLease, LaneStatus, StatusReport, WaitingEntry};
-use lanectl::domain::cleanup::{ArtifactRule, CleanTool, TargetRule};
+use lanectl::domain::cleanup::{ArtifactRule, CleanTool, Sweep, TargetRule};
 use lanectl::domain::guard::ProcessPattern;
 use lanectl::domain::health::DiskReaction;
 use lanectl::domain::job::{CommandLine, JobState, Work, WorkKind};
@@ -295,6 +295,30 @@ impl From<&TargetRule> for TargetDto {
     }
 }
 
+/// One entry of `cleanup.sweeps`, as the settings file writes it. A sweep that
+/// is blocked by every recipe has no `blocked_by`, as in the file.
+#[derive(Debug, Serialize)]
+struct SweepDto {
+    name: String,
+    program: String,
+    args: Vec<String>,
+    frees: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    blocked_by: Vec<String>,
+}
+
+impl From<&Sweep> for SweepDto {
+    fn from(sweep: &Sweep) -> Self {
+        Self {
+            name: sweep.name().to_string(),
+            program: sweep.program().to_string(),
+            args: sweep.args().to_vec(),
+            frees: sweep.frees().to_string(),
+            blocked_by: sweep.blocked_by().iter().map(ToString::to_string).collect(),
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 enum ValueDto {
@@ -307,6 +331,7 @@ enum ValueDto {
     Artifacts(Vec<ArtifactDto>),
     Tool(Option<ToolDto>),
     Targets(Vec<TargetDto>),
+    Sweeps(Vec<SweepDto>),
 }
 
 impl From<&ConfigValue> for ValueDto {
@@ -354,6 +379,9 @@ impl From<&ConfigValue> for ValueDto {
             ConfigValue::Tool(tool) => Self::Tool(tool.as_ref().map(ToolDto::from)),
             ConfigValue::Targets(rules) => {
                 Self::Targets(rules.iter().map(TargetDto::from).collect())
+            }
+            ConfigValue::Sweeps(sweeps) => {
+                Self::Sweeps(sweeps.iter().map(SweepDto::from).collect())
             }
         }
     }

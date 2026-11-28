@@ -23,6 +23,8 @@
 //! | `artifacts_purged` | the workspace, each directory removed with its recipe, its place (a path below the workspace, left out for the workspace itself) and bytes, and whether it was a dry run |
 //! | `artifact_kept` | the workspace and what was left alone: the workspace and why, a refused hold and why, one directory (with its place) and why, or one directory that failed; never a workspace kept for the mode being off, for a recent use, for a keep, for no clue to its use or for another volume, and never a directory kept for a boundary (a reason that has no tag is refused when it is written) |
 //! | `clean_tool_ran` | the workspace, the place the tool was run for (left out for the workspace itself), the program, and how it ended (`exited` with its code, `signaled`, `stopped` with its cause `budget` or `cancelled`, `not_started`, `end_unknown`); a dry run starts no tool and has no row. A cleaning cut short is an `artifact_kept` of kind `stopped` with the same cause names |
+//! | `sweep_ran` | the sweep and how its program ended (the same document as a tool's `end`); a dry run starts nothing and has no row |
+//! | `sweep_skipped` | the sweep and why it did not run: the kind of reason (`SweepSkipKind`'s name), with what it carries (the `in_use` tag, the number of builds that run, or the `cause` of a stop); never a mode that is off (a reason that is not recorded is refused when it is written) |
 //! | `workspace_kept` | the place, who asked (`by`) and when it ends (`until`, empty when it does not) |
 //! | `workspace_unkept` | the place and whose declaration was taken back (`by`) |
 //!
@@ -31,13 +33,18 @@
 //! - Rows are only inserted; the table's triggers refuse an update or a
 //!   delete, and `seq` gives the order they were appended in.
 //! - The documents are DTOs of this module; the domain types carry no serde.
-//!   A document with a field it does not know is refused when it is read.
+//!   A document with a field it does not know is refused when it is read; the
+//!   one exception is the `sweep_skipped` document, whose reason is flattened
+//!   into it (serde cannot refuse unknown fields there).
 
 use serde::{Deserialize, Serialize};
 
 use super::codes::{RowError, SpawnFailureDto, Tag, time, to_json};
-use crate::domain::cleanup::{KeepReason, Kept, Removed, SkipReason as DirSkip, ToolEnd};
+use crate::domain::cleanup::{
+    KeepReason, Kept, Removed, SkipReason as DirSkip, SweepSkip, ToolEnd,
+};
 use crate::domain::health::{GaugeKind, Reading, SkipReason};
+use crate::domain::ids::SweepName;
 use crate::domain::job::{ChildExit, RunOutcome, SpawnFailure};
 use crate::domain::queue::InUse;
 use crate::domain::watch::WatchEvent;
@@ -329,6 +336,107 @@ struct ToolRanDetail {
     place: String,
     program: String,
     end: ToolEndDto,
+}
+
+/// What a `sweep_ran` row says.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SweepRanDetail {
+    sweep: String,
+    end: ToolEndDto,
+}
+
+/// What a `sweep_skipped` row says: the sweep, and the reason it did not run
+/// as one flat document (the reason's own fields beside `sweep`).
+///
+/// It does not refuse a field it does not know, as the other documents do:
+/// serde cannot do that for a document with a flattened part.
+#[derive(Debug, Serialize, Deserialize)]
+struct SweepSkippedDetail {
+    sweep: String,
+    #[serde(flatten)]
+    why: SweepSkippedWhy,
+}
+
+/// Why a sweep did not run, as a document tagged by the kind of reason. Each
+/// variant has the fields of its own kind and no other. The variant names are
+/// the names of the domain's `SweepSkipKind` table, which a test compares one
+/// by one.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "why", rename_all = "snake_case")]
+enum SweepSkippedWhy {
+    ModeOff,
+    DiscoveryIncomplete,
+    OtherVolume,
+    VolumeUnknown,
+    OwnProcessUnreadable,
+    InUse { in_use: String },
+    BuildsRunning { builds: u64 },
+    BuildsUnknown,
+    Stopped { cause: String },
+}
+
+impl SweepSkippedWhy {
+    fn from_domain(why: &SweepSkip) -> Result<Self, RowError> {
+        Ok(match why {
+            SweepSkip::ModeOff => Self::ModeOff,
+            SweepSkip::DiscoveryIncomplete => Self::DiscoveryIncomplete,
+            SweepSkip::OtherVolume => Self::OtherVolume,
+            SweepSkip::VolumeUnknown => Self::VolumeUnknown,
+            SweepSkip::OwnProcessUnreadable => Self::OwnProcessUnreadable,
+            SweepSkip::InUse(reason) => Self::InUse {
+                in_use: reason.tag().to_owned(),
+            },
+            SweepSkip::BuildsRunning(count) => Self::BuildsRunning {
+                builds: u64::try_from(*count).map_err(|_| RowError::Range { column: "detail" })?,
+            },
+            SweepSkip::BuildsUnknown => Self::BuildsUnknown,
+            SweepSkip::Stopped(cause) => Self::Stopped {
+                cause: cause.name().to_owned(),
+            },
+        })
+    }
+
+    #[cfg(test)]
+    fn into_domain(self) -> Result<SweepSkip, RowError> {
+        use crate::domain::cleanup::StopCause;
+        Ok(match self {
+            Self::ModeOff => SweepSkip::ModeOff,
+            Self::DiscoveryIncomplete => SweepSkip::DiscoveryIncomplete,
+            Self::OtherVolume => SweepSkip::OtherVolume,
+            Self::VolumeUnknown => SweepSkip::VolumeUnknown,
+            Self::OwnProcessUnreadable => SweepSkip::OwnProcessUnreadable,
+            Self::InUse { in_use } => SweepSkip::InUse(InUse::from_tag("detail", &in_use)?),
+            Self::BuildsRunning { builds } => SweepSkip::BuildsRunning(
+                usize::try_from(builds).map_err(|_| RowError::Range { column: "detail" })?,
+            ),
+            Self::BuildsUnknown => SweepSkip::BuildsUnknown,
+            Self::Stopped { cause } => {
+                SweepSkip::Stopped(StopCause::from_name(&cause).ok_or(RowError::Tag {
+                    column: "detail",
+                    value: cause,
+                })?)
+            }
+        })
+    }
+}
+
+impl SweepSkippedDetail {
+    /// The document of a skip that is recorded.
+    fn of(sweep: &SweepName, why: &SweepSkip) -> Result<Self, RowError> {
+        if !why.is_recorded() {
+            return Err(RowError::NotRecorded { column: "detail" });
+        }
+        Ok(Self {
+            sweep: sweep.as_str().to_owned(),
+            why: SweepSkippedWhy::from_domain(why)?,
+        })
+    }
+
+    #[cfg(test)]
+    fn into_domain(self) -> Result<SweepSkip, RowError> {
+        self.why.into_domain()
+    }
 }
 
 /// What an `artifacts_purged` row says.
@@ -660,6 +768,17 @@ impl WatchRow {
                 };
                 ("clean_tool_ran", Some(to_json(&detail, "detail")?))
             }
+            WatchEvent::SweepRan { name, end, .. } => {
+                let detail = SweepRanDetail {
+                    sweep: name.as_str().to_owned(),
+                    end: ToolEndDto::from_domain(end),
+                };
+                ("sweep_ran", Some(to_json(&detail, "detail")?))
+            }
+            WatchEvent::SweepSkipped { name, why, .. } => {
+                let detail = SweepSkippedDetail::of(name, why)?;
+                ("sweep_skipped", Some(to_json(&detail, "detail")?))
+            }
             WatchEvent::WorkspaceKept {
                 path, by, until, ..
             } => {
@@ -693,12 +812,12 @@ pub(super) mod read {
     use super::{
         AbandonedDetail, AlertDetail, ClearedDetail, KeepDetail, KeptDetail, ProbeDetail,
         PurgedDetail, RanDetail, RecoveredDetail, SeenDetail, SkippedDetail, StopDetail,
-        StoppedDetail, ToolRanDetail, UnkeepDetail,
+        StoppedDetail, SweepRanDetail, SweepSkippedDetail, ToolRanDetail, UnkeepDetail,
     };
     use crate::domain::cleanup::{ArtifactDir, KeepPath, PlaceDir, Removed, ToolProgram};
     use crate::domain::guard::{SightingEnd, StopKind};
     use crate::domain::health::{Bytes, GaugeKind, SkipReason};
-    use crate::domain::ids::{OwnerName, RecipeName, WorkspaceKey};
+    use crate::domain::ids::{OwnerName, RecipeName, SweepName, WorkspaceKey};
     use crate::domain::job::CommandLine;
     use crate::domain::owner::ProcessIdentity;
     use crate::domain::watch::WatchEvent;
@@ -892,6 +1011,23 @@ pub(super) mod read {
                     end: ran.end.into_domain()?,
                 })
             }
+            "sweep_ran" => {
+                let ran: SweepRanDetail = from_json(document()?, "detail")?;
+                Ok(WatchEvent::SweepRan {
+                    at: when,
+                    name: name(ran.sweep, "detail", SweepName::new)?,
+                    end: ran.end.into_domain()?,
+                })
+            }
+            "sweep_skipped" => {
+                let skipped: SweepSkippedDetail = from_json(document()?, "detail")?;
+                let sweep = name(skipped.sweep.clone(), "detail", SweepName::new)?;
+                Ok(WatchEvent::SweepSkipped {
+                    at: when,
+                    name: sweep,
+                    why: skipped.into_domain()?,
+                })
+            }
             "workspace_kept" => {
                 let kept: KeepDetail = from_json(document()?, "detail")?;
                 Ok(WatchEvent::WorkspaceKept {
@@ -910,6 +1046,41 @@ pub(super) mod read {
                 })
             }
             _ => event(at, kind),
+        }
+    }
+}
+
+#[cfg(test)]
+mod sweep_why_tests {
+    use super::*;
+    use crate::domain::cleanup::{StopCause, SweepSkipKind};
+
+    /// One reason of the given kind. A match on the kind, so a kind added to
+    /// the domain's table has to be given here before this compiles.
+    fn of_kind(kind: SweepSkipKind) -> SweepSkip {
+        match kind {
+            SweepSkipKind::ModeOff => SweepSkip::ModeOff,
+            SweepSkipKind::DiscoveryIncomplete => SweepSkip::DiscoveryIncomplete,
+            SweepSkipKind::OtherVolume => SweepSkip::OtherVolume,
+            SweepSkipKind::VolumeUnknown => SweepSkip::VolumeUnknown,
+            SweepSkipKind::OwnProcessUnreadable => SweepSkip::OwnProcessUnreadable,
+            SweepSkipKind::InUse => SweepSkip::InUse(InUse::Waiting),
+            SweepSkipKind::BuildsRunning => SweepSkip::BuildsRunning(2),
+            SweepSkipKind::BuildsUnknown => SweepSkip::BuildsUnknown,
+            SweepSkipKind::Stopped => SweepSkip::Stopped(StopCause::Budget),
+        }
+    }
+
+    #[test]
+    fn the_tag_of_every_reason_is_the_name_the_domain_gives_its_kind_and_reads_back() {
+        for kind in SweepSkipKind::ALL {
+            let why = of_kind(kind);
+            assert_eq!(why.kind(), kind);
+            let document = serde_json::to_value(SweepSkippedWhy::from_domain(&why).unwrap())
+                .unwrap_or_else(|error| panic!("{kind:?}: {error}"));
+            assert_eq!(document["why"], kind.name(), "{kind:?}");
+            let back: SweepSkippedWhy = serde_json::from_value(document).unwrap();
+            assert_eq!(back.into_domain().unwrap(), why, "{kind:?}");
         }
     }
 }

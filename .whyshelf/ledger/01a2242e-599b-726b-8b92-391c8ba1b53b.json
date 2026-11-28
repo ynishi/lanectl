@@ -1,0 +1,34 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1795903347015,
+  "expires": null,
+  "frame": [
+    {
+      "address": "a700072f54d625b94c5db131056bea2fa87ff3a0",
+      "hash": "sha256:8d441d2c76b66cbde5ce72e39ea2cac343b11aed1c391484aba2fe860d39aa6f",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "11"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2233e-25bc-726d-b623-29192255d6c7"
+    }
+  ],
+  "id": "01a2242e-599b-726b-8b92-391c8ba1b53b",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved again on 2026-11-29 after the change was checked: one paragraph says what a sweep is and the conditions under which the one deciding function lets it run: cleaning on, the roots read, the right volume for a disk alert, every known workspace held in one hold, and no build anywhere after the hold; and that an unknown reading does not run it. The decision itself is unchanged.",
+  "revision": "a2e329741d73377e2f7863cd5a191a7b97740bf3",
+  "seen": "sha256:0f554726fb5d93aedb2b45d6b906cf1c745814a19cbed0d3c20a5cd4a085ca98",
+  "seen_address": "cf212786c90fd841459b6b42836c1cca6e188bf4",
+  "subject": "01a2233e-25bc-726d-b623-291af8341d2a",
+  "v": 1,
+  "verb": "approve"
+}

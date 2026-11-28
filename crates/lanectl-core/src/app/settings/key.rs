@@ -22,8 +22,9 @@
 //!   [`HealthKey::key`], [`CleanupKey::key`] or a builder of this module. The
 //!   rules of the health check have structure and are set in the settings file
 //!   only; the one scalar under `health` can also be set by the environment, and
-//!   so can every scalar key under `cleanup` (`cleanup.keep`, `cleanup.roots` and
-//!   `cleanup.targets` are lists, so they are set in the settings file only).
+//!   so can every scalar key under `cleanup` (`cleanup.keep`, `cleanup.roots`,
+//!   `cleanup.targets` and `cleanup.sweeps` are lists, so they are set in the
+//!   settings file only).
 //! - [`TimingKey::ALL`] lists every field of [`Timing`] once, in field order.
 
 use core::fmt::Display;
@@ -213,11 +214,15 @@ pub enum CleanupKey {
     WorkBudget,
     /// The tools that clean the work trees under a directory.
     Targets,
+    /// How long a sweep may take after the workspaces are held for it.
+    SweepBudget,
+    /// The programs that clean what belongs to no workspace.
+    Sweeps,
 }
 
 impl CleanupKey {
     /// Every key under `cleanup`.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::Mode,
         Self::IdleAfter,
         Self::MaxHold,
@@ -225,6 +230,8 @@ impl CleanupKey {
         Self::Roots,
         Self::WorkBudget,
         Self::Targets,
+        Self::SweepBudget,
+        Self::Sweeps,
     ];
 
     /// The key as the user sees it, such as `cleanup.mode`.
@@ -237,18 +244,60 @@ impl CleanupKey {
             Self::Roots => "cleanup.roots",
             Self::WorkBudget => "cleanup.work_budget",
             Self::Targets => "cleanup.targets",
+            Self::SweepBudget => "cleanup.sweep_budget",
+            Self::Sweeps => "cleanup.sweeps",
         }
     }
 
     /// Whether the environment can set the key: only the keys that hold one
-    /// scalar can, and `cleanup.keep`, `cleanup.roots` and `cleanup.targets`
-    /// are lists.
+    /// scalar can, and `cleanup.keep`, `cleanup.roots`, `cleanup.targets` and
+    /// `cleanup.sweeps` are lists.
     pub const fn in_environment(self) -> bool {
         match self {
-            Self::Mode | Self::IdleAfter | Self::MaxHold | Self::WorkBudget => true,
-            Self::Keep | Self::Roots | Self::Targets => false,
+            Self::Mode | Self::IdleAfter | Self::MaxHold | Self::WorkBudget | Self::SweepBudget => {
+                true
+            }
+            Self::Keep | Self::Roots | Self::Targets | Self::Sweeps => false,
         }
     }
+}
+
+/// A field of one entry of `cleanup.sweeps`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SweepField {
+    /// The sweep's name.
+    Name,
+    /// The program.
+    Program,
+    /// Its arguments.
+    Args,
+    /// The directory it frees space on.
+    Frees,
+    /// The recipes whose heavy processes stop it.
+    BlockedBy,
+}
+
+impl SweepField {
+    /// The field's name in the settings file.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Name => "name",
+            Self::Program => "program",
+            Self::Args => "args",
+            Self::Frees => "frees",
+            Self::BlockedBy => "blocked_by",
+        }
+    }
+}
+
+/// The key of one entry of `cleanup.sweeps`, by its position.
+pub fn cleanup_sweep(index: usize) -> String {
+    format!("{}[{index}]", CleanupKey::Sweeps.key())
+}
+
+/// The key of one field of one entry of `cleanup.sweeps`.
+pub fn cleanup_sweep_field(index: usize, field: SweepField) -> String {
+    format!("{}.{}", cleanup_sweep(index), field.name())
 }
 
 /// The key of one entry of `cleanup.targets`, by its position.

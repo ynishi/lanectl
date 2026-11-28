@@ -127,7 +127,7 @@ impl Settings {
         let recipes = merge_recipes(&stack, &mut entries)?;
         let guard = merge_guard(&stack, &mut entries, &timing)?;
         let health = merge_health(&stack, &mut entries)?;
-        let cleanup = merge_cleanup(&stack, &mut entries, &timing)?;
+        let cleanup = merge_cleanup(&stack, &mut entries, &timing, &recipes)?;
         entries.sort_by(|a, b| a.key.cmp(&b.key));
         Ok(SourcedSettings {
             settings: Settings {

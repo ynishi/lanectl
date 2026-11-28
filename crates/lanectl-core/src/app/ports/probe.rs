@@ -6,6 +6,7 @@
 //!   swap_used()           ──> Reading::SwapUsed(bytes)
 //!        each: Err(ProbeError) when the machine would not say
 //!   same_volume(workspace, volume) ──> VolumeAnswer { Same | Other | Unknown }
+//!        the key is a directory: a workspace's, or the one a sweep frees space on
 //! ```
 //!
 //! # Invariants
@@ -96,6 +97,10 @@ pub trait Probe: Send + Sync {
 
     /// Whether the workspace is on the volume `volume`, as named by a disk
     /// reading.
+    ///
+    /// The key is the text of a directory, and nothing about it is a
+    /// workspace's: the use case asks it of the directory a sweep frees space
+    /// on as well, spelt as a key (a sweep belongs to no workspace).
     fn same_volume(
         &self,
         workspace: &WorkspaceKey,

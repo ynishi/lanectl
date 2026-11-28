@@ -18,9 +18,11 @@
 //!               workspace a keep stands for says who asked and until when) and a line
 //!               for each tool run (or that would run: program, arguments, the recipe or
 //!               target rule, the place, and how it ended); a line
-//!               for each directory under `cleanup.roots` that could not be read; then
-//!               one line with the total, or `nothing to remove`, and `ran N tools` (or
-//!               `would run N tools`) when there were any. `status` adds a block
+//!               for each directory under `cleanup.roots` that could not be read; a line
+//!               for each sweep (`sweep <name>  <program and arguments>: ..`, how it ended,
+//!               that it would run, or why it was not run); then
+//!               one line with the total, or `nothing to remove`, and `ran N tools` or
+//!               `ran N sweeps` (or `would run ..`) when there were any. `status` adds a block
 //!               of the workspaces held for a cleaning, when there are any, and a block
 //!               of the keeps in force (`keeps`), when there are any
 //!   keep        `kept <path>  by <owner>[, until <time>]`, see [`keep`]
@@ -50,8 +52,8 @@ use lanectl::app::{
     LaneStatus, LoadStatus, StatusReport, WaitingEntry, WatchedStatus, WorkspaceReport,
 };
 use lanectl::domain::cleanup::{
-    ArtifactRule, CleanMode, CleanTool, Kept, ScanDir, SkipReason, StopCause, ToolBy, ToolEnd,
-    ToolResult, ToolRun,
+    ArtifactRule, CleanMode, CleanTool, Kept, ScanDir, SkipReason, StopCause, Sweep, SweepResult,
+    SweepRun, SweepSkip, ToolBy, ToolEnd, ToolResult, ToolRun,
 };
 use lanectl::domain::guard::{ProcessPattern, Sighting, SightingEnd, SightingState, Stopping};
 use lanectl::domain::health::{Bytes, DiskReaction, GaugeView, ProbeView, Subject};
@@ -287,19 +289,92 @@ fn clean_text(report: &CleanReport) -> String {
     for dir in &report.unreadable {
         let _ = writeln!(text, "{}", unreadable_text(dir));
     }
-    if count == 0 && tools == 0 {
+    let mut sweeps = 0_usize;
+    for run in &report.sweeps {
+        let _ = writeln!(text, "{}", sweep_text(run));
+        if let SweepResult::Ran(_) | SweepResult::WouldRun = run.result {
+            sweeps += 1;
+        }
+    }
+    if count == 0 && tools == 0 && sweeps == 0 {
         text.push_str("nothing to remove\n");
     } else if count > 0 {
         let _ = writeln!(text, "{verb} {count} directories, {}", Bytes::new(bytes));
     }
+    let what = match report.mode {
+        CleanMode::On => "ran",
+        CleanMode::DryRun | CleanMode::Off => "would run",
+    };
     if tools > 0 {
-        let what = match report.mode {
-            CleanMode::On => "ran",
-            CleanMode::DryRun | CleanMode::Off => "would run",
-        };
         let _ = writeln!(text, "{what} {tools} tools");
     }
+    if sweeps > 0 {
+        let _ = writeln!(text, "{what} {sweeps} sweeps");
+    }
     text
+}
+
+/// Why a sweep did not run, in words. The names of the settings are the key
+/// table's, not text written here.
+pub fn sweep_skip_text(why: SweepSkip) -> String {
+    match why {
+        SweepSkip::ModeOff => "cleaning is off".to_owned(),
+        SweepSkip::DiscoveryIncomplete => format!(
+            "a directory under {} could not be read, so the workspaces are not all known",
+            CleanupKey::Roots.key()
+        ),
+        SweepSkip::OtherVolume => {
+            "the directory it frees space on is on another volume than the one that ran short"
+                .to_owned()
+        }
+        SweepSkip::VolumeUnknown => {
+            "which volume the directory it frees space on is on could not be told".to_owned()
+        }
+        SweepSkip::OwnProcessUnreadable => {
+            "the process lanectl runs as could not be read, so the workspaces could not be held"
+                .to_owned()
+        }
+        SweepSkip::InUse(why) => format!(
+            "not every known workspace could be held: {}",
+            in_use_text(why)
+        ),
+        SweepSkip::BuildsRunning(1) => "a build runs on the machine".to_owned(),
+        SweepSkip::BuildsRunning(count) => format!("{count} builds run on the machine"),
+        SweepSkip::BuildsUnknown => {
+            "whether a build runs on the machine could not be told (a process could not be read)"
+                .to_owned()
+        }
+        SweepSkip::Stopped(cause) => format!("not started: {}", sweep_stop_text(cause)),
+    }
+}
+
+/// Why a sweep was stopped or not started, in words: as for a workspace, but
+/// the budget is the sweep's own (`cleanup.sweep_budget`).
+fn sweep_stop_text(cause: StopCause) -> String {
+    match cause {
+        StopCause::Budget => format!(
+            "its time budget ({}) was over; what was not done is left for the next cleaning",
+            CleanupKey::SweepBudget.key()
+        ),
+        StopCause::Cancelled => stop_cause_text(cause),
+    }
+}
+
+/// One sweep: its name, the program with its arguments, and how it ended, that
+/// it would run, or why it did not.
+fn sweep_text(run: &SweepRun) -> String {
+    let mut command = run.program.to_string();
+    for arg in &run.args {
+        command.push(' ');
+        command.push_str(arg);
+    }
+    let result = match run.result {
+        SweepResult::WouldRun => "would run".to_owned(),
+        SweepResult::Ran(ToolEnd::Stopped(cause)) => format!("stopped: {}", sweep_stop_text(cause)),
+        SweepResult::Ran(end) => tool_end_text(end),
+        SweepResult::Skipped(why) => format!("not run: {}", sweep_skip_text(why)),
+    };
+    format!("sweep {}  {command}: {result}", run.name)
 }
 
 /// The hold of a cleaning, in words: the workspace, who holds it and until
@@ -731,7 +806,34 @@ fn value_text(value: &ConfigValue) -> String {
                 .collect();
             format!("[{}]", shown.join(", "))
         }
+        ConfigValue::Sweeps(sweeps) => {
+            let shown: Vec<String> = sweeps.iter().map(sweep_setting_text).collect();
+            format!("[{}]", shown.join(", "))
+        }
     }
+}
+
+/// A sweep as the settings file writes it. `blocked_by` is left out when it is
+/// every recipe, as the file leaves it out.
+fn sweep_setting_text(sweep: &Sweep) -> String {
+    let args: Vec<String> = sweep.args().iter().map(|arg| format!("{arg:?}")).collect();
+    let mut text = format!(
+        "{{ name = {:?}, program = {:?}, args = [{}], frees = {:?}",
+        sweep.name().as_str(),
+        sweep.program().as_str(),
+        args.join(", "),
+        sweep.frees().as_str()
+    );
+    if !sweep.blocked_by().is_empty() {
+        let recipes: Vec<String> = sweep
+            .blocked_by()
+            .iter()
+            .map(|recipe| format!("{:?}", recipe.as_str()))
+            .collect();
+        let _ = write!(text, ", blocked_by = [{}]", recipes.join(", "));
+    }
+    text.push_str(" }");
+    text
 }
 
 /// A tool as the settings file writes it.
@@ -929,6 +1031,7 @@ mod tests {
                 workspace("/w/c", Vec::new(), Vec::new()),
             ],
             unreadable: Vec::new(),
+            sweeps: Vec::new(),
             end: lanectl::app::CleanEnd::Finished,
         };
         let would = stdout_text(&CliOutcome::Clean(report(CleanMode::DryRun)));
@@ -941,6 +1044,124 @@ mod tests {
         let done = stdout_text(&CliOutcome::Clean(report(CleanMode::On)));
         assert!(done.contains("  removed target (cargo)  3 MiB\n"), "{done}");
         assert!(done.ends_with("removed 1 directories, 3 MiB\n"), "{done}");
+    }
+
+    fn sweep_run(name: &str, result: lanectl::domain::cleanup::SweepResult) -> SweepRun {
+        SweepRun {
+            name: lanectl::domain::ids::SweepName::new(name).unwrap(),
+            program: lanectl::domain::cleanup::ToolProgram::new("/opt/tools/bin/free-caches")
+                .unwrap(),
+            args: vec!["--all".to_owned()],
+            result,
+        }
+    }
+
+    #[test]
+    fn each_sweep_is_a_line_with_how_it_ended_or_why_it_did_not_run_and_is_counted() {
+        use lanectl::domain::cleanup::SweepResult::{Ran, Skipped, WouldRun};
+        use lanectl::domain::queue::InUse;
+        let report = |mode, sweeps| CleanReport {
+            mode,
+            workspaces: Vec::new(),
+            unreadable: Vec::new(),
+            sweeps,
+            end: lanectl::app::CleanEnd::Finished,
+        };
+        let ran = stdout_text(&CliOutcome::Clean(report(
+            CleanMode::On,
+            vec![
+                sweep_run("one", Ran(ToolEnd::Exited(0))),
+                sweep_run("two", Ran(ToolEnd::Exited(3))),
+                sweep_run("three", Skipped(SweepSkip::BuildsRunning(2))),
+            ],
+        )));
+        assert_eq!(
+            ran,
+            "sweep one  /opt/tools/bin/free-caches --all: ended with status 0\n\
+             sweep two  /opt/tools/bin/free-caches --all: failed: it ended with status 3\n\
+             sweep three  /opt/tools/bin/free-caches --all: not run: 2 builds run on the machine\n\
+             ran 2 sweeps\n"
+        );
+        let would = stdout_text(&CliOutcome::Clean(report(
+            CleanMode::DryRun,
+            vec![sweep_run("one", WouldRun)],
+        )));
+        assert_eq!(
+            would,
+            "sweep one  /opt/tools/bin/free-caches --all: would run\nwould run 1 sweeps\n"
+        );
+        let none = stdout_text(&CliOutcome::Clean(report(
+            CleanMode::On,
+            vec![sweep_run("one", Skipped(SweepSkip::InUse(InUse::Leased)))],
+        )));
+        assert_eq!(
+            none,
+            "sweep one  /opt/tools/bin/free-caches --all: not run: not every known workspace could be held: a lease runs a job in it or in a workspace that overlaps it\n\
+             nothing to remove\n"
+        );
+        let quiet = stdout_text(&CliOutcome::Clean(report(CleanMode::On, Vec::new())));
+        assert_eq!(quiet, "nothing to remove\n");
+    }
+
+    #[test]
+    fn every_reason_a_sweep_did_not_run_has_words_that_name_the_setting_by_the_key_table() {
+        use lanectl::domain::queue::InUse;
+        let words = [
+            (SweepSkip::ModeOff, "cleaning is off"),
+            (
+                SweepSkip::DiscoveryIncomplete,
+                "a directory under cleanup.roots could not be read",
+            ),
+            (SweepSkip::OtherVolume, "another volume"),
+            (SweepSkip::VolumeUnknown, "could not be told"),
+            (SweepSkip::OwnProcessUnreadable, "could not be read"),
+            (SweepSkip::InUse(InUse::Waiting), "a job waits for it"),
+            (SweepSkip::BuildsRunning(1), "a build runs on the machine"),
+            (SweepSkip::BuildsUnknown, "whether a build runs"),
+            (
+                SweepSkip::Stopped(StopCause::Budget),
+                "not started: its time budget (cleanup.sweep_budget)",
+            ),
+        ];
+        for (skip, said) in words {
+            let text = sweep_skip_text(skip);
+            assert!(text.contains(said), "{skip:?}: {text}");
+        }
+        let stopped = sweep_text(&sweep_run(
+            "one",
+            lanectl::domain::cleanup::SweepResult::Ran(ToolEnd::Stopped(StopCause::Budget)),
+        ));
+        assert!(
+            stopped.contains("stopped: its time budget (cleanup.sweep_budget)"),
+            "{stopped}"
+        );
+    }
+
+    #[test]
+    fn a_sweep_in_the_settings_is_shown_as_the_file_writes_it() {
+        let sweep = |blocked: &[&str]| {
+            lanectl::domain::cleanup::Sweep::new(
+                lanectl::domain::ids::SweepName::new("caches").unwrap(),
+                lanectl::domain::cleanup::ToolProgram::new("/opt/tools/bin/free-caches").unwrap(),
+                vec!["--all".to_owned()],
+                lanectl::domain::cleanup::SweepDir::new("/").unwrap(),
+                blocked
+                    .iter()
+                    .map(|name| lanectl::domain::ids::RecipeName::new(*name).unwrap())
+                    .collect(),
+            )
+            .unwrap()
+        };
+        let text = value_text(&ConfigValue::Sweeps(vec![
+            sweep(&[]),
+            sweep(&["gradle", "node"]),
+        ]));
+        assert_eq!(
+            text,
+            "[{ name = \"caches\", program = \"/opt/tools/bin/free-caches\", args = [\"--all\"], frees = \"/\" }, \
+             { name = \"caches\", program = \"/opt/tools/bin/free-caches\", args = [\"--all\"], frees = \"/\", blocked_by = [\"gradle\", \"node\"] }]"
+        );
+        assert_eq!(value_text(&ConfigValue::Sweeps(Vec::new())), "[]");
     }
 
     #[test]
@@ -964,6 +1185,7 @@ mod tests {
             mode: CleanMode::On,
             workspaces: vec![workspace("/w/a", Vec::new(), vec![Kept::MeansUnknown])],
             unreadable: Vec::new(),
+            sweeps: Vec::new(),
             end: lanectl::app::CleanEnd::Finished,
         };
         let text = stdout_text(&CliOutcome::Clean(report));
@@ -992,6 +1214,7 @@ mod tests {
                 ],
             )],
             unreadable: Vec::new(),
+            sweeps: Vec::new(),
             end: lanectl::app::CleanEnd::Finished,
         };
         let text = stdout_text(&CliOutcome::Clean(none));
@@ -1018,6 +1241,7 @@ mod tests {
                 }],
             )],
             unreadable: Vec::new(),
+            sweeps: Vec::new(),
             end: lanectl::app::CleanEnd::Finished,
         };
         let text = stdout_text(&CliOutcome::Clean(report));
@@ -1043,6 +1267,7 @@ mod tests {
                 ],
             )],
             unreadable: vec![ScanDir::new("/w/secret").unwrap()],
+            sweeps: Vec::new(),
             end: lanectl::app::CleanEnd::Finished,
         };
         let text = stdout_text(&CliOutcome::Clean(report));

@@ -2,7 +2,8 @@
 
 use lanectl::app::{CleanEnd, CleanReport, WorkspaceReport};
 use lanectl::domain::cleanup::{
-    KeepReason, Kept, PlaceDir, Removed, SkipReason, ToolBy, ToolEnd, ToolResult, ToolRun,
+    KeepReason, Kept, PlaceDir, Removed, SkipReason, SweepResult, SweepRun, SweepSkip, ToolBy,
+    ToolEnd, ToolResult, ToolRun,
 };
 use lanectl::domain::job::SpawnFailure;
 use lanectl::domain::queue::{Cleaning, InUse};
@@ -250,6 +251,78 @@ impl From<&ToolRun> for ToolRunDto {
     }
 }
 
+/// Why a sweep did not run, tagged by the kind of reason; each kind has the
+/// fields of its own and no other. The tags are the names of the domain's
+/// `SweepSkipKind` table, which a test compares one by one.
+#[derive(Debug, Serialize)]
+#[serde(tag = "why", rename_all = "snake_case")]
+enum SweepSkipDto {
+    ModeOff,
+    DiscoveryIncomplete,
+    OtherVolume,
+    VolumeUnknown,
+    OwnProcessUnreadable,
+    InUse { in_use: InUseDto },
+    BuildsRunning { builds: usize },
+    BuildsUnknown,
+    Stopped { cause: &'static str },
+}
+
+impl From<SweepSkip> for SweepSkipDto {
+    fn from(skip: SweepSkip) -> Self {
+        match skip {
+            SweepSkip::ModeOff => Self::ModeOff,
+            SweepSkip::DiscoveryIncomplete => Self::DiscoveryIncomplete,
+            SweepSkip::OtherVolume => Self::OtherVolume,
+            SweepSkip::VolumeUnknown => Self::VolumeUnknown,
+            SweepSkip::OwnProcessUnreadable => Self::OwnProcessUnreadable,
+            SweepSkip::InUse(why) => Self::InUse { in_use: why.into() },
+            SweepSkip::BuildsRunning(count) => Self::BuildsRunning { builds: count },
+            SweepSkip::BuildsUnknown => Self::BuildsUnknown,
+            SweepSkip::Stopped(cause) => Self::Stopped {
+                cause: cause.name(),
+            },
+        }
+    }
+}
+
+/// What came of one sweep: how it ended, that it would run in a dry run (and
+/// was not started), or why it did not run.
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+enum SweepResultDto {
+    WouldRun { would_run: bool },
+    Ran(ToolEndDto),
+    Skipped { skipped: SweepSkipDto },
+}
+
+/// One sweep, with what came of it.
+#[derive(Debug, Serialize)]
+pub(super) struct SweepRunDto {
+    name: String,
+    program: String,
+    args: Vec<String>,
+    #[serde(flatten)]
+    result: SweepResultDto,
+}
+
+impl From<&SweepRun> for SweepRunDto {
+    fn from(run: &SweepRun) -> Self {
+        Self {
+            name: run.name.to_string(),
+            program: run.program.to_string(),
+            args: run.args.clone(),
+            result: match run.result {
+                SweepResult::WouldRun => SweepResultDto::WouldRun { would_run: true },
+                SweepResult::Ran(end) => SweepResultDto::Ran(end.into()),
+                SweepResult::Skipped(why) => SweepResultDto::Skipped {
+                    skipped: why.into(),
+                },
+            },
+        }
+    }
+}
+
 /// One directory removed, or that would be.
 #[derive(Debug, Serialize)]
 struct RemovedDto {
@@ -304,6 +377,9 @@ pub(super) enum CleanDto {
         mode: &'static str,
         workspaces: Vec<WorkspaceDto>,
         unreadable: Vec<String>,
+        /// Only there when the settings name a sweep.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        sweeps: Vec<SweepRunDto>,
         /// Only there when a signal cancelled the cleaning.
         #[serde(skip_serializing_if = "Option::is_none")]
         cancelled: Option<bool>,
@@ -316,6 +392,7 @@ impl From<&CleanReport> for CleanDto {
             mode: report.mode.name(),
             workspaces: report.workspaces.iter().map(WorkspaceDto::from).collect(),
             unreadable: report.unreadable.iter().map(ToString::to_string).collect(),
+            sweeps: report.sweeps.iter().map(SweepRunDto::from).collect(),
             cancelled: match report.end {
                 CleanEnd::Finished => None,
                 CleanEnd::Cancelled => Some(true),
@@ -424,6 +501,7 @@ mod tests {
             mode: CleanMode::DryRun,
             workspaces: vec![kept],
             unreadable: Vec::new(),
+            sweeps: Vec::new(),
             end: lanectl::app::CleanEnd::Finished,
         };
         let json = json_of(CliOutcome::Clean(report));
@@ -506,6 +584,7 @@ mod tests {
                 ),
             ],
             unreadable: Vec::new(),
+            sweeps: Vec::new(),
             end: lanectl::app::CleanEnd::Finished,
         };
         assert_eq!(
@@ -557,6 +636,7 @@ mod tests {
             mode: CleanMode::On,
             workspaces: vec![reported],
             unreadable: Vec::new(),
+            sweeps: Vec::new(),
             end: lanectl::app::CleanEnd::Finished,
         };
         let json = json_of(CliOutcome::Clean(report));
@@ -585,11 +665,114 @@ mod tests {
     }
 
     #[test]
+    fn each_sweep_says_how_it_ended_that_it_would_run_or_why_it_did_not_and_none_means_no_key() {
+        use lanectl::domain::cleanup::{
+            StopCause, SweepResult, SweepRun, SweepSkip, ToolEnd, ToolProgram,
+        };
+        use lanectl::domain::ids::SweepName;
+        let sweep = |name: &str, result| SweepRun {
+            name: SweepName::new(name).unwrap(),
+            program: ToolProgram::new("/opt/tools/bin/free-caches").unwrap(),
+            args: vec!["--all".to_owned()],
+            result,
+        };
+        let report = |sweeps| CleanReport {
+            mode: CleanMode::On,
+            workspaces: Vec::new(),
+            unreadable: Vec::new(),
+            sweeps,
+            end: lanectl::app::CleanEnd::Finished,
+        };
+        let json = json_of(CliOutcome::Clean(report(vec![
+            sweep("ran", SweepResult::Ran(ToolEnd::Exited(0))),
+            sweep(
+                "stopped",
+                SweepResult::Ran(ToolEnd::Stopped(StopCause::Budget)),
+            ),
+            sweep("would", SweepResult::WouldRun),
+            sweep("builds", SweepResult::Skipped(SweepSkip::BuildsRunning(2))),
+            sweep(
+                "held",
+                SweepResult::Skipped(SweepSkip::InUse(InUse::Waiting)),
+            ),
+            sweep(
+                "late",
+                SweepResult::Skipped(SweepSkip::Stopped(StopCause::Cancelled)),
+            ),
+            sweep("volume", SweepResult::Skipped(SweepSkip::OtherVolume)),
+        ])));
+        let base = |name: &str| json!({"name": name, "program": "/opt/tools/bin/free-caches", "args": ["--all"]});
+        let with = |name: &str, extra: serde_json::Value| {
+            let mut one = base(name);
+            one.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            one
+        };
+        assert_eq!(
+            json["sweeps"],
+            json!([
+                with("ran", json!({"end": "exited", "code": 0})),
+                with("stopped", json!({"end": "stopped", "cause": "budget"})),
+                with("would", json!({"would_run": true})),
+                with(
+                    "builds",
+                    json!({"skipped": {"why": "builds_running", "builds": 2}})
+                ),
+                with(
+                    "held",
+                    json!({"skipped": {"why": "in_use", "in_use": "waiting"}})
+                ),
+                with(
+                    "late",
+                    json!({"skipped": {"why": "stopped", "cause": "cancelled"}})
+                ),
+                with("volume", json!({"skipped": {"why": "other_volume"}})),
+            ])
+        );
+        let none = json_of(CliOutcome::Clean(report(Vec::new())));
+        assert!(none.get("sweeps").is_none(), "{none}");
+    }
+
+    #[test]
+    fn the_tag_of_every_sweep_reason_is_the_name_the_domain_gives_its_kind() {
+        use lanectl::domain::cleanup::{StopCause, SweepSkip, SweepSkipKind};
+        // A match on the kind: a kind added to the domain's table has to be
+        // given here before this compiles.
+        let of_kind = |kind| match kind {
+            SweepSkipKind::ModeOff => SweepSkip::ModeOff,
+            SweepSkipKind::DiscoveryIncomplete => SweepSkip::DiscoveryIncomplete,
+            SweepSkipKind::OtherVolume => SweepSkip::OtherVolume,
+            SweepSkipKind::VolumeUnknown => SweepSkip::VolumeUnknown,
+            SweepSkipKind::OwnProcessUnreadable => SweepSkip::OwnProcessUnreadable,
+            SweepSkipKind::InUse => SweepSkip::InUse(InUse::Leased),
+            SweepSkipKind::BuildsRunning => SweepSkip::BuildsRunning(1),
+            SweepSkipKind::BuildsUnknown => SweepSkip::BuildsUnknown,
+            SweepSkipKind::Stopped => SweepSkip::Stopped(StopCause::Budget),
+        };
+        for kind in SweepSkipKind::ALL {
+            let skip = of_kind(kind);
+            assert_eq!(skip.kind(), kind);
+            let dto = super::SweepSkipDto::from(skip);
+            let json = serde_json::to_value(&dto).unwrap();
+            assert_eq!(json["why"], kind.name(), "{kind:?}");
+            // Only the fields of its own kind, and nothing for a kind with none.
+            let extra = json.as_object().unwrap().len() - 1;
+            let expected = match kind {
+                SweepSkipKind::InUse | SweepSkipKind::BuildsRunning | SweepSkipKind::Stopped => 1,
+                _ => 0,
+            };
+            assert_eq!(extra, expected, "{json}");
+        }
+    }
+
+    #[test]
     fn a_clean_of_nothing_is_an_empty_list() {
         let report = CleanReport {
             mode: CleanMode::On,
             workspaces: Vec::new(),
             unreadable: Vec::new(),
+            sweeps: Vec::new(),
             end: lanectl::app::CleanEnd::Finished,
         };
         assert_eq!(
@@ -626,6 +809,7 @@ mod tests {
                 ],
             )],
             unreadable: vec![ScanDir::new("/w/secret").unwrap()],
+            sweeps: Vec::new(),
             end: lanectl::app::CleanEnd::Finished,
         };
         assert_eq!(

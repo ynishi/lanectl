@@ -60,6 +60,20 @@ under = "/work/big"
 tool = { program = "/opt/tools/bin/cleaner", args = ["--clean", "{workspace}"], scope = "workspace" }
 ```
 
+What belongs to no workspace, such as a cache every build system of the machine
+shares, can be cleaned by a program of yours too: a sweep. It runs after the
+workspaces, only when no build runs anywhere on the machine and every workspace
+lanectl knows could be held (jobs for them wait while it runs), and a disk
+alert's `{ do = "clean" }` runs the ones that free space on the volume that ran
+short. `clean` says why a sweep did not run.
+
+```toml
+[[cleanup.sweeps]]
+name = "caches"
+program = "/opt/tools/bin/free-caches"
+frees = "/"   # the volume it frees space on, and where it starts
+```
+
 ### Run it always
 
 `lanectl daemon` frees the slots of holders that died, records builds that run

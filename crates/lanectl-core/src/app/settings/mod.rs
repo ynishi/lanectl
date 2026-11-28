@@ -80,7 +80,12 @@
 //!   `cleanup.work_budget` is half of `cleanup.max_hold` unless written, longer
 //!   than zero, and such that it plus `timing.signal_grace` is shorter than
 //!   `cleanup.max_hold` (a tool is killed that long after the budget, and must
-//!   be gone before its hold ends).
+//!   be gone before its hold ends). `cleanup.sweeps` (programs for what belongs
+//!   to no workspace) is empty unless written, each entry's program an absolute
+//!   path, its `frees` an absolute directory, its arguments free of the markers
+//!   of a tool's scope and its `blocked_by`, when written, naming recipes that
+//!   exist, or the settings are refused naming the key of the field;
+//!   `cleanup.sweep_budget` is held to the same limit as `cleanup.work_budget`.
 //!
 //! # Errors
 //!
@@ -102,7 +107,7 @@ pub use error::SettingsError;
 pub use health::{DiskWatch, HealthSettings, Watch};
 pub use partial::{
     PartialCleanup, PartialDisk, PartialGuard, PartialHealth, PartialLane, PartialMemory,
-    PartialRecipe, PartialSettings, PartialSwap, PartialTarget, PartialTool,
+    PartialRecipe, PartialSettings, PartialSwap, PartialSweep, PartialTarget, PartialTool,
 };
 pub use timing::{PartialTiming, Timing};
 

@@ -3,7 +3,10 @@
 //! of the cleanup).
 //!
 //! ```text
-//!   run_tool(workspace, step, budget, cancel)
+//!   run_tool(workspace, step, budget, cancel) ──> run_program(command, (workspace, place), budget, cancel)
+//!   a sweep ───────────────────────────────────> run_program(command, (the directory it frees space on,
+//!                                                                      the empty place), budget, cancel)
+//!   run_program
 //!        CleanTools::start(command, workspace, place) ── Err ──> RunnerError::tool_end: NotStarted(why),
 //!                                                               or DirectoryGone for a directory that is not there
 //!                                                     └─ child ──> await_tool
@@ -43,9 +46,9 @@ use super::clean_cancel::CleanCancel;
 use super::context::App;
 use super::ports::{CleanTools, Clock, RunningChild};
 use super::stop_child::Grace;
-use crate::domain::cleanup::{Standing, StopCause, ToolEnd, ToolStep, WorkBudget};
+use crate::domain::cleanup::{PlaceDir, Standing, StopCause, ToolEnd, ToolStep, WorkBudget};
 use crate::domain::ids::WorkspaceKey;
-use crate::domain::job::Signal;
+use crate::domain::job::{CommandLine, Signal};
 
 impl<S, C, I, P, R, G, W, H, L, K> App<S, C, I, P, R, G, W, H, L, K>
 where
@@ -61,13 +64,24 @@ where
         budget: &WorkBudget,
         cancel: &CleanCancel,
     ) -> ToolEnd {
-        let command = step.command();
-        let child = match self
-            .ports
-            .cleaner
-            .start(&command, workspace, &step.place)
+        self.run_program(&step.command(), (workspace, &step.place), budget, cancel)
             .await
-        {
+    }
+
+    /// Starts `command` in `directory` (a workspace and a place of it; for a
+    /// sweep, the directory it frees space on and the empty place) and waits
+    /// for it. This is the one function that starts what a cleaning runs and
+    /// waits for it, for a tool and for a sweep: the same port, the same
+    /// process group, the same stop at the budget or a cancel.
+    pub(super) async fn run_program(
+        &self,
+        command: &CommandLine,
+        directory: (&WorkspaceKey, &PlaceDir),
+        budget: &WorkBudget,
+        cancel: &CleanCancel,
+    ) -> ToolEnd {
+        let (workspace, place) = directory;
+        let child = match self.ports.cleaner.start(command, workspace, place).await {
             Ok(child) => child,
             Err(error) => {
                 tracing::warn!(
