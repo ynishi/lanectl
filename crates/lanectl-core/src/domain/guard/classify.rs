@@ -21,7 +21,8 @@
 //!     otherwise                                            ──> NotHeavy
 //!
 //!   Classified: the listing, the class of each process, and its tree
-//!               (ancestors, descendants), for the rules that follow
+//!               (ancestors, parents) and whether each process is itself an
+//!               exempt program, for the rules that follow
 //! ```
 //!
 //! # Invariants
@@ -43,6 +44,11 @@
 //!   neither an exemption nor a reason for doubt. An ancestor whose command
 //!   cannot be read, and whose owner is mine or unreadable, is a reason for
 //!   doubt, because it may be the program that exempts the process.
+//! - The exempt-ancestor patterns are applied to every process once, when the
+//!   listing is classified, and the answer is its [`ExemptStanding`]. The
+//!   exemption of a heavy command and [`Classified::exempt_standing`] both read
+//!   that one answer, so a process that is such a program is told the same way
+//!   whether it is asked about as an ancestor or on its own.
 //! - A heavy pattern is tried recipe by recipe in the order of the recipes'
 //!   names, and the first recipe that fits names the process. The light
 //!   patterns, and then the loosened ones, are tried the same way, and only
@@ -115,14 +121,47 @@ pub enum Class {
     Unreadable,
 }
 
+/// Whether a process is itself one of the programs the user asked to leave
+/// alone (the exempt-ancestor patterns), whatever it is below or runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExemptStanding {
+    /// Its command fits an exempt-ancestor pattern, and it is not another
+    /// user's.
+    Program,
+    /// It is not such a program, or its command could not be read.
+    NotProgram,
+}
+
 /// A listing with the class of each of its processes and its tree.
 #[derive(Debug, Clone)]
 pub struct Classified {
     processes: Vec<ProcessSeen>,
     classes: Vec<Class>,
+    standings: Vec<ExemptStanding>,
     index: HashMap<ProcessIdentity, usize>,
     by_pid: HashMap<u32, usize>,
-    children: HashMap<u32, Vec<usize>>,
+}
+
+/// The standing of one process as an exempt program: the one place an
+/// exempt-ancestor pattern is applied to a command. A process of another user
+/// matches none, and neither does one whose command was not read.
+fn exempt_standing_of(
+    process: &ProcessSeen,
+    exempt_ancestors: &[ProcessPattern],
+) -> ExemptStanding {
+    if process.is_another_users() {
+        return ExemptStanding::NotProgram;
+    }
+    match process.read_command() {
+        Some((program, args))
+            if exempt_ancestors
+                .iter()
+                .any(|pattern| pattern.matches(program, args)) =>
+        {
+            ExemptStanding::Program
+        }
+        Some(_) | None => ExemptStanding::NotProgram,
+    }
 }
 
 /// Classifies every process of `processes` (rule R-G1). `exempt_ancestors`
@@ -135,26 +174,26 @@ pub fn classify_all(
     let mut tree = Classified {
         processes: processes.to_vec(),
         classes: Vec::new(),
+        standings: processes
+            .iter()
+            .map(|process| exempt_standing_of(process, exempt_ancestors))
+            .collect(),
         index: HashMap::new(),
         by_pid: HashMap::new(),
-        children: HashMap::new(),
     };
     for (at, process) in processes.iter().enumerate() {
         tree.index.insert(process.identity, at);
         tree.by_pid.insert(process.identity.pid(), at);
-        if let Some(parent) = process.parent {
-            tree.children.entry(parent).or_default().push(at);
-        }
     }
     let classes = (0..processes.len())
-        .map(|at| tree.class_at(at, recipes, exempt_ancestors))
+        .map(|at| tree.class_at(at, recipes))
         .collect();
     tree.classes = classes;
     tree
 }
 
 impl Classified {
-    fn class_at(&self, at: usize, recipes: &Recipes, exempt_ancestors: &[ProcessPattern]) -> Class {
+    fn class_at(&self, at: usize, recipes: &Recipes) -> Class {
         let Some(process) = self.processes.get(at) else {
             return Class::Unreadable;
         };
@@ -182,7 +221,7 @@ impl Classified {
             return Self::light_class(recipes, program, args);
         };
         let ancestors = self.ancestor_indices(at);
-        if let Some(by) = self.exempting_ancestor(&ancestors, exempt_ancestors) {
+        if let Some(by) = self.exempting_ancestor(&ancestors) {
             return Class::Exempt { by };
         }
         let exemption = if self.hides_an_ancestor(&ancestors) {
@@ -227,24 +266,43 @@ impl Classified {
             .map_or(Class::NotHeavy, light)
     }
 
-    /// The program name of the nearest ancestor that matches an exempt
-    /// pattern. An ancestor of another user matches none.
-    fn exempting_ancestor(
-        &self,
-        ancestors: &[usize],
-        exempt_ancestors: &[ProcessPattern],
-    ) -> Option<String> {
+    /// The program name of the nearest ancestor whose standing is
+    /// [`ExemptStanding::Program`].
+    fn exempting_ancestor(&self, ancestors: &[usize]) -> Option<String> {
         ancestors.iter().find_map(|at| {
             let ancestor = self.processes.get(*at)?;
-            if ancestor.is_another_users() {
-                return None;
+            match self.standings.get(*at)? {
+                ExemptStanding::Program => ancestor
+                    .read_command()
+                    .map(|(program, _)| program.to_owned()),
+                ExemptStanding::NotProgram => None,
             }
-            let (program, args) = ancestor.read_command()?;
-            exempt_ancestors
-                .iter()
-                .any(|pattern| pattern.matches(program, args))
-                .then(|| program.to_owned())
         })
+    }
+
+    /// Whether the process is itself a program the user asked to leave alone
+    /// (rule R-T2): the one answer, made once per listing where the
+    /// exempt-ancestor patterns are applied, and read by
+    /// [`Descent`](super::Descent) and by the exemption of a heavy command. A
+    /// process that is not in the listing is [`ExemptStanding::NotProgram`].
+    pub fn exempt_standing(&self, identity: &ProcessIdentity) -> ExemptStanding {
+        self.index
+            .get(identity)
+            .and_then(|at| self.standings.get(*at))
+            .copied()
+            .unwrap_or(ExemptStanding::NotProgram)
+    }
+
+    /// The process that is the parent of `identity` in the listing, or `None`
+    /// when the process is not in the listing, has no parent, or its parent is
+    /// not in the listing. A parent that started after the process cannot be
+    /// its parent (the id was reused), and is not returned.
+    pub fn parent_of(&self, identity: &ProcessIdentity) -> Option<&ProcessSeen> {
+        let process = self.processes.get(*self.index.get(identity)?)?;
+        let parent = self.processes.get(*self.by_pid.get(&process.parent?)?)?;
+        (parent.identity.started_at() <= process.identity.started_at()
+            && parent.identity != process.identity)
+            .then_some(parent)
     }
 
     /// Whether some ancestor could be an exempting program that cannot be
@@ -332,34 +390,6 @@ impl Classified {
         std::iter::once(*identity)
             .chain(self.ancestors(identity))
             .find_map(|process| find(&process))
-    }
-
-    /// Every process below this one in the listing, children before their own
-    /// children. The walk never passes a process twice.
-    pub fn descendants(&self, identity: &ProcessIdentity) -> Vec<ProcessIdentity> {
-        let Some(start) = self.index.get(identity).copied() else {
-            return Vec::new();
-        };
-        let mut seen = HashSet::from([start]);
-        let mut found = Vec::new();
-        let mut frontier = vec![start];
-        while !frontier.is_empty() {
-            let mut next = Vec::new();
-            for at in frontier {
-                let pid = self.processes.get(at).map(|p| p.identity.pid());
-                let below = pid.and_then(|pid| self.children.get(&pid));
-                for child in below.into_iter().flatten() {
-                    if seen.insert(*child)
-                        && let Some(process) = self.processes.get(*child)
-                    {
-                        found.push(process.identity);
-                        next.push(*child);
-                    }
-                }
-            }
-            frontier = next;
-        }
-        found
     }
 
     /// The processes whose working directory is worth finding out: those of
@@ -692,7 +722,7 @@ mod tests {
     }
 
     #[test]
-    fn ancestors_come_nearest_first_and_descendants_include_the_whole_tree() {
+    fn ancestors_come_nearest_first() {
         let classified = classify(&[
             process(1, Some(0), "launchd", &[], ProcessOwner::Other),
             process(10, Some(1), "zsh", &[], ProcessOwner::Mine),
@@ -701,10 +731,58 @@ mod tests {
             process(13, Some(10), "vim", &[], ProcessOwner::Mine),
         ]);
         assert_eq!(classified.ancestors(&id(12)), vec![id(11), id(10), id(1)]);
-        let below: HashSet<_> = classified.descendants(&id(10)).into_iter().collect();
-        assert_eq!(below, HashSet::from([id(11), id(12), id(13)]));
-        assert!(classified.descendants(&id(12)).is_empty());
         assert!(classified.ancestors(&id(77)).is_empty());
+    }
+
+    #[test]
+    fn a_process_is_an_exempt_program_by_its_own_command_whatever_it_is_below() {
+        let classified = classify(&[
+            process(10, None, "rust-analyzer", &[], ProcessOwner::Mine),
+            process(11, Some(10), "sh", &[], ProcessOwner::Mine),
+            process(12, Some(11), "cargo", &["build"], ProcessOwner::Mine),
+            process(13, None, "rust-analyzer", &[], ProcessOwner::Other),
+            unreadable(14, None, ProcessOwner::Mine),
+        ]);
+        assert_eq!(classified.exempt_standing(&id(10)), ExemptStanding::Program);
+        for not_program in [11, 12, 13, 14, 77] {
+            assert_eq!(
+                classified.exempt_standing(&id(not_program)),
+                ExemptStanding::NotProgram,
+                "{not_program}: below a program, another user's, unreadable or not listed"
+            );
+        }
+    }
+
+    #[test]
+    fn the_parent_is_the_process_of_that_id_that_did_not_start_after_the_child() {
+        let classified = classify(&[
+            process(10, None, "a", &[], ProcessOwner::Mine),
+            process(11, Some(10), "b", &[], ProcessOwner::Mine),
+            process(12, Some(99), "c", &[], ProcessOwner::Mine),
+            process(13, Some(13), "d", &[], ProcessOwner::Mine),
+        ]);
+        assert_eq!(
+            classified.parent_of(&id(11)).map(|p| p.identity),
+            Some(id(10))
+        );
+        assert!(classified.parent_of(&id(10)).is_none(), "no parent");
+        assert!(
+            classified.parent_of(&id(12)).is_none(),
+            "not in the listing"
+        );
+        assert!(classified.parent_of(&id(13)).is_none(), "its own parent");
+        assert!(classified.parent_of(&id(77)).is_none(), "not listed");
+
+        let reused = ProcessSeen {
+            identity: ProcessIdentity::new(20, crate::domain::testkit::at(200)),
+            ..process(20, None, "late", &[], ProcessOwner::Mine)
+        };
+        let child = process(21, Some(20), "child", &[], ProcessOwner::Mine);
+        let classified = classify(&[reused, child]);
+        assert!(
+            classified.parent_of(&id(21)).is_none(),
+            "a parent that started after the child is a reused id"
+        );
     }
 
     #[test]
@@ -752,7 +830,6 @@ mod tests {
         assert_eq!(classified.ancestors(&id(10)), vec![id(11)]);
         assert_eq!(classified.ancestors(&id(11)), vec![id(10)]);
         assert!(classified.ancestors(&id(12)).is_empty());
-        assert_eq!(classified.descendants(&id(10)), vec![id(11)]);
     }
 
     #[test]

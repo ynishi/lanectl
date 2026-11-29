@@ -4,12 +4,16 @@
 //! builds that stay outside a lease to stop.
 //!
 //! ```text
-//!   1. Store::read     owners to observe, known workspaces, live sightings
+//!   1. Store::read     owners to observe, known workspaces, live sightings, and the last
+//!                      sighting of each root that a live sighting below a stray remembers
 //!   2. no transaction  observe the owners   ProcessTable::list ── classify_all (once)
 //!                                           ProcessTable::locate(Classified::to_locate(), known workspaces) ── Whereabouts
 //!                                           (the judging's Location is Whereabouts::location(), derived once)
 //!   3. Store::write    reap ─> judge (on the reaped Queue and the holders of its holds) ─> lease_loads + LeaseLoad::observe
-//!                      ─> Sighting::step for every process with a live sighting or a Stray verdict
+//!                      ─> Descent::of (the scope, the queue's owners, the sightings of stage 1): the processes
+//!                         below a stray that are strays too
+//!                      ─> Sighting::step for every process with a live sighting, a Stray verdict or
+//!                         that is one of the processes below a stray
 //!                      ─> store the sightings (a StopPending among them), the loads and the events
 //!                      ─> forget the ended sightings beyond the newest KEPT_CLEARED_SIGHTINGS
 //!                         and the loads of leases that are no longer active
@@ -44,6 +48,16 @@
 //!   gone or whose time is up was ended by the reap of the same transaction, so
 //!   it covers nothing. This use case does not look at what covers a process:
 //!   it passes the holders and stores what the steps return.
+//! - What is below a stray is decided by [`Descent::of`] and nowhere else, on
+//!   the reaped queue of the round and the sightings as they stood at the read:
+//!   this use case hands it what it was given (the scope of the settings
+//!   included) and passes each [`BelowTarget`] on as a subject made by
+//!   [`Subject::below`] and the observation the target carries. It chooses no
+//!   verdict and does not look at the class of a process to tell it. A process
+//!   below a stray has one sighting, like any other, and the stopper is asked
+//!   about one process at a time, as for any stray. With the scope `process`
+//!   there is no target, and a sighting made below a stray ends, as no longer
+//!   judged, at the next round.
 //! - The working directory is read once per process and round: the answer of
 //!   `locate` is what [`judge`] reads (as a [`Location`], derived by
 //!   [`Whereabouts::location`]) and what a new sighting records as its
@@ -111,9 +125,10 @@ use super::ports::{Clock, ProcessStopper, ProcessTable, Store, StoreError, Store
 use super::reclaim::Scope;
 use super::settings::Settings;
 use crate::domain::guard::{
-    Answered, Class, Classified, CommandSummary, GuardPolicy, LeaseLoad, Location, NoPlace,
-    Observation, Place, ProcessSeen, Sighting, Standing, Step, StopKind, StopOutcome, Subject,
-    Verdict, Whereabouts, classify_all, judge, lease_loads,
+    Answered, BelowTarget, Class, Classified, CommandSummary, Covers, Descent, GuardPolicy,
+    LeaseLoad, Location, NoPlace, Observation, Origin, Place, Prior, ProcessSeen, Sighting,
+    Standing, Step, StopKind, StopOutcome, Subject, Verdict, Whereabouts, classify_all, judge,
+    lease_loads,
 };
 use crate::domain::ids::WorkspaceKey;
 use crate::domain::owner::ProcessIdentity;
@@ -135,12 +150,21 @@ pub(super) fn classify_listing(settings: &Settings, processes: &[ProcessSeen]) -
 struct Known {
     workspaces: Vec<WorkspaceKey>,
     live: Vec<Sighting>,
+    /// The last sighting of each root that a followed process below a stray
+    /// remembers, ended or not: [`Prior::roots_to_read`] says which.
+    roots: Vec<Sighting>,
 }
 
 fn read_known(tx: &dyn StoreTx) -> Result<Known, StoreError> {
+    let live = tx.live_sightings()?;
+    let mut roots = Vec::new();
+    for root in Prior::roots_to_read(&live) {
+        roots.extend(tx.latest_sighting_of(&root)?);
+    }
     Ok(Known {
         workspaces: tx.known_workspaces()?,
-        live: tx.live_sightings()?,
+        live,
+        roots,
     })
 }
 
@@ -170,6 +194,7 @@ fn subject_of(
                 .cloned()
                 .unwrap_or(Whereabouts::Unknown(NoPlace::CwdUnreadable)),
         ),
+        origin: Origin::Itself,
     })
 }
 
@@ -364,7 +389,12 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K: ProcessStopper>
     /// doc.
     async fn guard_round(&self, policy: GuardPolicy) -> Result<(), StoreError> {
         let (reclaim, known) = self.reclaimed_reading(read_known).await?;
-        let Known { workspaces, live } = known;
+        let Known {
+            workspaces,
+            live,
+            roots,
+        } = known;
+        let scope = self.settings.guard().stop_scope();
         let listing = self.ports.processes.list().await;
         let processes = match listing {
             Ok(processes) => processes,
@@ -391,8 +421,23 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K: ProcessStopper>
                 let queue = reclaim.apply(tx, Scope::default())?;
                 let verdicts = judge(&classified, &queue, queue.cleaning_holders(), &locations);
                 count_loads(tx, &classified, &verdicts)?;
-                let stops =
-                    follow_strays(tx, &classified, &verdicts, &whereabouts, live, now, policy)?;
+                let below = Descent::of(
+                    &classified,
+                    &verdicts,
+                    &Covers::of(&queue, queue.cleaning_holders()),
+                    &queue.known_owners(),
+                    &Prior::new(&live, roots),
+                    &policy,
+                    scope,
+                    now,
+                );
+                let listing = Listing {
+                    classified: &classified,
+                    verdicts: &verdicts,
+                    whereabouts: &whereabouts,
+                    below: &below,
+                };
+                let stops = follow_strays(tx, &listing, live, now, policy)?;
                 forget_old_records(tx)?;
                 Ok(stops)
             })
@@ -498,33 +543,50 @@ fn count_loads(
     Ok(())
 }
 
-/// Steps the sighting of every process that has a live one or is a stray now,
-/// and ends those whose process is gone. The stops the steps returned are
-/// what the round asks for.
+/// What a round has made of one listing, for following the strays in it.
+struct Listing<'a> {
+    classified: &'a Classified,
+    verdicts: &'a HashMap<ProcessIdentity, Verdict>,
+    whereabouts: &'a HashMap<ProcessIdentity, Whereabouts>,
+    /// The processes below a stray that [`Descent::of`] says are strays too.
+    below: &'a [BelowTarget],
+}
+
+/// Steps the sighting of every process that has a live one, is a stray now or
+/// is below one (as [`Descent::of`] says), and ends those whose process is
+/// gone. The stops the steps returned are what the round asks for.
 fn follow_strays(
     tx: &mut dyn StoreTx,
-    classified: &Classified,
-    verdicts: &HashMap<ProcessIdentity, Verdict>,
-    whereabouts: &HashMap<ProcessIdentity, Whereabouts>,
+    listing: &Listing<'_>,
     live: Vec<Sighting>,
     now: Timestamp,
     policy: GuardPolicy,
 ) -> Result<Stops, StoreError> {
+    let below: HashMap<ProcessIdentity, &BelowTarget> = listing
+        .below
+        .iter()
+        .map(|target| (target.process, target))
+        .collect();
     let mut following = Following::new(live, now, policy);
-    for (process, class) in classified.iter() {
-        let Some(verdict) = verdicts.get(&process.identity) else {
+    for (process, class) in listing.classified.iter() {
+        let Some(verdict) = listing.verdicts.get(&process.identity) else {
             continue;
         };
+        let (subject, observation) = match below.get(&process.identity) {
+            Some(target) => (
+                Subject::below(listing.classified, target),
+                target.observation(),
+            ),
+            None => (
+                subject_of(process, class, listing.whereabouts.get(&process.identity)),
+                Observation::Seen(*verdict),
+            ),
+        };
         let has_live = following.live.contains_key(&process.identity);
-        if !has_live && *verdict != Verdict::Stray {
+        if !has_live && observation != Observation::Seen(Verdict::Stray) {
             continue;
         }
-        following.follow(
-            tx,
-            process.identity,
-            subject_of(process, class, whereabouts.get(&process.identity)),
-            Observation::Seen(*verdict),
-        )?;
+        following.follow(tx, process.identity, subject, observation)?;
     }
     following.follow_the_rest(tx, Observation::Missing)?;
     Ok(following.stops)

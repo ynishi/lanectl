@@ -355,9 +355,11 @@
 //!
 //! With `guard.mode = "enforce"` the guard also asks a flagged build to stop,
 //! one round after it was flagged and only if the build is still judged outside
-//! a lease at that round. It asks that one process (never its group or its
-//! children) with SIGTERM, and, if it is still there and still judged outside
-//! a lease after `guard.stop_grace` (10 seconds unless set), with SIGKILL. It
+//! a lease at that round. By default it asks that one process, and never its
+//! group, with SIGTERM; with `guard.stop_scope = "tree"` it also asks the
+//! processes below it, each one as a stray of its own and by the same steps
+//! (see below). It asks the process, if it is still there and still judged
+//! outside a lease after `guard.stop_grace` (10 seconds unless set), with SIGKILL. It
 //! asks each of the two once; a build that survives SIGKILL is shown by
 //! `status` as one that does not stop, once a later round has seen it there,
 //! and is not asked again. A build that the system does not let the daemon
@@ -375,6 +377,26 @@
 //! changing the mode never stops a process on what was seen before. What each
 //! step did is recorded and shown by `status`: `asked to stop`, `stopped`,
 //! `could not be asked`.
+//!
+//! With `guard.stop_scope = "tree"` every process below a build outside a lease
+//! is one more stray: it has a sighting of its own, goes through the same steps
+//! and is asked one process at a time, never as a group and never an ancestor of
+//! the build. A process is left out, and what is below it with it, when it is
+//! another user's or its owner could not be read, its command could not be
+//! read, it is a program the user leaves alone, a build daemon or a light
+//! command, a lease or a cleaning covers it or holds a process above it, or the
+//! queue knows it as someone's (a holder, the owner of a running or a waiting
+//! job). The confirming time of a process below a build counts from when the
+//! build was first suspected, so one that starts late is flagged a round after
+//! it is first seen. In the mode `enforce`, a process whose parent is gone is
+//! followed while the build it was below was asked to stop, and for twice
+//! `guard.confirm_after` plus twice `guard.stop_grace` after that build ended,
+//! or for as long as it was itself asked. `status` lists a process below a
+//! build indented under it, as `below pid N`, with the place `not read` (the
+//! directory of such a process is not asked for), and the JSON gives its
+//! `origin` and `root_pid`. In the mode `shadow` this shows what `enforce` would
+//! stop. Going back to the scope `process` ends what was followed below a build
+//! as no longer judged.
 //!
 //! In its long round, the daemon also checks the resources of the machine, but
 //! only those the settings file has a rule for: `[health.disk]` (the free space
@@ -1212,6 +1234,22 @@
 //!   machine and the harness that will run it: a build that was recorded as
 //!   outside a lease and that a lease should have covered means that this
 //!   limit applies there, and `enforce` would stop it.
+//! - With `guard.stop_scope = "tree"`, what the guard stops is what runs below a
+//!   build it judges outside a lease, so a build whose chain of parents was cut
+//!   (the limit above) is stopped with everything below it. A process that a
+//!   build started and that has nothing to do with the build, such as a server
+//!   a build script started, is below it too, while the build runs and for the
+//!   time after the build was asked to stop that the guard follows an orphan,
+//!   and `enforce` can stop it; a program that is not to be stopped goes into
+//!   `guard.exempt_ancestors`, which leaves it and what is below it alone. A
+//!   process whose parent is gone is not followed when its build was not asked
+//!   to stop (it ended by itself, or was refused), when it first shows more
+//!   than that time after the build was asked, or when the record of the build
+//!   is gone (only the newest ended sightings are kept); each of these leaves
+//!   the process alone. A `lanectl` command that runs below a build outside a
+//!   lease (`status`, for one) can be one of these processes, and ends before
+//!   the confirming time passes. Each process below a build is a sighting and
+//!   the events of one, so a build with many processes records many.
 //! - A build that does not end at SIGKILL (a process in an uninterruptible
 //!   state) stays in the listing; the guard asks it once and, when a later
 //!   round has seen it there, shows it as not stopping. A process that was

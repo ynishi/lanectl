@@ -359,6 +359,7 @@ impl From<&ConfigValue> for ValueDto {
             ConfigValue::Patterns(patterns) => Self::List(patterns.clone()),
             ConfigValue::Text(text) => Self::Text(text.clone()),
             ConfigValue::GuardMode(mode) => Self::Text(mode.name().to_owned()),
+            ConfigValue::StopScope(scope) => Self::Text(scope.name().to_owned()),
             ConfigValue::OutputClock(clock) => Self::Text(clock.name().to_owned()),
             ConfigValue::Processes(patterns) => {
                 Self::Processes(patterns.iter().map(PatternDto::from).collect())

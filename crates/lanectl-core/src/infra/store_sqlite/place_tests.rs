@@ -9,8 +9,8 @@ use super::test_fixtures::{at, opened, raw};
 use super::watch_row;
 use crate::app::ports::{Store, StoreError};
 use crate::domain::guard::{
-    ActiveMode, CommandSummary, Cwd, NoPlace, Place, Sighting, SightingEnd, SightingState, Subject,
-    Whereabouts,
+    ActiveMode, CommandSummary, Cwd, NoPlace, Origin, Place, Sighting, SightingEnd, SightingState,
+    Subject, Whereabouts,
 };
 use crate::domain::ids::{RecipeName, WorkspaceKey};
 use crate::domain::owner::ProcessIdentity;
@@ -59,6 +59,7 @@ fn sighting(pid: u32, place: Place) -> Sighting {
                 args: vec!["build".into()],
             },
             place,
+            origin: Origin::Itself,
         },
         at(100),
         SightingState::Flagged {
@@ -203,30 +204,35 @@ fn events_of_every_kind(place: &Place) -> [WatchEvent; 5] {
             process: pid,
             recipe: RecipeName::new("cargo").unwrap(),
             place: place.clone(),
+            origin: Origin::Itself,
         },
         WatchEvent::StopAsked {
             at: at(20),
             process: pid,
             kind: crate::domain::guard::StopKind::Graceful,
             place: place.clone(),
+            origin: Origin::Itself,
         },
         WatchEvent::StopDenied {
             at: at(30),
             process: pid,
             kind: crate::domain::guard::StopKind::Forced,
             place: place.clone(),
+            origin: Origin::Itself,
         },
         WatchEvent::ProcessStopped {
             at: at(40),
             process: pid,
             by: crate::domain::guard::StopKind::Forced,
             place: place.clone(),
+            origin: Origin::Itself,
         },
         WatchEvent::StrayCleared {
             at: at(50),
             process: pid,
             reason: SightingEnd::ExitedItself,
             place: place.clone(),
+            origin: Origin::Itself,
         },
     ]
 }

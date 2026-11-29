@@ -18,7 +18,7 @@ use std::path::PathBuf;
 
 use super::timing::PartialTiming;
 use crate::domain::cleanup::{ArtifactRule, CleanMode, OutputClock, ToolScope};
-use crate::domain::guard::{GuardMode, ProcessPattern};
+use crate::domain::guard::{GuardMode, ProcessPattern, StopScope};
 use crate::domain::health::{Bytes, Conditioned, DiskReaction};
 use crate::domain::ids::{EnvName, LaneName, RecipeName, ResourceClass, SweepName};
 use crate::domain::job::{CommandLine, Priority};
@@ -159,6 +159,8 @@ pub struct PartialGuard {
     pub stop_grace: Option<Span>,
     /// The programs whose descendants are left alone. Replaced as a whole.
     pub exempt_ancestors: Option<Vec<ProcessPattern>>,
+    /// Whether a stray is stopped alone or with the processes below it.
+    pub stop_scope: Option<StopScope>,
 }
 
 /// What one layer wrote about the disk rule.

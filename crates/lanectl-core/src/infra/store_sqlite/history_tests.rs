@@ -402,6 +402,7 @@ fn seen(secs: i64) -> WatchEvent {
         process: ProcessIdentity::new(4411, at(1)),
         recipe: RecipeName::new("cargo").unwrap(),
         place: Place::NotRecorded,
+        origin: crate::domain::guard::Origin::Itself,
     }
 }
 

@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "be4f882eebc6b92078eced2eff8aec12c7754169",
+      "hash": "sha256:ac82b9baa26137c24e3142f1de386c84d89636b243a731f72fc6dbd928515c6e",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/settings_guard_patterns.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "1b22628dce9c0b148307da2389568466ff85d14f",
+      "hash": "sha256:c9908a1b9e70ac7bb7cd406f2fd7327957c749a97dff5e2e960aa5a4cfaea57f",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_guard_light.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "78f9eb226f9cfd5dcacfb768e67ca1f05056e1d9",
+      "hash": "sha256:fbd28f4dd5ad4b4926dd1077ade52d0de5a5c49bb22bf3608ce129dd0ea980b4",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_guard_place.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "ff751adca0b7036a495a2fedc2ff03a3b078dce3",
+      "hash": "sha256:5b7417eca6d6ed278820846ae306f740425a1600a3fb91fe89e0ae517778e358",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_guard_place.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1795929372098,
+  "expires": null,
+  "frame": [
+    {
+      "address": "7012b7afeb5d3ec1e5e52ae07b475c8385c0a14a",
+      "hash": "sha256:a8cb8b1e532429a4734e17d185fe0e7c651302f0a509c77140c3b3a5bd3c6d3b",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "14"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a22513-1341-7660-877f-a1672b6e6ed8"
+    }
+  ],
+  "id": "01a225bb-762e-7406-b3e6-6627b0faf56e",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved again on 2026-11-29 after the change was checked: in usecase_guard_light.rs and usecase_guard_place.rs the subjects and the events are written with where the process came from (itself); the assertions are unchanged.",
+  "revision": "cc99f2756e663c35d719323e996a463fc3be3e04",
+  "seen": "sha256:96d507892d541b3277cb75b9df70bf1d0abe16100eb018d84bc1e9b1bbf58eac",
+  "seen_address": "b3d8c3fbba3faa5da16054006bcc5bab824c3246",
+  "subject": "01a22513-1341-7660-877f-a168a05b247b",
+  "v": 1,
+  "verb": "approve"
+}

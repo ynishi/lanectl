@@ -115,6 +115,17 @@ and this project adheres to
   What was recorded before reads as `not_recorded`.
 - The help for a coding agent says how to see whether the guard stopped a build
   that ended with 143 (`lanectl log --kind stop_asked --since 10m`).
+- `guard.stop_scope` (`"process"`, the default, or `"tree"`; also
+  `LANECTL_GUARD_STOP_SCOPE`): with `"tree"` the guard follows each process below
+  a build outside a lease as a stray of its own, confirms it with the build, and
+  in the mode `enforce` asks it to stop in the same steps, one process at a time.
+  A process of another user, a build daemon, a light command, a program the user
+  leaves alone, one a lease or a cleaning covers (or below a holder) and one the
+  queue knows as someone's are left out, with what is below them. A process whose
+  parent is gone is followed while its build was asked to stop and for a while
+  after. `status` lists such a process under its build as `below pid N` (`--json`
+  has `origin` and `root_pid`, and the place is `not_read`). Nothing changes
+  until `guard.stop_scope` is written.
 
 ### Changed
 

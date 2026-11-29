@@ -27,7 +27,7 @@ use super::{
     SettingsError, Sourced, SourcedSettings, Timing,
 };
 use crate::domain::cleanup::{ArtifactRule, CleanMeans, OutputClock};
-use crate::domain::guard::{GuardMode, ProcessPattern, check_value_flags};
+use crate::domain::guard::{GuardMode, ProcessPattern, StopScope, check_value_flags};
 use crate::domain::ids::{EnvName, LaneName, RecipeName, ResourceClass};
 use crate::domain::job::Priority;
 use crate::domain::lane::{Capacity, Lane, LaneKind};
@@ -227,11 +227,19 @@ fn merge_guard(
         ConfigValue::Processes(exempt.value.clone()),
         exempt.layer,
     );
+    let scope = stack.pick(StopScope::Process, |p| p.guard.stop_scope);
+    add(
+        entries,
+        GuardKey::StopScope.key().into(),
+        ConfigValue::StopScope(scope.value),
+        scope.layer,
+    );
     Ok(GuardSettings {
         mode: mode.value,
         confirm_after: confirm.value,
         stop_grace: grace.value,
         exempt_ancestors: exempt.value,
+        stop_scope: scope.value,
     })
 }
 
