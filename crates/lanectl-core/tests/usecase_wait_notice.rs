@@ -34,7 +34,9 @@ use lanectl_core::domain::ids::ResourceClass;
 use lanectl_core::domain::ids::WorkspaceKey;
 use lanectl_core::domain::job::{CancelReason, JobState, Priority, Signal};
 use lanectl_core::domain::owner::ProcessIdentity;
-use lanectl_core::domain::queue::{HoldDecision, LinePosition, Queue, Voice, WaitKind, WaitReason};
+use lanectl_core::domain::queue::{
+    HoldDecision, LinePosition, Queue, Voice, WaitKind, WaitLimit, WaitReason,
+};
 
 /// A process that is in its own listing, with no holder above it: a call that
 /// is outside every slot, as far as it can tell.
@@ -81,7 +83,7 @@ fn waiting_events(h: &Harness, name: &str) -> Vec<JobWaiting> {
 
 fn run_for(wait: u64) -> RunRequest {
     RunRequest {
-        wait_timeout: Some(secs(wait)),
+        wait_timeout: Some(WaitLimit::Within(secs(wait))),
         ..run_request("cargo", &["build"])
     }
 }
@@ -143,7 +145,7 @@ async fn acquire_that_waits_says_what_run_says() {
         "late",
         AcquireHolder::Heartbeat { ttl: secs(600) },
         WaitMode::Wait {
-            timeout: Some(secs(70)),
+            timeout: Some(WaitLimit::Within(secs(70))),
         },
     );
 
@@ -348,7 +350,7 @@ async fn a_slot_that_waiting_cannot_give_is_unservable_for_an_acquire_that_waits
     for wait in [
         WaitMode::No,
         WaitMode::Wait {
-            timeout: Some(secs(600)),
+            timeout: Some(WaitLimit::Within(secs(600))),
         },
     ] {
         let h = harness();
@@ -394,7 +396,7 @@ async fn a_wait_for_a_hold_that_gives_way_to_a_class_no_lane_runs_ends_as_unserv
         .app
         .run_with(
             RunRequest {
-                wait_timeout: Some(secs(600)),
+                wait_timeout: Some(WaitLimit::Within(secs(600))),
                 ..of_class("gpu")
             },
             &notices,
@@ -486,7 +488,7 @@ async fn an_acquire_that_waits_says_the_slot_came_and_a_slot_free_at_once_says_n
         "late",
         AcquireHolder::Heartbeat { ttl: secs(600) },
         WaitMode::Wait {
-            timeout: Some(secs(60)),
+            timeout: Some(WaitLimit::Within(secs(60))),
         },
     );
 
@@ -507,7 +509,7 @@ async fn an_acquire_that_waits_says_the_slot_came_and_a_slot_free_at_once_says_n
         "first",
         AcquireHolder::Heartbeat { ttl: secs(600) },
         WaitMode::Wait {
-            timeout: Some(secs(60)),
+            timeout: Some(WaitLimit::Within(secs(60))),
         },
     );
     h.app.acquire_with(request, &notices).await.unwrap();

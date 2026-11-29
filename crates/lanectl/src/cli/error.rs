@@ -20,7 +20,8 @@
 //! - [`CliError::Assemble`]: the state directory or the store could not be set
 //!   up.
 //! - [`CliError::Run`], [`CliError::Acquire`], [`CliError::Release`],
-//!   [`CliError::Heartbeat`], [`CliError::Status`], [`CliError::Daemon`],
+//!   [`CliError::Heartbeat`], [`CliError::Status`], [`CliError::History`],
+//!   [`CliError::Log`], [`CliError::Wait`], [`CliError::Daemon`],
 //!   [`CliError::Clean`], [`CliError::Keep`] and [`CliError::Unkeep`]: the use
 //!   case failed (the store, the workspace, the recipes, the process named by
 //!   `--pid`, the process the daemon runs as, a path that is not an absolute
@@ -44,8 +45,8 @@ use std::io;
 use lanectl::app::ports::ServiceError;
 use lanectl::app::settings::SettingsError;
 use lanectl::app::{
-    AcquireError, CleanError, DaemonError, HeartbeatError, KeepError, ReleaseError, RunError,
-    StatusError, UnkeepError,
+    AcquireError, CleanError, DaemonError, HeartbeatError, HistoryError, KeepError, LogError,
+    ReleaseError, RunError, StatusError, UnkeepError, WatchError,
 };
 use lanectl::domain::ids::InvalidName;
 use lanectl::infra::{AssembleError, ConfigReadError, InstanceLockError, LocationError};
@@ -84,6 +85,15 @@ pub enum CliError {
     /// `status` failed.
     #[error(transparent)]
     Status(#[from] StatusError),
+    /// `history` failed.
+    #[error(transparent)]
+    History(#[from] HistoryError),
+    /// `log` failed.
+    #[error(transparent)]
+    Log(#[from] LogError),
+    /// `wait` failed.
+    #[error(transparent)]
+    Wait(#[from] WatchError),
     /// `daemon` failed.
     #[error(transparent)]
     Daemon(#[from] DaemonError),

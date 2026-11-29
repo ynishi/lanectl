@@ -1,0 +1,118 @@
+//! How long a wait may last, and when it is over (rules R-P1 and R-P2).
+//!
+//! A caller says how long it is willing to wait as a [`WaitLimit`]; the wait
+//! turns it into a [`Deadline`] once, from the clock's reading when it began.
+//! This module is the only code that says when a wait ends by time.
+//!
+//! ```text
+//!   WaitLimit::Within(span) ──deadline(now)──> Deadline::At(now + span)
+//!   WaitLimit::Unlimited ────deadline(now)──> Deadline::Never
+//!
+//!   Deadline::nap(now, poll)   At(t), time left      ──> Some(min(left, poll))
+//!                              At(t), none left      ──> None   (the wait is over by time)
+//!                              Never                 ──> Some(poll)
+//! ```
+//!
+//! # Invariants
+//!
+//! - [`WaitLimit::Unlimited`] never ends a wait by time. Such a wait ends only
+//!   when a slot is granted, a signal comes, no slot can come by waiting, or
+//!   the job is taken out of the line by someone else.
+//! - A deadline is made once and each pass asks it how long to sleep, so a
+//!   pause that ends early never extends a limited wait.
+//! - A limit that would reach past the end of time is the end of time
+//!   ([`Timestamp::saturating_add`]), as the limit of a long wait always was.
+
+use crate::domain::time::{Span, Timestamp};
+
+/// How long a caller is willing to wait for a slot, or for another job to end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitLimit {
+    /// Give up after this long.
+    Within(Span),
+    /// Never give up because of time.
+    Unlimited,
+}
+
+/// The point at which a wait is over by time, if there is one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Deadline {
+    /// Over at this time.
+    At(Timestamp),
+    /// Never over by time.
+    Never,
+}
+
+impl WaitLimit {
+    /// The deadline of a wait that begins at `now`.
+    pub fn deadline(self, now: Timestamp) -> Deadline {
+        match self {
+            Self::Within(span) => Deadline::At(now.saturating_add(span)),
+            Self::Unlimited => Deadline::Never,
+        }
+    }
+}
+
+impl Deadline {
+    /// How long to sleep before looking again at `now`, when polls are `poll`
+    /// apart: never past the deadline. `None` when the time is up.
+    pub fn nap(self, now: Timestamp, poll: Span) -> Option<Span> {
+        match self {
+            Self::Never => Some(poll),
+            Self::At(at) => {
+                let left = at.since(now);
+                if left.as_micros() == 0 {
+                    None
+                } else {
+                    Some(left.min(poll))
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::testkit::{at, secs};
+
+    #[test]
+    fn a_limit_in_seconds_ends_that_long_after_the_start() {
+        assert_eq!(
+            WaitLimit::Within(secs(30)).deadline(at(100)),
+            Deadline::At(at(130))
+        );
+    }
+
+    #[test]
+    fn an_unlimited_wait_has_no_deadline() {
+        assert_eq!(WaitLimit::Unlimited.deadline(at(100)), Deadline::Never);
+    }
+
+    #[test]
+    fn a_limit_past_the_end_of_time_is_the_end_of_time() {
+        let far = Span::from_micros(u64::MAX);
+        assert_eq!(
+            WaitLimit::Within(far).deadline(at(1)),
+            Deadline::At(Timestamp::from_micros(i64::MAX))
+        );
+    }
+
+    #[test]
+    fn a_nap_is_the_poll_interval_but_never_past_the_deadline() {
+        let deadline = Deadline::At(at(10));
+        assert_eq!(deadline.nap(at(0), secs(2)), Some(secs(2)));
+        assert_eq!(deadline.nap(at(9), secs(2)), Some(secs(1)));
+        assert_eq!(deadline.nap(at(10), secs(2)), None);
+        assert_eq!(deadline.nap(at(11), secs(2)), None);
+    }
+
+    #[test]
+    fn a_wait_with_no_deadline_naps_one_poll_at_any_time() {
+        assert_eq!(Deadline::Never.nap(at(0), secs(2)), Some(secs(2)));
+        assert_eq!(
+            Deadline::Never.nap(Timestamp::from_micros(i64::MAX), secs(2)),
+            Some(secs(2))
+        );
+    }
+}

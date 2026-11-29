@@ -29,6 +29,9 @@
 //!   `LeaseExpired` event come back together; for each wait removed, the
 //!   dropped job and the `WaiterDropped` event do.
 //! - Reaping twice in a row removes nothing the second time.
+//! - [`Reaped::settle`] is how a reader that writes nothing sees a job as the
+//!   reap leaves it: it returns the ended job the reap made for it, and every
+//!   other job as it was.
 //! - A process missing from `observations` was not looked at, which is not the
 //!   same as dead: its owner is judged on the deadline alone.
 
@@ -145,6 +148,141 @@ impl Queue {
             }
         }
         reaped
+    }
+}
+
+impl Reaped {
+    /// `jobs` as they stand after this reap: a job that the reap ended is
+    /// replaced by the ended job it returned, and every other job is returned
+    /// as it was. The order is kept.
+    ///
+    /// This is how a reader that writes nothing sees a job as the next writing
+    /// command will find it, without working the reap out again.
+    pub fn settle(&self, jobs: Vec<Job>) -> Vec<Job> {
+        jobs.into_iter()
+            .map(|job| {
+                self.jobs
+                    .iter()
+                    .find(|ended| ended.id() == job.id())
+                    .cloned()
+                    .unwrap_or(job)
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod settle_tests {
+    use super::*;
+    use crate::domain::job::{JobState, Priority};
+    use crate::domain::lease::Lease;
+    use crate::domain::owner::{Evidence, Owner};
+    use crate::domain::queue::GrantDecision;
+    use crate::domain::testkit::{
+        at, command_work, job_id, lane, lease_id, owner_with, pid, queue_of, spec_for, terms,
+    };
+
+    const TIMING: ReapTiming = ReapTiming::new(Span::from_secs(30));
+
+    fn mortal(name: &str, process: ProcessIdentity) -> Owner {
+        owner_with(name, Evidence::process(process))
+    }
+
+    /// A running job and the active lease it holds, as a store keeps them.
+    fn running(n: u8, holder: Owner) -> (Job, Lease) {
+        let mut queue = queue_of(&[("local", &[("build", 4)])]);
+        let spec = spec_for(holder.clone(), command_work(), Priority::default(), "build");
+        let queued = queue.enqueue(spec, job_id(n), at(0));
+        match queued
+            .waiter
+            .try_grant(lease_id(n), at(0), holder, terms(60))
+        {
+            GrantDecision::Granted { job, lease, .. } => (job, Lease::Active(lease)),
+            GrantDecision::Waiting { reason, .. } => panic!("no slot: {reason:?}"),
+        }
+    }
+
+    /// A job in the line, as a store keeps it.
+    fn waiting(n: u8, owner: Owner) -> Job {
+        let mut queue = queue_of(&[("local", &[("build", 4)])]);
+        let spec = spec_for(owner, command_work(), Priority::default(), "build");
+        queue.enqueue(spec, job_id(n), at(1)).job
+    }
+
+    fn stored(jobs: Vec<Job>, leases: Vec<Lease>) -> Queue {
+        Queue::new(vec![lane("local", &[("build", 4)], true)], jobs, leases).unwrap()
+    }
+
+    #[test]
+    fn a_job_the_reap_ended_is_returned_as_the_reap_ended_it() {
+        let holder = pid(1, 10);
+        let (job, lease) = running(1, mortal("dead", holder));
+        let before = vec![job];
+        let mut queue = stored(before.clone(), vec![lease]);
+        let reaped = queue.reap(
+            at(5),
+            &HashMap::from([(holder, OwnerObservation::Absent)]),
+            TIMING,
+        );
+
+        let settled = reaped.settle(before);
+
+        assert_eq!(settled.len(), 1);
+        assert_eq!(
+            settled[0].state(),
+            &JobState::Expired {
+                queued_at: at(0),
+                started_at: at(0),
+                at: at(5),
+                reason: LeaseExpiry::OwnerGone
+            }
+        );
+    }
+
+    #[test]
+    fn a_job_the_reap_left_alone_is_returned_as_it_was() {
+        let holder = pid(1, 10);
+        let (job, lease) = running(1, mortal("alive", holder));
+        let before = vec![job];
+        let mut queue = stored(before.clone(), vec![lease]);
+        let here = OwnerObservation::Present {
+            started_at: holder.started_at(),
+        };
+        let reaped = queue.reap(at(5), &HashMap::from([(holder, here)]), TIMING);
+
+        assert_eq!(reaped.settle(before.clone()), before);
+    }
+
+    #[test]
+    fn only_the_jobs_that_ended_are_replaced_and_the_order_is_kept() {
+        let (gone, alive) = (pid(1, 10), pid(2, 20));
+        let (dead_job, dead_lease) = running(1, mortal("dead", gone));
+        let (live_job, live_lease) = running(2, mortal("alive", alive));
+        let waits = waiting(3, mortal("waiting", pid(3, 30)));
+        let before = vec![waits, live_job, dead_job];
+        let mut queue = stored(before.clone(), vec![live_lease, dead_lease]);
+        let observed = HashMap::from([
+            (gone, OwnerObservation::Absent),
+            (
+                alive,
+                OwnerObservation::Present {
+                    started_at: alive.started_at(),
+                },
+            ),
+        ]);
+        let reaped = queue.reap(at(5), &observed, TIMING);
+
+        let settled = reaped.settle(before.clone());
+
+        let ids: Vec<_> = settled.iter().map(Job::id).collect();
+        assert_eq!(ids, before.iter().map(Job::id).collect::<Vec<_>>());
+        for (job, settled) in before.iter().zip(&settled) {
+            if job.id() == job_id(1) {
+                assert!(matches!(settled.state(), JobState::Expired { .. }));
+            } else {
+                assert_eq!(settled, job);
+            }
+        }
     }
 }
 

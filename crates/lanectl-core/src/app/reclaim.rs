@@ -192,6 +192,27 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K> App<S, C, I, P, R
         Ok((reclaim, read))
     }
 
+    /// What a command that writes nothing reads, as `status` reads it: steps 1
+    /// and 2, and then one read in which the reaping is previewed and `read` is
+    /// given the transaction, the time of the reaping and what it ended. What
+    /// `read` returns is of the same moment as the reaping, so a job it reads
+    /// can be put through [`Reaped::settle`] and seen as the next writing
+    /// command would find it. Nothing is written.
+    pub(super) async fn reading_reaped<T: Send + 'static>(
+        &self,
+        read: impl FnOnce(&dyn StoreTx, Timestamp, &Reaped) -> Result<T, StoreError> + Send + 'static,
+    ) -> Result<T, StoreError> {
+        let reclaim = self.reclaimed().await?;
+        self.ports
+            .store
+            .read(move |tx| {
+                let now = reclaim.now;
+                let (_, reaped) = reclaim.preview(tx)?;
+                read(tx, now, &reaped)
+            })
+            .await
+    }
+
     async fn observed(&self, with_beat: bool) -> Result<(Reclaim, Option<DaemonBeat>), StoreError> {
         let (reclaim, beat, ()) = self.observed_with(with_beat, |_| Ok(())).await?;
         Ok((reclaim, beat))

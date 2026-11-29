@@ -14,17 +14,19 @@
 //! - A result that went as asked says nothing.
 
 use lanectl::app::{
-    AcquireReport, CleanReport, DaemonEnd, RunReport, Untracked, WaitEnd, WaiterGone, signal_name,
+    AcquireReport, CleanReport, DaemonEnd, RunReport, Untracked, WaitEnd, WaiterGone, WatchReport,
+    signal_name,
 };
 use lanectl::domain::cleanup::CleanMode;
 use lanectl::domain::job::WaiterExpiry;
 use lanectl::domain::lease::LeaseEnd;
 use lanectl::domain::queue::{HeartbeatDecision, LinePosition, ReleaseDecision};
+use lanectl::domain::watched::Watched;
 
 use super::error::chain;
 use super::exit::{CliOutcome, DaemonOutcome};
 use super::notices::position_text;
-use super::text::{lease_expiry_text, wait_reason_text};
+use super::text::{followed_text, jobs_text, lease_expiry_text, outcome_text, wait_reason_text};
 
 /// The lines for stderr, each ending with a newline; empty when there is
 /// nothing to explain.
@@ -34,6 +36,7 @@ pub fn stderr_text(outcome: &CliOutcome) -> String {
         CliOutcome::Acquire(report) => acquire_message(report),
         CliOutcome::Release(decision) => release_message(decision),
         CliOutcome::Heartbeat(decision) => heartbeat_message(decision),
+        CliOutcome::Wait { watched, report } => wait_message(watched, report),
         CliOutcome::Daemon(outcome) => daemon_message(outcome),
         CliOutcome::Clean(report) => clean_message(report),
         CliOutcome::CleanCancelled { signal, .. } => Some(format!(
@@ -42,6 +45,8 @@ pub fn stderr_text(outcome: &CliOutcome) -> String {
         )),
         CliOutcome::Help(_)
         | CliOutcome::Status(_)
+        | CliOutcome::History(_)
+        | CliOutcome::Log(_)
         | CliOutcome::Keep(_)
         | CliOutcome::Unkeep(_)
         | CliOutcome::ConfigShow(_)
@@ -79,6 +84,32 @@ fn acquire_message(report: &AcquireReport) -> Option<String> {
         AcquireReport::Unservable(position) => Some(unservable_message(position)),
         AcquireReport::Cancelled { end, last } => Some(wait_end_message(*end, last)),
         AcquireReport::WaiterGone(gone) => Some(gone_message(*gone)),
+    }
+}
+
+/// What a `wait` that did not simply follow jobs to their end says: that there
+/// was nothing to wait for (the exit code is 2, and the `outcome` of the JSON
+/// says it too), that nothing is known of the name, or why the wait stopped.
+fn wait_message(watched: &Watched, report: &WatchReport) -> Option<String> {
+    match report {
+        WatchReport::Ended(_) => None,
+        WatchReport::NothingLive(row) => Some(format!(
+            "nothing to wait for: {} had ended already ({})",
+            followed_text(watched),
+            outcome_text(&row.course.outcome)
+        )),
+        WatchReport::Unknown => Some(format!("no record of {}", followed_text(watched))),
+        WatchReport::Stopped { end, live } => Some(match end {
+            WaitEnd::Timeout => format!(
+                "gave up waiting for {} to end: the wait timed out",
+                jobs_text(*live)
+            ),
+            WaitEnd::Signal(signal) => format!(
+                "stopped waiting for {} to end: received {}",
+                jobs_text(*live),
+                signal_name(*signal)
+            ),
+        }),
     }
 }
 
@@ -315,6 +346,68 @@ mod tests {
         assert!(
             text.contains("every slot is held (by agent-b); 1 ahead"),
             "{text}"
+        );
+    }
+
+    fn wait_of(report: WatchReport) -> CliOutcome {
+        CliOutcome::Wait {
+            watched: Watched::Owner(lanectl::domain::ids::OwnerName::new("beta").unwrap()),
+            report,
+        }
+    }
+
+    #[test]
+    fn a_wait_whose_jobs_ended_while_it_waited_says_nothing() {
+        let row = lanectl::app::HistoryRow {
+            course: lanectl::domain::job::JobCourse::of(
+                &crate::cli::testkit::released_job(9),
+                crate::cli::testkit::at(20),
+            ),
+            job: crate::cli::testkit::released_job(9),
+        };
+        assert_eq!(stderr_text(&wait_of(WatchReport::Ended(vec![row]))), "");
+    }
+
+    #[test]
+    fn a_wait_with_nothing_to_wait_for_says_that_the_last_job_had_ended_already_and_how() {
+        let job =
+            crate::cli::testkit::cancelled_job(lanectl::domain::job::CancelReason::WaitTimeout, 9);
+        let row = lanectl::app::HistoryRow {
+            course: lanectl::domain::job::JobCourse::of(&job, crate::cli::testkit::at(20)),
+            job,
+        };
+
+        assert_eq!(
+            stderr_text(&wait_of(WatchReport::NothingLive(row))),
+            "lanectl: nothing to wait for: the jobs asked for under the name beta had ended already (cancelled: wait timeout)\n"
+        );
+    }
+
+    #[test]
+    fn a_wait_for_a_name_with_no_record_says_so() {
+        assert_eq!(
+            stderr_text(&wait_of(WatchReport::Unknown)),
+            "lanectl: no record of the jobs asked for under the name beta\n"
+        );
+    }
+
+    #[test]
+    fn a_wait_that_stopped_says_why_and_how_many_jobs_had_not_ended() {
+        let timeout = WatchReport::Stopped {
+            end: WaitEnd::Timeout,
+            live: 2,
+        };
+        assert_eq!(
+            stderr_text(&wait_of(timeout)),
+            "lanectl: gave up waiting for 2 jobs to end: the wait timed out\n"
+        );
+        let signal = WatchReport::Stopped {
+            end: WaitEnd::Signal(Signal::Terminate),
+            live: 1,
+        };
+        assert_eq!(
+            stderr_text(&wait_of(signal)),
+            "lanectl: stopped waiting for 1 job to end: received SIGTERM\n"
         );
     }
 

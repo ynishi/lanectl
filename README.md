@@ -17,9 +17,26 @@ are the command's own.
 ```sh
 lanectl run -- cargo test --workspace
 lanectl status          # who holds a slot, who waits and why
+lanectl history         # the jobs, how long each waited and ran, how it ended
+lanectl log             # the events of jobs and of the daemon, oldest first
 ```
 
 One build runs at a time by default. No settings file is needed.
+
+A long job can run in the background. Give it no limit on the wait for its
+slot, and learn its end from the shell, which has its exit code:
+
+```sh
+lanectl run --wait-timeout none -- cargo test --workspace &
+wait $!
+```
+
+`lanectl wait` is for the end of a job that another session runs: it follows a
+job, the job of a lease, or the jobs of an owner (`--job ID`, `--lease ID`,
+`--owner NAME`), takes no slot, and exits 0 when they have ended, whatever
+their result. Exit 2 means there was nothing to watch, because the job had
+ended already. A name that is used again may match an old job: prefer `--job`
+or `--lease`.
 
 `lanectl --help` is written to be enough for a coding agent by itself: how to
 wrap a command, what each exit code means, and what to do when a wait runs out.

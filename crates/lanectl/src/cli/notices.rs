@@ -1,5 +1,5 @@
-//! What `run` and `acquire` say on stderr while they wait, and when `run` runs
-//! inside the slot of another.
+//! What `run` and `acquire` say on stderr while they wait, when `run` runs
+//! inside the slot of another, and what `wait` says while it follows jobs.
 //!
 //! ```text
 //!   WaitNote ──note_text──> one sentence ──"lanectl: " + sentence──> stderr, one line
@@ -9,6 +9,8 @@
 //!   Voice::Granted { waited }               got a slot after 1m
 //!   Nested { lease, holder }                running inside the slot of lease <id> (held by <name>); no new slot is taken
 //!   NestingUnknown(why)                     could not tell whether this run is inside a slot (<why>); it waits for a slot of its own
+//!   Watching { live }                       waiting for 2 jobs to end                      (`wait`, at its start)
+//!   StillWatching { live, waited }          still waiting for 1 job to end (1m)            (`wait`, at each reminder)
 //! ```
 //!
 //! # Invariants
@@ -29,7 +31,7 @@ use lanectl::domain::guard::NestingUnknown;
 use lanectl::domain::queue::{LinePosition, Voice};
 use lanectl::domain::time::Span;
 
-use super::text::wait_reason_text;
+use super::text::{jobs_text, wait_reason_text};
 
 /// Writes the notes of a call to stderr.
 #[derive(Debug, Clone, Copy, Default)]
@@ -53,6 +55,12 @@ pub fn note_text(note: &WaitNote) -> String {
         WaitNote::NestingUnknown(why) => format!(
             "could not tell whether this run is inside a slot ({}); it waits for a slot of its own",
             nesting_unknown_text(*why)
+        ),
+        WaitNote::Watching { live } => format!("waiting for {} to end", jobs_text(*live)),
+        WaitNote::StillWatching { live, waited } => format!(
+            "still waiting for {} to end ({})",
+            jobs_text(*live),
+            span_text(*waited)
         ),
     }
 }
@@ -163,6 +171,23 @@ mod tests {
             waited: Span::from_secs(95),
         });
         assert_eq!(note_text(&note), "got a slot after 1m35s");
+    }
+
+    #[test]
+    fn a_wait_for_jobs_says_how_many_it_follows_and_how_long_it_has_lasted() {
+        assert_eq!(
+            note_text(&WaitNote::Watching { live: 1 }),
+            "waiting for 1 job to end"
+        );
+        assert_eq!(
+            note_text(&WaitNote::Watching { live: 2 }),
+            "waiting for 2 jobs to end"
+        );
+        let still = WaitNote::StillWatching {
+            live: 2,
+            waited: Span::from_secs(120),
+        };
+        assert_eq!(note_text(&still), "still waiting for 2 jobs to end (2m)");
     }
 
     #[test]

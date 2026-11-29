@@ -108,7 +108,6 @@ impl ReadingDto {
         }
     }
 
-    #[cfg(test)]
     fn into_domain(self) -> Result<Reading, RowError> {
         use crate::domain::health::{Bytes, VolumeName};
         Ok(match self {
@@ -172,7 +171,6 @@ impl OutcomeDto {
         }
     }
 
-    #[cfg(test)]
     fn into_domain(self) -> Result<RunOutcome, RowError> {
         use crate::domain::job::TerminationSignal;
         Ok(match self {
@@ -296,7 +294,6 @@ impl ToolEndDto {
         }
     }
 
-    #[cfg(test)]
     fn into_domain(self) -> Result<ToolEnd, RowError> {
         use crate::domain::cleanup::StopCause;
         use crate::domain::job::TerminationSignal;
@@ -397,7 +394,6 @@ impl SweepSkippedWhy {
         })
     }
 
-    #[cfg(test)]
     fn into_domain(self) -> Result<SweepSkip, RowError> {
         use crate::domain::cleanup::StopCause;
         Ok(match self {
@@ -433,7 +429,6 @@ impl SweepSkippedDetail {
         })
     }
 
-    #[cfg(test)]
     fn into_domain(self) -> Result<SweepSkip, RowError> {
         self.why.into_domain()
     }
@@ -522,7 +517,6 @@ impl KeptDto {
         })
     }
 
-    #[cfg(test)]
     fn into_domain(self) -> Result<Kept, RowError> {
         use super::codes::name;
         use crate::domain::cleanup::{ArtifactDir, PlaceDir, StopCause};
@@ -797,6 +791,8 @@ impl WatchRow {
                 ("workspace_unkept", Some(to_json(&detail, "detail")?))
             }
         };
+        // The kinds `log` filters by are the domain's names for them.
+        debug_assert_eq!(kind, event.kind());
         Ok(Self {
             at: time(event.at()),
             kind,
@@ -805,8 +801,7 @@ impl WatchRow {
     }
 }
 
-/// Reading events back, which only the tests do: no port reads them.
-#[cfg(test)]
+/// Reading events back, for `log` and for the tests.
 pub(super) mod read {
     use super::super::codes::{RowError, Tag, from_json, name, timestamp};
     use super::{

@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1795913431947,
+  "expires": null,
+  "frame": [],
+  "id": "01a224c8-3bf7-7117-bac3-bc49c0ca3c41",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved again on 2026-11-29 after the change was checked: one paragraph adds the wait without a limit, the reading of the record, and staying connected until another session's work has ended, with the rule that these agree with status about a job whose holder is gone.",
+  "revision": "8f26f324aee9b4fb95d10043f576d5daee2db2d8",
+  "seen": "sha256:1da20309929aabaf48fc93eb698064dc2503c046a019d6ab576a29eaafb739b6",
+  "seen_address": "ef77de94f5cfe516bb1422509ea94d0d21af9e8f",
+  "subject": "01a2248d-6e64-7568-8ae0-f810828e944f",
+  "v": 1,
+  "verb": "approve"
+}

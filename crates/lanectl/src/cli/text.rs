@@ -12,6 +12,12 @@
 //!               many builds ran below each lease; then the health block: one
 //!               line when nothing is watched, otherwise one line for each
 //!               watched resource
+//!   history     a table of jobs (when queued, owner, class, how long it waited and ran,
+//!               how it stands or ended, the work) and one line of how many and how old,
+//!               see [`history`]
+//!   log         one line for each event of a job or of the daemon, oldest first
+//!   wait        the lines of the jobs it followed, as `history` writes them, without
+//!               the head and the last line
 //!   daemon      nothing: it runs until a signal and has no result to print
 //!   clean       each workspace that has something to say: the directories removed (or that
 //!               would be, in a dry run) with their sizes and what was kept and why (a
@@ -49,7 +55,8 @@ use lanectl::app::settings::ConfigValue;
 use lanectl::app::settings::key::CleanupKey;
 use lanectl::app::{
     AcquireReport, CleanReport, ConfigLine, DaemonStatus, ExpiringLease, GuardStatus, HealthStatus,
-    LaneStatus, LoadStatus, StatusReport, WaitingEntry, WatchedStatus, WorkspaceReport,
+    LaneStatus, LoadStatus, StatusReport, WaitingEntry, WatchReport, WatchedStatus,
+    WorkspaceReport,
 };
 use lanectl::domain::cleanup::{
     ArtifactRule, CleanMode, CleanTool, Kept, ScanDir, SkipReason, StopCause, Sweep, SweepResult,
@@ -67,8 +74,21 @@ use lanectl::domain::time::Timestamp;
 
 use super::exit::CliOutcome;
 
+mod history;
 mod keep;
 mod service;
+
+pub use self::history::{followed_text, jobs_text, outcome_text, watch_event_detail};
+
+/// The lines of the jobs a `wait` followed: one for each, as `history` writes
+/// them, and none when it followed nothing or stopped before they ended.
+fn wait_text(report: &WatchReport) -> String {
+    match report {
+        WatchReport::Ended(rows) => history::rows_text(rows, false),
+        WatchReport::NothingLive(row) => history::rows_text(std::slice::from_ref(row), false),
+        WatchReport::Unknown | WatchReport::Stopped { .. } => String::new(),
+    }
+}
 
 /// The text for stdout: every line ends with a newline, and the text is empty
 /// when there is nothing to say.
@@ -88,6 +108,9 @@ pub fn stdout_text(outcome: &CliOutcome) -> String {
         }
         CliOutcome::Heartbeat(_) => String::new(),
         CliOutcome::Status(report) => status_text(report),
+        CliOutcome::History(report) => history::history_text(report),
+        CliOutcome::Log(report) => history::log_text(report),
+        CliOutcome::Wait { report, .. } => wait_text(report),
         CliOutcome::Daemon(_) => String::new(),
         CliOutcome::Clean(report) | CliOutcome::CleanCancelled { report, .. } => clean_text(report),
         CliOutcome::Keep(declaration) => keep::declaration_text(declaration),

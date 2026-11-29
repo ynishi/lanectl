@@ -21,6 +21,9 @@
 //!   whether it waits or not; [`AcquireReport::Busy`] is only a slot that is
 //!   not free now.
 //! - `acquire(request)` is `acquire_with(request, &Silent)`.
+//! - Whether the call waits is `Patience`, not an `Option` of a deadline: a
+//!   call that does not wait and a wait that has no deadline are two different
+//!   things, and an unlimited wait is `Until(Deadline::Never)`.
 //! - Every call queues a new job and, when it is granted, makes a new lease.
 //!   Two calls with one owner name hold two leases; the lease id, not the name,
 //!   is how the slot is given back.
@@ -42,11 +45,12 @@ use super::ports::{
     Clock, IdSource, ProcessTable, Signals, Silent, Store, WaitNotices, WorkspaceInspector,
 };
 use super::report::AcquireReport;
-use super::waiting::{Entered, Entry, Waited};
+use super::waiting::{Entered, Entry, Waited, wait_limit};
 use crate::domain::ids::{OwnerName, RecipeName, ResourceClass};
 use crate::domain::job::{JobSpec, Priority, Work};
 use crate::domain::lease::LeaseTerms;
 use crate::domain::owner::{Evidence, Owner};
+use crate::domain::queue::{Deadline, WaitLimit};
 use crate::domain::time::Span;
 
 /// What shows that the holder of the slot is alive.
@@ -71,9 +75,18 @@ pub enum WaitMode {
     No,
     /// Wait until a slot is free or the time is up.
     Wait {
-        /// How long to wait; the setting's default when `None`.
-        timeout: Option<Span>,
+        /// How long to wait, or [`WaitLimit::Unlimited`] to never give up
+        /// because of time; the setting's default when `None`.
+        timeout: Option<WaitLimit>,
     },
+}
+
+/// What a call does when no slot is free: it does not wait, or it waits until
+/// a deadline (which may be none).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Patience {
+    NoWait,
+    Until(Deadline),
 }
 
 /// What `acquire` is asked to do.
@@ -128,7 +141,7 @@ where
         request: AcquireRequest,
         notices: &dyn WaitNotices,
     ) -> Result<AcquireReport, AcquireError> {
-        let deadline = self.acquire_deadline(request.wait);
+        let patience = self.patience(request.wait);
         let (holder, terms) = self.holder_of(&request.owner, request.holder).await?;
         let located = self
             .ports
@@ -152,9 +165,9 @@ where
             job_id: self.ports.ids.job_id(),
             lease_id: self.ports.ids.lease_id(),
         };
-        match deadline {
-            None => self.acquire_without_waiting(&entry).await,
-            Some(deadline) => {
+        match patience {
+            Patience::NoWait => self.acquire_without_waiting(&entry).await,
+            Patience::Until(deadline) => {
                 let first = self.enter_line(&entry, notices).await?;
                 let waited = self.wait_in_line(&entry, first, deadline, notices).await?;
                 Ok(match waited {
@@ -167,16 +180,14 @@ where
         }
     }
 
-    /// The deadline of the wait, made from the clock now; `None` for a call
-    /// that does not wait.
-    fn acquire_deadline(&self, wait: WaitMode) -> Option<crate::domain::time::Timestamp> {
-        match wait {
-            WaitMode::No => None,
-            WaitMode::Wait { timeout } => {
-                let limit = timeout.unwrap_or(self.settings.timing().wait_timeout());
-                Some(self.ports.clock.now().saturating_add(limit))
-            }
-        }
+    /// What the call does when no slot is free, with the deadline of a wait made
+    /// from the clock now.
+    fn patience(&self, wait: WaitMode) -> Patience {
+        let setting = self.settings.timing().wait_timeout();
+        let WaitMode::Wait { timeout } = wait else {
+            return Patience::NoWait;
+        };
+        Patience::Until(wait_limit(timeout, setting).deadline(self.ports.clock.now()))
     }
 
     async fn acquire_without_waiting(&self, entry: &Entry) -> Result<AcquireReport, AcquireError> {

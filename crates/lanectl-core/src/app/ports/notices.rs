@@ -5,14 +5,17 @@
 //!   run / acquire ──> Narration::next ──> Voice ──> WaitNote::Voice      ──┐
 //!   run, inside a slot of another ─────────────> WaitNote::Nested         ──┼─> WaitNotices::say ──> stderr
 //!   run, nesting could not be told ────────────> WaitNote::NestingUnknown ──┘
+//!   wait, at its start ────────────────────────> WaitNote::Watching
+//!   wait, when Reminder::due says so ──────────> WaitNote::StillWatching
 //! ```
 //!
 //! # Invariants
 //!
 //! - A note carries values the domain decided ([`Voice`], the lease and the
 //!   holder of [`Nesting::Inside`](crate::domain::guard::Nesting), the reason of
-//!   [`NestingUnknown`]). An adapter turns each into a sentence; it does not
-//!   decide whether to speak, count time or read the store.
+//!   [`NestingUnknown`], the number of jobs `wait` follows and the length it has
+//!   waited). An adapter turns each into a sentence; it does not decide whether
+//!   to speak, count time or read the store.
 //! - [`WaitNotices::say`] is called after the write that decided it has
 //!   committed, never inside a transaction, and never with [`Voice::Quiet`].
 //! - Saying is not allowed to fail the call: it returns nothing, so a closed
@@ -21,6 +24,7 @@
 use crate::domain::guard::NestingUnknown;
 use crate::domain::ids::{LeaseId, OwnerName};
 use crate::domain::queue::Voice;
+use crate::domain::time::Span;
 
 /// One thing a call says.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,6 +41,19 @@ pub enum WaitNote {
     /// It could not be told whether the call is inside a slot, so it takes a
     /// place in the line of its own.
     NestingUnknown(NestingUnknown),
+    /// `wait` began to follow jobs that have not ended.
+    Watching {
+        /// How many it follows.
+        live: usize,
+    },
+    /// `wait` still follows jobs, after `Reminder::due` said it is time to say
+    /// so.
+    StillWatching {
+        /// How many of them have not ended.
+        live: usize,
+        /// How long the wait has lasted.
+        waited: Span,
+    },
 }
 
 /// Where the notes of a call go.

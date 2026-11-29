@@ -1,0 +1,459 @@
+//! The words of `history`, `log` and `wait`: a table of jobs, a list of events,
+//! and the sentences about what a wait followed.
+//!
+//! ```text
+//!   history  queued          owner    class  waited  ran    end      work
+//!            11-29 07:02:11  agent-a  build  0s      3m12s  exit 0   cargo test
+//!            11-29 07:03:40  agent-b  build  2m58s+  -      waiting  cargo build
+//!            record: 2 jobs, the oldest queued 2026-11-29T07:02:11Z        (or `record: no jobs`)
+//!   wait     the same lines of the jobs it followed, without the head and the last line
+//!   log      11-29 07:03:40  job    <job id>  job_queued
+//!            11-29 07:03:40  job    <job id>  job_waiting  no_free_slot ahead=0
+//!            11-29 07:04:02  watch            stray_seen   cargo pid 4411
+//! ```
+//!
+//! # Invariants
+//!
+//! - Every length and every end is the value [`JobCourse`] gave; nothing here
+//!   subtracts two times. A length that is still growing ends with `+`, and a
+//!   run that never began is `-`.
+//! - Every time is UTC and says so with a `Z`, as `MM-DD HH:MM:SSZ`, in the
+//!   table of `history`, in the lines of `wait` and in `log`, by one function;
+//!   the line below the table gives the full time of the oldest.
+//! - The columns of a table are as wide as their widest cell, so a line is
+//!   aligned with the others of the same output.
+//! - The id of a job is written in full in the log, because `log --job` takes
+//!   it; the table has none, as it is read by people.
+
+use std::fmt::Write as _;
+
+use lanectl::app::{HistoryReport, HistoryRow, LogReport, signal_name};
+use lanectl::domain::event::Event;
+use lanectl::domain::history::LogLine;
+use lanectl::domain::job::{
+    CancelReason, ChildExit, JobEnd, JobOutcome, RunOutcome, RunSpan, WaitSpan, WaiterExpiry, Work,
+};
+use lanectl::domain::lease::LeaseExpiry;
+use lanectl::domain::time::Timestamp;
+use lanectl::domain::watch::WatchEvent;
+use lanectl::domain::watched::Watched;
+
+use super::utc;
+use crate::cli::notices::span_text;
+
+/// The text of `history`: the table, and the line that says how many jobs there
+/// are in it and when the oldest was queued.
+pub fn history_text(report: &HistoryReport) -> String {
+    let mut text = rows_text(&report.rows, true);
+    match report.oldest {
+        Some(oldest) => {
+            let _ = writeln!(
+                text,
+                "record: {}, the oldest queued {}",
+                jobs_text(report.count),
+                utc(oldest)
+            );
+        }
+        None => text.push_str("record: no jobs\n"),
+    }
+    text
+}
+
+/// The lines of the jobs of `rows`, one for each, with the heads of the columns
+/// above them when `head` is asked for.
+pub fn rows_text(rows: &[HistoryRow], head: bool) -> String {
+    let mut cells: Vec<[String; 7]> = rows.iter().map(cells_of).collect();
+    if head && !rows.is_empty() {
+        cells.insert(0, HEAD.map(str::to_owned));
+    }
+    let mut widths = [0; 7];
+    for line in &cells {
+        for (width, cell) in widths.iter_mut().zip(line) {
+            *width = (*width).max(cell.chars().count());
+        }
+    }
+    let mut text = String::new();
+    for line in &cells {
+        let padded: Vec<String> = line
+            .iter()
+            .zip(widths)
+            .map(|(cell, width)| format!("{cell:<width$}"))
+            .collect();
+        let _ = writeln!(text, "{}", padded.join("  ").trim_end());
+    }
+    text
+}
+
+const HEAD: [&str; 7] = ["queued", "owner", "class", "waited", "ran", "end", "work"];
+
+fn cells_of(row: &HistoryRow) -> [String; 7] {
+    let job = &row.job;
+    [
+        short_utc(job.queued_at()),
+        job.owner().name().to_string(),
+        job.class().to_string(),
+        waited_text(row.course.waited),
+        ran_text(row.course.ran),
+        outcome_text(&row.course.outcome),
+        work_text(job.work()),
+    ]
+}
+
+/// `1 job` or `3 jobs`.
+pub fn jobs_text(count: usize) -> String {
+    if count == 1 {
+        "1 job".to_owned()
+    } else {
+        format!("{count} jobs")
+    }
+}
+
+/// A time as `MM-DD HH:MM:SSZ`, in UTC. The `Z` says so wherever the time is,
+/// in the table of `history`, in the lines of `wait` (which have no head) and
+/// in `log`; this is the one function that writes it.
+fn short_utc(at: Timestamp) -> String {
+    let full = utc(at);
+    full.get(5..10)
+        .zip(full.get(11..19))
+        .map_or(full.clone(), |(date, time)| format!("{date} {time}Z"))
+}
+
+fn waited_text(waited: WaitSpan) -> String {
+    match waited {
+        WaitSpan::Done(span) => span_text(span),
+        WaitSpan::SoFar(span) => format!("{}+", span_text(span)),
+    }
+}
+
+fn ran_text(ran: RunSpan) -> String {
+    match ran {
+        RunSpan::Done(span) => span_text(span),
+        RunSpan::SoFar(span) => format!("{}+", span_text(span)),
+        RunSpan::NotStarted => "-".to_owned(),
+    }
+}
+
+/// How a job stands or ended, in a few words.
+pub fn outcome_text(outcome: &JobOutcome) -> String {
+    match outcome {
+        JobOutcome::Waiting => "waiting".to_owned(),
+        JobOutcome::Running => "running".to_owned(),
+        JobOutcome::Finished(end) => end_text(end),
+        JobOutcome::Cancelled(reason) => format!("cancelled: {}", cancel_text(*reason)),
+        JobOutcome::Dropped(reason) => format!("dropped: {}", waiter_expiry_text(*reason)),
+        JobOutcome::Expired(reason) => format!("expired: {}", expiry_text(*reason)),
+    }
+}
+
+fn end_text(end: &JobEnd) -> String {
+    match end {
+        JobEnd::Ran(RunOutcome::Completed(ChildExit::Exited(code))) => format!("exit {code}"),
+        JobEnd::Ran(RunOutcome::Completed(ChildExit::Signaled(signal))) => {
+            format!("signal {}", signal.get())
+        }
+        JobEnd::Ran(RunOutcome::NotStarted(_)) => "not started".to_owned(),
+        JobEnd::Released { .. } => "released".to_owned(),
+    }
+}
+
+fn cancel_text(reason: CancelReason) -> &'static str {
+    match reason {
+        CancelReason::NoWait => "no wait",
+        CancelReason::WaitTimeout => "wait timeout",
+        CancelReason::Signal(signal) => signal_name(signal),
+        CancelReason::Unservable => "unservable",
+    }
+}
+
+fn waiter_expiry_text(reason: WaiterExpiry) -> &'static str {
+    match reason {
+        WaiterExpiry::OwnerGone => "owner gone",
+        WaiterExpiry::OwnerReplaced => "owner replaced",
+        WaiterExpiry::SeenStale => "not seen waiting",
+    }
+}
+
+fn expiry_text(reason: LeaseExpiry) -> &'static str {
+    match reason {
+        LeaseExpiry::OwnerGone => "owner gone",
+        LeaseExpiry::OwnerReplaced => "owner replaced",
+        LeaseExpiry::HeartbeatOverdue => "heartbeat overdue",
+    }
+}
+
+/// What a job is to do, as one cell: the command line, or what the holder said.
+pub fn work_text(work: &Work) -> String {
+    match work {
+        Work::Command(line) => {
+            let mut words = vec![line.program().to_owned()];
+            words.extend(line.args().iter().cloned());
+            words.join(" ")
+        }
+        Work::Manual { what } => what.clone(),
+    }
+}
+
+/// What `wait` was asked to follow, in words.
+pub fn followed_text(watched: &Watched) -> String {
+    match watched {
+        Watched::Job(id) => format!("job {id}"),
+        Watched::Lease(id) => format!("the job of lease {id}"),
+        Watched::Owner(name) => format!("the jobs asked for under the name {name}"),
+    }
+}
+
+/// The text of `log`: one line for each event, oldest first.
+pub fn log_text(report: &LogReport) -> String {
+    let lines: Vec<[String; 4]> = report.lines.iter().map(log_cells).collect();
+    let mut widths = [0; 3];
+    for line in &lines {
+        for (width, cell) in widths.iter_mut().zip(line) {
+            *width = (*width).max(cell.chars().count());
+        }
+    }
+    let mut text = String::new();
+    for [at, whose, kind, detail] in &lines {
+        let [w_at, w_whose, w_kind] = widths;
+        let line = format!("{at:<w_at$}  {whose:<w_whose$}  {kind:<w_kind$}  {detail}");
+        let _ = writeln!(text, "{}", line.trim_end());
+    }
+    text
+}
+
+/// The time, who it is about, the kind and what it says, of one line.
+fn log_cells(line: &LogLine) -> [String; 4] {
+    match line {
+        LogLine::Job(event) => [
+            short_utc(event.at()),
+            format!("job  {}", event.job()),
+            event.kind().to_owned(),
+            job_event_detail(event),
+        ],
+        LogLine::Watch(event) => [
+            short_utc(event.at()),
+            "watch".to_owned(),
+            event.kind().to_owned(),
+            watch_event_detail(event),
+        ],
+    }
+}
+
+/// What an event of a job says beyond its kind and its time.
+pub fn job_event_detail(event: &Event) -> String {
+    match event {
+        Event::JobQueued { .. } | Event::LeaseGranted { .. } => String::new(),
+        Event::JobWaiting { waiting, .. } => {
+            format!("{} ahead={}", waiting.kind.name(), waiting.ahead)
+        }
+        Event::JobFinished { end, .. } => end_text(end),
+        Event::LeaseExpired { reason, .. } => expiry_text(*reason).to_owned(),
+        Event::JobCancelled { reason, .. } => cancel_text(*reason).to_owned(),
+        Event::WaiterDropped { reason, .. } => waiter_expiry_text(*reason).to_owned(),
+    }
+}
+
+/// What an event of the daemon says beyond its kind and its time.
+pub fn watch_event_detail(event: &WatchEvent) -> String {
+    match event {
+        WatchEvent::DaemonStarted { .. } | WatchEvent::DaemonStopped { .. } => String::new(),
+        WatchEvent::StraySeen {
+            process, recipe, ..
+        } => format!("{recipe} pid {}", process.pid()),
+        WatchEvent::StrayCleared {
+            process, reason, ..
+        } => format!("pid {} {}", process.pid(), reason.name()),
+        WatchEvent::StopAsked { process, kind, .. }
+        | WatchEvent::StopDenied { process, kind, .. } => {
+            format!("pid {} {}", process.pid(), kind.name())
+        }
+        WatchEvent::ProcessStopped { process, by, .. } => {
+            format!("pid {} {}", process.pid(), by.name())
+        }
+        WatchEvent::GaugeAlert { kind, repeat, .. } => {
+            format!("{}{}", kind.name(), if *repeat { " again" } else { "" })
+        }
+        WatchEvent::GaugeRecovered { kind, .. }
+        | WatchEvent::ProbeFailing { kind, .. }
+        | WatchEvent::ProbeBack { kind, .. }
+        | WatchEvent::ReactionSkipped { kind, .. }
+        | WatchEvent::ReactionAbandoned { kind, .. } => kind.name().to_owned(),
+        WatchEvent::ReactionRan { kind, command, .. } => {
+            let mut words = vec![command.program().to_owned()];
+            words.extend(command.args().iter().cloned());
+            format!("{}: {}", kind.name(), words.join(" "))
+        }
+        WatchEvent::ArtifactsPurged {
+            workspace,
+            removed,
+            dry_run,
+            ..
+        } => format!(
+            "{workspace}: {} removed{}",
+            removed.len(),
+            if *dry_run { " (dry run)" } else { "" }
+        ),
+        WatchEvent::ArtifactKept { workspace, .. } => workspace.to_string(),
+        WatchEvent::CleanToolRan {
+            workspace, program, ..
+        } => format!("{workspace}: {}", program.as_str()),
+        WatchEvent::SweepRan { name, .. } | WatchEvent::SweepSkipped { name, .. } => {
+            name.to_string()
+        }
+        WatchEvent::WorkspaceKept { path, by, .. }
+        | WatchEvent::WorkspaceUnkept { path, by, .. } => format!("{} by {by}", path.as_str()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::testkit;
+    use lanectl::domain::event::JobWaiting;
+    use lanectl::domain::ids::JobId;
+    use lanectl::domain::job::{CancelReason, JobCourse};
+    use lanectl::domain::queue::WaitKind;
+    use uuid::Uuid;
+
+    fn row(job: lanectl::domain::job::Job, now: i64) -> HistoryRow {
+        HistoryRow {
+            course: JobCourse::of(&job, testkit::at(now)),
+            job,
+        }
+    }
+
+    #[test]
+    fn a_job_that_ended_has_its_waiting_and_running_times_and_how_it_ended() {
+        let report = HistoryReport {
+            rows: vec![row(testkit::released_job(193), 1_000)],
+            count: 1,
+            oldest: Some(testkit::at(1)),
+        };
+
+        let text = history_text(&report);
+
+        assert_eq!(
+            text,
+            "queued           owner  class  waited  ran    end       work\n\
+             01-01 00:00:01Z  alpha  build  0s      3m12s  released  building\n\
+             record: 1 job, the oldest queued 1970-01-01T00:00:01Z\n"
+        );
+    }
+
+    #[test]
+    fn a_job_that_waits_has_its_time_so_far_with_a_plus_and_no_run() {
+        let (mut queue, _) = testkit::granted();
+        let waiting = testkit::waiting_behind(&mut queue);
+        let report = HistoryReport {
+            rows: vec![row(waiting, 183)],
+            count: 1,
+            oldest: Some(testkit::at(5)),
+        };
+
+        let text = history_text(&report);
+
+        let line = text.lines().nth(1).unwrap();
+        assert!(line.starts_with("01-01 00:00:05Z  beta"), "{line}");
+        assert!(line.contains("2m58s+  -  "), "{line}");
+        assert!(line.ends_with("waiting  testing"), "{line}");
+    }
+
+    #[test]
+    fn a_job_cancelled_in_the_line_says_how_long_it_waited_and_why_it_ended() {
+        let cancelled = row(testkit::cancelled_job(CancelReason::WaitTimeout, 65), 100);
+
+        let text = rows_text(&[cancelled], false);
+
+        assert_eq!(
+            text,
+            "01-01 00:00:05Z  beta  build  1m  -  cancelled: wait timeout  testing\n"
+        );
+    }
+
+    #[test]
+    fn no_job_is_said_in_the_last_line_and_has_no_table() {
+        let report = HistoryReport {
+            rows: Vec::new(),
+            count: 0,
+            oldest: None,
+        };
+        assert_eq!(history_text(&report), "record: no jobs\n");
+    }
+
+    #[test]
+    fn the_lines_of_a_wait_have_no_head_and_no_record_line() {
+        let text = rows_text(&[row(testkit::released_job(10), 20)], false);
+        assert_eq!(text.lines().count(), 1);
+        assert!(text.starts_with("01-01 00:00:01Z  alpha"), "{text}");
+    }
+
+    #[test]
+    fn one_job_is_said_in_the_singular() {
+        assert_eq!(jobs_text(1), "1 job");
+        assert_eq!(jobs_text(0), "0 jobs");
+        assert_eq!(jobs_text(12), "12 jobs");
+    }
+
+    #[test]
+    fn a_log_line_says_when_whose_what_kind_and_what_it_says() {
+        let job = JobId::new(Uuid::from_u128(7));
+        let report = LogReport {
+            lines: vec![
+                LogLine::Job(Event::JobQueued {
+                    job,
+                    at: testkit::at(10),
+                }),
+                LogLine::Job(Event::JobWaiting {
+                    job,
+                    at: testkit::at(10),
+                    waiting: JobWaiting {
+                        kind: WaitKind::NoFreeSlot,
+                        ahead: 0,
+                    },
+                }),
+                LogLine::Watch(WatchEvent::DaemonStarted {
+                    at: testkit::at(12),
+                }),
+            ],
+        };
+
+        let text = log_text(&report);
+
+        let words: Vec<Vec<&str>> = text
+            .lines()
+            .map(|line| line.split_whitespace().collect())
+            .collect();
+        let id = job.to_string();
+        assert_eq!(
+            words,
+            vec![
+                vec!["01-01", "00:00:10Z", "job", id.as_str(), "job_queued"],
+                vec![
+                    "01-01",
+                    "00:00:10Z",
+                    "job",
+                    id.as_str(),
+                    "job_waiting",
+                    "no_free_slot",
+                    "ahead=0"
+                ],
+                vec!["01-01", "00:00:12Z", "watch", "daemon_started"],
+            ]
+        );
+        // The kinds start in one column.
+        let columns: Vec<usize> = text
+            .lines()
+            .zip(["job_queued", "job_waiting", "daemon_started"])
+            .map(|(line, kind)| line.find(kind).unwrap())
+            .collect();
+        assert!(columns.windows(2).all(|pair| pair[0] == pair[1]), "{text}");
+    }
+
+    #[test]
+    fn what_wait_followed_is_said_by_the_name_it_was_given() {
+        let owner = lanectl::domain::ids::OwnerName::new("beta").unwrap();
+        assert_eq!(
+            followed_text(&Watched::Owner(owner)),
+            "the jobs asked for under the name beta"
+        );
+    }
+}

@@ -28,9 +28,13 @@
 //!
 //! # Invariants
 //!
-//! - The deadline is a [`Timestamp`] made once, from the clock's reading when
-//!   the wait began. Each pass computes the time left from it, so a pause that
-//!   ends early (a signal, a short poll interval) never extends the wait.
+//! - The deadline is a [`Deadline`] made once, by
+//!   [`WaitLimit::deadline`](crate::domain::queue::WaitLimit::deadline), from
+//!   the clock's reading when the wait began. Each pass asks it how long to
+//!   sleep, so a pause that ends early (a signal, a short poll interval) never
+//!   extends the wait. A wait with no deadline is never over by time: the pause
+//!   sleeps one poll interval, and the wait ends only by a slot, a signal, a
+//!   position that cannot change, or its removal from the line.
 //! - The first write goes through `Queue::enqueue` and `Waiter::try_grant`, so
 //!   every job is queued before it is granted, and a refused `acquire` leaves
 //!   `JobQueued` and `JobCancelled` in the record.
@@ -69,10 +73,10 @@ use crate::domain::job::{CancelReason, Job, JobSpec};
 use crate::domain::lease::{ActiveLease, Lease, LeaseTerms};
 use crate::domain::owner::Owner;
 use crate::domain::queue::{
-    Enqueued, GrantDecision, LinePosition, Narration, Queue, Voice, WaitOutlook, Waiter,
-    WaiterLookup,
+    Deadline, Enqueued, GrantDecision, LinePosition, Narration, Queue, Voice, WaitLimit,
+    WaitOutlook, Waiter, WaiterLookup,
 };
-use crate::domain::time::Timestamp;
+use crate::domain::time::{Span, Timestamp};
 
 /// A job that is to get into the line, with the lease it will hold.
 #[derive(Debug, Clone)]
@@ -133,8 +137,11 @@ pub(super) enum Waited {
     Gone(WaiterGone),
 }
 
-enum Pause {
+/// How a pause between two polls ended.
+pub(super) enum Pause {
+    /// The poll interval passed.
     Elapsed,
+    /// The wait is over, by time or by a signal.
     Over(WaitEnd),
 }
 
@@ -143,6 +150,12 @@ fn cancel_reason(end: WaitEnd) -> CancelReason {
         WaitEnd::Timeout => CancelReason::WaitTimeout,
         WaitEnd::Signal(signal) => CancelReason::Signal(signal),
     }
+}
+
+/// How long a call is willing to wait: the limit it was given, else the
+/// setting's seconds.
+pub(super) fn wait_limit(limit: Option<WaitLimit>, setting: Span) -> WaitLimit {
+    limit.unwrap_or(WaitLimit::Within(setting))
 }
 
 fn waiter_or_gone(lookup: WaiterLookup<'_>) -> Result<Waiter<'_>, WaiterGone> {
@@ -360,7 +373,7 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G: Signals, W, H, L, K>
         &self,
         entry: &Entry,
         joined: Joined,
-        deadline: Timestamp,
+        deadline: Deadline,
         notices: &dyn WaitNotices,
     ) -> Result<Waited, StoreError> {
         let (mut last, mut narration) = match joined {
@@ -393,13 +406,13 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G: Signals, W, H, L, K>
         }
     }
 
-    /// Sleeps until the next poll, unless the time is up or a signal comes.
-    async fn pause(&self, deadline: Timestamp) -> Pause {
-        let left = deadline.since(self.ports.clock.now());
-        if left.as_micros() == 0 {
+    /// Sleeps until the next poll, unless the time is up or a signal comes. A
+    /// wait with no deadline is never up: it sleeps one poll interval.
+    pub(super) async fn pause(&self, deadline: Deadline) -> Pause {
+        let poll = self.settings.timing().poll_interval();
+        let Some(nap) = deadline.nap(self.ports.clock.now(), poll) else {
             return Pause::Over(WaitEnd::Timeout);
-        }
-        let nap = left.min(self.settings.timing().poll_interval());
+        };
         tokio::select! {
             biased;
             signal = self.ports.signals.next() => Pause::Over(WaitEnd::Signal(signal)),

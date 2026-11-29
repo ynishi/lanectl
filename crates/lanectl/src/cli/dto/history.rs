@@ -1,0 +1,538 @@
+//! The JSON of `history`, `log` and `wait`.
+//!
+//! ```text
+//!   {"outcome":"history","jobs":[JOB..],"count":2,"oldest_queued_at_micros":0}
+//!   {"outcome":"log","lines":[{"source":"job","at_micros":0,"job":"<uuid>","kind":"job_waiting",
+//!                              "detail":{"reason":"no_free_slot","ahead":0}},
+//!                             {"source":"watch","at_micros":0,"kind":"stray_seen","detail":"cargo pid 4411"}]}
+//!   {"outcome":"ended","jobs":[JOB..]}                  (`wait`: every job followed has ended)
+//!   {"outcome":"nothing_to_wait_for","job":JOB}         (`wait`: the last job had ended already)
+//!   {"outcome":"unknown"}                               (`wait`: no record of what was named)
+//!   {"outcome":"stopped","reason":{"kind":"timeout"},"live":1}
+//!
+//!   JOB  {"job":"<uuid>","owner":"..","class":"build","workspace":"..","work":{"kind":"command",..},
+//!         "queued_at_micros":0,"waited":{"state":"done","micros":0},"ran":{"state":"not_started"},
+//!         "end":{"kind":"waiting"}}
+//! ```
+//!
+//! The lengths are the ones [`JobCourse`](lanectl::domain::job::JobCourse)
+//! gave: `done` for one that is over and `so_far` for one that still grows.
+//! An event of the daemon has its words as one string in `detail`, the words
+//! the text of `log` uses; an event of a job has its parts as fields.
+
+use lanectl::app::{HistoryReport, HistoryRow, LogReport, WatchReport};
+use lanectl::domain::event::Event;
+use lanectl::domain::history::LogLine;
+use lanectl::domain::job::{CancelReason, JobEnd, JobOutcome, RunOutcome, RunSpan, WaitSpan};
+use lanectl::domain::queue::WaitKind;
+use serde::Serialize;
+
+use super::report::WorkDto;
+use super::results::{ChildDto, FailureDto};
+use super::{LeaseExpiryDto, SignalDto, WaitEndDto, WaiterExpiryDto};
+use crate::cli::text::watch_event_detail;
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub(super) enum WaitedDto {
+    Done { micros: u64 },
+    SoFar { micros: u64 },
+}
+
+impl From<WaitSpan> for WaitedDto {
+    fn from(waited: WaitSpan) -> Self {
+        match waited {
+            WaitSpan::Done(span) => Self::Done {
+                micros: span.as_micros(),
+            },
+            WaitSpan::SoFar(span) => Self::SoFar {
+                micros: span.as_micros(),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub(super) enum RanDto {
+    Done { micros: u64 },
+    SoFar { micros: u64 },
+    NotStarted,
+}
+
+impl From<RunSpan> for RanDto {
+    fn from(ran: RunSpan) -> Self {
+        match ran {
+            RunSpan::Done(span) => Self::Done {
+                micros: span.as_micros(),
+            },
+            RunSpan::SoFar(span) => Self::SoFar {
+                micros: span.as_micros(),
+            },
+            RunSpan::NotStarted => Self::NotStarted,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(super) enum RunOutcomeDto {
+    Completed { child: ChildDto },
+    NotStarted { failure: FailureDto },
+}
+
+impl From<RunOutcome> for RunOutcomeDto {
+    fn from(outcome: RunOutcome) -> Self {
+        match outcome {
+            RunOutcome::Completed(child) => Self::Completed {
+                child: child.into(),
+            },
+            RunOutcome::NotStarted(failure) => Self::NotStarted {
+                failure: failure.into(),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(super) enum JobEndDto {
+    Ran { outcome: RunOutcomeDto },
+    Released { result: Option<String> },
+}
+
+impl From<&JobEnd> for JobEndDto {
+    fn from(end: &JobEnd) -> Self {
+        match end {
+            JobEnd::Ran(outcome) => Self::Ran {
+                outcome: (*outcome).into(),
+            },
+            JobEnd::Released { result } => Self::Released {
+                result: result.clone(),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(super) enum CancelReasonDto {
+    NoWait,
+    WaitTimeout,
+    Signal { signal: SignalDto },
+    Unservable,
+}
+
+impl From<CancelReason> for CancelReasonDto {
+    fn from(reason: CancelReason) -> Self {
+        match reason {
+            CancelReason::NoWait => Self::NoWait,
+            CancelReason::WaitTimeout => Self::WaitTimeout,
+            CancelReason::Signal(signal) => Self::Signal {
+                signal: signal.into(),
+            },
+            CancelReason::Unservable => Self::Unservable,
+        }
+    }
+}
+
+/// How a job stands or ended: what [`JobOutcome`] says.
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(super) enum EndDto {
+    Waiting,
+    Running,
+    Finished { end: JobEndDto },
+    Cancelled { reason: CancelReasonDto },
+    Dropped { why: WaiterExpiryDto },
+    Expired { why: LeaseExpiryDto },
+}
+
+impl From<&JobOutcome> for EndDto {
+    fn from(outcome: &JobOutcome) -> Self {
+        match outcome {
+            JobOutcome::Waiting => Self::Waiting,
+            JobOutcome::Running => Self::Running,
+            JobOutcome::Finished(end) => Self::Finished { end: end.into() },
+            JobOutcome::Cancelled(reason) => Self::Cancelled {
+                reason: (*reason).into(),
+            },
+            JobOutcome::Dropped(why) => Self::Dropped { why: (*why).into() },
+            JobOutcome::Expired(why) => Self::Expired { why: (*why).into() },
+        }
+    }
+}
+
+/// One job, with how long it waited and ran and how it stands or ended.
+#[derive(Debug, Serialize)]
+pub(super) struct JobDto {
+    job: String,
+    owner: String,
+    class: String,
+    workspace: String,
+    work: WorkDto,
+    queued_at_micros: i64,
+    waited: WaitedDto,
+    ran: RanDto,
+    end: EndDto,
+}
+
+impl From<&HistoryRow> for JobDto {
+    fn from(row: &HistoryRow) -> Self {
+        let job = &row.job;
+        Self {
+            job: job.id().to_string(),
+            owner: job.owner().name().to_string(),
+            class: job.class().to_string(),
+            workspace: job.workspace().to_string(),
+            work: job.work().into(),
+            queued_at_micros: job.queued_at().as_micros(),
+            waited: row.course.waited.into(),
+            ran: row.course.ran.into(),
+            end: (&row.course.outcome).into(),
+        }
+    }
+}
+
+/// The JSON of `history`.
+#[derive(Debug, Serialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub(super) enum HistoryDto {
+    History {
+        jobs: Vec<JobDto>,
+        count: usize,
+        oldest_queued_at_micros: Option<i64>,
+    },
+}
+
+impl From<&HistoryReport> for HistoryDto {
+    fn from(report: &HistoryReport) -> Self {
+        Self::History {
+            jobs: report.rows.iter().map(JobDto::from).collect(),
+            count: report.count,
+            oldest_queued_at_micros: report.oldest.map(|oldest| oldest.as_micros()),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum WaitKindDto {
+    NoFreeSlot,
+    BehindOthers,
+    NoCapableLane,
+    LaneOff,
+    WorkspaceBeingCleaned,
+}
+
+impl From<WaitKind> for WaitKindDto {
+    fn from(kind: WaitKind) -> Self {
+        match kind {
+            WaitKind::NoFreeSlot => Self::NoFreeSlot,
+            WaitKind::BehindOthers => Self::BehindOthers,
+            WaitKind::NoCapableLane => Self::NoCapableLane,
+            WaitKind::LaneOff => Self::LaneOff,
+            WaitKind::WorkspaceBeingCleaned => Self::WorkspaceBeingCleaned,
+        }
+    }
+}
+
+/// What an event of a job says beyond its kind and its time.
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub(super) enum JobEventDetailDto {
+    None(()),
+    Waiting { reason: WaitKindDto, ahead: usize },
+    Finished { end: JobEndDto },
+    Expired { why: LeaseExpiryDto },
+    Cancelled { reason: CancelReasonDto },
+    Dropped { why: WaiterExpiryDto },
+}
+
+impl From<&Event> for JobEventDetailDto {
+    fn from(event: &Event) -> Self {
+        match event {
+            Event::JobQueued { .. } | Event::LeaseGranted { .. } => Self::None(()),
+            Event::JobWaiting { waiting, .. } => Self::Waiting {
+                reason: waiting.kind.into(),
+                ahead: waiting.ahead,
+            },
+            Event::JobFinished { end, .. } => Self::Finished { end: end.into() },
+            Event::LeaseExpired { reason, .. } => Self::Expired {
+                why: (*reason).into(),
+            },
+            Event::JobCancelled { reason, .. } => Self::Cancelled {
+                reason: (*reason).into(),
+            },
+            Event::WaiterDropped { reason, .. } => Self::Dropped {
+                why: (*reason).into(),
+            },
+        }
+    }
+}
+
+/// One line of the log.
+#[derive(Debug, Serialize)]
+#[serde(tag = "source", rename_all = "snake_case")]
+pub(super) enum LogLineDto {
+    Job {
+        at_micros: i64,
+        job: String,
+        kind: &'static str,
+        detail: JobEventDetailDto,
+    },
+    Watch {
+        at_micros: i64,
+        kind: &'static str,
+        detail: String,
+    },
+}
+
+impl From<&LogLine> for LogLineDto {
+    fn from(line: &LogLine) -> Self {
+        match line {
+            LogLine::Job(event) => Self::Job {
+                at_micros: event.at().as_micros(),
+                job: event.job().to_string(),
+                kind: event.kind(),
+                detail: event.into(),
+            },
+            LogLine::Watch(event) => Self::Watch {
+                at_micros: event.at().as_micros(),
+                kind: event.kind(),
+                detail: watch_event_detail(event),
+            },
+        }
+    }
+}
+
+/// The JSON of `log`.
+#[derive(Debug, Serialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub(super) enum LogDto {
+    Log { lines: Vec<LogLineDto> },
+}
+
+impl From<&LogReport> for LogDto {
+    fn from(report: &LogReport) -> Self {
+        Self::Log {
+            lines: report.lines.iter().map(LogLineDto::from).collect(),
+        }
+    }
+}
+
+/// The JSON of `wait`.
+#[derive(Debug, Serialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub(super) enum WaitDto {
+    Ended { jobs: Vec<JobDto> },
+    NothingToWaitFor { job: JobDto },
+    Unknown,
+    Stopped { reason: WaitEndDto, live: usize },
+}
+
+impl From<&WatchReport> for WaitDto {
+    fn from(report: &WatchReport) -> Self {
+        match report {
+            WatchReport::Ended(rows) => Self::Ended {
+                jobs: rows.iter().map(JobDto::from).collect(),
+            },
+            WatchReport::NothingLive(row) => Self::NothingToWaitFor { job: row.into() },
+            WatchReport::Unknown => Self::Unknown,
+            WatchReport::Stopped { end, live } => Self::Stopped {
+                reason: (*end).into(),
+                live: *live,
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::json_of;
+    use super::*;
+    use crate::cli::exit::CliOutcome;
+    use crate::cli::testkit;
+    use lanectl::app::WaitEnd;
+    use lanectl::domain::event::JobWaiting;
+    use lanectl::domain::ids::{JobId, OwnerName};
+    use lanectl::domain::job::{CancelReason, JobCourse, Signal};
+    use lanectl::domain::watch::WatchEvent;
+    use lanectl::domain::watched::Watched;
+    use serde_json::json;
+    use uuid::Uuid;
+
+    fn row(job: lanectl::domain::job::Job, now: i64) -> HistoryRow {
+        HistoryRow {
+            course: JobCourse::of(&job, testkit::at(now)),
+            job,
+        }
+    }
+
+    fn wait(report: WatchReport) -> CliOutcome {
+        CliOutcome::Wait {
+            watched: Watched::Owner(OwnerName::new("beta").unwrap()),
+            report,
+        }
+    }
+
+    #[test]
+    fn history_has_each_job_with_its_lengths_and_its_end_and_how_many_and_how_old() {
+        let released = row(testkit::released_job(193), 1_000);
+        let cancelled = row(testkit::cancelled_job(CancelReason::WaitTimeout, 65), 1_000);
+        let report = HistoryReport {
+            rows: vec![released, cancelled],
+            count: 2,
+            oldest: Some(testkit::at(1)),
+        };
+
+        let json = json_of(CliOutcome::History(report));
+
+        assert_eq!(json["outcome"], "history");
+        assert_eq!(json["count"], 2);
+        assert_eq!(json["oldest_queued_at_micros"], 1_000_000);
+        let first = &json["jobs"][0];
+        assert_eq!(first["owner"], "alpha");
+        assert_eq!(first["class"], "build");
+        assert_eq!(first["workspace"], "/work");
+        assert_eq!(first["work"], json!({"kind": "manual", "what": "building"}));
+        assert_eq!(first["queued_at_micros"], 1_000_000);
+        assert_eq!(first["waited"], json!({"state": "done", "micros": 0}));
+        assert_eq!(
+            first["ran"],
+            json!({"state": "done", "micros": 192_000_000})
+        );
+        assert_eq!(
+            first["end"],
+            json!({"kind": "finished", "end": {"kind": "released", "result": "fine"}})
+        );
+        let second = &json["jobs"][1];
+        assert_eq!(second["ran"], json!({"state": "not_started"}));
+        assert_eq!(
+            second["end"],
+            json!({"kind": "cancelled", "reason": {"kind": "wait_timeout"}})
+        );
+    }
+
+    #[test]
+    fn the_json_name_of_a_kind_of_wait_is_the_name_the_domain_gives_it() {
+        for (kind, name) in WaitKind::NAMES {
+            assert_eq!(
+                serde_json::to_value(WaitKindDto::from(*kind)).unwrap(),
+                json!(name)
+            );
+        }
+    }
+
+    #[test]
+    fn a_job_that_waits_has_a_time_so_far() {
+        let (mut queue, _) = testkit::granted();
+        let waiting = testkit::waiting_behind(&mut queue);
+        let report = HistoryReport {
+            rows: vec![row(waiting, 183)],
+            count: 1,
+            oldest: Some(testkit::at(5)),
+        };
+
+        let json = json_of(CliOutcome::History(report));
+
+        let job = &json["jobs"][0];
+        assert_eq!(
+            job["waited"],
+            json!({"state": "so_far", "micros": 178_000_000})
+        );
+        assert_eq!(job["end"], json!({"kind": "waiting"}));
+    }
+
+    #[test]
+    fn an_empty_history_has_no_oldest_time() {
+        let report = HistoryReport {
+            rows: Vec::new(),
+            count: 0,
+            oldest: None,
+        };
+        assert_eq!(
+            json_of(CliOutcome::History(report)),
+            json!({"outcome": "history", "jobs": [], "count": 0, "oldest_queued_at_micros": null})
+        );
+    }
+
+    #[test]
+    fn a_log_has_the_parts_of_an_event_of_a_job_and_the_words_of_an_event_of_the_daemon() {
+        let job = JobId::new(Uuid::from_u128(7));
+        let report = LogReport {
+            lines: vec![
+                LogLine::Job(Event::JobQueued {
+                    job,
+                    at: testkit::at(10),
+                }),
+                LogLine::Job(Event::JobWaiting {
+                    job,
+                    at: testkit::at(11),
+                    waiting: JobWaiting {
+                        kind: WaitKind::NoFreeSlot,
+                        ahead: 2,
+                    },
+                }),
+                LogLine::Watch(WatchEvent::DaemonStarted {
+                    at: testkit::at(12),
+                }),
+            ],
+        };
+
+        let json = json_of(CliOutcome::Log(report));
+
+        assert_eq!(json["outcome"], "log");
+        assert_eq!(
+            json["lines"][0],
+            json!({"source": "job", "at_micros": 10_000_000, "job": job.to_string(),
+                   "kind": "job_queued", "detail": null})
+        );
+        assert_eq!(
+            json["lines"][1]["detail"],
+            json!({"reason": "no_free_slot", "ahead": 2})
+        );
+        assert_eq!(
+            json["lines"][2],
+            json!({"source": "watch", "at_micros": 12_000_000, "kind": "daemon_started", "detail": ""})
+        );
+    }
+
+    #[test]
+    fn a_wait_that_ended_and_a_wait_with_nothing_to_wait_for_are_told_apart_by_the_outcome() {
+        let ended = wait(WatchReport::Ended(vec![row(testkit::released_job(9), 20)]));
+        let json = json_of(ended);
+        assert_eq!(json["outcome"], "ended");
+        assert_eq!(json["jobs"].as_array().unwrap().len(), 1);
+
+        let nothing = wait(WatchReport::NothingLive(row(testkit::released_job(9), 20)));
+        let json = json_of(nothing);
+        assert_eq!(json["outcome"], "nothing_to_wait_for");
+        assert_eq!(json["job"]["owner"], "alpha");
+    }
+
+    #[test]
+    fn a_wait_with_no_record_and_a_wait_that_stopped_say_so() {
+        assert_eq!(
+            json_of(wait(WatchReport::Unknown)),
+            json!({"outcome": "unknown"})
+        );
+        let timeout = WatchReport::Stopped {
+            end: WaitEnd::Timeout,
+            live: 2,
+        };
+        assert_eq!(
+            json_of(wait(timeout)),
+            json!({"outcome": "stopped", "reason": {"kind": "timeout"}, "live": 2})
+        );
+        let signal = WatchReport::Stopped {
+            end: WaitEnd::Signal(Signal::Terminate),
+            live: 1,
+        };
+        assert_eq!(
+            json_of(wait(signal)),
+            json!({"outcome": "stopped",
+                   "reason": {"kind": "signal", "signal": "terminate"}, "live": 1})
+        );
+    }
+}

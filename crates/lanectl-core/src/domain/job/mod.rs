@@ -25,11 +25,15 @@
 //!   leaves `Running` only together with that lease.
 //! - [`Job::waiter_liveness`] is the one place that decides whether a waiting
 //!   job should stay in the queue.
+//! - [`JobCourse::of`] is the one place that turns a job's times into how long
+//!   it waited and ran, and how it stands or ended.
 
+mod course;
 mod outcome;
 mod spec;
 mod stage;
 
+pub use course::{JobCourse, JobOutcome, RunSpan, WaitSpan};
 pub use outcome::{
     CancelReason, ChildExit, InvalidSignalNumber, JobEnd, RunOutcome, Signal, SpawnFailure,
     TerminationSignal, WaiterExpiry, WaiterLiveness,
@@ -150,6 +154,29 @@ impl Job {
     /// Where the job stands now.
     pub fn state(&self) -> &JobState {
         &self.state
+    }
+
+    /// When the job entered the queue.
+    pub fn queued_at(&self) -> Timestamp {
+        match &self.state {
+            JobState::Queued { queued_at, .. }
+            | JobState::Running { queued_at, .. }
+            | JobState::Finished { queued_at, .. }
+            | JobState::Cancelled { queued_at, .. }
+            | JobState::Dropped { queued_at, .. }
+            | JobState::Expired { queued_at, .. } => *queued_at,
+        }
+    }
+
+    /// When the job ended, in whatever way, or `None` while it waits or runs.
+    pub fn ended_at(&self) -> Option<Timestamp> {
+        match &self.state {
+            JobState::Queued { .. } | JobState::Running { .. } => None,
+            JobState::Finished { finished_at, .. } => Some(*finished_at),
+            JobState::Cancelled { at, .. }
+            | JobState::Dropped { at, .. }
+            | JobState::Expired { at, .. } => Some(*at),
+        }
     }
 
     /// The newest time recorded in the job's state: when it was queued, last

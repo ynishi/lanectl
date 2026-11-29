@@ -61,7 +61,9 @@
 //! so the same owner declaring a path again replaces their row and another
 //! owner's row stands beside it; the keeps of the settings are not stored, and
 //! the events of declaring and taking back are rows of `watch_events`. The
-//! workspaces lanectl knows are the
+//! eighth migration adds indexes only, for reading the record back by time:
+//! `events` and `watch_events` by `(at, seq)`, and `jobs` by `(ended_at, id)`.
+//! The workspaces lanectl knows are the
 //! distinct `workspace` values of `jobs`, and when each was last used is the
 //! newest time any of its jobs records.
 //!
@@ -136,6 +138,8 @@ mod guard_enforce_tests;
 mod guard_tests;
 #[cfg(test)]
 mod health_tests;
+#[cfg(test)]
+mod history_tests;
 #[cfg(test)]
 mod keep_tests;
 #[cfg(test)]

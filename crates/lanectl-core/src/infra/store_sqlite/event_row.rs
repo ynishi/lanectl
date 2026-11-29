@@ -47,6 +47,8 @@ impl EventRow {
                 ("waiter_dropped", Some(reason.tag().to_owned()))
             }
         };
+        // The kinds `log` filters by are the domain's names for them.
+        debug_assert_eq!(kind, event.kind());
         Ok(Self {
             job_id: event.job().as_uuid().to_string(),
             at: time(event.at()),
@@ -56,8 +58,7 @@ impl EventRow {
     }
 }
 
-/// Reading events back, which only the tests do: no port reads them.
-#[cfg(test)]
+/// Reading events back, for `log` and for the tests.
 pub(super) mod read {
     use super::super::codes::{
         self, JobEndDto, JobWaitingDto, RowError, Tag, from_json, timestamp,

@@ -26,11 +26,11 @@
 //!   (rule R-W7): the narration keeps the last position it was told, so a busy
 //!   store neither speaks nor forgets.
 //! - What was told last is what the next position is compared with, and the
-//!   time of the last telling is what [`Voice::Still`] counts from. A position
-//!   that is not told (`Quiet`) changes neither, so a change that comes and
-//!   goes between two tellings is not told.
-//! - `waited` of [`Voice::Still`] is counted from the first position of the
-//!   wait, not from the last telling.
+//!   [`Reminder`] decides when [`Voice::Still`] is due: it counts from the last
+//!   telling, whatever was told. A position that is not told (`Quiet`) changes
+//!   neither, so a change that comes and goes between two tellings is not told.
+//! - `waited` of [`Voice::Still`] is what the reminder returns: counted from the
+//!   first position of the wait, not from the last telling.
 //! - Only a change of the kind of reason is kept in the record of the job
 //!   (rule R-W8). A change of holders or the passing of time is not, so the
 //!   events of one job are bounded by the number of times its reason changed
@@ -40,6 +40,7 @@ use std::collections::BTreeSet;
 
 use super::outlook::LinePosition;
 use super::place::WaitReason;
+use super::reminder::Reminder;
 use crate::domain::event::JobWaiting;
 use crate::domain::ids::OwnerName;
 use crate::domain::time::{Span, Timestamp};
@@ -90,12 +91,11 @@ impl Voice {
     }
 }
 
-/// What was told last, and since when the wait has lasted.
+/// What was told last, and when to remind that the wait goes on.
 #[derive(Debug, Clone)]
 struct Told {
     position: LinePosition,
-    at: Timestamp,
-    began: Timestamp,
+    reminder: Reminder,
 }
 
 /// The state of what one wait has said so far.
@@ -117,25 +117,25 @@ impl Narration {
         let Some(told) = &mut self.told else {
             self.told = Some(Told {
                 position: position.clone(),
-                at: now,
-                began: now,
+                reminder: Reminder::new(self.every, now),
             });
             return Voice::Began(position.clone());
         };
         let voice = if told.position.reason.kind() != position.reason.kind() {
+            told.reminder.said(now);
             Voice::NewReason(position.clone())
         } else if holders(&told.position.reason) != holders(&position.reason) {
+            told.reminder.said(now);
             Voice::NewHolders(position.clone())
-        } else if now.since(told.at) >= self.every {
+        } else if let Some(waited) = told.reminder.due(now) {
             Voice::Still {
                 position: position.clone(),
-                waited: now.since(told.began),
+                waited,
             }
         } else {
             return Voice::Quiet;
         };
         told.position = position.clone();
-        told.at = now;
         voice
     }
 
@@ -145,7 +145,7 @@ impl Narration {
     pub fn granted(&self, now: Timestamp) -> Voice {
         match &self.told {
             Some(told) => Voice::Granted {
-                waited: now.since(told.began),
+                waited: told.reminder.lasted(now),
             },
             None => Voice::Quiet,
         }

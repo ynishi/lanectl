@@ -108,12 +108,15 @@
 //!
 //! ```text
 //! lanectl [--json] run [--class C] [--priority N] [--owner NAME] [--workspace DIR]
-//!                      [--recipe R]... [--wait-timeout SECS] -- <command>...
+//!                      [--recipe R]... [--wait-timeout SECS|none] -- <command>...
 //! lanectl [--json] acquire --owner NAME (--pid PID | --ttl SECS) [--class C] [--priority N]
-//!                      [--workspace DIR] [--recipe R]... [--wait [--wait-timeout SECS]] <what>
+//!                      [--workspace DIR] [--recipe R]... [--wait [--wait-timeout SECS|none]] <what>
 //! lanectl [--json] release --lease ID [--result TEXT]
 //! lanectl [--json] heartbeat --lease ID
 //! lanectl [--json] status
+//! lanectl [--json] history [--since LENGTH] [--owner NAME] [--workspace DIR] [--limit N]
+//! lanectl [--json] log [--since LENGTH] [--kind KIND]... [--job ID] [--limit N]
+//! lanectl [--json] wait (--job ID | --lease ID | --owner NAME) [--wait-timeout SECS|none]
 //! lanectl [--json] daemon
 //! lanectl [--json] clean [--dry-run]
 //! lanectl [--json] keep <DIR> [--until TIME] [--owner NAME]
@@ -139,6 +142,11 @@
 //! `--wait-timeout` overrides the setting `timing.wait_timeout` for this call:
 //! the command line is the last layer of the settings, above the environment.
 //! `--class` and `--priority` are about this request only and are not settings.
+//! `--wait-timeout none` waits for a slot with no limit of time: the wait ends
+//! when the slot comes, on a signal, or when no slot can come by waiting. The
+//! same value is read for `acquire --wait` and `wait`; the setting itself stays
+//! a number of seconds, so a wait with no limit is asked for by each call. For
+//! `acquire`, `--wait-timeout` without `--wait` is a usage error, `none` too.
 //!
 //! While `run` (or `acquire --wait`) waits, stderr says why, one line each, so a
 //! quiet command is not taken for a stuck one: `lanectl: waiting for a slot:
@@ -188,6 +196,61 @@
 //!
 //! **`heartbeat`** tells lanectl that the holder of a lease is alive, which a
 //! lease made with `--ttl` needs within every `SECS`.
+//!
+//! **`history`** lists the jobs, the one queued first first, with how long each
+//! waited and ran and how it stands or ended. A job that has not ended is always
+//! listed (its times are so far, and end with `+`); of the jobs that have, the
+//! newest `--limit` (50 by default, 1 to 1000) that ended within `--since` (a
+//! length such as `90s`, `15m`, `2h` or `3d`; 24 hours by default) are, and the
+//! limit counts those only. `--owner` and `--workspace` narrow the list. The
+//! text is a table with the columns `queued`, `owner`, `class`, `waited`, `ran`,
+//! `end` and `work`, and ends with one line that says how many jobs are in it
+//! and when the oldest was queued. It reads the record and writes nothing, so a
+//! job whose process is gone shows as running until a command that writes, or
+//! the daemon, reclaims it. In JSON it is `{"outcome":"history","jobs":[..],
+//! "count":N,"oldest_queued_at_micros":T}`; each job has its `job` id, `owner`,
+//! `class`, `workspace`, `work`, `queued_at_micros`, `waited` and `ran` (each a
+//! `state` of `done`, `so_far` or, for `ran`, `not_started`, with `micros`) and
+//! `end` (a `kind` of `waiting`, `running`, `finished`, `cancelled`, `dropped`
+//! or `expired`, with what says why).
+//!
+//! **`log`** lists the events of jobs and of the daemon as one list, oldest
+//! first: the newest `--limit` of them within `--since`. A line has the time, the
+//! job's id (or `watch` for an event of the daemon, which belongs to no job), the
+//! kind and what it says (`job_waiting  no_free_slot ahead=0`). `--kind` keeps
+//! the events of one kind (repeat it for several; `log --help` lists the names)
+//! and `--job ID` those of one job, and none of the daemon's.
+//!
+//! **`wait`** follows other jobs until they have ended: `--job ID`, the job of
+//! `--lease ID`, or the jobs asked for under `--owner NAME`. It takes no slot
+//! and writes nothing. The jobs followed are those that had not ended when it
+//! began; a job asked for later under the same name is not followed. A job whose
+//! process is gone counts as ended, as the next command that writes would find
+//! it. When they have ended it prints one line for each, as `history` does, and
+//! exits 0, whatever their own results (the `end` of a line says how each
+//! ended): 0 means that it watched them and they ended. When there was nothing
+//! to watch, because the last job of the name (or the job or lease named) had
+//! ended already, it prints that job's line and exits 2; stderr says `nothing to
+//! wait for` and the JSON has `"outcome":"nothing_to_wait_for"` where the other
+//! has `"outcome":"ended"`. A caller that has just started a job must not take
+//! that for the end of its job: the record may have been read before the job was
+//! in it, and a name that is used again matches an old job. A name that was never
+//! asked for exits 1
+//! (`"outcome":"unknown"`). While it waits, stderr says so when it begins
+//! (`lanectl: waiting for 2 jobs to end`) and every `timing.wait_notice_every`
+//! seconds. It gives up after `--wait-timeout` seconds (`timing.wait_timeout` by
+//! default) with 124, or never with `none`; a signal ends it with 128+n.
+//!
+//! `wait` is for the end of a job that another session runs. The end of a `run`
+//! started in the background is learned from the shell, which has its exit code:
+//!
+//! ```text
+//! lanectl run --wait-timeout none -- cargo test --workspace &
+//! wait $!
+//! ```
+//!
+//! `wait --owner` may match an old job of the same name; `--job` and `--lease`
+//! name one job.
 //!
 //! **`status`** shows each lane with the leases it holds, the leases the next
 //! command will reclaim and why, and the waiting jobs in line order with where
@@ -782,11 +845,11 @@
 //!
 //! | code | meaning |
 //! |---|---|
-//! | 0 | `run`: the command exited 0. `acquire`: a slot was granted. `release`: released or already released. `heartbeat`: renewed. `daemon`: it ended on a signal (also when it gave up a cleaning), or another daemon already runs for the state directory. `clean`: it ran, whatever it removed or kept (a tool that failed included). `keep`: the keep was declared (also one that replaced the owner's own). `unkeep`: the owner's keep was removed, or there was none to remove. `service install`: installed and started, or the plan was printed. `service uninstall`: removed, nothing was installed, or the plan was printed. `service status`: it said whether the service is installed and running, whatever the answer. `status`, `config show`, `--help`, `--version` |
-//! | 1 | `release`: the lease had expired, is a command's lease, or does not exist. `heartbeat`: the lease is over or does not exist |
-//! | 2 | `acquire` without `--wait`: no slot is free now |
+//! | 0 | `run`: the command exited 0. `acquire`: a slot was granted. `release`: released or already released. `heartbeat`: renewed. `daemon`: it ended on a signal (also when it gave up a cleaning), or another daemon already runs for the state directory. `clean`: it ran, whatever it removed or kept (a tool that failed included). `keep`: the keep was declared (also one that replaced the owner's own). `unkeep`: the owner's keep was removed, or there was none to remove. `service install`: installed and started, or the plan was printed. `service uninstall`: removed, nothing was installed, or the plan was printed. `service status`: it said whether the service is installed and running, whatever the answer. `status`, `history`, `log`, `config show`, `--help`, `--version`. `wait`: it watched the jobs and every one has ended, whatever its own result |
+//! | 1 | `release`: the lease had expired, is a command's lease, or does not exist. `heartbeat`: the lease is over or does not exist. `wait`: no job was ever asked for under that name, or there is no such id |
+//! | 2 | `acquire` without `--wait`: no slot is free now. `wait`: there was nothing to watch, because the job had ended already (its line is printed) |
 //! | 3 | `run`, and `acquire` with or without `--wait`: no slot can come by waiting, because no lane runs the class or every lane that does is off; nothing was run or held. A command run by `run` may also exit 3 itself, as with 124 and 125; stderr tells them apart |
-//! | 124 | the wait for a slot ran out of time (`--wait-timeout`) |
+//! | 124 | the wait for a slot, or for jobs to end, ran out of time (`--wait-timeout`) |
 //! | 125 | lanectl itself failed (settings, store, the place for its files, a usage error, the service manager that is not there or whose command failed), the wait was removed from the line, or a child that could not be recorded was stopped |
 //! | 126 | `run`: the command was found but cannot be executed |
 //! | 127 | `run`: the command was not found |

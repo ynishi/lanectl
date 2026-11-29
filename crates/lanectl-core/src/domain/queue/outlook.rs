@@ -78,6 +78,26 @@ pub enum WaitKind {
     WorkspaceBeingCleaned,
 }
 
+impl WaitKind {
+    /// Every kind with its name, the one table the names are read from: the
+    /// record keeps a kind under it and the output writes it.
+    pub const NAMES: &'static [(Self, &'static str)] = &[
+        (Self::NoFreeSlot, "no_free_slot"),
+        (Self::BehindOthers, "behind_others"),
+        (Self::NoCapableLane, "no_capable_lane"),
+        (Self::LaneOff, "lane_off"),
+        (Self::WorkspaceBeingCleaned, "workspace_being_cleaned"),
+    ];
+
+    /// The name of this kind.
+    pub fn name(self) -> &'static str {
+        Self::NAMES
+            .iter()
+            .find(|(kind, _)| *kind == self)
+            .map_or("", |(_, name)| name)
+    }
+}
+
 impl WaitReason {
     /// Whether waiting can end this wait. The same answer for a call that
     /// waits and for one that does not.
@@ -143,6 +163,18 @@ mod tests {
             lane: LaneName::new("local").unwrap(),
         };
         assert_eq!(LinePosition::of(open), None);
+    }
+
+    #[test]
+    fn every_kind_has_one_name_and_the_names_differ() {
+        for (kind, name) in WaitKind::NAMES {
+            assert_eq!(kind.name(), *name);
+        }
+        let mut names: Vec<_> = WaitKind::NAMES.iter().map(|(_, name)| *name).collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), WaitKind::NAMES.len());
+        assert_eq!(WaitKind::NAMES.len(), 5);
     }
 
     #[test]

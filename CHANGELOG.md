@@ -59,6 +59,27 @@ and this project adheres to
 - Exit code 3 from `run` and `acquire` (with or without `--wait`): no slot can
   come by waiting, because no lane runs the class or every lane that does is
   off. The job is cancelled at once with the reason `unservable`.
+- `lanectl history`: the jobs, with how long each waited and ran and how it
+  stands or ended. Every job that has not ended is listed; of those that have,
+  the newest `--limit` (50 by default) within `--since` (24 hours by default;
+  `90s`, `15m`, `2h`, `3d`) are. `--owner` and `--workspace` narrow it, and the
+  last line says how many jobs are listed and when the oldest was queued.
+- `lanectl log`: the events of jobs and of the daemon as one list, oldest
+  first, with `--since`, `--limit`, `--kind` and `--job`.
+- `lanectl wait (--job ID | --lease ID | --owner NAME)`: follows jobs until
+  they have ended, takes no slot and writes nothing, and prints one line for
+  each as `history` does. A job whose process is gone counts as ended. Exit 0
+  means it watched the jobs and they ended, whatever their own result; 2 means
+  there was nothing to watch, because the job had ended already (its line is
+  printed, and stderr says so); 1 means no record of what was named; 124 the
+  time ran out; 128+n a signal. It says on stderr that it waits, and every
+  `timing.wait_notice_every` seconds while it does. It is for the end of a job
+  that another session runs; the end of a `run` started in the background is
+  learned from the shell.
+- `--wait-timeout none` for `run`, `acquire --wait` and `wait`: a wait that
+  never gives up because of time. It ends when the slot comes (or the jobs
+  end), on a signal, or when no slot can come by waiting. `timing.wait_timeout`
+  stays a number of seconds.
 
 ### Changed
 

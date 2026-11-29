@@ -9,3 +9,5 @@ While a command waits for a slot, it says on stderr why it waits, who holds the 
 A slot that cannot come by waiting is refused at once, with an exit code of its own, by `run` and by `acquire` with or without `--wait`. A `run` inside a command that already runs in a slot of the class it wants takes no slot of its own and runs there. When lanectl cannot tell whether it is inside one, it says so and waits in line as before.
 
 What a job waited for is part of its record.
+
+A caller can wait without a limit of time, when it says so, and can read the record: the jobs with how long each waited and ran and how it ended, and the events of the jobs and of the daemon in order. A caller can also stay connected until another session's job, lease or owner has ended, and is then told how; that it had ended already, or that no such thing is on record, is told apart from having waited for it. What these commands say about a job agrees with `status`: a job whose holder is gone counts as ended even when nothing has recorded that yet.

@@ -28,8 +28,12 @@
 //! - `place`: whether a waiting job gets a slot now ([`Placement`]).
 //! - `outlook`: where a waiting job stands ([`LinePosition`]) and whether
 //!   waiting can change it ([`WaitOutlook`]).
+//! - `limit`: how long a wait may last and when it is over by time
+//!   ([`WaitLimit`], [`Deadline`]).
 //! - `narration`: whether a wait speaks at a poll, and what it calls what it
 //!   says ([`Narration`], [`Voice`]).
+//! - `reminder`: when a wait that has nothing new to say says that it goes on
+//!   ([`Reminder`]).
 //! - `waiter`: the handle to one waiting job and the changes made through it.
 //! - `reap`: removing leases and waiters whose owner is lost, and the holds
 //!   that are over.
@@ -63,10 +67,12 @@
 mod cleaning;
 mod ending;
 mod lease_ops;
+mod limit;
 mod narration;
 mod outlook;
 mod place;
 mod reap;
+mod reminder;
 mod waiter;
 
 use std::collections::BTreeSet;
@@ -74,10 +80,12 @@ use std::collections::BTreeSet;
 pub use cleaning::{AllHold, Cleaning, CleaningExpiry, CleaningLiveness, HoldDecision, InUse};
 pub use ending::{FinishDecision, ReleaseDecision};
 pub use lease_ops::{AttachDecision, HeartbeatDecision, LeaseLookup};
+pub use limit::{Deadline, WaitLimit};
 pub use narration::{Narration, Voice};
 pub use outlook::{LinePosition, WaitKind, WaitOutlook};
 pub use place::{Placement, WaitReason};
 pub use reap::{ReapTiming, Reaped};
+pub use reminder::Reminder;
 pub use waiter::{Cancelled, Enqueued, GrantDecision, Waiter, WaiterLookup};
 
 use super::ids::{JobId, LeaseId, WorkspaceKey};

@@ -8,11 +8,14 @@
 //! by the domain's own constructor.
 //!
 //! ```text
-//!   lanectl [--json] run [..] -- <command>...
-//!   lanectl [--json] acquire --owner NAME (--pid PID | --ttl SECS) [--wait [--wait-timeout SECS]] <what>
+//!   lanectl [--json] run [..] [--wait-timeout SECS|none] -- <command>...
+//!   lanectl [--json] acquire --owner NAME (--pid PID | --ttl SECS) [--wait [--wait-timeout SECS|none]] <what>
 //!   lanectl [--json] release --lease ID [--result TEXT]
 //!   lanectl [--json] heartbeat --lease ID
 //!   lanectl [--json] status
+//!   lanectl [--json] history [--since LENGTH] [--owner NAME] [--workspace DIR] [--limit N]
+//!   lanectl [--json] log [--since LENGTH] [--kind KIND]... [--job ID] [--limit N]
+//!   lanectl [--json] wait (--job ID | --lease ID | --owner NAME) [--wait-timeout SECS|none]
 //!   lanectl [--json] daemon
 //!   lanectl [--json] clean [--dry-run]
 //!   lanectl [--json] keep <DIR> [--until TIME] [--owner NAME]
@@ -26,11 +29,19 @@
 //! # Invariants
 //!
 //! - `--class` and `--priority` belong to the one request, so they go to the
-//!   use case. `--wait-timeout` overrides a setting for the call, so it is the
-//!   command-line layer of the settings ([`Cli::settings_layer`]).
+//!   use case. `--wait-timeout` overrides a setting for the call, so it is also
+//!   the command-line layer of the settings ([`Cli::settings_layer`]) when it
+//!   is a number of seconds; the request carries the limit itself, which is
+//!   what the use case reads, so that `none` (no limit) can be said at all.
+//! - `--wait-timeout` is read by one parser ([`wait_limit`]) for `run`,
+//!   `acquire --wait` and `wait`: a number of seconds, or `none`. The setting
+//!   `timing.wait_timeout` stays in seconds: a wait with no limit is asked for
+//!   by the call, every time.
 //! - Numbers are checked by the range of their parser: a priority fits an
 //!   `i8`, a length of time is at least one second and at most a year, a pid is
-//!   at least 1.
+//!   at least 1, a limit of records is from 1 to 1000.
+//! - `--since` is a length (`90s`, `15m`, `2h`, `3d`), not a time: the use case
+//!   turns it into a time with its own clock.
 //! - `keep --until` is an RFC 3339 time (see [`until`]), checked as the
 //!   argument is read. `keep` and `unkeep` name their owner `user` unless
 //!   `--owner` says otherwise: a name without the process id, so that
@@ -47,11 +58,15 @@ use clap::error::ErrorKind;
 use clap::{Args, Parser, Subcommand};
 use lanectl::app::settings::{PartialSettings, PartialTiming};
 use lanectl::app::{
-    AcquireHolder, AcquireRequest, KeepRequest, RunRequest, UnkeepRequest, WaitMode,
+    AcquireHolder, AcquireRequest, HistoryRequest, KeepRequest, LogRequest, RunRequest,
+    UnkeepRequest, WaitMode, WatchRequest,
 };
-use lanectl::domain::ids::{InvalidName, LeaseId, OwnerName, RecipeName, ResourceClass};
+use lanectl::domain::history::{DEFAULT_BACK, LogFilter, LogKind, RecordLimit};
+use lanectl::domain::ids::{InvalidName, JobId, LeaseId, OwnerName, RecipeName, ResourceClass};
 use lanectl::domain::job::{CommandLine, Priority};
+use lanectl::domain::queue::WaitLimit;
 use lanectl::domain::time::{Span, Timestamp};
+use lanectl::domain::watched::Watched;
 
 use super::error::CliError;
 use super::until;
@@ -84,6 +99,31 @@ For a coding agent:
 
   PID is a process that lives as long as the work; when it is gone the slot is
   free again, so a forgotten release does not block others.
+
+  A `run` you start in the background ends as any process you started does:
+  you learn it from the shell (`wait $!` gives its exit code) or from the
+  harness that runs it in the background. Give it no limit on the wait for its
+  slot, so that it does not give up while others hold the slots:
+
+      lanectl run --wait-timeout none -- cargo test --workspace &
+      wait $!
+
+  `lanectl wait` is for the end of a job that another session runs: it follows
+  a job, the job of a lease, or the jobs asked for under a name, takes no slot
+  and writes nothing. It ends when every job it began with has ended, and
+  prints one line for each (how long it waited and ran, and how it ended).
+  Exit 0 means it watched them and they ended, whatever their own result (the
+  line says it). 2 means there was nothing to watch, because the job had ended
+  already (stderr says so; the line is printed); 1 means no record of what was
+  named; 124 the time ran out (`--wait-timeout SECS`, 3600 seconds by default,
+  or `none`); 128+n a signal. A job whose process is gone counts as ended.
+  `wait --owner NAME` may see an old job of the same name when a name is used
+  again; name what you wait for by `--job` or `--lease` when you can.
+
+  `lanectl history` lists the jobs (those that have not ended, and the newest
+  that have, with how long each waited and ran) and `lanectl log` lists the
+  events of jobs and of the daemon, oldest first; `--since 2h`, `--limit N`
+  and `--json` narrow and shape both.
 
   Builds started without `lanectl run` are recorded by the daemon and shown by
   `lanectl status`, which also shows a disk, memory or swap that the daemon
@@ -273,6 +313,8 @@ pub enum Command {
     /// and how long it took, and one that was free at once says nothing. The
     /// wait ends after `--wait-timeout` seconds
     /// (`timing.wait_timeout` by default); the command does not run then.
+    /// `--wait-timeout none` never gives up because of time: the wait ends when
+    /// the slot comes, on a signal, or when no slot can come by waiting.
     ///
     /// Called from inside a command that `lanectl run` or `acquire --pid`
     /// started, for a slot of the same class, it takes no slot of its own: the
@@ -292,8 +334,9 @@ pub enum Command {
     ///
     /// With `--wait` it waits in line when no slot is free, and stderr says
     /// why as `run` does, until `--wait-timeout` seconds have passed
-    /// (`timing.wait_timeout` by default). Without it, a slot that is not free
-    /// is refused at once.
+    /// (`timing.wait_timeout` by default; `none` never gives up because of
+    /// time). Without `--wait`, a slot that is not free is refused at once, and
+    /// `--wait-timeout` is a usage error.
     ///
     /// Exit codes: 0 a slot is held and its lease id is printed; 2 no slot is
     /// free now and `--wait` was not given; 3 no slot can come by waiting,
@@ -310,6 +353,60 @@ pub enum Command {
     /// seen outside a lease, and the resources it watches that are running
     /// short.
     Status,
+    /// List the jobs, with how long each waited and ran, oldest queued first.
+    ///
+    /// Shows every job that has not ended (waiting or running), whatever the
+    /// window and the limit, and the newest jobs that ended within `--since`
+    /// of now (a length: `90s`, `15m`, `2h`, `3d`; 24 hours by default),
+    /// at most `--limit` of them (50 by default, 1000 at most; the limit
+    /// counts the jobs that ended). A job that waits or runs shows its time so
+    /// far with a `+`. `--owner` and `--workspace` narrow the list. The last
+    /// line says how many jobs were listed and when the oldest was queued.
+    ///
+    /// It reads the record and writes nothing; a job is shown as the record
+    /// holds it, so one whose process is gone shows as running until a command
+    /// that writes (or the daemon) reclaims it. With `--json` the same, as one
+    /// object.
+    ///
+    /// Exit codes: 0 it listed (also nothing); 125 lanectl itself failed.
+    History(HistoryArgs),
+    /// List what happened, oldest first: the events of jobs and of the daemon.
+    ///
+    /// One line for each event: its time, `job` and the job's id (or `watch`
+    /// for an event of the daemon, which belongs to no job), its kind and what
+    /// it says. The newest `--limit` events within `--since` of now are shown
+    /// (50 and 24 hours by default). `--kind` keeps only that kind of event
+    /// (repeat it for several; `lanectl log --help` lists the names), and
+    /// `--job` keeps the events of one job, and none of the daemon's.
+    ///
+    /// Exit codes: 0 it listed (also nothing); 125 lanectl itself failed.
+    Log(LogArgs),
+    /// Wait until other jobs have ended; takes no slot and writes nothing.
+    ///
+    /// Name what to follow with exactly one of `--job ID`, `--lease ID` (the job
+    /// that lease was granted to) and `--owner NAME` (the jobs asked for under
+    /// that name). The jobs followed are those that had not ended when `wait`
+    /// began: a job that NAME asks for later is not followed. It ends when they
+    /// all have, and prints one line for each, as `history` does. A job whose
+    /// process is gone counts as ended (the line says how). While it waits,
+    /// stderr says so when it begins and every `timing.wait_notice_every`
+    /// seconds.
+    ///
+    /// The wait ends after `--wait-timeout` seconds (`timing.wait_timeout` by
+    /// default); `none` never gives up because of time.
+    ///
+    /// It is for the end of a job that another session runs. The end of a
+    /// `run` you started in the background is learned from the shell (`wait $!`
+    /// gives its exit code). `--owner` may find an old job of the same name when
+    /// a name is used again.
+    ///
+    /// Exit codes: 0 it watched the jobs and every one has ended, whatever its
+    /// own result (the `outcome` of each line says how); 2 there was nothing to
+    /// watch, because the last job had ended already (its line is printed and
+    /// stderr says so); 1 no job was ever asked for under that name, or no such
+    /// id; 124 the time ran out; 125 lanectl itself failed; 128+n ended by
+    /// signal n.
+    Wait(WaitArgs),
     /// Run the daemon in the foreground until it gets a signal.
     ///
     /// It is meant to be started by the service manager of the platform
@@ -562,10 +659,10 @@ pub struct RunArgs {
     /// The name the run is asked for under. The default is `run-<pid>`.
     #[arg(long, value_name = "NAME", value_parser = name::<OwnerName>)]
     pub owner: Option<OwnerName>,
-    /// Give up waiting for a slot after this many seconds. The default comes
-    /// from the settings.
-    #[arg(long, value_name = "SECS", value_parser = seconds())]
-    pub wait_timeout: Option<Span>,
+    /// Give up waiting for a slot after this many seconds, or never with
+    /// `none`. The default comes from the settings.
+    #[arg(long, value_name = "SECS|none", value_parser = wait_limit)]
+    pub wait_timeout: Option<WaitLimit>,
     /// The command and its arguments, after `--`.
     #[arg(last = true, required = true, value_name = "COMMAND")]
     pub command: Vec<String>,
@@ -598,10 +695,10 @@ pub struct AcquireArgs {
     /// Wait for a slot when none is free, instead of refusing at once.
     #[arg(long)]
     pub wait: bool,
-    /// Give up waiting after this many seconds. The default comes from the
-    /// settings.
-    #[arg(long, requires = "wait", value_name = "SECS", value_parser = seconds())]
-    pub wait_timeout: Option<Span>,
+    /// Give up waiting after this many seconds, or never with `none`. The
+    /// default comes from the settings. Needs `--wait`.
+    #[arg(long, requires = "wait", value_name = "SECS|none", value_parser = wait_limit)]
+    pub wait_timeout: Option<WaitLimit>,
     /// A short description of the work, shown by `status`.
     #[arg(value_name = "WHAT")]
     pub what: String,
@@ -669,6 +766,70 @@ pub struct HeartbeatArgs {
     pub lease: LeaseId,
 }
 
+/// The arguments of `history`.
+#[derive(Debug, Args)]
+pub struct HistoryArgs {
+    /// How far back to look for jobs that ended, as a length: `90s`, `15m`,
+    /// `2h` or `3d`. The default is 24 hours.
+    #[arg(long, value_name = "LENGTH", value_parser = lookback)]
+    pub since: Option<Span>,
+    /// Only the jobs asked for under this name.
+    #[arg(long, value_name = "NAME", value_parser = name::<OwnerName>)]
+    pub owner: Option<OwnerName>,
+    /// Only the jobs of this workspace directory.
+    #[arg(long, value_name = "DIR")]
+    pub workspace: Option<PathBuf>,
+    /// At most this many jobs that ended, the newest first: 1 to 1000. The
+    /// default is 50.
+    #[arg(long, value_name = "N", value_parser = record_limit)]
+    pub limit: Option<RecordLimit>,
+}
+
+/// The arguments of `log`.
+#[derive(Debug, Args)]
+pub struct LogArgs {
+    /// How far back to look, as a length: `90s`, `15m`, `2h` or `3d`. The
+    /// default is 24 hours.
+    #[arg(long, value_name = "LENGTH", value_parser = lookback)]
+    pub since: Option<Span>,
+    /// Only this kind of event; repeat it for several.
+    #[arg(long = "kind", value_name = "KIND", value_parser = log_kind())]
+    pub kinds: Vec<LogKind>,
+    /// Only the events of this job (and none of the daemon's).
+    #[arg(long, value_name = "ID", value_parser = job_id)]
+    pub job: Option<JobId>,
+    /// At most this many events, the newest first: 1 to 1000. The default is 50.
+    #[arg(long, value_name = "N", value_parser = record_limit)]
+    pub limit: Option<RecordLimit>,
+}
+
+/// What `wait` follows: exactly one of the three.
+#[derive(Debug, Args)]
+#[group(required = true, multiple = false)]
+pub struct WatchedArgs {
+    /// Follow this job.
+    #[arg(long, value_name = "ID", value_parser = job_id)]
+    pub job: Option<JobId>,
+    /// Follow the job this lease was granted to, as printed by `acquire`.
+    #[arg(long, value_name = "ID", value_parser = lease_id)]
+    pub lease: Option<LeaseId>,
+    /// Follow the jobs asked for under this name.
+    #[arg(long, value_name = "NAME", value_parser = name::<OwnerName>)]
+    pub owner: Option<OwnerName>,
+}
+
+/// The arguments of `wait`.
+#[derive(Debug, Args)]
+pub struct WaitArgs {
+    /// What to follow.
+    #[command(flatten)]
+    pub watched: WatchedArgs,
+    /// Give up waiting after this many seconds, or never with `none`. The
+    /// default comes from the settings.
+    #[arg(long, value_name = "SECS|none", value_parser = wait_limit)]
+    pub wait_timeout: Option<WaitLimit>,
+}
+
 /// A name of the domain, checked by the domain's own constructor.
 fn name<T>(raw: &str) -> Result<T, InvalidName>
 where
@@ -687,10 +848,74 @@ fn priority() -> impl clap::builder::TypedValueParser<Value = Priority> {
     clap::value_parser!(i8).map(Priority::new)
 }
 
+fn job_id(raw: &str) -> Result<JobId, String> {
+    uuid::Uuid::parse_str(raw)
+        .map(JobId::new)
+        .map_err(|error| format!("not a job id: {error}"))
+}
+
 fn seconds() -> impl clap::builder::TypedValueParser<Value = Span> {
     clap::value_parser!(u64)
         .range(1..=MAX_SECS)
         .map(Span::from_secs)
+}
+
+/// How long a wait lasts: a number of seconds as `seconds()` takes it, or
+/// `none` for a wait that never gives up because of time. The one reading of
+/// `--wait-timeout`.
+fn wait_limit(raw: &str) -> Result<WaitLimit, String> {
+    if raw == "none" {
+        return Ok(WaitLimit::Unlimited);
+    }
+    let secs: u64 = raw
+        .parse()
+        .map_err(|_| format!("`{raw}` is not a number of seconds or `none`"))?;
+    if (1..=MAX_SECS).contains(&secs) {
+        Ok(WaitLimit::Within(Span::from_secs(secs)))
+    } else {
+        Err(format!("{secs} is not in the range 1..={MAX_SECS}"))
+    }
+}
+
+/// A length to look back: a whole number and a unit, `s`, `m`, `h` or `d`.
+fn lookback(raw: &str) -> Result<Span, String> {
+    let unit = raw.chars().last().and_then(|unit| match unit {
+        's' => Some(1),
+        'm' => Some(60),
+        'h' => Some(3600),
+        'd' => Some(86_400),
+        _ => None,
+    });
+    let digits = raw
+        .get(..raw.len().saturating_sub(1))
+        .filter(|count| count.bytes().all(|byte| byte.is_ascii_digit()));
+    let (Some(unit), Some(count)) = (unit, digits) else {
+        return Err(format!(
+            "`{raw}` is not a length such as 90s, 15m, 2h or 3d"
+        ));
+    };
+    let count: u64 = count
+        .parse()
+        .map_err(|_| format!("`{raw}` is not a length such as 90s, 15m, 2h or 3d"))?;
+    let secs = count.saturating_mul(unit);
+    if (1..=MAX_SECS).contains(&secs) {
+        Ok(Span::from_secs(secs))
+    } else {
+        Err(format!("`{raw}` is not from 1 second to a year"))
+    }
+}
+
+fn record_limit(raw: &str) -> Result<RecordLimit, String> {
+    let count: usize = raw
+        .parse()
+        .map_err(|_| format!("`{raw}` is not a number"))?;
+    RecordLimit::new(count).map_err(|error| error.to_string())
+}
+
+/// A kind of event, one of the names the record keeps; the help lists them.
+fn log_kind() -> impl clap::builder::TypedValueParser<Value = LogKind> {
+    clap::builder::PossibleValuesParser::new(LogKind::all().map(LogKind::name))
+        .try_map(|raw| LogKind::parse(&raw))
 }
 
 fn process_id() -> impl clap::builder::TypedValueParser<Value = u32> {
@@ -707,10 +932,15 @@ impl Cli {
     /// What the command line says about the settings: the layer above the
     /// environment.
     pub fn settings_layer(&self) -> PartialSettings {
-        let wait_timeout = match &self.command {
+        let limit = match &self.command {
             Command::Run(args) => args.wait_timeout,
             Command::Acquire(args) => args.wait_timeout,
             _ => None,
+        };
+        // The setting is in seconds: a wait with no limit is not a setting.
+        let wait_timeout = match limit {
+            Some(WaitLimit::Within(span)) => Some(span),
+            Some(WaitLimit::Unlimited) | None => None,
         };
         PartialSettings {
             timing: PartialTiming {
@@ -747,7 +977,60 @@ impl RunArgs {
             recipes: self.request.recipes,
             class: self.request.class,
             priority: self.request.priority,
-            wait_timeout: None,
+            wait_timeout: self.wait_timeout,
+        })
+    }
+}
+
+impl HistoryArgs {
+    /// The request for the use case. `absolute` makes the workspace absolute
+    /// against the working directory; the entry passes it, as `keep` does.
+    pub fn into_request(self, absolute: fn(PathBuf) -> PathBuf) -> HistoryRequest {
+        HistoryRequest {
+            back: self.since.unwrap_or(DEFAULT_BACK),
+            limit: self.limit.unwrap_or_default(),
+            owner: self.owner,
+            workspace: self.workspace.map(absolute),
+        }
+    }
+}
+
+impl LogArgs {
+    /// The request for the use case.
+    pub fn into_request(self) -> LogRequest {
+        LogRequest {
+            back: self.since.unwrap_or(DEFAULT_BACK),
+            limit: self.limit.unwrap_or_default(),
+            filter: LogFilter {
+                job: self.job,
+                kinds: self.kinds.into_iter().collect(),
+            },
+        }
+    }
+}
+
+impl WaitArgs {
+    /// The request for the use case.
+    ///
+    /// # Errors
+    ///
+    /// [`CliError::Usage`] when none or several of `--job`, `--lease` and
+    /// `--owner` are given, which clap's group already refuses.
+    pub fn into_request(self) -> Result<WatchRequest, CliError> {
+        let watched = match (self.watched.job, self.watched.lease, self.watched.owner) {
+            (Some(job), None, None) => Watched::Job(job),
+            (None, Some(lease), None) => Watched::Lease(lease),
+            (None, None, Some(owner)) => Watched::Owner(owner),
+            _ => {
+                return Err(usage(
+                    ErrorKind::ArgumentConflict,
+                    "give exactly one of --job, --lease and --owner",
+                ));
+            }
+        };
+        Ok(WatchRequest {
+            watched,
+            wait_timeout: self.wait_timeout,
         })
     }
 }
@@ -811,7 +1094,9 @@ impl AcquireArgs {
             }
         };
         let wait = if self.wait {
-            WaitMode::Wait { timeout: None }
+            WaitMode::Wait {
+                timeout: self.wait_timeout,
+            }
         } else {
             WaitMode::No
         };
@@ -1113,6 +1398,207 @@ mod tests {
         }
         let settings = long_help(&["config", "show"]);
         assert!(settings.contains("keep = ["), "{settings}");
+    }
+
+    #[test]
+    fn none_is_a_wait_timeout_for_run_acquire_and_wait_and_is_no_setting() {
+        let Command::Run(run) = parse(&["run", "--wait-timeout", "none", "--", "x"])
+            .unwrap()
+            .command
+        else {
+            panic!("not run");
+        };
+        assert_eq!(run.wait_timeout, Some(WaitLimit::Unlimited));
+        let request = run.into_request(1).unwrap();
+        assert_eq!(request.wait_timeout, Some(WaitLimit::Unlimited));
+        let layer = parse(&["run", "--wait-timeout", "none", "--", "x"])
+            .unwrap()
+            .settings_layer();
+        assert_eq!(layer, PartialSettings::default());
+
+        let acquire = parse(&[
+            "acquire",
+            "--owner",
+            "a",
+            "--ttl",
+            "9",
+            "--wait",
+            "--wait-timeout",
+            "none",
+            "w",
+        ])
+        .unwrap();
+        let Command::Acquire(args) = acquire.command else {
+            panic!("not acquire");
+        };
+        assert_eq!(
+            args.into_request().unwrap().wait,
+            WaitMode::Wait {
+                timeout: Some(WaitLimit::Unlimited)
+            }
+        );
+
+        let wait = parse(&["wait", "--owner", "a", "--wait-timeout", "none"]).unwrap();
+        let Command::Wait(args) = wait.command else {
+            panic!("not wait");
+        };
+        assert_eq!(
+            args.into_request().unwrap().wait_timeout,
+            Some(WaitLimit::Unlimited)
+        );
+    }
+
+    #[test]
+    fn a_wait_timeout_in_seconds_is_a_limit_in_time_and_anything_else_is_refused() {
+        let limit = |text: &str| {
+            let cli = parse(&["run", "--wait-timeout", text, "--", "x"])?;
+            let Command::Run(args) = cli.command else {
+                panic!("not run");
+            };
+            Ok::<_, clap::Error>(args.wait_timeout)
+        };
+        assert_eq!(
+            limit("90").unwrap(),
+            Some(WaitLimit::Within(Span::from_secs(90)))
+        );
+        for refused in ["0", "-1", "abc", "None", "", "31536001", "1.5"] {
+            assert!(limit(refused).is_err(), "{refused:?} was accepted");
+        }
+    }
+
+    #[test]
+    fn a_wait_timeout_of_none_on_acquire_needs_wait_as_a_number_does() {
+        let without = [
+            "acquire",
+            "--owner",
+            "a",
+            "--ttl",
+            "9",
+            "--wait-timeout",
+            "none",
+            "w",
+        ];
+        assert!(parse(&without).is_err());
+    }
+
+    #[test]
+    fn wait_follows_exactly_one_of_a_job_a_lease_and_an_owner() {
+        let id = "00000000-0000-0000-0000-000000000001";
+        assert!(parse(&["wait"]).is_err());
+        assert!(parse(&["wait", "--owner", "a", "--job", id]).is_err());
+        assert!(parse(&["wait", "--lease", id, "--job", id]).is_err());
+        assert!(parse(&["wait", "--job", "not-a-uuid"]).is_err());
+        for good in [
+            ["wait", "--job", id],
+            ["wait", "--lease", id],
+            ["wait", "--owner", "a"],
+        ] {
+            assert!(parse(&good).is_ok(), "{good:?}");
+        }
+        let Command::Wait(args) = parse(&["wait", "--owner", "a"]).unwrap().command else {
+            panic!("not wait");
+        };
+        let request = args.into_request().unwrap();
+        assert_eq!(
+            request.watched,
+            Watched::Owner(OwnerName::new("a").unwrap())
+        );
+        assert_eq!(request.wait_timeout, None);
+    }
+
+    #[test]
+    fn a_length_to_look_back_is_a_whole_number_and_a_unit() {
+        let since = |text: &str| {
+            let cli = parse(&["history", "--since", text])?;
+            let Command::History(args) = cli.command else {
+                panic!("not history");
+            };
+            Ok::<_, clap::Error>(args.since)
+        };
+        assert_eq!(since("90s").unwrap(), Some(Span::from_secs(90)));
+        assert_eq!(since("15m").unwrap(), Some(Span::from_secs(900)));
+        assert_eq!(since("2h").unwrap(), Some(Span::from_secs(7200)));
+        assert_eq!(since("3d").unwrap(), Some(Span::from_secs(259_200)));
+        for refused in [
+            "", "2", "h", "0s", "-2h", "+2h", "2w", "1.5h", "2 h", "400d", "２h",
+        ] {
+            assert!(since(refused).is_err(), "{refused:?} was accepted");
+        }
+    }
+
+    #[test]
+    fn history_and_log_default_to_a_day_and_fifty_and_a_limit_is_from_one_to_a_thousand() {
+        let Command::History(history) = parse(&["history"]).unwrap().command else {
+            panic!("not history");
+        };
+        let request = history.into_request(|path| path);
+        assert_eq!(request.back, DEFAULT_BACK);
+        assert_eq!(request.back, Span::from_secs(86_400));
+        assert_eq!(request.limit.get(), 50);
+        let Command::Log(log) = parse(&["log"]).unwrap().command else {
+            panic!("not log");
+        };
+        let request = log.into_request();
+        assert_eq!(request.back, DEFAULT_BACK);
+        assert_eq!(request.limit.get(), 50);
+        assert!(parse(&["history", "--limit", "1000"]).is_ok());
+        assert!(parse(&["history", "--limit", "1001"]).is_err());
+        assert!(parse(&["log", "--limit", "0"]).is_err());
+    }
+
+    #[test]
+    fn history_narrows_by_owner_and_workspace_and_the_workspace_is_made_absolute() {
+        let Command::History(args) = parse(&["history", "--owner", "a", "--workspace", "w"])
+            .unwrap()
+            .command
+        else {
+            panic!("not history");
+        };
+        let request = args.into_request(|path| PathBuf::from("/srv/u").join(path));
+        assert_eq!(request.owner, Some(OwnerName::new("a").unwrap()));
+        assert_eq!(request.workspace, Some(PathBuf::from("/srv/u/w")));
+    }
+
+    #[test]
+    fn log_takes_kinds_that_exist_and_a_job_and_leaves_out_the_daemon_for_a_job() {
+        let id = "00000000-0000-0000-0000-000000000007";
+        let cli = parse(&[
+            "log",
+            "--kind",
+            "job_queued",
+            "--kind",
+            "stray_seen",
+            "--job",
+            id,
+        ])
+        .unwrap();
+        let Command::Log(args) = cli.command else {
+            panic!("not log");
+        };
+        let request = args.into_request();
+        assert_eq!(request.filter.kinds.len(), 2);
+        assert!(!request.filter.includes_watch());
+        assert!(parse(&["log", "--kind", "queued"]).is_err());
+        assert!(parse(&["log", "--job", "x"]).is_err());
+    }
+
+    #[test]
+    fn the_help_of_log_lists_the_kinds_and_the_help_of_the_agent_names_the_pattern_of_the_background()
+     {
+        let help = long_help(&["log"]);
+        for kind in ["job_queued", "stray_seen", "workspace_unkept"] {
+            assert!(help.contains(kind), "{kind} missing:\n{help}");
+        }
+        let agent = long_help(&[]);
+        for part in [
+            "--wait-timeout none",
+            "wait $!",
+            "lanectl wait",
+            "lanectl history",
+            "lanectl log",
+        ] {
+            assert!(agent.contains(part), "{part} missing:\n{agent}");
+        }
     }
 
     #[test]

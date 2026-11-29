@@ -29,7 +29,9 @@ use lanectl_core::app::{AcquireHolder, AcquireReport, RunReport, RunRequest, Wai
 use lanectl_core::domain::guard::NestingUnknown;
 use lanectl_core::domain::ids::{LaneName, LeaseId, OwnerName, ResourceClass, WorkspaceKey};
 use lanectl_core::domain::job::{ChildExit, Signal, SpawnFailure};
-use lanectl_core::domain::queue::{HoldDecision, LinePosition, Queue, Voice, WaitReason};
+use lanectl_core::domain::queue::{
+    HoldDecision, LinePosition, Queue, Voice, WaitLimit, WaitReason,
+};
 
 /// The process that holds the outer lease.
 const OUTER: u32 = 50;
@@ -83,7 +85,7 @@ fn child_exits(h: &Harness, code: i32) {
 
 fn short_wait() -> RunRequest {
     RunRequest {
-        wait_timeout: Some(secs(5)),
+        wait_timeout: Some(WaitLimit::Within(secs(5))),
         ..run_request("cargo", &["build"])
     }
 }

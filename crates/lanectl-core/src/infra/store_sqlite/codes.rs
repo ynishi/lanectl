@@ -141,13 +141,15 @@ tags!(CancelReason {
     CancelReason::Signal(Signal::Hangup) => "signal_hangup",
     CancelReason::Unservable => "unservable",
 });
-tags!(WaitKind {
-    WaitKind::NoFreeSlot => "no_free_slot",
-    WaitKind::BehindOthers => "behind_others",
-    WaitKind::NoCapableLane => "no_capable_lane",
-    WaitKind::LaneOff => "lane_off",
-    WaitKind::WorkspaceBeingCleaned => "workspace_being_cleaned",
-});
+// The names of the kinds of a wait are the domain's own table, which the
+// output reads too, so the stored text and the shown text cannot differ.
+impl Tag for WaitKind {
+    const ALL: &'static [(Self, &'static str)] = WaitKind::NAMES;
+
+    fn same(&self, other: &Self) -> bool {
+        self == other
+    }
+}
 tags!(WaiterExpiry {
     WaiterExpiry::OwnerGone => "owner_gone",
     WaiterExpiry::OwnerReplaced => "owner_replaced",
@@ -366,8 +368,7 @@ impl JobWaitingDto {
         }
     }
 
-    /// The value a stored document holds; only the tests read events back.
-    #[cfg(test)]
+    /// The value a stored document holds.
     pub(super) fn into_domain(self, column: &'static str) -> Result<JobWaiting, RowError> {
         Ok(JobWaiting {
             kind: WaitKind::from_tag(column, &self.reason)?,

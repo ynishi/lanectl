@@ -10,7 +10,11 @@
 //!              by waiting (with --wait or without) | 124 wait timeout | 128+n | 125 wait removed
 //!   release    0 released, already released | 1 expired, not releasable, not found
 //!   heartbeat  0 renewed | 1 ended, not found
-//!   status, config show, --help, --version    0
+//!   wait       0 every job followed has ended, whatever its own result (the output says how)
+//!              | 1 no record of what was named | 2 nothing to watch: the last job had ended
+//!              already (its line is printed, stderr says so) | 124 wait timeout
+//!              | 128+n a signal n stopped it
+//!   status, history, log, config show, --help, --version    0
 //!   clean      0 it ran, whatever it removed or kept (also nothing, and also a tool that failed)
 //!              | 128+n a signal n cancelled it: it closed by itself first (see `lanectl::app::CleanCancel`)
 //!   keep       0 the keep was declared (also one that replaced the owner's own)
@@ -41,6 +45,17 @@
 //!   them apart.
 //! - A `run` inside the slot of another ends with the child's own code and has
 //!   no exit code of its own.
+//! - `wait` does not copy how the jobs it followed ended into its exit code: a
+//!   job that failed, was cancelled or lost its slot is still a wait that
+//!   succeeded. 0 means only that it watched the jobs and they ended. When
+//!   there was nothing to watch, because the last job of the name (or the job
+//!   or lease named) had ended before it began, the code is 2
+//!   ([`EXIT_NOTHING_TO_WATCH`]), with the line of that job on stdout and a
+//!   sentence on stderr: a caller that started a job just before may have read
+//!   the record before the job was in it, and must not take that for the end
+//!   of its job. 1 is for a name with no record, as `release` uses it for a
+//!   lease that is not there. 124 and 128+n are the codes of a wait for a slot
+//!   that ran out or was stopped.
 //! - The signal numbers are those of
 //!   [`signal_number`](lanectl::app::signal_number), the same function that
 //!   sends a signal to a child, so what is sent and what is reported agree.
@@ -55,10 +70,14 @@ use std::path::PathBuf;
 
 use lanectl::app::ports::ServiceState;
 use lanectl::app::{AcquireReport, DaemonEnd, RunReport, StatusReport, WaitEnd, signal_number};
-use lanectl::app::{CleanReport, ConfigLine, InstallReport, UninstallReport, UnkeepReport};
+use lanectl::app::{
+    CleanReport, ConfigLine, HistoryReport, InstallReport, LogReport, UninstallReport,
+    UnkeepReport, WatchReport,
+};
 use lanectl::domain::cleanup::Declaration;
 use lanectl::domain::job::{ChildExit, Signal, SpawnFailure};
 use lanectl::domain::queue::{HeartbeatDecision, ReleaseDecision};
+use lanectl::domain::watched::Watched;
 
 use super::error::CliError;
 
@@ -68,6 +87,9 @@ pub const EXIT_OK: u8 = 0;
 pub const EXIT_REFUSED: u8 = 1;
 /// `acquire` found no free slot and did not wait.
 pub const EXIT_BUSY: u8 = 2;
+/// `wait` found nothing to watch: what it was told to follow had ended already.
+/// The same number as [`EXIT_BUSY`], for another command.
+pub const EXIT_NOTHING_TO_WATCH: u8 = 2;
 /// No slot can come by waiting: no lane runs the class, or all that do are off.
 pub const EXIT_UNSERVABLE: u8 = 3;
 /// The wait for a slot ran out of time.
@@ -109,6 +131,17 @@ pub enum CliOutcome {
     Heartbeat(HeartbeatDecision),
     /// What `status` found.
     Status(StatusReport),
+    /// The jobs `history` listed.
+    History(HistoryReport),
+    /// The events `log` listed.
+    Log(LogReport),
+    /// How `wait` ended, and what it followed.
+    Wait {
+        /// What was named.
+        watched: Watched,
+        /// How the wait ended.
+        report: WatchReport,
+    },
     /// How `daemon` ended.
     Daemon(DaemonOutcome),
     /// What `clean` removed and kept.
@@ -143,12 +176,15 @@ pub fn exit_code(result: &Result<CliOutcome, CliError>) -> u8 {
         Ok(CliOutcome::Acquire(report)) => acquire_code(report),
         Ok(CliOutcome::Release(decision)) => release_code(decision),
         Ok(CliOutcome::Heartbeat(decision)) => heartbeat_code(decision),
+        Ok(CliOutcome::Wait { report, .. }) => watch_code(report),
         Ok(CliOutcome::CleanCancelled { signal, .. }) => {
             EXIT_SIGNAL_BASE.saturating_add(signal_number(*signal))
         }
         Ok(
             CliOutcome::Help(_)
             | CliOutcome::Status(_)
+            | CliOutcome::History(_)
+            | CliOutcome::Log(_)
             | CliOutcome::Daemon(_)
             | CliOutcome::Clean(_)
             | CliOutcome::Keep(_)
@@ -182,6 +218,15 @@ fn acquire_code(report: &AcquireReport) -> u8 {
         AcquireReport::Unservable(_) => EXIT_UNSERVABLE,
         AcquireReport::Cancelled { end, .. } => wait_end_code(*end),
         AcquireReport::WaiterGone(_) => EXIT_LANECTL,
+    }
+}
+
+fn watch_code(report: &WatchReport) -> u8 {
+    match report {
+        WatchReport::Ended(_) => EXIT_OK,
+        WatchReport::NothingLive(_) => EXIT_NOTHING_TO_WATCH,
+        WatchReport::Unknown => EXIT_REFUSED,
+        WatchReport::Stopped { end, .. } => wait_end_code(*end),
     }
 }
 
@@ -223,7 +268,7 @@ mod tests {
     use crate::cli::testkit;
     use lanectl::app::ports::{IdentifyError, RunnerError, StoreError};
     use lanectl::app::{Untracked, WaiterGone};
-    use lanectl::domain::job::{Signal, TerminationSignal, WaiterExpiry};
+    use lanectl::domain::job::{CancelReason, Signal, TerminationSignal, WaiterExpiry};
     use lanectl::domain::lease::{LeaseEnd, LeaseExpiry};
     use lanectl::domain::queue::{LinePosition, WaitReason};
     use std::io;
@@ -404,6 +449,61 @@ mod tests {
             };
             assert_eq!(exit_code(&Ok(CliOutcome::Unkeep(report))), 0);
         }
+    }
+
+    #[test]
+    fn wait_gives_0_when_the_jobs_ended_whatever_their_result_and_2_when_there_was_nothing_to_watch()
+     {
+        use lanectl::app::HistoryRow;
+        use lanectl::domain::job::JobCourse;
+        let row = |job: lanectl::domain::job::Job| HistoryRow {
+            course: JobCourse::of(&job, testkit::at(100)),
+            job,
+        };
+        let watched = Watched::Owner(lanectl::domain::ids::OwnerName::new("beta").unwrap());
+        let wait = |report| {
+            exit_code(&Ok(CliOutcome::Wait {
+                watched: watched.clone(),
+                report,
+            }))
+        };
+        let cancelled = testkit::cancelled_job(CancelReason::WaitTimeout, 9);
+        assert_eq!(wait(WatchReport::Ended(vec![row(cancelled.clone())])), 0);
+        assert_eq!(
+            wait(WatchReport::Ended(vec![row(testkit::released_job(9))])),
+            0
+        );
+        // Nothing was watched: that is not the end of a job it followed.
+        assert_eq!(wait(WatchReport::NothingLive(row(cancelled))), 2);
+    }
+
+    #[test]
+    fn wait_gives_1_for_a_name_with_no_record_and_124_or_128_plus_the_signal_when_it_stopped() {
+        let watched = Watched::Owner(lanectl::domain::ids::OwnerName::new("beta").unwrap());
+        let wait = |report| {
+            exit_code(&Ok(CliOutcome::Wait {
+                watched: watched.clone(),
+                report,
+            }))
+        };
+        assert_eq!(wait(WatchReport::Unknown), 1);
+        let stopped = |end| WatchReport::Stopped { end, live: 2 };
+        assert_eq!(wait(stopped(WaitEnd::Timeout)), 124);
+        assert_eq!(wait(stopped(WaitEnd::Signal(Signal::Terminate))), 143);
+        assert_eq!(wait(stopped(WaitEnd::Signal(Signal::Interrupt))), 130);
+        assert_eq!(wait(stopped(WaitEnd::Signal(Signal::Hangup))), 129);
+    }
+
+    #[test]
+    fn history_and_log_give_0_also_when_they_list_nothing() {
+        let history = HistoryReport {
+            rows: Vec::new(),
+            count: 0,
+            oldest: None,
+        };
+        assert_eq!(exit_code(&Ok(CliOutcome::History(history))), 0);
+        let log = LogReport { lines: Vec::new() };
+        assert_eq!(exit_code(&Ok(CliOutcome::Log(log))), 0);
     }
 
     #[test]

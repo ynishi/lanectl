@@ -25,7 +25,7 @@ use lanectl_core::app::{AcquireError, AcquireHolder, AcquireReport, RunReport, W
 use lanectl_core::domain::ids::LeaseId;
 use lanectl_core::domain::job::{CancelReason, ChildExit, JobEnd, JobState, Signal};
 use lanectl_core::domain::lease::{Lease, LeaseEnd, LeaseExpiry};
-use lanectl_core::domain::queue::{HeartbeatDecision, ReleaseDecision, WaitReason};
+use lanectl_core::domain::queue::{HeartbeatDecision, ReleaseDecision, WaitLimit, WaitReason};
 use uuid::Uuid;
 
 fn heartbeat_within(ttl: u64) -> AcquireHolder {
@@ -309,7 +309,7 @@ async fn a_waiting_acquire_stops_at_its_deadline() {
             "late",
             heartbeat_within(3600),
             WaitMode::Wait {
-                timeout: Some(secs(5)),
+                timeout: Some(WaitLimit::Within(secs(5))),
             },
         ))
         .await

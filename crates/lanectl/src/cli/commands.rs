@@ -273,6 +273,16 @@ where
         Command::Release(args) => CliOutcome::Release(app.release(args.lease, args.result).await?),
         Command::Heartbeat(args) => CliOutcome::Heartbeat(app.heartbeat(args.lease).await?),
         Command::Status => CliOutcome::Status(app.status().await?),
+        Command::History(args) => {
+            CliOutcome::History(app.history(args.into_request(made_absolute)).await?)
+        }
+        Command::Log(args) => CliOutcome::Log(app.log(args.into_request()).await?),
+        Command::Wait(args) => {
+            let request = args.into_request()?;
+            let watched = request.watched.clone();
+            let report = app.wait(request, &StderrNotices).await?;
+            CliOutcome::Wait { watched, report }
+        }
         Command::Daemon => CliOutcome::Daemon(run_daemon(app, &locations.state_dir).await?),
         Command::Clean(args) => clean_until_signalled(app, args.dry_run).await?,
         Command::Keep(args) => {

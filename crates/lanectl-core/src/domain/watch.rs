@@ -276,6 +276,58 @@ pub enum WatchEvent {
 }
 
 impl WatchEvent {
+    /// The name of every kind of watch event, as the record keeps it.
+    pub const KINDS: [&'static str; 21] = [
+        "daemon_started",
+        "daemon_stopped",
+        "stray_seen",
+        "stray_cleared",
+        "stop_asked",
+        "stop_denied",
+        "process_stopped",
+        "gauge_alert",
+        "gauge_recovered",
+        "probe_failing",
+        "probe_back",
+        "reaction_ran",
+        "reaction_skipped",
+        "reaction_abandoned",
+        "artifacts_purged",
+        "artifact_kept",
+        "clean_tool_ran",
+        "sweep_ran",
+        "sweep_skipped",
+        "workspace_kept",
+        "workspace_unkept",
+    ];
+
+    /// The name of this event's kind, one of [`WatchEvent::KINDS`].
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::DaemonStarted { .. } => "daemon_started",
+            Self::DaemonStopped { .. } => "daemon_stopped",
+            Self::StraySeen { .. } => "stray_seen",
+            Self::StrayCleared { .. } => "stray_cleared",
+            Self::StopAsked { .. } => "stop_asked",
+            Self::StopDenied { .. } => "stop_denied",
+            Self::ProcessStopped { .. } => "process_stopped",
+            Self::GaugeAlert { .. } => "gauge_alert",
+            Self::GaugeRecovered { .. } => "gauge_recovered",
+            Self::ProbeFailing { .. } => "probe_failing",
+            Self::ProbeBack { .. } => "probe_back",
+            Self::ReactionRan { .. } => "reaction_ran",
+            Self::ReactionSkipped { .. } => "reaction_skipped",
+            Self::ReactionAbandoned { .. } => "reaction_abandoned",
+            Self::ArtifactsPurged { .. } => "artifacts_purged",
+            Self::ArtifactKept { .. } => "artifact_kept",
+            Self::CleanToolRan { .. } => "clean_tool_ran",
+            Self::SweepRan { .. } => "sweep_ran",
+            Self::SweepSkipped { .. } => "sweep_skipped",
+            Self::WorkspaceKept { .. } => "workspace_kept",
+            Self::WorkspaceUnkept { .. } => "workspace_unkept",
+        }
+    }
+
     /// When it happened.
     pub fn at(&self) -> Timestamp {
         match self {
@@ -504,6 +556,28 @@ mod tests {
         for (event, secs) in events.iter().zip(5..) {
             assert_eq!(event.at(), at(secs));
         }
+        let started = WatchEvent::DaemonStarted { at: at(1) };
+        let stopped = WatchEvent::DaemonStopped { at: at(2) };
+        let kept = WatchEvent::WorkspaceKept {
+            at: at(20),
+            path: KeepPath::new("/work/ws").unwrap(),
+            by: name("user"),
+            until: None,
+        };
+        let unkept = WatchEvent::WorkspaceUnkept {
+            at: at(21),
+            path: KeepPath::new("/work/ws").unwrap(),
+            by: name("user"),
+        };
+        let mut kinds: Vec<&str> = events
+            .iter()
+            .chain([&started, &stopped, &seen, &cleared, &kept, &unkept])
+            .map(WatchEvent::kind)
+            .collect();
+        kinds.sort_unstable();
+        let mut named = WatchEvent::KINDS.to_vec();
+        named.sort_unstable();
+        assert_eq!(kinds, named, "every kind is named once");
     }
 
     #[test]

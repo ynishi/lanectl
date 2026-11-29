@@ -39,7 +39,7 @@ impl From<WorkKind> for WorkKindDto {
 
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-enum WorkDto {
+pub(super) enum WorkDto {
     Command { program: String, args: Vec<String> },
     Manual { what: String },
 }

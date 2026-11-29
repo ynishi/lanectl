@@ -19,7 +19,10 @@
 //! # Invariants
 //!
 //! - The deadline of the wait is made from the clock's reading at the start of
-//!   the call, so the time spent locating the workspace counts.
+//!   the call, so the time spent locating the workspace counts. A call that is
+//!   asked to wait without a limit has no deadline: it waits until it has a
+//!   slot, a signal comes, no slot can come by waiting, or its place in the
+//!   line is removed.
 //! - Whether the call is inside the slot of another is read once, before the
 //!   job is made, and only through [`Nesting::of`]; `run` matches on the
 //!   answer and decides nothing from the process table or the queue itself.
@@ -43,13 +46,13 @@ use super::ports::{
     WorkspaceInspector, WorkspaceLocation,
 };
 use super::report::RunReport;
-use super::waiting::{Entry, Waited};
+use super::waiting::{Entry, Waited, wait_limit};
 use crate::domain::guard::Nesting;
 use crate::domain::ids::{EnvName, OwnerName, RecipeName, ResourceClass};
 use crate::domain::job::{CommandLine, JobSpec, Priority, Work};
 use crate::domain::lease::LeaseTerms;
 use crate::domain::owner::Owner;
-use crate::domain::time::Span;
+use crate::domain::queue::WaitLimit;
 
 /// What `run` is asked to do.
 #[derive(Debug, Clone)]
@@ -66,8 +69,9 @@ pub struct RunRequest {
     pub class: Option<ResourceClass>,
     /// The priority; the setting's default when `None`.
     pub priority: Option<Priority>,
-    /// How long to wait for a slot; the setting's default when `None`.
-    pub wait_timeout: Option<Span>,
+    /// How long to wait for a slot, or [`WaitLimit::Unlimited`] to never give
+    /// up because of time; the setting's default when `None`.
+    pub wait_timeout: Option<WaitLimit>,
 }
 
 /// What it takes to start the command once the slot is held.
@@ -113,11 +117,8 @@ where
         notices: &dyn WaitNotices,
     ) -> Result<RunReport, RunError> {
         let timing = *self.settings.timing();
-        let deadline = self
-            .ports
-            .clock
-            .now()
-            .saturating_add(request.wait_timeout.unwrap_or(timing.wait_timeout()));
+        let deadline = wait_limit(request.wait_timeout, timing.wait_timeout())
+            .deadline(self.ports.clock.now());
         let located = self
             .ports
             .workspaces

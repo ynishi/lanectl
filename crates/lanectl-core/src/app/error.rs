@@ -19,6 +19,10 @@
 //!   named and lanectl cannot check is refused.
 //! - [`ReleaseError`], [`HeartbeatError`] and [`StatusError`] carry the store's
 //!   failure.
+//! - [`HistoryError`], [`LogError`] and [`WatchError`] carry the store's failure
+//!   as well. [`HistoryError`] also says that the workspace asked for could not
+//!   be read or is no valid key. A [`WatchError::Store`] is also what a lease
+//!   whose job is not in the store is: [`StoreError::Corrupt`].
 //! - [`DaemonError::OwnProcessUnreadable`] means the daemon could not read the
 //!   process it runs as, and a daemon that cannot name itself cannot be told
 //!   from a dead one; nothing was written. [`DaemonError::Store`] comes from
@@ -102,6 +106,39 @@ pub enum HeartbeatError {
 #[derive(Debug, Error)]
 pub enum StatusError {
     /// The store failed.
+    #[error("the store failed")]
+    Store(#[from] StoreError),
+}
+
+/// Why `history` failed.
+#[derive(Debug, Error)]
+pub enum HistoryError {
+    /// The workspace to look for could not be read.
+    #[error("the workspace could not be read")]
+    Workspace(#[from] WorkspaceError),
+    /// The workspace to look for is not a valid key.
+    #[error("the workspace has no valid key")]
+    Key(#[from] InvalidName),
+    /// The workspace to look for is not valid UTF-8.
+    #[error("the workspace is not valid UTF-8")]
+    NotUtf8,
+    /// The store failed.
+    #[error("the store failed")]
+    Store(#[from] StoreError),
+}
+
+/// Why `log` failed.
+#[derive(Debug, Error)]
+pub enum LogError {
+    /// The store failed.
+    #[error("the store failed")]
+    Store(#[from] StoreError),
+}
+
+/// Why `wait` failed.
+#[derive(Debug, Error)]
+pub enum WatchError {
+    /// The store failed, or holds a lease whose job is not there.
     #[error("the store failed")]
     Store(#[from] StoreError),
 }

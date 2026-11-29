@@ -95,6 +95,13 @@
 //!   health  GaugeRecord::assess ────────> Checked           (GaugeState::assess, ProbeState::assess;
 //!                                                            the events and the ReactionOrder of an alert)
 //!   watch   DaemonBeat::state ──────────> DaemonState       (uses owner)
+//!   job     JobCourse::of ──────────────> JobCourse         (the wait, the run and the outcome of a job)
+//!   queue   WaitLimit::deadline ────────> Deadline          (when a wait ends by time)
+//!           Reminder::due ──────────────> Option<Span>      (whether a wait that goes on says so)
+//!           Reaped::settle ─────────────> the jobs as the reap leaves them
+//!   history Log::merge ─────────────────> Vec<LogLine>      (the events of jobs and of the daemon as one list)
+//!   watched Watched::begin ─────────────> Begun             (whether there is anything to follow)
+//!           WatchSet::step ─────────────> WatchStep         (whether what is followed has ended)
 //!   restore the way back from stored fields (crate-private)
 //! ```
 //!
@@ -107,6 +114,7 @@ pub mod cleanup;
 pub mod event;
 pub mod guard;
 pub mod health;
+pub mod history;
 pub mod ids;
 pub mod job;
 pub mod lane;
@@ -117,6 +125,7 @@ pub mod recipe;
 pub(crate) mod restore;
 pub mod time;
 pub mod watch;
+pub mod watched;
 
 pub use restore::RestoreError;
 

@@ -43,6 +43,11 @@
 //!   heartbeat  say that the holder of a lease is alive                   ──> HeartbeatDecision
 //!   status     lanes, leases about to be reclaimed, the line, the daemon,
 //!              the keeps in force                                         ──> StatusReport
+//!   history    the jobs that have not ended and the newest that did, with how
+//!              long each waited and ran                                   ──> HistoryReport
+//!   log        the newest events of jobs and of the daemon, as one list    ──> LogReport
+//!   wait       follow other jobs (one, a lease's, an owner's) until they
+//!              end, taking no slot and writing nothing                     ──> WatchReport
 //!   daemon     run until a signal; free the slots of holders that are gone,
 //!              record the builds outside a lease (and, in the mode
 //!              enforce, ask them to stop), watch the resources
@@ -110,6 +115,7 @@ mod guard;
 mod health;
 mod health_status;
 mod heartbeat;
+mod history;
 mod keep;
 mod nested;
 mod own;
@@ -127,6 +133,7 @@ mod signal_number;
 mod status;
 mod stop_child;
 mod waiting;
+mod watch;
 
 pub use acquire::{AcquireHolder, AcquireRequest, WaitMode};
 pub use clean::{CleanEnd, CleanReport, CleanRequest, WorkspaceReport};
@@ -135,11 +142,12 @@ pub use config_show::{ConfigLine, config_show};
 pub use context::{App, Ports};
 pub use daemon::DaemonEnd;
 pub use error::{
-    AcquireError, CleanError, DaemonError, GuardError, HealthError, HeartbeatError, KeepError,
-    ReleaseError, RunError, StatusError, UnkeepError,
+    AcquireError, CleanError, DaemonError, GuardError, HealthError, HeartbeatError, HistoryError,
+    KeepError, LogError, ReleaseError, RunError, StatusError, UnkeepError, WatchError,
 };
 pub use guard::KEPT_CLEARED_SIGHTINGS;
 pub use health_status::{HealthStatus, WatchedStatus};
+pub use history::{HistoryReport, HistoryRequest, HistoryRow, LogReport, LogRequest};
 pub use keep::{KeepPathError, KeepRequest, UnkeepReport, UnkeepRequest};
 pub use report::{AcquireReport, RunReport, Untracked, WaitEnd, WaiterGone};
 pub use run::RunRequest;
@@ -153,3 +161,4 @@ pub use status::{
     DaemonStatus, ExpiringLease, GuardStatus, LaneStatus, LoadStatus, RECENTLY_CLEARED,
     StatusReport, WaitingEntry,
 };
+pub use watch::{WatchReport, WatchRequest};

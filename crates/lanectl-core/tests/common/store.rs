@@ -8,6 +8,7 @@
 //! write: either before the closure runs (the store was busy) or after it ran
 //! (the commit failed), and a hook can run after the nth write.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -17,7 +18,8 @@ use lanectl_core::domain::cleanup::{DeclaredKeep, WorkspaceUse};
 use lanectl_core::domain::event::Event;
 use lanectl_core::domain::guard::{LeaseLoad, Sighting, SightingState, Standing};
 use lanectl_core::domain::health::{GaugeKind, GaugeRecord};
-use lanectl_core::domain::ids::{JobId, KeepId, LeaseId, WorkspaceKey};
+use lanectl_core::domain::history::{JobFilter, LogFilter, RecordLimit};
+use lanectl_core::domain::ids::{JobId, KeepId, LeaseId, OwnerName, WorkspaceKey};
 use lanectl_core::domain::job::{Job, JobState};
 use lanectl_core::domain::lane::Lane;
 use lanectl_core::domain::lease::Lease;
@@ -137,6 +139,76 @@ impl StoreTx for Tx {
 
     fn lease(&self, id: LeaseId) -> Result<Option<Lease>, StoreError> {
         Ok(self.data.leases.get(&id).cloned())
+    }
+
+    fn jobs_since(
+        &self,
+        since: Timestamp,
+        filter: &JobFilter,
+        limit: RecordLimit,
+    ) -> Result<Vec<Job>, StoreError> {
+        let mut jobs: Vec<Job> = self
+            .data
+            .jobs
+            .values()
+            .filter(|job| job.ended_at().is_some_and(|at| at >= since) && filter.admits(job))
+            .cloned()
+            .collect();
+        jobs.sort_by_key(|job| Reverse((job.ended_at(), job.id())));
+        jobs.truncate(limit.get());
+        Ok(jobs)
+    }
+
+    fn last_job_of_owner(&self, name: &OwnerName) -> Result<Option<Job>, StoreError> {
+        Ok(self
+            .data
+            .jobs
+            .values()
+            .filter(|job| job.owner().name() == name)
+            .max_by_key(|job| (job.queued_at(), job.id()))
+            .cloned())
+    }
+
+    fn job_events_since(
+        &self,
+        since: Timestamp,
+        filter: &LogFilter,
+        limit: RecordLimit,
+    ) -> Result<Vec<Event>, StoreError> {
+        let mut events: Vec<(usize, &Event)> = self
+            .data
+            .events
+            .iter()
+            .enumerate()
+            .filter(|(_, event)| event.at() >= since && filter.admits_job_event(event))
+            .collect();
+        events.sort_by_key(|(seq, event)| Reverse((event.at(), *seq)));
+        Ok(events
+            .into_iter()
+            .take(limit.get())
+            .map(|(_, event)| event.clone())
+            .collect())
+    }
+
+    fn watch_events_since(
+        &self,
+        since: Timestamp,
+        filter: &LogFilter,
+        limit: RecordLimit,
+    ) -> Result<Vec<WatchEvent>, StoreError> {
+        let mut events: Vec<(usize, &WatchEvent)> = self
+            .data
+            .watch_events
+            .iter()
+            .enumerate()
+            .filter(|(_, event)| event.at() >= since && filter.admits_watch_event(event))
+            .collect();
+        events.sort_by_key(|(seq, event)| Reverse((event.at(), *seq)));
+        Ok(events
+            .into_iter()
+            .take(limit.get())
+            .map(|(_, event)| event.clone())
+            .collect())
     }
 
     fn put_job(&mut self, job: &Job) -> Result<(), StoreError> {

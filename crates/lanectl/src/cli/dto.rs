@@ -14,6 +14,10 @@
 //!   {"outcome":"status","lanes":[..],"expiring":[..],"waiting":[..],"cleaning":[..],"keeps":[..],"daemon":{"state":"never_ran"},
 //!    "guard":{"mode":"shadow","current":false,"strays":[..],"recently_cleared":[..],"loads":[..]},
 //!    "health":{"current":false,"watched":[{"kind":"disk","path":"/","state":"ok","probe":{"state":"readable"}}]}}
+//!   {"outcome":"history","jobs":[..],"count":2,"oldest_queued_at_micros":0}
+//!   {"outcome":"log","lines":[{"source":"job","at_micros":0,"job":"<uuid>","kind":"job_queued","detail":null},..]}
+//!   {"outcome":"ended","jobs":[..]}   {"outcome":"nothing_to_wait_for","job":{..}}   {"outcome":"unknown"}
+//!   {"outcome":"stopped","reason":{"kind":"timeout"},"live":1}
 //!   {"outcome":"daemon_finished"}
 //!   {"outcome":"daemon_abandoned"}
 //!   {"outcome":"daemon_already_running","state_dir":".."}
@@ -34,6 +38,7 @@
 //!   dto.rs          to_json, and the reasons several results share
 //!   dto/results     run, acquire, release, heartbeat
 //!   dto/report      status, config show
+//!   dto/history     history, log, wait
 //!   dto/clean       clean, and the holds of status
 //!   dto/keep        keep, unkeep, and a keep wherever it is shown
 //!   dto/daemon      daemon, and the daemon's part of status
@@ -56,6 +61,7 @@ mod clean;
 mod daemon;
 mod guard;
 mod health;
+mod history;
 mod keep;
 mod report;
 mod results;
@@ -69,6 +75,7 @@ use serde::Serialize;
 
 use self::clean::CleanDto;
 use self::daemon::DaemonDto;
+use self::history::{HistoryDto, LogDto, WaitDto};
 use self::keep::{KeptDto, UnkeptDto};
 use self::report::{ConfigDto, StatusDto};
 use self::results::{AcquireDto, HeartbeatDto, ReleaseDto, RunDto};
@@ -89,6 +96,9 @@ pub fn to_json(outcome: &CliOutcome) -> Result<Option<String>, serde_json::Error
         CliOutcome::Release(decision) => serde_json::to_string(&ReleaseDto::from(decision)),
         CliOutcome::Heartbeat(decision) => serde_json::to_string(&HeartbeatDto::from(decision)),
         CliOutcome::Status(report) => serde_json::to_string(&StatusDto::from(report)),
+        CliOutcome::History(report) => serde_json::to_string(&HistoryDto::from(report)),
+        CliOutcome::Log(report) => serde_json::to_string(&LogDto::from(report)),
+        CliOutcome::Wait { report, .. } => serde_json::to_string(&WaitDto::from(report)),
         CliOutcome::Daemon(outcome) => serde_json::to_string(&DaemonDto::from(outcome)),
         CliOutcome::Clean(report) | CliOutcome::CleanCancelled { report, .. } => {
             serde_json::to_string(&CleanDto::from(report))

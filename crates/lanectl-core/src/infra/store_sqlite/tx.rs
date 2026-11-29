@@ -3,6 +3,8 @@
 //!
 //! ```text
 //!   live_jobs / active_leases / job / lease ──SELECT──> row ──mapper──> domain value
+//!   jobs_since / last_job_of_owner ──SELECT ... ORDER BY ... LIMIT──> jobs (the ones that ended since a time; the last queued of an owner)
+//!   job_events_since / watch_events_since ──SELECT ... ORDER BY at DESC, seq DESC LIMIT──> events, watch_events ──mapper──> event
 //!   put_job / put_lease ──mapper──> row ──INSERT OR REPLACE──>
 //!   append_event ──mapper──> row ──INSERT──> events
 //!   append_watch_event ──mapper──> row ──INSERT──> watch_events
@@ -28,29 +30,32 @@
 //! - No state tag of a sighting is typed here: every condition on it comes from
 //!   `sighting_row` (see its invariants).
 
+use rusqlite::types::Value;
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Params};
 
 use super::beat_row::{self, BeatRow};
 use super::cleaning_row::{self, CleaningRow};
 use super::codes::{self, RowError, Tag};
-use super::event_row::EventRow;
+use super::event_row::{self, EventRow};
 use super::gauge_row::{self, GaugeRow};
 use super::job_row::{self, JobRow};
 use super::keep_row::{self, KeepRow};
 use super::lease_row::{self, LeaseRow};
 use super::load_row::{self, LoadRow};
 use super::sighting_row::{self, SightingRow};
-use super::watch_row::WatchRow;
+use super::watch_row::{self, WatchRow};
 use crate::app::ports::{SourceError, StoreError, StoreTx};
 use crate::domain::cleanup::{DeclaredKeep, WorkspaceUse};
 use crate::domain::event::Event;
 use crate::domain::guard::{LeaseLoad, Sighting, Standing};
 use crate::domain::health::{GaugeKind, GaugeRecord};
-use crate::domain::ids::{JobId, KeepId, LeaseId, WorkspaceKey};
+use crate::domain::history::{JobFilter, LogFilter, RecordLimit};
+use crate::domain::ids::{JobId, KeepId, LeaseId, OwnerName, WorkspaceKey};
 use crate::domain::job::Job;
 use crate::domain::lease::Lease;
 use crate::domain::owner::ProcessIdentity;
 use crate::domain::queue::Cleaning;
+use crate::domain::time::Timestamp;
 use crate::domain::watch::{DaemonBeat, WatchEvent};
 
 /// `error` as the variant `kind`, unless SQLite reported the database busy.
@@ -67,6 +72,29 @@ const NEWEST_CLEARED_FIRST: &str = "ORDER BY at DESC, began_at DESC, pid DESC, s
 
 fn query(error: rusqlite::Error) -> StoreError {
     classify(error, StoreError::Query)
+}
+
+/// A limit as SQLite reads it.
+fn row_limit(limit: RecordLimit) -> i64 {
+    i64::try_from(limit.get()).unwrap_or(i64::MAX)
+}
+
+/// The condition that holds an event to the kinds `filter` names, as `AND
+/// kind IN (?n, ..)` with the placeholders numbered from `first`, and the
+/// values to bind to them. Nothing when the filter names no kind.
+fn kind_condition(filter: &LogFilter, first: usize) -> (String, Vec<Value>) {
+    if filter.kinds.is_empty() {
+        return (String::new(), Vec::new());
+    }
+    let marks: Vec<String> = (first..first + filter.kinds.len())
+        .map(|n| format!("?{n}"))
+        .collect();
+    let values = filter
+        .kinds
+        .iter()
+        .map(|kind| Value::Text(kind.name().to_owned()))
+        .collect();
+    (format!("AND kind IN ({})", marks.join(", ")), values)
 }
 
 fn corrupt(error: RowError) -> StoreError {
@@ -159,6 +187,109 @@ impl StoreTx for SqliteTx<'_> {
             .optional()
             .map_err(query)?;
         row.map(|row| row.into_lease().map_err(corrupt)).transpose()
+    }
+
+    fn jobs_since(
+        &self,
+        since: Timestamp,
+        filter: &JobFilter,
+        limit: RecordLimit,
+    ) -> Result<Vec<Job>, StoreError> {
+        let owner = filter.owner.as_ref().map(|owner| owner.as_str().to_owned());
+        let workspace = filter
+            .workspace
+            .as_ref()
+            .map(|workspace| workspace.as_str().to_owned());
+        self.jobs(
+            "WHERE status NOT IN ('queued', 'running') AND ended_at >= ?1 \
+             AND (?2 IS NULL OR owner_name = ?2) AND (?3 IS NULL OR workspace = ?3) \
+             ORDER BY ended_at DESC, id DESC LIMIT ?4",
+            rusqlite::params![codes::time(since), owner, workspace, row_limit(limit)],
+        )
+    }
+
+    fn last_job_of_owner(&self, name: &OwnerName) -> Result<Option<Job>, StoreError> {
+        let mut jobs = self.jobs(
+            "WHERE owner_name = ?1 ORDER BY queued_at DESC, id DESC LIMIT 1",
+            [name.as_str()],
+        )?;
+        Ok(jobs.pop())
+    }
+
+    fn job_events_since(
+        &self,
+        since: Timestamp,
+        filter: &LogFilter,
+        limit: RecordLimit,
+    ) -> Result<Vec<Event>, StoreError> {
+        let job = filter.job.map(|job| job.as_uuid().to_string());
+        let (kinds, values) = kind_condition(filter, 4);
+        let sql = format!(
+            "SELECT job_id, at, kind, detail FROM events WHERE at >= ?1 \
+             AND (?2 IS NULL OR job_id = ?2) {kinds} ORDER BY at DESC, seq DESC LIMIT ?3"
+        );
+        let mut params: Vec<Value> = vec![
+            Value::Integer(codes::time(since)),
+            job.map_or(Value::Null, Value::Text),
+            Value::Integer(row_limit(limit)),
+        ];
+        params.extend(values);
+        let mut statement = self.conn.prepare(&sql).map_err(query)?;
+        let rows = statement
+            .query_map(rusqlite::params_from_iter(params), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            })
+            .map_err(query)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(query)?;
+        rows.into_iter()
+            .map(|(job_id, at, kind, detail)| {
+                event_row::read::event(&job_id, at, &kind, detail.as_deref()).map_err(corrupt)
+            })
+            .collect()
+    }
+
+    fn watch_events_since(
+        &self,
+        since: Timestamp,
+        filter: &LogFilter,
+        limit: RecordLimit,
+    ) -> Result<Vec<WatchEvent>, StoreError> {
+        if !filter.includes_watch() {
+            return Ok(Vec::new());
+        }
+        let (kinds, values) = kind_condition(filter, 3);
+        let sql = format!(
+            "SELECT at, kind, detail FROM watch_events WHERE at >= ?1 {kinds} \
+             ORDER BY at DESC, seq DESC LIMIT ?2"
+        );
+        let mut params = vec![
+            Value::Integer(codes::time(since)),
+            Value::Integer(row_limit(limit)),
+        ];
+        params.extend(values);
+        let mut statement = self.conn.prepare(&sql).map_err(query)?;
+        let rows = statement
+            .query_map(rusqlite::params_from_iter(params), |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            })
+            .map_err(query)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(query)?;
+        rows.into_iter()
+            .map(|(at, kind, detail)| {
+                watch_row::read::event_with_detail(at, &kind, detail.as_deref()).map_err(corrupt)
+            })
+            .collect()
     }
 
     fn put_job(&mut self, job: &Job) -> Result<(), StoreError> {

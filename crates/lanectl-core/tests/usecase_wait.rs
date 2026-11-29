@@ -25,6 +25,7 @@ use lanectl_core::app::{RunError, RunReport, WaitEnd, WaiterGone};
 use lanectl_core::domain::ids::LeaseId;
 use lanectl_core::domain::job::{CancelReason, ChildExit, JobState, Signal, WaiterExpiry};
 use lanectl_core::domain::lease::{LeaseEnd, LeaseExpiry};
+use lanectl_core::domain::queue::WaitLimit;
 use uuid::Uuid;
 
 const CHILD: u32 = 4242;
@@ -63,7 +64,7 @@ async fn the_wait_ends_at_its_deadline() {
     let h = Harness::new();
     h.occupy("holder", 3600).await;
     let request = lanectl_core::app::RunRequest {
-        wait_timeout: Some(secs(5)),
+        wait_timeout: Some(WaitLimit::Within(secs(5))),
         ..run_request("cargo", &["build"])
     };
 
@@ -193,7 +194,7 @@ async fn a_deadline_with_a_busy_store_still_ends_the_wait() {
     h.occupy("holder", 3600).await;
     h.store.fail_write(4, Failure::Busy);
     let request = lanectl_core::app::RunRequest {
-        wait_timeout: Some(secs(2)),
+        wait_timeout: Some(WaitLimit::Within(secs(2))),
         ..run_request("cargo", &["build"])
     };
 

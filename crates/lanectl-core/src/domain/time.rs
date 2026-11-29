@@ -40,6 +40,12 @@ impl Timestamp {
         Self(self.0.saturating_add(delta))
     }
 
+    /// This point moved earlier by `span`. At the start of time it stays there.
+    pub fn saturating_sub(self, span: Span) -> Self {
+        let delta = i64::try_from(span.0).unwrap_or(i64::MAX);
+        Self(self.0.saturating_sub(delta))
+    }
+
     /// How long after `earlier` this point is; zero when `earlier` is not
     /// earlier, so a clock that stepped backwards never makes a negative wait.
     pub fn since(self, earlier: Self) -> Span {
@@ -83,6 +89,15 @@ mod tests {
     fn adding_past_the_end_of_time_stays_at_the_end() {
         let t = Timestamp::from_micros(i64::MAX - 1).saturating_add(Span::from_micros(u64::MAX));
         assert_eq!(t.as_micros(), i64::MAX);
+    }
+
+    #[test]
+    fn subtracting_a_span_moves_the_point_earlier_and_stops_at_the_start_of_time() {
+        let t = Timestamp::from_micros(10).saturating_sub(Span::from_micros(4));
+        assert_eq!(t.as_micros(), 6);
+        let start =
+            Timestamp::from_micros(i64::MIN + 1).saturating_sub(Span::from_micros(u64::MAX));
+        assert_eq!(start.as_micros(), i64::MIN);
     }
 
     #[test]

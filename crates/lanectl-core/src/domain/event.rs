@@ -105,6 +105,30 @@ pub enum Event {
 }
 
 impl Event {
+    /// The name of every kind of event, as the record keeps it.
+    pub const KINDS: [&'static str; 7] = [
+        "job_queued",
+        "job_waiting",
+        "lease_granted",
+        "job_finished",
+        "lease_expired",
+        "job_cancelled",
+        "waiter_dropped",
+    ];
+
+    /// The name of this event's kind, one of [`Event::KINDS`].
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::JobQueued { .. } => "job_queued",
+            Self::JobWaiting { .. } => "job_waiting",
+            Self::LeaseGranted { .. } => "lease_granted",
+            Self::JobFinished { .. } => "job_finished",
+            Self::LeaseExpired { .. } => "lease_expired",
+            Self::JobCancelled { .. } => "job_cancelled",
+            Self::WaiterDropped { .. } => "waiter_dropped",
+        }
+    }
+
     /// The job this event is about.
     pub fn job(&self) -> JobId {
         match self {
@@ -175,5 +199,10 @@ mod tests {
         let times: Vec<_> = events.iter().map(Event::at).collect();
         assert_eq!(times, (1..=7).map(at).collect::<Vec<_>>());
         assert!(events.iter().all(|e| e.job() == job));
+        let mut kinds: Vec<_> = events.iter().map(Event::kind).collect();
+        kinds.sort_unstable();
+        let mut named = Event::KINDS.to_vec();
+        named.sort_unstable();
+        assert_eq!(kinds, named, "every kind is named once");
     }
 }

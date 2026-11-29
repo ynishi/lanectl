@@ -28,7 +28,11 @@
 //! `lanectl keep` declared is kept there too: one row per (path, owner), which
 //! a cleaning reads before it looks at a workspace; the keeps of the settings
 //! are not stored. The workspaces lanectl knows, and when each was last used,
-//! are read from the jobs.
+//! are read from the jobs. The record is read back for `history`, `log` and
+//! `wait`: the jobs that ended since a time, the events of jobs and of the
+//! daemon since a time, and the last job of an owner. Which of them to ask for,
+//! and what the answers add up to, is [`crate::domain::history`]'s; the store
+//! only reads the newest ones that match, as many as asked.
 //!
 //! # Invariants
 //!
@@ -64,11 +68,13 @@ use crate::domain::cleanup::{DeclaredKeep, WorkspaceUse};
 use crate::domain::event::Event;
 use crate::domain::guard::{LeaseLoad, Sighting};
 use crate::domain::health::{GaugeKind, GaugeRecord};
-use crate::domain::ids::{JobId, KeepId, LeaseId, WorkspaceKey};
+use crate::domain::history::{JobFilter, LogFilter, RecordLimit};
+use crate::domain::ids::{JobId, KeepId, LeaseId, OwnerName, WorkspaceKey};
 use crate::domain::job::Job;
 use crate::domain::lease::Lease;
 use crate::domain::owner::ProcessIdentity;
 use crate::domain::queue::Cleaning;
+use crate::domain::time::Timestamp;
 use crate::domain::watch::{DaemonBeat, WatchEvent};
 
 /// Why a store operation failed.
@@ -135,6 +141,61 @@ pub trait StoreTx {
     ///
     /// A [`StoreError`] when the read fails.
     fn lease(&self, id: LeaseId) -> Result<Option<Lease>, StoreError>;
+
+    /// The jobs that ended at or after `since`, the one that ended last first,
+    /// at most `limit` of them, among those `filter` admits. A job that has not
+    /// ended is not among them (that is [`live_jobs`](Self::live_jobs)).
+    /// Jobs that ended at one time come the one with the larger id first.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the read fails, or [`StoreError::Corrupt`] when a
+    /// row is not a job.
+    fn jobs_since(
+        &self,
+        since: Timestamp,
+        filter: &JobFilter,
+        limit: RecordLimit,
+    ) -> Result<Vec<Job>, StoreError>;
+
+    /// The last job asked for under `name`, the one queued last, in whatever
+    /// state it is in, or `None` when nothing was ever asked for under it.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the read fails, or [`StoreError::Corrupt`] when a
+    /// row is not a job.
+    fn last_job_of_owner(&self, name: &OwnerName) -> Result<Option<Job>, StoreError>;
+
+    /// The events of jobs that happened at or after `since`, the one appended
+    /// last first, at most `limit` of them, among those `filter` admits.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the read fails, or [`StoreError::Corrupt`] when a
+    /// row is not an event.
+    fn job_events_since(
+        &self,
+        since: Timestamp,
+        filter: &LogFilter,
+        limit: RecordLimit,
+    ) -> Result<Vec<Event>, StoreError>;
+
+    /// The events of the daemon that happened at or after `since`, the one
+    /// appended last first, at most `limit` of them, among those `filter`
+    /// admits. None when `filter` is on one job: the daemon's events are about
+    /// no job ([`LogFilter::includes_watch`]).
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the read fails, or [`StoreError::Corrupt`] when a
+    /// row is not an event.
+    fn watch_events_since(
+        &self,
+        since: Timestamp,
+        filter: &LogFilter,
+        limit: RecordLimit,
+    ) -> Result<Vec<WatchEvent>, StoreError>;
 
     /// Stores `job`, replacing the job of the same id.
     ///

@@ -9,11 +9,11 @@ use lanectl::domain::guard::{
 use lanectl::domain::ids::{
     JobId, LaneName, LeaseId, OwnerName, RecipeName, ResourceClass, WorkspaceKey,
 };
-use lanectl::domain::job::{Job, JobSpec, Priority, Work};
+use lanectl::domain::job::{CancelReason, Job, JobSpec, Priority, Work};
 use lanectl::domain::lane::{Capacity, Lane, LaneKind};
 use lanectl::domain::lease::{ActiveLease, LeaseTerms};
 use lanectl::domain::owner::{Evidence, Owner, ProcessIdentity};
-use lanectl::domain::queue::{Cleaning, GrantDecision, HoldDecision, Queue};
+use lanectl::domain::queue::{Cleaning, GrantDecision, HoldDecision, Queue, ReleaseDecision};
 use lanectl::domain::time::{Span, Timestamp};
 use lanectl::domain::watch::DaemonBeat;
 use uuid::Uuid;
@@ -83,6 +83,28 @@ pub fn granted() -> (Queue, ActiveLease) {
 pub fn waiting_behind(queue: &mut Queue) -> Job {
     let job_id = JobId::new(Uuid::from_u128(3));
     queue.enqueue(spec("beta", "testing"), job_id, at(5)).job
+}
+
+/// The manual job of `alpha` of [`granted`] (queued and granted at second 1),
+/// given back at second `ended` with the word `fine`.
+pub fn released_job(ended: i64) -> Job {
+    let (mut queue, lease) = granted();
+    match queue.release(lease.id(), at(ended), Some("fine".to_owned())) {
+        ReleaseDecision::Released { job, .. } => job,
+        other => panic!("not released: {other:?}"),
+    }
+}
+
+/// The job of `beta` of [`waiting_behind`] (queued at second 5), cancelled at
+/// second `ended` for `reason`.
+pub fn cancelled_job(reason: CancelReason, ended: i64) -> Job {
+    let (mut queue, _) = granted();
+    let job_id = JobId::new(Uuid::from_u128(3));
+    queue
+        .enqueue(spec("beta", "testing"), job_id, at(5))
+        .waiter
+        .cancel(at(ended), reason)
+        .job
 }
 
 /// The hold that process 4242 took of `/work/a` and `/work/a/inner` at second
