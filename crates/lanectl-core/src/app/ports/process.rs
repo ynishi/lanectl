@@ -6,6 +6,8 @@
 //!   identify(pid)      ──> the process with that id     ProcessIdentity | IdentifyError
 //!   observe(identities)──> one OwnerObservation each    (never fails)
 //!   list()             ──> every process of the table   Vec<ProcessSeen> | ListError
+//!   usage()            ──> the same, with each one's    Vec<ProcessUsage> | ListError
+//!                          resident memory
 //!   locate(identities, workspaces)
 //!                      ──> where each one was found     one Whereabouts each (never fails)
 //! ```
@@ -25,6 +27,14 @@
 //!   runs. A process whose command cannot be read is in the listing with
 //!   [`Command::Unreadable`](crate::domain::guard::Command::Unreadable); it is
 //!   not left out. The program in a command is a name, never a path.
+//! - [`ProcessTable::usage`] reads the table the way `list` does (the same
+//!   processes, commands, owners and start times) and adds the resident memory
+//!   of each, which `list` does not read. A process whose memory the table
+//!   would not say is [`Resident::Unreadable`](crate::domain::guard::Resident::Unreadable),
+//!   never a size of zero. It fails when the table cannot be read, and when a
+//!   read of its own kind that the caller gave up on is still running: the
+//!   adapter starts no second one, so a stuck read costs one thread and a
+//!   failed read per round.
 //! - [`ProcessTable::locate`] does not fail either, and it reads a working
 //!   directory once: what it answers is a [`Whereabouts`], from which the
 //!   judging's [`Location`](crate::domain::guard::Location) is derived by
@@ -54,7 +64,7 @@ use std::future::Future;
 use thiserror::Error;
 
 use super::SourceError;
-use crate::domain::guard::{ProcessSeen, Whereabouts};
+use crate::domain::guard::{ProcessSeen, ProcessUsage, Whereabouts};
 use crate::domain::ids::WorkspaceKey;
 use crate::domain::owner::{OwnerObservation, ProcessIdentity};
 
@@ -99,6 +109,17 @@ pub trait ProcessTable: Send + Sync {
     /// Every process of the table, read afresh: its identity, its parent, its
     /// command and whose it is.
     fn list(&self) -> impl Future<Output = Result<Vec<ProcessSeen>, ListError>> + Send;
+
+    /// Every process of the table, read afresh like [`ProcessTable::list`]
+    /// and with how much memory each one holds in RAM. The health check asks
+    /// it once in a round that watches a group of processes.
+    ///
+    /// # Errors
+    ///
+    /// [`ListError::Unreadable`] when the table cannot be read, or when the
+    /// previous read of this kind has not returned yet (so a read that is
+    /// stuck is not stacked on another).
+    fn usage(&self) -> impl Future<Output = Result<Vec<ProcessUsage>, ListError>> + Send;
 
     /// Where each of `processes` was found: its working directory, resolved,
     /// and the innermost of `workspaces` that contains it, or the reason it

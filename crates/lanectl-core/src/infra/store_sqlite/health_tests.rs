@@ -9,8 +9,8 @@ use super::test_fixtures::{Opened, at, first, main_disk, opened, owner_of, raw};
 use super::{gauge_row, watch_row};
 use crate::app::ports::{Store, StoreError};
 use crate::domain::health::{
-    Alarm, Bytes, DiskName, DiskSlot, GaugeId, GaugeRecord, GaugeState, LadderState, Level,
-    ProbeState, ReactionOwner, Reading, SkipReason, Subject, VolumeName,
+    Alarm, Bytes, DiskName, DiskSlot, GaugeId, GaugeRecord, GaugeState, GroupName, LadderState,
+    Level, ProbeState, ReactionOwner, ReadingNote, SelectionMark, SkipReason, Subject, VolumeName,
 };
 use crate::domain::job::{ChildExit, CommandLine, RunOutcome, SpawnFailure, TerminationSignal};
 use crate::domain::time::Span;
@@ -30,6 +30,10 @@ fn data() -> GaugeId {
     GaugeId::Disk(DiskSlot::Named(DiskName::new("data").unwrap()))
 }
 
+fn java() -> GaugeId {
+    GaugeId::Processes(GroupName::new("java").unwrap())
+}
+
 /// What a record of `gauge` is judged for: a disk by a path of its own, the
 /// others by nothing.
 fn subject(gauge: &GaugeId) -> Subject {
@@ -43,6 +47,10 @@ fn subject(gauge: &GaugeId) -> Subject {
         },
         GaugeId::Memory => Subject::Memory,
         GaugeId::Swap => Subject::Swap,
+        GaugeId::Processes(name) => Subject::Processes {
+            name: name.clone(),
+            selection: SelectionMark::from_stored(format!("/mark-of-{name}")),
+        },
     }
 }
 
@@ -174,6 +182,80 @@ async fn two_disks_are_two_records_with_a_path_each() {
         .await
         .unwrap();
     assert_eq!(stored(&store).await, vec![main]);
+    store.driver.shutdown().await.unwrap();
+}
+
+/// The subject column of a group of processes holds the mark of what it picks
+/// out, which comes back as the subject, and a group whose selection changed
+/// is another subject.
+#[tokio::test]
+async fn a_group_of_processes_keeps_the_mark_of_its_selection_as_its_subject() {
+    let store = opened(BUSY).await;
+    let alerting = GaugeState::Alerting {
+        since: at(10),
+        notified_at: at(70),
+    };
+    let group = record(&java(), alerting, ProbeState::Readable);
+    let other = GaugeId::Processes(GroupName::new("other").unwrap());
+    let apart = record(
+        &other,
+        GaugeState::Normal,
+        ProbeState::Failing { since: at(20) },
+    );
+    put(&store, vec![apart.clone(), group.clone()]).await;
+    assert_eq!(stored(&store).await, vec![group.clone(), apart]);
+    let column: String = raw(&store.db())
+        .query_row(
+            "SELECT subject FROM gauge_states WHERE gauge = 'processes:java'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(column, "/mark-of-java");
+    // Another selection is another subject, so the stored record is not kept
+    // for it.
+    let changed = Subject::Processes {
+        name: GroupName::new("java").unwrap(),
+        selection: SelectionMark::from_stored("another".into()),
+    };
+    assert_ne!(group.subject, changed);
+    store.driver.shutdown().await.unwrap();
+}
+
+/// A row of a group with no mark, and a row of memory with a text, do not
+/// map.
+#[tokio::test]
+async fn a_row_of_a_group_without_a_mark_or_of_memory_with_one_is_corrupt() {
+    let store = opened(BUSY).await;
+    put(
+        &store,
+        vec![
+            record(&java(), GaugeState::Normal, ProbeState::Readable),
+            record(&GaugeId::Memory, GaugeState::Normal, ProbeState::Readable),
+        ],
+    )
+    .await;
+    let db = store.db();
+    raw(&db)
+        .execute(
+            "UPDATE gauge_states SET subject = NULL WHERE gauge = 'processes:java'",
+            [],
+        )
+        .unwrap();
+    assert!(store.handle.read(|tx| tx.gauge_states()).await.is_err());
+    raw(&db)
+        .execute(
+            "UPDATE gauge_states SET subject = '/mark-of-java' WHERE gauge = 'processes:java'",
+            [],
+        )
+        .unwrap();
+    raw(&db)
+        .execute(
+            "UPDATE gauge_states SET subject = 'text' WHERE gauge = 'memory'",
+            [],
+        )
+        .unwrap();
+    assert!(store.handle.read(|tx| tx.gauge_states()).await.is_err());
     store.driver.shutdown().await.unwrap();
 }
 
@@ -537,12 +619,18 @@ fn critical(gauge: GaugeId) -> Alarm {
 /// reading and of how a command ended, for the first level and for the
 /// critical one, and for a disk that was added.
 fn health_events() -> Vec<WatchEvent> {
-    let disk = Reading::DiskFree {
+    let disk = ReadingNote::DiskFree {
         volume: volume("/System/Volumes/Data"),
         free: Bytes::new(9 * 1024 * 1024 * 1024),
     };
-    let memory = Reading::MemoryAvailable(Bytes::new(1_500_000_000));
-    let swap = Reading::SwapUsed(Bytes::new(u64::MAX));
+    let memory = ReadingNote::MemoryAvailable(Bytes::new(1_500_000_000));
+    let swap = ReadingNote::SwapUsed(Bytes::new(u64::MAX));
+    let group = ReadingNote::ProcessMemory {
+        group: GroupName::new("java").unwrap(),
+        resident: Bytes::new(3 * 1024 * 1024 * 1024),
+        count: 4,
+        unread: 1,
+    };
     let ran = |outcome| WatchEvent::ReactionRan {
         at: at(40),
         owner: owner_of(main_disk()),
@@ -591,6 +679,17 @@ fn health_events() -> Vec<WatchEvent> {
             at: at(16),
             alarm: first(data()),
             reading: disk,
+        },
+        WatchEvent::GaugeAlert {
+            at: at(17),
+            alarm: first(java()),
+            reading: group.clone(),
+            repeat: false,
+        },
+        WatchEvent::GaugeRecovered {
+            at: at(18),
+            alarm: critical(java()),
+            reading: group,
         },
         WatchEvent::ProbeFailing {
             at: at(20),
@@ -727,7 +826,7 @@ async fn each_kind_of_health_event_is_stored_under_its_own_name() {
 #[tokio::test]
 async fn the_details_of_the_events_of_the_first_level_are_the_text_they_always_were() {
     let store = opened(BUSY).await;
-    let disk = Reading::DiskFree {
+    let disk = ReadingNote::DiskFree {
         volume: volume("/"),
         free: Bytes::new(7),
     };
@@ -749,13 +848,13 @@ async fn the_details_of_the_events_of_the_first_level_are_the_text_they_always_w
             WatchEvent::GaugeAlert {
                 at: at(2),
                 alarm: first(GaugeId::Memory),
-                reading: Reading::MemoryAvailable(Bytes::new(8)),
+                reading: ReadingNote::MemoryAvailable(Bytes::new(8)),
                 repeat: true,
             },
             WatchEvent::GaugeRecovered {
                 at: at(3),
                 alarm: first(GaugeId::Swap),
-                reading: Reading::SwapUsed(Bytes::new(9)),
+                reading: ReadingNote::SwapUsed(Bytes::new(9)),
             },
             WatchEvent::ProbeFailing {
                 at: at(4),
@@ -804,10 +903,85 @@ async fn the_details_of_the_events_of_the_first_level_are_the_text_they_always_w
     store.driver.shutdown().await.unwrap();
 }
 
+/// The note of a group of processes is stored as the document of the design,
+/// and an old reading of memory (with the bytes only) still reads.
+#[tokio::test]
+async fn the_note_of_a_group_is_stored_with_its_name_count_and_unread_and_reads_back() {
+    let store = opened(BUSY).await;
+    let note = ReadingNote::ProcessMemory {
+        group: GroupName::new("java").unwrap(),
+        resident: Bytes::new(1234),
+        count: 3,
+        unread: 2,
+    };
+    append(
+        &store,
+        vec![
+            WatchEvent::GaugeAlert {
+                at: at(1),
+                alarm: critical(java()),
+                reading: note.clone(),
+                repeat: false,
+            },
+            WatchEvent::GaugeRecovered {
+                at: at(2),
+                alarm: first(java()),
+                reading: note,
+            },
+        ],
+    )
+    .await;
+    let details: Vec<String> = stored_rows(&store.db())
+        .into_iter()
+        .map(|(_, detail)| detail.unwrap())
+        .collect();
+    assert_eq!(
+        details,
+        [
+            r#"{"resource":"processes:java","level":"critical","reading":{"kind":"process_memory","group":"java","bytes":1234,"count":3,"unread":2},"repeat":false}"#,
+            r#"{"resource":"processes:java","reading":{"kind":"process_memory","group":"java","bytes":1234,"count":3,"unread":2}}"#,
+        ]
+    );
+    store.driver.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_detail_of_memory_written_with_the_bytes_only_still_reads() {
+    let alert = watch_row::read::event_with_detail(
+        at(1).as_micros(),
+        "gauge_alert",
+        Some(r#"{"resource":"memory","reading":{"kind":"memory_available","bytes":8},"repeat":true}"#),
+    )
+    .unwrap();
+    assert_eq!(
+        alert,
+        WatchEvent::GaugeAlert {
+            at: at(1),
+            alarm: first(GaugeId::Memory),
+            reading: ReadingNote::MemoryAvailable(Bytes::new(8)),
+            repeat: true,
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_detail_of_a_group_with_a_name_no_group_has_is_refused_when_it_is_read() {
+    for name in ["", "a b", "a:b"] {
+        let detail = format!(
+            r#"{{"resource":"processes:java","reading":{{"kind":"process_memory","group":"{name}","bytes":1,"count":1,"unread":0}}}}"#
+        );
+        assert!(
+            watch_row::read::event_with_detail(at(1).as_micros(), "gauge_recovered", Some(&detail))
+                .is_err(),
+            "{name:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn the_details_name_the_added_disk_and_the_critical_level_only_when_there_are_such() {
     let store = opened(BUSY).await;
-    let disk = Reading::DiskFree {
+    let disk = ReadingNote::DiskFree {
         volume: volume("/"),
         free: Bytes::new(7),
     };

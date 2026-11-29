@@ -6,7 +6,7 @@
 //!   read:  SELECT ──GaugeRow::from_row, LevelRow::from_row──> GaugeRow + its LevelRows ──into_record──> GaugeRecord
 //!
 //!   gauge_states   gauge            probe              probe_since    read_at                   subject
-//!                  GaugeId::name()  readable           NULL           NULL until a read worked  disk: the path, else NULL
+//!                  GaugeId::name()  readable           NULL           NULL until a read worked  disk: the path, group: the mark, else NULL
 //!                                   failing            began
 //!                                   failing_reported   began
 //!
@@ -26,8 +26,10 @@
 //! - Every combination of the states of the two levels may be stored and read
 //!   back, so no check refuses a pair ([`LadderState`] holds them all). A
 //!   level that is short was read, so it has a `read_at`.
-//! - The subject is the disk's alone ([`Subject::from_stored`] says so for a
-//!   name and a path).
+//! - The subject column is the disk's path and the mark of what a group of
+//!   processes picks out, and nothing else's ([`Subject::stored`] says what is
+//!   written and [`Subject::from_stored`] says so for a name and a text). The
+//!   mark is text that is only compared; the column has no `CHECK` on it.
 //! - The names of the things are [`GaugeId::name`] and the names of the levels
 //!   are [`Level::name`]; the tags of the states and of the probe states are
 //!   constants here. The `CHECK`s of the migration are SQL and cannot share
@@ -161,10 +163,7 @@ impl GaugeRow {
             ProbeState::Failing { since } => (FAILING, Some(time(since))),
             ProbeState::FailingReported { since } => (FAILING_REPORTED, Some(time(since))),
         };
-        let subject = match &record.subject {
-            Subject::Disk { path, .. } => Some(path.clone()),
-            Subject::Memory | Subject::Swap => None,
-        };
+        let subject = record.subject.stored().map(str::to_owned);
         let gauge = record.id().name();
         let levels = record
             .ladder

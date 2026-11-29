@@ -26,14 +26,19 @@
 //!   `cleanup.max_hold`, `cleanup.keep`, `cleanup.roots`, `cleanup.work_budget`,
 //!   `cleanup.targets`, `cleanup.sweep_budget`, `cleanup.sweeps`,
 //!   `health.repeat_after`, `health.schedule`, `health.env.<VARIABLE>` and, for each resource with
-//!   a rule, `health.<disk|memory|swap>.<field>` (see [`key`](super::key)).
+//!   a rule, `health.<disk|memory|swap>.<field>`, and for each group of
+//!   processes `health.processes.<name>.<field>` (see [`key`](super::key)).
+//! - The limits of memory are an [`ConfigValue::Amount`]: `15%` or `12GiB`.
+//!   The limits of the other rules are a [`ConfigValue::Size`]. The `match` of
+//!   a group is a [`ConfigValue::Processes`]; `older_than` and `larger_than`
+//!   are listed only when a layer wrote them.
 
 use std::path::PathBuf;
 
 use super::Layer;
 use crate::domain::cleanup::{ArtifactRule, CleanMode, CleanTool, OutputClock, Sweep, TargetRule};
 use crate::domain::guard::{GuardMode, ProcessPattern, StopScope};
-use crate::domain::health::{Bytes, Conditioned, DiskReaction, Schedule};
+use crate::domain::health::{Amount, Bytes, Conditioned, DiskReaction, Schedule};
 use crate::domain::ids::ResourceClass;
 use crate::domain::job::{CommandLine, Priority};
 use crate::domain::lane::{Capacity, LaneKind};
@@ -65,6 +70,9 @@ pub enum ConfigValue {
     Processes(Vec<ProcessPattern>),
     /// An amount of data, such as a limit of a health rule.
     Size(Bytes),
+    /// A limit that is a size or a share of the total, such as the limits of
+    /// the memory rule.
+    Amount(Amount),
     /// An absolute path.
     Path(PathBuf),
     /// Absolute paths, in the order written.

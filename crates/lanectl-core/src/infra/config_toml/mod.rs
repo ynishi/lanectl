@@ -184,10 +184,31 @@
 //! path = "/Volumes/data"
 //! below = "50GiB"
 //! recover_above = "55GiB"
+//!
+//! # The limits of memory may be shares of the total instead of sizes ("15%": a whole number from 0
+//! # to 100 and a percent sign), all of one unit in the rule. No other limit takes a share.
+//! # [health.memory]
+//! # below = "15%"
+//! # recover_above = "20%"
+//!
+//! # The resident memory of the processes that `match`, summed, watched under the name
+//! # `processes:java`. The name follows the rule of a disk's. A `match` entry takes `program`,
+//! # `any_arg` and `no_arg` and nothing else; `older_than` (seconds, longer than zero) and
+//! # `larger_than` (a size, above zero) are optional and leave out the young and the small
+//! # processes. A group alerts with commands only, and may have a `critical` table as swap does.
+//! [health.processes.java]
+//! match = [{ program = ["java"] }]
+//! above = "16GiB"
+//! recover_below = "14GiB"
+//! on_alert = [{ do = "command", argv = ["notify-send", "java is large"] }]
 //! ```
 //!
 //! Each key is the dotted key `config show` prints: `lanes.local.capacity.build`
 //! is `capacity.build` of `[lanes.local]`.
+//!
+//! A limit that could never be passed on the way back is refused naming its key: the `recover_below`
+//! of swap or of a group at nothing, and a `recover_above` at 100% (or the largest size). A rule
+//! whose limits are a size and a share, or whose levels are not of one unit, is refused too.
 //!
 //! A size is a whole number of bytes, or a whole number with the unit `KiB`,
 //! `MiB`, `GiB` or `TiB` (1 KiB is 1024 bytes). `on_alert` lists what an alert

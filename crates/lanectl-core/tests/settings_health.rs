@@ -100,8 +100,8 @@ fn disk() -> PartialDisk {
 
 fn memory() -> PartialMemory {
     PartialMemory {
-        below: Some(gib(2)),
-        recover_above: Some(gib(3)),
+        below: Some(gib(2).into()),
+        recover_above: Some(gib(3).into()),
         ..PartialMemory::default()
     }
 }
@@ -381,7 +381,7 @@ fn a_leaving_limit_on_the_wrong_side_is_refused_naming_the_leaving_key() {
 
     let memory_low = from_file(health(|h| {
         h.memory = Some(PartialMemory {
-            recover_above: Some(gib(1)),
+            recover_above: Some(gib(1).into()),
             ..memory()
         });
     }))
@@ -588,8 +588,8 @@ hold = 0
     assert_eq!(
         layer.health.memory,
         Some(PartialMemory {
-            below: Some(Bytes::new(512 * 1024 * 1024)),
-            recover_above: Some(gib(1)),
+            below: Some(Bytes::new(512 * 1024 * 1024).into()),
+            recover_above: Some(gib(1).into()),
             hold: None,
             on_alert: Some(vec![Conditioned::always(command("vm_stat", &[]))]),
             critical: None,
@@ -635,7 +635,7 @@ async fn sizes_may_be_bytes_or_a_number_with_a_unit() {
         let layer = read_file(&text).await.unwrap();
         assert_eq!(
             layer.health.memory.unwrap().below,
-            Some(Bytes::new(bytes)),
+            Some(Bytes::new(bytes).into()),
             "{written}"
         );
     }

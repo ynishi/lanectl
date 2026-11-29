@@ -6,7 +6,8 @@ use std::path::PathBuf;
 use lanectl::app::settings::ConfigValue;
 use lanectl::app::{ConfigLine, HealthStatus, WatchedStatus};
 use lanectl::domain::health::{
-    Bytes, Conditioned, DiskReaction, DiskSlot, GaugeView, Level, ProbeView, Subject,
+    Amount, Bytes, Conditioned, DiskReaction, DiskSlot, GaugeView, GroupName, Level, Percent,
+    ProbeView, SelectionMark, Subject,
 };
 use lanectl::domain::job::CommandLine;
 use lanectl::domain::time::Timestamp;
@@ -112,6 +113,63 @@ fn each_watched_resource_has_a_line_of_its_own_in_words() {
          \x20 memory: short since 1970-01-01T00:01:40Z (not yet reported)\n\
          \x20 swap: short since 1970-01-01T00:01:40Z (alerting)\n"
     );
+}
+
+fn group(name: &str) -> Subject {
+    Subject::Processes {
+        name: GroupName::new(name).unwrap(),
+        selection: SelectionMark::from_stored("a mark nobody reads".into()),
+    }
+}
+
+#[test]
+fn a_group_of_processes_has_a_line_and_a_json_entry_by_its_name() {
+    let outcome = watching(
+        true,
+        vec![
+            other(group("java"), GaugeView::Ok, ProbeView::Readable),
+            other(
+                group("old-daemons"),
+                GaugeView::Short {
+                    level: Level::Warning,
+                    since: at(100),
+                    reported: true,
+                },
+                ProbeView::Readable,
+            ),
+        ],
+    );
+    assert_eq!(
+        health_lines(&outcome),
+        "health:\n\
+         \x20 processes:java: ok\n\
+         \x20 processes:old-daemons: short since 1970-01-01T00:01:40Z (alerting)\n"
+    );
+    let health = json_of(&outcome)["health"].clone();
+    let watched = health["watched"].as_array().unwrap();
+    assert_eq!(watched[0]["kind"], "processes");
+    assert_eq!(watched[0]["name"], "processes:java");
+    assert_eq!(watched[0]["state"], "ok");
+    assert!(watched[0].get("path").is_none(), "{watched:?}");
+    assert_eq!(watched[1]["name"], "processes:old-daemons");
+    assert_eq!(watched[1]["state"], "alerting");
+}
+
+#[test]
+fn memory_limits_are_shown_as_sizes_or_shares_in_config_show() {
+    let share = Amount::Share(Percent::new(15).unwrap());
+    let size = Amount::Size(Bytes::new(2 << 30));
+    let outcome = CliOutcome::ConfigShow(vec![
+        line("health.memory.below", ConfigValue::Amount(share)),
+        line("health.memory.recover_above", ConfigValue::Amount(size)),
+    ]);
+    assert_eq!(
+        stdout_text(&outcome),
+        "health.memory.below = 15%\nhealth.memory.recover_above = 2GiB\n"
+    );
+    let settings = json_of(&outcome)["settings"].clone();
+    assert_eq!(settings[0]["value"], json!("15%"));
+    assert_eq!(settings[1]["value"], json!("2GiB"));
 }
 
 #[test]

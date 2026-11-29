@@ -2,7 +2,7 @@
 //!
 //! ```text
 //!   disk_free(path)       ──> Reading::DiskFree { volume, free }   the volume that holds `path`
-//!   memory_available()    ──> Reading::MemoryAvailable(bytes)
+//!   memory_available()    ──> Reading::MemoryAvailable { available, total }   the total is never zero
 //!   swap_used()           ──> Reading::SwapUsed(bytes)
 //!        each: Err(ProbeError) when the machine would not say
 //!   same_volume(workspace, volume) ──> VolumeAnswer { Same | Other | Unknown }
@@ -81,7 +81,8 @@ pub trait Probe: Send + Sync {
     /// [`ProbeError::Disk`] when no volume holds `path`, or the read fails.
     fn disk_free(&self, path: &Path) -> impl Future<Output = Result<Reading, ProbeError>> + Send;
 
-    /// The memory available to programs.
+    /// The memory available to programs, and all the memory there is (a limit
+    /// may be a share of it). A machine that reports no total is an error.
     ///
     /// # Errors
     ///

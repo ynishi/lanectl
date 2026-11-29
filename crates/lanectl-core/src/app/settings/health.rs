@@ -6,8 +6,12 @@
 //!   [health.disk]    path below recover_above hold on_alert      ──> Watched::Disk (slot Main)
 //!   [health.disk.critical]  below recover_above hold? on_alert   ──> its second level
 //!   [health.disks.<name>]   the fields of [health.disk]          ──> Watched::Disk (slot Named), one for each name
-//!   [health.memory]       below recover_above hold on_alert      ──> Watched::Memory   (and [health.memory.critical])
+//!   [health.memory]       below recover_above hold on_alert      ──> Watched::Memory   (and [health.memory.critical]);
+//!                                                                    the limits are sizes or shares ("15%"), all of one unit
 //!   [health.swap]         above recover_below hold on_alert      ──> Watched::Swap     (and [health.swap.critical])
+//!   [health.processes.<name>]   match older_than? larger_than? above recover_below hold on_alert
+//!                                                                ──> Watched::Processes, one for each name
+//!                                                                    (and [health.processes.<name>.critical])
 //!   [health.env]     NAME = "value" ...                          ──> HealthSettings::env
 //!   [[health.schedule]] name every when? timeout run            ──> Schedule (HealthSettings::schedules)
 //!
@@ -39,6 +43,14 @@
 //!   ([`key::health_rule`](super::key::health_rule)) from the thing, the level and the
 //!   field, and the words of them are the domain's names ([`GaugeId::name`],
 //!   [`Level::name`]).
+//! - The limits of one rule are all of one unit, sizes or shares, and only
+//!   memory may be given in shares. A mix, a limit that could never be passed
+//!   (a leave of zero for a rule that is short above, a leave of 100% or of the
+//!   largest size for one that is short below), and a group with no pattern are refused
+//!   naming the key, the first two by the domain's say-so ([`InvalidLadder`]).
+//!   A group of processes is watched under `processes:<name>`; its `older_than`
+//!   and `larger_than` must be longer and larger than zero when written, and
+//!   its `match` has at least one pattern.
 //! - A disk is watched under a name: `disk` for `[health.disk]`, and
 //!   `disk:<name>` for each `[health.disks.<name>]`. Two disks that name the
 //!   same path (as text) are refused, naming the key of the later one: two
@@ -73,11 +85,12 @@ use super::key::{
     health_rule, health_schedule_field,
 };
 use super::layered::{Stack, add, invalid};
-use super::partial::{PartialDisk, PartialLevel};
+use super::partial::{PartialDisk, PartialLevel, PartialProcesses};
 use super::{ConfigValue, Layer, PartialHealth, SettingEntry, SettingsError, Sourced};
 use crate::domain::health::{
-    Alarm, Conditioned, DiskName, DiskReaction, DiskSlot, Doing, GaugeId, InvalidLadder,
-    InvalidSchedule, Level, Limit, LimitSide, ReactionKey, Schedule, StepSpec, Watched,
+    Alarm, Amount, Bytes, Conditioned, DiskName, DiskReaction, DiskSlot, Doing, GaugeId, GroupName,
+    InvalidLadder, InvalidSchedule, Level, Limit, LimitSide, ProcessGroup, ReactionKey, Schedule,
+    Selection, StepSpec, Watched,
 };
 use crate::domain::ids::EnvName;
 use crate::domain::job::CommandLine;
@@ -139,8 +152,8 @@ impl HealthSettings {
     }
 
     /// Everything that is watched, in the order of the names: the disks, the
-    /// main one first, then memory, then swap. Empty when no rule was
-    /// written.
+    /// main one first, then memory, then swap, then the groups of processes
+    /// by name. Empty when no rule was written.
     pub fn watches(&self) -> Vec<Watched> {
         self.watched.clone()
     }
@@ -157,33 +170,48 @@ fn required<T>(picked: Sourced<Option<T>>, key: &str) -> Result<Sourced<T>, Sett
     }
 }
 
+/// What a layer wrote of one level of a rule, when it wrote the table of it.
+type WrittenLevel<'a, R, A> = dyn Fn(&PartialHealth, Level) -> Option<PartialLevel<R, A>> + 'a;
+
+/// The constructor of a watch whose alert runs commands, over limits of the
+/// amount type `A`.
+type MakeWatch<'a, A> = dyn Fn(
+        StepSpec<CommandLine, A>,
+        Option<StepSpec<CommandLine, A>>,
+        Span,
+    ) -> Result<Watched, InvalidLadder>
+    + 'a;
+
 /// Where one level of a rule is in a layer's [`PartialHealth`], and what its
 /// values are called.
-struct LevelSource<'a, R> {
+struct LevelSource<'a, R, A> {
     /// What is watched.
     gauge: &'a GaugeId,
     /// Which level.
     level: Level,
     /// What a layer wrote of a level, when it wrote the table of it.
-    written: &'a dyn Fn(&PartialHealth, Level) -> Option<PartialLevel<R>>,
+    written: &'a WrittenLevel<'a, R, A>,
     /// The holding time when no layer writes one, and the layer it came from
     /// (the first level's hold, with its own origin, for a later level).
     default_hold: Sourced<Span>,
     /// How the reactions are listed in `config show`.
     listed: fn(Vec<Conditioned<R>>) -> ConfigValue,
+    /// How a limit is listed in `config show`.
+    shown: fn(A) -> ConfigValue,
 }
 
 /// The key of a field of a level.
-fn key_of<R>(source: &LevelSource<'_, R>, field: RuleField) -> String {
+fn key_of<R, A>(source: &LevelSource<'_, R, A>, field: RuleField) -> String {
     health_rule(source.gauge, Some(source.level), field)
 }
 
-/// One level of a rule, picked across the layers, and listed.
-fn merge_level<R: Doing + Clone>(
+/// One level of a rule, picked across the layers, and listed. `A` is what the
+/// rule's limits are written in: [`Bytes`], or [`Amount`] for memory.
+fn merge_level<R: Doing + Clone, A: Copy>(
     stack: &Stack<'_>,
     entries: &mut Vec<SettingEntry>,
-    source: &LevelSource<'_, R>,
-) -> Result<(StepSpec<R>, Sourced<Span>), SettingsError> {
+    source: &LevelSource<'_, R, A>,
+) -> Result<(StepSpec<R, A>, Sourced<Span>), SettingsError> {
     let written = |p: &super::PartialSettings| (source.written)(&p.health, source.level);
     let enter_key = key_of(source, RuleField::Enter);
     let leave_key = key_of(source, RuleField::Leave);
@@ -208,18 +236,8 @@ fn merge_level<R: Doing + Clone>(
         level: source.level,
     };
     check_reactions(&alarm, &reactions.value)?;
-    add(
-        entries,
-        enter_key,
-        ConfigValue::Size(enter.value),
-        enter.layer,
-    );
-    add(
-        entries,
-        leave_key,
-        ConfigValue::Size(leave.value),
-        leave.layer,
-    );
+    add(entries, enter_key, (source.shown)(enter.value), enter.layer);
+    add(entries, leave_key, (source.shown)(leave.value), leave.layer);
     add(
         entries,
         key_of(source, RuleField::Hold),
@@ -260,7 +278,7 @@ fn disk_level(
     h: &PartialHealth,
     slot: &DiskSlot,
     level: Level,
-) -> Option<PartialLevel<DiskReaction>> {
+) -> Option<PartialLevel<DiskReaction, Bytes>> {
     let table = disk_table(h, slot)?;
     match level {
         Level::Warning => Some(PartialLevel {
@@ -281,7 +299,7 @@ fn disk_table<'a>(h: &'a PartialHealth, slot: &DiskSlot) -> Option<&'a PartialDi
     }
 }
 
-fn memory_level(h: &PartialHealth, level: Level) -> Option<PartialLevel<CommandLine>> {
+fn memory_level(h: &PartialHealth, level: Level) -> Option<PartialLevel<CommandLine, Amount>> {
     let table = h.memory.as_ref()?;
     match level {
         Level::Warning => Some(PartialLevel {
@@ -294,8 +312,26 @@ fn memory_level(h: &PartialHealth, level: Level) -> Option<PartialLevel<CommandL
     }
 }
 
-fn swap_level(h: &PartialHealth, level: Level) -> Option<PartialLevel<CommandLine>> {
+fn swap_level(h: &PartialHealth, level: Level) -> Option<PartialLevel<CommandLine, Bytes>> {
     let table = h.swap.as_ref()?;
+    match level {
+        Level::Warning => Some(PartialLevel {
+            enter: table.above,
+            leave: table.recover_below,
+            hold: table.hold,
+            on_alert: table.on_alert.clone(),
+        }),
+        Level::Critical => table.critical.clone(),
+    }
+}
+
+/// The levels of the group `name` as one layer wrote them.
+fn processes_level(
+    h: &PartialHealth,
+    name: &GroupName,
+    level: Level,
+) -> Option<PartialLevel<CommandLine, Bytes>> {
+    let table = h.processes.get(name)?;
     match level {
         Level::Warning => Some(PartialLevel {
             enter: table.above,
@@ -347,6 +383,7 @@ fn merge_disk(
             layer: Layer::Default,
         },
         listed: ConfigValue::Reactions,
+        shown: ConfigValue::Size,
     };
     let (warning, warning_hold) = merge_level(stack, entries, &level_of(Level::Warning))?;
     let critical = if stack
@@ -440,32 +477,29 @@ fn merge_env(stack: &Stack<'_>, entries: &mut Vec<SettingEntry>) -> BTreeMap<Env
     env
 }
 
-/// The constructor of a watch of memory or of swap.
-type MakeCommandsWatch = fn(
-    StepSpec<CommandLine>,
-    Option<StepSpec<CommandLine>>,
-    Span,
-) -> Result<Watched, InvalidLadder>;
-
-/// The rule of memory or of swap, which are made alike and differ in the
-/// fields of the table they are read from.
-fn merge_commands(
+/// The rule of a watch whose alert runs commands (memory, swap, a group of
+/// processes), which are made alike and differ in the fields of the table they
+/// are read from, in what their limits are written in (`A`) and in how the
+/// watch is made (`make`).
+fn merge_commands<A: Copy>(
     stack: &Stack<'_>,
     entries: &mut Vec<SettingEntry>,
     gauge: &GaugeId,
     repeat_after: Span,
-    written: fn(&PartialHealth, Level) -> Option<PartialLevel<CommandLine>>,
-    make: MakeCommandsWatch,
+    written: &WrittenLevel<'_, CommandLine, A>,
+    shown: fn(A) -> ConfigValue,
+    make: &MakeWatch<'_, A>,
 ) -> Result<Watched, SettingsError> {
     let level_of = |level: Level| LevelSource {
         gauge,
         level,
-        written: &written,
+        written,
         default_hold: Sourced {
             value: Span::from_secs(DEFAULT_HOLD_SECS),
             layer: Layer::Default,
         },
         listed: ConfigValue::Commands,
+        shown,
     };
     let (warning, warning_hold) = merge_level(stack, entries, &level_of(Level::Warning))?;
     let critical = if stack
@@ -547,6 +581,92 @@ fn written_disks(stack: &Stack<'_>) -> Vec<DiskSlot> {
         .collect()
 }
 
+/// The groups of processes that are written, in the order of their names.
+fn written_groups(stack: &Stack<'_>) -> Vec<GroupName> {
+    let names: BTreeSet<GroupName> = stack
+        .partials()
+        .flat_map(|p| p.health.processes.keys().cloned())
+        .collect();
+    names.into_iter().collect()
+}
+
+/// What a layer wrote of the group `name`, if it wrote its table.
+fn processes_table<'a>(h: &'a PartialHealth, name: &GroupName) -> Option<&'a PartialProcesses> {
+    h.processes.get(name)
+}
+
+/// The rule of one group of processes: which processes it counts (`match`,
+/// `older_than`, `larger_than`), and the limits, hold and alerts of the
+/// resident memory they hold.
+fn merge_processes(
+    stack: &Stack<'_>,
+    entries: &mut Vec<SettingEntry>,
+    name: &GroupName,
+    repeat_after: Span,
+) -> Result<Watched, SettingsError> {
+    let gauge = GaugeId::Processes(name.clone());
+    let key = |field| health_rule(&gauge, None, field);
+    let match_key = key(RuleField::Match);
+    let patterns = required(
+        stack.pick_opt(None, |p| {
+            processes_table(&p.health, name).and_then(|table| table.patterns.clone())
+        }),
+        &match_key,
+    )?;
+    let older_than = stack.pick_opt(None, |p| {
+        processes_table(&p.health, name).and_then(|table| table.older_than)
+    });
+    if older_than.value == Some(Span::from_micros(0)) {
+        return Err(invalid(
+            key(RuleField::OlderThan),
+            "a length of time must be longer than zero",
+        ));
+    }
+    let larger_than = stack.pick_opt(None, |p| {
+        processes_table(&p.health, name).and_then(|table| table.larger_than)
+    });
+    if larger_than.value == Some(Bytes::new(0)) {
+        return Err(invalid(
+            key(RuleField::LargerThan),
+            "a size must be larger than zero",
+        ));
+    }
+    let selection = Selection::new(patterns.value.clone(), older_than.value, larger_than.value)
+        .map_err(|error| invalid(match_key.clone(), error.to_string()))?;
+    add(
+        entries,
+        match_key,
+        ConfigValue::Processes(patterns.value),
+        patterns.layer,
+    );
+    if let Some(span) = older_than.value {
+        add(
+            entries,
+            key(RuleField::OlderThan),
+            ConfigValue::Span(span),
+            older_than.layer,
+        );
+    }
+    if let Some(size) = larger_than.value {
+        add(
+            entries,
+            key(RuleField::LargerThan),
+            ConfigValue::Size(size),
+            larger_than.layer,
+        );
+    }
+    let group = ProcessGroup::new(name.clone(), selection);
+    merge_commands(
+        stack,
+        entries,
+        &gauge,
+        repeat_after,
+        &|h, level| processes_level(h, name, level),
+        ConfigValue::Size,
+        &|warning, critical, repeat| Watched::processes(group.clone(), warning, critical, repeat),
+    )
+}
+
 /// Puts the health keys of the layers together.
 pub(super) fn merge_health(
     stack: &Stack<'_>,
@@ -595,8 +715,9 @@ pub(super) fn merge_health(
             entries,
             &GaugeId::Memory,
             repeat.value,
-            memory_level,
-            Watched::memory,
+            &memory_level,
+            ConfigValue::Amount,
+            &Watched::memory,
         )?);
     }
     if written(|h| h.swap.is_some()) {
@@ -605,9 +726,13 @@ pub(super) fn merge_health(
             entries,
             &GaugeId::Swap,
             repeat.value,
-            swap_level,
-            Watched::swap,
+            &swap_level,
+            ConfigValue::Size,
+            &Watched::swap,
         )?);
+    }
+    for name in written_groups(stack) {
+        watched.push(merge_processes(stack, entries, &name, repeat.value)?);
     }
     Ok(HealthSettings {
         repeat_after: repeat.value,

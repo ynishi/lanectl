@@ -391,11 +391,18 @@ pub fn health_schedule_step(index: usize, step: usize) -> String {
     )
 }
 
-/// A field of the rule of one resource, under `health.<disk|memory|swap>`.
+/// A field of the rule of one resource, under `health.<disk|memory|swap>` or
+/// `health.processes.<name>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuleField {
     /// The path whose volume is watched (the disk only).
     Path,
+    /// The patterns that name the processes of a group (a group only).
+    Match,
+    /// A process counts only when it has run longer than this (a group only).
+    OlderThan,
+    /// A process counts only when it holds more than this (a group only).
+    LargerThan,
     /// The limit a reading must pass to be short.
     Enter,
     /// The limit a reading must pass to be recovered.
@@ -409,10 +416,14 @@ pub enum RuleField {
 impl RuleField {
     /// The field's name for `kind`. The limits are named for the way their
     /// resource is short: `below` and `recover_above` for what runs out (disk,
-    /// memory), `above` and `recover_below` for what fills (swap).
+    /// memory), `above` and `recover_below` for what fills (swap, a group of
+    /// processes).
     pub const fn name(self, kind: GaugeKind) -> &'static str {
         match (self, kind.direction()) {
             (Self::Path, _) => "path",
+            (Self::Match, _) => "match",
+            (Self::OlderThan, _) => "older_than",
+            (Self::LargerThan, _) => "larger_than",
             (Self::Hold, _) => "hold",
             (Self::OnAlert, _) => "on_alert",
             (Self::Enter, Direction::Below) => "below",
@@ -425,12 +436,14 @@ impl RuleField {
 
 /// The key of the table of one level of the rule of a watched thing: the
 /// table of `gauge` itself for the first level (`health.disk`,
-/// `health.disks.data`, `health.memory`, `health.swap`), and a table inside it
-/// named by the level (`health.disk.critical`) for a level after the first.
-/// `None` is the first level.
+/// `health.disks.data`, `health.memory`, `health.swap`,
+/// `health.processes.java`), and a table inside it named by the level
+/// (`health.disk.critical`) for a level after the first. `None` is the first
+/// level.
 pub fn health_table(gauge: &GaugeId, level: Option<Level>) -> String {
     let table = match gauge {
         GaugeId::Disk(DiskSlot::Named(name)) => health_disk_written(name),
+        GaugeId::Processes(name) => health_group_written(name),
         GaugeId::Disk(DiskSlot::Main) | GaugeId::Memory | GaugeId::Swap => {
             format!("health.{}", gauge.kind().name())
         }
@@ -448,6 +461,12 @@ pub const HEALTH_DISKS: &str = "health.disks";
 /// as `health.disks.data`; also for a name that no disk can have.
 pub fn health_disk_written(raw: impl Display) -> String {
     format!("{HEALTH_DISKS}.{raw}")
+}
+
+/// The key of the table of a group of processes by the name as it was written,
+/// such as `health.processes.java`; also for a name that no group can have.
+pub fn health_group_written(raw: impl Display) -> String {
+    format!("health.{}.{raw}", GaugeKind::ProcessMemory.name())
 }
 
 /// The key of one environment variable of the commands of an alert.
@@ -580,10 +599,14 @@ pub fn recipe_env(name: impl Display, variable: impl Display) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::health::DiskName;
+    use crate::domain::health::{DiskName, GroupName};
 
     fn data() -> GaugeId {
         GaugeId::Disk(DiskSlot::Named(DiskName::new("data").unwrap()))
+    }
+
+    fn java() -> GaugeId {
+        GaugeId::Processes(GroupName::new("java").unwrap())
     }
 
     #[test]
@@ -619,6 +642,48 @@ mod tests {
             ),
             (&GaugeId::Swap, None, RuleField::Enter, "health.swap.above"),
             (
+                &java(),
+                None,
+                RuleField::Match,
+                "health.processes.java.match",
+            ),
+            (
+                &java(),
+                None,
+                RuleField::OlderThan,
+                "health.processes.java.older_than",
+            ),
+            (
+                &java(),
+                None,
+                RuleField::LargerThan,
+                "health.processes.java.larger_than",
+            ),
+            (
+                &java(),
+                None,
+                RuleField::Enter,
+                "health.processes.java.above",
+            ),
+            (
+                &java(),
+                None,
+                RuleField::Leave,
+                "health.processes.java.recover_below",
+            ),
+            (
+                &java(),
+                Some(Level::Critical),
+                RuleField::Enter,
+                "health.processes.java.critical.above",
+            ),
+            (
+                &java(),
+                Some(Level::Critical),
+                RuleField::OnAlert,
+                "health.processes.java.critical.on_alert",
+            ),
+            (
                 &GaugeId::Swap,
                 Some(Level::Critical),
                 RuleField::Leave,
@@ -652,6 +717,11 @@ mod tests {
         assert_eq!(
             health_table(&GaugeId::Memory, Some(Level::Critical)),
             format!("health.memory.{}", Level::Critical.name())
+        );
+        assert_eq!(health_table(&java(), None), "health.processes.java");
+        assert_eq!(
+            health_table(&java(), Some(Level::Critical)),
+            "health.processes.java.critical"
         );
         assert_eq!(health_disk_written("a:b"), "health.disks.a:b");
         assert!(health_table(&data(), None).starts_with(HEALTH_DISKS));

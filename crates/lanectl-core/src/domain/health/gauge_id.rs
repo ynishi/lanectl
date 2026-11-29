@@ -6,6 +6,7 @@
 //!   GaugeId::Disk(DiskSlot::Named(data))     "disk:data"     a disk added as `[health.disks.data]`
 //!   GaugeId::Memory                          "memory"
 //!   GaugeId::Swap                            "swap"
+//!   GaugeId::Processes(java)                 "processes:java"   a group of processes, `[health.processes.java]`
 //!
 //!   Level::Warning < Level::Critical         "warning" "critical"
 //!   Alarm { gauge, level }                   "disk"   "disk critical"   "disk:data critical"
@@ -20,12 +21,15 @@
 //!   disks could be added (`disk`, `memory`, `swap`) are spelt as they were.
 //! - [`GaugeId::kind`] is the one function that says which resource a name is
 //!   about. Nothing else matches on the variants to find it out.
-//! - The name of an added disk is one or more of ASCII letters, digits, `-` and
-//!   `_`, checked by [`DiskName::new`] alone. So no disk can be named like
-//!   another kind, nor an added disk like the main one; a space cannot make
-//!   `disk a critical` read as two things (`Alarm::name` joins the gauge and the
-//!   level with a space); and a `.` cannot make a settings key such as
-//!   `health.disks.a.b.path` ambiguous.
+//! - The name of an added disk and the name of a group of processes are one or
+//!   more of ASCII letters, digits, `-` and `_`, checked by one function
+//!   (`check_name`) whose fault names no kind: [`DiskName::new`] and
+//!   [`GroupName::new`] each put their own words to it. So no disk can be named
+//!   like another kind, nor an added disk like the main one, and a group's name
+//!   is never `processes` alone; a space cannot make `disk a critical` read as
+//!   two things (`Alarm::name` joins the gauge and the level with a space); and
+//!   a `.` cannot make a settings key such as `health.disks.a.b.path`
+//!   ambiguous.
 //! - The levels are ordered, and the names of the levels are in one table,
 //!   [`Level::ALL`]; [`Level::name`] and [`Level::from_name`] read it. The
 //!   first level is left out when a name is made of a gauge and a level
@@ -35,13 +39,39 @@
 //!
 //! # Errors
 //!
-//! [`InvalidDiskName`] for a disk name that is empty or holds a character it
-//! must not; [`InvalidGaugeName`] for a text that names no gauge;
+//! [`InvalidDiskName`] and [`InvalidGroupName`] for a name that is empty or
+//! holds a character it must not; [`InvalidGaugeName`] for a text that names
+//! no gauge;
 //! [`InvalidAlarmFields`] for stored fields that name no alarm.
 
 use thiserror::Error;
 
 use super::kind::GaugeKind;
+
+/// What is wrong with a name that is made of ASCII letters, digits, `-` and
+/// `_`. It names no kind: the type that asked says what the name is of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NameFault {
+    /// The text was empty.
+    Empty,
+    /// The first character that is not allowed.
+    BadChar(char),
+}
+
+/// The one check of the name of a disk or a group: not empty, and ASCII
+/// letters, digits, `-` and `_` only.
+fn check_name(raw: &str) -> Result<(), NameFault> {
+    if raw.is_empty() {
+        return Err(NameFault::Empty);
+    }
+    match raw
+        .chars()
+        .find(|c| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))
+    {
+        Some(found) => Err(NameFault::BadChar(found)),
+        None => Ok(()),
+    }
+}
 
 /// Why a text is not the name of an added disk.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -74,16 +104,11 @@ impl DiskName {
     /// not an ASCII letter, a digit, `-` or `_`.
     pub fn new(raw: impl Into<String>) -> Result<Self, InvalidDiskName> {
         let raw = raw.into();
-        if raw.is_empty() {
-            return Err(InvalidDiskName::Empty);
+        match check_name(&raw) {
+            Ok(()) => Ok(Self(raw)),
+            Err(NameFault::Empty) => Err(InvalidDiskName::Empty),
+            Err(NameFault::BadChar(found)) => Err(InvalidDiskName::BadChar { found }),
         }
-        if let Some(found) = raw
-            .chars()
-            .find(|c| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))
-        {
-            return Err(InvalidDiskName::BadChar { found });
-        }
-        Ok(Self(raw))
     }
 
     /// The name as text.
@@ -93,6 +118,58 @@ impl DiskName {
 }
 
 impl std::fmt::Display for DiskName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Why a text is not the name of a group of processes.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum InvalidGroupName {
+    /// The text was empty.
+    #[error(
+        "a process group name must not be empty; it is made of ASCII letters, digits, `-` and `_`"
+    )]
+    Empty,
+    /// The text held a character that is not an ASCII letter, a digit, `-` or
+    /// `_`.
+    #[error(
+        "a process group name must not contain {found:?}; it is made of ASCII letters, digits, `-` and `_`"
+    )]
+    BadChar {
+        /// The first character that is not allowed.
+        found: char,
+    },
+}
+
+/// The name of a group of processes, such as `java` for
+/// `[health.processes.java]`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct GroupName(String);
+
+impl GroupName {
+    /// Checks `raw` and wraps it.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidGroupName`] when `raw` is empty or holds a character that is
+    /// not an ASCII letter, a digit, `-` or `_`.
+    pub fn new(raw: impl Into<String>) -> Result<Self, InvalidGroupName> {
+        let raw = raw.into();
+        match check_name(&raw) {
+            Ok(()) => Ok(Self(raw)),
+            Err(NameFault::Empty) => Err(InvalidGroupName::Empty),
+            Err(NameFault::BadChar(found)) => Err(InvalidGroupName::BadChar { found }),
+        }
+    }
+
+    /// The name as text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for GroupName {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
     }
@@ -117,6 +194,9 @@ pub enum InvalidGaugeName {
     /// The text is `disk:` and a name that no disk can have.
     #[error("not a disk name")]
     BadDiskName(#[source] InvalidDiskName),
+    /// The text is `processes:` and a name that no group can have.
+    #[error("not a process group name")]
+    BadGroupName(#[source] InvalidGroupName),
 }
 
 /// What a health check watches, by name: the one thing a record, an event, a
@@ -129,6 +209,8 @@ pub enum GaugeId {
     Memory,
     /// The swap in use.
     Swap,
+    /// The resident memory of one group of processes.
+    Processes(GroupName),
 }
 
 impl GaugeId {
@@ -138,16 +220,18 @@ impl GaugeId {
             Self::Disk(_) => GaugeKind::DiskFree,
             Self::Memory => GaugeKind::MemoryAvailable,
             Self::Swap => GaugeKind::SwapUsed,
+            Self::Processes(_) => GaugeKind::ProcessMemory,
         }
     }
 
     /// The name, as the settings, the store and the output spell it: the
-    /// resource's name, and for an added disk `:` and its name.
+    /// resource's name, and for an added disk or a group `:` and its name.
     pub fn name(&self) -> String {
         match self {
             Self::Disk(DiskSlot::Named(name)) => {
                 format!("{}:{name}", self.kind().name())
             }
+            Self::Processes(name) => format!("{}:{name}", self.kind().name()),
             Self::Disk(DiskSlot::Main) | Self::Memory | Self::Swap => self.kind().name().to_owned(),
         }
     }
@@ -167,11 +251,23 @@ impl GaugeId {
                 .map(|name| Self::Disk(DiskSlot::Named(name)))
                 .map_err(InvalidGaugeName::BadDiskName);
         }
+        let processes = GaugeKind::ProcessMemory.name();
+        if let Some(name) = text
+            .strip_prefix(processes)
+            .and_then(|rest| rest.strip_prefix(':'))
+        {
+            return GroupName::new(name)
+                .map(Self::Processes)
+                .map_err(InvalidGaugeName::BadGroupName);
+        }
         match GaugeKind::from_name(text) {
             Some(GaugeKind::DiskFree) => Ok(Self::Disk(DiskSlot::Main)),
             Some(GaugeKind::MemoryAvailable) => Ok(Self::Memory),
             Some(GaugeKind::SwapUsed) => Ok(Self::Swap),
-            None => Err(InvalidGaugeName::Unknown(text.to_owned())),
+            // A group is always named: the kind's name alone names no gauge.
+            Some(GaugeKind::ProcessMemory) | None => {
+                Err(InvalidGaugeName::Unknown(text.to_owned()))
+            }
         }
     }
 }
@@ -286,6 +382,66 @@ mod tests {
         GaugeId::Disk(DiskSlot::Named(DiskName::new(text).unwrap()))
     }
 
+    fn group(text: &str) -> GaugeId {
+        GaugeId::Processes(GroupName::new(text).unwrap())
+    }
+
+    #[test]
+    fn a_group_name_follows_the_rule_of_a_disk_name_and_says_its_own_words() {
+        for good in ["java", "Old-daemons", "x_y", "9"] {
+            assert_eq!(GroupName::new(good).unwrap().as_str(), good);
+            assert!(DiskName::new(good).is_ok(), "{good}");
+        }
+        assert_eq!(GroupName::new(""), Err(InvalidGroupName::Empty));
+        for (bad, found) in [
+            ("a:b", ':'),
+            ("a/b", '/'),
+            ("a b", ' '),
+            ("x.y", '.'),
+            ("日本", '日'),
+        ] {
+            assert_eq!(
+                GroupName::new(bad),
+                Err(InvalidGroupName::BadChar { found }),
+                "{bad:?}"
+            );
+            assert_eq!(
+                DiskName::new(bad),
+                Err(InvalidDiskName::BadChar { found }),
+                "the same check for a disk: {bad:?}"
+            );
+        }
+        let message = GroupName::new("a b").unwrap_err().to_string();
+        assert!(message.starts_with("a process group name"), "{message}");
+        assert!(
+            message.contains("letters, digits, `-` and `_`"),
+            "{message}"
+        );
+        let disk = DiskName::new("a b").unwrap_err().to_string();
+        assert!(disk.starts_with("a disk name"), "{disk}");
+    }
+
+    #[test]
+    fn a_group_is_never_named_by_the_kind_alone_or_with_nothing_after_it() {
+        assert_eq!(
+            GaugeId::from_name("processes"),
+            Err(InvalidGaugeName::Unknown("processes".into()))
+        );
+        assert_eq!(
+            GaugeId::from_name("processes:"),
+            Err(InvalidGaugeName::BadGroupName(InvalidGroupName::Empty))
+        );
+        assert_eq!(
+            GaugeId::from_name("processes:a/b"),
+            Err(InvalidGaugeName::BadGroupName(InvalidGroupName::BadChar {
+                found: '/'
+            }))
+        );
+        assert!(GaugeId::from_name("processes:a:b").is_err());
+        assert!(GaugeId::from_name("processes ").is_err());
+        assert_eq!(GaugeId::from_name("processes:java"), Ok(group("java")));
+    }
+
     #[test]
     fn a_disk_name_is_ascii_letters_digits_dash_and_underscore_only() {
         for good in ["data", "Data-2", "x_y", "9"] {
@@ -325,6 +481,12 @@ mod tests {
             (named("data"), "disk:data", GaugeKind::DiskFree),
             (GaugeId::Memory, "memory", GaugeKind::MemoryAvailable),
             (GaugeId::Swap, "swap", GaugeKind::SwapUsed),
+            (group("java"), "processes:java", GaugeKind::ProcessMemory),
+            (
+                group("old-daemons"),
+                "processes:old-daemons",
+                GaugeKind::ProcessMemory,
+            ),
         ];
         for (id, name, kind) in cases {
             assert_eq!(id.name(), name);
@@ -368,12 +530,25 @@ mod tests {
             GaugeId::Swap,
             named("b"),
             GaugeId::Memory,
+            group("b"),
             named("a"),
+            group("a"),
             GaugeId::Disk(DiskSlot::Main),
         ];
         ids.sort();
         let names: Vec<String> = ids.iter().map(GaugeId::name).collect();
-        assert_eq!(names, ["disk", "disk:a", "disk:b", "memory", "swap"]);
+        assert_eq!(
+            names,
+            [
+                "disk",
+                "disk:a",
+                "disk:b",
+                "memory",
+                "swap",
+                "processes:a",
+                "processes:b"
+            ]
+        );
     }
 
     #[test]

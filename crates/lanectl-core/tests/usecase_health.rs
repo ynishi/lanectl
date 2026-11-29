@@ -81,8 +81,8 @@ fn disk(hold: u64, commands: Vec<CommandLine>) -> PartialDisk {
 /// A memory rule: short below 2 GiB, recovered above 3 GiB.
 fn memory(hold: u64, commands: Vec<CommandLine>) -> PartialMemory {
     PartialMemory {
-        below: Some(gib(2)),
-        recover_above: Some(gib(3)),
+        below: Some(gib(2).into()),
+        recover_above: Some(gib(3).into()),
         hold: Some(secs(hold)),
         on_alert: Some(commands.into_iter().map(Conditioned::always).collect()),
         critical: None,
@@ -133,6 +133,7 @@ fn gauge_id(kind: GaugeKind) -> GaugeId {
         GaugeKind::DiskFree => GaugeId::Disk(DiskSlot::Main),
         GaugeKind::MemoryAvailable => GaugeId::Memory,
         GaugeKind::SwapUsed => GaugeId::Swap,
+        GaugeKind::ProcessMemory => panic!("a group of processes is named, not picked by kind"),
     }
 }
 
@@ -158,7 +159,7 @@ fn alert(kind: GaugeKind, reading: Reading, when: u64, repeat: bool) -> WatchEve
     WatchEvent::GaugeAlert {
         at: at(when),
         alarm: alarm(kind),
-        reading,
+        reading: reading.note(),
         repeat,
     }
 }
@@ -378,7 +379,7 @@ async fn the_recovery_is_recorded_once_and_between_the_limits_nothing_changes() 
         WatchEvent::GaugeRecovered {
             at: at(20),
             alarm: alarm(GaugeKind::DiskFree),
-            reading: disk_reading(gib(13)),
+            reading: disk_reading(gib(13)).note(),
         }
     );
     assert_eq!(gauge(&h, GaugeKind::DiskFree), GaugeState::Normal);

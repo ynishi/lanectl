@@ -58,6 +58,26 @@ and this project adheres to
   a `level` for a critical one; `log` says `disk critical` and `disk:data`. A
   critical limit that is not past the rule's own is refused naming its key. A
   file with neither reads and behaves as before.
+- Two more things the health check can measure. The limits of `[health.memory]`
+  (and its `critical` table) may be written as a share of the total memory
+  (`below = "15%"`, `recover_above = "20%"`: a whole number from 0 to 100 and a
+  percent sign), all of one unit in a rule; a share is compared exactly, and
+  only memory takes one. `[health.processes.<name>]` watches the resident
+  memory of the processes that its `match` (a list of tables with `program`,
+  `any_arg` and `no_arg`, as for a recipe's patterns but without `lead` and
+  `script`) names, summed, under the name `processes:<name>`, with `above`,
+  `recover_below`, `hold`, `on_alert` commands and a `critical` table as swap
+  has. `older_than` (seconds) and `larger_than` (a size) leave out the young
+  and the small processes, so "an old build daemon that holds over 1 GiB" is
+  one group; a process whose memory could not be read is not summed and is
+  counted apart in the event. The process table is read once in a round that
+  watches a group, and not at all otherwise. `status`, `status --json` (`kind`
+  `processes`), `log` and `config show` show a group by its name; a changed
+  `match`, `older_than` or `larger_than` starts the group's state again, with
+  no recovery recorded. One thing that used to load now does not: a rule whose
+  limit could never be passed (a `recover_below` of swap or of a process group
+  at 0, a `recover_above` of memory at 100%, a `recover_above` at the largest size) is refused
+  naming the key, where it used to run as a rule that never recovers. Every other settings file reads and behaves as before.
 - `lanectl clean`: removes the build output of workspaces nobody uses, holding
   each workspace in the queue while it works. It only lists what it would
   remove until `cleanup.mode = "on"`.

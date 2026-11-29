@@ -3,17 +3,21 @@
 //!
 //! ```text
 //!   Limits { enter, leave }        short when past `enter`, recovered when past `leave`
-//!                                  (the same side as `enter` is short, `leave` is further out)
+//!                                  (the same side as `enter` is short, `leave` is further out);
+//!                                  each an Amount: a size (12 GiB) or a share of the total (15%)
 //!   Step<R>  { limits, hold, reactions }          one level
 //!   Ladder<R> { warning: Step, critical: Option<Step>, repeat_after }
-//!   Watched::Disk   { slot, path, ladder: Ladder<DiskReaction> }
-//!   Watched::Memory { ladder: Ladder<CommandLine> }
-//!   Watched::Swap   { ladder: Ladder<CommandLine> }
+//!   Watched::Disk      { slot, path, ladder: Ladder<DiskReaction> }
+//!   Watched::Memory    { ladder: Ladder<CommandLine> }
+//!   Watched::Swap      { ladder: Ladder<CommandLine> }
+//!   Watched::Processes { group: ProcessGroup, ladder: Ladder<CommandLine> }
 //!
 //!   Watched::step(Level) ──> StepRef { alarm, limits, hold, repeat_after, reactions }   one level, borrowed
+//!   StepRef::judge(&Reading) ──> Option<Standing>   Short | Between | Recovered; None: not this gauge's reading
 //!
 //!   disk, memory      warning: enter = 30 GiB  leave = 32 GiB       critical: enter = 10 GiB  leave = 12 GiB
-//!   swap              warning: enter =  8 GiB  leave =  6 GiB       critical: enter = 16 GiB  leave = 12 GiB
+//!   memory (shares)   warning: enter = 15%     leave = 20%          critical: enter =  5%     leave =  8%
+//!   swap, processes   warning: enter =  8 GiB  leave =  6 GiB       critical: enter = 16 GiB  leave = 12 GiB
 //! ```
 //!
 //! # Invariants
@@ -25,7 +29,23 @@
 //!   over and over.
 //! - "Past" a limit is strictly past it. A reading exactly at the entering
 //!   limit is not short, and one exactly at the leaving limit has not
-//!   recovered.
+//!   recovered. A share is compared exactly, not rounded
+//!   ([`Measured::cmp_limit`]), so this holds for a share as well.
+//! - The limits of a rule are all of one unit, all sizes or all shares: a
+//!   level's own two ([`Limits::new`], [`InvalidLimits::MixedUnits`]) and the
+//!   two levels' ([`Ladder::new`], [`InvalidLadder::MixedUnits`]). Only memory
+//!   can be given in shares: the other constructors take sizes, so a share
+//!   cannot be passed to them.
+//! - A limit that could never be passed on the way back is refused
+//!   ([`InvalidLimits::NeverRecovers`]): a level that is short above its
+//!   entering limit cannot leave at zero, one that is short below it cannot
+//!   leave at the whole (100%, or the largest size). A level that can never be
+//!   short is allowed: it watches without alerting.
+//! - A reading meets a level in [`StepRef::judge`] and nowhere else. It asks
+//!   whether the reading is of this gauge (the same kind and, for a group, the
+//!   same name), takes the value in the unit of the limits and compares it
+//!   with them ([`Limits::standing`]); the answer is [`Standing`], or `None`
+//!   for a reading that is not this gauge's, which changes no state.
 //! - The critical level lies past the warning level: its entering limit is
 //!   strictly further into the short side than the warning one, and its
 //!   leaving limit is not further into the healthy side than the warning one
@@ -46,15 +66,20 @@
 //! # Errors
 //!
 //! [`InvalidLimits`] names which way the two limits of a level are the wrong
-//! way round; [`InvalidLadder`] says that, or which way the critical level
-//! must be set against the warning level.
+//! way round, that they are not of one unit, or that they could never move;
+//! [`InvalidLadder`] says that, or that the levels are not of one unit, or
+//! which way the critical level must be set against the warning level.
+
+use core::cmp::Ordering;
 
 use thiserror::Error;
 
+use super::amount::{Amount, Measured};
 use super::bytes::Bytes;
 use super::gauge_id::{Alarm, DiskSlot, GaugeId, Level};
 use super::kind::Direction;
 use super::order::{DiskReaction, ReactionOrder, ReactionWhat};
+use super::process_group::ProcessGroup;
 use super::reading::Reading;
 use super::subject::Subject;
 use super::terms::{Conditioned, Doing, ReactionKey};
@@ -71,9 +96,9 @@ pub enum InvalidLimits {
     )]
     LeaveBelowEnter {
         /// The entering limit.
-        enter: Bytes,
+        enter: Amount,
         /// The leaving limit.
-        leave: Bytes,
+        leave: Amount,
     },
     /// A resource that is short above its entering limit has a leaving limit
     /// above it.
@@ -82,9 +107,32 @@ pub enum InvalidLimits {
     )]
     LeaveAboveEnter {
         /// The entering limit.
-        enter: Bytes,
+        enter: Amount,
         /// The leaving limit.
-        leave: Bytes,
+        leave: Amount,
+    },
+    /// One limit is a size and the other a share.
+    #[error(
+        "the entering limit ({enter}) and the leaving limit ({leave}) must both be sizes or both be shares"
+    )]
+    MixedUnits {
+        /// The entering limit.
+        enter: Amount,
+        /// The leaving limit.
+        leave: Amount,
+    },
+    /// The leaving limit can never be passed: a level that is short above its
+    /// entering limit that leaves at nothing, or one that is short below it
+    /// that leaves at the whole (100%, or the largest size).
+    #[error(
+        "the leaving limit ({leave}) can never be passed, so the shortage would never end; it must be {}",
+        .direction.reachable_leave()
+    )]
+    NeverRecovers {
+        /// Which way short is.
+        direction: Direction,
+        /// The leaving limit.
+        leave: Amount,
     },
 }
 
@@ -97,10 +145,21 @@ pub enum LimitSide {
     Leave,
 }
 
+impl LimitSide {
+    /// The side as a message says it.
+    const fn word(self) -> &'static str {
+        match self {
+            Self::Enter => "entering",
+            Self::Leave => "leaving",
+        }
+    }
+}
+
 /// Why the levels of a rule were refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum InvalidLadder {
-    /// The two limits of one level are the wrong way round.
+    /// The two limits of one level are the wrong way round, or not of one
+    /// unit, or could never move.
     #[error("the {} level: {source}", .level.name())]
     Step {
         /// The level.
@@ -109,6 +168,18 @@ pub enum InvalidLadder {
         #[source]
         source: InvalidLimits,
     },
+    /// A limit of the critical level is not of the unit of the warning level's.
+    #[error(
+        "the {} level's {} limit is not counted in the unit of the warning level's; the limits of a rule are all sizes or all shares",
+        .level.name(),
+        .side.word()
+    )]
+    MixedUnits {
+        /// The level whose limit is of another unit.
+        level: Level,
+        /// Which of its limits.
+        side: LimitSide,
+    },
     /// The critical level does not start strictly past the warning level.
     #[error(
         "the critical entering limit ({critical}) must be {} the warning one ({warning})",
@@ -116,9 +187,9 @@ pub enum InvalidLadder {
     )]
     CriticalEnter {
         /// The entering limit of the warning level.
-        warning: Bytes,
+        warning: Amount,
         /// The entering limit of the critical level.
-        critical: Bytes,
+        critical: Amount,
         /// Which way short is.
         direction: Direction,
     },
@@ -130,9 +201,9 @@ pub enum InvalidLadder {
     )]
     CriticalLeave {
         /// The leaving limit of the warning level.
-        warning: Bytes,
+        warning: Amount,
         /// The leaving limit of the critical level.
-        critical: Bytes,
+        critical: Amount,
         /// Which way short is.
         direction: Direction,
     },
@@ -143,9 +214,25 @@ impl InvalidLadder {
     /// settings point at.
     pub const fn at(&self) -> (Level, LimitSide) {
         match self {
-            Self::Step { level, .. } => (*level, LimitSide::Leave),
+            Self::Step { level, source } => (*level, source.side()),
+            Self::MixedUnits { level, side } => (*level, *side),
             Self::CriticalEnter { .. } => (Level::Critical, LimitSide::Enter),
             Self::CriticalLeave { .. } => (Level::Critical, LimitSide::Leave),
+        }
+    }
+}
+
+impl InvalidLimits {
+    /// The limit of the level the refusal is about, which is where the
+    /// settings point at. A pair that is not of one unit, or is the wrong way
+    /// round, is pointed at by its leaving limit, the one that is set against
+    /// the other.
+    pub const fn side(&self) -> LimitSide {
+        match self {
+            Self::LeaveBelowEnter { .. }
+            | Self::LeaveAboveEnter { .. }
+            | Self::MixedUnits { .. }
+            | Self::NeverRecovers { .. } => LimitSide::Leave,
         }
     }
 }
@@ -168,14 +255,34 @@ impl Direction {
             Self::Above => "at least",
         }
     }
+
+    /// Where a leaving limit that can be passed lies, in a message.
+    const fn reachable_leave(self) -> &'static str {
+        match self {
+            Self::Below => "below 100% (or the largest size)",
+            Self::Above => "above zero",
+        }
+    }
+}
+
+/// Where a reading stands against the two limits of a level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    /// Past the entering limit.
+    Short,
+    /// Not past the entering limit and not past the leaving limit: at either,
+    /// or between them.
+    Between,
+    /// Past the leaving limit.
+    Recovered,
 }
 
 /// The two limits of a resource: where a shortage starts and where it ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     direction: Direction,
-    enter: Bytes,
-    leave: Bytes,
+    enter: Amount,
+    leave: Amount,
 }
 
 impl Limits {
@@ -183,65 +290,101 @@ impl Limits {
     ///
     /// # Errors
     ///
-    /// [`InvalidLimits`] when `leave` is not on the healthy side of `enter`,
-    /// or at it.
+    /// [`InvalidLimits`] when the two are not of one unit, when `leave` is not
+    /// on the healthy side of `enter` or at it, or when a limit could never be
+    /// passed on the way back: a leave of zero for a level short above, a
+    /// leave of 100% or of the largest size for a level short below.
     pub(super) fn new(
         direction: Direction,
-        enter: Bytes,
-        leave: Bytes,
+        enter: Amount,
+        leave: Amount,
     ) -> Result<Self, InvalidLimits> {
-        match direction {
-            Direction::Below if leave < enter => {
-                Err(InvalidLimits::LeaveBelowEnter { enter, leave })
+        let Some(order) = enter.cmp_same(&leave) else {
+            return Err(InvalidLimits::MixedUnits { enter, leave });
+        };
+        match (direction, order) {
+            (Direction::Below, Ordering::Greater) => {
+                return Err(InvalidLimits::LeaveBelowEnter { enter, leave });
             }
-            Direction::Above if leave > enter => {
-                Err(InvalidLimits::LeaveAboveEnter { enter, leave })
+            (Direction::Above, Ordering::Less) => {
+                return Err(InvalidLimits::LeaveAboveEnter { enter, leave });
             }
-            Direction::Below | Direction::Above => Ok(Self {
-                direction,
-                enter,
-                leave,
-            }),
+            _ => {}
         }
+        match direction {
+            Direction::Above if leave.is_zero() => {
+                return Err(InvalidLimits::NeverRecovers { direction, leave });
+            }
+            Direction::Below if leave.is_whole() => {
+                return Err(InvalidLimits::NeverRecovers { direction, leave });
+            }
+            Direction::Below | Direction::Above => {}
+        }
+        Ok(Self {
+            direction,
+            enter,
+            leave,
+        })
     }
 
     /// The limit a reading must pass to be short.
-    pub const fn enter(&self) -> Bytes {
+    pub const fn enter(&self) -> Amount {
         self.enter
     }
 
     /// The limit a reading must pass to be recovered.
-    pub const fn leave(&self) -> Bytes {
+    pub const fn leave(&self) -> Amount {
         self.leave
     }
 
-    /// Whether `amount` is past the entering limit.
-    pub fn is_short(&self, amount: Bytes) -> bool {
-        match self.direction {
-            Direction::Below => amount < self.enter,
-            Direction::Above => amount > self.enter,
-        }
+    /// What the limits are counted in.
+    pub const fn unit(&self) -> super::amount::Unit {
+        self.enter.unit()
     }
 
-    /// Whether `amount` is past the leaving limit.
-    pub fn has_recovered(&self, amount: Bytes) -> bool {
-        match self.direction {
-            Direction::Below => amount > self.leave,
-            Direction::Above => amount < self.leave,
-        }
+    /// Where `measured` stands against the limits, strictly: exactly at a
+    /// limit is not past it. `None` when `measured` is not in the unit of the
+    /// limits, which the one caller ([`StepRef::judge`]) never lets happen
+    /// (a test build stops there).
+    pub(super) fn standing(&self, measured: Measured) -> Option<Standing> {
+        debug_assert_eq!(
+            measured.unit(),
+            self.unit(),
+            "a reading was taken in another unit than the limits"
+        );
+        let against_enter = measured.cmp_limit(&self.enter)?;
+        let against_leave = measured.cmp_limit(&self.leave)?;
+        let (short, recovered) = match self.direction {
+            Direction::Below => (
+                against_enter == Ordering::Less,
+                against_leave == Ordering::Greater,
+            ),
+            Direction::Above => (
+                against_enter == Ordering::Greater,
+                against_leave == Ordering::Less,
+            ),
+        };
+        Some(if short {
+            Standing::Short
+        } else if recovered {
+            Standing::Recovered
+        } else {
+            Standing::Between
+        })
     }
 }
 
 /// One level of a rule as the settings write it: the limits without a
 /// direction, the time a shortage must last, and what to do. It is what a
 /// [`Watched`] constructor takes, so no caller outside the domain says which
-/// way the limits go.
+/// way the limits go. The amount is [`Bytes`] unless a constructor takes
+/// shares as well.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StepSpec<R> {
+pub struct StepSpec<R, A = Bytes> {
     /// The limit a reading must pass to be short.
-    pub enter: Bytes,
+    pub enter: A,
     /// The limit a reading must pass to be recovered.
-    pub leave: Bytes,
+    pub leave: A,
     /// How long a shortage must last before it is reported. Zero reports it at
     /// the first reading that is short.
     pub hold: Span,
@@ -258,9 +401,12 @@ pub struct Step<R> {
 }
 
 impl<R> Step<R> {
-    fn new(direction: Direction, spec: StepSpec<R>) -> Result<Self, InvalidLimits> {
+    fn new<A: Into<Amount>>(
+        direction: Direction,
+        spec: StepSpec<R, A>,
+    ) -> Result<Self, InvalidLimits> {
         Ok(Self {
-            limits: Limits::new(direction, spec.enter, spec.leave)?,
+            limits: Limits::new(direction, spec.enter.into(), spec.leave.into())?,
             hold: spec.hold,
             reactions: spec.reactions,
         })
@@ -281,12 +427,13 @@ impl<R> Ladder<R> {
     ///
     /// # Errors
     ///
-    /// [`InvalidLadder`] when the limits of a level are the wrong way round,
-    /// or the critical level is not past the warning level.
-    pub(super) fn new(
+    /// [`InvalidLadder`] when the limits of a level are the wrong way round, of
+    /// two units or could never move, the two levels are not of one unit, or
+    /// the critical level is not past the warning level.
+    pub(super) fn new<A: Into<Amount>>(
         direction: Direction,
-        warning: StepSpec<R>,
-        critical: Option<StepSpec<R>>,
+        warning: StepSpec<R, A>,
+        critical: Option<StepSpec<R, A>>,
         repeat_after: Span,
     ) -> Result<Self, InvalidLadder> {
         let warning = Step::new(direction, warning).map_err(|source| InvalidLadder::Step {
@@ -299,6 +446,7 @@ impl<R> Ladder<R> {
                     level: Level::Critical,
                     source,
                 })?;
+                check_units(&warning.limits, &step.limits)?;
                 check_past(direction, &warning.limits, &step.limits)?;
                 Ok(step)
             })
@@ -329,16 +477,33 @@ impl<R> Ladder<R> {
     }
 }
 
-/// Whether the critical limits lie past the warning ones.
+/// Whether the critical limits are counted in the unit of the warning ones.
+fn check_units(warning: &Limits, critical: &Limits) -> Result<(), InvalidLadder> {
+    for (side, found, expected) in [
+        (LimitSide::Enter, critical.enter(), warning.enter()),
+        (LimitSide::Leave, critical.leave(), warning.leave()),
+    ] {
+        if found.unit() != expected.unit() {
+            return Err(InvalidLadder::MixedUnits {
+                level: Level::Critical,
+                side,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Whether the critical limits lie past the warning ones. The two levels are
+/// of one unit ([`check_units`]), so every comparison here answers.
 fn check_past(
     direction: Direction,
     warning: &Limits,
     critical: &Limits,
 ) -> Result<(), InvalidLadder> {
-    let enter_past = match direction {
-        Direction::Below => critical.enter() < warning.enter(),
-        Direction::Above => critical.enter() > warning.enter(),
-    };
+    let enter_past = matches!(
+        (direction, critical.enter().cmp_same(&warning.enter())),
+        (Direction::Below, Some(Ordering::Less)) | (Direction::Above, Some(Ordering::Greater))
+    );
     if !enter_past {
         return Err(InvalidLadder::CriticalEnter {
             warning: warning.enter(),
@@ -346,10 +511,11 @@ fn check_past(
             direction,
         });
     }
-    let leave_ok = match direction {
-        Direction::Below => critical.leave() <= warning.leave(),
-        Direction::Above => critical.leave() >= warning.leave(),
-    };
+    let leave_ok = matches!(
+        (direction, critical.leave().cmp_same(&warning.leave())),
+        (Direction::Below, Some(Ordering::Less | Ordering::Equal))
+            | (Direction::Above, Some(Ordering::Greater | Ordering::Equal))
+    );
     if !leave_ok {
         return Err(InvalidLadder::CriticalLeave {
             warning: warning.leave(),
@@ -366,7 +532,7 @@ fn check_past(
 pub enum Reactions<'a> {
     /// What a disk does at an alert.
     Disk(&'a [Conditioned<DiskReaction>]),
-    /// The commands memory or swap runs at an alert.
+    /// The commands memory, swap or a group of processes runs at an alert.
     Commands(&'a [Conditioned<CommandLine>]),
 }
 
@@ -407,6 +573,15 @@ impl<'a> StepRef<'a> {
         self.reactions
     }
 
+    /// Where `reading` stands against this level: short, between the limits
+    /// or recovered. `None` when the reading is not of this level's gauge (not
+    /// the same kind of resource, or the reading of another group), which says
+    /// nothing about it. This is the one place a reading meets a level.
+    pub fn judge(&self, reading: &Reading) -> Option<Standing> {
+        let measured = reading.measured_for(&self.alarm.gauge, self.limits.unit())?;
+        self.limits.standing(measured)
+    }
+
     /// Every reaction of the level that has terms, in order, with its name and
     /// what it does. A reaction without terms is left out: it keeps no record.
     fn named_reactions(&self) -> Vec<(Alarm, ReactionKey, ReactionWhat)> {
@@ -444,15 +619,16 @@ impl<'a> StepRef<'a> {
                     reactions: reactions.to_vec(),
                 })
             }
-            (Reactions::Commands(commands), Reading::MemoryAvailable(_) | Reading::SwapUsed(_))
-                if !commands.is_empty() =>
-            {
-                Some(ReactionOrder::Other {
-                    alarm: self.alarm.clone(),
-                    since,
-                    commands: commands.to_vec(),
-                })
-            }
+            (
+                Reactions::Commands(commands),
+                Reading::MemoryAvailable { .. }
+                | Reading::SwapUsed(_)
+                | Reading::ProcessMemory { .. },
+            ) if !commands.is_empty() => Some(ReactionOrder::Other {
+                alarm: self.alarm.clone(),
+                since,
+                commands: commands.to_vec(),
+            }),
             _ => None,
         }
     }
@@ -478,6 +654,13 @@ pub enum Watched {
     },
     /// The swap in use.
     Swap {
+        /// The levels, and the commands to run.
+        ladder: Ladder<CommandLine>,
+    },
+    /// The resident memory of a group of processes.
+    Processes {
+        /// Which processes are counted, under which name.
+        group: ProcessGroup,
         /// The levels, and the commands to run.
         ladder: Ladder<CommandLine>,
     },
@@ -507,15 +690,17 @@ impl Watched {
     }
 
     /// The memory available to programs: short below the entering limits,
-    /// recovered above the leaving ones.
+    /// recovered above the leaving ones. The limits are sizes or shares of the
+    /// total, all of one unit.
     ///
     /// # Errors
     ///
-    /// [`InvalidLadder`] when a level's `leave` is below its `enter`, or the
-    /// critical level is not past the warning one.
-    pub fn memory(
-        warning: StepSpec<CommandLine>,
-        critical: Option<StepSpec<CommandLine>>,
+    /// [`InvalidLadder`] when a level's `leave` is below its `enter`, the
+    /// limits are not of one unit or could never move, or the critical level
+    /// is not past the warning one.
+    pub fn memory<A: Into<Amount>>(
+        warning: StepSpec<CommandLine, A>,
+        critical: Option<StepSpec<CommandLine, A>>,
         repeat_after: Span,
     ) -> Result<Self, InvalidLadder> {
         let direction = GaugeId::Memory.kind().direction();
@@ -529,8 +714,8 @@ impl Watched {
     ///
     /// # Errors
     ///
-    /// [`InvalidLadder`] when a level's `leave` is above its `enter`, or the
-    /// critical level is not past the warning one.
+    /// [`InvalidLadder`] when a level's `leave` is above its `enter`, a limit
+    /// could never move, or the critical level is not past the warning one.
     pub fn swap(
         warning: StepSpec<CommandLine>,
         critical: Option<StepSpec<CommandLine>>,
@@ -542,7 +727,35 @@ impl Watched {
         })
     }
 
-    /// What is watched: the name, and a disk's path.
+    /// The resident memory of the processes of `group`: short above the
+    /// entering limits, recovered below the leaving ones.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidLadder`] when a level's `leave` is above its `enter`, a limit
+    /// could never move, or the critical level is not past the warning one.
+    pub fn processes(
+        group: ProcessGroup,
+        warning: StepSpec<CommandLine>,
+        critical: Option<StepSpec<CommandLine>>,
+        repeat_after: Span,
+    ) -> Result<Self, InvalidLadder> {
+        let direction = GaugeId::Processes(group.name().clone()).kind().direction();
+        Ok(Self::Processes {
+            ladder: Ladder::new(direction, warning, critical, repeat_after)?,
+            group,
+        })
+    }
+
+    /// The group of processes the watch counts, when it is one.
+    pub const fn group(&self) -> Option<&ProcessGroup> {
+        match self {
+            Self::Processes { group, .. } => Some(group),
+            Self::Disk { .. } | Self::Memory { .. } | Self::Swap { .. } => None,
+        }
+    }
+
+    /// What is watched: the name, a disk's path, what a group counts.
     pub fn subject(&self) -> Subject {
         match self {
             Self::Disk { slot, path, .. } => Subject::Disk {
@@ -551,6 +764,10 @@ impl Watched {
             },
             Self::Memory { .. } => Subject::Memory,
             Self::Swap { .. } => Subject::Swap,
+            Self::Processes { group, .. } => Subject::Processes {
+                name: group.name().clone(),
+                selection: group.selection().mark(),
+            },
         }
     }
 
@@ -574,7 +791,7 @@ impl Watched {
                 repeat_after: ladder.repeat_after,
                 reactions: Reactions::Disk(&step.reactions),
             }),
-            Self::Memory { ladder } | Self::Swap { ladder } => {
+            Self::Memory { ladder } | Self::Swap { ladder } | Self::Processes { ladder, .. } => {
                 ladder.step(level).map(|step| StepRef {
                     alarm,
                     limits: &step.limits,
@@ -590,7 +807,9 @@ impl Watched {
     pub const fn probe_hold(&self) -> Span {
         match self {
             Self::Disk { ladder, .. } => ladder.probe_hold(),
-            Self::Memory { ladder } | Self::Swap { ladder } => ladder.probe_hold(),
+            Self::Memory { ladder } | Self::Swap { ladder } | Self::Processes { ladder, .. } => {
+                ladder.probe_hold()
+            }
         }
     }
 
@@ -598,7 +817,9 @@ impl Watched {
     pub const fn repeat_after(&self) -> Span {
         match self {
             Self::Disk { ladder, .. } => ladder.repeat_after(),
-            Self::Memory { ladder } | Self::Swap { ladder } => ladder.repeat_after(),
+            Self::Memory { ladder } | Self::Swap { ladder } | Self::Processes { ladder, .. } => {
+                ladder.repeat_after()
+            }
         }
     }
 
@@ -619,14 +840,27 @@ impl Watched {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::health::gauge_id::DiskName;
+    use crate::domain::guard::ProcessPattern;
+    use crate::domain::health::amount::{Percent, Unit};
+    use crate::domain::health::gauge_id::{DiskName, GroupName};
     use crate::domain::health::kind::GaugeKind;
+    use crate::domain::health::process_group::Selection;
     use crate::domain::health::reading::VolumeName;
 
     const GIB: u64 = 1024 * 1024 * 1024;
 
     fn gib(n: u64) -> Bytes {
         Bytes::new(n * GIB)
+    }
+
+    /// `n` GiB as a limit.
+    fn size(n: u64) -> Amount {
+        Amount::Size(gib(n))
+    }
+
+    /// `n` percent as a limit.
+    fn share(n: u8) -> Amount {
+        Amount::Share(Percent::new(n).unwrap())
     }
 
     fn spec<R>(enter: u64, leave: u64) -> StepSpec<R> {
@@ -638,70 +872,274 @@ mod tests {
         }
     }
 
+    fn share_spec<R>(enter: u8, leave: u8) -> StepSpec<R, Amount> {
+        StepSpec {
+            enter: share(enter),
+            leave: share(leave),
+            hold: Span::from_secs(60),
+            reactions: vec![],
+        }
+    }
+
     #[test]
     fn a_resource_short_below_leaves_at_or_above_its_entering_limit() {
-        assert!(Limits::new(Direction::Below, gib(10), gib(12)).is_ok());
-        assert!(Limits::new(Direction::Below, gib(10), gib(10)).is_ok());
+        assert!(Limits::new(Direction::Below, size(10), size(12)).is_ok());
+        assert!(Limits::new(Direction::Below, size(10), size(10)).is_ok());
         assert_eq!(
-            Limits::new(Direction::Below, gib(10), gib(9)),
+            Limits::new(Direction::Below, size(10), size(9)),
             Err(InvalidLimits::LeaveBelowEnter {
-                enter: gib(10),
-                leave: gib(9)
+                enter: size(10),
+                leave: size(9)
+            })
+        );
+        assert!(Limits::new(Direction::Below, share(15), share(20)).is_ok());
+        assert!(Limits::new(Direction::Below, share(15), share(15)).is_ok());
+        assert_eq!(
+            Limits::new(Direction::Below, share(15), share(14)),
+            Err(InvalidLimits::LeaveBelowEnter {
+                enter: share(15),
+                leave: share(14)
             })
         );
     }
 
     #[test]
     fn a_resource_short_above_leaves_at_or_below_its_entering_limit() {
-        assert!(Limits::new(Direction::Above, gib(8), gib(6)).is_ok());
-        assert!(Limits::new(Direction::Above, gib(8), gib(8)).is_ok());
+        assert!(Limits::new(Direction::Above, size(8), size(6)).is_ok());
+        assert!(Limits::new(Direction::Above, size(8), size(8)).is_ok());
         assert_eq!(
-            Limits::new(Direction::Above, gib(8), gib(9)),
+            Limits::new(Direction::Above, size(8), size(9)),
             Err(InvalidLimits::LeaveAboveEnter {
-                enter: gib(8),
-                leave: gib(9)
+                enter: size(8),
+                leave: size(9)
             })
         );
     }
 
     #[test]
     fn the_error_says_which_limit_is_on_the_wrong_side() {
-        let below = Limits::new(Direction::Below, gib(10), gib(9)).unwrap_err();
+        let below = Limits::new(Direction::Below, size(10), size(9)).unwrap_err();
         assert_eq!(
             below.to_string(),
             "the leaving limit (9 GiB) is below the entering limit (10 GiB); it must be at least as high"
         );
-        let above = Limits::new(Direction::Above, gib(8), gib(9)).unwrap_err();
+        let above = Limits::new(Direction::Above, size(8), size(9)).unwrap_err();
         assert!(above.to_string().contains("above the entering limit"));
+        let share = Limits::new(Direction::Below, share(15), share(10)).unwrap_err();
+        assert_eq!(
+            share.to_string(),
+            "the leaving limit (10%) is below the entering limit (15%); it must be at least as high"
+        );
+    }
+
+    /// Every way `Limits::new` refuses a pair, and what it says.
+    #[test]
+    fn limits_that_are_mixed_or_could_never_move_are_refused() {
+        use Direction::{Above, Below};
+        let cases = [
+            // (direction, enter, leave, refusal)
+            (
+                Below,
+                size(10),
+                share(20),
+                Some(InvalidLimits::MixedUnits {
+                    enter: size(10),
+                    leave: share(20),
+                }),
+            ),
+            (
+                Above,
+                share(20),
+                size(10),
+                Some(InvalidLimits::MixedUnits {
+                    enter: share(20),
+                    leave: size(10),
+                }),
+            ),
+            // A level short above that leaves at nothing never recovers.
+            (
+                Above,
+                size(8),
+                Amount::Size(Bytes::new(0)),
+                Some(InvalidLimits::NeverRecovers {
+                    direction: Above,
+                    leave: Amount::Size(Bytes::new(0)),
+                }),
+            ),
+            (Above, size(8), Amount::Size(Bytes::new(1)), None),
+            // A level short below that leaves at the whole never recovers.
+            (
+                Below,
+                share(50),
+                share(100),
+                Some(InvalidLimits::NeverRecovers {
+                    direction: Below,
+                    leave: share(100),
+                }),
+            ),
+            (Below, share(50), share(99), None),
+            (
+                Below,
+                share(100),
+                share(100),
+                Some(InvalidLimits::NeverRecovers {
+                    direction: Below,
+                    leave: share(100),
+                }),
+            ),
+            // A level short below that leaves at the largest size never recovers.
+            (
+                Below,
+                size(1),
+                Amount::Size(Bytes::new(u64::MAX)),
+                Some(InvalidLimits::NeverRecovers {
+                    direction: Below,
+                    leave: Amount::Size(Bytes::new(u64::MAX)),
+                }),
+            ),
+            (Below, size(1), Amount::Size(Bytes::new(u64::MAX - 1)), None),
+            // A level that enters at nothing is never short, which is allowed:
+            // it watches without alerting, and leaving at nothing can recover.
+            (Below, Amount::Size(Bytes::new(0)), size(1), None),
+            (Below, share(0), share(10), None),
+            (
+                Below,
+                Amount::Size(Bytes::new(0)),
+                Amount::Size(Bytes::new(0)),
+                None,
+            ),
+            (Below, Amount::Size(Bytes::new(1)), size(1), None),
+            (Below, share(1), share(1), None),
+            // A level short above that enters at nothing is short at anything.
+            (
+                Above,
+                Amount::Size(Bytes::new(0)),
+                Amount::Size(Bytes::new(0)),
+                Some(InvalidLimits::NeverRecovers {
+                    direction: Above,
+                    leave: Amount::Size(Bytes::new(0)),
+                }),
+            ),
+            // A size is not a whole, whatever it is.
+            (Below, size(1), size(100), None),
+        ];
+        for (direction, enter, leave, expected) in cases {
+            assert_eq!(
+                Limits::new(direction, enter, leave).err(),
+                expected,
+                "{direction:?} {enter} {leave}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_refusal_of_limits_that_never_move_says_what_would_do() {
+        let never_back = Limits::new(Direction::Above, size(8), Amount::Size(Bytes::new(0)))
+            .unwrap_err()
+            .to_string();
+        assert!(never_back.contains("can never be passed"), "{never_back}");
+        assert!(never_back.contains("above zero"), "{never_back}");
+        let never_back = Limits::new(Direction::Below, share(50), share(100))
+            .unwrap_err()
+            .to_string();
+        assert!(never_back.contains("below 100%"), "{never_back}");
+        let mixed = Limits::new(Direction::Below, size(10), share(20))
+            .unwrap_err()
+            .to_string();
+        assert!(mixed.contains("both be sizes or both be shares"), "{mixed}");
+    }
+
+    /// The measured value of a size.
+    fn measured(n: u64) -> Measured {
+        Measured::Size(gib(n))
+    }
+
+    /// A share of 1000 bytes: `part` of them are available.
+    fn ratio(part: u64) -> Measured {
+        Measured::Ratio {
+            part: Bytes::new(part),
+            whole: Bytes::new(1000),
+        }
     }
 
     #[test]
     fn below_is_short_under_the_entering_limit_and_recovered_over_the_leaving_one() {
-        let limits = Limits::new(Direction::Below, gib(10), gib(12)).unwrap();
-        assert!(limits.is_short(gib(9)));
-        assert!(
-            !limits.is_short(gib(10)),
-            "exactly at the limit is not past it"
-        );
-        assert!(!limits.is_short(gib(11)));
-        assert!(
-            !limits.has_recovered(gib(12)),
-            "exactly at the limit is not past it"
-        );
-        assert!(limits.has_recovered(Bytes::new(12 * GIB + 1)));
-        assert!(!limits.has_recovered(gib(11)));
-        assert_eq!((limits.enter(), limits.leave()), (gib(10), gib(12)));
+        let limits = Limits::new(Direction::Below, size(10), size(12)).unwrap();
+        let cases = [
+            (measured(9), Standing::Short),
+            (measured(10), Standing::Between),
+            (measured(11), Standing::Between),
+            (measured(12), Standing::Between),
+            (
+                Measured::Size(Bytes::new(12 * GIB + 1)),
+                Standing::Recovered,
+            ),
+            (Measured::Size(Bytes::new(10 * GIB - 1)), Standing::Short),
+        ];
+        for (reading, expected) in cases {
+            assert_eq!(limits.standing(reading), Some(expected), "{reading:?}");
+        }
+        assert_eq!((limits.enter(), limits.leave()), (size(10), size(12)));
+        assert_eq!(limits.unit(), Unit::Size);
+    }
+
+    /// Limits of 15% and 20%, and 1000 bytes in all: 150 and 200 bytes.
+    #[test]
+    fn a_share_is_judged_exactly_at_and_around_each_limit() {
+        let limits = Limits::new(Direction::Below, share(15), share(20)).unwrap();
+        let cases = [
+            (0, Standing::Short),
+            (149, Standing::Short),
+            (150, Standing::Between),
+            (151, Standing::Between),
+            (199, Standing::Between),
+            (200, Standing::Between),
+            (201, Standing::Recovered),
+            (1000, Standing::Recovered),
+        ];
+        for (part, expected) in cases {
+            assert_eq!(
+                limits.standing(ratio(part)),
+                Some(expected),
+                "{part} of 1000"
+            );
+        }
+        assert_eq!(limits.unit(), Unit::Share);
+    }
+
+    #[test]
+    fn a_share_of_a_total_that_does_not_divide_is_not_rounded() {
+        // 15% of 7 bytes is 1.05 bytes and 20% is 1.4: 1 byte is short, and
+        // 2 bytes are past the leaving limit. Rounding either limit to a whole
+        // byte would put 1 byte at the limit, not short.
+        let limits = Limits::new(Direction::Below, share(15), share(20)).unwrap();
+        let of_seven = |part| Measured::Ratio {
+            part: Bytes::new(part),
+            whole: Bytes::new(7),
+        };
+        assert_eq!(limits.standing(of_seven(0)), Some(Standing::Short));
+        assert_eq!(limits.standing(of_seven(1)), Some(Standing::Short));
+        assert_eq!(limits.standing(of_seven(2)), Some(Standing::Recovered));
+        // 50% of 7 bytes is 3.5 bytes.
+        let half = Limits::new(Direction::Below, share(50), share(60)).unwrap();
+        assert_eq!(half.standing(of_seven(3)), Some(Standing::Short));
+        assert_eq!(half.standing(of_seven(4)), Some(Standing::Between));
     }
 
     #[test]
     fn above_is_short_over_the_entering_limit_and_recovered_under_the_leaving_one() {
-        let limits = Limits::new(Direction::Above, gib(8), gib(6)).unwrap();
-        assert!(limits.is_short(gib(9)));
-        assert!(!limits.is_short(gib(8)));
-        assert!(!limits.is_short(gib(7)));
-        assert!(!limits.has_recovered(gib(6)));
-        assert!(limits.has_recovered(gib(5)));
-        assert!(!limits.has_recovered(gib(7)));
+        let limits = Limits::new(Direction::Above, size(8), size(6)).unwrap();
+        let cases = [
+            (measured(9), Standing::Short),
+            (measured(8), Standing::Between),
+            (measured(7), Standing::Between),
+            (measured(6), Standing::Between),
+            (measured(5), Standing::Recovered),
+            (Measured::Size(Bytes::new(8 * GIB + 1)), Standing::Short),
+        ];
+        for (reading, expected) in cases {
+            assert_eq!(limits.standing(reading), Some(expected), "{reading:?}");
+        }
     }
 
     #[test]
@@ -714,28 +1152,132 @@ mod tests {
         assert!(Watched::memory(spec(2, 1), None, span).is_err());
         assert!(Watched::swap(spec(8, 6), None, span).is_ok());
         assert!(Watched::swap(spec(8, 10), None, span).is_err());
+        assert!(Watched::processes(java_group(), spec(8, 6), None, span).is_ok());
+        assert!(Watched::processes(java_group(), spec(8, 10), None, span).is_err());
+    }
+
+    fn java_group() -> ProcessGroup {
+        let pattern = ProcessPattern::new(vec!["java".into()], vec![], vec![]).unwrap();
+        ProcessGroup::new(
+            GroupName::new("java").unwrap(),
+            Selection::new(vec![pattern], None, None).unwrap(),
+        )
+    }
+
+    #[test]
+    fn only_memory_takes_shares_and_a_share_rule_is_made_of_shares_only() {
+        let span = Span::from_secs(60);
+        assert!(Watched::memory(share_spec(15, 20), None, span).is_ok());
+        assert!(
+            Watched::memory(share_spec(15, 20), Some(share_spec(5, 8)), span).is_ok(),
+            "two levels of shares"
+        );
+        // A size and a share in one level.
+        let mixed_level = StepSpec {
+            enter: size(2),
+            leave: share(20),
+            hold: Span::from_secs(60),
+            reactions: vec![],
+        };
+        assert_eq!(
+            Watched::memory(mixed_level, None, span).unwrap_err(),
+            InvalidLadder::Step {
+                level: Level::Warning,
+                source: InvalidLimits::MixedUnits {
+                    enter: size(2),
+                    leave: share(20)
+                }
+            }
+        );
+        // Sizes in the warning level and shares in the critical one.
+        let sizes: StepSpec<CommandLine, Amount> = StepSpec {
+            enter: size(4),
+            leave: size(5),
+            hold: Span::from_secs(60),
+            reactions: vec![],
+        };
+        let refused = Watched::memory(sizes.clone(), Some(share_spec(5, 8)), span).unwrap_err();
+        assert_eq!(
+            refused,
+            InvalidLadder::MixedUnits {
+                level: Level::Critical,
+                side: LimitSide::Enter
+            }
+        );
+        assert_eq!(refused.at(), (Level::Critical, LimitSide::Enter));
+        assert!(refused.to_string().contains("all sizes or all shares"));
+        // And the other way round.
+        let refused = Watched::memory(share_spec(15, 20), Some(sizes), span).unwrap_err();
+        assert!(matches!(refused, InvalidLadder::MixedUnits { .. }));
+        // A limit that never moves, in a level of a ladder.
+        let never = Watched::memory(share_spec(15, 100), None, span).unwrap_err();
+        assert_eq!(
+            never,
+            InvalidLadder::Step {
+                level: Level::Warning,
+                source: InvalidLimits::NeverRecovers {
+                    direction: Direction::Below,
+                    leave: share(100)
+                }
+            }
+        );
+        assert_eq!(never.at(), (Level::Warning, LimitSide::Leave));
+        assert!(Watched::memory(share_spec(0, 5), None, span).is_ok());
+        let swap_never = Watched::swap(spec(8, 0), None, span).unwrap_err();
+        assert!(swap_never.to_string().contains("can never be passed"));
+    }
+
+    #[test]
+    fn the_critical_level_of_shares_must_lie_past_the_warning_level() {
+        let span = Span::from_secs(60);
+        // Below: the critical share is lower to enter, and no higher to leave.
+        assert!(Watched::memory(share_spec(15, 20), Some(share_spec(5, 8)), span).is_ok());
+        assert!(Watched::memory(share_spec(15, 20), Some(share_spec(5, 20)), span).is_ok());
+        assert_eq!(
+            Watched::memory(share_spec(15, 20), Some(share_spec(15, 20)), span).unwrap_err(),
+            InvalidLadder::CriticalEnter {
+                warning: share(15),
+                critical: share(15),
+                direction: Direction::Below
+            }
+        );
+        assert_eq!(
+            Watched::memory(share_spec(15, 20), Some(share_spec(5, 21)), span).unwrap_err(),
+            InvalidLadder::CriticalLeave {
+                warning: share(20),
+                critical: share(21),
+                direction: Direction::Below
+            }
+        );
+        let message = Watched::memory(share_spec(15, 20), Some(share_spec(15, 20)), span)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            message,
+            "the critical entering limit (15%) must be below the warning one (15%)"
+        );
     }
 
     /// (kind, warning enter and leave, critical enter and leave, what is refused).
-    /// Disk and memory are short below, swap above.
+    /// Disk and memory are short below, swap and processes above.
     #[allow(clippy::type_complexity, reason = "a table of cases")]
     fn ladder_cases() -> Vec<(GaugeKind, (u64, u64), (u64, u64), Option<InvalidLadder>)> {
-        use GaugeKind::{DiskFree, MemoryAvailable, SwapUsed};
+        use GaugeKind::{DiskFree, MemoryAvailable, ProcessMemory, SwapUsed};
         let enter = |warning, critical, direction| InvalidLadder::CriticalEnter {
-            warning: gib(warning),
-            critical: gib(critical),
+            warning: size(warning),
+            critical: size(critical),
             direction,
         };
         let leave = |warning, critical, direction| InvalidLadder::CriticalLeave {
-            warning: gib(warning),
-            critical: gib(critical),
+            warning: size(warning),
+            critical: size(critical),
             direction,
         };
         let step = |level, enter, leave| InvalidLadder::Step {
             level,
             source: InvalidLimits::LeaveBelowEnter {
-                enter: gib(enter),
-                leave: gib(leave),
+                enter: size(enter),
+                leave: size(leave),
             },
         };
         vec![
@@ -745,6 +1287,19 @@ mod tests {
             (MemoryAvailable, (4, 5), (1, 2), None),
             (SwapUsed, (8, 6), (16, 12), None),
             (SwapUsed, (8, 6), (16, 6), None),
+            (ProcessMemory, (8, 6), (16, 12), None),
+            (
+                ProcessMemory,
+                (8, 6),
+                (8, 6),
+                Some(enter(8, 8, Direction::Above)),
+            ),
+            (
+                ProcessMemory,
+                (8, 6),
+                (16, 5),
+                Some(leave(6, 5, Direction::Above)),
+            ),
             // The critical entering limit is at, or on the healthy side of, the warning one.
             (
                 DiskFree,
@@ -827,6 +1382,12 @@ mod tests {
                     Some(spec(crit_enter, crit_leave)),
                     span,
                 ),
+                GaugeKind::ProcessMemory => Watched::processes(
+                    java_group(),
+                    spec(warn_enter, warn_leave),
+                    Some(spec(crit_enter, crit_leave)),
+                    span,
+                ),
             };
             assert_eq!(
                 made.map(|_| ()),
@@ -880,7 +1441,7 @@ mod tests {
         let warning = one.step(Level::Warning).unwrap();
         assert_eq!(warning.hold(), hold);
         assert_eq!(warning.repeat_after(), repeat);
-        assert_eq!(warning.limits().enter(), gib(8));
+        assert_eq!(warning.limits().enter(), size(8));
         assert_eq!(
             warning.alarm(),
             &Alarm {
@@ -984,16 +1545,53 @@ mod tests {
             memory
                 .step(Level::Warning)
                 .unwrap()
-                .order_for(&Reading::MemoryAvailable(gib(1)), began),
+                .order_for(&memory_reading(1, 8), began),
             Some(ReactionOrder::Other {
                 alarm: Alarm {
                     gauge: GaugeId::Memory,
                     level: Level::Warning
                 },
                 since: began,
+                commands: vec![Conditioned::always(line.clone())]
+            })
+        );
+        let group = Watched::processes(
+            java_group(),
+            StepSpec {
+                reactions: vec![Conditioned::always(line.clone())],
+                ..spec(2, 1)
+            },
+            None,
+            span,
+        )
+        .unwrap();
+        let reading = Reading::ProcessMemory {
+            group: GroupName::new("java").unwrap(),
+            resident: gib(3),
+            count: 1,
+            unread: 0,
+        };
+        assert_eq!(
+            group
+                .step(Level::Warning)
+                .unwrap()
+                .order_for(&reading, began),
+            Some(ReactionOrder::Other {
+                alarm: Alarm {
+                    gauge: GaugeId::Processes(GroupName::new("java").unwrap()),
+                    level: Level::Warning
+                },
+                since: began,
                 commands: vec![Conditioned::always(line)]
             })
         );
+    }
+
+    fn memory_reading(available_gib: u64, total_gib: u64) -> Reading {
+        Reading::MemoryAvailable {
+            available: gib(available_gib),
+            total: gib(total_gib),
+        }
     }
 
     #[test]
@@ -1029,6 +1627,140 @@ mod tests {
                 ("disk".to_owned(), "disk/clean".to_owned()),
                 ("disk critical".to_owned(), "disk/critical/clean".to_owned()),
             ]
+        );
+    }
+
+    fn disk_reading(n: u64) -> Reading {
+        Reading::DiskFree {
+            volume: VolumeName::new("/").unwrap(),
+            free: gib(n),
+        }
+    }
+
+    fn bytes_of_memory(available: u64, total: u64) -> Reading {
+        Reading::MemoryAvailable {
+            available: Bytes::new(available),
+            total: Bytes::new(total),
+        }
+    }
+
+    fn processes_reading(name: &str, n: u64) -> Reading {
+        Reading::ProcessMemory {
+            group: GroupName::new(name).unwrap(),
+            resident: gib(n),
+            count: 1,
+            unread: 0,
+        }
+    }
+
+    /// The first level of a rule of each unit and direction, with the
+    /// readings of its own gauge and where each stands. A reading of another
+    /// gauge is always no answer, whatever its number is.
+    #[test]
+    fn judge_answers_for_the_readings_of_its_own_gauge_and_for_no_other() {
+        use Standing::{Between, Recovered, Short};
+        let span = Span::from_secs(1);
+        let total = 1000;
+        type Case = (&'static str, Watched, Vec<(Reading, Standing)>);
+        let cases: Vec<Case> = vec![
+            (
+                // size, below
+                "disk",
+                Watched::disk(DiskSlot::Main, "/", spec(10, 12), None, span).unwrap(),
+                vec![
+                    (disk_reading(9), Short),
+                    (disk_reading(10), Between),
+                    (disk_reading(12), Between),
+                    (disk_reading(13), Recovered),
+                ],
+            ),
+            (
+                // size, below, of a memory reading that has a total
+                "memory",
+                Watched::memory(spec(4, 5), None, span).unwrap(),
+                vec![
+                    (memory_reading(3, 100), Short),
+                    (memory_reading(4, 100), Between),
+                    (memory_reading(5, 100), Between),
+                    (memory_reading(6, 100), Recovered),
+                ],
+            ),
+            (
+                // share, below: 15% and 20% of 1000 bytes are 150 and 200
+                "memory",
+                Watched::memory(share_spec(15, 20), None, span).unwrap(),
+                vec![
+                    (bytes_of_memory(149, total), Short),
+                    (bytes_of_memory(150, total), Between),
+                    (bytes_of_memory(151, total), Between),
+                    (bytes_of_memory(200, total), Between),
+                    (bytes_of_memory(201, total), Recovered),
+                ],
+            ),
+            (
+                // size, above
+                "swap",
+                Watched::swap(spec(8, 6), None, span).unwrap(),
+                vec![
+                    (Reading::SwapUsed(gib(9)), Short),
+                    (Reading::SwapUsed(gib(8)), Between),
+                    (Reading::SwapUsed(gib(6)), Between),
+                    (Reading::SwapUsed(gib(5)), Recovered),
+                ],
+            ),
+            (
+                // size, above, of the group of that name
+                "java",
+                Watched::processes(java_group(), spec(8, 6), None, span).unwrap(),
+                vec![
+                    (processes_reading("java", 9), Short),
+                    (processes_reading("java", 8), Between),
+                    (processes_reading("java", 6), Between),
+                    (processes_reading("java", 5), Recovered),
+                ],
+            ),
+        ];
+        let foreign: Vec<(&str, Reading)> = vec![
+            ("disk", disk_reading(1)),
+            ("disk", disk_reading(100)),
+            ("memory", memory_reading(1, 100)),
+            ("memory", memory_reading(100, 100)),
+            ("swap", Reading::SwapUsed(gib(0))),
+            ("swap", Reading::SwapUsed(gib(100))),
+            ("java", processes_reading("java", 0)),
+            ("java", processes_reading("java", 100)),
+            ("other", processes_reading("other", 0)),
+            ("other", processes_reading("other", 100)),
+        ];
+        for (label, watched, own) in cases {
+            let step = watched.step(Level::Warning).unwrap();
+            for (reading, expected) in own {
+                assert_eq!(step.judge(&reading), Some(expected), "{label}: {reading:?}");
+            }
+            for (other, reading) in &foreign {
+                if *other != label {
+                    assert_eq!(step.judge(reading), None, "{label} given {reading:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_critical_level_judges_by_its_own_limits() {
+        let span = Span::from_secs(1);
+        let watched = Watched::memory(share_spec(15, 20), Some(share_spec(5, 8)), span).unwrap();
+        let warning = watched.step(Level::Warning).unwrap();
+        let critical = watched.step(Level::Critical).unwrap();
+        let reading = bytes_of_memory(100, 1000); // 10%
+        assert_eq!(warning.judge(&reading), Some(Standing::Short));
+        assert_eq!(critical.judge(&reading), Some(Standing::Recovered));
+        assert_eq!(
+            critical.judge(&bytes_of_memory(50, 1000)),
+            Some(Standing::Between)
+        );
+        assert_eq!(
+            critical.judge(&bytes_of_memory(49, 1000)),
+            Some(Standing::Short)
         );
     }
 }

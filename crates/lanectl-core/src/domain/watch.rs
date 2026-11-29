@@ -54,7 +54,7 @@ use std::collections::HashMap;
 
 use super::cleanup::{KeepPath, Kept, PlaceDir, Removed, SweepSkip, ToolEnd, ToolProgram};
 use super::guard::{Origin, Place, SightingEnd, StopKind};
-use super::health::{Alarm, GaugeId, ReactionOwner, ReactionWhat, Reading, SkipReason};
+use super::health::{Alarm, GaugeId, ReactionOwner, ReactionWhat, ReadingNote, SkipReason};
 use super::ids::{OwnerName, RecipeName, SweepName, WorkspaceKey};
 use super::job::{CommandLine, RunOutcome};
 use super::owner::{Evidence, Owner, OwnerObservation, OwnerState, ProcessIdentity};
@@ -150,8 +150,8 @@ pub enum WatchEvent {
         at: Timestamp,
         /// Which resource, and which level of its rule.
         alarm: Alarm,
-        /// What was read.
-        reading: Reading,
+        /// What was read, as an event writes it down.
+        reading: ReadingNote,
         /// Whether this repeats an alert already recorded for the same
         /// shortage.
         repeat: bool,
@@ -162,8 +162,8 @@ pub enum WatchEvent {
         at: Timestamp,
         /// Which resource, and which level of its rule.
         alarm: Alarm,
-        /// What was read.
-        reading: Reading,
+        /// What was read, as an event writes it down.
+        reading: ReadingNote,
     },
     /// A resource could not be read for its holding time.
     ProbeFailing {
@@ -554,7 +554,7 @@ mod tests {
             origin: Origin::Itself,
         };
         assert_eq!(cleared.at(), at(4));
-        let reading = Reading::MemoryAvailable(Bytes::new(1));
+        let reading = ReadingNote::MemoryAvailable(Bytes::new(1));
         let events = [
             WatchEvent::GaugeAlert {
                 at: at(5),

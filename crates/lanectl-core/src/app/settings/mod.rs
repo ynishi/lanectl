@@ -117,8 +117,8 @@ pub use error::SettingsError;
 pub use health::HealthSettings;
 pub use partial::{
     PartialCleanup, PartialDisk, PartialGuard, PartialHealth, PartialLane, PartialLevel,
-    PartialMemory, PartialRecipe, PartialSchedule, PartialSettings, PartialSwap, PartialSweep,
-    PartialTarget, PartialTool,
+    PartialMemory, PartialProcesses, PartialRecipe, PartialSchedule, PartialSettings, PartialSwap,
+    PartialSweep, PartialTarget, PartialTool,
 };
 pub use timing::{PartialTiming, Timing};
 

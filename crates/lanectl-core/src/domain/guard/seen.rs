@@ -4,6 +4,10 @@
 //!   process table ──(infra reads)──> ProcessSeen { identity, parent, command, owner }
 //!                                          │
 //!                                          └─> classify_all ──> Classified
+//!
+//!   process table ──(infra reads, with memory)──> ProcessUsage { seen: ProcessSeen, resident: Resident }
+//!                                                       │
+//!                                                       └─> ProcessGroup::measure ──> Reading::ProcessMemory
 //! ```
 //!
 //! # Invariants
@@ -14,7 +18,11 @@
 //! - "Could not read" is a value of its own, never an empty command or a guess
 //!   at an owner: [`Command::Unreadable`] and [`ProcessOwner::Unreadable`] are
 //!   the two things the rules treat as "not known".
+//! - The same goes for the resident memory of a process: [`Resident::Unreadable`]
+//!   is not a size of zero, because a process that holds no memory is a
+//!   reading and one that could not be read is not.
 
+use crate::domain::health::Bytes;
 use crate::domain::owner::ProcessIdentity;
 
 /// What a process was started with, as far as the table could say.
@@ -53,6 +61,25 @@ pub struct ProcessSeen {
     pub command: Command,
     /// Whose it is.
     pub owner: ProcessOwner,
+}
+
+/// How much memory a process holds in RAM (its resident set), as far as the
+/// table could say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Resident {
+    /// The size was read.
+    Read(Bytes),
+    /// The table could not say.
+    Unreadable,
+}
+
+/// One process of one listing, with its resident memory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcessUsage {
+    /// The process.
+    pub seen: ProcessSeen,
+    /// How much memory it holds.
+    pub resident: Resident,
 }
 
 impl ProcessSeen {

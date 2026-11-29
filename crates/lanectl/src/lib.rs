@@ -404,8 +404,11 @@
 //! In its long round, the daemon also checks the resources of the machine, but
 //! only those the settings file has a rule for: `[health.disk]` (the free space
 //! of the volume that holds a path), `[health.memory]` (the memory available to
-//! programs) and `[health.swap]` (the swap in use). With no rule written, which
-//! is the default, nothing is read. A rule gives two limits and a holding time:
+//! programs, as a size or as a share of the total) and `[health.swap]` (the
+//! swap in use), and `[health.processes.<name>]`, the resident memory of the
+//! processes a `match` of patterns names, summed (named `processes:<name>`; it
+//! reads the process table once in a round that watches such a group). With no
+//! rule written, which is the default, nothing is read. A rule gives two limits and a holding time:
 //! a resource that is past the first limit for the whole of `hold` is recorded
 //! as an alert, the alert is recorded again every `health.repeat_after` while
 //! the shortage lasts, and a reading past the second limit records the

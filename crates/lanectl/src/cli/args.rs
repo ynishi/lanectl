@@ -127,7 +127,7 @@ For a coding agent:
 
   Builds started without `lanectl run` are recorded by the daemon and shown by
   `lanectl status`, which also shows a disk, memory or swap that the daemon
-  watches and finds short. If a build ended with 143, see whether the guard
+  watches (or a group of processes) and finds short. If a build ended with 143, see whether the guard
   stopped it: `lanectl log --kind stop_asked --since 10m`.
 
   Keep a workspace whose build output must stay, so that `lanectl clean` never
@@ -219,6 +219,17 @@ The settings file:
       above = \"8GiB\"
       recover_below = \"6GiB\"
 
+      [health.memory]                     # short BELOW `below`; a size or a share of the total, one unit for the rule
+      below = \"15%\"                       # a whole number 0 to 100 and a percent sign (only memory takes one)
+      recover_above = \"20%\"
+
+      [health.processes.java]             # the resident memory of the processes that `match`, summed; watched as `processes:java`
+      match = [{ program = [\"java\"] }]    # one or more; each takes `program`, `any_arg` and `no_arg` (whole words)
+      older_than = 10800                  # seconds; only processes that have run longer count (optional)
+      larger_than = \"1GiB\"                # only processes that hold more count (optional)
+      above = \"16GiB\"                     # short above this sum; the same fields as swap, with `on_alert` commands only
+      recover_below = \"14GiB\"
+
       [cleanup]                           # what `lanectl clean` and a disk alert's { do = \"clean\" } do
       mode = \"dry_run\"                    # off | dry_run | on; only `on` removes anything
       idle_after = 1800                   # seconds a workspace must have gone unused (0 is allowed)
@@ -244,8 +255,10 @@ The settings file:
       output_clock = \"trusted\"            # their time shows a build (default \"untrusted\"; written with `artifacts`)
 
   [health.memory] has `below` and `recover_above` like the disk, and
-  [health.memory.critical] and [health.swap.critical] are written as the
-  disk's. `on_alert`
+  [health.memory.critical], [health.swap.critical] and
+  [health.processes.<name>.critical] are written as the disk's. A limit that
+  could never be passed on the way back (swap or a group recovering below 0, a
+  rule short below that recovers at 100%) is refused. `on_alert`
   commands run as you, from the daemon, and come only from this file. The
   disk's `on_alert` also takes `{ do = \"clean\" }`, which cleans the workspaces on
   the volume that ran short; memory and swap refuse it. The directories a
@@ -445,9 +458,10 @@ pub enum Command {
     /// `lanectl status` shows what it found and how many builds ran below each
     /// lease.
     ///
-    /// It also watches the disk, the memory and the swap, but only those the
-    /// settings file has a rule for (`[health.disk]`, `[health.memory]`,
-    /// `[health.swap]`); with none written it reads nothing. A resource that is
+    /// It also watches the disk, the memory and the swap, and the resident
+    /// memory of groups of processes, but only those the settings file has a
+    /// rule for (`[health.disk]`, `[health.memory]`, `[health.swap]`,
+    /// `[health.processes.<name>]`); with none written it reads nothing. A resource that is
     /// past its limit for the rule's `hold` is recorded as an alert, again
     /// every `health.repeat_after` while it lasts, and once more when it has
     /// recovered. A read that takes longer than `timing.probe_timeout` is given
