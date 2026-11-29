@@ -1,10 +1,12 @@
 //! A command runner that runs nothing: it records what it was asked and
 //! answers as the test says, so no test reaches `launchctl` or `systemctl`.
 
+use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::{CommandOutput, CommandRunner};
-use crate::app::ports::{Invocation, ProgramExit, SourceError};
+use crate::app::ports::{Clock, Invocation, ProgramExit, SourceError};
+use crate::domain::time::{Span, Timestamp};
 
 /// What one answer is for, and what it says.
 struct Answer {
@@ -18,6 +20,8 @@ struct Answer {
 struct State {
     calls: Vec<Invocation>,
     answers: Vec<Answer>,
+    /// Answers given once each, oldest first, before `answers` are looked at.
+    queued: Vec<Answer>,
 }
 
 /// The runner a test passes to an adapter.
@@ -39,6 +43,26 @@ impl FakeCommands {
         stderr: &str,
     ) {
         self.state().answers.push(Answer {
+            prefix: prefix.to_owned(),
+            result: Ok(CommandOutput {
+                exit,
+                stdout: stdout.to_owned(),
+                stderr: stderr.to_owned(),
+            }),
+        });
+    }
+
+    /// Answers the next command that starts with `prefix`, once, with this
+    /// exit and these outputs; the answers given once are used in the order they
+    /// were given, before any answer given with [`answer`](Self::answer).
+    pub(in crate::infra) fn answer_once(
+        &self,
+        prefix: &str,
+        exit: ProgramExit,
+        stdout: &str,
+        stderr: &str,
+    ) {
+        self.state().queued.push(Answer {
             prefix: prefix.to_owned(),
             result: Ok(CommandOutput {
                 exit,
@@ -72,6 +96,14 @@ impl CommandRunner for FakeCommands {
         let text = invocation.to_string();
         let mut state = self.state();
         state.calls.push(invocation.clone());
+        if let Some(at) = state
+            .queued
+            .iter()
+            .position(|answer| text.starts_with(&answer.prefix))
+        {
+            let Answer { result, .. } = state.queued.remove(at);
+            return result.map_err(Into::into);
+        }
         let found = state
             .answers
             .iter()
@@ -90,5 +122,38 @@ impl CommandRunner for FakeCommands {
                 stderr: String::new(),
             }),
         }
+    }
+}
+
+/// A clock that does not wait: a sleep moves its time forward by the span and
+/// resolves at once, and every span slept is kept.
+#[derive(Clone, Default)]
+pub(in crate::infra) struct FakeClock(Arc<Mutex<(i64, Vec<Span>)>>);
+
+impl FakeClock {
+    fn state(&self) -> MutexGuard<'_, (i64, Vec<Span>)> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Every span slept, in order.
+    pub(in crate::infra) fn slept(&self) -> Vec<Span> {
+        self.state().1.clone()
+    }
+}
+
+impl Clock for FakeClock {
+    fn now(&self) -> Timestamp {
+        Timestamp::from_micros(self.state().0)
+    }
+
+    fn sleep(&self, span: Span) -> impl Future<Output = ()> + Send {
+        {
+            let mut state = self.state();
+            state.0 = state
+                .0
+                .saturating_add(i64::try_from(span.as_micros()).unwrap_or(i64::MAX));
+            state.1.push(span);
+        }
+        std::future::ready(())
     }
 }

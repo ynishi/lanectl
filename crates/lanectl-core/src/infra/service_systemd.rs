@@ -36,6 +36,11 @@
 //! - The unit is a `--user` unit in `$XDG_CONFIG_HOME/systemd/user` (by default
 //!   `$HOME/.config/systemd/user`): nothing needs root, and the system's units are
 //!   never touched.
+//! - No step of a unit's plan waits for a job to be gone: `restart` stops and
+//!   starts the unit in one call that returns when both are done, and
+//!   `disable --now` returns when the unit has stopped. The shared flows take a
+//!   clock for the plans that do wait (launchd's), so the real one is passed here
+//!   and never used.
 //! - systemd does not promise one instance of a program that something else
 //!   also starts; the daemon takes the lock of the state directory, and a second
 //!   one exits 0.
@@ -79,12 +84,13 @@
 
 use std::path::{Path, PathBuf};
 
+use super::clock_tokio::TokioClock;
 use super::config_toml::Environment;
 use super::service_run::{self, CommandRunner, StateProbe, write_definition};
 use crate::app::ports::{
     Absent, CONFIG_HOME_VARIABLE, FailureNote, Installed, Invocation, ProgramExit, ServiceError,
-    ServiceManager, ServicePlan, ServiceRun, ServiceSpec, ServiceState, ServiceStep, UninstallPlan,
-    Uninstalled,
+    ServiceManager, ServicePlan, ServiceRun, ServiceSpec, ServiceState, ServiceStep, StateReader,
+    UninstallPlan, Uninstalled,
 };
 
 /// The name of the unit.
@@ -286,18 +292,25 @@ impl<R: CommandRunner> ServiceManager for SystemdService<R> {
 
     async fn install(&self, spec: &ServiceSpec) -> Result<Installed, ServiceError> {
         let plan = self.plan_install(spec)?;
-        service_run::install(self.file()?, &render(spec), &plan, &self.runner).await
+        service_run::install(
+            self.file()?,
+            &render(spec),
+            &plan,
+            &self.runner,
+            &TokioClock,
+        )
+        .await
     }
 
     async fn uninstall(&self, plan: &UninstallPlan) -> Result<Uninstalled, ServiceError> {
-        service_run::uninstall(plan, &self.runner).await
+        service_run::uninstall(plan, &self.runner, &TokioClock).await
     }
 
     async fn status(&self, spec: &ServiceSpec) -> Result<ServiceState, ServiceError> {
         let probe = StateProbe {
             invocation: systemctl(&["show", UNIT, &format!("--property={PROPERTIES}")]),
             absent: &[],
-            parse: parse_show,
+            reader: StateReader::new("systemctl show", parse_show),
         };
         service_run::status(self.file()?, &render(spec), &probe, &self.runner).await
     }

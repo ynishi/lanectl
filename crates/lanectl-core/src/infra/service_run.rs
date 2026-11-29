@@ -11,6 +11,10 @@
 //!                                          └─ exit 0 ─────> next step
 //!                                             ended as one of the step's `absent` ──> next step
 //!                                             anything else ──> CommandFailed (with the step's note)
+//!       AwaitGone   read_presence(probe) ── Presence::next ──┬─ Go ──────> next step
+//!                                                            ├─ Ask ─────> Clock::sleep(every), ask again
+//!                                                            ├─ GiveUp ──> StillRegistered (after `within`)
+//!                                                            └─ Refused ─> CommandFailed
 //!
 //!   the flows, each adapter gives only what is its own (the file, the rendered text, the steps, the
 //!   command that asks for the state and how its answer is read):
@@ -40,6 +44,10 @@
 //! - Whether the definition on disk is the same as what would be written is
 //!   decided by [`Registered::compare`] and nowhere here.
 //! - Blocking file work runs on the blocking pool, never on the async runtime.
+//! - What the manager says about a job is read in one place, `read_presence`,
+//!   into a [`Presence`]; `status` and the wait for a removed job both use it,
+//!   and neither reads the tool's answer itself. The wait is paced by the
+//!   [`Clock`] port, so a test passes a clock that does not wait.
 //!
 //! # Errors
 //!
@@ -56,9 +64,11 @@ use std::process::Stdio;
 use tokio::process::Command;
 
 use crate::app::ports::{
-    Absent, FileAction, Installed, Invocation, ProgramExit, Registered, ServiceError, ServicePlan,
-    ServiceRun, ServiceSpec, ServiceState, ServiceStep, SourceError, UninstallPlan, Uninstalled,
+    Absent, Clock, FailureNote, FileAction, Installed, Invocation, Next, Presence, ProgramExit,
+    Registered, ServiceError, ServicePlan, ServiceRun, ServiceSpec, ServiceState, ServiceStep,
+    SourceError, StateReader, UninstallPlan, Uninstalled,
 };
+use crate::domain::time::Span;
 
 /// What a program printed and how it ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -161,6 +171,7 @@ fn classify(absent: &[Absent], output: &CommandOutput) -> Answer {
 pub(super) async fn carry_out(
     plan: &ServicePlan,
     runner: &impl CommandRunner,
+    clock: &impl Clock,
 ) -> Result<(), ServiceError> {
     for step in &plan.steps {
         match step {
@@ -202,6 +213,20 @@ pub(super) async fn carry_out(
                     }
                 }
             }
+            ServiceStep::AwaitGone {
+                probe,
+                absent,
+                reader,
+                within,
+                every,
+            } => {
+                let probe = StateProbe {
+                    invocation: probe.clone(),
+                    absent,
+                    reader: *reader,
+                };
+                await_gone(&probe, *within, *every, runner, clock).await?;
+            }
         }
     }
     Ok(())
@@ -241,9 +266,10 @@ pub(super) async fn install(
     rendered: &str,
     plan: &ServicePlan,
     runner: &impl CommandRunner,
+    clock: &impl Clock,
 ) -> Result<Installed, ServiceError> {
     let before = Registered::compare(read_if_present(&file).await?.as_deref(), rendered).into();
-    carry_out(plan, runner).await?;
+    carry_out(plan, runner, clock).await?;
     Ok(Installed { file, before })
 }
 
@@ -275,11 +301,12 @@ pub(super) async fn plan_uninstall(
 pub(super) async fn uninstall(
     plan: &UninstallPlan,
     runner: &impl CommandRunner,
+    clock: &impl Clock,
 ) -> Result<Uninstalled, ServiceError> {
     match plan {
         UninstallPlan::NotInstalled => Ok(Uninstalled::NotInstalled),
         UninstallPlan::Remove { file, plan } => {
-            carry_out(plan, runner).await?;
+            carry_out(plan, runner, clock).await?;
             Ok(Uninstalled::Removed { file: file.clone() })
         }
     }
@@ -293,7 +320,25 @@ pub(super) struct StateProbe {
     pub absent: &'static [Absent],
     /// Reads the standard output of an answer that ended with exit status 0;
     /// what it does not understand is [`ServiceRun::Unknown`].
-    pub parse: fn(&str) -> ServiceRun,
+    pub reader: StateReader,
+}
+
+/// Asks the manager about the job and reads the answer. This is the only
+/// reader of a [`StateProbe`]: `status` and the wait for a removed job both go
+/// through it.
+async fn read_presence(
+    probe: &StateProbe,
+    runner: &impl CommandRunner,
+) -> Result<Presence, ServiceError> {
+    let output = run_to_output(runner, &probe.invocation).await?;
+    Ok(match classify(probe.absent, &output) {
+        Answer::Done => Presence::Loaded(probe.reader.read(&output.stdout)),
+        Answer::Absent => Presence::Gone,
+        Answer::Failed => Presence::Unanswered {
+            exit: output.exit,
+            stderr: output.stderr,
+        },
+    })
 }
 
 /// What the manager says about the job.
@@ -301,16 +346,65 @@ async fn run_state(
     probe: &StateProbe,
     runner: &impl CommandRunner,
 ) -> Result<ServiceRun, ServiceError> {
-    let output = run_to_output(runner, &probe.invocation).await?;
-    Ok(match classify(probe.absent, &output) {
-        Answer::Done => (probe.parse)(&output.stdout),
-        Answer::Absent => ServiceRun::NotRunning { last_exit: None },
-        Answer::Failed => ServiceRun::ManagerFailed {
+    Ok(match read_presence(probe, runner).await? {
+        Presence::Gone => ServiceRun::NotRunning { last_exit: None },
+        Presence::Loaded(run) => run,
+        Presence::Unanswered { exit, stderr } => ServiceRun::ManagerFailed {
             invocation: probe.invocation.clone(),
-            exit: output.exit,
-            stderr: output.stderr,
+            exit,
+            stderr,
         },
     })
+}
+
+/// Asks about the job every `every` until the manager says it is gone, for at
+/// most `within`; what to do after each answer is [`Presence::next`]'s.
+///
+/// # Errors
+///
+/// [`ServiceError::StillRegistered`] when the job is there at the end of
+/// `within`, [`ServiceError::CommandFailed`] when the manager could not be
+/// asked, and [`ServiceError::CommandNotRun`].
+async fn await_gone(
+    probe: &StateProbe,
+    within: Span,
+    every: Span,
+    runner: &impl CommandRunner,
+    clock: &impl Clock,
+) -> Result<(), ServiceError> {
+    let started = clock.now();
+    // The wall clock can step back, which reads as no time having passed; the
+    // spans slept so far bound the wait all the same.
+    let mut slept = Span::from_micros(0);
+    let waited = |slept: Span| {
+        let elapsed = clock.now().since(started);
+        if elapsed >= slept { elapsed } else { slept }
+    };
+    loop {
+        let presence = read_presence(probe, runner).await?;
+        match presence.next(waited(slept), within) {
+            Next::Go => return Ok(()),
+            Next::Ask => {
+                clock.sleep(every).await;
+                slept = Span::from_micros(slept.as_micros().saturating_add(every.as_micros()));
+            }
+            Next::GiveUp { remains } => {
+                return Err(ServiceError::StillRegistered {
+                    invocation: probe.invocation.clone(),
+                    waited: waited(slept),
+                    remains: Box::new(remains),
+                });
+            }
+            Next::Refused { exit, stderr } => {
+                return Err(ServiceError::CommandFailed {
+                    invocation: probe.invocation.clone(),
+                    exit,
+                    stderr,
+                    note: Some(FailureNote::PreviousRemoved),
+                });
+            }
+        }
+    }
 }
 
 /// Whether the definition at `file` is there and is `rendered`, and what the
@@ -382,7 +476,15 @@ fn write_replacing(path: &Path, content: &str) -> io::Result<()> {
     if written.is_err() {
         // The write failed already; a leftover temporary file is only litter,
         // and the error to report is the first one.
-        let _ = fs::remove_file(&temporary);
+        if let Err(error) = fs::remove_file(&temporary)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            tracing::warn!(
+                path = %temporary.display(),
+                %error,
+                "a temporary definition file could not be removed after a failed write"
+            );
+        }
     }
     written
 }

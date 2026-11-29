@@ -7,9 +7,10 @@ use clap::CommandFactory as _;
 use clap::Parser as _;
 use lanectl::app::ports::{
     Absent, Before, Definition, FailureNote, Installed, Invocation, ProgramExit, ServiceError,
-    ServicePlan, ServiceRun, ServiceState, ServiceStep, UninstallPlan, Uninstalled,
+    ServicePlan, ServiceRun, ServiceState, ServiceStep, StateReader, UninstallPlan, Uninstalled,
 };
 use lanectl::app::{InstallReport, UninstallReport};
+use lanectl::domain::time::Span;
 use lanectl::infra::{Environment, Locations};
 use serde_json::json;
 
@@ -23,6 +24,9 @@ use super::text::stdout_text;
 
 /// What a `launchctl bootout` of a job that is not loaded says.
 const NOT_LOADED: &[Absent] = &[Absent::code(113), Absent::code_saying(3, "No such process")];
+
+/// What a `launchctl print` of a job that is not loaded says.
+const GONE: &[Absent] = &[Absent::code(113)];
 
 fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
     Cli::try_parse_from(std::iter::once("lanectl").chain(args.iter().copied()))
@@ -56,6 +60,13 @@ fn plan() -> ServicePlan {
                     file: PathBuf::from("/srv/u/Library/LaunchAgents/job.plist"),
                 }),
             ),
+            ServiceStep::AwaitGone {
+                probe: Invocation::new("launchctl", ["print", "gui/501/job"]),
+                absent: GONE,
+                reader: StateReader::new("test", |_| ServiceRun::Unknown),
+                within: Span::from_secs(10),
+                every: Span::from_micros(250_000),
+            },
             ServiceStep::run(
                 Invocation::new("launchctl", ["bootstrap", "gui/501", "/f"]),
                 &[],
@@ -217,6 +228,7 @@ fn a_printed_plan_lists_each_step_in_order_with_the_content_indented() {
          \x20   \t<x/>\n\
          \x20   </plist>\n\
          run launchctl bootout gui/501/job   (not a failure when: exit status 113; exit status 3 saying \"No such process\")\n\
+         wait until launchctl print gui/501/job ends with exit status 113 (asked every 250ms, for up to 10s)\n\
          run launchctl bootstrap gui/501 /f\n\
          remove /srv/u/Library/LaunchAgents/job.plist\n"
     );
@@ -338,6 +350,9 @@ fn the_json_of_an_install_is_the_result_or_the_plan() {
              "absent": [
                  {"exit": {"kind": "code", "code": 113}, "stderr_contains": null},
                  {"exit": {"kind": "code", "code": 3}, "stderr_contains": "No such process"}]},
+            {"step": "await_gone", "program": "launchctl", "arguments": ["print", "gui/501/job"],
+             "absent": [{"exit": {"kind": "code", "code": 113}, "stderr_contains": null}],
+             "within_micros": 10_000_000, "every_micros": 250_000},
             {"step": "run", "program": "launchctl", "arguments": ["bootstrap", "gui/501", "/f"], "absent": []},
             {"step": "remove_file", "path": "/srv/u/Library/LaunchAgents/job.plist"},
         ])
@@ -364,7 +379,7 @@ fn the_json_of_an_uninstall_is_the_result_or_the_plan() {
         removal(),
     )));
     assert_eq!(printed["outcome"], "service_uninstall_plan");
-    assert_eq!(printed["steps"].as_array().map(Vec::len), Some(5));
+    assert_eq!(printed["steps"].as_array().map(Vec::len), Some(6));
 }
 
 #[test]

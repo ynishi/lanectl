@@ -76,9 +76,10 @@ pub use process::{IdentifyError, ListError, ProcessTable};
 pub use runner::{Runner, RunnerError, RunningChild};
 pub use service::{
     Absent, Before, CONFIG_HOME_VARIABLE, DAEMON_ARGUMENT, Definition, FailureNote, FileAction,
-    Installed, Invocation, LOG_FILE, ProgramExit, Registered, SETTINGS_FILE_VARIABLE,
-    STATE_DIR_VARIABLE, ServiceError, ServiceManager, ServicePlan, ServiceRun, ServiceSpec,
-    ServiceState, ServiceStep, SpecError, UninstallPlan, Uninstalled,
+    Installed, Invocation, LOG_FILE, Next, Presence, ProgramExit, Registered,
+    SETTINGS_FILE_VARIABLE, STATE_DIR_VARIABLE, ServiceError, ServiceManager, ServicePlan,
+    ServiceRun, ServiceSpec, ServiceState, ServiceStep, SpecError, StateReader, UninstallPlan,
+    Uninstalled,
 };
 pub use signals::Signals;
 pub use stopper::{ProcessStopper, StopError};
