@@ -24,7 +24,8 @@
 //! whether it is short, whether it can be read, when it was last read and what
 //! it was judged for. What the reactions of an alert that run under terms keep
 //! is kept there too: one record per reaction, of when it was last started and
-//! what it waits for. What a cleaning holds is kept there too: one row per
+//! what it waits for; a schedule keeps its record the same way, and one row
+//! more, of when a daemon first saw it. What a cleaning holds is kept there too: one row per
 //! workspace held for a cleaning, which every use case that loads the queue
 //! reads back, so a hold stops a job whichever command places it. What
 //! `lanectl keep` declared is kept there too: one row per (path, owner), which
@@ -69,7 +70,7 @@ use super::SourceError;
 use crate::domain::cleanup::{DeclaredKeep, WorkspaceUse};
 use crate::domain::event::Event;
 use crate::domain::guard::{LeaseLoad, Sighting};
-use crate::domain::health::{GaugeKind, GaugeRecord, ReactionKey, ReactionRecord};
+use crate::domain::health::{GaugeKind, GaugeRecord, ReactionKey, ReactionRecord, ScheduleName};
 use crate::domain::history::{JobFilter, LogFilter, RecordLimit};
 use crate::domain::ids::{JobId, KeepId, LeaseId, OwnerName, WorkspaceKey};
 use crate::domain::job::Job;
@@ -415,6 +416,28 @@ pub trait StoreTx {
         &mut self,
         key: &ReactionKey,
         record: &ReactionRecord,
+    ) -> Result<(), StoreError>;
+
+    /// When each schedule was first seen in the settings by a daemon, in order
+    /// of the name. Which of them are still written is not the store's to say.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the read fails, or [`StoreError::Corrupt`] when a
+    /// row is not a schedule that could have been seen.
+    fn schedules(&self) -> Result<Vec<(ScheduleName, Timestamp)>, StoreError>;
+
+    /// Remembers that the schedule `name` was first seen at `first_seen_at`.
+    /// A schedule that is already remembered keeps the time it has: only the
+    /// first sighting counts.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the write fails.
+    fn put_schedule(
+        &mut self,
+        name: &ScheduleName,
+        first_seen_at: Timestamp,
     ) -> Result<(), StoreError>;
 
     /// The keeps that were declared, expired ones included, in order of their

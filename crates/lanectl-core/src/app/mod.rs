@@ -127,6 +127,7 @@ mod report;
 mod run;
 mod run_child;
 mod run_records;
+mod schedule_round;
 mod service;
 pub mod settings;
 mod signal_number;
@@ -146,7 +147,9 @@ pub use error::{
     KeepError, LogError, ReleaseError, RunError, StatusError, UnkeepError, WatchError,
 };
 pub use guard::KEPT_CLEARED_SIGHTINGS;
-pub use health_status::{HealthStatus, WaitingReaction, WatchedStatus};
+pub use health_status::{
+    HealthStatus, ScheduleStatus, ScheduleView, WaitingReaction, WatchedStatus,
+};
 pub use history::{HistoryReport, HistoryRequest, HistoryRow, LogReport, LogRequest};
 pub use keep::{KeepPathError, KeepRequest, UnkeepReport, UnkeepRequest};
 pub use report::{AcquireReport, RunReport, Untracked, WaitEnd, WaiterGone};

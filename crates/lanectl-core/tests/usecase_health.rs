@@ -33,7 +33,7 @@ use lanectl_core::app::{AcquireHolder, AcquireReport, DaemonEnd, HealthError, Wa
 use lanectl_core::domain::guard::GuardMode;
 use lanectl_core::domain::health::{
     Bytes, Conditioned, DiskReaction, GaugeKind, GaugeRecord, GaugeState, GaugeView, ProbeState,
-    ProbeView, ReactionOrder, Reading, SkipReason, Subject, VolumeName,
+    ProbeView, ReactionOrder, ReactionOwner, Reading, SkipReason, Subject, VolumeName,
 };
 use lanectl_core::domain::job::{ChildExit, CommandLine, RunOutcome, Signal, SpawnFailure};
 use lanectl_core::domain::lease::{LeaseEnd, LeaseExpiry};
@@ -454,7 +454,7 @@ async fn a_resource_that_cannot_be_read_does_not_keep_the_others_from_being_judg
     let orders = h.app.health_tick().await.unwrap();
 
     assert_eq!(orders.len(), 1);
-    assert_eq!(orders[0].kind(), GaugeKind::MemoryAvailable);
+    assert_eq!(orders[0].owner().gauge(), Some(GaugeKind::MemoryAvailable));
     assert_eq!(gauge(&h, GaugeKind::DiskFree), GaugeState::Normal);
     assert!(matches!(
         gauge(&h, GaugeKind::MemoryAvailable),
@@ -479,7 +479,7 @@ async fn the_orders_of_one_round_come_in_the_order_of_the_resources() {
         .await
         .unwrap()
         .iter()
-        .map(ReactionOrder::kind)
+        .filter_map(|order| order.owner().gauge())
         .collect();
 
     assert_eq!(
@@ -925,7 +925,7 @@ async fn an_alert_runs_its_command_once_and_records_how_it_ended() {
             alert(GaugeKind::DiskFree, disk_reading(gib(5)), 0, false),
             WatchEvent::ReactionRan {
                 at: START,
-                kind: GaugeKind::DiskFree,
+                owner: ReactionOwner::Gauge(GaugeKind::DiskFree),
                 command: notify.clone(),
                 outcome: RunOutcome::Completed(ChildExit::Exited(3)),
             },
@@ -1124,7 +1124,7 @@ async fn of_two_orders_made_in_one_round_the_second_is_skipped_as_busy() {
             .watch_events()
             .contains(&WatchEvent::ReactionSkipped {
                 at: START,
-                kind: GaugeKind::MemoryAvailable,
+                owner: ReactionOwner::Gauge(GaugeKind::MemoryAvailable),
                 reason: SkipReason::Busy,
             })
     );
@@ -1184,7 +1184,7 @@ async fn a_stop_while_a_command_runs_passes_a_signal_on_and_waits_for_it() {
     assert_eq!(child.killed_at(), None, "it ended inside the grace period");
     assert!(h.store.watch_events().contains(&WatchEvent::ReactionRan {
         at: at(2),
-        kind: GaugeKind::DiskFree,
+        owner: ReactionOwner::Gauge(GaugeKind::DiskFree),
         command: command("long", &[]),
         outcome: RunOutcome::Completed(ChildExit::Signaled(
             lanectl_core::domain::job::TerminationSignal::new(15).unwrap()
@@ -1230,7 +1230,7 @@ async fn a_command_that_ignores_the_signal_is_killed_when_the_grace_period_is_ov
     );
     assert!(h.store.watch_events().contains(&WatchEvent::ReactionRan {
         at: at(5),
-        kind: GaugeKind::DiskFree,
+        owner: ReactionOwner::Gauge(GaugeKind::DiskFree),
         command: command("stubborn", &[]),
         outcome: RunOutcome::Completed(common::killed()),
     }));

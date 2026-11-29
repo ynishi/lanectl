@@ -11,8 +11,10 @@
 //!   their `on_alert` entries: what the disk may do on an alert is read by the
 //!   disk's entry type alone, and the entries of memory and swap read only
 //!   `command`. A `do` that an entry does not know is refused naming its key.
-//!   Every entry may carry `when` (`always` or `quiet`) and `min_interval`
-//!   (seconds); `[health.env]` is a table of names and values.
+//!   Every entry may carry `when` (`always` or `quiet`), `min_interval` and
+//!   `timeout` (seconds); `[health.env]` is a table of names and values.
+//!   `[[health.schedule]]` has its own DTO, and so do its `run` entries, which
+//!   read `do` (`command` or `clean`) and `argv` only.
 //! - The format is the one in [`config_toml`](super)'s module doc; only the
 //!   shape is read here.
 //!
@@ -29,17 +31,20 @@ use serde::Deserialize;
 use super::values::{self, ValueError};
 use super::{ConfigOrigin, ConfigReadError};
 use crate::app::settings::key::{
-    self, CleanupKey, DefaultsKey, GuardKey, HealthKey, RuleField, SweepField, TimingKey,
-    health_rule,
+    self, CleanupKey, DefaultsKey, GuardKey, HealthKey, RuleField, ScheduleField, SweepField,
+    TimingKey, health_rule,
 };
 use crate::app::settings::{
     PartialCleanup, PartialDisk, PartialGuard, PartialHealth, PartialLane, PartialMemory,
-    PartialRecipe, PartialSettings, PartialSwap, PartialSweep, PartialTarget, PartialTiming,
-    PartialTool,
+    PartialRecipe, PartialSchedule, PartialSettings, PartialSwap, PartialSweep, PartialTarget,
+    PartialTiming, PartialTool,
 };
 use crate::domain::cleanup::ArtifactRule;
 use crate::domain::guard::ProcessPattern;
-use crate::domain::health::{Bytes, Conditioned, DiskReaction, GaugeKind, ReactionTerms, When};
+use crate::domain::health::{
+    Bytes, Conditioned, DiskReaction, DoKind, GaugeKind, Limit, ReactionTerms, ReactionWhat,
+    ScheduledReaction, When,
+};
 use crate::domain::ids::{EnvName, LaneName, RecipeName, ResourceClass, SweepName};
 use crate::domain::job::{CommandLine, Priority};
 use crate::domain::time::Span;
@@ -149,6 +154,7 @@ struct CommandActionDto {
     argv: Option<Vec<String>>,
     when: Option<String>,
     min_interval: Option<Seconds>,
+    timeout: Option<Seconds>,
 }
 
 /// One entry of the `on_alert` list of the disk.
@@ -160,6 +166,30 @@ struct DiskActionDto {
     argv: Option<Vec<String>>,
     when: Option<String>,
     min_interval: Option<Seconds>,
+    timeout: Option<Seconds>,
+}
+
+/// One entry of `[[health.schedule]]`. A field that is missing is refused
+/// naming its key (`when` is `always` unless written).
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScheduleDto {
+    name: Option<String>,
+    every: Option<Seconds>,
+    when: Option<String>,
+    timeout: Option<Seconds>,
+    run: Option<Vec<RunActionDto>>,
+}
+
+/// One entry of the `run` list of a schedule. What a schedule does is a
+/// command or the cleaning of every volume, and the entry has no terms of its
+/// own: the condition is the schedule's.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RunActionDto {
+    #[serde(rename = "do")]
+    action: String,
+    argv: Option<Vec<String>>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -196,6 +226,7 @@ struct HealthDto {
     repeat_after: Option<Seconds>,
     #[serde(default)]
     env: BTreeMap<String, String>,
+    schedule: Option<Vec<ScheduleDto>>,
     disk: Option<DiskDto>,
     memory: Option<MemoryDto>,
     swap: Option<SwapDto>,
@@ -465,12 +496,19 @@ fn commands(
                     let entry_key = format!("{key}[{at}]");
                     // `do` is checked first, so an entry wrong in both says so
                     // of `do`.
-                    if entry.action != COMMAND {
+                    if DoKind::from_name(&entry.action) != Some(DoKind::Command) {
                         return Err(values::unknown_reaction(&entry_key, &entry.action));
                     }
                     let terms = terms(&entry_key, entry.when.as_deref(), entry.min_interval)?;
-                    values::command(&entry_key, entry.argv)
-                        .map(|line| Conditioned::new(line, terms))
+                    let limit = limit(&entry_key, entry.timeout)?;
+                    match values::reaction_what(&entry_key, DoKind::Command, entry.argv)? {
+                        ReactionWhat::Command(line) => Ok(Conditioned::limited(line, terms, limit)),
+                        // Not reachable: the kind is a command. Refused as
+                        // any `do` this list does not have is.
+                        ReactionWhat::Clean => {
+                            Err(values::unknown_reaction(&entry_key, DoKind::Clean.name()))
+                        }
+                    }
                 })
                 .collect()
         })
@@ -491,16 +529,16 @@ fn reactions(
                     let entry_key = format!("{key}[{at}]");
                     // `do` is checked first, so an entry wrong in both says so
                     // of `do`.
-                    if entry.action != COMMAND && entry.action != CLEAN {
+                    let Some(action) = DoKind::from_name(&entry.action) else {
                         return Err(values::unknown_disk_reaction(&entry_key, &entry.action));
-                    }
+                    };
                     let terms = terms(&entry_key, entry.when.as_deref(), entry.min_interval)?;
-                    match entry.action.as_str() {
-                        COMMAND => values::command(&entry_key, entry.argv)
-                            .map(|line| Conditioned::new(DiskReaction::Command(line), terms)),
-                        _ if entry.argv.is_some() => Err(values::clean_with_argv(&entry_key)),
-                        _ => Ok(Conditioned::new(DiskReaction::Clean, terms)),
-                    }
+                    let limit = limit(&entry_key, entry.timeout)?;
+                    let what = match values::reaction_what(&entry_key, action, entry.argv)? {
+                        ReactionWhat::Command(line) => DiskReaction::Command(line),
+                        ReactionWhat::Clean => DiskReaction::Clean,
+                    };
+                    Ok(Conditioned::limited(what, terms, limit))
                 })
                 .collect()
         })
@@ -524,6 +562,81 @@ fn terms(
     })
 }
 
+/// The time limit of one `on_alert` entry: none unless `timeout` is written.
+/// A zero is passed on, because refusing it is the layering's check.
+fn limit(entry_key: &str, timeout: Option<Seconds>) -> Result<Limit, ValueError> {
+    Ok(span(&format!("{entry_key}.timeout"), timeout)?.map_or(Limit::None, Limit::Within))
+}
+
+/// The entries of `[[health.schedule]]`, each named by its position when it is
+/// refused. Whether the lengths are longer than zero, the list is not empty
+/// and the names differ are the layering's checks.
+fn schedules(
+    entries: Option<Vec<ScheduleDto>>,
+) -> Result<Option<Vec<PartialSchedule>>, ValueError> {
+    entries
+        .map(|entries| {
+            entries
+                .into_iter()
+                .enumerate()
+                .map(|(index, entry)| schedule(index, entry))
+                .collect()
+        })
+        .transpose()
+}
+
+/// One entry of `[[health.schedule]]`.
+fn schedule(index: usize, dto: ScheduleDto) -> Result<PartialSchedule, ValueError> {
+    let at = |field| key::health_schedule_field(index, field);
+    let name = dto
+        .name
+        .ok_or_else(|| values::schedule_missing(at(ScheduleField::Name), "a `name`"))?;
+    let every = span(&at(ScheduleField::Every), dto.every)?.ok_or_else(|| {
+        values::schedule_missing(
+            at(ScheduleField::Every),
+            "`every`, how often it runs, in seconds",
+        )
+    })?;
+    let timeout = span(&at(ScheduleField::Timeout), dto.timeout)?.ok_or_else(|| {
+        values::schedule_missing(
+            at(ScheduleField::Timeout),
+            "`timeout`, how long each reaction may run, in seconds",
+        )
+    })?;
+    let when = dto
+        .when
+        .as_deref()
+        .map(|raw| values::when(&key::health_schedule(index), raw))
+        .transpose()?
+        .unwrap_or(When::Always);
+    let run = dto
+        .run
+        .ok_or_else(|| values::schedule_missing(at(ScheduleField::Run), "a `run` list"))?;
+    let run = run
+        .into_iter()
+        .enumerate()
+        .map(|(step, entry)| {
+            let step_key = key::health_schedule_step(index, step);
+            let Some(action) = DoKind::from_name(&entry.action) else {
+                return Err(values::unknown_scheduled(&step_key, &entry.action));
+            };
+            Ok(
+                match values::reaction_what(&step_key, action, entry.argv)? {
+                    ReactionWhat::Command(line) => ScheduledReaction::Command(line),
+                    ReactionWhat::Clean => ScheduledReaction::CleanAll,
+                },
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(PartialSchedule {
+        name: values::schedule_name(at(ScheduleField::Name), &name)?,
+        every,
+        when,
+        timeout,
+        run,
+    })
+}
+
 /// The variables of `[health.env]`; the names are checked as a recipe's are.
 fn health_env(vars: BTreeMap<String, String>) -> Result<BTreeMap<EnvName, String>, ValueError> {
     vars.into_iter()
@@ -533,13 +646,6 @@ fn health_env(vars: BTreeMap<String, String>) -> Result<BTreeMap<EnvName, String
         })
         .collect()
 }
-
-/// The `do` that runs a command.
-const COMMAND: &str = "command";
-
-/// The `do` that cleans the workspaces on the volume that ran short. Only the
-/// disk's entry type reads it.
-const CLEAN: &str = "clean";
 
 fn disk(dto: DiskDto) -> Result<PartialDisk, ValueError> {
     let kind = GaugeKind::DiskFree;
@@ -579,6 +685,7 @@ fn health(dto: HealthDto) -> Result<PartialHealth, ValueError> {
     Ok(PartialHealth {
         repeat_after: span(HealthKey::RepeatAfter.key(), dto.repeat_after)?,
         env: health_env(dto.env)?,
+        schedules: schedules(dto.schedule)?,
         disk: dto.disk.map(disk).transpose()?,
         memory: dto.memory.map(memory).transpose()?,
         swap: dto.swap.map(swap).transpose()?,

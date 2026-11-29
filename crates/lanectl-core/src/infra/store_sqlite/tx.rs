@@ -18,6 +18,7 @@
 //!   put_gauge_state / gauge_states / delete_gauge_state ──mapper──> gauge_states (one row per resource)
 //!   put_keep / keeps / delete_keep ──mapper──> keeps (one row per declaration; one per path and owner)
 //!   put_reaction_run / reaction_run / reaction_runs ──mapper──> reaction_runs (one row per reaction)
+//!   put_schedule / schedules ──mapper──> schedules (one row per schedule; the first sighting stays)
 //! ```
 //!
 //! # Invariants
@@ -44,13 +45,14 @@ use super::keep_row::{self, KeepRow};
 use super::lease_row::{self, LeaseRow};
 use super::load_row::{self, LoadRow};
 use super::reaction_row::{self, ReactionRow};
+use super::schedule_row::{self, ScheduleRow};
 use super::sighting_row::{self, SightingRow};
 use super::watch_row::{self, WatchRow};
 use crate::app::ports::{SourceError, StoreError, StoreTx};
 use crate::domain::cleanup::{DeclaredKeep, WorkspaceUse};
 use crate::domain::event::Event;
 use crate::domain::guard::{LeaseLoad, Sighting, Standing};
-use crate::domain::health::{GaugeKind, GaugeRecord, ReactionKey, ReactionRecord};
+use crate::domain::health::{GaugeKind, GaugeRecord, ReactionKey, ReactionRecord, ScheduleName};
 use crate::domain::history::{JobFilter, LogFilter, RecordLimit};
 use crate::domain::ids::{JobId, KeepId, LeaseId, OwnerName, WorkspaceKey};
 use crate::domain::job::Job;
@@ -771,6 +773,38 @@ impl StoreTx for SqliteTx<'_> {
         rows.into_iter()
             .map(|row| row.into_record().map_err(corrupt))
             .collect()
+    }
+
+    fn schedules(&self) -> Result<Vec<(ScheduleName, Timestamp)>, StoreError> {
+        let sql = format!(
+            "SELECT {} FROM schedules ORDER BY name",
+            schedule_row::COLUMNS
+        );
+        let mut statement = self.conn.prepare(&sql).map_err(query)?;
+        let rows = statement
+            .query_map([], ScheduleRow::from_row)
+            .map_err(query)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(query)?;
+        rows.into_iter()
+            .map(|row| row.into_seen().map_err(corrupt))
+            .collect()
+    }
+
+    fn put_schedule(
+        &mut self,
+        name: &ScheduleName,
+        first_seen_at: Timestamp,
+    ) -> Result<(), StoreError> {
+        let sql = format!(
+            "INSERT OR IGNORE INTO schedules ({}) VALUES (?1, ?2)",
+            schedule_row::COLUMNS
+        );
+        let mut statement = self.conn.prepare(&sql).map_err(query)?;
+        statement
+            .execute(rusqlite::params![name.as_str(), codes::time(first_seen_at)])
+            .map_err(query)?;
+        Ok(())
     }
 
     fn put_reaction_run(

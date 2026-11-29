@@ -25,7 +25,7 @@
 //!   `guard.stop_grace`, `guard.exempt_ancestors`, `cleanup.mode`, `cleanup.idle_after`,
 //!   `cleanup.max_hold`, `cleanup.keep`, `cleanup.roots`, `cleanup.work_budget`,
 //!   `cleanup.targets`, `cleanup.sweep_budget`, `cleanup.sweeps`,
-//!   `health.repeat_after`, `health.env.<VARIABLE>` and, for each resource with
+//!   `health.repeat_after`, `health.schedule`, `health.env.<VARIABLE>` and, for each resource with
 //!   a rule, `health.<disk|memory|swap>.<field>` (see [`key`](super::key)).
 
 use std::path::PathBuf;
@@ -33,7 +33,7 @@ use std::path::PathBuf;
 use super::Layer;
 use crate::domain::cleanup::{ArtifactRule, CleanMode, CleanTool, OutputClock, Sweep, TargetRule};
 use crate::domain::guard::{GuardMode, ProcessPattern};
-use crate::domain::health::{Bytes, Conditioned, DiskReaction};
+use crate::domain::health::{Bytes, Conditioned, DiskReaction, Schedule};
 use crate::domain::ids::ResourceClass;
 use crate::domain::job::{CommandLine, Priority};
 use crate::domain::lane::{Capacity, LaneKind};
@@ -71,6 +71,8 @@ pub enum ConfigValue {
     Commands(Vec<Conditioned<CommandLine>>),
     /// What an alert of the disk does, in order.
     Reactions(Vec<Conditioned<DiskReaction>>),
+    /// The schedules of the health check, in the order written.
+    Schedules(Vec<Schedule>),
     /// How far a cleaning may go.
     CleanMode(CleanMode),
     /// The directories a recipe's build writes output to.

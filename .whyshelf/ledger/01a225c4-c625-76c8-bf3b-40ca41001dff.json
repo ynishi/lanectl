@@ -1,0 +1,60 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "866c3efd007217fb957cea3b2b34b389a6e80b66",
+      "hash": "sha256:dabb06abf16ebc968ee62692df4a8b439824bcbaa4e2ba6596f6887d0d57d852",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/health/state.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "49a8ab588b836e502a4bd140e6032941d7ffaed6",
+      "hash": "sha256:0ec51965e56910e0f4fb9d5a0a0bc7d40b48dfa5482c12441692a52f1652666c",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/settings_health.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "57886d7887fc10c001f429cbfcea5024d1bad0ad",
+      "hash": "sha256:8ea3595c05d0d2520e0eabb7965a3d988f9b43a0482f63843fe7afa2a7c47f01",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_health.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1795929982406,
+  "expires": null,
+  "frame": [
+    {
+      "address": "8e487bed1234d5e0a2750b5210cee4830e2d35d0",
+      "hash": "sha256:061aa1d99b789ed853f29345ca1a937ffb081dcf9c2819cceba6c8d259b978b6",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "10"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a2203f-20ff-7225-8574-e310eb215c7b"
+    }
+  ],
+  "id": "01a225c4-c625-76c8-bf3b-40ca41001dff",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved again on 2026-11-29 after the change was checked: in usecase_health.rs the events of reactions name their owner (a gauge) where they named a kind, and the two checks of an order's kind ask for the gauge of its owner; what V-10 checks is unchanged.",
+  "revision": "cc99f2756e663c35d719323e996a463fc3be3e04",
+  "seen": "sha256:0ce9350be6d87f0b607d2ad431fd00e2941e6db4d54f2b4055f09301eeab6305",
+  "seen_address": "008d262b94ec4538750b9202cb0d897e5d7dbc37",
+  "subject": "01a2203f-20ff-7225-8574-e315c0a3ee7b",
+  "v": 1,
+  "verb": "approve"
+}

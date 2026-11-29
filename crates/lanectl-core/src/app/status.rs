@@ -66,7 +66,7 @@ use std::collections::BTreeMap;
 
 use super::context::App;
 use super::error::StatusError;
-use super::health_status::HealthStatus;
+use super::health_status::{HealthStatus, ScheduleFacts};
 use super::ports::{Clock, ProcessTable, Store};
 use super::reclaim::Reclaim;
 use crate::domain::cleanup::{Keep, Keeps};
@@ -329,9 +329,15 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K> App<S, C, I, P, R
                 let counted = tx.lease_loads()?;
                 let records = tx.gauge_states()?;
                 let runs = tx.reaction_runs()?;
+                let seen = tx.schedules()?;
                 let keeps = Keeps::new(tx.keeps()?, lines).in_force(now).all().to_vec();
                 let guard = GuardStatus::of(mode, &daemon, &queue, sightings, counted);
-                let health = HealthStatus::of(&watched, &daemon, &records, &runs);
+                let facts = ScheduleFacts {
+                    seen: &seen,
+                    runs: &runs,
+                    now,
+                };
+                let health = HealthStatus::of(&watched, &daemon, &records, &runs, &facts);
                 Ok(StatusReport::from_reaped(
                     &queue, reaped, keeps, daemon, guard, health,
                 ))

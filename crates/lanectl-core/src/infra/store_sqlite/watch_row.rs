@@ -17,9 +17,10 @@
 //! | `gauge_alert` | the resource, what was read, and whether it repeats an alert |
 //! | `gauge_recovered` | the resource and what was read |
 //! | `probe_failing`, `probe_back` | the resource |
-//! | `reaction_ran` | the resource, the command and how it ended |
-//! | `reaction_skipped` | the resource and why (the name of [`SkipLabel`]: `busy`, `shutting_down`, `unchecked`, `too_soon` with `again_at`, or `not_quiet` with `busy`, the kind of reason, and its `count` when it has one) |
-//! | `reaction_abandoned` | the resource |
+//! | `reaction_ran` | whose order (the resource, or the schedule), the command and how it ended |
+//! | `reaction_skipped` | whose order and why (the name of [`SkipLabel`]: `busy`, `shutting_down`, `unchecked`, `too_soon` with `again_at`, or `not_quiet` with `busy`, the kind of reason, and its `count` when it has one) |
+//! | `reaction_abandoned` | whose order |
+//! | `reaction_timed_out` | whose order, and what was stopped (`do`: `command` with its `program` and `args`, or `clean`) |
 //! | `artifacts_purged` | the workspace, each directory removed with its recipe, its place (a path below the workspace, left out for the workspace itself) and bytes, and whether it was a dry run |
 //! | `artifact_kept` | the workspace and what was left alone: the workspace and why, a refused hold and why, one directory (with its place) and why, or one directory that failed; never a workspace kept for the mode being off, for a recent use, for a keep, for no clue to its use or for another volume, and never a directory kept for a boundary (a reason that has no tag is refused when it is written) |
 //! | `clean_tool_ran` | the workspace, the place the tool was run for (left out for the workspace itself), the program, and how it ended (`exited` with its code, `signaled`, `stopped` with its cause `budget` or `cancelled`, `not_started`, `end_unknown`); a dry run starts no tool and has no row. A cleaning cut short is an `artifact_kept` of kind `stopped` with the same cause names |
@@ -27,6 +28,11 @@
 //! | `sweep_skipped` | the sweep and why it did not run: the kind of reason (`SweepSkipKind`'s name), with what it carries (the `in_use` tag, the number of builds that run, or the `cause` of a stop); never a mode that is off (a reason that is not recorded is refused when it is written) |
 //! | `workspace_kept` | the place, who asked (`by`) and when it ends (`until`, empty when it does not) |
 //! | `workspace_unkept` | the place and whose declaration was taken back (`by`) |
+//!
+//! Whose order a reaction event answers is one of two fields, never both and
+//! never neither: `resource` for a watched resource (as it always was), or
+//! `schedule` for a schedule. A row with both or neither is refused when it is
+//! read.
 //!
 //! The place of the five guard events is a nested document `place` (the name,
 //! and `cwd` and `workspace` when there are any, as the domain's `Place` has
@@ -49,7 +55,9 @@ use crate::domain::cleanup::{
     KeepReason, Kept, Removed, SkipReason as DirSkip, SweepSkip, ToolEnd,
 };
 use crate::domain::guard::{MisfitColumn, Place, PlaceKind};
-use crate::domain::health::{BusyWhy, GaugeKind, Reading, SkipKind, SkipLabel, SkipReason};
+use crate::domain::health::{
+    BusyWhy, GaugeKind, ReactionOwner, Reading, SkipKind, SkipLabel, SkipReason,
+};
 use crate::domain::ids::{SweepName, WorkspaceKey};
 use crate::domain::job::{ChildExit, RunOutcome, SpawnFailure};
 use crate::domain::queue::InUse;
@@ -255,17 +263,39 @@ impl OutcomeDto {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RanDetail {
-    resource: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    resource: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    schedule: Option<String>,
     program: String,
     args: Vec<String>,
     outcome: OutcomeDto,
+}
+
+/// What a `reaction_timed_out` row says.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TimedOutDetail {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    resource: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    schedule: Option<String>,
+    #[serde(rename = "do")]
+    action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    program: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    args: Vec<String>,
 }
 
 /// What a `reaction_skipped` row says.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SkippedDetail {
-    resource: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    resource: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    schedule: Option<String>,
     reason: String,
     /// When the interval of a `too_soon` reason is over.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -281,9 +311,11 @@ struct SkippedDetail {
 impl SkippedDetail {
     /// The document of a skipped order or step. The names are the domain's
     /// ([`SkipLabel::name`], [`SkipKind::name`]).
-    fn of(resource: String, reason: &SkipReason) -> Result<Self, RowError> {
+    fn of(owner: &ReactionOwner, reason: &SkipReason) -> Result<Self, RowError> {
+        let (resource, schedule) = owner_fields(owner);
         let mut detail = Self {
             resource,
+            schedule,
             reason: reason.label().name().to_owned(),
             again_at: None,
             busy: None,
@@ -374,7 +406,10 @@ tags!(DirSkip {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AbandonedDetail {
-    resource: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    resource: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    schedule: Option<String>,
 }
 
 /// One directory a cleaning removed, as a document.
@@ -738,6 +773,13 @@ fn resource(kind: GaugeKind) -> String {
     kind.name().to_owned()
 }
 
+/// The two fields that say whose order a reaction event answers: the resource
+/// or the schedule, one of them set.
+fn owner_fields(owner: &ReactionOwner) -> (Option<String>, Option<String>) {
+    let fields = owner.to_fields();
+    (fields.resource, fields.schedule)
+}
+
 /// One row of `watch_events` without its sequence number.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct WatchRow {
@@ -852,28 +894,43 @@ impl WatchRow {
                 ("probe_back", Some(to_json(&detail, "detail")?))
             }
             WatchEvent::ReactionRan {
-                kind,
+                owner,
                 command,
                 outcome,
                 ..
             } => {
+                let (resource, schedule) = owner_fields(owner);
                 let detail = RanDetail {
-                    resource: resource(*kind),
+                    resource,
+                    schedule,
                     program: command.program().to_owned(),
                     args: command.args().to_vec(),
                     outcome: OutcomeDto::from_domain(outcome),
                 };
                 ("reaction_ran", Some(to_json(&detail, "detail")?))
             }
-            WatchEvent::ReactionSkipped { kind, reason, .. } => {
-                let detail = SkippedDetail::of(resource(*kind), reason)?;
+            WatchEvent::ReactionSkipped { owner, reason, .. } => {
+                let detail = SkippedDetail::of(owner, reason)?;
                 ("reaction_skipped", Some(to_json(&detail, "detail")?))
             }
-            WatchEvent::ReactionAbandoned { kind, .. } => {
-                let detail = AbandonedDetail {
-                    resource: resource(*kind),
-                };
+            WatchEvent::ReactionAbandoned { owner, .. } => {
+                let (resource, schedule) = owner_fields(owner);
+                let detail = AbandonedDetail { resource, schedule };
                 ("reaction_abandoned", Some(to_json(&detail, "detail")?))
+            }
+            WatchEvent::ReactionTimedOut { owner, what, .. } => {
+                let (resource, schedule) = owner_fields(owner);
+                let detail = TimedOutDetail {
+                    resource,
+                    schedule,
+                    action: what.name().to_owned(),
+                    program: what.command().map(|line| line.program().to_owned()),
+                    args: what
+                        .command()
+                        .map(|line| line.args().to_vec())
+                        .unwrap_or_default(),
+                };
+                ("reaction_timed_out", Some(to_json(&detail, "detail")?))
             }
             WatchEvent::ArtifactsPurged {
                 workspace,
@@ -957,11 +1014,14 @@ pub(super) mod read {
     use super::{
         AbandonedDetail, AlertDetail, ClearedDetail, KeepDetail, KeptDetail, PlaceDto, ProbeDetail,
         PurgedDetail, RanDetail, RecoveredDetail, SeenDetail, SkippedDetail, StopDetail,
-        StoppedDetail, SweepRanDetail, SweepSkippedDetail, ToolRanDetail, UnkeepDetail,
+        StoppedDetail, SweepRanDetail, SweepSkippedDetail, TimedOutDetail, ToolRanDetail,
+        UnkeepDetail,
     };
     use crate::domain::cleanup::{ArtifactDir, KeepPath, PlaceDir, Removed, ToolProgram};
     use crate::domain::guard::{SightingEnd, StopKind};
-    use crate::domain::health::{Bytes, GaugeKind};
+    use crate::domain::health::{
+        Bytes, GaugeKind, InvalidOwnerFields, ReactionOwner, ReactionWhat,
+    };
     use crate::domain::ids::{OwnerName, RecipeName, SweepName, WorkspaceKey};
     use crate::domain::job::CommandLine;
     use crate::domain::owner::ProcessIdentity;
@@ -986,6 +1046,28 @@ pub(super) mod read {
     /// The resource a document names.
     fn resource(text: &str) -> Result<GaugeKind, RowError> {
         GaugeKind::from_tag("detail", text)
+    }
+
+    /// Whose order a reaction document names: exactly one of the resource and
+    /// the schedule.
+    fn owner_of(
+        resource_name: Option<&str>,
+        schedule: Option<&str>,
+    ) -> Result<ReactionOwner, RowError> {
+        ReactionOwner::from_fields(resource_name, schedule).map_err(|error| match error {
+            InvalidOwnerFields::Both | InvalidOwnerFields::Neither => RowError::Shape {
+                column: "detail",
+                state: error.to_string(),
+            },
+            InvalidOwnerFields::UnknownResource(value) => RowError::Tag {
+                column: "detail",
+                value,
+            },
+            InvalidOwnerFields::BadSchedule(source) => RowError::ScheduleName {
+                column: "detail",
+                source,
+            },
+        })
     }
 
     /// The kind of stop a document names.
@@ -1090,7 +1172,7 @@ pub(super) mod read {
                 let ran: RanDetail = from_json(document()?, "detail")?;
                 Ok(WatchEvent::ReactionRan {
                     at: when,
-                    kind: resource(&ran.resource)?,
+                    owner: owner_of(ran.resource.as_deref(), ran.schedule.as_deref())?,
                     command: CommandLine::new(ran.program, ran.args),
                     outcome: ran.outcome.into_domain()?,
                 })
@@ -1099,7 +1181,7 @@ pub(super) mod read {
                 let skipped: SkippedDetail = from_json(document()?, "detail")?;
                 Ok(WatchEvent::ReactionSkipped {
                     at: when,
-                    kind: resource(&skipped.resource)?,
+                    owner: owner_of(skipped.resource.as_deref(), skipped.schedule.as_deref())?,
                     reason: skipped.into_reason()?,
                 })
             }
@@ -1107,7 +1189,23 @@ pub(super) mod read {
                 let abandoned: AbandonedDetail = from_json(document()?, "detail")?;
                 Ok(WatchEvent::ReactionAbandoned {
                     at: when,
-                    kind: resource(&abandoned.resource)?,
+                    owner: owner_of(abandoned.resource.as_deref(), abandoned.schedule.as_deref())?,
+                })
+            }
+            "reaction_timed_out" => {
+                let stopped: TimedOutDetail = from_json(document()?, "detail")?;
+                let command = stopped
+                    .program
+                    .map(|program| CommandLine::new(program, stopped.args));
+                Ok(WatchEvent::ReactionTimedOut {
+                    at: when,
+                    owner: owner_of(stopped.resource.as_deref(), stopped.schedule.as_deref())?,
+                    what: ReactionWhat::from_stored(&stopped.action, command).ok_or_else(|| {
+                        RowError::Shape {
+                            column: "detail",
+                            state: stopped.action.clone(),
+                        }
+                    })?,
                 })
             }
             "artifacts_purged" => {

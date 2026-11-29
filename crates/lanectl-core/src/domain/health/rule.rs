@@ -35,9 +35,9 @@ use thiserror::Error;
 
 use super::bytes::Bytes;
 use super::kind::{Direction, GaugeKind};
-use super::order::{DiskReaction, ReactionOrder};
+use super::order::{DiskReaction, ReactionOrder, ReactionWhat};
 use super::reading::Reading;
-use super::terms::{Conditioned, ReactionKey};
+use super::terms::{Conditioned, Doing, ReactionKey};
 use crate::domain::job::CommandLine;
 use crate::domain::time::{Span, Timestamp};
 
@@ -277,30 +277,21 @@ impl GaugeRule {
     }
 
     /// Every reaction the rule carries that has terms, in order, with its name
-    /// and the command it runs (`None` for a cleaning). This is how a record
-    /// found in the store is matched to what is written now. A reaction without
-    /// terms is left out: it keeps no record, so a row left from when it had
-    /// terms is not about it any more.
-    pub fn named_reactions(&self) -> Vec<(ReactionKey, Option<&CommandLine>)> {
+    /// and what it does. This is how a record found in the store is matched to
+    /// what is written now. A reaction without terms is left out: it keeps no
+    /// record, so a row left from when it had terms is not about it any more.
+    pub fn named_reactions(&self) -> Vec<(ReactionKey, ReactionWhat)> {
         let kind = self.kind();
         match self {
             Self::Disk { reactions, .. } => reactions
                 .iter()
                 .filter(|step| !step.terms.is_unconditional())
-                .map(|step| {
-                    (
-                        ReactionKey::of(kind, &step.what),
-                        match &step.what {
-                            DiskReaction::Command(line) => Some(line),
-                            DiskReaction::Clean => None,
-                        },
-                    )
-                })
+                .map(|step| (ReactionKey::of(kind, &step.what), step.what.doing()))
                 .collect(),
             Self::Memory { commands, .. } | Self::Swap { commands, .. } => commands
                 .iter()
                 .filter(|step| !step.terms.is_unconditional())
-                .map(|step| (ReactionKey::of(kind, &step.what), Some(&step.what)))
+                .map(|step| (ReactionKey::of(kind, &step.what), step.what.doing()))
                 .collect(),
         }
     }

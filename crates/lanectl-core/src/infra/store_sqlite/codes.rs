@@ -21,6 +21,7 @@ use thiserror::Error;
 use crate::domain::RestoreError;
 use crate::domain::event::JobWaiting;
 use crate::domain::guard::SightingEnd;
+use crate::domain::health::InvalidScheduleName;
 use crate::domain::ids::InvalidName;
 use crate::domain::job::{
     CancelReason, ChildExit, CommandLine, InvalidSignalNumber, JobEnd, RunOutcome, Signal,
@@ -47,6 +48,13 @@ pub(super) enum RowError {
         column: &'static str,
         #[source]
         source: InvalidName,
+    },
+    /// A column holds a schedule name the domain refuses.
+    #[error("column {column} holds an invalid schedule name")]
+    ScheduleName {
+        column: &'static str,
+        #[source]
+        source: InvalidScheduleName,
     },
     /// A column holds a JSON document of the wrong shape.
     #[error("column {column} holds an invalid document")]

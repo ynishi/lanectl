@@ -58,6 +58,7 @@ fn watching(current: bool, watched: Vec<WatchedStatus>) -> CliOutcome {
         current,
         watched,
         waiting: Vec::new(),
+        schedules: Vec::new(),
     })
 }
 

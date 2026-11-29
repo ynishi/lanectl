@@ -15,9 +15,10 @@
 //!                      │ the health check, when a resource's state changes
 //!                      ├──> GaugeAlert (first or repeated) ... GaugeRecovered
 //!                      ├──> ProbeFailing ... ProbeBack
-//!                      │ the reaction loop, for each order it takes
+//!                      │ the reaction loop, for each order it takes (an alert's, or a schedule's)
 //!                      ├──> ReactionRan (a command, and how it ended) | ReactionSkipped (and why)
 //!                      │    | ReactionAbandoned (a cleaning left running at the stop)
+//!                      │    | ReactionTimedOut (a reaction stopped because its time limit came)
 //!                      │ the cleanup, for each workspace it looks at
 //!                      ├──> ArtifactsPurged (what was removed, or would be)
 //!                      │    | ArtifactKept (and why; not for a mode that is off, a recent use, a keep,
@@ -52,7 +53,7 @@ use std::collections::HashMap;
 
 use super::cleanup::{KeepPath, Kept, PlaceDir, Removed, SweepSkip, ToolEnd, ToolProgram};
 use super::guard::{Place, SightingEnd, StopKind};
-use super::health::{GaugeKind, Reading, SkipReason};
+use super::health::{GaugeKind, ReactionOwner, ReactionWhat, Reading, SkipReason};
 use super::ids::{OwnerName, RecipeName, SweepName, WorkspaceKey};
 use super::job::{CommandLine, RunOutcome};
 use super::owner::{Evidence, Owner, OwnerObservation, OwnerState, ProcessIdentity};
@@ -167,23 +168,23 @@ pub enum WatchEvent {
         /// Which resource.
         kind: GaugeKind,
     },
-    /// A command an alert asked for was run.
+    /// A command an alert or a schedule asked for was run.
     ReactionRan {
         /// When it ended, or when it could not be started.
         at: Timestamp,
-        /// The resource whose alert asked for it.
-        kind: GaugeKind,
+        /// Whose order asked for it: the resource whose alert, or the schedule.
+        owner: ReactionOwner,
         /// The command.
         command: CommandLine,
         /// How it ended, or that it was never started.
         outcome: RunOutcome,
     },
-    /// An order that an alert made was not run.
+    /// An order that an alert or a schedule made was not run.
     ReactionSkipped {
         /// When it was left out.
         at: Timestamp,
-        /// The resource whose alert made the order.
-        kind: GaugeKind,
+        /// Whose order it was.
+        owner: ReactionOwner,
         /// Why.
         reason: SkipReason,
     },
@@ -193,8 +194,21 @@ pub enum WatchEvent {
     ReactionAbandoned {
         /// When it was given up.
         at: Timestamp,
-        /// The resource whose alert asked for it.
-        kind: GaugeKind,
+        /// Whose order asked for it.
+        owner: ReactionOwner,
+    },
+    /// A reaction ran as long as its time limit allows and was told to stop: a
+    /// command is sent the signal of a stop, a cleaning is cancelled. How a
+    /// command ended is a [`ReactionRan`](WatchEvent::ReactionRan) of its own.
+    ReactionTimedOut {
+        /// When it was recorded: once the reaction the limit stopped had
+        /// ended (a command after its grace period at most, a cleaning once
+        /// it returned), not the moment the limit came.
+        at: Timestamp,
+        /// Whose order asked for it.
+        owner: ReactionOwner,
+        /// What was stopped.
+        what: ReactionWhat,
     },
     /// A cleaning removed directories of a workspace, or, in a dry run, found
     /// what it would remove. One event for each workspace that had any.
@@ -289,7 +303,7 @@ pub enum WatchEvent {
 
 impl WatchEvent {
     /// The name of every kind of watch event, as the record keeps it.
-    pub const KINDS: [&'static str; 21] = [
+    pub const KINDS: [&'static str; 22] = [
         "daemon_started",
         "daemon_stopped",
         "stray_seen",
@@ -304,6 +318,7 @@ impl WatchEvent {
         "reaction_ran",
         "reaction_skipped",
         "reaction_abandoned",
+        "reaction_timed_out",
         "artifacts_purged",
         "artifact_kept",
         "clean_tool_ran",
@@ -330,6 +345,7 @@ impl WatchEvent {
             Self::ReactionRan { .. } => "reaction_ran",
             Self::ReactionSkipped { .. } => "reaction_skipped",
             Self::ReactionAbandoned { .. } => "reaction_abandoned",
+            Self::ReactionTimedOut { .. } => "reaction_timed_out",
             Self::ArtifactsPurged { .. } => "artifacts_purged",
             Self::ArtifactKept { .. } => "artifact_kept",
             Self::CleanToolRan { .. } => "clean_tool_ran",
@@ -370,6 +386,7 @@ impl WatchEvent {
             | Self::ReactionRan { at, .. }
             | Self::ReactionSkipped { at, .. }
             | Self::ReactionAbandoned { at, .. }
+            | Self::ReactionTimedOut { at, .. }
             | Self::ArtifactsPurged { at, .. }
             | Self::ArtifactKept { at, .. }
             | Self::CleanToolRan { at, .. }
@@ -523,18 +540,18 @@ mod tests {
             },
             WatchEvent::ReactionRan {
                 at: at(9),
-                kind: GaugeKind::DiskFree,
+                owner: ReactionOwner::Gauge(GaugeKind::DiskFree),
                 command: CommandLine::new("true", Vec::new()),
                 outcome: RunOutcome::Completed(ChildExit::Exited(0)),
             },
             WatchEvent::ReactionSkipped {
                 at: at(10),
-                kind: GaugeKind::DiskFree,
+                owner: ReactionOwner::Gauge(GaugeKind::DiskFree),
                 reason: SkipReason::Busy,
             },
             WatchEvent::ReactionAbandoned {
                 at: at(11),
-                kind: GaugeKind::DiskFree,
+                owner: ReactionOwner::Gauge(GaugeKind::DiskFree),
             },
             WatchEvent::ArtifactsPurged {
                 at: at(12),
@@ -599,9 +616,17 @@ mod tests {
             path: KeepPath::new("/work/ws").unwrap(),
             by: name("user"),
         };
+        let timed_out = WatchEvent::ReactionTimedOut {
+            at: at(22),
+            owner: ReactionOwner::Gauge(GaugeKind::DiskFree),
+            what: ReactionWhat::Clean,
+        };
+        assert_eq!(timed_out.at(), at(22));
         let mut kinds: Vec<&str> = events
             .iter()
-            .chain([&started, &stopped, &seen, &cleared, &kept, &unkept])
+            .chain([
+                &started, &stopped, &seen, &cleared, &kept, &unkept, &timed_out,
+            ])
             .map(WatchEvent::kind)
             .collect();
         kinds.sort_unstable();

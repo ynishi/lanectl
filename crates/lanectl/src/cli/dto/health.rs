@@ -3,14 +3,16 @@
 //! ```text
 //!   WatchedStatus ──> { "kind", ["path"] ──Subject──, "state", ["since_micros"] ──GaugeView──, "probe" }
 //!   WaitingReaction ──> { "resource", "do", ["argv"], "why", "since_micros" }   (listed under "waiting", only when some wait)
+//!   ScheduleStatus  ──> { "name", "state", ... ──ScheduleView── }               (listed under "schedules", only when some is written)
+//!                       not_seen | scheduled + "next_micros" | due + "since_micros", ["why", "why_since_micros"]
 //! ```
 //!
 //! Each field that only some resources have is a field of a variant, so it is
 //! present exactly when the variant has it: `path` for the disk,
 //! `since_micros` for a resource that is short.
 
-use lanectl::app::{HealthStatus, WaitingReaction, WatchedStatus};
-use lanectl::domain::health::{GaugeView, ProbeView, Subject};
+use lanectl::app::{HealthStatus, ScheduleStatus, ScheduleView, WaitingReaction, WatchedStatus};
+use lanectl::domain::health::{GaugeView, ProbeView, ReactionWhat, Subject};
 use serde::Serialize;
 
 /// Whether a resource can be read.
@@ -119,20 +121,74 @@ struct WaitingDto {
 
 impl From<&WaitingReaction> for WaitingDto {
     fn from(waiting: &WaitingReaction) -> Self {
-        let (action, argv) = match &waiting.command {
-            Some(line) => {
+        let argv = match &waiting.what {
+            ReactionWhat::Command(line) => {
                 let mut argv = vec![line.program().to_owned()];
                 argv.extend(line.args().iter().cloned());
-                ("command", argv)
+                argv
             }
-            None => ("clean", Vec::new()),
+            ReactionWhat::Clean => Vec::new(),
         };
         Self {
             resource: waiting.resource.name(),
-            action,
+            action: waiting.what.name(),
             argv,
             why: waiting.why.name(),
             since_micros: waiting.since.as_micros(),
+        }
+    }
+}
+
+/// Where a schedule stands: `not_seen` (no daemon has found it yet),
+/// `scheduled` (not due before `next_micros`) or `due` (due since
+/// `since_micros` and not started; `why` is the kind of reason that keeps it,
+/// `SkipKind`'s name, and `why_since_micros` since when, when its record says
+/// so).
+#[derive(Debug, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+enum ScheduleStateDto {
+    NotSeen,
+    Scheduled {
+        next_micros: i64,
+    },
+    Due {
+        since_micros: i64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        why: Option<&'static str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        why_since_micros: Option<i64>,
+    },
+}
+
+impl From<ScheduleView> for ScheduleStateDto {
+    fn from(view: ScheduleView) -> Self {
+        match view {
+            ScheduleView::NotSeen => Self::NotSeen,
+            ScheduleView::Next(at) => Self::Scheduled {
+                next_micros: at.as_micros(),
+            },
+            ScheduleView::Overdue { since, waiting } => Self::Due {
+                since_micros: since.as_micros(),
+                why: waiting.map(|waiting| waiting.kind.name()),
+                why_since_micros: waiting.map(|waiting| waiting.since.as_micros()),
+            },
+        }
+    }
+}
+
+/// One schedule of the settings and where it stands.
+#[derive(Debug, Serialize)]
+struct ScheduleDto {
+    name: String,
+    #[serde(flatten)]
+    state: ScheduleStateDto,
+}
+
+impl From<&ScheduleStatus> for ScheduleDto {
+    fn from(schedule: &ScheduleStatus) -> Self {
+        Self {
+            name: schedule.name.as_str().to_owned(),
+            state: schedule.view.into(),
         }
     }
 }
@@ -147,6 +203,9 @@ pub(super) struct HealthDto {
     /// The reactions of an alert that wait; left out when none does.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     waiting: Vec<WaitingDto>,
+    /// The schedules of the settings; left out when there are none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    schedules: Vec<ScheduleDto>,
 }
 
 impl From<&HealthStatus> for HealthDto {
@@ -155,6 +214,7 @@ impl From<&HealthStatus> for HealthDto {
             current: health.current,
             watched: health.watched.iter().map(WatchedDto::from).collect(),
             waiting: health.waiting.iter().map(WaitingDto::from).collect(),
+            schedules: health.schedules.iter().map(ScheduleDto::from).collect(),
         }
     }
 }

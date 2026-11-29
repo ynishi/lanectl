@@ -4,12 +4,13 @@
 //! ```text
 //!   settings.health().watches()  ─┐
 //!   Store::gauge_states()        ─┤
-//!   Store::reaction_runs()       ─┴─ HealthStatus::of(.., daemon) ──> HealthStatus { current, watched: [WatchedStatus], waiting: [WaitingReaction] }
+//!   Store::reaction_runs()       ─┤
+//!   Store::schedules()           ─┴─ HealthStatus::of(.., daemon) ──> HealthStatus { current, watched: [WatchedStatus], waiting: [WaitingReaction], schedules: [ScheduleStatus] }
 //!
 //!   per resource   subject  Subject    Disk { path } | Memory | Swap
 //!                  gauge    GaugeView  NotRead | Ok | Short { since, reported }   ── GaugeRecord::gauge_view
 //!                  probe    ProbeView  Readable | Failing { since }              ── GaugeRecord::probe_view
-//!   per reaction   resource, command (none for the cleaning), why (SkipKind), since   ── only the ones that wait
+//!   per reaction   resource, what it does (ReactionWhat), why (SkipKind), since   ── only the ones that wait
 //! ```
 //!
 //! # Invariants
@@ -31,10 +32,17 @@
 //!   from a shortage that is over is not waiting for anything. Whether
 //!   one waits is what its stored record says, as the loop that runs the
 //!   reactions wrote it; nothing is decided again here.
+//! - Every schedule written in the settings of this call is listed, in the
+//!   order written, whether or not a daemon runs: a schedule no daemon has
+//!   found yet is [`ScheduleView::NotSeen`], and any other has the next due
+//!   moment [`Schedule::due`] says (the same function the round uses), or, when
+//!   it is due and was not started, since when and what its record says it
+//!   waits for. A waiting said for an earlier due moment is not shown. A stored
+//!   row of a schedule that is no longer written is not shown.
 //! - [`HealthStatus::current`] is true only while the daemon runs. Otherwise
 //!   the states are those of its last round and may no longer be true, which
-//!   [`HealthStatus::is_stale`] says (not when nothing was read yet: there is
-//!   no round to be as of). These two decide it; the command only words it.
+//!   [`HealthStatus::is_stale`] says (not when nothing was read yet and no
+//!   schedule was seen: there is no round to be as of). These two decide it; the command only words it.
 //! - What is shown is what the daemon stored, as the record itself says it
 //!   ([`GaugeRecord::gauge_view`], [`GaugeRecord::probe_view`]). Whether a
 //!   resource is short is the domain's decision ([`GaugeRecord::assess`]) and
@@ -43,9 +51,9 @@
 use super::settings::HealthSettings;
 use super::status::DaemonStatus;
 use crate::domain::health::{
-    GaugeKind, GaugeRecord, GaugeView, ProbeView, ReactionKey, ReactionRecord, SkipKind, Subject,
+    Due, GaugeKind, GaugeRecord, GaugeView, ProbeView, ReactionKey, ReactionRecord, ReactionWhat,
+    Schedule, ScheduleName, ScheduleRecord, SkipKind, Subject, Waiting,
 };
-use crate::domain::job::CommandLine;
 use crate::domain::time::Timestamp;
 
 /// One watched resource.
@@ -65,12 +73,39 @@ pub struct WatchedStatus {
 pub struct WaitingReaction {
     /// The resource whose alert asked for it.
     pub resource: GaugeKind,
-    /// The command it runs; `None` for the cleaning.
-    pub command: Option<CommandLine>,
+    /// What it does: a command, or the cleaning.
+    pub what: ReactionWhat,
     /// What sort of reason keeps it waiting.
     pub why: SkipKind,
     /// When that was first said.
     pub since: Timestamp,
+}
+
+/// Where one schedule stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScheduleView {
+    /// No daemon has found the schedule in its settings yet, so it has no
+    /// next due moment.
+    NotSeen,
+    /// Not due before this moment ([`Schedule::due`]).
+    Next(Timestamp),
+    /// Due since `since` and not started: `waiting` is what its record says
+    /// keeps it, when that was said.
+    Overdue {
+        /// When it fell due.
+        since: Timestamp,
+        /// What it waits for, if its record says so.
+        waiting: Option<Waiting>,
+    },
+}
+
+/// One schedule of the settings and where it stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScheduleStatus {
+    /// The schedule.
+    pub name: ScheduleName,
+    /// Where it stands.
+    pub view: ScheduleView,
 }
 
 /// What `status` reports about the health check.
@@ -89,17 +124,38 @@ pub struct HealthStatus {
     /// `on_alert` list. Only reactions written in the settings of this call
     /// are listed.
     pub waiting: Vec<WaitingReaction>,
+    /// The schedules written in the settings of this call, in the order
+    /// written. Empty when none is written.
+    pub schedules: Vec<ScheduleStatus>,
+}
+
+/// What `status` reads of the store for the schedules: when each was first
+/// seen, and the record of the reactions (for when each was last started and
+/// what each waits for).
+pub(super) struct ScheduleFacts<'a> {
+    /// When each schedule was first seen by a daemon.
+    pub(super) seen: &'a [(ScheduleName, Timestamp)],
+    /// Every stored reaction record.
+    pub(super) runs: &'a [(ReactionKey, ReactionRecord)],
+    /// The time the report is as of.
+    pub(super) now: Timestamp,
 }
 
 impl HealthStatus {
     /// Whether what is listed is from the last round of a daemon that is not
     /// running, and so may no longer be true. It is not when the daemon runs,
-    /// and not when nothing was read yet: there is no round to be as of.
+    /// and not when nothing was read yet: there is no round to be as of. A
+    /// schedule a daemon has seen counts as read: with no daemon running,
+    /// nothing will start it.
     pub fn is_stale(&self) -> bool {
         let read = self
             .watched
             .iter()
-            .any(|watched| watched.gauge != GaugeView::NotRead);
+            .any(|watched| watched.gauge != GaugeView::NotRead)
+            || self
+                .schedules
+                .iter()
+                .any(|schedule| schedule.view != ScheduleView::NotSeen);
         !self.current && read
     }
 
@@ -110,6 +166,7 @@ impl HealthStatus {
         daemon: &DaemonStatus,
         records: &[GaugeRecord],
         runs: &[(ReactionKey, ReactionRecord)],
+        schedule_facts: &ScheduleFacts<'_>,
     ) -> Self {
         let watched: Vec<WatchedStatus> = health
             .watches()
@@ -148,7 +205,7 @@ impl HealthStatus {
                     .rule()
                     .named_reactions()
                     .into_iter()
-                    .filter_map(|(key, command)| {
+                    .filter_map(|(key, what)| {
                         let short_since = short_since?;
                         let waiting = runs
                             .iter()
@@ -157,7 +214,7 @@ impl HealthStatus {
                             .filter(|waiting| waiting.since >= short_since)?;
                         Some(WaitingReaction {
                             resource,
-                            command: command.cloned(),
+                            what,
                             why: waiting.kind,
                             since: waiting.since,
                         })
@@ -165,10 +222,51 @@ impl HealthStatus {
                     .collect::<Vec<_>>()
             })
             .collect();
+        let schedules = health
+            .schedules()
+            .iter()
+            .map(|schedule| ScheduleStatus {
+                name: schedule.name().clone(),
+                view: schedule_view(schedule, schedule_facts),
+            })
+            .collect();
         Self {
             current: matches!(daemon, DaemonStatus::Running { .. }),
             watched,
             waiting,
+            schedules,
         }
+    }
+}
+
+/// Where `schedule` stands as of `facts.now`: not seen by a daemon yet, or due
+/// as [`Schedule::due`] says, with what its record says it waits for.
+fn schedule_view(schedule: &Schedule, facts: &ScheduleFacts<'_>) -> ScheduleView {
+    let Some(first_seen_at) = facts
+        .seen
+        .iter()
+        .find(|(name, _)| name == schedule.name())
+        .map(|(_, at)| *at)
+    else {
+        return ScheduleView::NotSeen;
+    };
+    let key = schedule.key();
+    let stored = facts
+        .runs
+        .iter()
+        .find(|(known, _)| *known == key)
+        .map(|(_, record)| *record)
+        .unwrap_or_default();
+    let record = ScheduleRecord {
+        first_seen_at,
+        last_started_at: stored.last_attempt_at,
+    };
+    match schedule.due(&record, facts.now) {
+        Due::At(next) => ScheduleView::Next(next),
+        Due::Now { since } => ScheduleView::Overdue {
+            since,
+            // A waiting said before this due moment is of an earlier one.
+            waiting: stored.waiting.filter(|waiting| waiting.since >= since),
+        },
     }
 }

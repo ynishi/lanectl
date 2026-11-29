@@ -38,7 +38,7 @@ use lanectl_core::domain::cleanup::{
 };
 use lanectl_core::domain::guard::{Command, GuardMode, Location, ProcessOwner, ProcessSeen};
 use lanectl_core::domain::health::{
-    Bytes, Conditioned, DiskReaction, GaugeKind, Reaction, ReactionOrder, VolumeName,
+    Bytes, Conditioned, DiskReaction, GaugeKind, Reaction, ReactionOrder, ReactionOwner, VolumeName,
 };
 use lanectl_core::domain::ids::{OwnerName, RecipeName, ResourceClass, WorkspaceKey};
 use lanectl_core::domain::job::Signal;
@@ -1054,7 +1054,7 @@ async fn a_stop_while_a_cleaning_runs_gives_it_up_after_the_grace_and_leaves_its
     assert!(
         events.contains(&WatchEvent::ReactionAbandoned {
             at: h.clock.now(),
-            kind: GaugeKind::DiskFree
+            owner: ReactionOwner::Gauge(GaugeKind::DiskFree)
         }),
         "{events:?}"
     );

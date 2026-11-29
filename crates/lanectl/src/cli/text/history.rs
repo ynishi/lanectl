@@ -322,15 +322,23 @@ pub fn watch_event_detail(event: &WatchEvent) -> String {
         }
         WatchEvent::GaugeRecovered { kind, .. }
         | WatchEvent::ProbeFailing { kind, .. }
-        | WatchEvent::ProbeBack { kind, .. }
-        | WatchEvent::ReactionAbandoned { kind, .. } => kind.name().to_owned(),
-        WatchEvent::ReactionSkipped { kind, reason, .. } => {
-            format!("{}: {}", kind.name(), skip_reason_detail(*reason))
+        | WatchEvent::ProbeBack { kind, .. } => kind.name().to_owned(),
+        WatchEvent::ReactionAbandoned { owner, .. } => owner.name(),
+        WatchEvent::ReactionSkipped { owner, reason, .. } => {
+            format!("{}: {}", owner.name(), skip_reason_detail(*reason))
         }
-        WatchEvent::ReactionRan { kind, command, .. } => {
+        WatchEvent::ReactionRan { owner, command, .. } => {
             let mut words = vec![command.program().to_owned()];
             words.extend(command.args().iter().cloned());
-            format!("{}: {}", kind.name(), words.join(" "))
+            format!("{}: {}", owner.name(), words.join(" "))
+        }
+        WatchEvent::ReactionTimedOut { owner, what, .. } => {
+            let mut words = vec![what.name().to_owned()];
+            if let Some(command) = what.command() {
+                words.push(command.program().to_owned());
+                words.extend(command.args().iter().cloned());
+            }
+            format!("{}: timed out, {}", owner.name(), words.join(" "))
         }
         WatchEvent::ArtifactsPurged {
             workspace,

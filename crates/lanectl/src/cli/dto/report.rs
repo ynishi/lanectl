@@ -6,11 +6,14 @@ use lanectl::app::settings::ConfigValue;
 use lanectl::app::{ConfigLine, ExpiringLease, LaneStatus, StatusReport, WaitingEntry};
 use lanectl::domain::cleanup::{ArtifactRule, CleanTool, Sweep, TargetRule};
 use lanectl::domain::guard::ProcessPattern;
-use lanectl::domain::health::{DiskReaction, ReactionTerms, When};
+use lanectl::domain::health::{
+    DiskReaction, DoKind, Limit, ReactionTerms, Schedule, ScheduledReaction, When,
+};
 use lanectl::domain::job::{CommandLine, JobState, Work, WorkKind};
 use lanectl::domain::lane::LaneKind;
 use lanectl::domain::lease::ActiveLease;
 use lanectl::domain::queue::Placement;
+use lanectl::domain::time::Span;
 use serde::Serialize;
 
 use super::clean::CleaningDto;
@@ -236,23 +239,80 @@ struct ActionDto {
     when: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     min_interval: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    timeout: Option<f64>,
 }
 
 impl ActionDto {
-    fn command(line: &CommandLine, terms: &ReactionTerms) -> Self {
+    fn command(line: &CommandLine, terms: &ReactionTerms, limit: Limit) -> Self {
         let mut argv = vec![line.program().to_owned()];
         argv.extend(line.args().iter().cloned());
-        Self::with_terms("command", argv, terms)
+        Self::with_terms(DoKind::Command, argv, terms, limit)
     }
 
-    fn with_terms(action: &'static str, argv: Vec<String>, terms: &ReactionTerms) -> Self {
+    fn with_terms(action: DoKind, argv: Vec<String>, terms: &ReactionTerms, limit: Limit) -> Self {
         Self {
-            action,
+            action: action.name(),
             argv,
             when: (terms.when != When::Always).then(|| terms.when.name()),
             min_interval: terms
                 .min_interval
                 .map(|interval| interval.as_micros() as f64 / 1_000_000.0),
+            timeout: match limit {
+                Limit::None => None,
+                Limit::Within(span) => Some(span.as_micros() as f64 / 1_000_000.0),
+            },
+        }
+    }
+}
+
+/// One schedule, as the settings file writes it. `when` is there only when it
+/// is not `always`.
+#[derive(Debug, Serialize)]
+struct ScheduleDto {
+    name: String,
+    every: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    when: Option<&'static str>,
+    timeout: f64,
+    run: Vec<RunDto>,
+}
+
+/// One entry of a schedule's `run`: a cleaning has no `argv`.
+#[derive(Debug, Serialize)]
+struct RunDto {
+    #[serde(rename = "do")]
+    action: &'static str,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    argv: Vec<String>,
+}
+
+impl From<&Schedule> for ScheduleDto {
+    fn from(schedule: &Schedule) -> Self {
+        let seconds = |span: Span| span.as_micros() as f64 / 1_000_000.0;
+        Self {
+            name: schedule.name().as_str().to_owned(),
+            every: seconds(schedule.every()),
+            when: (schedule.when() != When::Always).then(|| schedule.when().name()),
+            timeout: seconds(schedule.timeout()),
+            run: schedule
+                .run()
+                .iter()
+                .map(|step| match step {
+                    ScheduledReaction::Command(line) => {
+                        let mut argv = vec![line.program().to_owned()];
+                        argv.extend(line.args().iter().cloned());
+                        RunDto {
+                            action: DoKind::Command.name(),
+                            argv,
+                        }
+                    }
+                    ScheduledReaction::CleanAll => RunDto {
+                        action: DoKind::Clean.name(),
+                        argv: Vec::new(),
+                    },
+                })
+                .collect(),
         }
     }
 }
@@ -346,6 +406,7 @@ enum ValueDto {
     Tool(Option<ToolDto>),
     Targets(Vec<TargetDto>),
     Sweeps(Vec<SweepDto>),
+    Schedules(Vec<ScheduleDto>),
 }
 
 impl From<&ConfigValue> for ValueDto {
@@ -374,20 +435,28 @@ impl From<&ConfigValue> for ValueDto {
             ConfigValue::Commands(commands) => Self::Actions(
                 commands
                     .iter()
-                    .map(|step| ActionDto::command(&step.what, &step.terms))
+                    .map(|step| ActionDto::command(&step.what, &step.terms, step.limit))
                     .collect(),
             ),
             ConfigValue::Reactions(reactions) => Self::Actions(
                 reactions
                     .iter()
                     .map(|step| match &step.what {
-                        DiskReaction::Command(line) => ActionDto::command(line, &step.terms),
-                        DiskReaction::Clean => {
-                            ActionDto::with_terms("clean", Vec::new(), &step.terms)
+                        DiskReaction::Command(line) => {
+                            ActionDto::command(line, &step.terms, step.limit)
                         }
+                        DiskReaction::Clean => ActionDto::with_terms(
+                            DoKind::Clean,
+                            Vec::new(),
+                            &step.terms,
+                            step.limit,
+                        ),
                     })
                     .collect(),
             ),
+            ConfigValue::Schedules(schedules) => {
+                Self::Schedules(schedules.iter().map(ScheduleDto::from).collect())
+            }
             ConfigValue::CleanMode(mode) => Self::Text(mode.name().to_owned()),
             ConfigValue::Artifacts(rules) => {
                 Self::Artifacts(rules.iter().map(ArtifactDto::from).collect())

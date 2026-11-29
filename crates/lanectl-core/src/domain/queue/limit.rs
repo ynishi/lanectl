@@ -54,6 +54,19 @@ impl WaitLimit {
 }
 
 impl Deadline {
+    /// The moment it is over at, or `None` for [`Deadline::Never`].
+    pub const fn moment(self) -> Option<Timestamp> {
+        match self {
+            Self::At(at) => Some(at),
+            Self::Never => None,
+        }
+    }
+
+    /// Whether it is over at `now`.
+    pub fn is_over(self, now: Timestamp) -> bool {
+        matches!(self, Self::At(at) if now >= at)
+    }
+
     /// How long to sleep before looking again at `now`, when polls are `poll`
     /// apart: never past the deadline. `None` when the time is up.
     pub fn nap(self, now: Timestamp, poll: Span) -> Option<Span> {
@@ -105,6 +118,17 @@ mod tests {
         assert_eq!(deadline.nap(at(9), secs(2)), Some(secs(1)));
         assert_eq!(deadline.nap(at(10), secs(2)), None);
         assert_eq!(deadline.nap(at(11), secs(2)), None);
+    }
+
+    #[test]
+    fn a_deadline_says_its_moment_and_whether_it_is_over() {
+        let deadline = Deadline::At(at(10));
+        assert_eq!(deadline.moment(), Some(at(10)));
+        assert!(!deadline.is_over(at(9)));
+        assert!(deadline.is_over(at(10)));
+        assert!(deadline.is_over(at(11)));
+        assert_eq!(Deadline::Never.moment(), None);
+        assert!(!Deadline::Never.is_over(Timestamp::from_micros(i64::MAX)));
     }
 
     #[test]

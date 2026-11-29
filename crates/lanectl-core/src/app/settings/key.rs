@@ -337,6 +337,55 @@ impl HealthKey {
     }
 }
 
+/// The key of the list of schedules.
+pub const HEALTH_SCHEDULES: &str = "health.schedule";
+
+/// A field of one entry of `health.schedule`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScheduleField {
+    /// The schedule's name.
+    Name,
+    /// How often it runs.
+    Every,
+    /// When it may run.
+    When,
+    /// How long each of its reactions may run.
+    Timeout,
+    /// What it does.
+    Run,
+}
+
+impl ScheduleField {
+    /// The field's name in the settings file.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Name => "name",
+            Self::Every => "every",
+            Self::When => "when",
+            Self::Timeout => "timeout",
+            Self::Run => "run",
+        }
+    }
+}
+
+/// The key of one entry of `health.schedule`, by its position.
+pub fn health_schedule(index: usize) -> String {
+    format!("{HEALTH_SCHEDULES}[{index}]")
+}
+
+/// The key of one field of one entry of `health.schedule`.
+pub fn health_schedule_field(index: usize, field: ScheduleField) -> String {
+    format!("{}.{}", health_schedule(index), field.name())
+}
+
+/// The key of one entry of the `run` list of one entry of `health.schedule`.
+pub fn health_schedule_step(index: usize, step: usize) -> String {
+    format!(
+        "{}[{step}]",
+        health_schedule_field(index, ScheduleField::Run)
+    )
+}
+
 /// A field of the rule of one resource, under `health.<disk|memory|swap>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuleField {
