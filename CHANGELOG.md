@@ -36,6 +36,16 @@ and this project adheres to
   checked is not run and is recorded as `unchecked`.
 - `[health.env]`: variables for the commands of every alert, laid over the
   daemon's environment; a `PATH` there is also where the program is looked up.
+- Schedules and time limits for the health check: `[[health.schedule]]` runs a
+  list of commands, and a cleaning of every volume, every `every` seconds, with
+  or without a rule, optionally only when the machine is quiet; each reaction
+  of it has a required `timeout`. A restart does not move a schedule, and one
+  that fell due while the daemon was down runs once. In a round with an alert,
+  the alert goes first. An `on_alert` entry may carry `timeout` too: a command
+  that runs longer is stopped as a stop of the daemon stops it, a cleaning is
+  cancelled and waited for, and `reaction_timed_out` is recorded. `status`,
+  `log` and `config show` show schedules; the events of a schedule are named
+  `schedule:<name>`.
 - `lanectl clean`: removes the build output of workspaces nobody uses, holding
   each workspace in the queue while it works. It only lists what it would
   remove until `cleanup.mode = "on"`.

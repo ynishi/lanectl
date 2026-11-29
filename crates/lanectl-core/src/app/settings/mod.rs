@@ -117,7 +117,8 @@ pub use error::SettingsError;
 pub use health::{DiskWatch, HealthSettings, Watch};
 pub use partial::{
     PartialCleanup, PartialDisk, PartialGuard, PartialHealth, PartialLane, PartialMemory,
-    PartialRecipe, PartialSettings, PartialSwap, PartialSweep, PartialTarget, PartialTool,
+    PartialRecipe, PartialSchedule, PartialSettings, PartialSwap, PartialSweep, PartialTarget,
+    PartialTool,
 };
 pub use timing::{PartialTiming, Timing};
 

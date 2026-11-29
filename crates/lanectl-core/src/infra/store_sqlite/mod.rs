@@ -127,6 +127,7 @@ mod lease_row;
 mod load_row;
 mod open_lock;
 mod reaction_row;
+mod schedule_row;
 mod sighting_row;
 mod thread;
 mod tx;
@@ -154,6 +155,8 @@ mod origin_tests;
 mod place_tests;
 #[cfg(test)]
 mod reaction_tests;
+#[cfg(test)]
+mod schedule_tests;
 #[cfg(test)]
 mod schema_tests;
 #[cfg(test)]

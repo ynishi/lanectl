@@ -10,9 +10,10 @@
 //!   run     select! ┬─ signal watcher: Signals::next() ──> stop flag (tokio::sync::watch) ──> never completes
 //!                   └─ join! ┬─ the slow loop (first drop the shortages and probe failings
 //!                            │  an earlier run left unreported, so their hold counts again):
-//!                            │    loop { reclaim round ─> health_tick ─> each order:
+//!                            │    loop { reclaim round ─> health_tick ─> schedule_round ─> RoundOrders::of
+//!                            │             ─> each order (the alerts, or else one schedule):
 //!                            │             "running" is set, or try_send on the mpsc (capacity 1) is full
-//!                            │                 ──> ReactionSkipped(Busy)
+//!                            │                 ──> ReactionSkipped(Busy)  (a schedule: once per due moment)
 //!                            │             otherwise the order is in the channel;
 //!                            │           select! { biased;
 //!                            │             stop flag changed ──> break (the sender of the mpsc is dropped)
@@ -77,7 +78,15 @@
 //!   that is watched, and no more.
 //! - At most one order runs at a time, and none is kept: while one runs, or
 //!   waits in the channel, the next is recorded as skipped. The slow loop only
-//!   passes on the orders `health_tick` returned; it makes none.
+//!   passes on the orders that `health_tick` returned (the alerts) and the
+//!   ones of the schedules that are due; it makes none, and the order they are
+//!   passed on in is [`RoundOrders::of`]'s: the alerts, or, in a round
+//!   without one, the one schedule due longest; the others wait for the next
+//!   round, unsaid. A schedule that could not be passed on
+//!   stays due and is said to be blocked once for that due moment; one that was
+//!   passed on is offered again no sooner than [`ScheduleRounds::RETRY_AFTER`].
+//!   What the slow loop remembers of that is a local of the loop and is lost
+//!   when the daemon ends.
 //! - The daemon ends only after the reaction loop has: a running command has
 //!   been given the grace period and then killed, and an order that was still
 //!   in the channel at the stop is recorded as skipped for the shutdown and
@@ -121,7 +130,7 @@ use super::ports::{
     Signals, Store, StoreError, WorkspaceFinder, WorkspaceInspector,
 };
 use super::reclaim::Scope;
-use crate::domain::health::{ReactionOrder, SkipReason};
+use crate::domain::health::{Notice, ReactionOrder, RoundOrders, ScheduleRounds, SkipReason};
 use crate::domain::ids::OwnerName;
 use crate::domain::watch::{DaemonBeat, WatchEvent};
 
@@ -272,9 +281,10 @@ where
                 "the unreported shortages of an earlier run could not be dropped"
             );
         }
+        let mut schedules = ScheduleRounds::new();
         loop {
             beat = self.round(beat).await;
-            self.health_round(&orders, &running).await;
+            self.health_round(&orders, &running, &mut schedules).await;
             tokio::select! {
                 biased;
                 _ = stopped.changed() => return beat,
@@ -285,36 +295,79 @@ where
 
     /// One round of the health check, and what becomes of its orders: queued
     /// for the reaction loop when it is idle, recorded as skipped when it
-    /// is not. A failure is a warning.
+    /// is not. The orders of the alerts go first and the schedules that are
+    /// due after them, in the order [`RoundOrders::of`] says. A failure is a
+    /// warning.
     async fn health_round(
         &self,
         orders: &mpsc::Sender<ReactionOrder>,
         running: &watch::Receiver<bool>,
+        schedules: &mut ScheduleRounds,
     ) {
-        let made = match self.health_tick().await {
+        let alerts = match self.health_tick().await {
             Ok(made) => made,
             Err(error) => {
+                // The schedules do not depend on the rules: they are still
+                // looked at.
                 tracing::warn!(?error, "a round of the health check failed; it goes on");
-                return;
+                Vec::new()
             }
         };
-        for order in made {
-            let kind = order.kind();
-            let busy = *running.borrow();
-            let skipped = if busy {
-                Some(SkipReason::Busy)
-            } else {
-                match orders.try_send(order) {
-                    Ok(()) => None,
-                    Err(TrySendError::Full(_)) => Some(SkipReason::Busy),
-                    Err(TrySendError::Closed(_)) => Some(SkipReason::ShuttingDown),
-                }
-            };
-            if let Some(reason) = skipped {
-                let at = self.ports.clock.now();
-                self.record_watch(WatchEvent::ReactionSkipped { at, kind, reason })
-                    .await;
+        let due = match self.schedule_round(schedules).await {
+            Ok(due) => due,
+            Err(error) => {
+                tracing::warn!(?error, "the schedules could not be looked at; none is run");
+                Vec::new()
             }
+        };
+        let round = RoundOrders::of(alerts, due);
+        if !round.held.is_empty() {
+            tracing::debug!(held = ?round.held, "schedules wait for the next round: an alert is there");
+        }
+        for order in round.to_send {
+            self.hand_on(order, orders, running, schedules).await;
+        }
+    }
+
+    /// Hands one order to the reaction loop, or records why it did not take
+    /// it. A schedule that was handed on is remembered by `schedules`, one that
+    /// could not be because the loop is busy is said so once for its due moment
+    /// and stays due; the orders of alerts remember nothing.
+    async fn hand_on(
+        &self,
+        order: ReactionOrder,
+        orders: &mpsc::Sender<ReactionOrder>,
+        running: &watch::Receiver<bool>,
+        schedules: &mut ScheduleRounds,
+    ) {
+        let owner = order.owner();
+        let since = order.since();
+        let refused = if *running.borrow() {
+            Some(SkipReason::Busy)
+        } else {
+            match orders.try_send(order) {
+                Ok(()) => None,
+                Err(TrySendError::Full(_)) => Some(SkipReason::Busy),
+                Err(TrySendError::Closed(_)) => Some(SkipReason::ShuttingDown),
+            }
+        };
+        let Some(reason) = refused else {
+            if let Some(name) = owner.schedule() {
+                schedules.sent(name, since, self.ports.clock.now());
+            }
+            return;
+        };
+        let said = match (owner.schedule(), reason) {
+            (Some(name), SkipReason::Busy) => match schedules.busy(name, since) {
+                Notice::Say(reason) => Some(reason),
+                Notice::Silent => None,
+            },
+            (_, reason) => Some(reason),
+        };
+        if let Some(reason) = said {
+            let at = self.ports.clock.now();
+            self.record_watch(WatchEvent::ReactionSkipped { at, owner, reason })
+                .await;
         }
     }
 

@@ -8,7 +8,8 @@ use std::time::Duration;
 use lanectl::app::settings::ConfigValue;
 use lanectl::app::{ConfigLine, HealthStatus, LogReport, WaitingReaction};
 use lanectl::domain::health::{
-    BusyWhy, Conditioned, DiskReaction, GaugeKind, ReactionTerms, SkipKind, SkipReason, When,
+    BusyWhy, Conditioned, DiskReaction, GaugeKind, ReactionOwner, ReactionTerms, ReactionWhat,
+    SkipKind, SkipReason, When,
 };
 use lanectl::domain::history::LogLine;
 use lanectl::domain::job::CommandLine;
@@ -40,17 +41,18 @@ fn waiting_health() -> HealthStatus {
         waiting: vec![
             WaitingReaction {
                 resource: GaugeKind::DiskFree,
-                command: Some(command()),
+                what: ReactionWhat::Command(command()),
                 why: SkipKind::Leases,
                 since: at(100),
             },
             WaitingReaction {
                 resource: GaugeKind::DiskFree,
-                command: None,
+                what: ReactionWhat::Clean,
                 why: SkipKind::TooSoon,
                 since: at(200),
             },
         ],
+        schedules: Vec::new(),
     }
 }
 
@@ -109,7 +111,7 @@ fn the_json_lists_the_reactions_that_wait_and_leaves_the_list_out_when_none_does
 fn skipped(reason: SkipReason) -> LogLine {
     LogLine::Watch(WatchEvent::ReactionSkipped {
         at: at(5),
-        kind: GaugeKind::DiskFree,
+        owner: ReactionOwner::Gauge(GaugeKind::DiskFree),
         reason,
     })
 }

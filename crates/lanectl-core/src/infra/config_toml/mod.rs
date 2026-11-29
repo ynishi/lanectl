@@ -120,8 +120,19 @@
 //! hold = 60                # seconds it must stay short before it is reported; 0 reports at once
 //! on_alert = [
 //!   { do = "command", argv = ["notify-send", "disk is low"] },
-//!   { do = "command", argv = ["/opt/tools/bin/free-disk"], when = "quiet", min_interval = 3600 },
+//!   { do = "command", argv = ["/opt/tools/bin/free-disk"], when = "quiet", min_interval = 3600, timeout = 1800 },
 //!   { do = "clean", when = "quiet" },
+//! ]
+//!
+//! # Reactions that run on a schedule, with or without a rule above. Every key but `when` is required.
+//! [[health.schedule]]
+//! name = "free-disk"       # unique; no `:` or `/`, and no control character
+//! every = 21600            # seconds, longer than zero
+//! when = "quiet"           # always (the default) | quiet, for the whole schedule
+//! timeout = 1800           # seconds, longer than zero: how long each reaction below may run
+//! run = [
+//!   { do = "command", argv = ["/opt/tools/bin/free-disk"] },
+//!   { do = "clean" },      # every volume, as `lanectl clean` does
 //! ]
 //!
 //! [cleanup]                # build output removed from workspaces lanectl has run jobs in, and from work trees under the roots
@@ -184,6 +195,36 @@
 //! same `argv`, or two `clean`) are refused naming the second, because each
 //! entry with terms keeps its record under what it does; entries without terms
 //! keep none, and the same one may be written twice.
+//!
+//! An `on_alert` entry may also carry `timeout = <seconds>`, longer than zero:
+//! how long the entry may run. It is not a term: an entry with only a
+//! `timeout` still reads no fact and keeps no record. A command that is still
+//! running then is sent SIGTERM and killed after `timing.signal_grace`, as a
+//! stop of the daemon does; a cleaning is cancelled and waited for.
+//!
+//! `[[health.schedule]]` lists reactions that run every `every` seconds, by
+//! themselves: a schedule needs no rule, and runs while the daemon runs. It is
+//! first due `every` seconds after a daemon first saw it, and then `every`
+//! seconds after it was last started, so a restart does not move it, and a
+//! schedule that fell due while the daemon was not running runs once when it
+//! starts, not once for each time it missed. `when = "quiet"` is asked once for
+//! the whole schedule, as for an `on_alert` entry; a schedule that is not quiet
+//! is left out as a whole (recorded once, as for an entry) and stays due. If it
+//! runs, every reaction of `run` runs in turn, each for at most `timeout`
+//! seconds, whether the one before succeeded or not. `{ do = "clean" }` in a
+//! `run` cleans every volume, as `lanectl clean` does, unlike the disk's, which
+//! cleans the volume that ran short; a `run` entry has no terms and no
+//! `timeout` of its own. A schedule is written in the file only, and its
+//! `name` is refused when it is empty or holds `:`, `/` or a control character,
+//! or is used twice. An alert is handed on before a schedule: in a round in
+//! which an alert has an order, a schedule waits for the next one, and
+//! schedules that are due together run one a round, the one due longest
+//! first. A
+//! schedule's `timeout` should be shorter than the longest an alert may be
+//! late (an alert that comes while a schedule runs is skipped as `busy`, as
+//! while another alert runs); that does not hold for a `run` that has a
+//! `clean` in it, whose time can pass `timeout` by the time a removal that
+//! has started takes to return.
 //!
 //! `[health.env]` names variables for the commands of every alert: they are laid
 //! over the environment of the daemon, a name already there is replaced, and the
@@ -317,7 +358,9 @@
 //! `guard.stop_scope` that is not `process` or `tree`; so is a size with a
 //! unit that is not `KiB`, `MiB`, `GiB` or `TiB`, an `on_alert` entry whose
 //! `do` is not `command` (or `clean`, for the disk), a `clean` that has an
-//! `argv`, a command whose `argv` is empty, a `cleanup.mode` that is not
+//! `argv`, a command whose `argv` is empty, a `[[health.schedule]]` entry
+//! without its `name`, `every`, `timeout` or `run`, or whose `run` entry's `do`
+//! is not `command` or `clean`, a `cleanup.mode` that is not
 //! `off`, `dry_run` or `on`, an `output_clock` that is not `trusted` or
 //! `untrusted`, and an `artifacts` entry whose `dir` is not one
 //! name or whose `beside` is empty). [`LocationError`]: neither the

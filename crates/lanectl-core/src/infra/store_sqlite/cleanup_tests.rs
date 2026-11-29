@@ -10,7 +10,7 @@ use crate::app::ports::{Store, StoreError};
 use crate::domain::cleanup::{
     ArtifactDir, KeepReason, Kept, PlaceDir, Removed, SkipReason, WorkspaceGroup, WorkspaceUse,
 };
-use crate::domain::health::{Bytes, GaugeKind};
+use crate::domain::health::{Bytes, GaugeKind, ReactionOwner};
 use crate::domain::ids::{OwnerName, RecipeName, WorkspaceKey};
 use crate::domain::owner::{Evidence, ProcessIdentity};
 use crate::domain::queue::{Cleaning, HoldDecision, InUse, Queue};
@@ -316,7 +316,7 @@ fn cleanup_events() -> Vec<WatchEvent> {
         },
         WatchEvent::ReactionAbandoned {
             at: at(8),
-            kind: GaugeKind::DiskFree,
+            owner: ReactionOwner::Gauge(GaugeKind::DiskFree),
         },
     ]
 }

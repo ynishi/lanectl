@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1795929981934,
+  "expires": null,
+  "frame": [],
+  "id": "01a225c4-c44d-71e5-b37e-d24c26e3e7e5",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner approves the documents behind the schedules of the health check and the limit of time of a reaction on 2026-11-29: the design passed an independent review, the step is implemented, its tests pass, and the built command was run by hand with a daemon of its own.",
+  "revision": "cc99f2756e663c35d719323e996a463fc3be3e04",
+  "seen": "sha256:00f2d0468566ac73bfecde91c4e52e6660c5fa239379f153dcacc8bb3a3d1f33",
+  "seen_address": "75c3446b047cd7b1404da1e43336d6b436e34fa1",
+  "subject": "01a225c4-c3a4-72d2-a9b2-12cc6de26053",
+  "v": 1,
+  "verb": "approve"
+}

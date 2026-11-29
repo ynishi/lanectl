@@ -16,6 +16,10 @@
 //!   no rule written: nothing is read and nothing is written
 //! ```
 //!
+//! The schedules are not part of this round: the slow loop asks `schedule_round`
+//! for them next, and a round with no rule and no schedule calls neither the
+//! probe nor the store.
+//!
 //! # Invariants
 //!
 //! - A resource is read only when a rule for it is written. With no rule the

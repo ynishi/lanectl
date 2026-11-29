@@ -2,9 +2,10 @@
 //! reaction that did not run is remembered and said (rules R-F1 to R-F6).
 //!
 //! ```text
-//!   Conditioned<R> { what: R, terms: ReactionTerms { when, min_interval } }
+//!   Conditioned<R> { what: R, terms: ReactionTerms { when, min_interval }, limit: Limit }
 //!        │
 //!        │ admit(record, episode, now, quietness)         ReactionKey::of(resource, what) names the record
+//!        │                                                ReactionKey::of_schedule(name) names a schedule's
 //!        ▼
 //!   1. the clock stepped back (the last attempt is after now)? ──> count again from now: TooSoon
 //!   2. min_interval set and shorter than the last attempt ago? ──> TooSoon { again_at }
@@ -45,14 +46,20 @@
 //!   ([`Episode::daemon_started_at`]). A waiting that began after now (the clock
 //!   stepped back) is a record of another time: it is said anew and moved to
 //!   now.
+//! - A [`Limit`] is not a term: a reaction with only a limit is still
+//!   unconditional, reads no fact and keeps no record. It only says when the
+//!   one who runs the reaction stops it ([`Limit::deadline`]).
 //! - Nothing here reads a clock, a store or the queue: the record, the episode,
 //!   the time and the quietness come in as values, and the next record comes
 //!   out with the answer. Whoever calls it writes the record and the event.
 
 use super::kind::GaugeKind;
-use super::order::{DiskReaction, Reaction, SkipReason};
+use super::order::{DiskReaction, Reaction, ReactionWhat, SkipReason};
+use super::owner::ReactionOwner;
 use super::quiet::Quietness;
+use super::schedule::{ScheduleName, ScheduledReaction};
 use crate::domain::job::CommandLine;
+use crate::domain::queue::Deadline;
 use crate::domain::time::{Span, Timestamp};
 
 /// When a reaction may run.
@@ -114,66 +121,107 @@ impl ReactionTerms {
     }
 }
 
-/// A reaction with the terms it runs under.
+/// How long one reaction may run (rule R-S10). It is not a term: it does not
+/// decide whether the reaction runs, so a reaction with only a limit is still
+/// [`ReactionTerms::is_unconditional`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Limit {
+    /// No limit: the reaction runs until it ends.
+    None,
+    /// The reaction is stopped when it has run this long.
+    Within(Span),
+}
+
+impl Limit {
+    /// When a reaction that starts at `now` is over by time.
+    pub fn deadline(self, now: Timestamp) -> Deadline {
+        match self {
+            Self::None => Deadline::Never,
+            Self::Within(span) => Deadline::At(now.saturating_add(span)),
+        }
+    }
+}
+
+/// A reaction with the terms it runs under, and how long it may run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Conditioned<R> {
     /// What to do.
     pub what: R,
     /// The terms it runs under.
     pub terms: ReactionTerms,
+    /// How long it may run.
+    pub limit: Limit,
 }
 
 impl<R> Conditioned<R> {
-    /// A reaction with no condition.
+    /// A reaction with no condition and no limit.
     pub const fn always(what: R) -> Self {
         Self {
             what,
             terms: ReactionTerms::ALWAYS,
+            limit: Limit::None,
         }
     }
 
-    /// A reaction under `terms`.
+    /// A reaction under `terms`, with no limit.
     pub const fn new(what: R, terms: ReactionTerms) -> Self {
-        Self { what, terms }
+        Self {
+            what,
+            terms,
+            limit: Limit::None,
+        }
     }
 
-    /// The same terms on another reaction.
+    /// A reaction under `terms` that may run as long as `limit` says.
+    pub const fn limited(what: R, terms: ReactionTerms, limit: Limit) -> Self {
+        Self { what, terms, limit }
+    }
+
+    /// The same terms and limit on another reaction.
     pub fn map<'a, T>(&'a self, change: impl FnOnce(&'a R) -> T) -> Conditioned<T> {
         Conditioned {
             what: change(&self.what),
             terms: self.terms,
+            limit: self.limit,
         }
     }
 }
 
-/// What a reaction does, as far as its name goes: a command line or the
-/// cleaning. Implemented by every shape a reaction has, so the name comes from
-/// one function ([`ReactionKey::of`]) whichever shape it is asked of.
+/// What a reaction does, as far as its name goes: a command or the cleaning,
+/// as one [`ReactionWhat`]. Implemented by every shape a reaction has, so the
+/// name comes from one function ([`ReactionKey::of`]) whichever shape it is
+/// asked of.
 pub trait Doing {
-    /// The command line, or `None` for the cleaning.
-    fn command_line(&self) -> Option<&CommandLine>;
+    /// What it does.
+    fn doing(&self) -> ReactionWhat;
 }
 
 impl Doing for CommandLine {
-    fn command_line(&self) -> Option<&CommandLine> {
-        Some(self)
+    fn doing(&self) -> ReactionWhat {
+        ReactionWhat::Command(self.clone())
     }
 }
 
 impl Doing for DiskReaction {
-    fn command_line(&self) -> Option<&CommandLine> {
+    fn doing(&self) -> ReactionWhat {
         match self {
-            Self::Command(line) => Some(line),
-            Self::Clean => None,
+            Self::Command(line) => ReactionWhat::Command(line.clone()),
+            Self::Clean => ReactionWhat::Clean,
         }
     }
 }
 
 impl Doing for Reaction<'_> {
-    fn command_line(&self) -> Option<&CommandLine> {
+    fn doing(&self) -> ReactionWhat {
+        ReactionWhat::of(self)
+    }
+}
+
+impl Doing for ScheduledReaction {
+    fn doing(&self) -> ReactionWhat {
         match self {
-            Reaction::Command(line) => Some(line),
-            Reaction::Clean(_) => None,
+            Self::Command(line) => ReactionWhat::Command(line.clone()),
+            Self::CleanAll => ReactionWhat::Clean,
         }
     }
 }
@@ -188,18 +236,22 @@ impl ReactionKey {
     /// written with its length, so no two commands share a name.
     pub fn of<D: Doing + ?Sized>(resource: GaugeKind, what: &D) -> Self {
         let mut text = format!("{}/", resource.name());
-        match what.command_line() {
-            None => text.push_str("clean"),
-            Some(line) => {
-                text.push_str("command");
-                for word in
-                    std::iter::once(line.program()).chain(line.args().iter().map(String::as_str))
-                {
-                    text.push_str(&format!("/{}:{word}", word.len()));
-                }
+        let what = what.doing();
+        text.push_str(what.name());
+        if let ReactionWhat::Command(line) = &what {
+            for word in
+                std::iter::once(line.program()).chain(line.args().iter().map(String::as_str))
+            {
+                text.push_str(&format!("/{}:{word}", word.len()));
             }
         }
         Self(text)
+    }
+
+    /// The name of the record of a schedule: its owner's name, and nothing of
+    /// what it does, so a schedule has one record whatever its list says.
+    pub fn of_schedule(schedule: &ScheduleName) -> Self {
+        Self(ReactionOwner::Schedule(schedule.clone()).name())
     }
 
     /// The name as a store keeps it.
@@ -694,6 +746,41 @@ mod tests {
         assert_eq!(
             ReactionKey::of(GaugeKind::DiskFree, &DiskReaction::Clean),
             ReactionKey::from_stored("disk/clean".into())
+        );
+    }
+
+    #[test]
+    fn a_limit_ends_that_long_after_the_start_and_no_limit_never() {
+        assert_eq!(
+            Limit::Within(secs(30)).deadline(at(100)),
+            Deadline::At(at(130))
+        );
+        assert_eq!(Limit::None.deadline(at(100)), Deadline::Never);
+    }
+
+    #[test]
+    fn a_limit_is_not_a_term_and_every_constructor_carries_it_on() {
+        let limited = Conditioned::limited(1, ReactionTerms::ALWAYS, Limit::Within(secs(5)));
+        assert!(limited.terms.is_unconditional());
+        assert_eq!(Conditioned::always(1).limit, Limit::None);
+        assert_eq!(Conditioned::new(1, quiet_only()).limit, Limit::None);
+        let mapped = limited.map(|n| n + 1);
+        assert_eq!(mapped.what, 2);
+        assert_eq!(mapped.limit, Limit::Within(secs(5)));
+    }
+
+    #[test]
+    fn the_record_of_a_schedule_is_named_by_its_owner_alone() {
+        let nightly = ScheduleName::new("nightly").unwrap();
+        let key = ReactionKey::of_schedule(&nightly);
+        assert_eq!(key, ReactionKey::from_stored("schedule:nightly".into()));
+        assert_ne!(
+            key,
+            ReactionKey::of_schedule(&ScheduleName::new("other").unwrap())
+        );
+        assert_ne!(
+            key.as_str(),
+            ReactionKey::of(GaugeKind::DiskFree, &DiskReaction::Clean).as_str()
         );
     }
 

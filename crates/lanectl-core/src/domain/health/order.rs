@@ -1,15 +1,20 @@
-//! What a shortage asks for: the reactions a rule carries and the order one
-//! alert turns them into.
+//! What a shortage, or a schedule that fell due, asks for: the reactions a rule
+//! carries and the order one alert turns them into.
 //!
 //! ```text
 //!   GaugeRule::Disk   { reactions: Vec<Conditioned<DiskReaction>> }  ─┐
 //!   GaugeRule::Memory { commands:  Vec<Conditioned<CommandLine>>  }  ─┼─ GaugeState::assess ──> ReactionOrder
 //!   GaugeRule::Swap   { commands:  Vec<Conditioned<CommandLine>>  }  ─┘     (one per alert, first or repeated)
+//!   Schedule { run: Vec<ScheduledReaction> } ── Schedule::order ──> ReactionOrder::Scheduled(ScheduledOrder)
 //!
-//!   ReactionOrder::Disk  { volume, since, reactions }   the volume comes from the reading that alerted
-//!   ReactionOrder::Other { kind, since, commands }      `since` is when the shortage began
+//!   ReactionOrder::Disk      { volume, since, reactions }   the volume comes from the reading that alerted
+//!   ReactionOrder::Other     { kind, since, commands }      `since` is when the shortage began
+//!   ReactionOrder::Scheduled (ScheduledOrder)               `since` is when the schedule fell due
 //!
-//!   ReactionOrder::reactions() ──> Conditioned<Reaction::Command(line) | Reaction::Clean(CleanScope over the volume)>
+//!   ReactionOrder::owner()     ──> ReactionOwner::Gauge(kind) | Schedule(name)
+//!   ReactionOrder::reactions() ──> Conditioned<Reaction::Command(line) | Reaction::Clean(CleanScope)>
+//!                                  (an alert's cleaning: the volume that ran short; a schedule's: all)
+//!   ReactionOrder::plan()      ──> Plan { whole: question for the whole order, steps: [Step { what, limit, asks }] }
 //! ```
 //!
 //! # Invariants
@@ -18,8 +23,16 @@
 //!   say so: the disk rule carries [`DiskReaction`]s, the other rules carry
 //!   command lines. A reaction that makes no sense for a resource cannot be
 //!   written for it, so nothing has to refuse it at run time.
-//! - An order is made by [`GaugeState::assess`](super::GaugeState::assess)
-//!   and by nothing else. Whoever runs it does not build one.
+//! - An order of an alert is made by
+//!   [`GaugeState::assess`](super::GaugeState::assess) and by nothing else, and
+//!   an order of a schedule by [`Schedule::order`](super::Schedule::order) and by nothing else (the
+//!   second is held by the type, the first by this text). Whoever runs an
+//!   order does not build one.
+//! - Which questions an order asks is decided by [`ReactionOrder::plan`] and
+//!   by nothing else: an alert asks of each step that has terms, under the
+//!   record of that step; a schedule asks once for all of its steps, under
+//!   the record of the schedule, and its steps ask nothing. Whoever runs the
+//!   order asks what the plan lists and does not look at the kind of the order.
 //! - An order lists what to do, in order; the one who runs it takes each in
 //!   turn and does not reorder or merge them. Each step carries the terms it
 //!   runs under ([`Conditioned`]); whether it runs now is decided by
@@ -34,9 +47,11 @@
 //!   nothing else makes a scope over a volume.
 
 use super::kind::GaugeKind;
+use super::owner::ReactionOwner;
 use super::quiet::BusyWhy;
 use super::reading::VolumeName;
-use super::terms::{Conditioned, SkipKind};
+use super::schedule::ScheduledOrder;
+use super::terms::{Conditioned, Limit, ReactionKey, SkipKind};
 use crate::domain::cleanup::CleanScope;
 use crate::domain::job::CommandLine;
 use crate::domain::time::Timestamp;
@@ -86,21 +101,175 @@ pub enum ReactionOrder {
         /// The commands the rule says to run, in order, under which terms.
         commands: Vec<Conditioned<CommandLine>>,
     },
+    /// A schedule fell due. Only [`Schedule::order`](super::Schedule::order)
+    /// makes one.
+    Scheduled(ScheduledOrder),
 }
 
-impl ReactionOrder {
-    /// The resource whose shortage this order answers.
-    pub fn kind(&self) -> GaugeKind {
+impl From<ScheduledOrder> for ReactionOrder {
+    fn from(order: ScheduledOrder) -> Self {
+        Self::Scheduled(order)
+    }
+}
+
+/// What a loop that runs an order asks, and in what order: the whole order
+/// once (a schedule is one unit), and each step with the question it asks of
+/// itself, if it asks any. Made by [`ReactionOrder::plan`]; whoever runs the
+/// order follows it and does not decide which of the questions apply.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Plan<'a> {
+    /// A question asked once before any step; `Skip` leaves every step. The
+    /// record it is asked of is named by the key it carries.
+    pub whole: Option<Conditioned<ReactionKey>>,
+    /// The steps, in order.
+    pub steps: Vec<Step<'a>>,
+}
+
+/// One step of a [`Plan`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Step<'a> {
+    /// What to do.
+    pub what: Reaction<'a>,
+    /// How long it may run.
+    pub limit: Limit,
+    /// The question the step asks of itself, with the name of its record;
+    /// `None` for a step that runs without reading any fact.
+    pub asks: Option<Conditioned<ReactionKey>>,
+}
+
+/// The kinds of thing a reaction does. Their names (`command`, `clean`) are
+/// spelt here and nowhere else: the settings, the store, the keys of the
+/// records and the output all take them from [`DoKind::name`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DoKind {
+    /// Run a command.
+    Command,
+    /// Clean workspaces.
+    Clean,
+}
+
+impl DoKind {
+    /// Every kind.
+    pub const ALL: [Self; 2] = [Self::Command, Self::Clean];
+
+    /// The name, as the settings write it and the store and output show it.
+    pub const fn name(self) -> &'static str {
         match self {
-            Self::Disk { .. } => GaugeKind::DiskFree,
-            Self::Other { kind, .. } => *kind,
+            Self::Command => "command",
+            Self::Clean => "clean",
         }
     }
 
-    /// When the shortage this order answers began.
+    /// The kind a name says.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.name() == name)
+    }
+}
+
+/// What a reaction did, for the record of a time limit: a command with its
+/// words, or the cleaning.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReactionWhat {
+    /// A command.
+    Command(CommandLine),
+    /// A cleaning.
+    Clean,
+}
+
+impl ReactionWhat {
+    /// What `reaction` does. The one way a [`ReactionWhat`] is made from a
+    /// reaction that runs.
+    pub fn of(reaction: &Reaction<'_>) -> Self {
+        match reaction {
+            Reaction::Command(line) => Self::Command((*line).clone()),
+            Reaction::Clean(_) => Self::Clean,
+        }
+    }
+
+    /// The kind of thing it was.
+    pub const fn kind(&self) -> DoKind {
+        match self {
+            Self::Command(_) => DoKind::Command,
+            Self::Clean => DoKind::Clean,
+        }
+    }
+
+    /// The name, as it is stored and shown.
+    pub const fn name(&self) -> &'static str {
+        self.kind().name()
+    }
+
+    /// The command line, or `None` for the cleaning.
+    pub const fn command(&self) -> Option<&CommandLine> {
+        match self {
+            Self::Command(line) => Some(line),
+            Self::Clean => None,
+        }
+    }
+
+    /// What a stored name and command line say: a command needs its line and
+    /// a cleaning has none. `None` for any other name or any other pairing.
+    pub fn from_stored(name: &str, command: Option<CommandLine>) -> Option<Self> {
+        let words = command.map(|line| {
+            let mut words = vec![line.program().to_owned()];
+            words.extend(line.args().iter().cloned());
+            words
+        });
+        Self::from_parts(DoKind::from_name(name)?, words).ok()
+    }
+
+    /// What a kind and the words of an `argv` say: a command needs words, the
+    /// first being its program, and a cleaning takes none. The one place this
+    /// rule is written; the settings and the store both read it.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidDo`] saying which way the words do not fit the kind.
+    pub fn from_parts(kind: DoKind, argv: Option<Vec<String>>) -> Result<Self, InvalidDo> {
+        match (kind, argv) {
+            (DoKind::Command, Some(words)) => {
+                let mut words = words.into_iter();
+                let program = words.next().ok_or(InvalidDo::CommandWithEmptyArgv)?;
+                Ok(Self::Command(CommandLine::new(program, words.collect())))
+            }
+            (DoKind::Command, None) => Err(InvalidDo::CommandWithoutArgv),
+            (DoKind::Clean, None) => Ok(Self::Clean),
+            (DoKind::Clean, Some(_)) => Err(InvalidDo::CleanWithArgv),
+        }
+    }
+}
+
+/// How the words of an `argv` do not fit the kind of a reaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum InvalidDo {
+    /// A command without an `argv`.
+    #[error("a command needs an argv")]
+    CommandWithoutArgv,
+    /// A command whose `argv` has no word, so no program.
+    #[error("a command needs a program: argv must name at least one word")]
+    CommandWithEmptyArgv,
+    /// A cleaning with an `argv`.
+    #[error("a cleaning takes no argv")]
+    CleanWithArgv,
+}
+
+impl ReactionOrder {
+    /// Who the order answers: the resource whose shortage it is, or the
+    /// schedule that fell due.
+    pub fn owner(&self) -> ReactionOwner {
+        match self {
+            Self::Disk { .. } => ReactionOwner::Gauge(GaugeKind::DiskFree),
+            Self::Other { kind, .. } => ReactionOwner::Gauge(*kind),
+            Self::Scheduled(order) => ReactionOwner::Schedule(order.name().clone()),
+        }
+    }
+
+    /// When the shortage this order answers began, or when the schedule it
+    /// answers fell due.
     pub fn since(&self) -> Timestamp {
         match self {
             Self::Disk { since, .. } | Self::Other { since, .. } => *since,
+            Self::Scheduled(order) => order.since(),
         }
     }
 
@@ -116,13 +285,47 @@ impl ReactionOrder {
                 })
                 .collect(),
             Self::Other { commands, .. } => commands.iter().map(|step| &step.what).collect(),
+            Self::Scheduled(order) => order.commands(),
         }
     }
 
+    /// How an order is run: what is asked once, and for each step what is
+    /// asked and what limit it has. An alert asks nothing of the whole, and a
+    /// step asks only when it has terms; a schedule asks once, of its own
+    /// record, and its steps ask nothing.
+    pub fn plan(&self) -> Plan<'_> {
+        let owner = self.owner();
+        let steps = self
+            .reactions()
+            .into_iter()
+            .map(|step| {
+                let asks = match owner.gauge() {
+                    Some(kind) if !step.terms.is_unconditional() => Some(Conditioned::new(
+                        ReactionKey::of(kind, &step.what),
+                        step.terms,
+                    )),
+                    Some(_) | None => None,
+                };
+                Step {
+                    what: step.what,
+                    limit: step.limit,
+                    asks,
+                }
+            })
+            .collect();
+        let whole = match self {
+            Self::Scheduled(order) => Some(order.whole()),
+            Self::Disk { .. } | Self::Other { .. } => None,
+        };
+        Plan { whole, steps }
+    }
+
     /// What the order asks to be done, in order, with the terms of each. A
-    /// cleaning is limited to the volume of the reading that alerted.
+    /// cleaning is limited to the volume of the reading that alerted, and a
+    /// scheduled one is not.
     pub fn reactions(&self) -> Vec<Conditioned<Reaction<'_>>> {
         match self {
+            Self::Scheduled(order) => order.reactions(),
             Self::Disk {
                 volume, reactions, ..
             } => reactions
@@ -251,7 +454,7 @@ mod tests {
                 Conditioned::always(DiskReaction::Command(line("second"))),
             ],
         };
-        assert_eq!(disk.kind(), GaugeKind::DiskFree);
+        assert_eq!(disk.owner().gauge(), Some(GaugeKind::DiskFree));
         assert_eq!(disk.since(), at(7));
         assert_eq!(disk.commands(), [&line("first"), &line("second")]);
         let swap = ReactionOrder::Other {
@@ -259,7 +462,7 @@ mod tests {
             since: at(9),
             commands: vec![Conditioned::always(line("third"))],
         };
-        assert_eq!(swap.kind(), GaugeKind::SwapUsed);
+        assert_eq!(swap.owner().gauge(), Some(GaugeKind::SwapUsed));
         assert_eq!(swap.since(), at(9));
         assert_eq!(swap.commands(), [&line("third")]);
     }
@@ -320,6 +523,153 @@ mod tests {
             other.reactions().first().map(|step| step.terms),
             Some(quiet_hourly)
         );
+    }
+
+    fn scheduled(when: When) -> ReactionOrder {
+        use super::super::schedule::{Schedule, ScheduleName, ScheduledReaction};
+        Schedule::new(
+            ScheduleName::new("free").unwrap(),
+            secs(3600),
+            when,
+            secs(60),
+            vec![
+                ScheduledReaction::Command(line("first")),
+                ScheduledReaction::CleanAll,
+            ],
+        )
+        .unwrap()
+        .order(at(5))
+        .into()
+    }
+
+    #[test]
+    fn a_scheduled_order_is_owned_by_its_schedule_and_cleans_every_volume() {
+        let order = scheduled(When::Always);
+        assert_eq!(order.owner().name(), "schedule:free");
+        assert_eq!(order.since(), at(5));
+        assert_eq!(order.commands(), [&line("first")]);
+        let steps = order.reactions();
+        let Some(Reaction::Clean(scope)) = steps.get(1).map(|step| &step.what) else {
+            panic!("the second step is a cleaning: {steps:?}");
+        };
+        assert_eq!(scope.volume(), None, "not limited to a volume");
+    }
+
+    #[test]
+    fn the_plan_of_an_alert_asks_of_each_step_that_has_terms_and_not_of_the_whole() {
+        let hourly = ReactionTerms {
+            when: When::Quiet,
+            min_interval: Some(secs(3600)),
+        };
+        let order = ReactionOrder::Disk {
+            volume: VolumeName::new("/").unwrap(),
+            since: at(0),
+            reactions: vec![
+                Conditioned::always(DiskReaction::Command(line("notify"))),
+                Conditioned::limited(DiskReaction::Clean, hourly, Limit::Within(secs(9))),
+            ],
+        };
+        let plan = order.plan();
+        assert_eq!(plan.whole, None);
+        assert_eq!(plan.steps.len(), 2);
+        assert_eq!(plan.steps[0].asks, None);
+        assert_eq!(plan.steps[0].limit, Limit::None);
+        assert_eq!(
+            plan.steps[1].asks,
+            Some(Conditioned::new(
+                ReactionKey::of(GaugeKind::DiskFree, &DiskReaction::Clean),
+                hourly
+            ))
+        );
+        assert_eq!(plan.steps[1].limit, Limit::Within(secs(9)));
+    }
+
+    #[test]
+    fn a_limit_alone_is_no_term_so_the_step_asks_nothing() {
+        let order = ReactionOrder::Other {
+            kind: GaugeKind::SwapUsed,
+            since: at(0),
+            commands: vec![Conditioned::limited(
+                line("free"),
+                ReactionTerms::ALWAYS,
+                Limit::Within(secs(5)),
+            )],
+        };
+        let plan = order.plan();
+        assert_eq!(plan.steps[0].asks, None);
+        assert_eq!(plan.steps[0].limit, Limit::Within(secs(5)));
+    }
+
+    #[test]
+    fn the_plan_of_a_schedule_asks_once_for_the_whole_and_its_steps_ask_nothing() {
+        for when in When::ALL {
+            let order = scheduled(when);
+            let plan = order.plan();
+            let Some(whole) = plan.whole else {
+                panic!("a schedule asks once");
+            };
+            assert_eq!(whole.what, ReactionKey::from_stored("schedule:free".into()));
+            assert_eq!(whole.terms.when, when);
+            assert_eq!(whole.terms.min_interval, None);
+            assert!(plan.steps.iter().all(|step| step.asks.is_none()));
+            assert!(
+                plan.steps
+                    .iter()
+                    .all(|step| step.limit == Limit::Within(secs(60)))
+            );
+        }
+    }
+
+    #[test]
+    fn a_kind_and_the_words_of_an_argv_make_a_reaction_or_say_how_they_do_not_fit() {
+        let words = |w: &[&str]| Some(w.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>());
+        assert_eq!(
+            ReactionWhat::from_parts(DoKind::Command, words(&["free", "--now"])),
+            Ok(ReactionWhat::Command(CommandLine::new(
+                "free",
+                vec!["--now".into()]
+            )))
+        );
+        assert_eq!(
+            ReactionWhat::from_parts(DoKind::Clean, None),
+            Ok(ReactionWhat::Clean)
+        );
+        assert_eq!(
+            ReactionWhat::from_parts(DoKind::Command, None),
+            Err(InvalidDo::CommandWithoutArgv)
+        );
+        assert_eq!(
+            ReactionWhat::from_parts(DoKind::Command, words(&[])),
+            Err(InvalidDo::CommandWithEmptyArgv)
+        );
+        assert_eq!(
+            ReactionWhat::from_parts(DoKind::Clean, words(&[])),
+            Err(InvalidDo::CleanWithArgv),
+            "an empty argv is still an argv"
+        );
+    }
+
+    #[test]
+    fn what_a_reaction_did_has_one_name_that_reads_back() {
+        let first = line("first");
+        let command = ReactionWhat::of(&Reaction::Command(&first));
+        assert_eq!(command.name(), "command");
+        assert_eq!(command.command(), Some(&first));
+        assert_eq!(
+            ReactionWhat::from_stored("command", Some(first.clone())),
+            Some(command)
+        );
+        let clean = ReactionWhat::of(&Reaction::Clean(CleanScope::All));
+        assert_eq!(clean.name(), "clean");
+        assert_eq!(clean.command(), None);
+        assert_eq!(ReactionWhat::from_stored("clean", None), Some(clean));
+        for (name, command) in [
+            ("clean", Some(first.clone())),
+            ("command", None),
+            ("run", None),
+        ] {
+            assert_eq!(ReactionWhat::from_stored(name, command), None, "{name}");
+        }
     }
 
     #[test]

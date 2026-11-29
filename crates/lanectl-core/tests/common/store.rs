@@ -18,7 +18,9 @@ use lanectl_core::app::ports::{Store, StoreError, StoreTx};
 use lanectl_core::domain::cleanup::{DeclaredKeep, WorkspaceUse};
 use lanectl_core::domain::event::Event;
 use lanectl_core::domain::guard::{LeaseLoad, Sighting, SightingState, Standing};
-use lanectl_core::domain::health::{GaugeKind, GaugeRecord, ReactionKey, ReactionRecord};
+use lanectl_core::domain::health::{
+    GaugeKind, GaugeRecord, ReactionKey, ReactionRecord, ScheduleName,
+};
 use lanectl_core::domain::history::{JobFilter, LogFilter, RecordLimit};
 use lanectl_core::domain::ids::{JobId, KeepId, LeaseId, OwnerName, WorkspaceKey};
 use lanectl_core::domain::job::{Job, JobState};
@@ -40,6 +42,7 @@ struct Data {
     loads: BTreeMap<LeaseId, LeaseLoad>,
     gauges: BTreeMap<GaugeKind, GaugeRecord>,
     reaction_runs: BTreeMap<ReactionKey, ReactionRecord>,
+    schedules: BTreeMap<ScheduleName, Timestamp>,
     cleanings: BTreeMap<WorkspaceKey, Cleaning>,
     keeps: BTreeMap<KeepId, DeclaredKeep>,
 }
@@ -456,6 +459,27 @@ impl StoreTx for Tx {
         Ok(())
     }
 
+    fn schedules(&self) -> Result<Vec<(ScheduleName, Timestamp)>, StoreError> {
+        Ok(self
+            .data
+            .schedules
+            .iter()
+            .map(|(name, at)| (name.clone(), *at))
+            .collect())
+    }
+
+    fn put_schedule(
+        &mut self,
+        name: &ScheduleName,
+        first_seen_at: Timestamp,
+    ) -> Result<(), StoreError> {
+        self.data
+            .schedules
+            .entry(name.clone())
+            .or_insert(first_seen_at);
+        Ok(())
+    }
+
     fn keeps(&self) -> Result<Vec<DeclaredKeep>, StoreError> {
         Ok(self.data.keeps_in_order())
     }
@@ -544,6 +568,23 @@ impl MemoryStore {
     /// have left it.
     pub fn plant_reaction_run(&self, key: ReactionKey, record: ReactionRecord) {
         self.state().data.reaction_runs.insert(key, record);
+    }
+
+    /// When each schedule was first seen by a daemon, in the order of their
+    /// names.
+    pub fn schedules(&self) -> Vec<(ScheduleName, Timestamp)> {
+        self.state()
+            .data
+            .schedules
+            .iter()
+            .map(|(name, at)| (name.clone(), *at))
+            .collect()
+    }
+
+    /// Plants the time a schedule was first seen at, as the daemon of an
+    /// earlier run would have left it.
+    pub fn plant_schedule(&self, name: ScheduleName, first_seen_at: Timestamp) {
+        self.state().data.schedules.insert(name, first_seen_at);
     }
 
     /// Plants a record of a watched resource, as the daemon of an earlier run

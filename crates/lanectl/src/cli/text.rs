@@ -57,8 +57,8 @@ use lanectl::app::settings::ConfigValue;
 use lanectl::app::settings::key::CleanupKey;
 use lanectl::app::{
     AcquireReport, CleanReport, ConfigLine, DaemonStatus, ExpiringLease, GuardStatus, HealthStatus,
-    LaneStatus, LoadStatus, StatusReport, WaitingEntry, WaitingReaction, WatchReport,
-    WatchedStatus, WorkspaceReport,
+    LaneStatus, LoadStatus, ScheduleStatus, ScheduleView, StatusReport, WaitingEntry,
+    WaitingReaction, WatchReport, WatchedStatus, WorkspaceReport,
 };
 use lanectl::domain::cleanup::{
     ArtifactRule, CleanMode, CleanTool, Kept, ScanDir, SkipReason, StopCause, Sweep, SweepResult,
@@ -69,15 +69,16 @@ use lanectl::domain::guard::{
     Whereabouts,
 };
 use lanectl::domain::health::{
-    Bytes, DiskReaction, GaugeView, ProbeView, ReactionTerms, SkipKind, Subject, When,
+    Bytes, Doing, GaugeView, Limit, ProbeView, ReactionTerms, ReactionWhat, Schedule, SkipKind,
+    Subject, When,
 };
-use lanectl::domain::job::{CommandLine, JobState, SpawnFailure, Work, WorkKind};
+use lanectl::domain::job::{JobState, SpawnFailure, Work, WorkKind};
 use lanectl::domain::lane::LaneKind;
 use lanectl::domain::lease::{ActiveLease, LeaseExpiry};
 use lanectl::domain::queue::{
     Cleaning, HeartbeatDecision, InUse, Placement, ReleaseDecision, WaitReason,
 };
-use lanectl::domain::time::Timestamp;
+use lanectl::domain::time::{Span, Timestamp};
 
 use super::exit::CliOutcome;
 
@@ -527,7 +528,7 @@ fn watched_text(watched: &WatchedStatus) -> String {
 /// resources are listed and whether they are current is decided in
 /// [`HealthStatus`]; this only words it.
 fn health_text(text: &mut String, health: &HealthStatus) {
-    if health.watched.is_empty() {
+    if health.watched.is_empty() && health.schedules.is_empty() {
         text.push_str("health: nothing watched\n");
         return;
     }
@@ -548,20 +549,46 @@ fn health_text(text: &mut String, health: &HealthStatus) {
     for waiting in &health.waiting {
         let _ = writeln!(text, "  {}", waiting_reaction_text(waiting));
     }
+    for schedule in &health.schedules {
+        let _ = writeln!(text, "  {}", schedule_status_text(schedule));
+    }
+}
+
+/// One schedule: its name and when it is next due, or, when it is due and has
+/// not been started, since when and what it waits for.
+fn schedule_status_text(schedule: &ScheduleStatus) -> String {
+    let state = match schedule.view {
+        ScheduleView::NotSeen => "not seen by a daemon yet".to_owned(),
+        ScheduleView::Next(at) => format!("next due {}", utc(at)),
+        ScheduleView::Overdue {
+            since,
+            waiting: None,
+        } => format!("due since {}", utc(since)),
+        ScheduleView::Overdue {
+            since,
+            waiting: Some(waiting),
+        } => format!(
+            "due since {}, waits: {} (since {})",
+            utc(since),
+            skip_kind_text(waiting.kind),
+            utc(waiting.since)
+        ),
+    };
+    format!("schedule {:?}: {state}", schedule.name.as_str())
 }
 
 /// One reaction of an alert that waits: which resource's, what it does, what
 /// keeps it from running and since when.
 fn waiting_reaction_text(waiting: &WaitingReaction) -> String {
-    let what = match &waiting.command {
-        Some(line) => {
+    let what = match &waiting.what {
+        ReactionWhat::Command(line) => {
             // Each word is quoted, as `config show` writes them, so an
             // argument with a space in it can be told from two.
             let mut words = vec![format!("{:?}", line.program())];
             words.extend(line.args().iter().map(|arg| format!("{arg:?}")));
-            format!("command {}", words.join(" "))
+            format!("{} {}", waiting.what.name(), words.join(" "))
         }
-        None => "clean".to_owned(),
+        ReactionWhat::Clean => waiting.what.name().to_owned(),
     };
     format!(
         "{}: {what} waits: {} (since {})",
@@ -904,20 +931,19 @@ fn value_text(value: &ConfigValue) -> String {
         ConfigValue::Commands(commands) => {
             let shown: Vec<String> = commands
                 .iter()
-                .map(|step| command_action_text(&step.what, &step.terms))
+                .map(|step| entry_text(&step.what.doing(), &step.terms, step.limit))
                 .collect();
             format!("[{}]", shown.join(", "))
         }
         ConfigValue::Reactions(reactions) => {
             let shown: Vec<String> = reactions
                 .iter()
-                .map(|step| match &step.what {
-                    DiskReaction::Command(line) => command_action_text(line, &step.terms),
-                    DiskReaction::Clean => {
-                        format!("{{ do = \"clean\"{} }}", terms_text(&step.terms))
-                    }
-                })
+                .map(|step| entry_text(&step.what.doing(), &step.terms, step.limit))
                 .collect();
+            format!("[{}]", shown.join(", "))
+        }
+        ConfigValue::Schedules(schedules) => {
+            let shown: Vec<String> = schedules.iter().map(schedule_setting_text).collect();
             format!("[{}]", shown.join(", "))
         }
         ConfigValue::CleanMode(mode) => mode.name().to_owned(),
@@ -997,14 +1023,59 @@ fn artifact_text(rule: &ArtifactRule) -> String {
     )
 }
 
-/// A command as the settings file writes it in an `on_alert` list.
-fn command_action_text(line: &CommandLine, terms: &ReactionTerms) -> String {
-    let mut words = vec![format!("{:?}", line.program())];
-    words.extend(line.args().iter().map(|arg| format!("{arg:?}")));
+/// What a reaction does as the settings file writes an entry: `{ do = ..,
+/// argv = [..] }` for a command and `{ do = .. }` for the cleaning, with `tail`
+/// (the entry's other keys, each starting with a comma) before the brace.
+fn action_text(what: &ReactionWhat, tail: &str) -> String {
+    match what {
+        ReactionWhat::Command(line) => {
+            let mut words = vec![format!("{:?}", line.program())];
+            words.extend(line.args().iter().map(|arg| format!("{arg:?}")));
+            format!(
+                "{{ do = {:?}, argv = [{}]{tail} }}",
+                what.name(),
+                words.join(", ")
+            )
+        }
+        ReactionWhat::Clean => format!("{{ do = {:?}{tail} }}", what.name()),
+    }
+}
+
+/// An `on_alert` entry as the settings file writes it: what it does, then its
+/// terms and its limit.
+fn entry_text(what: &ReactionWhat, terms: &ReactionTerms, limit: Limit) -> String {
+    action_text(what, &format!("{}{}", terms_text(terms), limit_text(limit)))
+}
+
+/// The time limit of an `on_alert` entry as the settings file writes it after
+/// the entry's terms: nothing for an entry without one.
+fn limit_text(limit: Limit) -> String {
+    match limit {
+        Limit::None => String::new(),
+        Limit::Within(span) => format!(", timeout = {}", span.as_micros() as f64 / 1_000_000.0),
+    }
+}
+
+/// A schedule as the settings file writes it. `when` is left out when it is
+/// `always`, as the file leaves it out.
+fn schedule_setting_text(schedule: &Schedule) -> String {
+    let seconds = |span: Span| span.as_micros() as f64 / 1_000_000.0;
+    let run: Vec<String> = schedule
+        .run()
+        .iter()
+        .map(|step| action_text(&step.doing(), ""))
+        .collect();
+    let when = if schedule.when() == When::Always {
+        String::new()
+    } else {
+        format!(", when = {:?}", schedule.when().name())
+    };
     format!(
-        "{{ do = \"command\", argv = [{}]{} }}",
-        words.join(", "),
-        terms_text(terms)
+        "{{ name = {:?}, every = {}{when}, timeout = {}, run = [{}] }}",
+        schedule.name().as_str(),
+        seconds(schedule.every()),
+        seconds(schedule.timeout()),
+        run.join(", ")
     )
 }
 

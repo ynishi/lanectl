@@ -7,8 +7,10 @@
 //!   [health.memory]       below recover_above hold on_alert      ──> GaugeRule::Memory
 //!   [health.swap]         above recover_below hold on_alert      ──> GaugeRule::Swap
 //!   [health.env]     NAME = "value" ...                          ──> HealthSettings::env
+//!   [[health.schedule]] name every when? timeout run            ──> Schedule (HealthSettings::schedules)
 //!
-//!   an on_alert entry: { do, argv?, when? = "always" | "quiet", min_interval? = seconds } ──> Conditioned<..>
+//!   an on_alert entry: { do, argv?, when? = "always" | "quiet", min_interval? = seconds, timeout? = seconds } ──> Conditioned<..>
+//!   a run entry:       { do = "command" | "clean", argv? }                                                      ──> ScheduledReaction
 //!
 //!   a table exists only when some layer wrote it; no table, no rule, nothing is read
 //! ```
@@ -25,10 +27,19 @@
 //! - The rule is made by the constructor of its kind in the domain, which
 //!   checks the limits; this module only names the key when the domain says no.
 //! - An `on_alert` list is refused, naming the entry's key, when an entry's
-//!   `min_interval` is zero or when two entries with terms do the same thing:
-//!   the name of a reaction ([`ReactionKey`]) is made of what it does, so two
-//!   such entries would share one record. An entry without terms keeps no
-//!   record, so the same one may be written twice, as it always could.
+//!   `min_interval` or `timeout` is zero or when two entries with terms do the
+//!   same thing: the name of a reaction ([`ReactionKey`]) is made of what it
+//!   does, so two such entries would share one record. An entry without terms
+//!   keeps no record, so the same one may be written twice, as it always could;
+//!   a `timeout` is not a term, so an entry with only a `timeout` is such an
+//!   entry.
+//! - `[[health.schedule]]` is a list that only a settings file writes and that
+//!   is replaced as a whole. It is refused, naming the key of the field, when a
+//!   name is used twice, or when [`Schedule::new`] says no: an `every` or a
+//!   `timeout` of zero, or an empty `run`. A schedule does not need a rule:
+//!   schedules are kept whether or not any resource is watched. The key
+//!   `health.schedule` is listed only when some layer wrote it, as a rule's
+//!   keys are.
 //! - `health.env` is picked variable by variable across the layers, as a
 //!   recipe's `env` is, and its names are the names a recipe's `env` accepts.
 //! - The disk rule keeps the path the user wrote. Which volume holds it is
@@ -38,11 +49,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use super::key::{HealthKey, RuleField, health_env, health_reaction, health_rule};
+use super::key::{
+    HEALTH_SCHEDULES, HealthKey, RuleField, ScheduleField, health_env, health_reaction,
+    health_rule, health_schedule_field,
+};
 use super::layered::{Stack, add, invalid};
 use super::{ConfigValue, PartialHealth, SettingEntry, SettingsError, Sourced};
 use crate::domain::health::{
-    Bytes, Conditioned, DiskReaction, Doing, GaugeKind, GaugeRule, ReactionKey, Subject,
+    Bytes, Conditioned, DiskReaction, Doing, GaugeKind, GaugeRule, InvalidSchedule, Limit,
+    ReactionKey, Schedule, Subject,
 };
 use crate::domain::ids::EnvName;
 use crate::domain::job::CommandLine;
@@ -134,6 +149,7 @@ impl<'a> Watch<'a> {
 pub struct HealthSettings {
     repeat_after: Span,
     env: BTreeMap<EnvName, String>,
+    schedules: Vec<Schedule>,
     disk: Option<DiskWatch>,
     memory: Option<GaugeRule>,
     swap: Option<GaugeRule>,
@@ -150,6 +166,11 @@ impl HealthSettings {
     /// How long after a report, while a shortage lasts, it is reported again.
     pub fn repeat_after(&self) -> Span {
         self.repeat_after
+    }
+
+    /// The schedules, in the order written. Empty when none was written.
+    pub fn schedules(&self) -> &[Schedule] {
+        &self.schedules
     }
 
     /// The disk rule, when the user wrote one.
@@ -321,6 +342,12 @@ fn check_reactions<D: Doing>(
                 "a length of time must be longer than zero",
             ));
         }
+        if reaction.limit == Limit::Within(Span::from_micros(0)) {
+            return Err(invalid(
+                format!("{}.timeout", health_reaction(kind, index)),
+                "a length of time must be longer than zero",
+            ));
+        }
         if reaction.terms.is_unconditional() {
             continue;
         }
@@ -437,6 +464,54 @@ fn merge_swap(
     .map_err(|error| invalid(picked.leave_key, error.to_string()))
 }
 
+/// The entries of `health.schedule` as schedules, in the order written. A name
+/// is used once, and each entry is made by [`Schedule::new`], which refuses a
+/// zero interval or limit and an empty `run`; each refusal names the key of the
+/// field.
+fn merge_schedules(
+    stack: &Stack<'_>,
+    entries: &mut Vec<SettingEntry>,
+) -> Result<Vec<Schedule>, SettingsError> {
+    let written = stack.pick(Vec::new(), |p| p.health.schedules.clone());
+    let mut schedules: Vec<Schedule> = Vec::new();
+    for (index, entry) in written.value.iter().enumerate() {
+        let at = |field| health_schedule_field(index, field);
+        if schedules.iter().any(|known| *known.name() == entry.name) {
+            return Err(invalid(
+                at(ScheduleField::Name),
+                format!("{}: is named by an earlier entry", entry.name),
+            ));
+        }
+        let schedule = Schedule::new(
+            entry.name.clone(),
+            entry.every,
+            entry.when,
+            entry.timeout,
+            entry.run.clone(),
+        )
+        .map_err(|error| {
+            let field = match error {
+                InvalidSchedule::NoInterval => ScheduleField::Every,
+                InvalidSchedule::NoTimeout => ScheduleField::Timeout,
+                InvalidSchedule::NothingToRun => ScheduleField::Run,
+            };
+            invalid(at(field), error.to_string())
+        })?;
+        schedules.push(schedule);
+    }
+    // Like a rule's table, the key is there only when a layer wrote it: with
+    // no schedule written, `config show` reads as it did before schedules.
+    if stack.partials().any(|p| p.health.schedules.is_some()) {
+        add(
+            entries,
+            HEALTH_SCHEDULES.into(),
+            ConfigValue::Schedules(schedules.clone()),
+            written.layer,
+        );
+    }
+    Ok(schedules)
+}
+
 /// Puts the health keys of the layers together.
 pub(super) fn merge_health(
     stack: &Stack<'_>,
@@ -459,6 +534,7 @@ pub(super) fn merge_health(
         repeat.layer,
     );
     let env = merge_env(stack, entries);
+    let schedules = merge_schedules(stack, entries)?;
     let written = |has: fn(&PartialHealth) -> bool| stack.partials().any(|p| has(&p.health));
     let disk = if written(|h| h.disk.is_some()) {
         Some(merge_disk(stack, entries, repeat.value)?)
@@ -478,6 +554,7 @@ pub(super) fn merge_health(
     Ok(HealthSettings {
         repeat_after: repeat.value,
         env,
+        schedules,
         disk,
         memory,
         swap,

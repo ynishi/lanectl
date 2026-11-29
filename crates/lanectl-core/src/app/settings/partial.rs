@@ -19,7 +19,9 @@ use std::path::PathBuf;
 use super::timing::PartialTiming;
 use crate::domain::cleanup::{ArtifactRule, CleanMode, OutputClock, ToolScope};
 use crate::domain::guard::{GuardMode, ProcessPattern, StopScope};
-use crate::domain::health::{Bytes, Conditioned, DiskReaction};
+use crate::domain::health::{
+    Bytes, Conditioned, DiskReaction, ScheduleName, ScheduledReaction, When,
+};
 use crate::domain::ids::{EnvName, LaneName, RecipeName, ResourceClass, SweepName};
 use crate::domain::job::{CommandLine, Priority};
 use crate::domain::lane::LaneKind;
@@ -204,11 +206,33 @@ pub struct PartialSwap {
     pub on_alert: Option<Vec<Conditioned<CommandLine>>>,
 }
 
+/// One entry of `[[health.schedule]]` as one layer wrote it. An entry that
+/// lacks `name`, `every`, `timeout` or `run` is refused when the layer is
+/// read; whether the lengths are longer than zero and the list is not empty,
+/// and whether a name is used once, are
+/// [`Settings::layered`](super::Settings::layered)'s checks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartialSchedule {
+    /// The schedule's name, unique among the entries.
+    pub name: ScheduleName,
+    /// How often it runs.
+    pub every: Span,
+    /// When it may run; `always` unless written.
+    pub when: When,
+    /// How long each of its reactions may run.
+    pub timeout: Span,
+    /// What it does, in order.
+    pub run: Vec<ScheduledReaction>,
+}
+
 /// What one layer wrote about the health check. A rule's table is `None`
 /// unless the layer wrote it, and a resource is watched only when some layer
 /// did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PartialHealth {
+    /// The schedules, as written. Replaced as a whole like the other lists,
+    /// and written in a settings file only.
+    pub schedules: Option<Vec<PartialSchedule>>,
     /// How long a shortage that goes on is reported again.
     pub repeat_after: Option<Span>,
     /// Variables the commands of an alert get besides the daemon's own

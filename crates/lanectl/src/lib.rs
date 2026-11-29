@@ -278,7 +278,7 @@
 //! builds listed are from its last round, and the line says so (`guard: shadow,
 //! 1 build outside a lease as of the daemon's last round (the daemon is not
 //! running)`). The last block is the health check's: `health: nothing watched`
-//! when the settings have no rule, otherwise `health:` and one line for each
+//! when the settings have no rule and no schedule, otherwise `health:` and one line for each
 //! watched resource (`  disk /: ok`, `  disk /: short since .. (alerting)`,
 //! `  memory: short since .. (not yet reported)`, `  swap: cannot be read since
 //! ..`, or `not read yet` until a read of it has worked, which stays so while
@@ -287,7 +287,10 @@
 //! (unless the daemon has read nothing yet). After them comes a line for each
 //! reaction of an alert that waits, as the settings still write it (`  disk:
 //! command free-disk waits: a lease is active (since ..)`, `  disk: clean waits:
-//! its minimum interval is not over (since ..)`). It writes nothing.
+//! its minimum interval is not over (since ..)`), and a line for each schedule
+//! the settings write (`  schedule "free-disk": next due ..`, `due since ..,
+//! waits: a lease is active (since ..)` when it is due and has not been
+//! started, or `not seen by a daemon yet`). It writes nothing.
 //!
 //! **`daemon`** runs in the foreground until it gets SIGINT, SIGTERM or SIGHUP,
 //! and then exits 0. It does not put itself in the background: it is meant to be
@@ -445,8 +448,24 @@
 //! variables to the environment of every command of an alert, over the
 //! daemon's own; a `PATH` written there is also where the command's program is
 //! looked up. The tools a `{ do = "clean" }` runs do not get them: they start
-//! in the daemon's environment. The settings are described in
-//! [`infra::config_toml`].
+//! in the daemon's environment. An entry may also carry `timeout = <seconds>`:
+//! a command that runs longer is sent SIGTERM and killed after
+//! `timing.signal_grace`, a cleaning is cancelled and waited for, and
+//! `reaction_timed_out` is recorded.
+//!
+//! The same loop runs `[[health.schedule]]`: reactions that run every so many
+//! seconds, with or without a rule. A schedule has a `name`, an `every`, a
+//! `when` (`always` or `quiet`, asked once for the whole schedule), a required
+//! `timeout` for each of its reactions, and a `run` list of commands and
+//! `{ do = "clean" }`, which cleans every volume. It is due `every` seconds
+//! after a daemon first saw it and then after it was last started, so a restart
+//! does not move it, and a schedule that fell due while the daemon was down
+//! runs once. The events of a schedule are the ones of an alert's reactions,
+//! named `schedule:<name>`. In a round with an alert, the alert's order goes
+//! first and a schedule waits for the next round, and schedules that are due
+//! together run one a round, the one due longest first; a schedule that cannot be
+//! handed on because a reaction runs is recorded once as skipped (`busy`) and
+//! stays due. The settings are described in [`infra::config_toml`].
 //!
 //! ```text
 //! lanectl daemon
@@ -914,8 +933,13 @@
 //! does (`do` is `command` with its `argv`, or `clean`), the kind of reason that
 //! keeps it (`why`: `too_soon`, `leases`, `waiting`, `cleaning`,
 //! `builds_running` or `builds_unknown`) and `since_micros`; the list is left
-//! out when none waits. In `config show --json` an `on_alert` entry has `when`
-//! (`quiet`) and `min_interval` (seconds) only when it has those terms.
+//! out when none waits. When the settings write schedules, `health` has
+//! `schedules`, one entry for each: its `name` and its `state`: `not_seen`,
+//! `scheduled` (with `next_micros`) or `due` (with `since_micros`, and `why` and
+//! `why_since_micros` when it waits). In `config show --json` an `on_alert`
+//! entry has `when` (`quiet`) and `min_interval` and `timeout` (seconds) only
+//! when it has those, and `health.schedule` lists each schedule with its
+//! `name`, `every`, `when` (only when `quiet`), `timeout` and `run`.
 //!
 //! For `run`, the JSON follows the command's own output as the last line.
 //! Times in it are microseconds since the Unix epoch, in fields ending in
@@ -1183,13 +1207,25 @@
 //!   at once), and the `daemon` command does not wait for it when it ends. A command of
 //!   `on_alert` that is still running when the daemon is killed (SIGKILL) is
 //!   not stopped by lanectl, and its output goes where the daemon's does.
-//! - A command of `on_alert` has no time limit of its own: only the stop of the
-//!   daemon ends one that does not end. A command that hangs holds the loop
-//!   that runs the reactions, so every alert that comes meanwhile is recorded as
-//!   skipped (`busy`) and its reactions are not run, whatever their terms.
-//!   `when = "quiet"` and `min_interval` do not change that.
-//! - `[health.env]` reaches the commands of `on_alert` and nothing else: not
-//!   the tools a `{ do = "clean" }` runs, which start in the daemon's own
+//! - A command of `on_alert` has no time limit unless its entry has a
+//!   `timeout` (a schedule's reactions always have one): without it only the
+//!   stop of the daemon ends one that does not end. A command that hangs holds
+//!   the loop that runs the reactions, so every alert that comes meanwhile is
+//!   recorded as skipped (`busy`) and its reactions are not run, whatever their
+//!   terms; `when = "quiet"` and `min_interval` do not change that. With a
+//!   `timeout` it holds the loop for at most that long and `timing.signal_grace`.
+//!   A schedule that runs also holds it: an alert that comes then is skipped as
+//!   `busy` and comes again at the next `health.repeat_after`, so a schedule's
+//!   `timeout` should be shorter than an alert may be late.
+//! - A time limit does not end a cleaning that is in the middle of a removal:
+//!   the limit cancels the cleaning, which stops between two directories and in
+//!   the budget of a tool, but a removal that has started runs until it
+//!   returns, and the loop is held until then (only the stop of the daemon
+//!   gives it up). A clock set back makes a schedule wait until the time has
+//!   passed the start of its last run plus `every` again; a large step back
+//!   stops it for as long.
+//! - `[health.env]` reaches the commands of `on_alert` and of the schedules and
+//!   nothing else: not the tools a `{ do = "clean" }` runs, which start in the daemon's own
 //!   environment, and not the recipes' commands. Whether a build runs anywhere
 //!   is read from the process table of the user the daemon runs as, so a build
 //!   of another user is not seen by `when = "quiet"`.

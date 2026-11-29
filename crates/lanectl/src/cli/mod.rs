@@ -66,6 +66,8 @@ mod guard_tests;
 #[cfg(test)]
 mod guard_tree_tests;
 #[cfg(test)]
+mod health_schedule_tests;
+#[cfg(test)]
 mod health_terms_tests;
 #[cfg(test)]
 mod health_tests;

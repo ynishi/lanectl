@@ -808,7 +808,7 @@ async fn status_lists_the_reactions_that_wait_and_only_the_ones_the_settings_sti
         .map(|w| {
             (
                 w.resource,
-                w.command.as_ref().map(|line| line.program().to_owned()),
+                w.what.command().map(|line| line.program().to_owned()),
                 w.why,
                 w.since,
             )

@@ -8,7 +8,8 @@ use super::test_fixtures::{at, opened, raw};
 use super::{gauge_row, watch_row};
 use crate::app::ports::{Store, StoreError};
 use crate::domain::health::{
-    Bytes, GaugeKind, GaugeRecord, GaugeState, ProbeState, Reading, SkipReason, Subject, VolumeName,
+    Bytes, GaugeKind, GaugeRecord, GaugeState, ProbeState, ReactionOwner, Reading, SkipReason,
+    Subject, VolumeName,
 };
 use crate::domain::job::{ChildExit, CommandLine, RunOutcome, SpawnFailure, TerminationSignal};
 use crate::domain::time::Span;
@@ -353,7 +354,7 @@ fn health_events() -> Vec<WatchEvent> {
     let swap = Reading::SwapUsed(Bytes::new(u64::MAX));
     let ran = |outcome| WatchEvent::ReactionRan {
         at: at(40),
-        kind: GaugeKind::DiskFree,
+        owner: ReactionOwner::Gauge(GaugeKind::DiskFree),
         command: CommandLine::new(
             "notify-send",
             vec!["disk is full".into(), "a b \"c\"".into()],
@@ -400,12 +401,12 @@ fn health_events() -> Vec<WatchEvent> {
         ran(RunOutcome::NotStarted(SpawnFailure::Other)),
         WatchEvent::ReactionSkipped {
             at: at(50),
-            kind: GaugeKind::SwapUsed,
+            owner: ReactionOwner::Gauge(GaugeKind::SwapUsed),
             reason: SkipReason::Busy,
         },
         WatchEvent::ReactionSkipped {
             at: at(51),
-            kind: GaugeKind::SwapUsed,
+            owner: ReactionOwner::Gauge(GaugeKind::SwapUsed),
             reason: SkipReason::ShuttingDown,
         },
     ]

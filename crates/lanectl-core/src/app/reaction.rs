@@ -1,23 +1,30 @@
-//! The reaction loop of the daemon: runs what an alert asked for (commands, and
-//! the cleaning of a disk alert), one order at a time, apart from every check.
+//! The reaction loop of the daemon: runs what an alert or a schedule asked for
+//! (commands, and the cleaning of a disk alert or of every volume), one order
+//! at a time, apart from every check.
 //!
 //! ```text
-//!   mpsc (capacity 1) ──recv──> order
+//!   mpsc (capacity 1) ──recv──> order           ReactionOrder::plan() says what is asked
 //!        running := true                       before any await, so the slow loop sees it
+//!        whole? (a schedule: once, under the schedule's `when`, for all its reactions)
+//!            ask like a step below, of the record of the schedule; Skip ──> leave the whole order
 //!        for each reaction of the order, in turn:
 //!            stop flag set? ──> record ReactionSkipped(ShuttingDown), leave the rest
-//!            terms? (when = quiet, or a min_interval; none ──> no fact is read, go on)
-//!                read   the queue (Reclaim::preview, nothing written) and the reaction's record
+//!            asks? (an alert's reaction with terms; none ──> no fact is read, go on)
+//!                read   the queue (Reclaim::preview, nothing written) and the record the question names
 //!                       builds_now(no recipe, no holder) ──> Quietness::of ──> Conditioned::admit
 //!                write  the next record, and ReactionSkipped when the notice says to
 //!                Skip ──> next reaction          Run ──> go on
+//!            deadline := the reaction's Limit from now (none ──> never)
 //!            Command: Runner::spawn (env = the daemon's + [health.env])
 //!                                     ──┬─ Err ──> ReactionRan { NotStarted }
 //!                                     └─ child: wait ──> ReactionRan { Completed(exit) }
-//!                                       stop flag set while it runs
+//!                                       stop flag set, or the deadline comes, while it runs
 //!                                          ──> pass_on(Terminate), then kill after timing.signal_grace
-//!            Clean:   App::clean over the volume of the alert, with a CleanCancel
+//!                                          (the deadline: ReactionTimedOut first)
+//!            Clean:   App::clean over the scope of the order, with a CleanCancel
 //!                     select! { clean ends ──> go on
+//!                               deadline comes ──> raise the cancel, ReactionTimedOut once the clean
+//!                                  has returned, and wait for it as before
 //!                               stop flag set ──> raise the cancel (the cleaning closes: between two
 //!                                  directories, or its tool is asked to end), then timing.signal_grace passed
 //!                                  ──> drop the clean, record ReactionAbandoned, leave the rest }
@@ -54,15 +61,34 @@
 //!   reaction runs: the tools of a cleaning are the cleanup settings' and start
 //!   in the environment of the daemon.
 //! - A reaction without terms is run without reading any fact, as it always
-//!   was. One with terms is asked of [`Conditioned::admit`] and nothing else:
-//!   this loop reads the facts it needs (the queue as `status` sees it, whether
-//!   a build runs anywhere through the one function a sweep uses, the
-//!   reaction's own record), writes what `admit` returns and does what it says.
-//!   It decides nothing about quietness, the interval or what is worth saying.
-//! - The records of reactions are written by this loop and by nothing else: the
-//!   round of the health check never reads or writes one, so no row has two
-//!   writers. The time of a start is written before the program is started, so
-//!   a program that cannot start still keeps to its interval.
+//!   was, and so is one that has only a time limit. One that asks is asked of
+//!   [`Conditioned::admit`] and nothing else: this loop reads the facts it
+//!   needs (the queue as `status` sees it, whether a build runs anywhere
+//!   through the one function a sweep uses, the record the question names),
+//!   writes what `admit` returns and does what it says. It decides nothing
+//!   about quietness, the interval or what is worth saying, and which questions
+//!   an order asks is [`ReactionOrder::plan`]'s: this loop follows the plan and
+//!   does not look at what kind of order it is.
+//! - A schedule is asked once, for all its reactions, and asked even when its
+//!   condition is `always`, because the answer moves its record (the time it
+//!   was last started). If it runs, every reaction in its list runs in turn,
+//!   each with the schedule's time limit, whether the one before succeeded or
+//!   not; if it does not, none does and the record stays, so it is due again
+//!   at the next round it is handed on in.
+//! - The records of reactions are written by this loop and by nothing else:
+//!   the round of the health check reads the records of the schedules (to know
+//!   when one is due) and never writes one, so no row has two writers. The time
+//!   of a start is written before the program is started, so a program that
+//!   cannot start still keeps to its interval.
+//! - A time limit stops a command the way a stop does (SIGTERM, then a kill
+//!   after `timing.signal_grace`), so a command blocks the loop for at most the
+//!   limit and the grace period. It is recorded as
+//!   [`ReactionTimedOut`](WatchEvent::ReactionTimedOut), and how the command
+//!   ended as the [`ReactionRan`](WatchEvent::ReactionRan) that follows. A
+//!   cleaning whose limit comes is cancelled, as a stop cancels it, and waited
+//!   for, never dropped: the cancel takes effect between two directories and
+//!   in the budget of a tool, so a removal that has started runs until it
+//!   returns, and no limit works while it does. Only a stop gives a cleaning up.
 //! - A fact that cannot be read, or a record that cannot be written, leaves the
 //!   reaction unrun: not knowing is not "quiet", and a reaction that cannot keep
 //!   its interval is not run. A warning says which of the two it was, and a
@@ -93,6 +119,7 @@
 //!   is one system call and is not waited for.
 //! - A record that cannot be written is a warning; the loop goes on.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -109,13 +136,29 @@ use super::ports::{
 use super::stop_child::Grace;
 use crate::domain::cleanup::CleanScope;
 use crate::domain::health::{
-    Admission, Conditioned, Episode, GaugeKind, Notice, Quietness, Reaction, ReactionKey,
-    ReactionOrder, SkipReason, When,
+    Admission, Conditioned, Episode, Notice, Quietness, Reaction, ReactionKey, ReactionOrder,
+    ReactionOwner, ReactionWhat, SkipReason, When,
 };
 use crate::domain::ids::EnvName;
 use crate::domain::job::{ChildExit, CommandLine, RunOutcome, Signal};
+use crate::domain::queue::Deadline;
 use crate::domain::time::Timestamp;
 use crate::domain::watch::WatchEvent;
+
+/// How a command that was started ended, and whether its time limit is what
+/// stopped it.
+struct Ended {
+    /// How it ended; `None` when that is not known.
+    outcome: Option<RunOutcome>,
+    /// Whether the time limit came before it ended.
+    timed_out: bool,
+}
+
+/// How a child ended, and whether its time limit is what stopped it.
+struct Awaited {
+    exit: ChildExit,
+    timed_out: bool,
+}
 
 impl<S, C, I, P, R, G, W, H, L, K> App<S, C, I, P, R, G, W, H, L, K>
 where
@@ -162,45 +205,60 @@ where
         daemon_started_at: Timestamp,
         stopped: &mut watch::Receiver<bool>,
     ) -> DaemonEnd {
-        let kind = order.kind();
+        let owner = order.owner();
+        let plan = order.plan();
         let episode = Episode {
             short_since: order.since(),
             daemon_started_at,
         };
         let location = WorkspaceLocation::new(PathBuf::from("."));
-        for step in order.reactions() {
+        if let Some(whole) = &plan.whole {
             if *stopped.borrow() {
-                self.record_watch(WatchEvent::ReactionSkipped {
-                    at: self.ports.clock.now(),
-                    kind,
-                    reason: SkipReason::ShuttingDown,
-                })
-                .await;
+                self.record_shutting_down(&owner).await;
                 return DaemonEnd::Finished;
             }
-            if !step.terms.is_unconditional() {
-                if !self.admitted(kind, &step, &episode).await {
+            if !self.admitted(&owner, whole, &episode).await {
+                return DaemonEnd::Finished;
+            }
+            if *stopped.borrow() {
+                self.record_shutting_down(&owner).await;
+                return DaemonEnd::Finished;
+            }
+        }
+        for step in plan.steps {
+            if *stopped.borrow() {
+                self.record_shutting_down(&owner).await;
+                return DaemonEnd::Finished;
+            }
+            if let Some(asks) = &step.asks {
+                if !self.admitted(&owner, asks, &episode).await {
                     continue;
                 }
                 // The look at the facts can take time (a process table that
                 // cannot be told is looked at again): a stop that came
                 // meanwhile is not answered by starting the reaction.
                 if *stopped.borrow() {
-                    self.record_watch(WatchEvent::ReactionSkipped {
-                        at: self.ports.clock.now(),
-                        kind,
-                        reason: SkipReason::ShuttingDown,
-                    })
-                    .await;
+                    self.record_shutting_down(&owner).await;
                     return DaemonEnd::Finished;
                 }
             }
+            let deadline = step.limit.deadline(self.ports.clock.now());
+            let what = ReactionWhat::of(&step.what);
             match step.what {
                 Reaction::Command(line) => {
-                    if let Some(outcome) = self.run_command(line, &location, stopped).await {
+                    let ended = self.run_command(line, &location, stopped, deadline).await;
+                    if ended.timed_out {
+                        self.record_watch(WatchEvent::ReactionTimedOut {
+                            at: self.ports.clock.now(),
+                            owner: owner.clone(),
+                            what,
+                        })
+                        .await;
+                    }
+                    if let Some(outcome) = ended.outcome {
                         self.record_watch(WatchEvent::ReactionRan {
                             at: self.ports.clock.now(),
-                            kind,
+                            owner: owner.clone(),
                             command: line.clone(),
                             outcome,
                         })
@@ -208,7 +266,9 @@ where
                     }
                 }
                 Reaction::Clean(scope) => {
-                    if self.run_clean(kind, scope, stopped).await == DaemonEnd::Abandoned {
+                    if self.run_clean(&owner, what, scope, stopped, deadline).await
+                        == DaemonEnd::Abandoned
+                    {
                         return DaemonEnd::Abandoned;
                     }
                 }
@@ -217,21 +277,31 @@ where
         DaemonEnd::Finished
     }
 
-    /// Whether a reaction that has terms runs now. Reads what
+    /// Records that an order was left because the daemon is stopping.
+    async fn record_shutting_down(&self, owner: &ReactionOwner) {
+        self.record_watch(WatchEvent::ReactionSkipped {
+            at: self.ports.clock.now(),
+            owner: owner.clone(),
+            reason: SkipReason::ShuttingDown,
+        })
+        .await;
+    }
+
+    /// Whether a reaction that asks runs now. Reads what
     /// [`Conditioned::admit`] needs: the queue as `status` sees it (reaped in
     /// memory, nothing written), whether a build runs anywhere (every recipe
     /// counts, and no holder is the asker's own, because the reactions of an
-    /// order run one at a time and none of ours is running), and the record of
-    /// this reaction. Then writes the record `admit` returns, and the event
+    /// order run one at a time and none of ours is running), and the record
+    /// that `asks` names. Then writes the record `admit` returns, and the event
     /// when it says to say one, in one transaction. A fact that cannot be read
     /// or a record that cannot be written means "no": a warning is logged.
     async fn admitted(
         &self,
-        kind: GaugeKind,
-        step: &Conditioned<Reaction<'_>>,
+        owner: &ReactionOwner,
+        asks: &Conditioned<ReactionKey>,
         episode: &Episode,
     ) -> bool {
-        let key = ReactionKey::of(kind, &step.what);
+        let key = asks.what.clone();
         let read_key = key.clone();
         let facts = async {
             let (reclaim, stored) = self
@@ -251,22 +321,23 @@ where
                     ?error,
                     "the facts for a reaction's terms could not be read; it is not run"
                 );
-                self.record_unchecked(kind).await;
+                self.record_unchecked(owner).await;
                 return false;
             }
         };
         // Only a reaction that asks for a quiet machine looks at the process
         // table: `admit` does not ask an `always` one about quietness, and the
         // look may be made again and waited for when it cannot be told.
-        let quietness = match step.terms.when {
+        let quietness = match asks.terms.when {
             When::Quiet => Quietness::of(&queue, self.builds_now(&[], &[]).await),
             When::Always => Quietness::Quiet,
         };
         let now = self.ports.clock.now();
-        let admitted = step.admit(&record, episode, now, &quietness);
+        let admitted = asks.admit(&record, episode, now, &quietness);
         let notice = admitted.notice;
         let next = admitted.record;
         if next != record || matches!(notice, Notice::Say(_)) {
+            let said_for = owner.clone();
             let written = self
                 .ports
                 .store
@@ -275,7 +346,7 @@ where
                     if let Notice::Say(reason) = notice {
                         tx.append_watch_event(&WatchEvent::ReactionSkipped {
                             at: now,
-                            kind,
+                            owner: said_for,
                             reason,
                         })?;
                     }
@@ -287,7 +358,7 @@ where
                     ?error,
                     "the record of a reaction could not be written; it is not run"
                 );
-                self.record_unchecked(kind).await;
+                self.record_unchecked(owner).await;
                 return false;
             }
         }
@@ -298,10 +369,10 @@ where
     /// checked ([`SkipReason::Unchecked`]). It is recorded at every time it
     /// happens: when the record cannot be written there is nowhere to remember
     /// that it was said. If this write fails too, it is a warning and no more.
-    async fn record_unchecked(&self, kind: GaugeKind) {
+    async fn record_unchecked(&self, owner: &ReactionOwner) {
         self.record_watch(WatchEvent::ReactionSkipped {
             at: self.ports.clock.now(),
-            kind,
+            owner: owner.clone(),
             reason: SkipReason::Unchecked,
         })
         .await;
@@ -309,14 +380,19 @@ where
 
     /// Runs a cleaning of `scope` and waits for it, unless the daemon is
     /// stopped and `timing.signal_grace` passes first: then the cleaning is
-    /// given up.
+    /// given up. A cleaning whose `deadline` comes is cancelled and then
+    /// waited for like any other: it is not given up, because a hold that
+    /// nobody ends must not be left behind in a daemon that goes on running.
     async fn run_clean(
         &self,
-        kind: GaugeKind,
+        owner: &ReactionOwner,
+        what: ReactionWhat,
         scope: CleanScope,
         stopped: &mut watch::Receiver<bool>,
+        deadline: Deadline,
     ) -> DaemonEnd {
         let grace = self.settings.timing().signal_grace();
+        let timed_out = Cell::new(false);
         let finished = {
             let (switch, cancel) = CleanCancel::new();
             let clean = self.clean(CleanRequest {
@@ -326,9 +402,28 @@ where
             });
             tokio::pin!(clean);
             let given_up = async {
-                while !*stopped.borrow() {
-                    if stopped.changed().await.is_err() {
-                        std::future::pending::<()>().await;
+                loop {
+                    let stop = async {
+                        while !*stopped.borrow() {
+                            if stopped.changed().await.is_err() {
+                                std::future::pending::<()>().await;
+                            }
+                        }
+                    };
+                    let limit = if timed_out.get() {
+                        None
+                    } else {
+                        deadline.moment()
+                    };
+                    tokio::select! {
+                        biased;
+                        () = stop => break,
+                        () = self.sleep_until_due(limit), if !timed_out.get() => {
+                            // The limit cancels the cleaning, as a stop does,
+                            // and the wait goes on.
+                            timed_out.set(true);
+                            switch.raise();
+                        }
                     }
                 }
                 // The stop cancels the cleaning, which then closes by itself:
@@ -344,9 +439,17 @@ where
                 () = given_up => None,
             }
         };
+        if timed_out.get() {
+            self.record_watch(WatchEvent::ReactionTimedOut {
+                at: self.ports.clock.now(),
+                owner: owner.clone(),
+                what,
+            })
+            .await;
+        }
         match finished {
             Some(Ok(report)) => {
-                tracing::debug!(mode = ?report.mode, "a cleaning of a disk alert ended");
+                tracing::debug!(mode = ?report.mode, "a cleaning of a reaction ended");
                 DaemonEnd::Finished
             }
             Some(Err(error)) => {
@@ -359,7 +462,7 @@ where
                 );
                 self.record_watch(WatchEvent::ReactionAbandoned {
                     at: self.ports.clock.now(),
-                    kind,
+                    owner: owner.clone(),
                 })
                 .await;
                 DaemonEnd::Abandoned
@@ -367,13 +470,15 @@ where
         }
     }
 
-    /// Starts `line` and waits for it. `None` when how it ended is not known.
+    /// Starts `line` and waits for it, and for no longer than `deadline`
+    /// allows. How it ended is `None` when that is not known.
     async fn run_command(
         &self,
         line: &CommandLine,
         location: &WorkspaceLocation,
         stopped: &mut watch::Receiver<bool>,
-    ) -> Option<RunOutcome> {
+        deadline: Deadline,
+    ) -> Ended {
         let env: &BTreeMap<EnvName, String> = self.settings.health().env();
         let child = match self.ports.runner.spawn(line, location, env).await {
             Ok(child) => child,
@@ -383,11 +488,17 @@ where
                     program = line.program(),
                     "a reaction could not be started"
                 );
-                return Some(RunOutcome::NotStarted(error.spawn_failure()));
+                return Ended {
+                    outcome: Some(RunOutcome::NotStarted(error.spawn_failure())),
+                    timed_out: false,
+                };
             }
         };
-        match self.await_reaction(&child, stopped).await {
-            Ok(exit) => Some(RunOutcome::Completed(exit)),
+        match self.await_reaction(&child, stopped, deadline).await {
+            Ok(awaited) => Ended {
+                outcome: Some(RunOutcome::Completed(awaited.exit)),
+                timed_out: awaited.timed_out,
+            },
             Err(error) => {
                 tracing::warn!(
                     ?error,
@@ -395,35 +506,46 @@ where
                     "the end of a reaction could not be learned; it was killed"
                 );
                 self.kill_quietly(&child);
-                None
+                Ended {
+                    outcome: None,
+                    timed_out: false,
+                }
             }
         }
     }
 
-    /// Waits for the child to end. A stop passes SIGTERM on at once, and the
-    /// grace period that follows ends in a kill.
+    /// Waits for the child to end. A stop, or the end of `deadline`, passes
+    /// SIGTERM on at once, and the grace period that follows ends in a kill:
+    /// whichever comes first starts it.
     async fn await_reaction(
         &self,
         child: &R::Child,
         stopped: &mut watch::Receiver<bool>,
-    ) -> Result<ChildExit, RunnerError> {
+        deadline: Deadline,
+    ) -> Result<Awaited, RunnerError> {
         let mut grace = Grace::Idle;
+        let mut timed_out = false;
         loop {
             // A stop that came before the child started is seen here; one that
             // comes while it runs is seen by the select below.
             if matches!(grace, Grace::Idle) && *stopped.borrow() {
                 grace = self.pass_on(grace, child, Signal::Terminate);
             }
+            if matches!(grace, Grace::Idle) && deadline.is_over(self.ports.clock.now()) {
+                timed_out = true;
+                grace = self.pass_on(grace, child, Signal::Terminate);
+            }
             grace = self.kill_when_due(grace, child);
             let may_stop = matches!(grace, Grace::Idle);
-            let until_kill = self.sleep_until_due(grace.due(None));
+            let limit = if may_stop { deadline.moment() } else { None };
+            let until_due = self.sleep_until_due(grace.due(limit));
             tokio::select! {
                 biased;
-                exit = child.wait() => return exit,
+                exit = child.wait() => return exit.map(|exit| Awaited { exit, timed_out }),
                 _ = stopped.changed(), if may_stop => {
                     grace = self.pass_on(grace, child, Signal::Terminate);
                 }
-                () = until_kill => {}
+                () = until_due => {}
             }
         }
     }

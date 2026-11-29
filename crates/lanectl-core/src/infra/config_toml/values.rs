@@ -29,9 +29,10 @@ use crate::domain::cleanup::{
     ArtifactRule, CleanMode, InvalidArtifactRule, OutputClock, ToolScope, UnknownOutputClock,
 };
 use crate::domain::guard::{GuardMode, InvalidPattern, ProcessPattern, StopScope};
-use crate::domain::health::{Bytes, When};
+use crate::domain::health::{
+    Bytes, DoKind, InvalidDo, InvalidScheduleName, ReactionWhat, ScheduleName, When,
+};
 use crate::domain::ids::InvalidName;
-use crate::domain::job::CommandLine;
 use crate::domain::lane::LaneKind;
 use crate::domain::time::Span;
 
@@ -98,6 +99,12 @@ pub(super) enum Problem {
     TargetMissing,
     #[error("a sweep needs {0}")]
     SweepMissing(&'static str),
+    #[error("not a valid schedule name")]
+    ScheduleName(#[source] InvalidScheduleName),
+    #[error("a schedule needs {0}")]
+    ScheduleMissing(&'static str),
+    #[error("{0:?} is not something a schedule does; the ones are \"command\" and \"clean\"")]
+    ScheduledReaction(String),
 }
 
 impl Problem {
@@ -185,16 +192,23 @@ pub(super) fn size(key: impl Into<String>, raw: &str) -> Result<Bytes, ValueErro
         })
 }
 
-/// A command from what an `on_alert` entry wrote: the first word of `argv` is
-/// the program and the rest are its arguments. `key` is the key of the entry.
-pub(super) fn command(key: &str, argv: Option<Vec<String>>) -> Result<CommandLine, ValueError> {
-    let argv_key = format!("{key}.argv");
-    let argv = argv.ok_or_else(|| Problem::NoArgv.at(argv_key.clone()))?;
-    let mut words = argv.into_iter();
-    let program = words
-        .next()
-        .ok_or_else(|| Problem::EmptyArgv.at(argv_key))?;
-    Ok(CommandLine::new(program, words.collect()))
+/// What an entry wrote as its `do` and `argv`, through the domain's one rule
+/// (`ReactionWhat::from_parts`): a command needs words, the first being the
+/// program, and a cleaning takes none. A refusal names the `argv` key of the
+/// entry; `key` is the key of the entry.
+pub(super) fn reaction_what(
+    key: &str,
+    kind: DoKind,
+    argv: Option<Vec<String>>,
+) -> Result<ReactionWhat, ValueError> {
+    ReactionWhat::from_parts(kind, argv).map_err(|error| {
+        let problem = match error {
+            InvalidDo::CommandWithoutArgv => Problem::NoArgv,
+            InvalidDo::CommandWithEmptyArgv => Problem::EmptyArgv,
+            InvalidDo::CleanWithArgv => Problem::CleanWithArgv,
+        };
+        problem.at(format!("{key}.argv"))
+    })
 }
 
 /// The error for an `on_alert` entry whose `do` is not one this resource has.
@@ -217,11 +231,6 @@ pub(super) fn when(key: &str, raw: &str) -> Result<When, ValueError> {
         }
         .at(format!("{key}.when"))
     })
-}
-
-/// The error for a `clean` entry of the disk that also gave an `argv`.
-pub(super) fn clean_with_argv(key: &str) -> ValueError {
-    Problem::CleanWithArgv.at(format!("{key}.argv"))
 }
 
 /// The cleanup mode a setting names.
@@ -268,6 +277,22 @@ pub(super) fn target_missing(key: impl Into<String>) -> ValueError {
 /// "a `name`" and the like).
 pub(super) fn sweep_missing(key: impl Into<String>, what: &'static str) -> ValueError {
     Problem::SweepMissing(what).at(key)
+}
+
+/// A checked schedule name, or the error naming `key`.
+pub(super) fn schedule_name(key: impl Into<String>, raw: &str) -> Result<ScheduleName, ValueError> {
+    ScheduleName::new(raw).map_err(|error| Problem::ScheduleName(error).at(key))
+}
+
+/// The error for a field a `[[health.schedule]]` entry needs and does not have.
+pub(super) fn schedule_missing(key: impl Into<String>, what: &'static str) -> ValueError {
+    Problem::ScheduleMissing(what).at(key)
+}
+
+/// The error for a `run` entry of a schedule whose `do` is not one a schedule
+/// has.
+pub(super) fn unknown_scheduled(key: &str, name: &str) -> ValueError {
+    Problem::ScheduledReaction(name.to_owned()).at(format!("{key}.do"))
 }
 
 /// A rule for the output of a build from the keys of its entry.
