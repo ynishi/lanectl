@@ -10,7 +10,7 @@
 //!   the command:  App::new(assembled.ports, settings) ── use case ── assembled.driver.shutdown().await
 //!
 //!   local_service(env)    the service manager of the platform, on its own: it needs no store
-//!       macOS  LaunchdService  $HOME/Library/LaunchAgents, the user's id, ProcessCommands
+//!       macOS  LaunchdService  $HOME/Library/LaunchAgents, the user's id, ProcessCommands, TokioClock
 //!       Linux  SystemdService  $XDG_CONFIG_HOME/systemd/user, ProcessCommands
 //!       other  UnsupportedService
 //! ```
@@ -68,7 +68,7 @@ use crate::app::settings::Settings;
 
 /// The service manager of this platform.
 #[cfg(target_os = "macos")]
-pub type LocalService = LaunchdService<ProcessCommands>;
+pub type LocalService = LaunchdService<ProcessCommands, TokioClock>;
 
 /// The service manager of this platform.
 #[cfg(target_os = "linux")]
@@ -101,6 +101,7 @@ pub fn local_service(env: &Environment) -> LocalService {
         service_launchd::launch_agents_dir(env),
         nix::unistd::getuid().as_raw(),
         ProcessCommands,
+        TokioClock,
     )
 }
 

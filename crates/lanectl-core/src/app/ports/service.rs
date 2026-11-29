@@ -7,7 +7,8 @@
 //!                                                 └─ carried out  uninstall(plan) ──> Uninstalled
 //!   ServiceSpec ──status──────────────────────────────────────> ServiceState
 //!
-//!   ServicePlan   = [ CreateDir | WriteFile | RemoveFile | Run(command, what "was not there" looks like, note) ]...
+//!   ServicePlan   = [ CreateDir | WriteFile | RemoveFile | Run(command, what "was not there" looks like, note)
+//!                     | AwaitGone(command, what "was not there" looks like, how long, how often) ]...
 //!   UninstallPlan = NotInstalled                       the definition file is not there: nothing to do
 //!                 | Remove { file, ServicePlan }       it is: stop the service, remove the file
 //! ```
@@ -49,6 +50,14 @@
 //!   failure stops the plan before the steps after it, so a definition is never
 //!   removed while the service it defines still runs, and "absent" is never
 //!   taken for "failed".
+//! - A manager's call that removes a job may return before the job has ended,
+//!   and a job that is loaded while the old one is still there fails. So a plan
+//!   that removes a job and then loads one has an [`ServiceStep::AwaitGone`]
+//!   between them: the manager is asked about the job, its answer is read into a
+//!   [`Presence`], and [`Presence::next`] is the one place that decides whether
+//!   to go on, to ask again or to stop. The wait is a time limit in the plan,
+//!   waited with the clock port; a job that has not gone by then is
+//!   [`ServiceError::StillRegistered`] and the new one is not loaded.
 //! - Whether the definition on disk is what would be written now is decided in
 //!   one place, [`Registered::compare`]; [`Before`] and [`Definition`] come from
 //!   it.
@@ -76,7 +85,9 @@
 //! on stderr, and a note when the step knows what that failure means for the
 //! user (for an uninstall: the definition was left in place, so the service is
 //! still registered; for `systemctl --user enable`: the unit may have been
-//! written where the user manager does not look). Fix what the tool said and run
+//! written where the user manager does not look; for the load of a new job after
+//! the old one was taken out: nothing is registered now). [`ServiceError::StillRegistered`]:
+//! the removed job did not go in time. Fix what the tool said and run
 //! the command again; both `install` and `uninstall` can be run again.
 
 use std::collections::BTreeMap;
@@ -88,6 +99,7 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 use super::SourceError;
+use crate::domain::time::Span;
 
 /// The argument that makes the program run the daemon.
 pub const DAEMON_ARGUMENT: &str = "daemon";
@@ -359,6 +371,10 @@ pub enum FailureNote {
     /// environment says (`XDG_CONFIG_HOME`), and the unit was written where the
     /// installing shell's said; when the two differ the unit is not found.
     ConfigHomeMayDiffer,
+    /// A step after the old job was taken out failed, so the new definition was
+    /// not loaded. What is registered now is not known (another `install` may
+    /// have loaded the label meanwhile): `service status` says.
+    PreviousRemoved,
 }
 
 impl fmt::Display for FailureNote {
@@ -368,6 +384,11 @@ impl fmt::Display for FailureNote {
                 f,
                 "; {} was left in place, so the service is still registered",
                 file.display()
+            ),
+            Self::PreviousRemoved => f.write_str(
+                "; the registration from before, if there was one, was taken out first, and \
+                 this definition was not loaded: check the state now with \
+                 `lanectl service status`, and `lanectl service install` can be run again",
             ),
             Self::ConfigHomeMayDiffer => f.write_str(
                 "; the unit file was written under the XDG_CONFIG_HOME of this shell, and \
@@ -410,6 +431,23 @@ pub enum ServiceStep {
         /// What a failure of it means for the user, when the step knows.
         note: Option<FailureNote>,
     },
+    /// Asks the manager, again and again, until the job it was told to remove
+    /// is gone: the removal call returns before the job has ended, and loading
+    /// the new job while the old one is still there fails. The answer is read
+    /// as a [`Presence`] and decided by [`Presence::next`]; past `within` the
+    /// plan stops.
+    AwaitGone {
+        /// The command that asks about the job.
+        probe: Invocation,
+        /// What the tool's "the job is not loaded" answer looks like.
+        absent: &'static [Absent],
+        /// Reads the standard output of an answer that ended with exit status 0.
+        reader: StateReader,
+        /// How long the job may take to go.
+        within: Span,
+        /// How long to wait between two questions.
+        every: Span,
+    },
 }
 
 impl ServiceStep {
@@ -424,6 +462,96 @@ impl ServiceStep {
             invocation,
             absent,
             note,
+        }
+    }
+}
+
+/// How the standard output of a successful question about a job is read: a
+/// function of the adapter, with a name. Two readers are the same when their
+/// names are (function addresses say nothing), so an adapter gives each of its
+/// readers one name.
+#[derive(Clone, Copy)]
+pub struct StateReader {
+    name: &'static str,
+    parse: fn(&str) -> ServiceRun,
+}
+
+impl StateReader {
+    /// The reader `parse`, called `name`.
+    pub const fn new(name: &'static str, parse: fn(&str) -> ServiceRun) -> Self {
+        Self { name, parse }
+    }
+
+    /// What `output` says about the job.
+    pub fn read(&self, output: &str) -> ServiceRun {
+        (self.parse)(output)
+    }
+}
+
+impl fmt::Debug for StateReader {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("StateReader").field(&self.name).finish()
+    }
+}
+
+impl PartialEq for StateReader {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+    }
+}
+
+impl Eq for StateReader {}
+
+/// What the manager says about whether a job is still registered.
+///
+/// An adapter reads its tool's answer into this; what to do about it is decided
+/// by [`Presence::next`] and nowhere else.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Presence {
+    /// The manager says the job is not loaded.
+    Gone,
+    /// The manager answered about a job that is there.
+    Loaded(ServiceRun),
+    /// The question was asked and the tool failed, so nothing is known.
+    Unanswered {
+        /// How the command ended.
+        exit: ProgramExit,
+        /// What it said on standard error.
+        stderr: String,
+    },
+}
+
+/// What to do after one answer of the manager about a job that was removed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Next {
+    /// The job is gone: the plan goes on.
+    Go,
+    /// It is still there and there is time left: wait, then ask again.
+    Ask,
+    /// It is still there and the time is up.
+    GiveUp {
+        /// What the manager still says about it.
+        remains: ServiceRun,
+    },
+    /// The manager could not be asked: its failure is the plan's.
+    Refused {
+        /// How the command ended.
+        exit: ProgramExit,
+        /// What it said on standard error.
+        stderr: String,
+    },
+}
+
+impl Presence {
+    /// What to do now, `waited` after the removal was asked for, when the job
+    /// may take `within` to go. The time is up when `waited` has reached
+    /// `within`.
+    pub fn next(self, waited: Span, within: Span) -> Next {
+        match self {
+            Self::Gone => Next::Go,
+            Self::Unanswered { exit, stderr } => Next::Refused { exit, stderr },
+            Self::Loaded(remains) if waited >= within => Next::GiveUp { remains },
+            Self::Loaded(_) => Next::Ask,
         }
     }
 }
@@ -682,6 +810,36 @@ pub enum ServiceError {
         /// What the failure means for the user, when the step knew.
         note: Option<FailureNote>,
     },
+    /// The job that was told to go is still registered after the time it was
+    /// given, so the new one was not loaded.
+    #[error(
+        "the job that was removed is still registered after {}s: `{invocation}` still finds it ({}); \
+         the new definition was not loaded, so no new registration was made: run \
+         `lanectl service install` again once the job has gone",
+        .waited.as_secs(),
+        what_remains(.remains)
+    )]
+    StillRegistered {
+        /// The command that asked.
+        invocation: Invocation,
+        /// How long the job was waited for.
+        waited: Span,
+        /// What the manager still says about the job.
+        remains: Box<ServiceRun>,
+    },
+}
+
+/// What is left of a job, for an error message.
+fn what_remains(run: &ServiceRun) -> String {
+    match run {
+        ServiceRun::Running { pid } => format!("it is running as process {pid}"),
+        ServiceRun::NotRunning { last_exit: None } => "it is not running".to_owned(),
+        ServiceRun::NotRunning {
+            last_exit: Some(exit),
+        } => format!("it is not running, last exit: {exit}"),
+        ServiceRun::Unknown => "its state is not understood".to_owned(),
+        ServiceRun::ManagerFailed { .. } => "its state could not be read".to_owned(),
+    }
 }
 
 /// Registers the daemon with the service manager of the platform.

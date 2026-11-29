@@ -1,7 +1,7 @@
 //! The steps of a plan, carried out in a temporary directory with a runner
 //! that runs nothing.
 
-use super::fake::FakeCommands;
+use super::fake::{FakeClock, FakeCommands};
 use super::*;
 use crate::app::ports::{Before, Definition, FailureNote};
 
@@ -30,7 +30,9 @@ async fn the_steps_are_carried_out_in_order() {
         ],
     };
 
-    carry_out(&plan, &commands).await.unwrap();
+    carry_out(&plan, &commands, &FakeClock::default())
+        .await
+        .unwrap();
 
     assert_eq!(tokio::fs::read_to_string(&file).await.unwrap(), "content\n");
     assert_eq!(commands.calls(), ["first arg", "second arg"]);
@@ -50,7 +52,9 @@ async fn a_file_is_replaced_whole_and_no_temporary_file_is_left() {
         }],
     };
 
-    carry_out(&plan, &FakeCommands::default()).await.unwrap();
+    carry_out(&plan, &FakeCommands::default(), &FakeClock::default())
+        .await
+        .unwrap();
 
     assert_eq!(tokio::fs::read_to_string(&file).await.unwrap(), "new");
     let mut names = Vec::new();
@@ -69,7 +73,7 @@ async fn a_command_that_fails_stops_the_plan_with_its_exit_and_what_it_said() {
         steps: vec![run_step("first", &[]), run_step("second", &[])],
     };
 
-    let result = carry_out(&plan, &commands).await;
+    let result = carry_out(&plan, &commands, &FakeClock::default()).await;
 
     match result {
         Err(ServiceError::CommandFailed {
@@ -103,7 +107,9 @@ async fn a_failure_carries_the_note_of_its_step() {
         )],
     };
 
-    let error = carry_out(&plan, &commands).await.unwrap_err();
+    let error = carry_out(&plan, &commands, &FakeClock::default())
+        .await
+        .unwrap_err();
 
     assert!(
         matches!(&error, ServiceError::CommandFailed { note: Some(got), .. } if *got == note),
@@ -133,7 +139,9 @@ async fn a_command_that_says_what_it_acts_on_was_not_there_does_not_stop_the_pla
         ],
     };
 
-    carry_out(&plan, &commands).await.unwrap();
+    carry_out(&plan, &commands, &FakeClock::default())
+        .await
+        .unwrap();
 
     assert_eq!(commands.calls(), ["first arg", "second arg", "third arg"]);
 }
@@ -156,7 +164,7 @@ async fn any_other_end_of_a_command_is_a_failure_even_where_absence_is_allowed()
             steps: vec![run_step("first", NOT_THERE), run_step("second", &[])],
         };
 
-        let result = carry_out(&plan, &commands).await;
+        let result = carry_out(&plan, &commands, &FakeClock::default()).await;
 
         assert!(
             matches!(&result, Err(ServiceError::CommandFailed { exit: got, .. }) if *got == exit),
@@ -198,7 +206,7 @@ async fn a_command_that_cannot_be_started_is_a_failure_even_where_absence_is_all
         steps: vec![run_step("first", NOT_THERE)],
     };
 
-    let result = carry_out(&plan, &commands).await;
+    let result = carry_out(&plan, &commands, &FakeClock::default()).await;
 
     assert!(
         matches!(&result, Err(ServiceError::CommandNotRun { invocation, .. }) if invocation.program == "first"),
@@ -222,7 +230,9 @@ async fn a_file_that_is_not_there_is_removed_without_complaint() {
         ],
     };
 
-    carry_out(&plan, &FakeCommands::default()).await.unwrap();
+    carry_out(&plan, &FakeCommands::default(), &FakeClock::default())
+        .await
+        .unwrap();
 
     assert!(!present.exists());
 }
@@ -239,7 +249,7 @@ async fn a_file_operation_that_fails_names_the_operation_and_the_path() {
         }],
     };
 
-    let result = carry_out(&plan, &FakeCommands::default()).await;
+    let result = carry_out(&plan, &FakeCommands::default(), &FakeClock::default()).await;
 
     match result {
         Err(ServiceError::File { action, path, .. }) => {
@@ -294,13 +304,13 @@ fn probe(absent: &'static [Absent]) -> StateProbe {
     StateProbe {
         invocation: Invocation::new("manager", ["print"]),
         absent,
-        parse: |text| {
+        reader: StateReader::new("test", |text| {
             if text == "up\n" {
                 ServiceRun::Running { pid: 7 }
             } else {
                 ServiceRun::Unknown
             }
-        },
+        }),
     }
 }
 
@@ -313,16 +323,34 @@ async fn an_install_says_what_the_file_held_by_the_one_comparison_and_then_carri
         steps: vec![run_step("load", &[])],
     };
 
-    let first = install(file.clone(), "text", &plan, &commands)
-        .await
-        .unwrap();
+    let first = install(
+        file.clone(),
+        "text",
+        &plan,
+        &commands,
+        &FakeClock::default(),
+    )
+    .await
+    .unwrap();
     tokio::fs::write(&file, "text").await.unwrap();
-    let same = install(file.clone(), "text", &plan, &commands)
-        .await
-        .unwrap();
-    let different = install(file.clone(), "other", &plan, &commands)
-        .await
-        .unwrap();
+    let same = install(
+        file.clone(),
+        "text",
+        &plan,
+        &commands,
+        &FakeClock::default(),
+    )
+    .await
+    .unwrap();
+    let different = install(
+        file.clone(),
+        "other",
+        &plan,
+        &commands,
+        &FakeClock::default(),
+    )
+    .await
+    .unwrap();
 
     assert_eq!(first.before, Before::Nothing);
     assert_eq!(same.before, Before::Same);
@@ -375,18 +403,24 @@ async fn carrying_out_an_uninstall_removes_the_file_only_after_the_commands_befo
         },
     };
 
-    let refused = uninstall(&plan, &commands).await;
+    let refused = uninstall(&plan, &commands, &FakeClock::default()).await;
     assert!(matches!(refused, Err(ServiceError::CommandFailed { .. })));
     assert!(file.exists(), "the definition was not removed");
 
     commands.answer("stop", ProgramExit::Code(113), "", "");
-    let done = uninstall(&plan, &commands).await.unwrap();
+    let done = uninstall(&plan, &commands, &FakeClock::default())
+        .await
+        .unwrap();
     assert_eq!(done, Uninstalled::Removed { file: file.clone() });
     assert!(!file.exists());
     assert_eq!(
-        uninstall(&UninstallPlan::NotInstalled, &commands)
-            .await
-            .unwrap(),
+        uninstall(
+            &UninstallPlan::NotInstalled,
+            &commands,
+            &FakeClock::default(),
+        )
+        .await
+        .unwrap(),
         Uninstalled::NotInstalled
     );
 }
@@ -520,4 +554,40 @@ fn the_steps_that_write_a_definition_make_the_log_directory_only_when_it_is_anot
         ]
     );
     assert_eq!(together.len(), 2);
+}
+
+/// A clock whose time never moves, as a wall clock that stepped back reads.
+struct StuckClock(FakeClock);
+
+impl Clock for StuckClock {
+    fn now(&self) -> crate::domain::time::Timestamp {
+        crate::domain::time::Timestamp::from_micros(0)
+    }
+
+    fn sleep(&self, span: Span) -> impl std::future::Future<Output = ()> + Send {
+        self.0.sleep(span)
+    }
+}
+
+#[tokio::test]
+async fn a_wait_for_a_job_to_go_ends_even_when_the_clock_does_not_move() {
+    let commands = FakeCommands::default();
+    commands.answer("manager print", ProgramExit::Code(0), "up\n", "");
+    let clock = FakeClock::default();
+
+    let error = await_gone(
+        &probe(&[]),
+        Span::from_secs(1),
+        Span::from_micros(250_000),
+        &commands,
+        &StuckClock(clock.clone()),
+    )
+    .await
+    .unwrap_err();
+
+    assert!(
+        matches!(&error, ServiceError::StillRegistered { waited, .. } if *waited == Span::from_secs(1)),
+        "{error:?}"
+    );
+    assert_eq!(clock.slept().len(), 4);
 }

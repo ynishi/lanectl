@@ -28,6 +28,16 @@ pub(super) enum StepDto {
         /// but exit status 0 is a failure that stops the plan.
         absent: Vec<AbsentDto>,
     },
+    AwaitGone {
+        program: String,
+        arguments: Vec<String>,
+        /// The ends of the command that mean the job is gone.
+        absent: Vec<AbsentDto>,
+        /// How long the job may take to go, in microseconds.
+        within_micros: u64,
+        /// How long to wait between two questions, in microseconds.
+        every_micros: u64,
+    },
 }
 
 /// One answer of the manager that means "it was not there".
@@ -65,6 +75,19 @@ impl From<&ServiceStep> for StepDto {
                 program: invocation.program.clone(),
                 arguments: invocation.arguments.clone(),
                 absent: absent.iter().map(AbsentDto::from).collect(),
+            },
+            ServiceStep::AwaitGone {
+                probe,
+                absent,
+                within,
+                every,
+                ..
+            } => Self::AwaitGone {
+                program: probe.program.clone(),
+                arguments: probe.arguments.clone(),
+                absent: absent.iter().map(AbsentDto::from).collect(),
+                within_micros: within.as_micros(),
+                every_micros: every.as_micros(),
             },
         }
     }

@@ -12,6 +12,7 @@
 //!                remove <path>
 //!                run <command>                and, when the manager has an answer that means "it was
 //!                                             not there", `   (not a failure when: <the answers>)`
+//!                wait until <command> ends with <the answers> (asked every <span>, for up to <span>)
 //!   status     service: not installed
 //!              service: running (pid N) | not running[, last exit: ..] | state unknown
 //!                       | the manager's command failed: `<command>` ended with <exit>[: <what it said>]
@@ -27,12 +28,26 @@ use lanectl::app::ports::{
     UninstallPlan, Uninstalled,
 };
 use lanectl::app::{InstallReport, UninstallReport};
+use lanectl::domain::time::Span;
 
 /// One answer that means "it was not there", in words.
 fn absent_text(absent: &Absent) -> String {
     match absent.stderr_contains {
         None => absent.exit.to_string(),
         Some(words) => format!("{} saying {words:?}", absent.exit),
+    }
+}
+
+/// A length of time in words: whole seconds as `10s`, whole milliseconds as
+/// `250ms`, anything else as `1500us`.
+fn span_text(span: Span) -> String {
+    let micros = span.as_micros();
+    if micros.is_multiple_of(1_000_000) {
+        format!("{}s", micros / 1_000_000)
+    } else if micros.is_multiple_of(1_000) {
+        format!("{}ms", micros / 1_000)
+    } else {
+        format!("{micros}us")
     }
 }
 
@@ -63,6 +78,22 @@ fn plan_text(plan: &ServicePlan) -> String {
                     format!("   (not a failure when: {})", answers.join("; "))
                 };
                 let _ = writeln!(text, "run {invocation}{allowed}");
+            }
+            ServiceStep::AwaitGone {
+                probe,
+                absent,
+                within,
+                every,
+                ..
+            } => {
+                let answers: Vec<String> = absent.iter().map(absent_text).collect();
+                let _ = writeln!(
+                    text,
+                    "wait until {probe} ends with {} (asked every {}, for up to {})",
+                    answers.join("; "),
+                    span_text(*every),
+                    span_text(*within),
+                );
             }
         }
     }

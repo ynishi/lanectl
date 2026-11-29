@@ -7,7 +7,7 @@ use std::fs;
 
 use super::*;
 use crate::app::ports::{Before, Definition};
-use crate::infra::service_run::fake::FakeCommands;
+use crate::infra::service_run::fake::{FakeClock, FakeCommands};
 
 const UID: u32 = 501;
 
@@ -36,14 +36,27 @@ fn spec() -> ServiceSpec {
     spec_with("/usr/local/bin/lanectl", &[])
 }
 
-/// A service whose definition goes in a directory of `root`.
-fn service_in(root: &Path) -> (LaunchdService<FakeCommands>, FakeCommands) {
+type Service = LaunchdService<FakeCommands, FakeClock>;
+
+/// A service whose definition goes in a directory of `root`, and the clock it
+/// waits by. launchd says by default that the job is not loaded, as it does
+/// once a job has gone.
+fn service_timed(root: &Path) -> (Service, FakeCommands, FakeClock) {
     let commands = FakeCommands::default();
+    commands.answer("launchctl print", ProgramExit::Code(113), "", "");
+    let clock = FakeClock::default();
     let dir = root.join("LaunchAgents");
     (
-        LaunchdService::new(Some(dir), UID, commands.clone()),
+        LaunchdService::new(Some(dir), UID, commands.clone(), clock.clone()),
         commands,
+        clock,
     )
+}
+
+/// A service whose definition goes in a directory of `root`.
+fn service_in(root: &Path) -> (Service, FakeCommands) {
+    let (service, commands, _) = service_timed(root);
+    (service, commands)
 }
 
 fn plist(root: &Path) -> PathBuf {
@@ -165,13 +178,20 @@ fn the_plan_lists_the_directories_the_file_the_unload_and_the_load() {
                 BOOTOUT_ABSENT,
                 None,
             ),
+            ServiceStep::AwaitGone {
+                probe: Invocation::new("launchctl", ["print", "gui/501/local.lanectl.daemon"]),
+                absent: PRINT_ABSENT,
+                reader: PRINT_READER,
+                within: Span::from_secs(10),
+                every: Span::from_micros(250_000),
+            },
             ServiceStep::run(
                 Invocation::new(
                     "launchctl",
                     ["bootstrap", "gui/501", file.to_str().unwrap()]
                 ),
                 &[],
-                None,
+                Some(FailureNote::PreviousRemoved),
             ),
         ]
     );
@@ -302,6 +322,7 @@ async fn an_install_writes_what_the_plan_says_and_runs_what_the_plan_says() {
         .iter()
         .filter_map(|step| match step {
             ServiceStep::Run { invocation, .. } => Some(invocation.clone()),
+            ServiceStep::AwaitGone { probe, .. } => Some(probe.clone()),
             _ => None,
         })
         .collect();
@@ -327,8 +348,156 @@ async fn installing_again_replaces_the_definition_and_loads_it_again() {
     );
     assert_eq!(
         commands.calls().len(),
-        6,
-        "bootout and bootstrap, three times"
+        9,
+        "bootout, print and bootstrap, three times"
+    );
+}
+
+/// The three commands of an install that finds the job gone at once.
+const LOADED_AT_ONCE: [&str; 3] = [
+    "launchctl bootout gui/501/local.lanectl.daemon",
+    "launchctl print gui/501/local.lanectl.daemon",
+    "launchctl bootstrap gui/501 ",
+];
+
+#[tokio::test]
+async fn an_install_loads_the_new_job_at_once_when_the_old_one_is_gone_at_once() {
+    let root = tempfile::tempdir().unwrap();
+    let (service, commands, clock) = service_timed(root.path());
+
+    service
+        .install(&spec_in(root.path(), "/usr/local/bin/lanectl"))
+        .await
+        .unwrap();
+
+    let calls = commands.calls();
+    assert_eq!(calls.len(), 3, "{calls:?}");
+    for (call, expected) in calls.iter().zip(LOADED_AT_ONCE) {
+        assert!(call.starts_with(expected), "{call}");
+    }
+    assert!(clock.slept().is_empty(), "nothing was waited for");
+}
+
+#[tokio::test]
+async fn an_install_waits_while_the_old_job_is_still_registered_and_loads_when_it_is_gone() {
+    let root = tempfile::tempdir().unwrap();
+    let (service, commands, clock) = service_timed(root.path());
+    commands.answer_once("launchctl print", ProgramExit::Code(0), RUNNING, "");
+    commands.answer_once("launchctl print", ProgramExit::Code(0), RUNNING, "");
+
+    service
+        .install(&spec_in(root.path(), "/usr/local/bin/lanectl"))
+        .await
+        .unwrap();
+
+    let calls = commands.calls();
+    let prints = calls
+        .iter()
+        .filter(|call| call.starts_with("launchctl print"))
+        .count();
+    assert_eq!(prints, 3, "asked until it said gone: {calls:?}");
+    assert!(
+        calls
+            .last()
+            .unwrap()
+            .starts_with("launchctl bootstrap gui/501 "),
+        "the load is the last command: {calls:?}"
+    );
+    assert_eq!(clock.slept(), [Span::from_micros(250_000); 2]);
+}
+
+#[tokio::test]
+async fn an_install_whose_old_job_never_goes_stops_before_the_load_and_says_what_remains() {
+    let root = tempfile::tempdir().unwrap();
+    let (service, commands, clock) = service_timed(root.path());
+    commands.answer("launchctl print", ProgramExit::Code(0), RUNNING, "");
+
+    let error = service
+        .install(&spec_in(root.path(), "/usr/local/bin/lanectl"))
+        .await
+        .unwrap_err();
+
+    let said = error.to_string();
+    assert!(said.contains("process 4242"), "{said}");
+    assert!(said.contains("not loaded"), "{said}");
+    let ServiceError::StillRegistered {
+        invocation,
+        waited,
+        remains,
+    } = error
+    else {
+        panic!("{said}");
+    };
+    assert_eq!(
+        invocation.to_string(),
+        "launchctl print gui/501/local.lanectl.daemon"
+    );
+    assert!(waited >= Span::from_secs(10), "{waited:?}");
+    assert_eq!(*remains, ServiceRun::Running { pid: 4242 });
+    assert!(
+        commands
+            .calls()
+            .iter()
+            .all(|call| !call.starts_with("launchctl bootstrap")),
+        "bootstrap must not run: {:?}",
+        commands.calls()
+    );
+    assert!(clock.slept().len() >= 39, "{:?}", clock.slept().len());
+}
+
+#[tokio::test]
+async fn a_load_that_fails_after_the_old_job_went_says_that_nothing_is_registered_now() {
+    let root = tempfile::tempdir().unwrap();
+    let (service, commands, _) = service_timed(root.path());
+    commands.answer(
+        "launchctl bootstrap",
+        ProgramExit::Code(5),
+        "",
+        "Bootstrap failed: 5: Input/output error\n",
+    );
+
+    let error = service
+        .install(&spec_in(root.path(), "/usr/local/bin/lanectl"))
+        .await
+        .unwrap_err();
+
+    let said = error.to_string();
+    assert!(said.contains("exit status 5"), "{said}");
+    assert!(said.contains("Input/output error"), "{said}");
+    assert!(said.contains("taken out first"), "{said}");
+    assert!(said.contains("not loaded"), "{said}");
+    assert!(said.contains("lanectl service status"), "{said}");
+    assert!(!said.contains("nothing is registered"), "{said}");
+}
+
+#[tokio::test]
+async fn a_question_that_fails_while_waiting_stops_before_the_load_with_the_same_note() {
+    let root = tempfile::tempdir().unwrap();
+    let (service, commands, _) = service_timed(root.path());
+    commands.answer(
+        "launchctl print",
+        ProgramExit::Code(1),
+        "",
+        "Could not find domain\n",
+    );
+
+    let error = service
+        .install(&spec_in(root.path(), "/usr/local/bin/lanectl"))
+        .await
+        .unwrap_err();
+
+    let said = error.to_string();
+    assert!(said.contains("launchctl print"), "{said}");
+    assert!(said.contains("Could not find domain"), "{said}");
+    assert!(said.contains("taken out first"), "{said}");
+    assert!(said.contains("lanectl service status"), "{said}");
+    assert!(
+        commands
+            .calls()
+            .iter()
+            .all(|call| !call.starts_with("launchctl bootstrap")),
+        "bootstrap must not run: {:?}",
+        commands.calls()
     );
 }
 
@@ -383,11 +552,11 @@ async fn a_bootout_that_fails_because_nothing_was_loaded_does_not_stop_an_instal
         .unwrap();
 
     assert_eq!(installed.before, Before::Nothing);
-    assert_eq!(commands.calls().len(), 2);
+    assert_eq!(commands.calls().len(), 3);
 }
 
 /// Plans and carries out an uninstall, as the use case does.
-async fn uninstall_of(service: &LaunchdService<FakeCommands>) -> Result<Uninstalled, ServiceError> {
+async fn uninstall_of(service: &Service) -> Result<Uninstalled, ServiceError> {
     let plan = service.plan_uninstall().await?;
     service.uninstall(&plan).await
 }
@@ -427,7 +596,11 @@ async fn bootout_passes_only_for_a_job_that_is_not_loaded() {
             .await;
 
         assert!(result.is_ok(), "{exit:?} {said:?}: {result:?}");
-        assert_eq!(commands.calls().len(), 2, "bootstrap ran: {exit:?}");
+        assert_eq!(
+            commands.calls().len(),
+            3,
+            "bootout, print, bootstrap ran: {exit:?}"
+        );
     }
     for (exit, said) in failures {
         let root = tempfile::tempdir().unwrap();
@@ -666,7 +839,7 @@ async fn a_launchctl_that_cannot_be_started_is_an_error_not_a_guess() {
 #[tokio::test]
 async fn without_a_home_directory_every_call_says_so() {
     let commands = FakeCommands::default();
-    let service = LaunchdService::new(None, UID, commands.clone());
+    let service = LaunchdService::new(None, UID, commands.clone(), FakeClock::default());
 
     assert!(matches!(
         service.plan_install(&spec()),

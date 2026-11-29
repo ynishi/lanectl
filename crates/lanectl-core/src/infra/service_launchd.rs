@@ -4,6 +4,8 @@
 //! ```text
 //!   install    <dir>/local.lanectl.daemon.plist  <── render(spec)
 //!              launchctl bootout   gui/<uid>/local.lanectl.daemon   (passed over only when it says the job is not loaded)
+//!              launchctl print     gui/<uid>/local.lanectl.daemon   (asked every 250 ms, for up to 10 s, until it says
+//!                                                                    the job is not loaded: bootout returns before the job has ended)
 //!              launchctl bootstrap gui/<uid> <the plist>            (RunAtLoad starts it)
 //!   uninstall  the plist there? ── no ──> nothing to do
 //!                               └─ yes ─> launchctl bootout gui/<uid>/local.lanectl.daemon
@@ -55,15 +57,24 @@
 //!   is a failure (no desktop session, a refusal): an `uninstall` stops there
 //!   and keeps the plist, so the job is never left loaded without a definition
 //!   to remove it by.
+//! - An `uninstall` does not wait for the job to be gone after its `bootout`:
+//!   nothing after it needs the label free (the plist's removal does not), and
+//!   the next `install` waits for it by itself.
 //! - The two answers above are written down from what `launchctl` is known to
 //!   say; they could not be tested against the real tool, only against the
 //!   fake runner of the tests.
 //!
 //! # Errors
 //!
-//! See [`ServiceError`]. `launchctl bootstrap` failing right after an
-//! `install` that replaced a loaded job is usually launchd still removing the
-//! old one; running `install` again is safe and finishes it. A `launchctl
+//! See [`ServiceError`]. An `install` that replaces a loaded job does not load
+//! the new one until `launchctl print` says the old one is gone, because
+//! `launchctl bootout` returns before the job has ended and a `bootstrap` of the
+//! same label then fails with exit status 5. A job that is still there after 10
+//! seconds is [`ServiceError::StillRegistered`] and `bootstrap` is not run. A
+//! `bootstrap` that fails after that, or a `print` that fails while waiting,
+//! says that the old job was taken out first and this definition was not loaded,
+//! and that `service status` tells the state now; running `install` again is
+//! safe. A `launchctl
 //! bootout` that fails during an `uninstall` leaves the plist where it is; fix
 //! what it said (usually: run it from the user's desktop session) and run
 //! `uninstall` again.
@@ -73,10 +84,11 @@ use std::path::{Path, PathBuf};
 use super::config_toml::Environment;
 use super::service_run::{self, CommandRunner, StateProbe, write_definition};
 use crate::app::ports::{
-    Absent, FailureNote, Installed, Invocation, ProgramExit, ServiceError, ServiceManager,
-    ServicePlan, ServiceRun, ServiceSpec, ServiceState, ServiceStep, SpecError, UninstallPlan,
-    Uninstalled,
+    Absent, Clock, FailureNote, Installed, Invocation, ProgramExit, ServiceError, ServiceManager,
+    ServicePlan, ServiceRun, ServiceSpec, ServiceState, ServiceStep, SpecError, StateReader,
+    UninstallPlan, Uninstalled,
 };
+use crate::domain::time::Span;
 
 /// The label of the job, and the name of its file without the extension.
 pub const LABEL: &str = "local.lanectl.daemon";
@@ -90,6 +102,9 @@ const EXIT_NOT_LOADED: i32 = 113;
 /// What `launchctl print` says for a job that is not loaded.
 const PRINT_ABSENT: &[Absent] = &[Absent::code(EXIT_NOT_LOADED)];
 
+/// How what `launchctl print` says is read.
+const PRINT_READER: StateReader = StateReader::new("launchctl print", parse_print);
+
 /// What `launchctl bootout` says for a job that is not loaded: the exit status
 /// `launchctl` has for a service it cannot find, and, on newer systems,
 /// "Boot-out failed: 3: No such process". Nothing else is "not loaded".
@@ -101,20 +116,33 @@ pub const BOOTOUT_ABSENT: &[Absent] = &[
 /// The `state` words of `launchctl print` that mean the job is not running.
 const NOT_RUNNING_STATES: [&str; 3] = ["not running", "waiting", "spawn scheduled"];
 
+/// How long an `install` waits for the job it unloaded to be gone from launchd
+/// before it loads the new one.
+const GONE_WITHIN: Span = Span::from_secs(10);
+
+/// How long an `install` waits between two questions about that job.
+const GONE_EVERY: Span = Span::from_micros(250_000);
+
 /// A LaunchAgent of the user.
 #[derive(Debug, Clone)]
-pub struct LaunchdService<R> {
+pub struct LaunchdService<R, C> {
     dir: Option<PathBuf>,
     uid: u32,
     runner: R,
+    clock: C,
 }
 
-impl<R> LaunchdService<R> {
+impl<R, C> LaunchdService<R, C> {
     /// A service that keeps its definition in `dir` (`None` when the home
     /// directory is not known), for the user `uid`, and runs `launchctl`
-    /// through `runner`.
-    pub fn new(dir: Option<PathBuf>, uid: u32, runner: R) -> Self {
-        Self { dir, uid, runner }
+    /// through `runner`, waiting by `clock`.
+    pub fn new(dir: Option<PathBuf>, uid: u32, runner: R, clock: C) -> Self {
+        Self {
+            dir,
+            uid,
+            runner,
+            clock,
+        }
     }
 
     fn dir(&self) -> Result<&Path, ServiceError> {
@@ -144,6 +172,25 @@ impl<R> LaunchdService<R> {
             BOOTOUT_ABSENT,
             note,
         )
+    }
+
+    /// The question about the job: what `status` asks, and what an `install`
+    /// asks until the job it unloaded is gone.
+    fn print(&self) -> Invocation {
+        Self::launchctl(["print".to_owned(), self.target()])
+    }
+
+    /// The step that waits for the unloaded job to be gone: `bootout` returns
+    /// before the job has ended, and `bootstrap` of the same label while it is
+    /// still there fails.
+    fn await_gone(&self) -> ServiceStep {
+        ServiceStep::AwaitGone {
+            probe: self.print(),
+            absent: PRINT_ABSENT,
+            reader: PRINT_READER,
+            within: GONE_WITHIN,
+            every: GONE_EVERY,
+        }
     }
 }
 
@@ -316,16 +363,17 @@ pub fn parse_print(output: &str) -> ServiceRun {
     }
 }
 
-impl<R: CommandRunner> ServiceManager for LaunchdService<R> {
+impl<R: CommandRunner, C: Clock> ServiceManager for LaunchdService<R, C> {
     fn plan_install(&self, spec: &ServiceSpec) -> Result<ServicePlan, ServiceError> {
         let file = self.file()?;
         let file_text = path_text("definition file", &file)?;
         let mut steps = write_definition(self.dir()?, spec, file, render(spec));
         steps.push(self.bootout(None));
+        steps.push(self.await_gone());
         steps.push(ServiceStep::run(
             Self::launchctl(["bootstrap".to_owned(), self.domain(), file_text]),
             &[],
-            None,
+            Some(FailureNote::PreviousRemoved),
         ));
         Ok(ServicePlan { steps })
     }
@@ -341,18 +389,25 @@ impl<R: CommandRunner> ServiceManager for LaunchdService<R> {
 
     async fn install(&self, spec: &ServiceSpec) -> Result<Installed, ServiceError> {
         let plan = self.plan_install(spec)?;
-        service_run::install(self.file()?, &render(spec), &plan, &self.runner).await
+        service_run::install(
+            self.file()?,
+            &render(spec),
+            &plan,
+            &self.runner,
+            &self.clock,
+        )
+        .await
     }
 
     async fn uninstall(&self, plan: &UninstallPlan) -> Result<Uninstalled, ServiceError> {
-        service_run::uninstall(plan, &self.runner).await
+        service_run::uninstall(plan, &self.runner, &self.clock).await
     }
 
     async fn status(&self, spec: &ServiceSpec) -> Result<ServiceState, ServiceError> {
         let probe = StateProbe {
-            invocation: Self::launchctl(["print".to_owned(), self.target()]),
+            invocation: self.print(),
             absent: PRINT_ABSENT,
-            parse: parse_print,
+            reader: PRINT_READER,
         };
         service_run::status(self.file()?, &render(spec), &probe, &self.runner).await
     }

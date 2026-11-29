@@ -129,3 +129,12 @@ and this project adheres to
 - `acquire` without `--wait` exits 3 instead of 2, and says `unservable` in
   JSON instead of `busy`, when no lane runs the class or every such lane is off.
   2 stays for a slot that is not free now.
+
+### Fixed
+
+- `lanectl service install` on macOS, when the service is already registered,
+  no longer fails with `launchctl bootstrap` exit status 5 and leaves the daemon
+  stopped. It now waits until launchd says the old job is gone (up to 10 seconds)
+  before it loads the new one, stops with an error that says what remains when
+  the job does not go, and says that the old registration was taken out and the
+  new definition was not loaded when the load itself fails.
