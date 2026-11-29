@@ -33,6 +33,7 @@ use std::fmt::Write as _;
 
 use lanectl::app::{HistoryReport, HistoryRow, LogReport, signal_name};
 use lanectl::domain::event::Event;
+use lanectl::domain::health::SkipReason;
 use lanectl::domain::history::LogLine;
 use lanectl::domain::job::{
     CancelReason, ChildExit, JobEnd, JobOutcome, RunOutcome, RunSpan, WaitSpan, WaiterExpiry, Work,
@@ -256,6 +257,21 @@ pub fn job_event_detail(event: &Event) -> String {
     }
 }
 
+/// Why an order or one reaction of it was not run, as `log` words it: the
+/// name of the reason, and what it carries (when the interval is over, or what
+/// keeps the machine from being quiet and how many there are of it).
+fn skip_reason_detail(reason: SkipReason) -> String {
+    let name = reason.label().name();
+    match reason {
+        SkipReason::Busy | SkipReason::ShuttingDown | SkipReason::Unchecked => name.to_owned(),
+        SkipReason::TooSoon { again_at } => format!("{name} until {}", utc(again_at)),
+        SkipReason::NotQuiet(why) => match why.count() {
+            Some(count) => format!("{name} {}={count}", why.kind().name()),
+            None => format!("{name} {}", why.kind().name()),
+        },
+    }
+}
+
 /// What an event of the daemon says beyond its kind and its time.
 pub fn watch_event_detail(event: &WatchEvent) -> String {
     match event {
@@ -307,8 +323,10 @@ pub fn watch_event_detail(event: &WatchEvent) -> String {
         WatchEvent::GaugeRecovered { kind, .. }
         | WatchEvent::ProbeFailing { kind, .. }
         | WatchEvent::ProbeBack { kind, .. }
-        | WatchEvent::ReactionSkipped { kind, .. }
         | WatchEvent::ReactionAbandoned { kind, .. } => kind.name().to_owned(),
+        WatchEvent::ReactionSkipped { kind, reason, .. } => {
+            format!("{}: {}", kind.name(), skip_reason_detail(*reason))
+        }
         WatchEvent::ReactionRan { kind, command, .. } => {
             let mut words = vec![command.program().to_owned()];
             words.extend(command.args().iter().cloned());

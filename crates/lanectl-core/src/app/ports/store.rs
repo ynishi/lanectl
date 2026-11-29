@@ -22,7 +22,9 @@
 //! live and ended, and how many builds were seen below each lease. What the
 //! health check follows is kept there too: one record per watched resource, of
 //! whether it is short, whether it can be read, when it was last read and what
-//! it was judged for. What a cleaning holds is kept there too: one row per
+//! it was judged for. What the reactions of an alert that run under terms keep
+//! is kept there too: one record per reaction, of when it was last started and
+//! what it waits for. What a cleaning holds is kept there too: one row per
 //! workspace held for a cleaning, which every use case that loads the queue
 //! reads back, so a hold stops a job whichever command places it. What
 //! `lanectl keep` declared is kept there too: one row per (path, owner), which
@@ -67,7 +69,7 @@ use super::SourceError;
 use crate::domain::cleanup::{DeclaredKeep, WorkspaceUse};
 use crate::domain::event::Event;
 use crate::domain::guard::{LeaseLoad, Sighting};
-use crate::domain::health::{GaugeKind, GaugeRecord};
+use crate::domain::health::{GaugeKind, GaugeRecord, ReactionKey, ReactionRecord};
 use crate::domain::history::{JobFilter, LogFilter, RecordLimit};
 use crate::domain::ids::{JobId, KeepId, LeaseId, OwnerName, WorkspaceKey};
 use crate::domain::job::Job;
@@ -385,6 +387,35 @@ pub trait StoreTx {
     ///
     /// A [`StoreError`] when the write fails.
     fn delete_gauge_state(&mut self, kind: GaugeKind) -> Result<(), StoreError>;
+
+    /// What is kept of the reaction named `key`: when it was last started and
+    /// what it waits for, or `None` when it never ran under terms.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the read fails, or [`StoreError::Corrupt`] when a
+    /// row is not a record a reaction could have.
+    fn reaction_run(&self, key: &ReactionKey) -> Result<Option<ReactionRecord>, StoreError>;
+
+    /// Every stored reaction record with its name, in order of the name. Which
+    /// of them are still written in the settings is not the store's to say.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the read fails, or [`StoreError::Corrupt`] when a
+    /// row is not a record a reaction could have.
+    fn reaction_runs(&self) -> Result<Vec<(ReactionKey, ReactionRecord)>, StoreError>;
+
+    /// Stores `record` under `key`, replacing the one of that name.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the write fails.
+    fn put_reaction_run(
+        &mut self,
+        key: &ReactionKey,
+        record: &ReactionRecord,
+    ) -> Result<(), StoreError>;
 
     /// The keeps that were declared, expired ones included, in order of their
     /// path and then of their owner. Which of them count now is

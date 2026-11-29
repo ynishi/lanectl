@@ -32,8 +32,8 @@ use lanectl_core::app::settings::{PartialDisk, PartialHealth, PartialMemory, Par
 use lanectl_core::app::{AcquireHolder, AcquireReport, DaemonEnd, HealthError, WaitMode};
 use lanectl_core::domain::guard::GuardMode;
 use lanectl_core::domain::health::{
-    Bytes, DiskReaction, GaugeKind, GaugeRecord, GaugeState, GaugeView, ProbeState, ProbeView,
-    ReactionOrder, Reading, SkipReason, Subject, VolumeName,
+    Bytes, Conditioned, DiskReaction, GaugeKind, GaugeRecord, GaugeState, GaugeView, ProbeState,
+    ProbeView, ReactionOrder, Reading, SkipReason, Subject, VolumeName,
 };
 use lanectl_core::domain::job::{ChildExit, CommandLine, RunOutcome, Signal, SpawnFailure};
 use lanectl_core::domain::lease::{LeaseEnd, LeaseExpiry};
@@ -67,7 +67,12 @@ fn disk(hold: u64, commands: Vec<CommandLine>) -> PartialDisk {
         below: Some(gib(10)),
         recover_above: Some(gib(12)),
         hold: Some(secs(hold)),
-        on_alert: Some(commands.into_iter().map(DiskReaction::Command).collect()),
+        on_alert: Some(
+            commands
+                .into_iter()
+                .map(|line| Conditioned::always(DiskReaction::Command(line)))
+                .collect(),
+        ),
     }
 }
 
@@ -77,7 +82,7 @@ fn memory(hold: u64, commands: Vec<CommandLine>) -> PartialMemory {
         below: Some(gib(2)),
         recover_above: Some(gib(3)),
         hold: Some(secs(hold)),
-        on_alert: Some(commands),
+        on_alert: Some(commands.into_iter().map(Conditioned::always).collect()),
     }
 }
 
@@ -87,7 +92,7 @@ fn swap(hold: u64, commands: Vec<CommandLine>) -> PartialSwap {
         above: Some(gib(8)),
         recover_below: Some(gib(6)),
         hold: Some(secs(hold)),
-        on_alert: Some(commands),
+        on_alert: Some(commands.into_iter().map(Conditioned::always).collect()),
     }
 }
 
@@ -245,7 +250,8 @@ async fn a_shortage_that_lasts_the_hold_is_one_alert_with_the_order_the_rule_ask
         orders,
         [ReactionOrder::Disk {
             volume: root(),
-            reactions: vec![DiskReaction::Command(notify)],
+            since: at(0),
+            reactions: vec![Conditioned::always(DiskReaction::Command(notify))],
         }]
     );
     assert_eq!(
@@ -296,7 +302,8 @@ async fn a_hold_of_zero_alerts_at_the_first_short_reading() {
         orders,
         [ReactionOrder::Other {
             kind: GaugeKind::MemoryAvailable,
-            commands: vec![command("vm_stat", &[])]
+            since: at(0),
+            commands: vec![Conditioned::always(command("vm_stat", &[]))]
         }]
     );
     assert_eq!(h.store.watch_events().len(), 1);

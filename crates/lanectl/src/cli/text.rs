@@ -11,7 +11,9 @@
 //!               the builds outside a lease, what was cleared lately and how
 //!               many builds ran below each lease; then the health block: one
 //!               line when nothing is watched, otherwise one line for each
-//!               watched resource
+//!               watched resource, and one line for each reaction of an alert
+//!               that waits (its resource, what it does, what keeps it and
+//!               since when)
 //!   history     a table of jobs (when queued, owner, class, how long it waited and ran,
 //!               how it stands or ended, the work) and one line of how many and how old,
 //!               see [`history`]
@@ -55,8 +57,8 @@ use lanectl::app::settings::ConfigValue;
 use lanectl::app::settings::key::CleanupKey;
 use lanectl::app::{
     AcquireReport, CleanReport, ConfigLine, DaemonStatus, ExpiringLease, GuardStatus, HealthStatus,
-    LaneStatus, LoadStatus, StatusReport, WaitingEntry, WatchReport, WatchedStatus,
-    WorkspaceReport,
+    LaneStatus, LoadStatus, StatusReport, WaitingEntry, WaitingReaction, WatchReport,
+    WatchedStatus, WorkspaceReport,
 };
 use lanectl::domain::cleanup::{
     ArtifactRule, CleanMode, CleanTool, Kept, ScanDir, SkipReason, StopCause, Sweep, SweepResult,
@@ -65,7 +67,9 @@ use lanectl::domain::cleanup::{
 use lanectl::domain::guard::{
     NoPlace, Place, ProcessPattern, Sighting, SightingEnd, SightingState, Stopping, Whereabouts,
 };
-use lanectl::domain::health::{Bytes, DiskReaction, GaugeView, ProbeView, Subject};
+use lanectl::domain::health::{
+    Bytes, DiskReaction, GaugeView, ProbeView, ReactionTerms, SkipKind, Subject, When,
+};
 use lanectl::domain::job::{CommandLine, JobState, SpawnFailure, Work, WorkKind};
 use lanectl::domain::lane::LaneKind;
 use lanectl::domain::lease::{ActiveLease, LeaseExpiry};
@@ -540,6 +544,42 @@ fn health_text(text: &mut String, health: &HealthStatus) {
             watched_text(watched)
         );
     }
+    for waiting in &health.waiting {
+        let _ = writeln!(text, "  {}", waiting_reaction_text(waiting));
+    }
+}
+
+/// One reaction of an alert that waits: which resource's, what it does, what
+/// keeps it from running and since when.
+fn waiting_reaction_text(waiting: &WaitingReaction) -> String {
+    let what = match &waiting.command {
+        Some(line) => {
+            // Each word is quoted, as `config show` writes them, so an
+            // argument with a space in it can be told from two.
+            let mut words = vec![format!("{:?}", line.program())];
+            words.extend(line.args().iter().map(|arg| format!("{arg:?}")));
+            format!("command {}", words.join(" "))
+        }
+        None => "clean".to_owned(),
+    };
+    format!(
+        "{}: {what} waits: {} (since {})",
+        waiting.resource.name(),
+        skip_kind_text(waiting.why),
+        utc(waiting.since)
+    )
+}
+
+/// What sort of reason keeps a reaction from running, in words.
+fn skip_kind_text(kind: SkipKind) -> &'static str {
+    match kind {
+        SkipKind::TooSoon => "its minimum interval is not over",
+        SkipKind::Leases => "a lease is active",
+        SkipKind::Waiting => "a job is waiting",
+        SkipKind::Cleaning => "a cleaning holds a workspace",
+        SkipKind::BuildsRunning => "a build is running",
+        SkipKind::BuildsUnknown => "it cannot be told whether a build runs",
+    }
 }
 
 /// The program and arguments of a sighted process, as one command line.
@@ -824,15 +864,20 @@ fn value_text(value: &ConfigValue) -> String {
             format!("[{}]", quoted.join(", "))
         }
         ConfigValue::Commands(commands) => {
-            let shown: Vec<String> = commands.iter().map(command_action_text).collect();
+            let shown: Vec<String> = commands
+                .iter()
+                .map(|step| command_action_text(&step.what, &step.terms))
+                .collect();
             format!("[{}]", shown.join(", "))
         }
         ConfigValue::Reactions(reactions) => {
             let shown: Vec<String> = reactions
                 .iter()
-                .map(|reaction| match reaction {
-                    DiskReaction::Command(line) => command_action_text(line),
-                    DiskReaction::Clean => "{ do = \"clean\" }".to_owned(),
+                .map(|step| match &step.what {
+                    DiskReaction::Command(line) => command_action_text(line, &step.terms),
+                    DiskReaction::Clean => {
+                        format!("{{ do = \"clean\"{} }}", terms_text(&step.terms))
+                    }
                 })
                 .collect();
             format!("[{}]", shown.join(", "))
@@ -915,10 +960,32 @@ fn artifact_text(rule: &ArtifactRule) -> String {
 }
 
 /// A command as the settings file writes it in an `on_alert` list.
-fn command_action_text(line: &CommandLine) -> String {
+fn command_action_text(line: &CommandLine, terms: &ReactionTerms) -> String {
     let mut words = vec![format!("{:?}", line.program())];
     words.extend(line.args().iter().map(|arg| format!("{arg:?}")));
-    format!("{{ do = \"command\", argv = [{}] }}", words.join(", "))
+    format!(
+        "{{ do = \"command\", argv = [{}]{} }}",
+        words.join(", "),
+        terms_text(terms)
+    )
+}
+
+/// The terms of an `on_alert` entry as the settings file writes them after the
+/// entry's other keys: nothing for an entry without terms, so a file that never
+/// wrote one reads as it always did.
+fn terms_text(terms: &ReactionTerms) -> String {
+    let mut text = String::new();
+    if terms.when != When::Always {
+        let _ = write!(text, ", when = {:?}", terms.when.name());
+    }
+    if let Some(interval) = terms.min_interval {
+        let _ = write!(
+            text,
+            ", min_interval = {}",
+            interval.as_micros() as f64 / 1_000_000.0
+        );
+    }
+    text
 }
 
 /// A process pattern as the settings file writes it, leaving out the lists

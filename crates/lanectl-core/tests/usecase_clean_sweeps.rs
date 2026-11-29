@@ -39,7 +39,9 @@ use lanectl_core::domain::cleanup::{
     CleanMode, CleanScope, KeepRelation, StopCause, SweepResult, SweepRun, SweepSkip, ToolEnd,
     ToolProgram, VolumeAnswer, WorkspaceGroup,
 };
-use lanectl_core::domain::health::{Bytes, DiskReaction, Reaction, ReactionOrder, VolumeName};
+use lanectl_core::domain::health::{
+    Bytes, Conditioned, DiskReaction, Reaction, ReactionOrder, VolumeName,
+};
 use lanectl_core::domain::ids::{OwnerName, RecipeName, SweepName, WorkspaceKey};
 use lanectl_core::domain::job::SpawnFailure;
 use lanectl_core::domain::owner::ProcessIdentity;
@@ -103,9 +105,10 @@ fn request(cancel: CleanCancel) -> CleanRequest {
 fn volume_scope() -> CleanScope {
     let order = ReactionOrder::Disk {
         volume: VolumeName::new("/").unwrap(),
-        reactions: vec![DiskReaction::Clean],
+        since: lanectl_core::domain::time::Timestamp::from_micros(0),
+        reactions: vec![Conditioned::always(DiskReaction::Clean)],
     };
-    match order.reactions().into_iter().next() {
+    match order.reactions().into_iter().next().map(|step| step.what) {
         Some(Reaction::Clean(scope)) => scope,
         other => panic!("no cleaning in the order: {other:?}"),
     }
@@ -1108,7 +1111,7 @@ async fn a_disk_alerts_cleaning_runs_the_sweep_over_the_volume_that_ran_short() 
             below: Some(Bytes::new(10 * GIB)),
             recover_above: Some(Bytes::new(12 * GIB)),
             hold: Some(secs(0)),
-            on_alert: Some(vec![DiskReaction::Clean]),
+            on_alert: Some(vec![Conditioned::always(DiskReaction::Clean)]),
         });
     });
     ran_in(&h, A, 4001).await;

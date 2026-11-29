@@ -1,0 +1,60 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "e178e703fe485ffcb88cd80b702ab604838f2dbf",
+      "hash": "sha256:03a98712ff6542b346e4b36c91b95ae13e2d4d526a5f1e8b669d1c27a7750155",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/settings_health_terms.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "d89be69e976b384f202811921aa4d4c2e8b9d1f0",
+      "hash": "sha256:02d629b4d594bcd1d094c30464b25fabf000e9340df2a3670aa39720bc972082",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_health_terms.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "0fd6f647ef76790c392d1a83f00f9be33caea8ec",
+      "hash": "sha256:6bb7cebb9499c5961345df87bedc1fe22f6f5b5340a4e5e90e493942c152c6aa",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_health_terms.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1795919736954,
+  "expires": null,
+  "frame": [
+    {
+      "address": "e2f50a1c2695f9b53da6177257521362b9e09a5a",
+      "hash": "sha256:4cfc98e3289f6801e35fc59fc5429d7f507c4f868e8af91e9c72887b7ab874bb",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "15"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a22528-702a-7420-8311-33701eecdd3a"
+    }
+  ],
+  "id": "01a22528-717d-713f-b7d1-ceca9d16a3e5",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner approves the documents behind the terms of a health reaction on 2026-11-29: the design passed an independent review, the step is implemented, its tests pass, and the built command was run by hand for the settings.",
+  "revision": "81c1ee4841c34177bc39ad98bafbc74efeaa2196",
+  "seen": "sha256:a7a203d854a3577250c1823fa3b3d799336749477f3c0dc0dd98d2333a72d31a",
+  "seen_address": "d72879acf711f616b87d3106213088c1c4bf1ecf",
+  "subject": "01a22528-702a-7420-8311-33718833d987",
+  "v": 1,
+  "verb": "approve"
+}

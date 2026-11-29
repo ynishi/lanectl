@@ -299,9 +299,12 @@ mod tests {
     fn disk_scope() -> CleanScope {
         let order = ReactionOrder::Disk {
             volume: VolumeName::new("/").unwrap(),
-            reactions: vec![crate::domain::health::DiskReaction::Clean],
+            since: at(0),
+            reactions: vec![crate::domain::health::Conditioned::always(
+                crate::domain::health::DiskReaction::Clean,
+            )],
         };
-        match order.reactions().into_iter().next() {
+        match order.reactions().into_iter().next().map(|step| step.what) {
             Some(Reaction::Clean(scope)) => scope,
             other => panic!("no clean reaction: {other:?}"),
         }

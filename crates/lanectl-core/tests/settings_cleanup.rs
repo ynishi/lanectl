@@ -19,7 +19,7 @@ use lanectl_core::app::settings::{
 };
 use lanectl_core::app::{Settings, SourcedSettings, config_show};
 use lanectl_core::domain::cleanup::{ArtifactRule, CleanMode};
-use lanectl_core::domain::health::DiskReaction;
+use lanectl_core::domain::health::{Conditioned, DiskReaction};
 use lanectl_core::domain::ids::{RecipeName, ResourceClass};
 use lanectl_core::domain::time::Span;
 use lanectl_core::infra::{ConfigFile, ConfigReadError, Environment, Locations, read_layers};
@@ -401,7 +401,7 @@ async fn the_disk_alert_may_clean_and_memory_and_swap_may_not() {
     .unwrap();
     let reactions = layer.health.disk.unwrap().on_alert.unwrap();
     assert_eq!(reactions.len(), 2);
-    assert_eq!(reactions[1], DiskReaction::Clean);
+    assert_eq!(reactions[1], Conditioned::always(DiskReaction::Clean));
 
     for (text, key) in [
         (
@@ -447,7 +447,7 @@ async fn a_clean_in_the_alert_of_the_disk_is_shown_by_config_show() {
         .unwrap();
     assert_eq!(
         line.value,
-        ConfigValue::Reactions(vec![DiskReaction::Clean])
+        ConfigValue::Reactions(vec![Conditioned::always(DiskReaction::Clean)])
     );
 }
 

@@ -485,7 +485,10 @@ async fn a_new_store_has_the_place_columns_and_the_version_of_the_ninth_migratio
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 9);
+    assert!(
+        version >= 9,
+        "the ninth migration was not applied: {version}"
+    );
     let columns: Vec<String> = conn
         .prepare("SELECT name FROM pragma_table_info('sightings')")
         .unwrap()

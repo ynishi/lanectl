@@ -29,7 +29,7 @@ use crate::domain::cleanup::{
     ArtifactRule, CleanMode, InvalidArtifactRule, OutputClock, ToolScope, UnknownOutputClock,
 };
 use crate::domain::guard::{GuardMode, InvalidPattern, ProcessPattern};
-use crate::domain::health::Bytes;
+use crate::domain::health::{Bytes, When};
 use crate::domain::ids::InvalidName;
 use crate::domain::job::CommandLine;
 use crate::domain::lane::LaneKind;
@@ -72,6 +72,8 @@ pub(super) enum Problem {
         "{0:?} is not something to do on an alert of the disk; the ones are \"command\" and \"clean\""
     )]
     DiskReaction(String),
+    #[error("{text:?} is not a condition for a reaction; the ones are {names}")]
+    When { text: String, names: String },
     #[error("cleaning takes no argv: write `{{ do = \"clean\" }}`")]
     CleanWithArgv,
     #[error("a command needs a program: argv must name at least one word")]
@@ -189,6 +191,18 @@ pub(super) fn unknown_reaction(key: &str, name: &str) -> ValueError {
 /// The error for an `on_alert` entry of the disk whose `do` is not one it has.
 pub(super) fn unknown_disk_reaction(key: &str, name: &str) -> ValueError {
     Problem::DiskReaction(name.to_owned()).at(format!("{key}.do"))
+}
+
+/// The `when` of an `on_alert` entry: `always` or `quiet`. `key` is the key of
+/// the entry.
+pub(super) fn when(key: &str, raw: &str) -> Result<When, ValueError> {
+    When::from_name(raw).ok_or_else(|| {
+        Problem::When {
+            text: raw.to_owned(),
+            names: When::names_text(),
+        }
+        .at(format!("{key}.when"))
+    })
 }
 
 /// The error for a `clean` entry of the disk that also gave an `argv`.

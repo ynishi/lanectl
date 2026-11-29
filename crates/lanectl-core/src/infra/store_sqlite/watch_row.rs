@@ -18,7 +18,7 @@
 //! | `gauge_recovered` | the resource and what was read |
 //! | `probe_failing`, `probe_back` | the resource |
 //! | `reaction_ran` | the resource, the command and how it ended |
-//! | `reaction_skipped` | the resource and why |
+//! | `reaction_skipped` | the resource and why (the name of [`SkipLabel`]: `busy`, `shutting_down`, `unchecked`, `too_soon` with `again_at`, or `not_quiet` with `busy`, the kind of reason, and its `count` when it has one) |
 //! | `reaction_abandoned` | the resource |
 //! | `artifacts_purged` | the workspace, each directory removed with its recipe, its place (a path below the workspace, left out for the workspace itself) and bytes, and whether it was a dry run |
 //! | `artifact_kept` | the workspace and what was left alone: the workspace and why, a refused hold and why, one directory (with its place) and why, or one directory that failed; never a workspace kept for the mode being off, for a recent use, for a keep, for no clue to its use or for another volume, and never a directory kept for a boundary (a reason that has no tag is refused when it is written) |
@@ -44,12 +44,12 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::codes::{RowError, SpawnFailureDto, Tag, name, time, to_json};
+use super::codes::{RowError, SpawnFailureDto, Tag, name, time, timestamp, to_json};
 use crate::domain::cleanup::{
     KeepReason, Kept, Removed, SkipReason as DirSkip, SweepSkip, ToolEnd,
 };
 use crate::domain::guard::{MisfitColumn, Place, PlaceKind};
-use crate::domain::health::{GaugeKind, Reading, SkipReason};
+use crate::domain::health::{BusyWhy, GaugeKind, Reading, SkipKind, SkipLabel, SkipReason};
 use crate::domain::ids::{SweepName, WorkspaceKey};
 use crate::domain::job::{ChildExit, RunOutcome, SpawnFailure};
 use crate::domain::queue::InUse;
@@ -267,12 +267,82 @@ struct RanDetail {
 struct SkippedDetail {
     resource: String,
     reason: String,
+    /// When the interval of a `too_soon` reason is over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    again_at: Option<i64>,
+    /// The kind of reason of a `not_quiet` reason (`SkipKind`'s name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    busy: Option<String>,
+    /// How many there were, for a `not_quiet` reason that counts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    count: Option<u64>,
 }
 
-tags!(SkipReason {
-    SkipReason::Busy => "busy",
-    SkipReason::ShuttingDown => "shutting_down",
-});
+impl SkippedDetail {
+    /// The document of a skipped order or step. The names are the domain's
+    /// ([`SkipLabel::name`], [`SkipKind::name`]).
+    fn of(resource: String, reason: &SkipReason) -> Result<Self, RowError> {
+        let mut detail = Self {
+            resource,
+            reason: reason.label().name().to_owned(),
+            again_at: None,
+            busy: None,
+            count: None,
+        };
+        match reason {
+            SkipReason::Busy | SkipReason::ShuttingDown | SkipReason::Unchecked => {}
+            SkipReason::TooSoon { again_at } => {
+                detail.again_at = Some(time(*again_at));
+            }
+            SkipReason::NotQuiet(why) => {
+                detail.busy = Some(why.kind().name().to_owned());
+                detail.count = why
+                    .count()
+                    .map(|count| {
+                        u64::try_from(count).map_err(|_| RowError::Range { column: "detail" })
+                    })
+                    .transpose()?;
+            }
+        }
+        Ok(detail)
+    }
+
+    /// The reason this document says.
+    fn into_reason(self) -> Result<SkipReason, RowError> {
+        let shape = |column: &'static str| RowError::Shape {
+            column,
+            state: self.reason.clone(),
+        };
+        let label = SkipLabel::from_name(&self.reason).ok_or_else(|| RowError::Tag {
+            column: "detail",
+            value: self.reason.clone(),
+        })?;
+        match label {
+            SkipLabel::Busy => Ok(SkipReason::Busy),
+            SkipLabel::ShuttingDown => Ok(SkipReason::ShuttingDown),
+            SkipLabel::Unchecked => Ok(SkipReason::Unchecked),
+            SkipLabel::TooSoon => Ok(SkipReason::TooSoon {
+                again_at: timestamp(self.again_at.ok_or_else(|| shape("again_at"))?),
+            }),
+            SkipLabel::NotQuiet => {
+                let kind = self.busy.as_deref().ok_or_else(|| shape("busy"))?;
+                let kind = SkipKind::from_name(kind).ok_or_else(|| RowError::Tag {
+                    column: "detail",
+                    value: kind.to_owned(),
+                })?;
+                let count = self
+                    .count
+                    .map(|count| {
+                        usize::try_from(count).map_err(|_| RowError::Range { column: "detail" })
+                    })
+                    .transpose()?;
+                BusyWhy::from_parts(kind, count)
+                    .map(SkipReason::NotQuiet)
+                    .ok_or_else(|| shape("count"))
+            }
+        }
+    }
+}
 
 tags!(KeepReason {
     KeepReason::ModeOff => "mode_off",
@@ -796,10 +866,7 @@ impl WatchRow {
                 ("reaction_ran", Some(to_json(&detail, "detail")?))
             }
             WatchEvent::ReactionSkipped { kind, reason, .. } => {
-                let detail = SkippedDetail {
-                    resource: resource(*kind),
-                    reason: reason.tag().to_owned(),
-                };
+                let detail = SkippedDetail::of(resource(*kind), reason)?;
                 ("reaction_skipped", Some(to_json(&detail, "detail")?))
             }
             WatchEvent::ReactionAbandoned { kind, .. } => {
@@ -894,7 +961,7 @@ pub(super) mod read {
     };
     use crate::domain::cleanup::{ArtifactDir, KeepPath, PlaceDir, Removed, ToolProgram};
     use crate::domain::guard::{SightingEnd, StopKind};
-    use crate::domain::health::{Bytes, GaugeKind, SkipReason};
+    use crate::domain::health::{Bytes, GaugeKind};
     use crate::domain::ids::{OwnerName, RecipeName, SweepName, WorkspaceKey};
     use crate::domain::job::CommandLine;
     use crate::domain::owner::ProcessIdentity;
@@ -1033,7 +1100,7 @@ pub(super) mod read {
                 Ok(WatchEvent::ReactionSkipped {
                     at: when,
                     kind: resource(&skipped.resource)?,
-                    reason: SkipReason::from_tag("detail", &skipped.reason)?,
+                    reason: skipped.into_reason()?,
                 })
             }
             "reaction_abandoned" => {

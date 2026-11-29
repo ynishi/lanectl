@@ -1,0 +1,76 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "83308ec99d1ddaa4766e2f44c6f0882a5b913b2f",
+      "hash": "sha256:8b93b35eae95daaa29a855b894f0b1a5efdb82e1919b08bca23afe71e08209ff",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/guard/busy.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "cd10d8430b95e5aa2514412a0bc061d13469c0a9",
+      "hash": "sha256:17b43562bcff414b50957034c8333ed600c7d3260aedf32d4c8dc3d20c40f140",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/queue/cleaning.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "c209a9b1d7c6f36d4deba2e973012a4a94348377",
+      "hash": "sha256:8b17781dc5a414094975237c899b9459dffc919f5084023232bbb9e9f4bbea19",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/cleaner_fs.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "8b852b3164055b20f06c96a519c4e3d8ebe60a0d",
+      "hash": "sha256:36ccac575cddcb0c94813e6b5b90129db3e2eab71c8b326046840d2c2063fc24",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_clean.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "ef9f33c0d42d7a8bd06768723a5e830216b6242b",
+      "hash": "sha256:6f677ec81b2b28fed1a530dcc5a142d3ec155e8e276901f1755567c97e86d49a",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_clean.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1795925554393,
+  "expires": null,
+  "frame": [
+    {
+      "address": "aa781b94e4403db37e640c883680e657b46172ae",
+      "hash": "sha256:bd7eab8a841cae917f39576a212020d729820bad965c149c49f16f907490db66",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "11"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a2203f-20ff-7225-8574-e311c055ca05"
+    }
+  ],
+  "id": "01a22581-35df-7294-ae7f-7a1840ae8972",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved again on 2026-11-29 after the merge of main was checked: guard/busy.rs is main's file as approved there with the guard step, and usecase_clean.rs is the branch's file as approved with the terms of a reaction; the merge changed neither beyond that, and the assertions are unchanged.",
+  "revision": "2c7fcdd960ee052887350d10a3664424bebc021f",
+  "seen": "sha256:966c63cc24dac53477b3dc3d06a4f8534c4158881d5f67fc34d4153bdc8f13bc",
+  "seen_address": "693721eb245de8a977c70f4fd3b185dfd12f09cc",
+  "subject": "01a2203f-20ff-7225-8574-e3165b49f1fa",
+  "v": 1,
+  "verb": "approve"
+}

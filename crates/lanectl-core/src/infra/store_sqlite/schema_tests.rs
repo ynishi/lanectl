@@ -33,6 +33,7 @@ async fn a_fresh_store_has_exactly_these_tables() {
             "keeps",
             "lease_loads",
             "leases",
+            "reaction_runs",
             "sightings",
             "watch_events"
         ]

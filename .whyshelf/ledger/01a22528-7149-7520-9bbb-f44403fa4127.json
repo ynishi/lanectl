@@ -1,0 +1,34 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1795919736954,
+  "expires": null,
+  "frame": [
+    {
+      "address": "edb64dd06d48dc7b07336e99fdd0d586e082037b",
+      "hash": "sha256:ab718c3645e181a19431ca8b8fac855858354397edaecb12ff28dd797948d492",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "14"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a22528-702a-7420-8311-336fe4120ee9"
+    }
+  ],
+  "id": "01a22528-7149-7520-9bbb-f44403fa4127",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner approves the documents behind the terms of a health reaction on 2026-11-29: the design passed an independent review, the step is implemented, its tests pass, and the built command was run by hand for the settings.",
+  "revision": "81c1ee4841c34177bc39ad98bafbc74efeaa2196",
+  "seen": "sha256:4cfc98e3289f6801e35fc59fc5429d7f507c4f868e8af91e9c72887b7ab874bb",
+  "seen_address": "e2f50a1c2695f9b53da6177257521362b9e09a5a",
+  "subject": "01a22528-702a-7420-8311-33701eecdd3a",
+  "v": 1,
+  "verb": "approve"
+}

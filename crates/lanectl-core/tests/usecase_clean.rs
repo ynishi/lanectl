@@ -38,7 +38,7 @@ use lanectl_core::domain::cleanup::{
 };
 use lanectl_core::domain::guard::{Command, GuardMode, Location, ProcessOwner, ProcessSeen};
 use lanectl_core::domain::health::{
-    Bytes, DiskReaction, GaugeKind, Reaction, ReactionOrder, VolumeName,
+    Bytes, Conditioned, DiskReaction, GaugeKind, Reaction, ReactionOrder, VolumeName,
 };
 use lanectl_core::domain::ids::{OwnerName, RecipeName, ResourceClass, WorkspaceKey};
 use lanectl_core::domain::job::Signal;
@@ -90,9 +90,10 @@ fn everywhere(dry_run: bool) -> CleanRequest {
 fn volume_scope() -> CleanScope {
     let order = ReactionOrder::Disk {
         volume: VolumeName::new("/").unwrap(),
-        reactions: vec![DiskReaction::Clean],
+        since: lanectl_core::domain::time::Timestamp::from_micros(0),
+        reactions: vec![Conditioned::always(DiskReaction::Clean)],
     };
-    match order.reactions().into_iter().next() {
+    match order.reactions().into_iter().next().map(|step| step.what) {
         Some(Reaction::Clean(scope)) => scope,
         other => panic!("no cleaning in the order: {other:?}"),
     }
@@ -976,7 +977,7 @@ async fn alerting(mode: CleanMode) -> Harness {
             below: Some(Bytes::new(10 * GIB)),
             recover_above: Some(Bytes::new(12 * GIB)),
             hold: Some(secs(0)),
-            on_alert: Some(vec![DiskReaction::Clean]),
+            on_alert: Some(vec![Conditioned::always(DiskReaction::Clean)]),
         });
     }));
     ran_in(&h, A, 4001).await;

@@ -17,6 +17,7 @@
 //!   forget_cleared_sightings_beyond / forget_loads_of_inactive_leases ──DELETE──> sightings, lease_loads
 //!   put_gauge_state / gauge_states / delete_gauge_state ──mapper──> gauge_states (one row per resource)
 //!   put_keep / keeps / delete_keep ──mapper──> keeps (one row per declaration; one per path and owner)
+//!   put_reaction_run / reaction_run / reaction_runs ──mapper──> reaction_runs (one row per reaction)
 //! ```
 //!
 //! # Invariants
@@ -42,13 +43,14 @@ use super::job_row::{self, JobRow};
 use super::keep_row::{self, KeepRow};
 use super::lease_row::{self, LeaseRow};
 use super::load_row::{self, LoadRow};
+use super::reaction_row::{self, ReactionRow};
 use super::sighting_row::{self, SightingRow};
 use super::watch_row::{self, WatchRow};
 use crate::app::ports::{SourceError, StoreError, StoreTx};
 use crate::domain::cleanup::{DeclaredKeep, WorkspaceUse};
 use crate::domain::event::Event;
 use crate::domain::guard::{LeaseLoad, Sighting, Standing};
-use crate::domain::health::{GaugeKind, GaugeRecord};
+use crate::domain::health::{GaugeKind, GaugeRecord, ReactionKey, ReactionRecord};
 use crate::domain::history::{JobFilter, LogFilter, RecordLimit};
 use crate::domain::ids::{JobId, KeepId, LeaseId, OwnerName, WorkspaceKey};
 use crate::domain::job::Job;
@@ -738,6 +740,58 @@ impl StoreTx for SqliteTx<'_> {
             .prepare("DELETE FROM gauge_states WHERE kind = ?1")
             .map_err(query)?;
         statement.execute([kind.tag()]).map_err(query)?;
+        Ok(())
+    }
+
+    fn reaction_run(&self, key: &ReactionKey) -> Result<Option<ReactionRecord>, StoreError> {
+        let sql = format!(
+            "SELECT {} FROM reaction_runs WHERE key = ?1",
+            reaction_row::COLUMNS
+        );
+        let row = self
+            .conn
+            .query_row(&sql, [key.as_str()], ReactionRow::from_row)
+            .optional()
+            .map_err(query)?;
+        row.map(|row| row.into_record().map(|(_, record)| record).map_err(corrupt))
+            .transpose()
+    }
+
+    fn reaction_runs(&self) -> Result<Vec<(ReactionKey, ReactionRecord)>, StoreError> {
+        let sql = format!(
+            "SELECT {} FROM reaction_runs ORDER BY key",
+            reaction_row::COLUMNS
+        );
+        let mut statement = self.conn.prepare(&sql).map_err(query)?;
+        let rows = statement
+            .query_map([], ReactionRow::from_row)
+            .map_err(query)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(query)?;
+        rows.into_iter()
+            .map(|row| row.into_record().map_err(corrupt))
+            .collect()
+    }
+
+    fn put_reaction_run(
+        &mut self,
+        key: &ReactionKey,
+        record: &ReactionRecord,
+    ) -> Result<(), StoreError> {
+        let r = ReactionRow::from_record(key, record);
+        let sql = format!(
+            "INSERT OR REPLACE INTO reaction_runs ({}) VALUES (?1, ?2, ?3, ?4)",
+            reaction_row::COLUMNS
+        );
+        let mut statement = self.conn.prepare(&sql).map_err(query)?;
+        statement
+            .execute(rusqlite::params![
+                r.key,
+                r.last_attempt_at,
+                r.waiting_reason,
+                r.waiting_since,
+            ])
+            .map_err(query)?;
         Ok(())
     }
 }

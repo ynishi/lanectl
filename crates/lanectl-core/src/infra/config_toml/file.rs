@@ -11,6 +11,8 @@
 //!   their `on_alert` entries: what the disk may do on an alert is read by the
 //!   disk's entry type alone, and the entries of memory and swap read only
 //!   `command`. A `do` that an entry does not know is refused naming its key.
+//!   Every entry may carry `when` (`always` or `quiet`) and `min_interval`
+//!   (seconds); `[health.env]` is a table of names and values.
 //! - The format is the one in [`config_toml`](super)'s module doc; only the
 //!   shape is read here.
 //!
@@ -37,7 +39,7 @@ use crate::app::settings::{
 };
 use crate::domain::cleanup::ArtifactRule;
 use crate::domain::guard::ProcessPattern;
-use crate::domain::health::{Bytes, DiskReaction, GaugeKind};
+use crate::domain::health::{Bytes, Conditioned, DiskReaction, GaugeKind, ReactionTerms, When};
 use crate::domain::ids::{EnvName, LaneName, RecipeName, ResourceClass, SweepName};
 use crate::domain::job::{CommandLine, Priority};
 use crate::domain::time::Span;
@@ -145,6 +147,8 @@ struct CommandActionDto {
     #[serde(rename = "do")]
     action: String,
     argv: Option<Vec<String>>,
+    when: Option<String>,
+    min_interval: Option<Seconds>,
 }
 
 /// One entry of the `on_alert` list of the disk.
@@ -154,6 +158,8 @@ struct DiskActionDto {
     #[serde(rename = "do")]
     action: String,
     argv: Option<Vec<String>>,
+    when: Option<String>,
+    min_interval: Option<Seconds>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -188,6 +194,8 @@ struct SwapDto {
 #[serde(deny_unknown_fields)]
 struct HealthDto {
     repeat_after: Option<Seconds>,
+    #[serde(default)]
+    env: BTreeMap<String, String>,
     disk: Option<DiskDto>,
     memory: Option<MemoryDto>,
     swap: Option<SwapDto>,
@@ -447,7 +455,7 @@ fn size(key: &str, dto: Option<SizeDto>) -> Result<Option<Bytes>, ValueError> {
 fn commands(
     key: &str,
     entries: Option<Vec<CommandActionDto>>,
-) -> Result<Option<Vec<CommandLine>>, ValueError> {
+) -> Result<Option<Vec<Conditioned<CommandLine>>>, ValueError> {
     entries
         .map(|entries| {
             entries
@@ -455,10 +463,14 @@ fn commands(
                 .enumerate()
                 .map(|(at, entry)| {
                     let entry_key = format!("{key}[{at}]");
-                    match entry.action.as_str() {
-                        COMMAND => values::command(&entry_key, entry.argv),
-                        other => Err(values::unknown_reaction(&entry_key, other)),
+                    // `do` is checked first, so an entry wrong in both says so
+                    // of `do`.
+                    if entry.action != COMMAND {
+                        return Err(values::unknown_reaction(&entry_key, &entry.action));
                     }
+                    let terms = terms(&entry_key, entry.when.as_deref(), entry.min_interval)?;
+                    values::command(&entry_key, entry.argv)
+                        .map(|line| Conditioned::new(line, terms))
                 })
                 .collect()
         })
@@ -469,7 +481,7 @@ fn commands(
 fn reactions(
     key: &str,
     entries: Option<Vec<DiskActionDto>>,
-) -> Result<Option<Vec<DiskReaction>>, ValueError> {
+) -> Result<Option<Vec<Conditioned<DiskReaction>>>, ValueError> {
     entries
         .map(|entries| {
             entries
@@ -477,18 +489,49 @@ fn reactions(
                 .enumerate()
                 .map(|(at, entry)| {
                     let entry_key = format!("{key}[{at}]");
+                    // `do` is checked first, so an entry wrong in both says so
+                    // of `do`.
+                    if entry.action != COMMAND && entry.action != CLEAN {
+                        return Err(values::unknown_disk_reaction(&entry_key, &entry.action));
+                    }
+                    let terms = terms(&entry_key, entry.when.as_deref(), entry.min_interval)?;
                     match entry.action.as_str() {
-                        COMMAND => {
-                            values::command(&entry_key, entry.argv).map(DiskReaction::Command)
-                        }
-                        CLEAN if entry.argv.is_some() => Err(values::clean_with_argv(&entry_key)),
-                        CLEAN => Ok(DiskReaction::Clean),
-                        other => Err(values::unknown_disk_reaction(&entry_key, other)),
+                        COMMAND => values::command(&entry_key, entry.argv)
+                            .map(|line| Conditioned::new(DiskReaction::Command(line), terms)),
+                        _ if entry.argv.is_some() => Err(values::clean_with_argv(&entry_key)),
+                        _ => Ok(Conditioned::new(DiskReaction::Clean, terms)),
                     }
                 })
                 .collect()
         })
         .transpose()
+}
+
+/// The terms of one `on_alert` entry: `when` is `always` unless written, and
+/// `min_interval` is none unless written. A zero is passed on, because refusing
+/// it is the layering's check.
+fn terms(
+    entry_key: &str,
+    when: Option<&str>,
+    min_interval: Option<Seconds>,
+) -> Result<ReactionTerms, ValueError> {
+    Ok(ReactionTerms {
+        when: when
+            .map(|raw| values::when(entry_key, raw))
+            .transpose()?
+            .unwrap_or(When::Always),
+        min_interval: span(&format!("{entry_key}.min_interval"), min_interval)?,
+    })
+}
+
+/// The variables of `[health.env]`; the names are checked as a recipe's are.
+fn health_env(vars: BTreeMap<String, String>) -> Result<BTreeMap<EnvName, String>, ValueError> {
+    vars.into_iter()
+        .map(|(variable, value)| {
+            let env_key = key::health_env(&variable);
+            Ok((values::name(env_key, &variable, EnvName::new)?, value))
+        })
+        .collect()
 }
 
 /// The `do` that runs a command.
@@ -535,6 +578,7 @@ fn swap(dto: SwapDto) -> Result<PartialSwap, ValueError> {
 fn health(dto: HealthDto) -> Result<PartialHealth, ValueError> {
     Ok(PartialHealth {
         repeat_after: span(HealthKey::RepeatAfter.key(), dto.repeat_after)?,
+        env: health_env(dto.env)?,
         disk: dto.disk.map(disk).transpose()?,
         memory: dto.memory.map(memory).transpose()?,
         swap: dto.swap.map(swap).transpose()?,

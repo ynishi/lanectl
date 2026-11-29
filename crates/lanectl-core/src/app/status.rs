@@ -58,8 +58,9 @@
 //!   can tell the strays of the last round of a daemon that has stopped.
 //! - The health part is decided the same way, by `HealthStatus::of`: only the
 //!   resources with a rule in the settings of this call are listed, a rule the
-//!   daemon has not read yet is "not read", and the states are current only
-//!   while the daemon runs.
+//!   daemon has not read yet is "not read", the states are current only
+//!   while the daemon runs, and the reactions that wait are the ones the
+//!   settings of this call still write.
 
 use std::collections::BTreeMap;
 
@@ -327,9 +328,10 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K> App<S, C, I, P, R
                 let sightings = tx.recent_sightings(RECENTLY_CLEARED)?;
                 let counted = tx.lease_loads()?;
                 let records = tx.gauge_states()?;
+                let runs = tx.reaction_runs()?;
                 let keeps = Keeps::new(tx.keeps()?, lines).in_force(now).all().to_vec();
                 let guard = GuardStatus::of(mode, &daemon, &queue, sightings, counted);
-                let health = HealthStatus::of(&watched, &daemon, &records);
+                let health = HealthStatus::of(&watched, &daemon, &records, &runs);
                 Ok(StatusReport::from_reaped(
                     &queue, reaped, keeps, daemon, guard, health,
                 ))

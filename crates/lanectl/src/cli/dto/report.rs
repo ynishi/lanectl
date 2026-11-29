@@ -6,7 +6,7 @@ use lanectl::app::settings::ConfigValue;
 use lanectl::app::{ConfigLine, ExpiringLease, LaneStatus, StatusReport, WaitingEntry};
 use lanectl::domain::cleanup::{ArtifactRule, CleanTool, Sweep, TargetRule};
 use lanectl::domain::guard::ProcessPattern;
-use lanectl::domain::health::DiskReaction;
+use lanectl::domain::health::{DiskReaction, ReactionTerms, When};
 use lanectl::domain::job::{CommandLine, JobState, Work, WorkKind};
 use lanectl::domain::lane::LaneKind;
 use lanectl::domain::lease::ActiveLease;
@@ -223,22 +223,36 @@ impl From<&StatusReport> for StatusDto {
 }
 
 /// What an alert does, as the settings file writes it. A cleaning has no
-/// `argv`, and a command always has at least its program.
+/// `argv`, and a command always has at least its program. `when` and
+/// `min_interval` (seconds) are there only when the entry has terms, so an
+/// entry without any is the document it always was.
 #[derive(Debug, Serialize)]
 struct ActionDto {
     #[serde(rename = "do")]
     action: &'static str,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     argv: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    when: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    min_interval: Option<f64>,
 }
 
-impl From<&CommandLine> for ActionDto {
-    fn from(line: &CommandLine) -> Self {
+impl ActionDto {
+    fn command(line: &CommandLine, terms: &ReactionTerms) -> Self {
         let mut argv = vec![line.program().to_owned()];
         argv.extend(line.args().iter().cloned());
+        Self::with_terms("command", argv, terms)
+    }
+
+    fn with_terms(action: &'static str, argv: Vec<String>, terms: &ReactionTerms) -> Self {
         Self {
-            action: "command",
+            action,
             argv,
+            when: (terms.when != When::Always).then(|| terms.when.name()),
+            min_interval: terms
+                .min_interval
+                .map(|interval| interval.as_micros() as f64 / 1_000_000.0),
         }
     }
 }
@@ -357,18 +371,20 @@ impl From<&ConfigValue> for ValueDto {
                     .map(|path| path.display().to_string())
                     .collect(),
             ),
-            ConfigValue::Commands(commands) => {
-                Self::Actions(commands.iter().map(ActionDto::from).collect())
-            }
+            ConfigValue::Commands(commands) => Self::Actions(
+                commands
+                    .iter()
+                    .map(|step| ActionDto::command(&step.what, &step.terms))
+                    .collect(),
+            ),
             ConfigValue::Reactions(reactions) => Self::Actions(
                 reactions
                     .iter()
-                    .map(|reaction| match reaction {
-                        DiskReaction::Command(line) => ActionDto::from(line),
-                        DiskReaction::Clean => ActionDto {
-                            action: "clean",
-                            argv: Vec::new(),
-                        },
+                    .map(|step| match &step.what {
+                        DiskReaction::Command(line) => ActionDto::command(line, &step.terms),
+                        DiskReaction::Clean => {
+                            ActionDto::with_terms("clean", Vec::new(), &step.terms)
+                        }
                     })
                     .collect(),
             ),

@@ -207,11 +207,12 @@ where
         // taken one and not yet finished it.
         let (orders, taken) = mpsc::channel(1);
         let (running_tx, running) = watch::channel(false);
+        let started_at = beat.started_at();
         let loops = async {
             let (beat, (), end) = tokio::join!(
                 self.slow_loop(beat, stopped.clone(), orders, running),
                 self.guard_loop(stopped.clone()),
-                self.reaction_loop(taken, running_tx, stopped.clone())
+                self.reaction_loop(taken, running_tx, stopped.clone(), started_at)
             );
             (beat, end)
         };
