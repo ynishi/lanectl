@@ -102,6 +102,7 @@
 //!                          # (not written: 15 s, or twice the guard tick when that is longer)
 //! stop_grace = 10          # seconds a build asked to stop has to end before it is forced to (enforce only)
 //! exempt_ancestors = [{ program = ["rust-analyzer"] }]   # builds below these are left alone
+//! stop_scope = "process"   # process | tree; tree also stops what runs below a build that is stopped (enforce only)
 //!
 //! [health]
 //! repeat_after = 900       # seconds; a shortage that goes on is reported again this often
@@ -319,6 +320,7 @@
 //! | `LANECTL_GUARD_MODE` | `guard.mode` | `off`, `shadow` or `enforce` |
 //! | `LANECTL_GUARD_CONFIRM_AFTER` | `guard.confirm_after` | seconds |
 //! | `LANECTL_GUARD_STOP_GRACE` | `guard.stop_grace` | seconds |
+//! | `LANECTL_GUARD_STOP_SCOPE` | `guard.stop_scope` | `process` or `tree` |
 //! | `LANECTL_HEALTH_REPEAT_AFTER` | `health.repeat_after` | seconds |
 //! | `LANECTL_CLEANUP_MODE` | `cleanup.mode` | `off`, `dry_run` or `on` |
 //! | `LANECTL_CLEANUP_IDLE_AFTER` | `cleanup.idle_after` | seconds |
@@ -352,7 +354,8 @@
 //! has a key or a value of the wrong shape, or a `LANECTL_*` variable holds a
 //! value of the wrong shape; the origin names the file or the variable and the
 //! source names the key. Fix the value there (a `guard.mode` that is not `off`,
-//! `shadow` or `enforce` is refused this way, naming the modes; so is a size with a
+//! `shadow` or `enforce` is refused this way, naming the modes, as is a
+//! `guard.stop_scope` that is not `process` or `tree`; so is a size with a
 //! unit that is not `KiB`, `MiB`, `GiB` or `TiB`, an `on_alert` entry whose
 //! `do` is not `command` (or `clean`, for the disk), a `clean` that has an
 //! `argv`, a command whose `argv` is empty, a `[[health.schedule]]` entry

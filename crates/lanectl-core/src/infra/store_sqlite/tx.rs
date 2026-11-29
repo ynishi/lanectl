@@ -12,7 +12,7 @@
 //!   known_workspaces ──SELECT DISTINCT workspace──> jobs
 //!   workspace_uses ──SELECT workspace, the newest time of any job──> jobs
 //!   put_cleaning / cleanings / delete_cleaning ──mapper──> cleanings (one row per target)
-//!   put_sighting / live_sightings / recent_sightings / delete_sighting ──mapper──> sightings
+//!   put_sighting / live_sightings / recent_sightings / latest_sighting_of / delete_sighting ──mapper──> sightings
 //!   put_lease_load / lease_load / lease_loads ──mapper──> lease_loads
 //!   forget_cleared_sightings_beyond / forget_loads_of_inactive_leases ──DELETE──> sightings, lease_loads
 //!   put_gauge_state / gauge_states / delete_gauge_state ──mapper──> gauge_states (one row per resource)
@@ -553,6 +553,17 @@ impl StoreTx for SqliteTx<'_> {
         )
     }
 
+    fn latest_sighting_of(
+        &self,
+        process: &ProcessIdentity,
+    ) -> Result<Option<Sighting>, StoreError> {
+        let latest = self.sightings(
+            "WHERE pid = ?1 AND started_at = ?2 ORDER BY began_at DESC LIMIT 1",
+            rusqlite::params![i64::from(process.pid()), codes::time(process.started_at())],
+        )?;
+        Ok(latest.into_iter().next())
+    }
+
     fn recent_sightings(&self, limit: usize) -> Result<Vec<Sighting>, StoreError> {
         let finding = sighting_row::finding_condition();
         let cleared = sighting_row::standing_condition(Standing::Cleared);
@@ -586,7 +597,7 @@ impl StoreTx for SqliteTx<'_> {
         }
         let sql = format!(
             "INSERT OR REPLACE INTO sightings ({}) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
             sighting_row::COLUMNS
         );
         let mut statement = self.conn.prepare(&sql).map_err(query)?;
@@ -607,6 +618,10 @@ impl StoreTx for SqliteTx<'_> {
                 r.cwd,
                 r.workspace,
                 r.place,
+                r.origin,
+                r.root_pid,
+                r.root_started_at,
+                r.root_since,
             ])
             .map_err(query)?;
         Ok(())

@@ -47,20 +47,27 @@
 //!   may be set for `at` only. A row that breaks this is [`RowError::Shape`].
 //!   It is written when the sighting is first stored and carried unchanged
 //!   after that, since a sighting is replaced whole with its subject.
+//! - The origin is four columns that are the domain's [`Origin`] and nothing
+//!   else: `origin` is its name (`itself` or `below`, the latter for a process
+//!   below a stray; `itself` is also what every row written before the
+//!   column has), and `root_pid`, `root_started_at` and `root_since` are set
+//!   for `below` and for no other kind. A row that breaks this is
+//!   [`RowError::Shape`]. Like the place, it is carried unchanged.
 
 use rusqlite::Row;
 
 use super::codes::{RowError, Tag, from_json, name, time, timestamp, to_json};
 use crate::domain::guard::{
-    ActiveMode, CommandSummary, MisfitColumn, Place, PlaceKind, Sighting, SightingEnd,
-    SightingState, Standing, StopKind, Subject,
+    ActiveMode, CommandSummary, MisfitColumn, Origin, OriginKind, Place, PlaceKind, Sighting,
+    SightingEnd, SightingState, Standing, StopKind, Subject,
 };
 use crate::domain::ids::{RecipeName, WorkspaceKey};
 use crate::domain::owner::ProcessIdentity;
 
 /// The columns of `sightings` that [`SightingRow`] holds, in order.
 pub(super) const COLUMNS: &str = "pid, started_at, began_at, state, at, end_reason, \
-     flagged_under, stop_kind, seen_since_kill, recipe, program, args, cwd, workspace, place";
+     flagged_under, stop_kind, seen_since_kill, recipe, program, args, cwd, workspace, place, \
+     origin, root_pid, root_started_at, root_since";
 
 /// One state of each kind, to ask the domain what each tag stands for and to
 /// build a state of the kind a row names.
@@ -141,6 +148,10 @@ pub(super) struct SightingRow {
     pub(super) cwd: Option<String>,
     pub(super) workspace: Option<String>,
     pub(super) place: String,
+    pub(super) origin: String,
+    pub(super) root_pid: Option<i64>,
+    pub(super) root_started_at: Option<i64>,
+    pub(super) root_since: Option<i64>,
 }
 
 /// A tag that names no value of its set.
@@ -215,6 +226,10 @@ impl SightingRow {
                 .workspace()
                 .map(|key| key.as_str().to_owned()),
             place: sighting.place().name().to_owned(),
+            origin: sighting.origin().name().to_owned(),
+            root_pid: sighting.origin().root().map(|root| i64::from(root.pid())),
+            root_started_at: sighting.origin().root().map(|root| time(root.started_at())),
+            root_since: sighting.origin().root_since().map(time),
         })
     }
 
@@ -236,6 +251,10 @@ impl SightingRow {
             cwd: row.get(12)?,
             workspace: row.get(13)?,
             place: row.get(14)?,
+            origin: row.get(15)?,
+            root_pid: row.get(16)?,
+            root_started_at: row.get(17)?,
+            root_since: row.get(18)?,
         })
     }
 
@@ -375,12 +394,35 @@ impl SightingRow {
         })
     }
 
+    /// The origin this row holds. The root columns belong to `below` alone,
+    /// and a `below` row needs all three: a row that breaks this is
+    /// [`RowError::Shape`].
+    fn origin(&self) -> Result<Origin, RowError> {
+        let kind =
+            OriginKind::from_name(&self.origin).ok_or_else(|| unknown("origin", &self.origin))?;
+        let root_pid = self
+            .root_pid
+            .map(|pid| u32::try_from(pid).map_err(|_| RowError::Range { column: "root_pid" }))
+            .transpose()?;
+        Origin::from_parts(
+            kind,
+            root_pid,
+            self.root_started_at.map(timestamp),
+            self.root_since.map(timestamp),
+        )
+        .map_err(|MisfitColumn(column)| RowError::Shape {
+            column,
+            state: self.origin.clone(),
+        })
+    }
+
     /// The sighting this row holds.
     pub(super) fn into_sighting(self) -> Result<Sighting, RowError> {
         let pid = u32::try_from(self.pid).map_err(|_| RowError::Range { column: "pid" })?;
         let began_at = timestamp(self.began_at);
         let state = self.state(began_at)?;
         let place = self.place()?;
+        let origin = self.origin()?;
         let subject = Subject {
             process: ProcessIdentity::new(pid, timestamp(self.started_at)),
             recipe: name(self.recipe, "recipe", RecipeName::new)?,
@@ -389,6 +431,7 @@ impl SightingRow {
                 args: from_json::<Vec<String>>(&self.args, "args")?,
             },
             place,
+            origin,
         };
         Ok(Sighting::from_parts(subject, began_at, state))
     }

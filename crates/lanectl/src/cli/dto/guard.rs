@@ -78,6 +78,13 @@ pub(super) struct SightingDto {
     program: String,
     args: Vec<String>,
     recipe: String,
+    /// `below` for a process below a stray, which also has `root_pid`; left out
+    /// for a build that is a stray of its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    origin: Option<&'static str>,
+    /// The stray a process below one is below.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    root_pid: Option<u32>,
     outside_since_micros: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     flagged_at_micros: Option<i64>,
@@ -108,6 +115,8 @@ impl From<&Sighting> for SightingDto {
             program: sighting.command().program.clone(),
             args: sighting.command().args.clone(),
             recipe: sighting.recipe().to_string(),
+            origin: sighting.origin().root().map(|_| sighting.origin().name()),
+            root_pid: sighting.origin().root().map(|root| root.pid()),
             outside_since_micros: sighting.began_at().as_micros(),
             flagged_at_micros: flagged_at,
             stopping: StoppingDto::of(sighting),

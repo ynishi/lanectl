@@ -14,7 +14,8 @@
 //!
 //! A guard event says where its process was found, in the words of
 //! [`place_text`](super::place_text): the workspace, or the directory outside
-//! every workspace, or why it is not known.
+//! every workspace, or why it is not known. The event of a process below a
+//! stray says `below pid N` first, as `status` does ([`origin_text`](super::origin_text)).
 //!
 //! # Invariants
 //!
@@ -43,7 +44,7 @@ use lanectl::domain::time::Timestamp;
 use lanectl::domain::watch::WatchEvent;
 use lanectl::domain::watched::Watched;
 
-use super::{place_text, utc};
+use super::{origin_text, place_text, utc};
 use crate::cli::notices::span_text;
 
 /// The text of `history`: the table, and the line that says how many jobs there
@@ -280,42 +281,63 @@ pub fn watch_event_detail(event: &WatchEvent) -> String {
             process,
             recipe,
             place,
+            origin,
             ..
-        } => format!("{recipe} pid {}, {}", process.pid(), place_text(place)),
+        } => format!(
+            "{recipe} pid {}, {}{}",
+            process.pid(),
+            origin_text(*origin),
+            place_text(place)
+        ),
         WatchEvent::StrayCleared {
             process,
             reason,
             place,
+            origin,
             ..
         } => format!(
-            "pid {} {}, {}",
+            "pid {} {}, {}{}",
             process.pid(),
             reason.name(),
+            origin_text(*origin),
             place_text(place)
         ),
         WatchEvent::StopAsked {
             process,
             kind,
             place,
+            origin,
             ..
         }
         | WatchEvent::StopDenied {
             process,
             kind,
             place,
+            origin,
             ..
         } => {
             format!(
-                "pid {} {}, {}",
+                "pid {} {}, {}{}",
                 process.pid(),
                 kind.name(),
+                origin_text(*origin),
                 place_text(place)
             )
         }
         WatchEvent::ProcessStopped {
-            process, by, place, ..
+            process,
+            by,
+            place,
+            origin,
+            ..
         } => {
-            format!("pid {} {}, {}", process.pid(), by.name(), place_text(place))
+            format!(
+                "pid {} {}, {}{}",
+                process.pid(),
+                by.name(),
+                origin_text(*origin),
+                place_text(place)
+            )
         }
         WatchEvent::GaugeAlert { kind, repeat, .. } => {
             format!("{}{}", kind.name(), if *repeat { " again" } else { "" })

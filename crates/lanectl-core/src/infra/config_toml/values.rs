@@ -3,7 +3,7 @@
 //! each came from.
 //!
 //! ```text
-//!   raw value + key ──name / kind / guard_mode / pattern / size / command / whole_seconds / fractional_seconds / seconds_text──> value | ValueError { key }
+//!   raw value + key ──name / kind / guard_mode / stop_scope / pattern / size / command / whole_seconds / fractional_seconds / seconds_text──> value | ValueError { key }
 //! ```
 //!
 //! # Invariants
@@ -28,7 +28,7 @@ use thiserror::Error;
 use crate::domain::cleanup::{
     ArtifactRule, CleanMode, InvalidArtifactRule, OutputClock, ToolScope, UnknownOutputClock,
 };
-use crate::domain::guard::{GuardMode, InvalidPattern, ProcessPattern};
+use crate::domain::guard::{GuardMode, InvalidPattern, ProcessPattern, StopScope};
 use crate::domain::health::{
     Bytes, DoKind, InvalidDo, InvalidScheduleName, ReactionWhat, ScheduleName, When,
 };
@@ -60,6 +60,8 @@ pub(super) enum Problem {
     NotUnicode,
     #[error("{text:?} is not a guard mode; the modes are {modes}")]
     GuardMode { text: String, modes: String },
+    #[error("{text:?} is not a stop scope; the scopes are {scopes}")]
+    StopScope { text: String, scopes: String },
     #[error("not a valid process pattern")]
     Pattern(#[source] InvalidPattern),
     #[error(
@@ -130,6 +132,18 @@ pub(super) fn guard_mode(key: impl Into<String>, raw: &str) -> Result<GuardMode,
         Problem::GuardMode {
             text: raw.to_owned(),
             modes: GuardMode::names_text(),
+        }
+        .at(key)
+    })
+}
+
+/// The stop scope a setting names. The refusal lists the scopes from the
+/// domain's own table.
+pub(super) fn stop_scope(key: impl Into<String>, raw: &str) -> Result<StopScope, ValueError> {
+    StopScope::from_name(raw).ok_or_else(|| {
+        Problem::StopScope {
+            text: raw.to_owned(),
+            scopes: StopScope::names_text(),
         }
         .at(key)
     })

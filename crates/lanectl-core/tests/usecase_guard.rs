@@ -31,7 +31,7 @@ use lanectl_core::app::{
     AcquireHolder, AcquireReport, DaemonEnd, KEPT_CLEARED_SIGHTINGS, WaitMode,
 };
 use lanectl_core::domain::guard::{
-    ActiveMode, CommandSummary, GuardMode, LeaseLoad, Location, Place, ProcessOwner,
+    ActiveMode, CommandSummary, GuardMode, LeaseLoad, Location, Origin, Place, ProcessOwner,
     ProcessPattern, Sighting, SightingEnd, SightingState, Subject,
 };
 use lanectl_core::domain::ids::{LeaseId, RecipeName, WorkspaceKey};
@@ -112,6 +112,7 @@ fn subject(pid: u32) -> Subject {
             args: vec!["build".into()],
         },
         place: Place::NotRecorded,
+        origin: Origin::Itself,
     }
 }
 
@@ -174,6 +175,7 @@ async fn a_stray_is_suspected_then_flagged_after_the_confirming_time_and_status_
             process: identity(500),
             recipe: cargo(),
             place: found_outside(),
+            origin: Origin::Itself,
         }]
     );
     tick(&h).await;
@@ -265,13 +267,15 @@ async fn a_flagged_stray_that_exits_is_cleared_as_having_exited_itself() {
                 at: at(15),
                 process: identity(500),
                 recipe: cargo(),
-                place: found_outside()
+                place: found_outside(),
+                origin: Origin::Itself,
             },
             WatchEvent::StrayCleared {
                 at: at(20),
                 process: identity(500),
                 reason: SightingEnd::ExitedItself,
-                place: found_outside()
+                place: found_outside(),
+                origin: Origin::Itself,
             },
         ]
     );
@@ -312,7 +316,8 @@ async fn a_flagged_stray_that_a_lease_covers_later_is_cleared_as_covered_later()
             at: at(20),
             process: identity(500),
             reason: SightingEnd::CoveredLater,
-            place: found_outside()
+            place: found_outside(),
+            origin: Origin::Itself,
         })
     );
 }
@@ -465,7 +470,8 @@ async fn with_the_guard_off_nothing_is_listed_and_what_is_followed_ends_once() {
             at: at(60),
             process: identity(501),
             reason: SightingEnd::GuardOff,
-            place: Place::NotRecorded
+            place: Place::NotRecorded,
+            origin: Origin::Itself,
         }]
     );
     let writes = h.store.writes();

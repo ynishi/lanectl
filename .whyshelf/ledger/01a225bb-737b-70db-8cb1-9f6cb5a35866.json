@@ -1,0 +1,60 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "8c8dff7c2c4b0070df9c5b36f03ae72e314bb0ae",
+      "hash": "sha256:ad73c12071795416561b5f828f651a98f25345e235b4d89e59b045b1156c65ff",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/settings_guard_scope.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "52153ed990f20de140d82fda49cd1fdd6e8229f8",
+      "hash": "sha256:b6479ae6beca1b9af692782abcb1f740ff69bb152dffd537862c0e972a149432",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_guard_tree.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "778fc4cf247b5bbed93679baff0882b1ea4ecbbd",
+      "hash": "sha256:4a27f3d065a3c74eb06ff722b36449d8b59f4c6eec4a8e867c02c9a0372b9c5a",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_guard_tree.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1795929371238,
+  "expires": null,
+  "frame": [
+    {
+      "address": "5891f51d0e21c3e85fa006057d4c217130a33e76",
+      "hash": "sha256:bd511969f8cbd85bfed05d693f827440c900eba6e54c3aec6c8fa957c2668d45",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "16"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a225bb-7210-7179-9e5e-43ca17773ef2"
+    }
+  ],
+  "id": "01a225bb-737b-70db-8cb1-9f6cb5a35866",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner approves the documents behind stopping what runs below a stray build on 2026-11-29: the design passed an independent review, the step is implemented, its tests pass, and the built command was run by hand against fenced daemons.",
+  "revision": "cc99f2756e663c35d719323e996a463fc3be3e04",
+  "seen": "sha256:b1408a1735781f425febd2bb454186db9bf3d62cef8878d848d39e406a77cce3",
+  "seen_address": "35ce89b5281309f533f26c184a8ac657bd9711dd",
+  "subject": "01a225bb-7210-7179-9e5e-43cb57200013",
+  "v": 1,
+  "verb": "approve"
+}

@@ -293,6 +293,16 @@ pub trait StoreTx {
     /// A [`StoreError`] when the read fails.
     fn live_sightings(&self) -> Result<Vec<Sighting>, StoreError>;
 
+    /// The sighting of `process` that began last, whether it is still followed
+    /// or ended, or `None` when the store holds none (an ended sighting is
+    /// kept only among the newest ones, so an old one may be gone).
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the read fails.
+    fn latest_sighting_of(&self, process: &ProcessIdentity)
+    -> Result<Option<Sighting>, StoreError>;
+
     /// What `status` shows of the guard: every finding that is not over (the
     /// flagged sightings and those being asked to stop), oldest first, then the
     /// `limit` sightings that ended last, newest first.

@@ -11,8 +11,8 @@ use super::test_fixtures::{at, opened, raw};
 use super::{sighting_row, watch_row};
 use crate::app::ports::{Store, StoreError};
 use crate::domain::guard::{
-    ActiveMode, CommandSummary, Place, Sighting, SightingEnd, SightingState, Standing, StopKind,
-    Subject,
+    ActiveMode, CommandSummary, Origin, Place, Sighting, SightingEnd, SightingState, Standing,
+    StopKind, Subject,
 };
 use crate::domain::ids::RecipeName;
 use crate::domain::owner::ProcessIdentity;
@@ -34,6 +34,7 @@ fn subject(pid: u32) -> Subject {
             args: vec!["build".into()],
         },
         place: Place::NotRecorded,
+        origin: Origin::Itself,
     }
 }
 
@@ -631,30 +632,35 @@ async fn the_new_events_of_the_guard_read_back_as_written() {
             process: process(7),
             kind: StopKind::Graceful,
             place: Place::NotRecorded,
+            origin: Origin::Itself,
         },
         WatchEvent::StopAsked {
             at: at(20),
             process: process(7),
             kind: StopKind::Forced,
             place: Place::NotRecorded,
+            origin: Origin::Itself,
         },
         WatchEvent::StopDenied {
             at: at(30),
             process: process(8),
             kind: StopKind::Graceful,
             place: Place::NotRecorded,
+            origin: Origin::Itself,
         },
         WatchEvent::ProcessStopped {
             at: at(40),
             process: process(7),
             by: StopKind::Forced,
             place: Place::NotRecorded,
+            origin: Origin::Itself,
         },
         WatchEvent::StrayCleared {
             at: at(50),
             process: process(9),
             reason: SightingEnd::GoneWhileStopping,
             place: Place::NotRecorded,
+            origin: Origin::Itself,
         },
         WatchEvent::StrayCleared {
             at: at(60),
@@ -663,6 +669,7 @@ async fn the_new_events_of_the_guard_read_back_as_written() {
                 by: StopKind::Graceful,
             },
             place: Place::NotRecorded,
+            origin: Origin::Itself,
         },
     ];
     let to_write = events.clone();

@@ -150,6 +150,8 @@ mod keep_tests;
 #[cfg(test)]
 mod open_tests;
 #[cfg(test)]
+mod origin_tests;
+#[cfg(test)]
 mod place_tests;
 #[cfg(test)]
 mod reaction_tests;

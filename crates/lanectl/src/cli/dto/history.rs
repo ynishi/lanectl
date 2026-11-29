@@ -290,6 +290,12 @@ pub(super) enum LogLineDto {
         /// `workspace`): set for the guard's events and for no other.
         #[serde(flatten)]
         place: Option<PlaceDto>,
+        /// `below` and the pid of the stray, for the event of a process below
+        /// one; left out for a stray of its own and for any other event.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        origin: Option<&'static str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        root_pid: Option<u32>,
     },
 }
 
@@ -307,6 +313,14 @@ impl From<&LogLine> for LogLineDto {
                 kind: event.kind(),
                 detail: watch_event_detail(event),
                 place: event.place().map(PlaceDto::from),
+                origin: event
+                    .origin()
+                    .filter(|origin| origin.root().is_some())
+                    .map(|origin| origin.name()),
+                root_pid: event
+                    .origin()
+                    .and_then(|origin| origin.root())
+                    .map(|root| root.pid()),
             },
         }
     }

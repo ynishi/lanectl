@@ -32,6 +32,8 @@
 //!   alone. The guard stops nothing unless a layer writes `guard.mode` as
 //!   `enforce`; when it does, a build asked to stop has `guard.stop_grace`
 //!   (10 s unless written, longer than zero) to end before it is forced to.
+//!   What it stops is the build alone (`guard.stop_scope = "process"`) unless a
+//!   layer writes `"tree"`, which stops the processes below it too.
 //! - The name of a key is spelt in [`key`] and nowhere else.
 //! - A key written by more than one layer takes the value of the last layer,
 //!   and [`SourcedSettings`] says which layer that was. Lanes, capacities,
@@ -120,7 +122,7 @@ pub use partial::{
 };
 pub use timing::{PartialTiming, Timing};
 
-use crate::domain::guard::{GuardMode, GuardPolicy, ProcessPattern};
+use crate::domain::guard::{GuardMode, GuardPolicy, ProcessPattern, StopScope};
 use crate::domain::ids::ResourceClass;
 use crate::domain::job::Priority;
 use crate::domain::lane::Lane;
@@ -168,6 +170,7 @@ pub struct GuardSettings {
     confirm_after: Span,
     stop_grace: Span,
     exempt_ancestors: Vec<ProcessPattern>,
+    stop_scope: StopScope,
 }
 
 impl GuardSettings {
@@ -191,6 +194,11 @@ impl GuardSettings {
     /// The programs whose descendants the guard leaves alone.
     pub fn exempt_ancestors(&self) -> &[ProcessPattern] {
         &self.exempt_ancestors
+    }
+
+    /// Whether a stray is stopped alone or with the processes below it.
+    pub fn stop_scope(&self) -> StopScope {
+        self.stop_scope
     }
 
     /// The mode, the confirming time and the grace as the domain takes them.

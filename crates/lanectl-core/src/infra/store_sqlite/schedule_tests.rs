@@ -263,7 +263,7 @@ fn a_time_out_document_needs_a_known_do_and_a_program_exactly_when_it_is_a_comma
 // ── the migration ──────────────────────────────────────────────────────────
 
 #[tokio::test]
-async fn a_database_with_the_first_ten_migrations_gets_the_table_and_keeps_its_rows() {
+async fn a_database_with_the_first_eleven_migrations_gets_the_table_and_keeps_its_rows() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("lanectl.db");
     {
@@ -279,10 +279,11 @@ async fn a_database_with_the_first_ten_migrations_gets_the_table_and_keeps_its_r
             include_str!("migrations/0008_history_indexes.sql"),
             include_str!("migrations/0009_sighting_place.sql"),
             include_str!("migrations/0010_reaction_runs.sql"),
+            include_str!("migrations/0011_sighting_origin.sql"),
         ] {
             conn.execute_batch(step).unwrap();
         }
-        conn.pragma_update(None, "user_version", 10).unwrap();
+        conn.pragma_update(None, "user_version", 11).unwrap();
         conn.execute(
             "INSERT INTO watch_events (at, kind, detail) VALUES (5, 'daemon_started', NULL)",
             [],
@@ -315,5 +316,5 @@ async fn a_database_with_the_first_ten_migrations_gets_the_table_and_keeps_its_r
     let version: i64 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert!(version >= 11, "the step that makes the table was applied");
+    assert!(version >= 12, "the step that makes the table was applied");
 }

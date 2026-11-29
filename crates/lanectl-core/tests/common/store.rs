@@ -304,6 +304,19 @@ impl StoreTx for Tx {
         Ok(live)
     }
 
+    fn latest_sighting_of(
+        &self,
+        process: &ProcessIdentity,
+    ) -> Result<Option<Sighting>, StoreError> {
+        Ok(self
+            .data
+            .sightings
+            .iter()
+            .filter(|sighting| sighting.process() == *process)
+            .max_by_key(|sighting| sighting.began_at())
+            .cloned())
+    }
+
     fn recent_sightings(&self, limit: usize) -> Result<Vec<Sighting>, StoreError> {
         let ended_at = |sighting: &Sighting| match sighting.state() {
             SightingState::Ended { at, .. } => Some(at),

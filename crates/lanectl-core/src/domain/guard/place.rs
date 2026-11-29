@@ -3,7 +3,7 @@
 //! ```text
 //!   port locate ──> Whereabouts
 //!                     At { cwd, workspace: Some(key) | None }   the directory was read
-//!                     Unknown(CwdUnreadable | NotResolved | Gone)
+//!                     Unknown(CwdUnreadable | NotResolved | Gone | NotRead)
 //!                       │ location()                    the one derivation of the
 //!                       ▼                               judging value
 //!                   Location  Within(key) | Outside | Unreadable
@@ -20,10 +20,12 @@
 //!   the record cannot disagree: `At` with a workspace is
 //!   [`Location::Within`], `At` without one is [`Location::Outside`], and every
 //!   [`NoPlace`] is [`Location::Unreadable`].
-//! - The three reasons a place is unknown are kept apart, because they are
+//! - The reasons a place is unknown are kept apart, because they are
 //!   fixed differently: the directory could not be read ([`NoPlace::CwdUnreadable`]),
-//!   it was read but no path came of it ([`NoPlace::NotResolved`]), or the
-//!   process was gone or replaced before it was read ([`NoPlace::Gone`]).
+//!   it was read but no path came of it ([`NoPlace::NotResolved`]), the
+//!   process was gone or replaced before it was read ([`NoPlace::Gone`]), or
+//!   it was never asked for because the process is below a stray
+//!   ([`NoPlace::NotRead`]).
 //! - A [`Cwd`] is an absolute path, as the adapter resolved it; the domain
 //!   never opens it.
 //! - [`Place::NotRecorded`] is not [`Whereabouts::Unknown`]: the first says no
@@ -88,6 +90,11 @@ pub enum NoPlace {
     /// The process was gone, or another process had its id, before the
     /// directory was read.
     Gone,
+    /// The guard did not read it: the process is below a stray, and the
+    /// directory of a process below one is not asked for. This is not
+    /// [`NoPlace::CwdUnreadable`], which says that it was asked and could not
+    /// be read.
+    NotRead,
 }
 
 /// Where a process was found.
@@ -143,6 +150,8 @@ pub enum PlaceKind {
     NotResolved,
     /// The process was gone or replaced before it was read.
     Gone,
+    /// The directory of a process below a stray is not read.
+    NotRead,
     /// The record is older than the places.
     NotRecorded,
 }
@@ -154,6 +163,7 @@ impl PlaceKind {
         (Self::CwdUnreadable, "cwd_unreadable"),
         (Self::NotResolved, "not_resolved"),
         (Self::Gone, "gone"),
+        (Self::NotRead, "not_read"),
         (Self::NotRecorded, "not_recorded"),
     ];
 
@@ -189,6 +199,7 @@ impl Place {
             }
             Self::Recorded(Whereabouts::Unknown(NoPlace::NotResolved)) => PlaceKind::NotResolved,
             Self::Recorded(Whereabouts::Unknown(NoPlace::Gone)) => PlaceKind::Gone,
+            Self::Recorded(Whereabouts::Unknown(NoPlace::NotRead)) => PlaceKind::NotRead,
             Self::NotRecorded => PlaceKind::NotRecorded,
         }
     }
@@ -246,6 +257,7 @@ impl Place {
             PlaceKind::CwdUnreadable => unknown(NoPlace::CwdUnreadable),
             PlaceKind::NotResolved => unknown(NoPlace::NotResolved),
             PlaceKind::Gone => unknown(NoPlace::Gone),
+            PlaceKind::NotRead => unknown(NoPlace::NotRead),
             PlaceKind::NotRecorded => Ok(Self::NotRecorded),
         }
     }
@@ -286,7 +298,12 @@ mod tests {
             Location::Within(key("/opt/u/ws"))
         );
         assert_eq!(at("/srv/u", None).location(), Location::Outside);
-        for why in [NoPlace::CwdUnreadable, NoPlace::NotResolved, NoPlace::Gone] {
+        for why in [
+            NoPlace::CwdUnreadable,
+            NoPlace::NotResolved,
+            NoPlace::Gone,
+            NoPlace::NotRead,
+        ] {
             assert_eq!(Whereabouts::Unknown(why).location(), Location::Unreadable);
         }
     }
@@ -299,6 +316,7 @@ mod tests {
             Place::Recorded(Whereabouts::Unknown(NoPlace::CwdUnreadable)),
             Place::Recorded(Whereabouts::Unknown(NoPlace::NotResolved)),
             Place::Recorded(Whereabouts::Unknown(NoPlace::Gone)),
+            Place::Recorded(Whereabouts::Unknown(NoPlace::NotRead)),
             Place::NotRecorded,
         ];
         for place in places {
@@ -336,6 +354,7 @@ mod tests {
             PlaceKind::CwdUnreadable,
             PlaceKind::NotResolved,
             PlaceKind::Gone,
+            PlaceKind::NotRead,
             PlaceKind::NotRecorded,
         ] {
             assert_eq!(Place::from_parts(kind, cwd("/srv/u"), None), misfit("cwd"));
