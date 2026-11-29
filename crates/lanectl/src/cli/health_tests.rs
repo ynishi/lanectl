@@ -5,7 +5,9 @@ use std::path::PathBuf;
 
 use lanectl::app::settings::ConfigValue;
 use lanectl::app::{ConfigLine, HealthStatus, WatchedStatus};
-use lanectl::domain::health::{Bytes, Conditioned, DiskReaction, GaugeView, ProbeView, Subject};
+use lanectl::domain::health::{
+    Bytes, Conditioned, DiskReaction, DiskSlot, GaugeView, Level, ProbeView, Subject,
+};
 use lanectl::domain::job::CommandLine;
 use lanectl::domain::time::Timestamp;
 use serde_json::json;
@@ -39,7 +41,10 @@ fn health_lines(outcome: &CliOutcome) -> String {
 
 fn disk(gauge: GaugeView, probe: ProbeView) -> WatchedStatus {
     WatchedStatus {
-        subject: Subject::Disk { path: "/".into() },
+        subject: Subject::Disk {
+            slot: DiskSlot::Main,
+            path: "/".into(),
+        },
         gauge,
         probe,
     }
@@ -83,6 +88,7 @@ fn each_watched_resource_has_a_line_of_its_own_in_words() {
             other(
                 Subject::Memory,
                 GaugeView::Short {
+                    level: Level::Warning,
                     since: at(100),
                     reported: false,
                 },
@@ -91,6 +97,7 @@ fn each_watched_resource_has_a_line_of_its_own_in_words() {
             other(
                 Subject::Swap,
                 GaugeView::Short {
+                    level: Level::Warning,
                     since: at(100),
                     reported: true,
                 },
@@ -121,6 +128,7 @@ fn a_resource_that_cannot_be_read_or_has_not_been_says_so() {
             other(
                 Subject::Swap,
                 GaugeView::Short {
+                    level: Level::Warning,
                     since: at(100),
                     reported: true,
                 },
@@ -191,6 +199,7 @@ fn the_json_has_one_entry_for_each_watched_resource() {
         vec![
             disk(
                 GaugeView::Short {
+                    level: Level::Warning,
                     since: at(100),
                     reported: true,
                 },
@@ -199,6 +208,7 @@ fn the_json_has_one_entry_for_each_watched_resource() {
             other(
                 Subject::Memory,
                 GaugeView::Short {
+                    level: Level::Warning,
                     since: at(100),
                     reported: false,
                 },

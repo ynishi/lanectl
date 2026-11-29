@@ -2,10 +2,10 @@
 //! reaction events that name a schedule or a time limit, and the migration that
 //! makes the table.
 
-use super::test_fixtures::{Opened, at, opened, raw};
+use super::test_fixtures::{Opened, at, main_disk, opened, owner_of, raw};
 use super::watch_row;
 use crate::app::ports::{Store, StoreError};
-use crate::domain::health::{GaugeKind, ReactionOwner, ReactionWhat, ScheduleName, SkipReason};
+use crate::domain::health::{GaugeId, ReactionOwner, ReactionWhat, ScheduleName, SkipReason};
 use crate::domain::job::{ChildExit, CommandLine, RunOutcome};
 use crate::domain::time::Span;
 use crate::domain::watch::WatchEvent;
@@ -133,10 +133,7 @@ async fn stored(events: Vec<WatchEvent>) -> Vec<(i64, String, Option<String>)> {
 async fn the_reaction_events_of_a_schedule_and_of_a_resource_read_back_as_written() {
     let command = CommandLine::new("free", vec!["--now".into(), "a b".into()]);
     let mut events = Vec::new();
-    for owner in [
-        schedule_owner("free-disk"),
-        ReactionOwner::Gauge(GaugeKind::MemoryAvailable),
-    ] {
+    for owner in [schedule_owner("free-disk"), owner_of(GaugeId::Memory)] {
         events.push(WatchEvent::ReactionRan {
             at: at(1),
             owner: owner.clone(),
@@ -179,7 +176,7 @@ async fn the_document_of_a_schedule_has_a_schedule_and_no_resource_and_the_other
         },
         WatchEvent::ReactionSkipped {
             at: at(2),
-            owner: ReactionOwner::Gauge(GaugeKind::DiskFree),
+            owner: owner_of(main_disk()),
             reason: SkipReason::Busy,
         },
         WatchEvent::ReactionAbandoned {
@@ -193,7 +190,7 @@ async fn the_document_of_a_schedule_has_a_schedule_and_no_resource_and_the_other
         },
         WatchEvent::ReactionTimedOut {
             at: at(5),
-            owner: ReactionOwner::Gauge(GaugeKind::DiskFree),
+            owner: owner_of(main_disk()),
             what: ReactionWhat::Clean,
         },
     ])

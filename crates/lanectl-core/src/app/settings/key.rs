@@ -12,7 +12,8 @@
 //!        │                                       └─> the LANECTL_* variable (derived by the environment reader)
 //!        └─ of / slot ──> the field of PartialTiming and Timing it names
 //!   lane / recipe ... ──format──> "lanes.<name>.capacity.<class>", "recipes.<name>.env.<VAR>"
-//!   health_rule(kind, field) ──> "health.disk.below", "health.swap.recover_below", "health.memory.on_alert"
+//!   health_rule(gauge, level, field) ──> "health.disk.below", "health.disk.critical.below", "health.disks.data.path",
+//!                                         "health.swap.recover_below", "health.memory.on_alert"
 //! ```
 //!
 //! # Invariants
@@ -30,7 +31,7 @@
 use core::fmt::Display;
 
 use super::timing::{PartialTiming, Timing};
-use crate::domain::health::GaugeKind;
+use crate::domain::health::{Direction, DiskSlot, GaugeId, GaugeKind, Level};
 use crate::domain::time::Span;
 
 /// A key under `timing`: one length of time.
@@ -410,21 +411,43 @@ impl RuleField {
     /// resource is short: `below` and `recover_above` for what runs out (disk,
     /// memory), `above` and `recover_below` for what fills (swap).
     pub const fn name(self, kind: GaugeKind) -> &'static str {
-        match (self, kind) {
+        match (self, kind.direction()) {
             (Self::Path, _) => "path",
             (Self::Hold, _) => "hold",
             (Self::OnAlert, _) => "on_alert",
-            (Self::Enter, GaugeKind::DiskFree | GaugeKind::MemoryAvailable) => "below",
-            (Self::Enter, GaugeKind::SwapUsed) => "above",
-            (Self::Leave, GaugeKind::DiskFree | GaugeKind::MemoryAvailable) => "recover_above",
-            (Self::Leave, GaugeKind::SwapUsed) => "recover_below",
+            (Self::Enter, Direction::Below) => "below",
+            (Self::Enter, Direction::Above) => "above",
+            (Self::Leave, Direction::Below) => "recover_above",
+            (Self::Leave, Direction::Above) => "recover_below",
         }
     }
 }
 
-/// The key of the table of a resource's rule, such as `health.disk`.
-pub fn health_table(kind: GaugeKind) -> String {
-    format!("health.{}", kind.name())
+/// The key of the table of one level of the rule of a watched thing: the
+/// table of `gauge` itself for the first level (`health.disk`,
+/// `health.disks.data`, `health.memory`, `health.swap`), and a table inside it
+/// named by the level (`health.disk.critical`) for a level after the first.
+/// `None` is the first level.
+pub fn health_table(gauge: &GaugeId, level: Option<Level>) -> String {
+    let table = match gauge {
+        GaugeId::Disk(DiskSlot::Named(name)) => health_disk_written(name),
+        GaugeId::Disk(DiskSlot::Main) | GaugeId::Memory | GaugeId::Swap => {
+            format!("health.{}", gauge.kind().name())
+        }
+    };
+    match level {
+        Some(level) if !level.is_first() => format!("{table}.{}", level.name()),
+        Some(_) | None => table,
+    }
+}
+
+/// The key of the table that holds the disks that were added, `health.disks`.
+pub const HEALTH_DISKS: &str = "health.disks";
+
+/// The key of the table of an added disk by the name as it was written, such
+/// as `health.disks.data`; also for a name that no disk can have.
+pub fn health_disk_written(raw: impl Display) -> String {
+    format!("{HEALTH_DISKS}.{raw}")
 }
 
 /// The key of one environment variable of the commands of an alert.
@@ -432,15 +455,21 @@ pub fn health_env(variable: impl Display) -> String {
     format!("health.env.{variable}")
 }
 
-/// The key of one entry of the `on_alert` list of a resource, by its position,
-/// such as `health.disk.on_alert[1]`.
-pub fn health_reaction(kind: GaugeKind, index: usize) -> String {
-    format!("{}[{index}]", health_rule(kind, RuleField::OnAlert))
+/// The key of one entry of the `on_alert` list of one level of a watched
+/// thing, by its position, such as `health.disk.on_alert[1]`.
+pub fn health_reaction(gauge: &GaugeId, level: Option<Level>, index: usize) -> String {
+    format!("{}[{index}]", health_rule(gauge, level, RuleField::OnAlert))
 }
 
-/// The key of one field of a resource's rule, such as `health.swap.above`.
-pub fn health_rule(kind: GaugeKind, field: RuleField) -> String {
-    format!("{}.{}", health_table(kind), field.name(kind))
+/// The key of one field of one level of the rule of a watched thing, such as
+/// `health.swap.above` or `health.disks.data.critical.below`. The one function
+/// that makes a key of a rule; `level` is as in [`health_table`].
+pub fn health_rule(gauge: &GaugeId, level: Option<Level>, field: RuleField) -> String {
+    format!(
+        "{}.{}",
+        health_table(gauge, level),
+        field.name(gauge.kind())
+    )
 }
 
 /// A key under `defaults`: what a job gets when nothing else says.
@@ -546,4 +575,85 @@ pub fn recipe_output_clock(name: impl Display) -> String {
 /// The key of one environment variable of a recipe.
 pub fn recipe_env(name: impl Display, variable: impl Display) -> String {
     format!("{}.env.{variable}", recipe(name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::health::DiskName;
+
+    fn data() -> GaugeId {
+        GaugeId::Disk(DiskSlot::Named(DiskName::new("data").unwrap()))
+    }
+
+    #[test]
+    fn a_key_of_a_rule_is_made_of_the_thing_the_level_and_the_field() {
+        let main = GaugeId::Disk(DiskSlot::Main);
+        let cases = [
+            (&main, None, RuleField::Enter, "health.disk.below"),
+            (&main, None, RuleField::Path, "health.disk.path"),
+            (
+                &main,
+                Some(Level::Warning),
+                RuleField::Leave,
+                "health.disk.recover_above",
+            ),
+            (
+                &main,
+                Some(Level::Critical),
+                RuleField::Enter,
+                "health.disk.critical.below",
+            ),
+            (&data(), None, RuleField::Path, "health.disks.data.path"),
+            (
+                &data(),
+                Some(Level::Critical),
+                RuleField::OnAlert,
+                "health.disks.data.critical.on_alert",
+            ),
+            (
+                &GaugeId::Memory,
+                Some(Level::Critical),
+                RuleField::Hold,
+                "health.memory.critical.hold",
+            ),
+            (&GaugeId::Swap, None, RuleField::Enter, "health.swap.above"),
+            (
+                &GaugeId::Swap,
+                Some(Level::Critical),
+                RuleField::Leave,
+                "health.swap.critical.recover_below",
+            ),
+        ];
+        for (gauge, level, field, key) in cases {
+            assert_eq!(health_rule(gauge, level, field), key);
+        }
+    }
+
+    #[test]
+    fn the_key_of_a_reaction_is_the_key_of_the_list_and_its_position() {
+        assert_eq!(
+            health_reaction(&GaugeId::Disk(DiskSlot::Main), Some(Level::Critical), 2),
+            "health.disk.critical.on_alert[2]"
+        );
+        assert_eq!(
+            health_reaction(&data(), None, 0),
+            "health.disks.data.on_alert[0]"
+        );
+    }
+
+    #[test]
+    fn the_key_of_a_table_and_the_words_of_the_names_agree_with_the_domain() {
+        assert_eq!(health_table(&data(), None), "health.disks.data");
+        assert_eq!(
+            health_table(&data(), Some(Level::Warning)),
+            "health.disks.data"
+        );
+        assert_eq!(
+            health_table(&GaugeId::Memory, Some(Level::Critical)),
+            format!("health.memory.{}", Level::Critical.name())
+        );
+        assert_eq!(health_disk_written("a:b"), "health.disks.a:b");
+        assert!(health_table(&data(), None).starts_with(HEALTH_DISKS));
+    }
 }

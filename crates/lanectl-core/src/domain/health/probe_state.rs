@@ -21,7 +21,7 @@
 //!   ends early does.
 //! - A holding time of zero reports the first failed read.
 
-use super::kind::GaugeKind;
+use super::gauge_id::GaugeId;
 use super::view::ProbeView;
 use crate::domain::time::{Span, Timestamp};
 use crate::domain::watch::WatchEvent;
@@ -50,7 +50,7 @@ impl ProbeState {
     #[must_use]
     pub fn assess(
         self,
-        kind: GaugeKind,
+        gauge: &GaugeId,
         read: bool,
         now: Timestamp,
         hold: Span,
@@ -60,24 +60,30 @@ impl ProbeState {
             (Self::Failing { .. }, true) => (Self::Readable, None),
             (Self::FailingReported { .. }, true) => (
                 Self::Readable,
-                Some(WatchEvent::ProbeBack { at: now, kind }),
+                Some(WatchEvent::ProbeBack {
+                    at: now,
+                    gauge: gauge.clone(),
+                }),
             ),
-            (Self::Readable, false) => Self::failing(now, kind, now, hold),
-            (Self::Failing { since }, false) => Self::failing(since, kind, now, hold),
+            (Self::Readable, false) => Self::failing(now, gauge, now, hold),
+            (Self::Failing { since }, false) => Self::failing(since, gauge, now, hold),
             (Self::FailingReported { since }, false) => (Self::FailingReported { since }, None),
         }
     }
 
     fn failing(
         since: Timestamp,
-        kind: GaugeKind,
+        gauge: &GaugeId,
         now: Timestamp,
         hold: Span,
     ) -> (Self, Option<WatchEvent>) {
         if now.since(since) >= hold {
             (
                 Self::FailingReported { since },
-                Some(WatchEvent::ProbeFailing { at: now, kind }),
+                Some(WatchEvent::ProbeFailing {
+                    at: now,
+                    gauge: gauge.clone(),
+                }),
             )
         } else {
             (Self::Failing { since }, None)
@@ -114,12 +120,12 @@ mod tests {
     use super::*;
     use crate::domain::testkit::{at, secs};
 
-    const KIND: GaugeKind = GaugeKind::MemoryAvailable;
+    const KIND: &GaugeId = &GaugeId::Memory;
 
     fn failing_event(now: i64) -> Option<WatchEvent> {
         Some(WatchEvent::ProbeFailing {
             at: at(now),
-            kind: KIND,
+            gauge: GaugeId::Memory,
         })
     }
 
@@ -172,7 +178,7 @@ mod tests {
                 ProbeState::Readable,
                 Some(WatchEvent::ProbeBack {
                     at: at(200),
-                    kind: KIND
+                    gauge: GaugeId::Memory
                 })
             )
         );

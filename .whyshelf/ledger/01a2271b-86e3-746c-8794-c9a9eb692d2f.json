@@ -1,0 +1,60 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "2fd483213fbea4dfaf3f43c23016411f0a08ccd6",
+      "hash": "sha256:a80e4ea5d85b3b15f85306a61b670d47ca3931573ce522d390002262409c8b35",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/settings_health_schedule.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "56e5091ab64aa7d4f6be07160976ec7064fe37d0",
+      "hash": "sha256:735e4efc3e21e4bee47a5426e676f4440e1346539dd6c00e2cf7974fa6b9fb89",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_health_schedule.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "04dd817b5c5fc12aa0df57b460571f3551634dd3",
+      "hash": "sha256:189357ada1e1c4e8dd4064b275760502bdf4f5e405edea47f76bd120e507cca3",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_health_schedule.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1795952445026,
+  "expires": null,
+  "frame": [
+    {
+      "address": "71d1d71a288d58ea3bb7c022586b9d8d47352ce7",
+      "hash": "sha256:0eb07f34c226a9f4da71bef0e5da4dadfd5ad5a714d2f201c200e6d0d137da23",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "17"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a225c4-c3a4-72d2-a9b2-12ce7ff89000"
+    }
+  ],
+  "id": "01a2271b-86e3-746c-8794-c9a9eb692d2f",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved again on 2026-11-29 after the change was checked: in usecase_health_schedule.rs and settings_health_schedule.rs the owner of a disk reaction is its alarm and the reactions are read from the first level of a watched value; what is asserted is unchanged.",
+  "revision": "00ec0d5b9fe893f1e22b08c4e415d207813542b3",
+  "seen": "sha256:4ed5414545fd332fce230e3448b242662e75a4fc92a2c23c03f2d4414dc55b81",
+  "seen_address": "c849ebb093ff341c28da512eebf24a0813e8c2d0",
+  "subject": "01a225c4-c3a4-72d2-a9b2-12cf1f18faf8",
+  "v": 1,
+  "verb": "approve"
+}

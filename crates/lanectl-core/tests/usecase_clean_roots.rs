@@ -32,7 +32,8 @@ use lanectl_core::domain::cleanup::{
 };
 use lanectl_core::domain::guard::{Command, Location, ProcessOwner, ProcessSeen};
 use lanectl_core::domain::health::{
-    Bytes, Conditioned, DiskReaction, Reaction, ReactionOrder, VolumeName,
+    Alarm, Bytes, Conditioned, DiskReaction, DiskSlot, GaugeId, Level, Reaction, ReactionOrder,
+    VolumeName,
 };
 use lanectl_core::domain::ids::{OwnerName, RecipeName, WorkspaceKey};
 use lanectl_core::domain::owner::ProcessIdentity;
@@ -80,6 +81,10 @@ fn everywhere(dry_run: bool) -> CleanRequest {
 /// The scope of a disk alert on `/`.
 fn volume_scope() -> CleanScope {
     let order = ReactionOrder::Disk {
+        alarm: Alarm {
+            gauge: GaugeId::Disk(DiskSlot::Main),
+            level: Level::Warning,
+        },
         volume: VolumeName::new("/").unwrap(),
         since: Timestamp::from_micros(0),
         reactions: vec![Conditioned::always(DiskReaction::Clean)],

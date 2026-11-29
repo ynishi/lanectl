@@ -1,0 +1,34 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1795952443590,
+  "expires": null,
+  "frame": [
+    {
+      "address": "aa67f8d57ec35ca354d02db6d7e3a7f738194baa",
+      "hash": "sha256:893a6bde77c06c93efc1a22fb51292ad1ad2d7384306dec617cc98a8b95205d3",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "17"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2271b-8063-77fe-a0b2-453b7e17888d"
+    }
+  ],
+  "id": "01a2271b-81cc-70a3-a12c-cf9fa82e56bb",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner approves the documents behind the critical level of a health rule and the added disks on 2026-11-29: the design passed an independent review, the step is implemented, its tests pass, and the built command was run by hand with a daemon of its own.",
+  "revision": "00ec0d5b9fe893f1e22b08c4e415d207813542b3",
+  "seen": "sha256:545563649fe1d55b5c3bba4fca85c3bec6ce39a87ffe990cbca0e082d6dc7ffb",
+  "seen_address": "c4873bd6d0331137c2b20f441c6ba716182e86ef",
+  "subject": "01a2271b-8063-77fe-a0b2-453cd890b92b",
+  "v": 1,
+  "verb": "approve"
+}

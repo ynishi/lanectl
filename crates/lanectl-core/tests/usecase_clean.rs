@@ -38,7 +38,8 @@ use lanectl_core::domain::cleanup::{
 };
 use lanectl_core::domain::guard::{Command, GuardMode, Location, ProcessOwner, ProcessSeen};
 use lanectl_core::domain::health::{
-    Bytes, Conditioned, DiskReaction, GaugeKind, Reaction, ReactionOrder, ReactionOwner, VolumeName,
+    Alarm, Bytes, Conditioned, DiskReaction, DiskSlot, GaugeId, Level, Reaction, ReactionOrder,
+    ReactionOwner, VolumeName,
 };
 use lanectl_core::domain::ids::{OwnerName, RecipeName, ResourceClass, WorkspaceKey};
 use lanectl_core::domain::job::Signal;
@@ -86,9 +87,18 @@ fn everywhere(dry_run: bool) -> CleanRequest {
     }
 }
 
+/// The alarm of the disk of `[health.disk]`, at its first level.
+fn disk_alarm() -> Alarm {
+    Alarm {
+        gauge: GaugeId::Disk(DiskSlot::Main),
+        level: Level::Warning,
+    }
+}
+
 /// The scope of a disk alert on `/`: the only way to make one.
 fn volume_scope() -> CleanScope {
     let order = ReactionOrder::Disk {
+        alarm: disk_alarm(),
         volume: VolumeName::new("/").unwrap(),
         since: lanectl_core::domain::time::Timestamp::from_micros(0),
         reactions: vec![Conditioned::always(DiskReaction::Clean)],
@@ -978,6 +988,7 @@ async fn alerting(mode: CleanMode) -> Harness {
             recover_above: Some(Bytes::new(12 * GIB)),
             hold: Some(secs(0)),
             on_alert: Some(vec![Conditioned::always(DiskReaction::Clean)]),
+            critical: None,
         });
     }));
     ran_in(&h, A, 4001).await;
@@ -1054,7 +1065,7 @@ async fn a_stop_while_a_cleaning_runs_gives_it_up_after_the_grace_and_leaves_its
     assert!(
         events.contains(&WatchEvent::ReactionAbandoned {
             at: h.clock.now(),
-            owner: ReactionOwner::Gauge(GaugeKind::DiskFree)
+            owner: ReactionOwner::Gauge(disk_alarm())
         }),
         "{events:?}"
     );

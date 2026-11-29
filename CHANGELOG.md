@@ -46,6 +46,18 @@ and this project adheres to
   cancelled and waited for, and `reaction_timed_out` is recorded. `status`,
   `log` and `config show` show schedules; the events of a schedule are named
   `schedule:<name>`.
+- Two levels for a health rule, and more than one disk: `[health.disk.critical]`
+  (and the same under `memory` and `swap`) is a second level with limits past
+  the rule's own, a `hold` that is the rule's unless written, and an `on_alert`
+  of its own. While the critical level alerts, the first says and runs nothing,
+  and when the critical level ends in the band of the first, that alerts at once
+  if its `hold` has passed. A disk is added with `[health.disks.<name>]` (the
+  fields of `[health.disk]`, a `path` no other disk has) and is watched as
+  `disk:<name>`. `status` shows one line for each, with the level
+  (`disk /: critical since …`) and, in `--json`, a `name` for an added disk and
+  a `level` for a critical one; `log` says `disk critical` and `disk:data`. A
+  critical limit that is not past the rule's own is refused naming its key. A
+  file with neither reads and behaves as before.
 - `lanectl clean`: removes the build output of workspaces nobody uses, holding
   each workspace in the queue while it works. It only lists what it would
   remove until `cleanup.mode = "on"`.

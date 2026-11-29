@@ -5,8 +5,9 @@
 use lanectl::app::settings::ConfigValue;
 use lanectl::app::{ConfigLine, LogReport, ScheduleStatus, ScheduleView};
 use lanectl::domain::health::{
-    Conditioned, DiskReaction, GaugeKind, Limit, ReactionOwner, ReactionTerms, ReactionWhat,
-    Schedule, ScheduleName, ScheduledReaction, SkipKind, SkipReason, Waiting, When,
+    Alarm, Conditioned, DiskReaction, DiskSlot, GaugeId, Level, Limit, ReactionOwner,
+    ReactionTerms, ReactionWhat, Schedule, ScheduleName, ScheduledReaction, SkipKind, SkipReason,
+    Waiting, When,
 };
 use lanectl::domain::history::LogLine;
 use lanectl::domain::job::{ChildExit, CommandLine, RunOutcome};
@@ -148,7 +149,10 @@ fn watch(event: WatchEvent) -> LogLine {
 #[test]
 fn log_says_whose_order_each_reaction_event_is_and_what_was_stopped() {
     let free = ReactionOwner::Schedule(name("free-disk"));
-    let disk = ReactionOwner::Gauge(GaugeKind::DiskFree);
+    let disk = ReactionOwner::Gauge(Alarm {
+        gauge: GaugeId::Disk(DiskSlot::Main),
+        level: Level::Warning,
+    });
     let report = LogReport {
         lines: vec![
             watch(WatchEvent::ReactionRan {

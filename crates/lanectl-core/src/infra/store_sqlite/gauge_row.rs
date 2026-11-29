@@ -1,62 +1,72 @@
-//! What is kept of a watched resource as a row of `gauge_states`, and back.
+//! What is kept of a watched thing as a row of `gauge_states` and a row of
+//! `gauge_levels` for each of its levels that is short, and back.
 //!
 //! ```text
-//!   write: GaugeRecord ──GaugeRow::from_record──> GaugeRow ──params──> INSERT OR REPLACE
-//!   read:  SELECT ──GaugeRow::from_row──> GaugeRow ──into_record──> GaugeRecord
+//!   write: GaugeRecord ──GaugeRow::from_record──> (GaugeRow, [LevelRow]) ──params──> INSERT OR REPLACE + DELETE + INSERT
+//!   read:  SELECT ──GaugeRow::from_row, LevelRow::from_row──> GaugeRow + its LevelRows ──into_record──> GaugeRecord
 //!
-//!   state       since        notified_at     probe              probe_since
-//!   normal      NULL         NULL            readable           NULL
-//!   pending     began        NULL            failing            began
-//!   alerting    began        last alert      failing_reported   began
+//!   gauge_states   gauge            probe              probe_since    read_at                   subject
+//!                  GaugeId::name()  readable           NULL           NULL until a read worked  disk: the path, else NULL
+//!                                   failing            began
+//!                                   failing_reported   began
 //!
-//!   kind    subject          read_at
-//!   disk    the path         NULL until a read worked
-//!   memory  NULL             NULL until a read worked
-//!   swap    NULL             NULL until a read worked
+//!   gauge_levels   gauge   level        state       since   notified_at       a level with no row is normal
+//!                          Level::name  pending     began   NULL
+//!                                       alerting    began   last alert
 //! ```
 //!
 //! # Invariants
 //!
-//! - One row per resource, replaced as its state changes.
-//! - A column that the state does not own is NULL, and one it owns is not: a
-//!   row that breaks this is [`RowError::Shape`], never read as a guess. The
-//!   subject is owned by the disk alone, and a state that is short was read,
-//!   so it has a `read_at`.
-//! - The tags are written once, as constants here (the kinds are
-//!   [`GaugeKind::name`]). The `CHECK`s of the migration are SQL and cannot
-//!   share the constants; a test writes a record of every kind, state and
-//!   probe state and compares what the table holds with [`written_tags`], so
-//!   the two cannot drift apart.
+//! - One row per thing in `gauge_states`, replaced as its state changes, and
+//!   one row per level of it that is not normal in `gauge_levels`, which is
+//!   deleted and written again with it, in the same transaction. A level row
+//!   is read only with its gauge row: one without is [`RowError::Shape`], and
+//!   so is every row that breaks what its state owns (a column that the state
+//!   does not own is NULL, and one it owns is not), never read as a guess.
+//! - Every combination of the states of the two levels may be stored and read
+//!   back, so no check refuses a pair ([`LadderState`] holds them all). A
+//!   level that is short was read, so it has a `read_at`.
+//! - The subject is the disk's alone ([`Subject::from_stored`] says so for a
+//!   name and a path).
+//! - The names of the things are [`GaugeId::name`] and the names of the levels
+//!   are [`Level::name`]; the tags of the states and of the probe states are
+//!   constants here. The `CHECK`s of the migration are SQL and cannot share
+//!   them; a test writes a record of every level, state and probe state and
+//!   compares what the tables hold with [`written_tags`], so the two cannot
+//!   drift apart. The name of a gauge has no `CHECK`, because the set of names
+//!   is open; a name no [`GaugeId`] has is refused when it is read.
 
 use rusqlite::Row;
 
 use super::codes::{RowError, Tag, time, timestamp};
-use crate::domain::health::{GaugeKind, GaugeRecord, GaugeState, ProbeState, Subject};
-use crate::domain::time::Timestamp;
+use crate::domain::health::{
+    GaugeId, GaugeRecord, GaugeState, LadderState, Level, ProbeState, Subject,
+};
 
 /// The columns of `gauge_states` that [`GaugeRow`] holds, in order.
-pub(super) const COLUMNS: &str =
-    "kind, state, since, notified_at, probe, probe_since, read_at, subject";
+pub(super) const GAUGE_COLUMNS: &str = "gauge, probe, probe_since, read_at, subject";
 
-const NORMAL: &str = "normal";
+/// The columns of `gauge_levels` that [`LevelRow`] holds, in order.
+pub(super) const LEVEL_COLUMNS: &str = "gauge, level, state, since, notified_at";
+
 const PENDING: &str = "pending";
 const ALERTING: &str = "alerting";
 const READABLE: &str = "readable";
 const FAILING: &str = "failing";
 const FAILING_REPORTED: &str = "failing_reported";
 
-tags!(GaugeKind {
-    GaugeKind::DiskFree => GaugeKind::DiskFree.name(),
-    GaugeKind::MemoryAvailable => GaugeKind::MemoryAvailable.name(),
-    GaugeKind::SwapUsed => GaugeKind::SwapUsed.name(),
+tags!(Level {
+    Level::Warning => Level::Warning.name(),
+    Level::Critical => Level::Critical.name(),
 });
 
-/// Every tag the row writer can produce, in the three tag columns.
+/// Every tag the row writers can produce, in the three tag columns that have a
+/// `CHECK`: the level, the state of a level and the probe state.
 #[cfg(test)]
 pub(super) fn written_tags() -> (Vec<&'static str>, Vec<&'static str>, Vec<&'static str>) {
     (
-        GaugeKind::ALL.iter().map(|kind| kind.tag()).collect(),
-        vec![NORMAL, PENDING, ALERTING],
+        Level::ALL.iter().map(|level| level.name()).collect(),
+        vec![PENDING, ALERTING],
         vec![READABLE, FAILING, FAILING_REPORTED],
     )
 }
@@ -64,121 +74,154 @@ pub(super) fn written_tags() -> (Vec<&'static str>, Vec<&'static str>, Vec<&'sta
 /// One row of `gauge_states`, as the columns hold it.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct GaugeRow {
-    pub(super) kind: String,
-    pub(super) state: String,
-    pub(super) since: Option<i64>,
-    pub(super) notified_at: Option<i64>,
+    pub(super) gauge: String,
     pub(super) probe: String,
     pub(super) probe_since: Option<i64>,
     pub(super) read_at: Option<i64>,
     pub(super) subject: Option<String>,
 }
 
-impl GaugeRow {
-    /// The row a record is stored as.
-    pub(super) fn from_record(record: &GaugeRecord) -> Self {
-        let (state, since, notified_at) = match record.gauge {
-            GaugeState::Normal => (NORMAL, None, None),
-            GaugeState::Pending { since } => (PENDING, Some(time(since)), None),
+/// One row of `gauge_levels`, as the columns hold it.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct LevelRow {
+    pub(super) gauge: String,
+    pub(super) level: String,
+    pub(super) state: String,
+    pub(super) since: i64,
+    pub(super) notified_at: Option<i64>,
+}
+
+impl LevelRow {
+    /// The row of one level of `gauge`: none for a level that is normal.
+    fn of(gauge: &str, level: Level, state: GaugeState) -> Option<Self> {
+        let (state, since, notified_at) = match state {
+            GaugeState::Normal => return None,
+            GaugeState::Pending { since } => (PENDING, time(since), None),
             GaugeState::Alerting { since, notified_at } => {
-                (ALERTING, Some(time(since)), Some(time(notified_at)))
+                (ALERTING, time(since), Some(time(notified_at)))
             }
         };
+        Some(Self {
+            gauge: gauge.to_owned(),
+            level: level.tag().to_owned(),
+            state: state.to_owned(),
+            since,
+            notified_at,
+        })
+    }
+
+    /// Reads the row selected with [`LEVEL_COLUMNS`].
+    pub(super) fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            gauge: row.get(0)?,
+            level: row.get(1)?,
+            state: row.get(2)?,
+            since: row.get(3)?,
+            notified_at: row.get(4)?,
+        })
+    }
+
+    /// The level and its state this row holds.
+    fn into_state(self) -> Result<(Level, GaugeState), RowError> {
+        let level = Level::from_tag("level", &self.level)?;
+        let since = timestamp(self.since);
+        let notified_at = self.notified_at.map(timestamp);
+        let state = match (self.state.as_str(), notified_at) {
+            (PENDING, None) => GaugeState::Pending { since },
+            (PENDING, Some(_)) => {
+                return Err(RowError::Shape {
+                    column: "notified_at",
+                    state: self.state.clone(),
+                });
+            }
+            (ALERTING, Some(notified_at)) => GaugeState::Alerting { since, notified_at },
+            (ALERTING, None) => {
+                return Err(RowError::Shape {
+                    column: "notified_at",
+                    state: self.state.clone(),
+                });
+            }
+            (other, _) => {
+                return Err(RowError::Tag {
+                    column: "state",
+                    value: other.to_owned(),
+                });
+            }
+        };
+        Ok((level, state))
+    }
+}
+
+impl GaugeRow {
+    /// The rows a record is stored as: the row of the thing, and a row for
+    /// each of its levels that is not normal.
+    pub(super) fn from_record(record: &GaugeRecord) -> (Self, Vec<LevelRow>) {
         let (probe, probe_since) = match record.probe {
             ProbeState::Readable => (READABLE, None),
             ProbeState::Failing { since } => (FAILING, Some(time(since))),
             ProbeState::FailingReported { since } => (FAILING_REPORTED, Some(time(since))),
         };
         let subject = match &record.subject {
-            Subject::Disk { path } => Some(path.clone()),
+            Subject::Disk { path, .. } => Some(path.clone()),
             Subject::Memory | Subject::Swap => None,
         };
-        Self {
-            kind: record.kind().tag().to_owned(),
-            state: state.to_owned(),
-            since,
-            notified_at,
+        let gauge = record.id().name();
+        let levels = record
+            .ladder
+            .steps()
+            .into_iter()
+            .filter_map(|(level, state)| LevelRow::of(&gauge, level, state))
+            .collect();
+        let row = Self {
+            gauge,
             probe: probe.to_owned(),
             probe_since,
             read_at: record.read_at.map(time),
             subject,
-        }
+        };
+        (row, levels)
     }
 
-    /// Reads the row selected with [`COLUMNS`].
+    /// Reads the row selected with [`GAUGE_COLUMNS`].
     pub(super) fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
         Ok(Self {
-            kind: row.get(0)?,
-            state: row.get(1)?,
-            since: row.get(2)?,
-            notified_at: row.get(3)?,
-            probe: row.get(4)?,
-            probe_since: row.get(5)?,
-            read_at: row.get(6)?,
-            subject: row.get(7)?,
+            gauge: row.get(0)?,
+            probe: row.get(1)?,
+            probe_since: row.get(2)?,
+            read_at: row.get(3)?,
+            subject: row.get(4)?,
         })
     }
 
-    /// The record this row holds.
-    pub(super) fn into_record(self) -> Result<GaugeRecord, RowError> {
-        let kind = GaugeKind::from_tag("kind", &self.kind)?;
-        let gauge = self.gauge_state()?;
+    /// The record this row holds, with the rows of its levels.
+    pub(super) fn into_record(self, levels: Vec<LevelRow>) -> Result<GaugeRecord, RowError> {
+        let id = GaugeId::from_name(&self.gauge).map_err(|_| RowError::Tag {
+            column: "gauge",
+            value: self.gauge.clone(),
+        })?;
         let probe = self.probe_state()?;
         let read_at = self.read_at.map(timestamp);
-        if read_at.is_none() && gauge != GaugeState::Normal {
+        let mut ladder = LadderState::normal();
+        for row in levels {
+            let (level, state) = row.into_state()?;
+            ladder = ladder.with(level, state);
+        }
+        if read_at.is_none() && ladder != LadderState::normal() {
             return Err(RowError::Shape {
                 column: "read_at",
-                state: self.state,
+                state: self.gauge,
             });
         }
-        let subject = self.subject(kind)?;
+        let subject = Subject::from_stored(id, self.subject).map_err(|_| RowError::Shape {
+            column: "subject",
+            state: self.gauge.clone(),
+        })?;
         Ok(GaugeRecord {
             subject,
-            gauge,
+            ladder,
             probe,
             read_at,
         })
-    }
-
-    /// What the row was judged for: the disk's path, and nothing for the others.
-    fn subject(&self, kind: GaugeKind) -> Result<Subject, RowError> {
-        let shape = || RowError::Shape {
-            column: "subject",
-            state: self.kind.clone(),
-        };
-        match (kind, &self.subject) {
-            (GaugeKind::DiskFree, Some(path)) => Ok(Subject::Disk { path: path.clone() }),
-            (GaugeKind::MemoryAvailable, None) => Ok(Subject::Memory),
-            (GaugeKind::SwapUsed, None) => Ok(Subject::Swap),
-            (GaugeKind::DiskFree, None)
-            | (GaugeKind::MemoryAvailable | GaugeKind::SwapUsed, Some(_)) => Err(shape()),
-        }
-    }
-
-    fn gauge_state(&self) -> Result<GaugeState, RowError> {
-        let shape = |column: &'static str| RowError::Shape {
-            column,
-            state: self.state.clone(),
-        };
-        let since = self.since.map(timestamp);
-        let notified_at = self.notified_at.map(timestamp);
-        match self.state.as_str() {
-            NORMAL => match (since, notified_at) {
-                (None, None) => Ok(GaugeState::Normal),
-                (Some(_), _) => Err(shape("since")),
-                (None, Some(_)) => Err(shape("notified_at")),
-            },
-            PENDING => match (since, notified_at) {
-                (Some(since), None) => Ok(GaugeState::Pending { since }),
-                (None, _) => Err(shape("since")),
-                (Some(_), Some(_)) => Err(shape("notified_at")),
-            },
-            ALERTING => both(since, notified_at, shape),
-            other => Err(RowError::Tag {
-                column: "state",
-                value: other.to_owned(),
-            }),
-        }
     }
 
     fn probe_state(&self) -> Result<ProbeState, RowError> {
@@ -199,15 +242,4 @@ impl GaugeRow {
             }),
         }
     }
-}
-
-/// An alerting state needs both its times.
-fn both(
-    since: Option<Timestamp>,
-    notified_at: Option<Timestamp>,
-    shape: impl Fn(&'static str) -> RowError,
-) -> Result<GaugeState, RowError> {
-    let since = since.ok_or_else(|| shape("since"))?;
-    let notified_at = notified_at.ok_or_else(|| shape("notified_at"))?;
-    Ok(GaugeState::Alerting { since, notified_at })
 }

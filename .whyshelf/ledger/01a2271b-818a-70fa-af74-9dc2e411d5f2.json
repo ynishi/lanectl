@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1795952443590,
+  "expires": null,
+  "frame": [],
+  "id": "01a2271b-818a-70fa-af74-9dc2e411d5f2",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner approves the documents behind the critical level of a health rule and the added disks on 2026-11-29: the design passed an independent review, the step is implemented, its tests pass, and the built command was run by hand with a daemon of its own.",
+  "revision": "00ec0d5b9fe893f1e22b08c4e415d207813542b3",
+  "seen": "sha256:893a6bde77c06c93efc1a22fb51292ad1ad2d7384306dec617cc98a8b95205d3",
+  "seen_address": "aa67f8d57ec35ca354d02db6d7e3a7f738194baa",
+  "subject": "01a2271b-8063-77fe-a0b2-453b7e17888d",
+  "v": 1,
+  "verb": "approve"
+}

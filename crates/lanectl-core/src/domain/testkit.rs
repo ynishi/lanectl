@@ -36,6 +36,14 @@ pub(in crate::domain) fn at(secs: i64) -> Timestamp {
     Timestamp::from_micros(secs * 1_000_000)
 }
 
+/// The alarm of the disk of `[health.disk]`, at its first level.
+pub(in crate::domain) fn disk_alarm() -> super::health::Alarm {
+    super::health::Alarm {
+        gauge: super::health::GaugeId::Disk(super::health::DiskSlot::Main),
+        level: super::health::Level::FIRST,
+    }
+}
+
 pub(in crate::domain) fn secs(n: u64) -> Span {
     Span::from_secs(n)
 }

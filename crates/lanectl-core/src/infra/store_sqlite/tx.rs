@@ -15,7 +15,7 @@
 //!   put_sighting / live_sightings / recent_sightings / latest_sighting_of / delete_sighting ──mapper──> sightings
 //!   put_lease_load / lease_load / lease_loads ──mapper──> lease_loads
 //!   forget_cleared_sightings_beyond / forget_loads_of_inactive_leases ──DELETE──> sightings, lease_loads
-//!   put_gauge_state / gauge_states / delete_gauge_state ──mapper──> gauge_states (one row per resource)
+//!   put_gauge_state / gauge_states / delete_gauge_state ──mapper──> gauge_states (one row per thing watched) and gauge_levels (one per level that is short), together
 //!   put_keep / keeps / delete_keep ──mapper──> keeps (one row per declaration; one per path and owner)
 //!   put_reaction_run / reaction_run / reaction_runs ──mapper──> reaction_runs (one row per reaction)
 //!   put_schedule / schedules ──mapper──> schedules (one row per schedule; the first sighting stays)
@@ -32,14 +32,16 @@
 //! - No state tag of a sighting is typed here: every condition on it comes from
 //!   `sighting_row` (see its invariants).
 
+use std::collections::BTreeMap;
+
 use rusqlite::types::Value;
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Params};
 
 use super::beat_row::{self, BeatRow};
 use super::cleaning_row::{self, CleaningRow};
-use super::codes::{self, RowError, Tag};
+use super::codes::{self, RowError};
 use super::event_row::{self, EventRow};
-use super::gauge_row::{self, GaugeRow};
+use super::gauge_row::{self, GaugeRow, LevelRow};
 use super::job_row::{self, JobRow};
 use super::keep_row::{self, KeepRow};
 use super::lease_row::{self, LeaseRow};
@@ -52,7 +54,7 @@ use crate::app::ports::{SourceError, StoreError, StoreTx};
 use crate::domain::cleanup::{DeclaredKeep, WorkspaceUse};
 use crate::domain::event::Event;
 use crate::domain::guard::{LeaseLoad, Sighting, Standing};
-use crate::domain::health::{GaugeKind, GaugeRecord, ReactionKey, ReactionRecord, ScheduleName};
+use crate::domain::health::{GaugeId, GaugeRecord, ReactionKey, ReactionRecord, ScheduleName};
 use crate::domain::history::{JobFilter, LogFilter, RecordLimit};
 use crate::domain::ids::{JobId, KeepId, LeaseId, OwnerName, WorkspaceKey};
 use crate::domain::job::Job;
@@ -713,50 +715,94 @@ impl StoreTx for SqliteTx<'_> {
     }
 
     fn gauge_states(&self) -> Result<Vec<GaugeRecord>, StoreError> {
-        let sql = format!("SELECT {} FROM gauge_states", gauge_row::COLUMNS);
+        let sql = format!("SELECT {} FROM gauge_states", gauge_row::GAUGE_COLUMNS);
         let mut statement = self.conn.prepare(&sql).map_err(query)?;
-        let rows = statement
+        let gauges = statement
             .query_map([], GaugeRow::from_row)
             .map_err(query)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(query)?;
-        let mut records = rows
-            .into_iter()
-            .map(|row| row.into_record().map_err(corrupt))
-            .collect::<Result<Vec<_>, _>>()?;
-        // The order of the kinds is the domain's, not the table's.
-        records.sort_by_key(GaugeRecord::kind);
+        let sql = format!("SELECT {} FROM gauge_levels", gauge_row::LEVEL_COLUMNS);
+        let mut statement = self.conn.prepare(&sql).map_err(query)?;
+        let levels = statement
+            .query_map([], LevelRow::from_row)
+            .map_err(query)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(query)?;
+        let mut levels_of: BTreeMap<String, Vec<LevelRow>> = BTreeMap::new();
+        for row in levels {
+            levels_of.entry(row.gauge.clone()).or_default().push(row);
+        }
+        let mut records = Vec::with_capacity(gauges.len());
+        for row in gauges {
+            // A gauge with no level row has every level normal.
+            let own = levels_of.remove(&row.gauge).unwrap_or_default();
+            records.push(row.into_record(own).map_err(corrupt)?);
+        }
+        // A level row is read with its gauge row; one left over has none.
+        if let Some(gauge) = levels_of.into_keys().next() {
+            return Err(corrupt(RowError::Shape {
+                column: "gauge",
+                state: gauge,
+            }));
+        }
+        // The order is the domain's, not the table's: the kinds in their
+        // order, and by name inside a kind.
+        records.sort_by_key(GaugeRecord::id);
         Ok(records)
     }
 
     fn put_gauge_state(&mut self, record: &GaugeRecord) -> Result<(), StoreError> {
-        let r = GaugeRow::from_record(record);
+        let (gauge, levels) = GaugeRow::from_record(record);
         let sql = format!(
-            "INSERT OR REPLACE INTO gauge_states ({}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            gauge_row::COLUMNS
+            "INSERT OR REPLACE INTO gauge_states ({}) VALUES (?1, ?2, ?3, ?4, ?5)",
+            gauge_row::GAUGE_COLUMNS
         );
         let mut statement = self.conn.prepare(&sql).map_err(query)?;
         statement
             .execute(rusqlite::params![
-                r.kind,
-                r.state,
-                r.since,
-                r.notified_at,
-                r.probe,
-                r.probe_since,
-                r.read_at,
-                r.subject,
+                gauge.gauge,
+                gauge.probe,
+                gauge.probe_since,
+                gauge.read_at,
+                gauge.subject,
             ])
             .map_err(query)?;
+        // The levels are replaced with the row: those that are normal now have
+        // no row.
+        let mut statement = self
+            .conn
+            .prepare("DELETE FROM gauge_levels WHERE gauge = ?1")
+            .map_err(query)?;
+        statement.execute([&gauge.gauge]).map_err(query)?;
+        let sql = format!(
+            "INSERT INTO gauge_levels ({}) VALUES (?1, ?2, ?3, ?4, ?5)",
+            gauge_row::LEVEL_COLUMNS
+        );
+        let mut statement = self.conn.prepare(&sql).map_err(query)?;
+        for level in levels {
+            statement
+                .execute(rusqlite::params![
+                    level.gauge,
+                    level.level,
+                    level.state,
+                    level.since,
+                    level.notified_at,
+                ])
+                .map_err(query)?;
+        }
         Ok(())
     }
 
-    fn delete_gauge_state(&mut self, kind: GaugeKind) -> Result<(), StoreError> {
-        let mut statement = self
-            .conn
-            .prepare("DELETE FROM gauge_states WHERE kind = ?1")
-            .map_err(query)?;
-        statement.execute([kind.tag()]).map_err(query)?;
+    fn delete_gauge_state(&mut self, gauge: &GaugeId) -> Result<(), StoreError> {
+        let name = gauge.name();
+        for table in ["gauge_levels", "gauge_states"] {
+            let mut statement = self
+                .conn
+                .prepare(&format!("DELETE FROM {table} WHERE gauge = ?1"))
+                .map_err(query)?;
+            statement.execute([&name]).map_err(query)?;
+        }
         Ok(())
     }
 

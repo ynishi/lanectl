@@ -54,7 +54,7 @@ use std::collections::HashMap;
 
 use super::cleanup::{KeepPath, Kept, PlaceDir, Removed, SweepSkip, ToolEnd, ToolProgram};
 use super::guard::{Origin, Place, SightingEnd, StopKind};
-use super::health::{GaugeKind, ReactionOwner, ReactionWhat, Reading, SkipReason};
+use super::health::{Alarm, GaugeId, ReactionOwner, ReactionWhat, Reading, SkipReason};
 use super::ids::{OwnerName, RecipeName, SweepName, WorkspaceKey};
 use super::job::{CommandLine, RunOutcome};
 use super::owner::{Evidence, Owner, OwnerObservation, OwnerState, ProcessIdentity};
@@ -148,8 +148,8 @@ pub enum WatchEvent {
     GaugeAlert {
         /// When the reading was taken.
         at: Timestamp,
-        /// Which resource.
-        kind: GaugeKind,
+        /// Which resource, and which level of its rule.
+        alarm: Alarm,
         /// What was read.
         reading: Reading,
         /// Whether this repeats an alert already recorded for the same
@@ -160,8 +160,8 @@ pub enum WatchEvent {
     GaugeRecovered {
         /// When the reading was taken.
         at: Timestamp,
-        /// Which resource.
-        kind: GaugeKind,
+        /// Which resource, and which level of its rule.
+        alarm: Alarm,
         /// What was read.
         reading: Reading,
     },
@@ -170,14 +170,14 @@ pub enum WatchEvent {
         /// When the failing was reported.
         at: Timestamp,
         /// Which resource.
-        kind: GaugeKind,
+        gauge: GaugeId,
     },
     /// A resource whose failing was reported could be read again.
     ProbeBack {
         /// When it was read.
         at: Timestamp,
         /// Which resource.
-        kind: GaugeKind,
+        gauge: GaugeId,
     },
     /// A command an alert or a schedule asked for was run.
     ReactionRan {
@@ -511,9 +511,20 @@ impl DaemonBeat {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::health::Bytes;
+    use crate::domain::health::{Bytes, DiskSlot, Level};
     use crate::domain::job::ChildExit;
     use crate::domain::testkit::{at, name, pid};
+
+    fn warning(gauge: GaugeId) -> Alarm {
+        Alarm {
+            gauge,
+            level: Level::Warning,
+        }
+    }
+
+    fn disk_owner() -> ReactionOwner {
+        ReactionOwner::Gauge(warning(GaugeId::Disk(DiskSlot::Main)))
+    }
 
     fn beat() -> DaemonBeat {
         DaemonBeat::start(name("lanectl-daemon"), pid(7, 10), at(100))
@@ -547,37 +558,37 @@ mod tests {
         let events = [
             WatchEvent::GaugeAlert {
                 at: at(5),
-                kind: GaugeKind::MemoryAvailable,
+                alarm: warning(GaugeId::Memory),
                 reading: reading.clone(),
                 repeat: false,
             },
             WatchEvent::GaugeRecovered {
                 at: at(6),
-                kind: GaugeKind::MemoryAvailable,
+                alarm: warning(GaugeId::Memory),
                 reading,
             },
             WatchEvent::ProbeFailing {
                 at: at(7),
-                kind: GaugeKind::SwapUsed,
+                gauge: GaugeId::Swap,
             },
             WatchEvent::ProbeBack {
                 at: at(8),
-                kind: GaugeKind::SwapUsed,
+                gauge: GaugeId::Swap,
             },
             WatchEvent::ReactionRan {
                 at: at(9),
-                owner: ReactionOwner::Gauge(GaugeKind::DiskFree),
+                owner: disk_owner(),
                 command: CommandLine::new("true", Vec::new()),
                 outcome: RunOutcome::Completed(ChildExit::Exited(0)),
             },
             WatchEvent::ReactionSkipped {
                 at: at(10),
-                owner: ReactionOwner::Gauge(GaugeKind::DiskFree),
+                owner: disk_owner(),
                 reason: SkipReason::Busy,
             },
             WatchEvent::ReactionAbandoned {
                 at: at(11),
-                owner: ReactionOwner::Gauge(GaugeKind::DiskFree),
+                owner: disk_owner(),
             },
             WatchEvent::ArtifactsPurged {
                 at: at(12),
@@ -647,7 +658,7 @@ mod tests {
         };
         let timed_out = WatchEvent::ReactionTimedOut {
             at: at(22),
-            owner: ReactionOwner::Gauge(GaugeKind::DiskFree),
+            owner: disk_owner(),
             what: ReactionWhat::Clean,
         };
         assert_eq!(timed_out.at(), at(22));

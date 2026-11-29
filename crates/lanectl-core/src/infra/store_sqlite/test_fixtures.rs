@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 use super::{StoreDriver, StoreHandle, event_row, open};
 use crate::domain::event::{Event, JobWaiting};
+use crate::domain::health::{Alarm, DiskSlot, GaugeId, Level, ReactionOwner};
 use crate::domain::ids::{JobId, LaneName, LeaseId, OwnerName, ResourceClass, WorkspaceKey};
 use crate::domain::job::{
     CancelReason, ChildExit, CommandLine, Job, JobEnd, JobSpec, Priority, RunOutcome, Signal,
@@ -22,6 +23,24 @@ use crate::domain::time::{Span, Timestamp};
 
 pub(super) fn at(secs: i64) -> Timestamp {
     Timestamp::from_micros(secs * 1_000_000 + 123)
+}
+
+/// The alarm of the first level of `gauge`.
+pub(super) fn first(gauge: GaugeId) -> Alarm {
+    Alarm {
+        gauge,
+        level: Level::FIRST,
+    }
+}
+
+/// The owner of the orders of the first level of `gauge`.
+pub(super) fn owner_of(gauge: GaugeId) -> ReactionOwner {
+    ReactionOwner::Gauge(first(gauge))
+}
+
+/// The disk of `[health.disk]`.
+pub(super) fn main_disk() -> GaugeId {
+    GaugeId::Disk(DiskSlot::Main)
 }
 
 pub(super) fn job_id(n: u128) -> JobId {

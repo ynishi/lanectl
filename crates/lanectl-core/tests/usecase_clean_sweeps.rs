@@ -40,7 +40,8 @@ use lanectl_core::domain::cleanup::{
     ToolProgram, VolumeAnswer, WorkspaceGroup,
 };
 use lanectl_core::domain::health::{
-    Bytes, Conditioned, DiskReaction, Reaction, ReactionOrder, VolumeName,
+    Alarm, Bytes, Conditioned, DiskReaction, DiskSlot, GaugeId, Level, Reaction, ReactionOrder,
+    VolumeName,
 };
 use lanectl_core::domain::ids::{OwnerName, RecipeName, SweepName, WorkspaceKey};
 use lanectl_core::domain::job::SpawnFailure;
@@ -104,6 +105,10 @@ fn request(cancel: CleanCancel) -> CleanRequest {
 /// The scope of a disk alert on `/`: the only way to make one.
 fn volume_scope() -> CleanScope {
     let order = ReactionOrder::Disk {
+        alarm: Alarm {
+            gauge: GaugeId::Disk(DiskSlot::Main),
+            level: Level::Warning,
+        },
         volume: VolumeName::new("/").unwrap(),
         since: lanectl_core::domain::time::Timestamp::from_micros(0),
         reactions: vec![Conditioned::always(DiskReaction::Clean)],
@@ -1112,6 +1117,7 @@ async fn a_disk_alerts_cleaning_runs_the_sweep_over_the_volume_that_ran_short() 
             recover_above: Some(Bytes::new(12 * GIB)),
             hold: Some(secs(0)),
             on_alert: Some(vec![Conditioned::always(DiskReaction::Clean)]),
+            critical: None,
         });
     });
     ran_in(&h, A, 4001).await;

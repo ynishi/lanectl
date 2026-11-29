@@ -2,16 +2,17 @@
 //! carries and the order one alert turns them into.
 //!
 //! ```text
-//!   GaugeRule::Disk   { reactions: Vec<Conditioned<DiskReaction>> }  ─┐
-//!   GaugeRule::Memory { commands:  Vec<Conditioned<CommandLine>>  }  ─┼─ GaugeState::assess ──> ReactionOrder
-//!   GaugeRule::Swap   { commands:  Vec<Conditioned<CommandLine>>  }  ─┘     (one per alert, first or repeated)
+//!   StepRef of a Watched::Disk   (Reactions::Disk(&[Conditioned<DiskReaction>]))   ─┐
+//!   StepRef of a Watched::Memory (Reactions::Commands(&[Conditioned<CommandLine>])) ─┼─ GaugeState::assess ──> ReactionOrder
+//!   StepRef of a Watched::Swap   (Reactions::Commands(&[Conditioned<CommandLine>])) ─┘     (one per alert, first or repeated)
 //!   Schedule { run: Vec<ScheduledReaction> } ── Schedule::order ──> ReactionOrder::Scheduled(ScheduledOrder)
 //!
-//!   ReactionOrder::Disk      { volume, since, reactions }   the volume comes from the reading that alerted
-//!   ReactionOrder::Other     { kind, since, commands }      `since` is when the shortage began
-//!   ReactionOrder::Scheduled (ScheduledOrder)               `since` is when the schedule fell due
+//!   ReactionOrder::Disk      { alarm, volume, since, reactions }   the volume comes from the reading that alerted
+//!   ReactionOrder::Other     { alarm, since, commands }            `since` is when the shortage began
+//!   ReactionOrder::Scheduled (ScheduledOrder)                      `since` is when the schedule fell due
+//!   (an `alarm` is the gauge and the level whose alert it is)
 //!
-//!   ReactionOrder::owner()     ──> ReactionOwner::Gauge(kind) | Schedule(name)
+//!   ReactionOrder::owner()     ──> ReactionOwner::Gauge(alarm) | Schedule(name)
 //!   ReactionOrder::reactions() ──> Conditioned<Reaction::Command(line) | Reaction::Clean(CleanScope)>
 //!                                  (an alert's cleaning: the volume that ran short; a schedule's: all)
 //!   ReactionOrder::plan()      ──> Plan { whole: question for the whole order, steps: [Step { what, limit, asks }] }
@@ -46,7 +47,7 @@
 //!   [`CleanScope`] of a [`Reaction::Clean`] from the order's own volume, and
 //!   nothing else makes a scope over a volume.
 
-use super::kind::GaugeKind;
+use super::gauge_id::Alarm;
 use super::owner::ReactionOwner;
 use super::quiet::BusyWhy;
 use super::reading::VolumeName;
@@ -85,6 +86,8 @@ pub enum Reaction<'a> {
 pub enum ReactionOrder {
     /// The disk of a volume is short.
     Disk {
+        /// The disk and the level whose alert it is.
+        alarm: Alarm,
         /// The volume the reading that alerted was about.
         volume: VolumeName,
         /// When the shortage began.
@@ -94,8 +97,8 @@ pub enum ReactionOrder {
     },
     /// Memory or swap is short.
     Other {
-        /// Which resource it is.
-        kind: GaugeKind,
+        /// The resource and the level whose alert it is.
+        alarm: Alarm,
         /// When the shortage began.
         since: Timestamp,
         /// The commands the rule says to run, in order, under which terms.
@@ -258,8 +261,9 @@ impl ReactionOrder {
     /// schedule that fell due.
     pub fn owner(&self) -> ReactionOwner {
         match self {
-            Self::Disk { .. } => ReactionOwner::Gauge(GaugeKind::DiskFree),
-            Self::Other { kind, .. } => ReactionOwner::Gauge(*kind),
+            Self::Disk { alarm, .. } | Self::Other { alarm, .. } => {
+                ReactionOwner::Gauge(alarm.clone())
+            }
             Self::Scheduled(order) => ReactionOwner::Schedule(order.name().clone()),
         }
     }
@@ -299,9 +303,9 @@ impl ReactionOrder {
             .reactions()
             .into_iter()
             .map(|step| {
-                let asks = match owner.gauge() {
-                    Some(kind) if !step.terms.is_unconditional() => Some(Conditioned::new(
-                        ReactionKey::of(kind, &step.what),
+                let asks = match owner.alarm() {
+                    Some(alarm) if !step.terms.is_unconditional() => Some(Conditioned::new(
+                        ReactionKey::of(alarm, &step.what),
                         step.terms,
                     )),
                     Some(_) | None => None,
@@ -435,6 +439,7 @@ impl SkipReason {
 
 #[cfg(test)]
 mod tests {
+    use super::super::gauge_id::{DiskSlot, GaugeId, Level};
     use super::super::quiet::BusyWhy;
     use super::super::terms::{ReactionTerms, When};
     use super::*;
@@ -444,9 +449,24 @@ mod tests {
         CommandLine::new(program, vec!["--now".into()])
     }
 
+    fn disk_alarm(level: Level) -> Alarm {
+        Alarm {
+            gauge: GaugeId::Disk(DiskSlot::Main),
+            level,
+        }
+    }
+
+    fn swap_alarm() -> Alarm {
+        Alarm {
+            gauge: GaugeId::Swap,
+            level: Level::Warning,
+        }
+    }
+
     #[test]
     fn an_order_knows_the_resource_it_answers_and_lists_its_commands_in_order() {
         let disk = ReactionOrder::Disk {
+            alarm: disk_alarm(Level::Warning),
             volume: VolumeName::new("/").unwrap(),
             since: at(7),
             reactions: vec![
@@ -454,15 +474,15 @@ mod tests {
                 Conditioned::always(DiskReaction::Command(line("second"))),
             ],
         };
-        assert_eq!(disk.owner().gauge(), Some(GaugeKind::DiskFree));
+        assert_eq!(disk.owner().alarm(), Some(&disk_alarm(Level::Warning)));
         assert_eq!(disk.since(), at(7));
         assert_eq!(disk.commands(), [&line("first"), &line("second")]);
         let swap = ReactionOrder::Other {
-            kind: GaugeKind::SwapUsed,
+            alarm: swap_alarm(),
             since: at(9),
             commands: vec![Conditioned::always(line("third"))],
         };
-        assert_eq!(swap.owner().gauge(), Some(GaugeKind::SwapUsed));
+        assert_eq!(swap.owner().alarm(), Some(&swap_alarm()));
         assert_eq!(swap.since(), at(9));
         assert_eq!(swap.commands(), [&line("third")]);
     }
@@ -471,6 +491,7 @@ mod tests {
     fn a_cleaning_of_a_disk_order_is_limited_to_the_volume_of_that_order_and_is_not_a_command() {
         let volume = VolumeName::new("/data").unwrap();
         let order = ReactionOrder::Disk {
+            alarm: disk_alarm(Level::Warning),
             volume: volume.clone(),
             since: at(0),
             reactions: vec![
@@ -505,6 +526,7 @@ mod tests {
             min_interval: Some(secs(3600)),
         };
         let order = ReactionOrder::Disk {
+            alarm: disk_alarm(Level::Warning),
             volume: VolumeName::new("/").unwrap(),
             since: at(0),
             reactions: vec![
@@ -515,7 +537,10 @@ mod tests {
         let terms: Vec<ReactionTerms> = order.reactions().iter().map(|step| step.terms).collect();
         assert_eq!(terms, [ReactionTerms::ALWAYS, quiet_hourly]);
         let other = ReactionOrder::Other {
-            kind: GaugeKind::MemoryAvailable,
+            alarm: Alarm {
+                gauge: GaugeId::Memory,
+                level: Level::Warning,
+            },
             since: at(0),
             commands: vec![Conditioned::new(line("free"), quiet_hourly)],
         };
@@ -562,6 +587,7 @@ mod tests {
             min_interval: Some(secs(3600)),
         };
         let order = ReactionOrder::Disk {
+            alarm: disk_alarm(Level::Warning),
             volume: VolumeName::new("/").unwrap(),
             since: at(0),
             reactions: vec![
@@ -577,7 +603,7 @@ mod tests {
         assert_eq!(
             plan.steps[1].asks,
             Some(Conditioned::new(
-                ReactionKey::of(GaugeKind::DiskFree, &DiskReaction::Clean),
+                ReactionKey::of(&disk_alarm(Level::Warning), &DiskReaction::Clean),
                 hourly
             ))
         );
@@ -585,9 +611,29 @@ mod tests {
     }
 
     #[test]
+    fn the_plan_of_a_critical_alert_asks_under_the_key_of_its_own_level() {
+        let hourly = ReactionTerms {
+            when: When::Quiet,
+            min_interval: Some(secs(3600)),
+        };
+        let order = ReactionOrder::Disk {
+            alarm: disk_alarm(Level::Critical),
+            volume: VolumeName::new("/").unwrap(),
+            since: at(0),
+            reactions: vec![Conditioned::new(DiskReaction::Clean, hourly)],
+        };
+        let asks = order.plan().steps[0].asks.clone().map(|asks| asks.what);
+        assert_eq!(
+            asks.as_ref().map(ReactionKey::as_str),
+            Some("disk/critical/clean")
+        );
+        assert_eq!(order.owner().name(), "disk critical");
+    }
+
+    #[test]
     fn a_limit_alone_is_no_term_so_the_step_asks_nothing() {
         let order = ReactionOrder::Other {
-            kind: GaugeKind::SwapUsed,
+            alarm: swap_alarm(),
             since: at(0),
             commands: vec![Conditioned::limited(
                 line("free"),

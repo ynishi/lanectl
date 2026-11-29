@@ -4,7 +4,7 @@
 //! ```text
 //!   Conditioned<R> { what: R, terms: ReactionTerms { when, min_interval }, limit: Limit }
 //!        │
-//!        │ admit(record, episode, now, quietness)         ReactionKey::of(resource, what) names the record
+//!        │ admit(record, episode, now, quietness)         ReactionKey::of(alarm, what) names the record
 //!        │                                                ReactionKey::of_schedule(name) names a schedule's
 //!        ▼
 //!   1. the clock stepped back (the last attempt is after now)? ──> count again from now: TooSoon
@@ -53,7 +53,7 @@
 //!   the time and the quietness come in as values, and the next record comes
 //!   out with the answer. Whoever calls it writes the record and the event.
 
-use super::kind::GaugeKind;
+use super::gauge_id::Alarm;
 use super::order::{DiskReaction, Reaction, ReactionWhat, SkipReason};
 use super::owner::ReactionOwner;
 use super::quiet::Quietness;
@@ -232,10 +232,16 @@ impl Doing for ScheduledReaction {
 pub struct ReactionKey(String);
 
 impl ReactionKey {
-    /// The name of `what` for an alert of `resource`. Each word of a command is
-    /// written with its length, so no two commands share a name.
-    pub fn of<D: Doing + ?Sized>(resource: GaugeKind, what: &D) -> Self {
-        let mut text = format!("{}/", resource.name());
+    /// The name of `what` for an alert of `alarm`: its gauge's name, the
+    /// level's name unless it is the first level, and what is done. Each word
+    /// of a command is written with its length, so no two commands share a
+    /// name. The same thing under two levels is two names, and so two records.
+    pub fn of<D: Doing + ?Sized>(alarm: &Alarm, what: &D) -> Self {
+        let mut text = format!("{}/", alarm.gauge.name());
+        if !alarm.level.is_first() {
+            text.push_str(alarm.level.name());
+            text.push('/');
+        }
         let what = what.doing();
         text.push_str(what.name());
         if let ReactionWhat::Command(line) = &what {
@@ -456,6 +462,7 @@ fn says_again(
 
 #[cfg(test)]
 mod tests {
+    use super::super::gauge_id::{DiskName, DiskSlot, GaugeId, Level};
     use super::super::quiet::BusyWhy;
     use super::*;
     use crate::domain::testkit::{at, secs};
@@ -726,26 +733,60 @@ mod tests {
     fn a_name_is_made_of_the_resource_and_what_is_done_and_by_nothing_else() {
         let notify = CommandLine::new("notify", vec!["disk is low".into()]);
         let other = CommandLine::new("notify", vec!["disk".into(), "is low".into()]);
-        let disk_key = ReactionKey::of(GaugeKind::DiskFree, &notify);
-        assert_eq!(disk_key, ReactionKey::of(GaugeKind::DiskFree, &notify));
+        let disk = alarm(GaugeId::Disk(DiskSlot::Main), Level::Warning);
+        let swap = alarm(GaugeId::Swap, Level::Warning);
+        let disk_key = ReactionKey::of(&disk, &notify);
+        assert_eq!(disk_key, ReactionKey::of(&disk, &notify));
         assert_eq!(
             disk_key,
-            ReactionKey::of(GaugeKind::DiskFree, &DiskReaction::Command(notify.clone())),
+            ReactionKey::of(&disk, &DiskReaction::Command(notify.clone())),
             "every shape of a reaction names the same command alike"
         );
-        assert_ne!(disk_key, ReactionKey::of(GaugeKind::SwapUsed, &notify));
+        assert_ne!(disk_key, ReactionKey::of(&swap, &notify));
         assert_ne!(
             disk_key,
-            ReactionKey::of(GaugeKind::DiskFree, &other),
+            ReactionKey::of(&disk, &other),
             "where the words split is part of the name"
         );
-        assert_ne!(
-            ReactionKey::of(GaugeKind::DiskFree, &DiskReaction::Clean),
-            disk_key
+        assert_ne!(ReactionKey::of(&disk, &DiskReaction::Clean), disk_key);
+        assert_eq!(
+            ReactionKey::of(&disk, &DiskReaction::Clean),
+            ReactionKey::from_stored("disk/clean".into())
+        );
+    }
+
+    fn alarm(gauge: GaugeId, level: Level) -> Alarm {
+        Alarm { gauge, level }
+    }
+
+    #[test]
+    fn a_name_has_the_level_unless_it_is_the_first_and_the_disk_name_when_it_is_added() {
+        let data = GaugeId::Disk(DiskSlot::Named(DiskName::new("data").unwrap()));
+        let cases = [
+            (GaugeId::Disk(DiskSlot::Main), Level::Warning, "disk/clean"),
+            (
+                GaugeId::Disk(DiskSlot::Main),
+                Level::Critical,
+                "disk/critical/clean",
+            ),
+            (data.clone(), Level::Warning, "disk:data/clean"),
+            (data, Level::Critical, "disk:data/critical/clean"),
+        ];
+        for (gauge, level, text) in cases {
+            assert_eq!(
+                ReactionKey::of(&alarm(gauge, level), &DiskReaction::Clean).as_str(),
+                text
+            );
+        }
+        let notify = CommandLine::new("notify", vec!["x".into()]);
+        assert_eq!(
+            ReactionKey::of(&alarm(GaugeId::Memory, Level::Critical), &notify).as_str(),
+            "memory/critical/command/6:notify/1:x"
         );
         assert_eq!(
-            ReactionKey::of(GaugeKind::DiskFree, &DiskReaction::Clean),
-            ReactionKey::from_stored("disk/clean".into())
+            ReactionKey::of(&alarm(GaugeId::Memory, Level::Warning), &notify).as_str(),
+            "memory/command/6:notify/1:x",
+            "what was stored before levels existed"
         );
     }
 
@@ -780,7 +821,11 @@ mod tests {
         );
         assert_ne!(
             key.as_str(),
-            ReactionKey::of(GaugeKind::DiskFree, &DiskReaction::Clean).as_str()
+            ReactionKey::of(
+                &alarm(GaugeId::Disk(DiskSlot::Main), Level::Warning),
+                &DiskReaction::Clean
+            )
+            .as_str()
         );
     }
 

@@ -35,15 +35,15 @@ use crate::app::settings::key::{
     TimingKey, health_rule,
 };
 use crate::app::settings::{
-    PartialCleanup, PartialDisk, PartialGuard, PartialHealth, PartialLane, PartialMemory,
-    PartialRecipe, PartialSchedule, PartialSettings, PartialSwap, PartialSweep, PartialTarget,
-    PartialTiming, PartialTool,
+    PartialCleanup, PartialDisk, PartialGuard, PartialHealth, PartialLane, PartialLevel,
+    PartialMemory, PartialRecipe, PartialSchedule, PartialSettings, PartialSwap, PartialSweep,
+    PartialTarget, PartialTiming, PartialTool,
 };
 use crate::domain::cleanup::ArtifactRule;
 use crate::domain::guard::ProcessPattern;
 use crate::domain::health::{
-    Bytes, Conditioned, DiskReaction, DoKind, GaugeKind, Limit, ReactionTerms, ReactionWhat,
-    ScheduledReaction, When,
+    Bytes, Conditioned, DiskName, DiskReaction, DiskSlot, DoKind, GaugeId, Level, Limit,
+    ReactionTerms, ReactionWhat, ScheduledReaction, When,
 };
 use crate::domain::ids::{EnvName, LaneName, RecipeName, ResourceClass, SweepName};
 use crate::domain::job::{CommandLine, Priority};
@@ -192,10 +192,24 @@ struct RunActionDto {
     argv: Option<Vec<String>>,
 }
 
+/// The table of a disk: `[health.disk]`, and each `[health.disks.<name>]`. The
+/// name of `critical` is the name of the level ([`Level::name`]); a test holds
+/// the two together.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DiskDto {
     path: Option<String>,
+    below: Option<SizeDto>,
+    recover_above: Option<SizeDto>,
+    hold: Option<Seconds>,
+    on_alert: Option<Vec<DiskActionDto>>,
+    critical: Option<DiskCriticalDto>,
+}
+
+/// The `critical` table of a disk: the fields of its rule but the `path`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DiskCriticalDto {
     below: Option<SizeDto>,
     recover_above: Option<SizeDto>,
     hold: Option<Seconds>,
@@ -209,11 +223,33 @@ struct MemoryDto {
     recover_above: Option<SizeDto>,
     hold: Option<Seconds>,
     on_alert: Option<Vec<CommandActionDto>>,
+    critical: Option<MemoryCriticalDto>,
+}
+
+/// The `critical` table of memory.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MemoryCriticalDto {
+    below: Option<SizeDto>,
+    recover_above: Option<SizeDto>,
+    hold: Option<Seconds>,
+    on_alert: Option<Vec<CommandActionDto>>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SwapDto {
+    above: Option<SizeDto>,
+    recover_below: Option<SizeDto>,
+    hold: Option<Seconds>,
+    on_alert: Option<Vec<CommandActionDto>>,
+    critical: Option<SwapCriticalDto>,
+}
+
+/// The `critical` table of swap, whose limits are named as swap's are.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SwapCriticalDto {
     above: Option<SizeDto>,
     recover_below: Option<SizeDto>,
     hold: Option<Seconds>,
@@ -228,6 +264,8 @@ struct HealthDto {
     env: BTreeMap<String, String>,
     schedule: Option<Vec<ScheduleDto>>,
     disk: Option<DiskDto>,
+    #[serde(default)]
+    disks: BTreeMap<String, DiskDto>,
     memory: Option<MemoryDto>,
     swap: Option<SwapDto>,
 }
@@ -648,38 +686,150 @@ fn health_env(vars: BTreeMap<String, String>) -> Result<BTreeMap<EnvName, String
         .collect()
 }
 
-fn disk(dto: DiskDto) -> Result<PartialDisk, ValueError> {
-    let kind = GaugeKind::DiskFree;
-    let key = |field| health_rule(kind, field);
+/// The limits, the hold and the alert of one level, written by the fields the
+/// DTO of the level has: the keys they are named by in an error are the
+/// level's.
+fn level<R>(
+    gauge: &GaugeId,
+    level: Level,
+    written: LevelFields,
+    listed: impl FnOnce(&str) -> Result<Option<Vec<Conditioned<R>>>, ValueError>,
+) -> Result<PartialLevel<R>, ValueError> {
+    let key = |field| health_rule(gauge, Some(level), field);
+    Ok(PartialLevel {
+        enter: size(&key(RuleField::Enter), written.enter)?,
+        leave: size(&key(RuleField::Leave), written.leave)?,
+        hold: span(&key(RuleField::Hold), written.hold)?,
+        on_alert: listed(&key(RuleField::OnAlert))?,
+    })
+}
+
+/// The fields every table of a level has, whatever the resource calls its
+/// limits.
+struct LevelFields {
+    enter: Option<SizeDto>,
+    leave: Option<SizeDto>,
+    hold: Option<Seconds>,
+}
+
+fn disk(gauge: &GaugeId, dto: DiskDto) -> Result<PartialDisk, ValueError> {
+    let own = level(
+        gauge,
+        Level::Warning,
+        LevelFields {
+            enter: dto.below,
+            leave: dto.recover_above,
+            hold: dto.hold,
+        },
+        |key| reactions(key, dto.on_alert),
+    )?;
+    let critical = dto
+        .critical
+        .map(|critical| {
+            level(
+                gauge,
+                Level::Critical,
+                LevelFields {
+                    enter: critical.below,
+                    leave: critical.recover_above,
+                    hold: critical.hold,
+                },
+                |key| reactions(key, critical.on_alert),
+            )
+        })
+        .transpose()?;
     Ok(PartialDisk {
         path: dto.path.map(PathBuf::from),
-        below: size(&key(RuleField::Enter), dto.below)?,
-        recover_above: size(&key(RuleField::Leave), dto.recover_above)?,
-        hold: span(&key(RuleField::Hold), dto.hold)?,
-        on_alert: reactions(&key(RuleField::OnAlert), dto.on_alert)?,
+        below: own.enter,
+        recover_above: own.leave,
+        hold: own.hold,
+        on_alert: own.on_alert,
+        critical,
     })
 }
 
 fn memory(dto: MemoryDto) -> Result<PartialMemory, ValueError> {
-    let kind = GaugeKind::MemoryAvailable;
-    let key = |field| health_rule(kind, field);
+    let gauge = GaugeId::Memory;
+    let own = level(
+        &gauge,
+        Level::Warning,
+        LevelFields {
+            enter: dto.below,
+            leave: dto.recover_above,
+            hold: dto.hold,
+        },
+        |key| commands(key, dto.on_alert),
+    )?;
+    let critical = dto
+        .critical
+        .map(|critical| {
+            level(
+                &gauge,
+                Level::Critical,
+                LevelFields {
+                    enter: critical.below,
+                    leave: critical.recover_above,
+                    hold: critical.hold,
+                },
+                |key| commands(key, critical.on_alert),
+            )
+        })
+        .transpose()?;
     Ok(PartialMemory {
-        below: size(&key(RuleField::Enter), dto.below)?,
-        recover_above: size(&key(RuleField::Leave), dto.recover_above)?,
-        hold: span(&key(RuleField::Hold), dto.hold)?,
-        on_alert: commands(&key(RuleField::OnAlert), dto.on_alert)?,
+        below: own.enter,
+        recover_above: own.leave,
+        hold: own.hold,
+        on_alert: own.on_alert,
+        critical,
     })
 }
 
 fn swap(dto: SwapDto) -> Result<PartialSwap, ValueError> {
-    let kind = GaugeKind::SwapUsed;
-    let key = |field| health_rule(kind, field);
+    let gauge = GaugeId::Swap;
+    let own = level(
+        &gauge,
+        Level::Warning,
+        LevelFields {
+            enter: dto.above,
+            leave: dto.recover_below,
+            hold: dto.hold,
+        },
+        |key| commands(key, dto.on_alert),
+    )?;
+    let critical = dto
+        .critical
+        .map(|critical| {
+            level(
+                &gauge,
+                Level::Critical,
+                LevelFields {
+                    enter: critical.above,
+                    leave: critical.recover_below,
+                    hold: critical.hold,
+                },
+                |key| commands(key, critical.on_alert),
+            )
+        })
+        .transpose()?;
     Ok(PartialSwap {
-        above: size(&key(RuleField::Enter), dto.above)?,
-        recover_below: size(&key(RuleField::Leave), dto.recover_below)?,
-        hold: span(&key(RuleField::Hold), dto.hold)?,
-        on_alert: commands(&key(RuleField::OnAlert), dto.on_alert)?,
+        above: own.enter,
+        recover_below: own.leave,
+        hold: own.hold,
+        on_alert: own.on_alert,
+        critical,
     })
+}
+
+/// The tables of `[health.disks]`, by name. A name that no disk can have is
+/// refused naming its table.
+fn disks(dtos: BTreeMap<String, DiskDto>) -> Result<BTreeMap<DiskName, PartialDisk>, ValueError> {
+    dtos.into_iter()
+        .map(|(raw, dto)| {
+            let name = values::disk_name(key::health_disk_written(&raw), &raw)?;
+            let gauge = GaugeId::Disk(DiskSlot::Named(name.clone()));
+            Ok((name, disk(&gauge, dto)?))
+        })
+        .collect()
 }
 
 fn health(dto: HealthDto) -> Result<PartialHealth, ValueError> {
@@ -687,7 +837,11 @@ fn health(dto: HealthDto) -> Result<PartialHealth, ValueError> {
         repeat_after: span(HealthKey::RepeatAfter.key(), dto.repeat_after)?,
         env: health_env(dto.env)?,
         schedules: schedules(dto.schedule)?,
-        disk: dto.disk.map(disk).transpose()?,
+        disk: dto
+            .disk
+            .map(|dto| disk(&GaugeId::Disk(DiskSlot::Main), dto))
+            .transpose()?,
+        disks: disks(dto.disks)?,
         memory: dto.memory.map(memory).transpose()?,
         swap: dto.swap.map(swap).transpose()?,
     })

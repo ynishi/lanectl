@@ -411,6 +411,13 @@
 //! the shortage lasts, and a reading past the second limit records the
 //! recovery once. A reading between the two limits changes nothing, so a
 //! resource that hovers near the line does not alert and recover over and over.
+//! A rule may have a second level, `[health.disk.critical]` (and the same for
+//! memory and swap), with limits past the first level's: while it alerts, the
+//! first level says and runs nothing, and a thing alerts at one level at most
+//! in a round. More disks are watched with `[health.disks.<name>]` (named
+//! `disk:<name>`; no two disks may name the same path). `status` shows one line
+//! for each, at the most serious level that was reported, and `log` says
+//! `disk critical` or `disk:data`.
 //! A resource that cannot be read is recorded as such, once, and its state is
 //! left as it was; a read that takes longer than `timing.probe_timeout` (10
 //! seconds unless set) is given up and counts as a read that cannot be done, so

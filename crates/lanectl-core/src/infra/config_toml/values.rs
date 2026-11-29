@@ -30,7 +30,8 @@ use crate::domain::cleanup::{
 };
 use crate::domain::guard::{GuardMode, InvalidPattern, ProcessPattern, StopScope};
 use crate::domain::health::{
-    Bytes, DoKind, InvalidDo, InvalidScheduleName, ReactionWhat, ScheduleName, When,
+    Bytes, DiskName, DoKind, InvalidDiskName, InvalidDo, InvalidScheduleName, ReactionWhat,
+    ScheduleName, When,
 };
 use crate::domain::ids::InvalidName;
 use crate::domain::lane::LaneKind;
@@ -101,6 +102,8 @@ pub(super) enum Problem {
     SweepMissing(&'static str),
     #[error("not a valid schedule name")]
     ScheduleName(#[source] InvalidScheduleName),
+    #[error("not a valid disk name")]
+    DiskName(#[source] InvalidDiskName),
     #[error("a schedule needs {0}")]
     ScheduleMissing(&'static str),
     #[error("{0:?} is not something a schedule does; the ones are \"command\" and \"clean\"")]
@@ -282,6 +285,11 @@ pub(super) fn sweep_missing(key: impl Into<String>, what: &'static str) -> Value
 /// A checked schedule name, or the error naming `key`.
 pub(super) fn schedule_name(key: impl Into<String>, raw: &str) -> Result<ScheduleName, ValueError> {
     ScheduleName::new(raw).map_err(|error| Problem::ScheduleName(error).at(key))
+}
+
+/// A checked disk name, or the error naming `key`.
+pub(super) fn disk_name(key: impl Into<String>, raw: &str) -> Result<DiskName, ValueError> {
+    DiskName::new(raw).map_err(|error| Problem::DiskName(error).at(key))
 }
 
 /// The error for a field a `[[health.schedule]]` entry needs and does not have.

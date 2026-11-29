@@ -7,31 +7,35 @@
 //!   Store::reaction_runs()       ─┤
 //!   Store::schedules()           ─┴─ HealthStatus::of(.., daemon) ──> HealthStatus { current, watched: [WatchedStatus], waiting: [WaitingReaction], schedules: [ScheduleStatus] }
 //!
-//!   per resource   subject  Subject    Disk { path } | Memory | Swap
-//!                  gauge    GaugeView  NotRead | Ok | Short { since, reported }   ── GaugeRecord::gauge_view
-//!                  probe    ProbeView  Readable | Failing { since }              ── GaugeRecord::probe_view
-//!   per reaction   resource, what it does (ReactionWhat), why (SkipKind), since   ── only the ones that wait
+//!   per resource   subject  Subject    Disk { slot, path } | Memory | Swap
+//!                  gauge    GaugeView  NotRead | Ok | Short { level, since, reported }   ── GaugeRecord::gauge_view
+//!                  probe    ProbeView  Readable | Failing { since }                       ── GaugeRecord::probe_view
+//!   per reaction   alarm (resource and level), what it does (ReactionWhat), why (SkipKind), since   ── only the ones that wait
 //! ```
 //!
 //! # Invariants
 //!
 //! - Only the resources with a rule in the settings of this call are listed,
-//!   in the order of [`GaugeKind::ALL`]. A record that the store holds for a
-//!   resource nobody watches any more is left out, as a stored stray is left
-//!   out when the guard is off. With no rule, the list is empty.
+//!   in the order of their names ([`GaugeId`](crate::domain::health::GaugeId)): the disks, memory,
+//!   swap. A record that the store holds for a resource nobody watches any
+//!   more is left out, as a stored stray is left out when the guard is off.
+//!   With no rule, the list is empty.
 //! - A resource with a rule and no record has not been read yet by a daemon,
 //!   which is [`GaugeView::NotRead`] and not "ok": nothing is known. So is a
 //!   resource whose record was judged for another rule than the one written
-//!   now ([`GaugeRecord::kept_for`]), and one whose reads have all failed.
+//!   now ([`GaugeRecord::kept_for`]), and one whose reads have all failed. A
+//!   record is read only through [`GaugeRecord::kept_for`], so a level the rule
+//!   no longer has is not shown.
 //! - A reaction is listed as waiting only when the settings of this call still
 //!   write it: it is looked up by its name ([`ReactionKey::of`], through
-//!   [`GaugeRule::named_reactions`]), so a reaction that was removed or
+//!   [`Watched::named_reactions`]), so a reaction that was removed or
 //!   rewritten leaves a stored row that is not shown (the row stays), and so
-//!   does one that no longer has terms. A waiting is shown only while its
-//!   resource is short and only when it was said in that shortage: one left
-//!   from a shortage that is over is not waiting for anything. Whether
-//!   one waits is what its stored record says, as the loop that runs the
-//!   reactions wrote it; nothing is decided again here.
+//!   does one that no longer has terms. A waiting is shown only while its own
+//!   level is short ([`LadderState::short_since`](crate::domain::health::LadderState::short_since)),
+//!   not by the one state a line of `status` shows, and only when it was said
+//!   in that shortage: one left from a shortage that is over is not waiting
+//!   for anything. Whether one waits is what its stored record says, as the
+//!   loop that runs the reactions wrote it; nothing is decided again here.
 //! - Every schedule written in the settings of this call is listed, in the
 //!   order written, whether or not a daemon runs: a schedule no daemon has
 //!   found yet is [`ScheduleView::NotSeen`], and any other has the next due
@@ -51,8 +55,8 @@
 use super::settings::HealthSettings;
 use super::status::DaemonStatus;
 use crate::domain::health::{
-    Due, GaugeKind, GaugeRecord, GaugeView, ProbeView, ReactionKey, ReactionRecord, ReactionWhat,
-    Schedule, ScheduleName, ScheduleRecord, SkipKind, Subject, Waiting,
+    Alarm, Due, GaugeRecord, GaugeView, ProbeView, ReactionKey, ReactionRecord, ReactionWhat,
+    Schedule, ScheduleName, ScheduleRecord, SkipKind, Subject, Waiting, Watched,
 };
 use crate::domain::time::Timestamp;
 
@@ -71,8 +75,8 @@ pub struct WatchedStatus {
 /// reason that has not changed since it was said.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WaitingReaction {
-    /// The resource whose alert asked for it.
-    pub resource: GaugeKind,
+    /// The resource and the level whose alert asked for it.
+    pub alarm: Alarm,
     /// What it does: a command, or the cleaning.
     pub what: ReactionWhat,
     /// What sort of reason keeps it waiting.
@@ -115,10 +119,9 @@ pub struct HealthStatus {
     /// When the daemon is not running (or not known to be) they are from its
     /// last round, and may no longer be true.
     pub current: bool,
-    /// The watched resources, in the order of [`GaugeKind::ALL`]. Empty when
-    /// no rule is written.
-    ///
-    /// [`GaugeKind::ALL`]: crate::domain::health::GaugeKind::ALL
+    /// The watched resources, in the order of their names
+    /// ([`GaugeId`](crate::domain::health::GaugeId)): the disks, memory, swap.
+    /// Empty when no rule is written.
     pub watched: Vec<WatchedStatus>,
     /// The reactions that wait, in the order of the resources and of each
     /// `on_alert` list. Only reactions written in the settings of this call
@@ -168,52 +171,54 @@ impl HealthStatus {
         runs: &[(ReactionKey, ReactionRecord)],
         schedule_facts: &ScheduleFacts<'_>,
     ) -> Self {
-        let watched: Vec<WatchedStatus> = health
+        // Each watch with the record kept for it, as the rule says it stands
+        // now: the one place a stored record is read for a report.
+        let kept: Vec<(Watched, Option<GaugeRecord>)> = health
             .watches()
             .into_iter()
             .map(|watch| {
-                let subject = watch.subject();
+                let id = watch.id();
                 let record = records
                     .iter()
-                    .find(|record| record.kind() == subject.kind())
-                    .and_then(|record| record.clone().kept_for(Some(&subject)));
-                WatchedStatus {
-                    gauge: record
-                        .as_ref()
-                        .map_or(GaugeView::NotRead, GaugeRecord::gauge_view),
-                    probe: record
-                        .as_ref()
-                        .map_or(ProbeView::Readable, GaugeRecord::probe_view),
-                    subject,
-                }
+                    .find(|record| record.id() == id)
+                    .and_then(|record| record.clone().kept_for(Some(&watch)));
+                (watch, record)
             })
             .collect();
-        let waiting = health
-            .watches()
-            .into_iter()
-            .flat_map(|watch| {
-                let resource = watch.kind();
-                // A waiting is of a shortage that goes on: one said before the
-                // shortage that is short now began, or while none is, is over.
-                let short_since = watched.iter().find_map(|status| match status.gauge {
-                    GaugeView::Short { since, .. } if status.subject.kind() == resource => {
-                        Some(since)
-                    }
-                    GaugeView::NotRead | GaugeView::Ok | GaugeView::Short { .. } => None,
-                });
+        let watched: Vec<WatchedStatus> = kept
+            .iter()
+            .map(|(watch, record)| WatchedStatus {
+                subject: watch.subject(),
+                gauge: record
+                    .as_ref()
+                    .map_or(GaugeView::NotRead, GaugeRecord::gauge_view),
+                probe: record
+                    .as_ref()
+                    .map_or(ProbeView::Readable, GaugeRecord::probe_view),
+            })
+            .collect();
+        let waiting = kept
+            .iter()
+            .flat_map(|(watch, record)| {
                 watch
-                    .rule()
                     .named_reactions()
                     .into_iter()
-                    .filter_map(|(key, what)| {
-                        let short_since = short_since?;
+                    .filter_map(|(alarm, key, what)| {
+                        // A waiting is of a shortage that goes on: one said
+                        // before the shortage of its own level that is short
+                        // now began, or while that level is not short, is over.
+                        let short_since = record
+                            .as_ref()
+                            .filter(|record| record.read_at.is_some())?
+                            .ladder
+                            .short_since(alarm.level)?;
                         let waiting = runs
                             .iter()
                             .find(|(stored, _)| *stored == key)
                             .and_then(|(_, record)| record.waiting)
                             .filter(|waiting| waiting.since >= short_since)?;
                         Some(WaitingReaction {
-                            resource,
+                            alarm,
                             what,
                             why: waiting.kind,
                             since: waiting.since,

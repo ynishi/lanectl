@@ -70,7 +70,7 @@ use super::SourceError;
 use crate::domain::cleanup::{DeclaredKeep, WorkspaceUse};
 use crate::domain::event::Event;
 use crate::domain::guard::{LeaseLoad, Sighting};
-use crate::domain::health::{GaugeKind, GaugeRecord, ReactionKey, ReactionRecord, ScheduleName};
+use crate::domain::health::{GaugeId, GaugeRecord, ReactionKey, ReactionRecord, ScheduleName};
 use crate::domain::history::{JobFilter, LogFilter, RecordLimit};
 use crate::domain::ids::{JobId, KeepId, LeaseId, OwnerName, WorkspaceKey};
 use crate::domain::job::Job;
@@ -373,31 +373,34 @@ pub trait StoreTx {
     /// A [`StoreError`] when the read fails.
     fn lease_loads(&self) -> Result<Vec<LeaseLoad>, StoreError>;
 
-    /// What is kept of each watched resource, one record per kind, in the
-    /// order of [`GaugeKind::ALL`]. A kind nothing was stored for is not
-    /// listed.
+    /// What is kept of each watched thing, one record per name, in the order
+    /// of the kinds and by name inside a kind (the order of [`GaugeId`]). A
+    /// name nothing was stored for is not listed.
     ///
     /// # Errors
     ///
-    /// A [`StoreError`] when the read fails.
+    /// A [`StoreError`] when the read fails, or [`StoreError::Corrupt`] when a
+    /// row is not a record a thing could have: a name no thing has, a row of a
+    /// level with no row of its thing, or a level row that breaks what its
+    /// state owns.
     fn gauge_states(&self) -> Result<Vec<GaugeRecord>, StoreError>;
 
-    /// Stores `record`: where its resource stands, whether it can be read,
-    /// when it was last read and what it was judged for, replacing the record
-    /// of that kind.
+    /// Stores `record`: where each level of its resource stands, whether it
+    /// can be read, when it was last read and what it was judged for,
+    /// replacing the record of that name, the rows of its levels with it.
     ///
     /// # Errors
     ///
     /// A [`StoreError`] when the write fails.
     fn put_gauge_state(&mut self, record: &GaugeRecord) -> Result<(), StoreError>;
 
-    /// Removes the record of the resource `kind`; nothing happens when there
-    /// is none.
+    /// Removes the record of the thing named `gauge`, and its levels with it;
+    /// nothing happens when there is none.
     ///
     /// # Errors
     ///
     /// A [`StoreError`] when the write fails.
-    fn delete_gauge_state(&mut self, kind: GaugeKind) -> Result<(), StoreError>;
+    fn delete_gauge_state(&mut self, gauge: &GaugeId) -> Result<(), StoreError>;
 
     /// What is kept of the reaction named `key`: when it was last started and
     /// what it waits for, or `None` when it never ran under terms.
