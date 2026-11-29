@@ -23,7 +23,7 @@ mod common;
 use common::listing::{identity, mine};
 use common::{Harness, START, secs, settings};
 use lanectl_core::domain::guard::{
-    ActiveMode, CommandSummary, Cwd, GuardMode, NoPlace, Place, Sighting, SightingEnd,
+    ActiveMode, CommandSummary, Cwd, GuardMode, NoPlace, Origin, Place, Sighting, SightingEnd,
     SightingState, StopKind, Subject, Whereabouts,
 };
 use lanectl_core::domain::ids::{RecipeName, WorkspaceKey};
@@ -256,6 +256,7 @@ fn old_sighting() -> Sighting {
                 args: vec!["build".into()],
             },
             place: Place::NotRecorded,
+            origin: Origin::Itself,
         },
         at(0),
         SightingState::Flagged {

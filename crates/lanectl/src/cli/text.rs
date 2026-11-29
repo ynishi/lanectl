@@ -65,7 +65,8 @@ use lanectl::domain::cleanup::{
     SweepRun, SweepSkip, ToolBy, ToolEnd, ToolResult, ToolRun,
 };
 use lanectl::domain::guard::{
-    NoPlace, Place, ProcessPattern, Sighting, SightingEnd, SightingState, Stopping, Whereabouts,
+    NoPlace, Origin, Place, ProcessPattern, Sighting, SightingEnd, SightingState, Stopping,
+    Whereabouts,
 };
 use lanectl::domain::health::{
     Bytes, DiskReaction, GaugeView, ProbeView, ReactionTerms, SkipKind, Subject, When,
@@ -592,13 +593,25 @@ fn command_text(sighting: &Sighting) -> String {
 
 fn sighting_text(sighting: &Sighting) -> String {
     format!(
-        "pid {} {} (recipe {}), outside since {}, {}",
+        "pid {} {} (recipe {}), {}outside since {}, {}",
         sighting.process().pid(),
         command_text(sighting),
         sighting.recipe(),
+        origin_text(sighting.origin()),
         utc(sighting.began_at()),
         place_text(sighting.place()),
     )
+}
+
+/// What says that a build outside a lease is not one by itself: `below pid N, `
+/// for a process below the stray that is process N, with the comma and space
+/// that join it to what follows, and nothing for a stray of its own.
+///
+/// `status` (a sighting) and `log` (an event) both word it here.
+pub fn origin_text(origin: Origin) -> String {
+    origin
+        .root()
+        .map_or_else(String::new, |root| format!("below pid {}, ", root.pid()))
 }
 
 /// Where a process was found when it was first seen, in words: the workspace
@@ -622,6 +635,9 @@ pub fn place_text(place: &Place) -> String {
         }
         Place::Recorded(Whereabouts::Unknown(NoPlace::Gone)) => {
             "place unknown: it was gone before its directory was read".to_owned()
+        }
+        Place::Recorded(Whereabouts::Unknown(NoPlace::NotRead)) => {
+            "place not read (it runs below a stray, whose directory is not asked for)".to_owned()
         }
         Place::NotRecorded => "place not recorded (seen before places were kept)".to_owned(),
     }
@@ -715,8 +731,29 @@ fn guard_text(text: &mut String, guard: &GuardStatus) {
         " as of the daemon's last round (the daemon is not running)"
     };
     let _ = writeln!(text, "{found}{stale}");
-    for stray in &guard.strays {
+    // A process below a stray is listed under that stray, indented; one whose
+    // stray is not in the list (it is gone, or only suspected again) is listed
+    // after the others.
+    let is_below = |stray: &&Sighting| stray.origin().root().is_some();
+    let (below, own): (Vec<&Sighting>, Vec<&Sighting>) = guard.strays.iter().partition(is_below);
+    let under = |root: &Sighting| {
+        below
+            .iter()
+            .filter(move |stray| stray.origin().root() == Some(root.process()))
+            .copied()
+            .collect::<Vec<_>>()
+    };
+    for stray in &own {
         let _ = writeln!(text, "  {}{}", sighting_text(stray), stopping_text(stray));
+        for child in under(stray) {
+            let _ = writeln!(text, "    {}{}", sighting_text(child), stopping_text(child));
+        }
+    }
+    for orphan in below.iter().filter(|child| {
+        !own.iter()
+            .any(|root| child.origin().root() == Some(root.process()))
+    }) {
+        let _ = writeln!(text, "  {}{}", sighting_text(orphan), stopping_text(orphan));
     }
     if !guard.recently_cleared.is_empty() {
         text.push_str("recently cleared\n");
@@ -850,6 +887,7 @@ fn value_text(value: &ConfigValue) -> String {
         }
         ConfigValue::Text(text) => text.clone(),
         ConfigValue::GuardMode(mode) => mode.name().to_owned(),
+        ConfigValue::StopScope(scope) => scope.name().to_owned(),
         ConfigValue::Processes(patterns) => {
             let shown: Vec<String> = patterns.iter().map(pattern_text).collect();
             format!("[{}]", shown.join(", "))

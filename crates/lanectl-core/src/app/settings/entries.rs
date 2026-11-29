@@ -32,7 +32,7 @@ use std::path::PathBuf;
 
 use super::Layer;
 use crate::domain::cleanup::{ArtifactRule, CleanMode, CleanTool, OutputClock, Sweep, TargetRule};
-use crate::domain::guard::{GuardMode, ProcessPattern};
+use crate::domain::guard::{GuardMode, ProcessPattern, StopScope};
 use crate::domain::health::{Bytes, Conditioned, DiskReaction};
 use crate::domain::ids::ResourceClass;
 use crate::domain::job::{CommandLine, Priority};
@@ -59,6 +59,8 @@ pub enum ConfigValue {
     Text(String),
     /// What the guard does with what it sees.
     GuardMode(GuardMode),
+    /// How much of what runs below a stray the guard stops with it.
+    StopScope(StopScope),
     /// Commands a rule looks for in the process table.
     Processes(Vec<ProcessPattern>),
     /// An amount of data, such as a limit of a health rule.

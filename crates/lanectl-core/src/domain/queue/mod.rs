@@ -181,6 +181,32 @@ impl Queue {
             .flat_map(|cleaning| cleaning.holder().evidence().identities().copied())
     }
 
+    /// Every process the queue knows as someone's: the holder of each active
+    /// lease and the owner of the job it runs, the owner of each waiting job
+    /// and the holder of each hold for a cleaning. This is the guard's own
+    /// question, which [`owners_to_observe`](Self::owners_to_observe) (what the
+    /// reap needs looked up, which leaves out the owner of a running job) is not
+    /// reused for: a process below a stray that is one of these is never
+    /// followed as a stray.
+    pub fn known_owners(&self) -> BTreeSet<ProcessIdentity> {
+        let held = self.held.iter().flat_map(|held| {
+            held.lease
+                .holder()
+                .evidence()
+                .identities()
+                .chain(held.job.job().owner().evidence().identities())
+        });
+        let waiting = self
+            .waiting
+            .iter()
+            .flat_map(|entry| entry.job().owner().evidence().identities());
+        let cleaners = self
+            .cleanings
+            .iter()
+            .flat_map(|cleaning| cleaning.holder().evidence().identities());
+        held.chain(waiting).chain(cleaners).copied().collect()
+    }
+
     /// The processes whose state [`Queue::reap`] needs observed: those that
     /// tell whether a lease holder, a waiting job's owner or the holder of a
     /// cleaning is alive, each once. The caller looks them up outside any
@@ -461,5 +487,50 @@ mod tests {
         );
         assert!(matches!(granted, GrantDecision::Granted { .. }));
         assert_eq!(queue.owners_to_observe(), vec![holder]);
+    }
+
+    #[test]
+    fn known_owners_are_every_process_the_queue_knows_as_someones_each_once() {
+        use crate::domain::cleanup::WorkspaceGroup;
+        use crate::domain::testkit::name;
+
+        let (job_owner, holder, waiter, cleaner) = (pid(5, 50), pid(6, 60), pid(7, 70), pid(8, 80));
+        let mut queue = queue_of(&[("local", &[("build", 1)])]);
+        assert!(queue.known_owners().is_empty());
+        let spec = spec_for(
+            owner_with("asker", Evidence::process(job_owner)),
+            manual_work(),
+            Priority::default(),
+            "build",
+        );
+        let queued = queue.enqueue(spec, job_id(1), at(0));
+        let granted = queued.waiter.try_grant(
+            lease_id(1),
+            at(0),
+            owner_with(
+                "holder",
+                Evidence::processes(vec![holder, job_owner]).unwrap(),
+            ),
+            terms(60),
+        );
+        assert!(matches!(granted, GrantDecision::Granted { .. }));
+        enqueue_job_as(
+            &mut queue,
+            2,
+            owner_with("waiter", Evidence::process(waiter)),
+            Priority::default(),
+            at(1),
+        );
+        let heartbeat_only = owner_with("hb", Evidence::HeartbeatOnly);
+        enqueue_job_as(&mut queue, 3, heartbeat_only, Priority::default(), at(2));
+        let group = WorkspaceGroup::new(WorkspaceKey::new("/w/cleaned").unwrap(), []);
+        let held = queue.hold_for_cleaning(group, name("d"), cleaner, at(3), at(1000));
+        assert!(matches!(held, HoldDecision::Held(_)));
+
+        assert_eq!(
+            queue.known_owners().into_iter().collect::<Vec<_>>(),
+            [job_owner, holder, waiter, cleaner],
+            "the owner of the running job is known, which owners_to_observe leaves out"
+        );
     }
 }

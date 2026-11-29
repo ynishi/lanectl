@@ -110,7 +110,8 @@ fn the_keys_are_spelt_in_one_place() {
             "guard.mode",
             "guard.confirm_after",
             "guard.stop_grace",
-            "guard.exempt_ancestors"
+            "guard.exempt_ancestors",
+            "guard.stop_scope"
         ]
     );
 }

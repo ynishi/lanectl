@@ -225,6 +225,7 @@ struct GuardDto {
     confirm_after: Option<Seconds>,
     stop_grace: Option<Seconds>,
     exempt_ancestors: Option<Vec<PatternDto>>,
+    stop_scope: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -616,11 +617,16 @@ fn guard(dto: GuardDto) -> Result<PartialGuard, ValueError> {
         .mode
         .map(|raw| values::guard_mode(GuardKey::Mode.key(), &raw))
         .transpose()?;
+    let stop_scope = dto
+        .stop_scope
+        .map(|raw| values::stop_scope(GuardKey::StopScope.key(), &raw))
+        .transpose()?;
     Ok(PartialGuard {
         mode,
         confirm_after: span(GuardKey::ConfirmAfter.key(), dto.confirm_after)?,
         stop_grace: span(GuardKey::StopGrace.key(), dto.stop_grace)?,
         exempt_ancestors: patterns(GuardKey::ExemptAncestors.key(), dto.exempt_ancestors)?,
+        stop_scope,
     })
 }
 

@@ -33,6 +33,12 @@
 //! them). An event written before places were kept has none, and so does one
 //! whose place was not recorded: both are read as `Place::NotRecorded`.
 //!
+//! The origin of the five guard events is a nested document `origin` that only
+//! an event of a process below a stray has: its `kind` (`below`) and the root
+//! (`root_pid`, `root_started_at`, `root_since`, as the columns of a sighting
+//! name them). An event of a stray of its own has none, as every event written
+//! before the origin has none, and both are read as `Origin::Itself`.
+//!
 //! # Invariants
 //!
 //! - Rows are only inserted; the table's triggers refuse an update or a
@@ -48,7 +54,7 @@ use super::codes::{RowError, SpawnFailureDto, Tag, name, time, timestamp, to_jso
 use crate::domain::cleanup::{
     KeepReason, Kept, Removed, SkipReason as DirSkip, SweepSkip, ToolEnd,
 };
-use crate::domain::guard::{MisfitColumn, Place, PlaceKind};
+use crate::domain::guard::{MisfitColumn, Origin, OriginKind, Place, PlaceKind};
 use crate::domain::health::{BusyWhy, GaugeKind, Reading, SkipKind, SkipLabel, SkipReason};
 use crate::domain::ids::{SweepName, WorkspaceKey};
 use crate::domain::job::{ChildExit, RunOutcome, SpawnFailure};
@@ -64,6 +70,8 @@ struct SeenDetail {
     recipe: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     place: Option<PlaceDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin: Option<OriginDto>,
 }
 
 /// What a `stray_cleared` row says: which process, and why its sighting ended.
@@ -75,6 +83,8 @@ struct ClearedDetail {
     reason: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     place: Option<PlaceDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin: Option<OriginDto>,
 }
 
 /// What a `stop_asked` or a `stop_denied` row says: which process, and how it
@@ -87,6 +97,8 @@ struct StopDetail {
     kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     place: Option<PlaceDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin: Option<OriginDto>,
 }
 
 /// What a `process_stopped` row says: which process, and the last kind of stop
@@ -99,6 +111,8 @@ struct StoppedDetail {
     by: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     place: Option<PlaceDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    origin: Option<OriginDto>,
 }
 
 /// The place of a guard event, as a document. A document of an event written
@@ -143,6 +157,51 @@ impl PlaceDto {
                 column,
                 state: dto.place.clone(),
             }
+        })
+    }
+}
+
+/// The origin of a guard event, as a document: left out for a stray of its own,
+/// so that its detail is what it always was, and for a process below a stray the
+/// kind (`below`) and the root, named as the columns of a sighting name them. A
+/// document without it reads as [`Origin::Itself`].
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OriginDto {
+    kind: String,
+    root_pid: u32,
+    root_started_at: i64,
+    root_since: i64,
+}
+
+impl OriginDto {
+    fn from_domain(origin: Origin) -> Option<Self> {
+        let root = origin.root()?;
+        Some(Self {
+            kind: origin.name().to_owned(),
+            root_pid: root.pid(),
+            root_started_at: time(root.started_at()),
+            root_since: time(origin.root_since()?),
+        })
+    }
+
+    fn into_domain(found: Option<Self>) -> Result<Origin, RowError> {
+        let Some(dto) = found else {
+            return Ok(Origin::Itself);
+        };
+        let kind = OriginKind::from_name(&dto.kind).ok_or_else(|| RowError::Tag {
+            column: "detail",
+            value: dto.kind.clone(),
+        })?;
+        Origin::from_parts(
+            kind,
+            Some(dto.root_pid),
+            Some(timestamp(dto.root_started_at)),
+            Some(timestamp(dto.root_since)),
+        )
+        .map_err(|MisfitColumn(column)| RowError::Shape {
+            column,
+            state: dto.kind.clone(),
         })
     }
 }
@@ -756,6 +815,7 @@ impl WatchRow {
                 process,
                 recipe,
                 place,
+                origin,
                 ..
             } => {
                 let detail = SeenDetail {
@@ -763,6 +823,7 @@ impl WatchRow {
                     started_at: time(process.started_at()),
                     recipe: recipe.as_str().to_owned(),
                     place: PlaceDto::from_domain(place),
+                    origin: OriginDto::from_domain(*origin),
                 };
                 ("stray_seen", Some(to_json(&detail, "detail")?))
             }
@@ -770,6 +831,7 @@ impl WatchRow {
                 process,
                 reason,
                 place,
+                origin,
                 ..
             } => {
                 let detail = ClearedDetail {
@@ -777,6 +839,7 @@ impl WatchRow {
                     started_at: time(process.started_at()),
                     reason: reason.tag().to_owned(),
                     place: PlaceDto::from_domain(place),
+                    origin: OriginDto::from_domain(*origin),
                 };
                 ("stray_cleared", Some(to_json(&detail, "detail")?))
             }
@@ -784,6 +847,7 @@ impl WatchRow {
                 process,
                 kind,
                 place,
+                origin,
                 ..
             } => {
                 let detail = StopDetail {
@@ -791,6 +855,7 @@ impl WatchRow {
                     started_at: time(process.started_at()),
                     kind: kind.name().to_owned(),
                     place: PlaceDto::from_domain(place),
+                    origin: OriginDto::from_domain(*origin),
                 };
                 ("stop_asked", Some(to_json(&detail, "detail")?))
             }
@@ -798,6 +863,7 @@ impl WatchRow {
                 process,
                 kind,
                 place,
+                origin,
                 ..
             } => {
                 let detail = StopDetail {
@@ -805,17 +871,23 @@ impl WatchRow {
                     started_at: time(process.started_at()),
                     kind: kind.name().to_owned(),
                     place: PlaceDto::from_domain(place),
+                    origin: OriginDto::from_domain(*origin),
                 };
                 ("stop_denied", Some(to_json(&detail, "detail")?))
             }
             WatchEvent::ProcessStopped {
-                process, by, place, ..
+                process,
+                by,
+                place,
+                origin,
+                ..
             } => {
                 let detail = StoppedDetail {
                     pid: process.pid(),
                     started_at: time(process.started_at()),
                     by: by.name().to_owned(),
                     place: PlaceDto::from_domain(place),
+                    origin: OriginDto::from_domain(*origin),
                 };
                 ("process_stopped", Some(to_json(&detail, "detail")?))
             }
@@ -955,9 +1027,9 @@ impl WatchRow {
 pub(super) mod read {
     use super::super::codes::{RowError, Tag, from_json, name, timestamp};
     use super::{
-        AbandonedDetail, AlertDetail, ClearedDetail, KeepDetail, KeptDetail, PlaceDto, ProbeDetail,
-        PurgedDetail, RanDetail, RecoveredDetail, SeenDetail, SkippedDetail, StopDetail,
-        StoppedDetail, SweepRanDetail, SweepSkippedDetail, ToolRanDetail, UnkeepDetail,
+        AbandonedDetail, AlertDetail, ClearedDetail, KeepDetail, KeptDetail, OriginDto, PlaceDto,
+        ProbeDetail, PurgedDetail, RanDetail, RecoveredDetail, SeenDetail, SkippedDetail,
+        StopDetail, StoppedDetail, SweepRanDetail, SweepSkippedDetail, ToolRanDetail, UnkeepDetail,
     };
     use crate::domain::cleanup::{ArtifactDir, KeepPath, PlaceDir, Removed, ToolProgram};
     use crate::domain::guard::{SightingEnd, StopKind};
@@ -1017,6 +1089,7 @@ pub(super) mod read {
                     process: ProcessIdentity::new(seen.pid, timestamp(seen.started_at)),
                     recipe: name(seen.recipe, "detail", RecipeName::new)?,
                     place: PlaceDto::into_domain(seen.place)?,
+                    origin: OriginDto::into_domain(seen.origin)?,
                 })
             }
             "stray_cleared" => {
@@ -1026,6 +1099,7 @@ pub(super) mod read {
                     process: ProcessIdentity::new(cleared.pid, timestamp(cleared.started_at)),
                     reason: SightingEnd::from_tag("detail", &cleared.reason)?,
                     place: PlaceDto::into_domain(cleared.place)?,
+                    origin: OriginDto::into_domain(cleared.origin)?,
                 })
             }
             "stop_asked" => {
@@ -1035,6 +1109,7 @@ pub(super) mod read {
                     process: ProcessIdentity::new(stop.pid, timestamp(stop.started_at)),
                     kind: kind_of(&stop.kind)?,
                     place: PlaceDto::into_domain(stop.place)?,
+                    origin: OriginDto::into_domain(stop.origin)?,
                 })
             }
             "stop_denied" => {
@@ -1044,6 +1119,7 @@ pub(super) mod read {
                     process: ProcessIdentity::new(stop.pid, timestamp(stop.started_at)),
                     kind: kind_of(&stop.kind)?,
                     place: PlaceDto::into_domain(stop.place)?,
+                    origin: OriginDto::into_domain(stop.origin)?,
                 })
             }
             "process_stopped" => {
@@ -1053,6 +1129,7 @@ pub(super) mod read {
                     process: ProcessIdentity::new(stopped.pid, timestamp(stopped.started_at)),
                     by: kind_of(&stopped.by)?,
                     place: PlaceDto::into_domain(stopped.place)?,
+                    origin: OriginDto::into_domain(stopped.origin)?,
                 })
             }
             "gauge_alert" => {

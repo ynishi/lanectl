@@ -174,15 +174,18 @@ pub enum GuardKey {
     StopGrace,
     /// The programs whose descendants the guard leaves alone.
     ExemptAncestors,
+    /// Whether the guard stops only a stray or the processes below it too.
+    StopScope,
 }
 
 impl GuardKey {
     /// Every key under `guard`.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Mode,
         Self::ConfirmAfter,
         Self::StopGrace,
         Self::ExemptAncestors,
+        Self::StopScope,
     ];
 
     /// The key as the user sees it, such as `guard.mode`.
@@ -192,6 +195,7 @@ impl GuardKey {
             Self::ConfirmAfter => "guard.confirm_after",
             Self::StopGrace => "guard.stop_grace",
             Self::ExemptAncestors => "guard.exempt_ancestors",
+            Self::StopScope => "guard.stop_scope",
         }
     }
 
@@ -199,7 +203,7 @@ impl GuardKey {
     /// scalar can.
     pub const fn in_environment(self) -> bool {
         match self {
-            Self::Mode | Self::ConfirmAfter | Self::StopGrace => true,
+            Self::Mode | Self::ConfirmAfter | Self::StopGrace | Self::StopScope => true,
             Self::ExemptAncestors => false,
         }
     }

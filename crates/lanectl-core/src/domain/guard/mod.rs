@@ -14,6 +14,8 @@
 //!        ▼
 //!   verdicts        Covered (by a lease, or by a cleaning) | NotJudged | Unknown | Stray, per process
 //!        ├─ lease_loads ──> entries per lease ──> LeaseLoad::observe
+//!        ├─ Descent::of (the scope Tree, the queue's owners, the sightings before the round)
+//!        │     └─> BelowTarget: a process below a stray that is a stray too, with its root
 //!        └─ Sighting::step ──> the next Sighting, the StopKind to ask for (enforce only)
 //!                              and the WatchEvent to record
 //!           Sighting::stop_answered(StopOutcome) ──> the next Sighting and the WatchEvent
@@ -30,9 +32,12 @@
 //! - `pattern`: the shape of a command that a rule looks for ([`ProcessPattern`]).
 //! - `place`: where a process was found, and what a record keeps of it
 //!   ([`Whereabouts`], [`Place`]).
-//! - `classify`: what each process is, by the recipes (R-G1) ([`classify_all`]).
+//! - `classify`: what each process is, by the recipes (R-G1), and whether it is
+//!   itself a program the user left alone ([`classify_all`]).
 //! - `judge`: which build entries no lease covers (R-G2 to R-G5), and which a
 //!   cleaning covers (R-U13) ([`judge`]).
+//! - `descent`: which processes below a stray are strays too, when the guard
+//!   stops a tree (R-T1 to R-T5) ([`Descent::of`]).
 //! - `nesting`: whether a `run` is called from inside the slot of another
 //!   (R-N1 to R-N3), from the nearest holder `judge` finds ([`Nesting::of`]).
 //! - `load`: how many builds run below a lease (R-G10) ([`lease_loads`]).
@@ -57,8 +62,9 @@
 //!   [`ProcessPattern::matches`] and its loosened form in
 //!   [`ProcessPattern::loosened`], the [`Location`] a judging reads in
 //!   [`Whereabouts::location`], judging in
-//!   [`judge`], whether a workspace may be written to in [`busy`], whether a
-//!   build runs anywhere in [`builds_anywhere`], and the
+//!   [`judge`], which processes below a stray are strays too in
+//!   [`Descent::of`], whether a workspace may be written to in [`busy`], whether
+//!   a build runs anywhere in [`builds_anywhere`], and the
 //!   state of a sighting changes only in [`Sighting::step`],
 //!   [`Sighting::stop_answered`] and [`Sighting::switch_off`]; which holder is
 //!   nearest above a process in [`Covers::above`], read by the guard and by
@@ -72,12 +78,16 @@
 //!   a cleaning (a tool the cleaning runs) is covered in every guard mode, makes
 //!   no sighting and is never asked to stop, and belongs to no lease: it is in
 //!   no [`LeaseLoad`]. A cleaning that is over covers nothing.
+//! - A process below a stray is a stray of its own only through
+//!   [`Descent::of`], which carries it as a [`BelowTarget`] and does not change
+//!   [`judge`]: a [`Verdict::Stray`] is still a heavy process and nothing else.
 //! - [`builds_anywhere`] does not count a build daemon, and does not count what
 //!   runs below the holders it is told to ignore (the asking cleaning's own).
 
 mod anywhere;
 mod busy;
 mod classify;
+mod descent;
 mod judge;
 mod load;
 mod nesting;
@@ -92,7 +102,8 @@ mod fixtures;
 
 pub use anywhere::{BuildsAnywhere, builds_anywhere};
 pub use busy::{Busy, Doubt, Unread, Writer, busy};
-pub use classify::{Class, Classified, Exemption, MAX_DEPTH, classify_all};
+pub use classify::{Class, Classified, ExemptStanding, Exemption, MAX_DEPTH, classify_all};
+pub use descent::{BelowTarget, Descent, Entry, Prior, Reason, StopScope};
 pub use judge::{Above, Coverage, Covers, Location, NotJudged, Verdict, Why, judge};
 pub use load::{LeaseLoad, lease_loads};
 pub use nesting::{Nesting, NestingUnknown};
@@ -100,7 +111,7 @@ pub use pattern::{InvalidPattern, InvalidValueFlag, ProcessPattern, check_value_
 pub use place::{Cwd, InvalidCwd, MisfitColumn, NoPlace, Place, PlaceKind, Whereabouts};
 pub use seen::{Command, ProcessOwner, ProcessSeen};
 pub use sighting::{
-    ActiveMode, Answered, CommandSummary, GuardMode, GuardPolicy, Observation, Sighting,
-    SightingEnd, SightingState, Standing, Step, Stopping, Subject,
+    ActiveMode, Answered, AskedFate, CommandSummary, GuardMode, GuardPolicy, Observation, Origin,
+    OriginKind, Sighting, SightingEnd, SightingState, Standing, Step, Stopping, Subject,
 };
 pub use stop::{StopKind, StopOutcome};

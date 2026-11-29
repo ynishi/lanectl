@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1795929371238,
+  "expires": null,
+  "frame": [],
+  "id": "01a225bb-730c-768d-b650-c8209b941933",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner approves the documents behind stopping what runs below a stray build on 2026-11-29: the design passed an independent review, the step is implemented, its tests pass, and the built command was run by hand against fenced daemons.",
+  "revision": "cc99f2756e663c35d719323e996a463fc3be3e04",
+  "seen": "sha256:47c901dfe17823c535cd96586405123babd14df086c14b5f83c509ef27fe0368",
+  "seen_address": "bbaee8702939719bba7e590fdef142729638b92f",
+  "subject": "01a225bb-7210-7179-9e5e-43c91866bfe1",
+  "v": 1,
+  "verb": "approve"
+}

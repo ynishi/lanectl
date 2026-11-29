@@ -10,7 +10,7 @@ use super::test_fixtures::{at, every_job, every_lease, lease_id, lease_key, open
 use super::{sighting_row, watch_row};
 use crate::app::ports::{Store, StoreError};
 use crate::domain::guard::{
-    ActiveMode, CommandSummary, Cwd, LeaseLoad, NoPlace, Place, Sighting, SightingEnd,
+    ActiveMode, CommandSummary, Cwd, LeaseLoad, NoPlace, Origin, Place, Sighting, SightingEnd,
     SightingState, Standing, StopKind, Subject, Whereabouts,
 };
 use crate::domain::ids::{LeaseId, RecipeName, WorkspaceKey};
@@ -37,6 +37,7 @@ fn subject(pid: u32) -> Subject {
             cwd: Cwd::new("/opt/u/ws/crates").unwrap(),
             workspace: Some(WorkspaceKey::new("/opt/u/ws").unwrap()),
         }),
+        origin: Origin::Itself,
     }
 }
 
@@ -594,6 +595,7 @@ async fn the_two_events_of_the_guard_read_back_as_written() {
             process: process(7),
             recipe: RecipeName::new("cargo").unwrap(),
             place: subject(7).place,
+            origin: Origin::Itself,
         },
         WatchEvent::StrayCleared {
             at: at(20),
@@ -603,12 +605,14 @@ async fn the_two_events_of_the_guard_read_back_as_written() {
                 cwd: Cwd::new("/srv/u").unwrap(),
                 workspace: None,
             }),
+            origin: Origin::Itself,
         },
         WatchEvent::StrayCleared {
             at: at(30),
             process: process(8),
             reason: SightingEnd::GuardOff,
             place: Place::Recorded(Whereabouts::Unknown(NoPlace::Gone)),
+            origin: Origin::Itself,
         },
     ];
     let to_write = events.clone();

@@ -2,7 +2,8 @@
 //!
 //! ```text
 //!   Environment ──layer──> LANECTL_DEFAULTS_* / LANECTL_TIMING_* / LANECTL_GUARD_MODE /
-//!                          LANECTL_GUARD_CONFIRM_AFTER / LANECTL_HEALTH_REPEAT_AFTER /
+//!                          LANECTL_GUARD_STOP_SCOPE / LANECTL_GUARD_CONFIRM_AFTER /
+//!                          LANECTL_HEALTH_REPEAT_AFTER /
 //!                          LANECTL_CLEANUP_* ──values──> PartialSettings
 //!                └─ any other LANECTL_* ──> a warning, nothing set
 //! ```
@@ -168,6 +169,12 @@ pub(super) fn layer(env: &Environment) -> Result<PartialSettings, ConfigReadErro
     if let Some(raw) = env.text(&mode_variable)? {
         let mode = values::guard_mode(mode_key, raw);
         layer.guard.mode = Some(mode.map_err(|error| parse_error(&mode_variable, error))?);
+    }
+    let scope_key = GuardKey::StopScope.key();
+    let scope_variable = variable(scope_key);
+    if let Some(raw) = env.text(&scope_variable)? {
+        let scope = values::stop_scope(scope_key, raw);
+        layer.guard.stop_scope = Some(scope.map_err(|error| parse_error(&scope_variable, error))?);
     }
     let confirm_key = GuardKey::ConfirmAfter.key();
     let confirm_variable = variable(confirm_key);

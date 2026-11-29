@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "73b6064a7b343ce126651db2dca755daeefeba72",
+      "hash": "sha256:fd4866ce7f9e5ec19a7df942b4de071ce7eb38fb49f1bcaf2b78ca76fc7fd9a6",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/guard/sighting/tests.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "4fa1b486118551f8483ec732dc9307abbba73b38",
+      "hash": "sha256:a9c0152b91839c5179d343e1e82fa69a2de9d9bfad64de81538d11c4f96f07f8",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/stopper_nix.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "45b0097daf25d649258379526c11eecbab0977e9",
+      "hash": "sha256:e95ef8bea3598af4ae1f924d90b0d112f7ddf1ef74d39afeb2604b592f5864e2",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_guard_enforce.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "177587ea286347ea4e0b6bf8d855cc87f3b993a6",
+      "hash": "sha256:25d96f577bca61ffd176c5c57395aa4f59c6c3bfe5cbe00ba30dfc225108462d",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_guard_enforce.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1795929371758,
+  "expires": null,
+  "frame": [
+    {
+      "address": "57a437dd5c96eb5a45e7654ac66198656772b343",
+      "hash": "sha256:dc3b34c90a0d62819bf402c20b58931c77d08e7f42a1a8380388a188008b3438",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "8"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a2203f-20ff-7225-8574-e30e5dd5ffaa"
+    }
+  ],
+  "id": "01a225bb-74d5-7557-b8ea-fde8235f3572",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved again on 2026-11-29 after the change was checked: in sighting/tests.rs and usecase_guard_enforce.rs the subjects and the events are written with where the process came from (itself); the assertions and the table of states are unchanged.",
+  "revision": "cc99f2756e663c35d719323e996a463fc3be3e04",
+  "seen": "sha256:b46651bb07a13580c7901826cf374e935de4739d22c788dcbdb8e1f754b07232",
+  "seen_address": "edeb3ede078899fb56ff1594cbe413ce21186b24",
+  "subject": "01a2203f-20ff-7225-8574-e3138f681ca3",
+  "v": 1,
+  "verb": "approve"
+}

@@ -37,7 +37,7 @@
 //!
 //! | state | `Seen(Stray)` | `Seen(Covered)` | `Seen(NotJudged)` | `Seen(Unknown)` | `Missing` | `TableUnreadable` |
 //! |---|---|---|---|---|---|---|
-//! | (none) | `Suspected{since: now}` | | | | | |
+//! | (none) | `Suspected{since: now}`; for a subject below a stray, `Suspected{since: the time its root was first suspected}` | | | | | |
 //! | `Suspected{since}` | `Flagged{at: now, under: mode}` and `StraySeen` once `confirm_after` has passed since `since`, else unchanged | dropped | dropped | dropped | dropped | dropped |
 //! | `Flagged{at, under}` | `under` is not the mode: `Suspected{since: now}`; the mode is `enforce`: `StopPending(Graceful)` and `Stop(Graceful)`; else unchanged | `Ended(CoveredLater)` and `StrayCleared` | `Ended(NoLongerJudged)` and `StrayCleared` | unchanged | `Ended(ExitedItself)` and `StrayCleared` | unchanged |
 //! | `StopPending(Graceful)` | the mode is `enforce`: `Stop(Graceful)` again; else `Suspected{since: now}` | `Ended(CoveredLater)` and `StrayCleared` | `Ended(NoLongerJudged)` and `StrayCleared` | unchanged | `Ended(GoneWhileStopping)` and `StrayCleared` | unchanged |
@@ -113,13 +113,26 @@
 //!   the asking has got. Callers match on those and do not rebuild the
 //!   questions from [`SightingState`]; the stored form keeps its own tag for
 //!   each state ([`SightingState::name`]) and builds its conditions from them.
+//! - A process below a stray is followed by the same table as any other: it has
+//!   one sighting, its subject has the [`Origin::Below`] that names its root,
+//!   and the only thing the origin changes is where a new sighting starts
+//!   counting the confirming time from (R-T7): the first `step` of a process
+//!   below a stray starts it `Suspected` since its root was first suspected, and
+//!   the next one flags it when `confirm_after` has passed since then. A process
+//!   below a stray that is no longer one is read as not judged and ends as
+//!   [`SightingEnd::NoLongerJudged`]. The origin is never changed after the
+//!   sighting is made.
+//! - Whether a sighting asked its process to stop is told by
+//!   [`Sighting::asked_fate`], and nowhere else: a refusal is not asking.
 //! - A sighting keeps the [`Place`] of the round that first saw its process, in
 //!   its [`Subject`], and no later round replaces it. The events a sighting
 //!   makes copy that place at the moment they are made, so an event does not
 //!   need the sighting to be looked up again to say where the process was.
 
+use super::classify::{Class, Classified};
+use super::descent::BelowTarget;
 use super::judge::Verdict;
-use super::place::Place;
+use super::place::{MisfitColumn, NoPlace, Place, Whereabouts};
 use super::stop::{StopKind, StopOutcome};
 use crate::domain::ids::RecipeName;
 use crate::domain::owner::ProcessIdentity;
@@ -232,6 +245,18 @@ pub struct GuardPolicy {
     pub stop_grace: Span,
 }
 
+impl GuardPolicy {
+    /// How long after its root was asked to stop (and the root's sighting
+    /// ended) a process below that root is still followed when its parent is
+    /// gone: twice the confirming time and twice the grace, which is what a
+    /// process that appeared just before the root was asked needs to be
+    /// confirmed and asked in its turn.
+    pub fn tracking_limit(&self) -> Span {
+        let micros = |span: Span| span.as_micros().saturating_mul(2);
+        Span::from_micros(micros(self.confirm_after).saturating_add(micros(self.stop_grace)))
+    }
+}
+
 /// One round's input to a sighting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Observation {
@@ -315,18 +340,202 @@ pub struct CommandSummary {
     pub args: Vec<String>,
 }
 
+/// How a followed process came to be one: a stray by its own judgement, or
+/// below a stray (rule R-T6). It is a fact fixed when the process is found, and
+/// no later round changes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// The process is a heavy build that no lease covers.
+    Itself,
+    /// The process is below a stray, which is `root`, the topmost stray above
+    /// it, and is followed as a stray with the root.
+    Below {
+        /// The topmost stray of its own judgement above the process.
+        root: ProcessIdentity,
+        /// When the root was first suspected: the time the confirming of the
+        /// root counts from, which the process below shares (rule R-T7).
+        since: Timestamp,
+    },
+}
+
+/// Which of the kinds of [`Origin`] an origin is, the one table of the names it
+/// is written under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OriginKind {
+    /// A stray by its own judgement.
+    Itself,
+    /// Below a stray.
+    Below,
+}
+
+impl OriginKind {
+    /// Every kind with its name, the one table the names are read from.
+    pub const NAMES: &'static [(Self, &'static str)] =
+        &[(Self::Itself, "itself"), (Self::Below, "below")];
+
+    /// The name the kind is written under.
+    pub fn name(self) -> &'static str {
+        Self::NAMES
+            .iter()
+            .find(|(kind, _)| *kind == self)
+            .map_or("", |(_, name)| name)
+    }
+
+    /// The kind a written name stands for, or `None` for any other text.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::NAMES
+            .iter()
+            .find(|(_, known)| *known == name)
+            .map(|(kind, _)| *kind)
+    }
+}
+
+impl Origin {
+    /// Which kind of origin this is.
+    pub const fn kind(&self) -> OriginKind {
+        match self {
+            Self::Itself => OriginKind::Itself,
+            Self::Below { .. } => OriginKind::Below,
+        }
+    }
+
+    /// The name the origin is written under: `itself` or `below`
+    /// ([`OriginKind::NAMES`]).
+    pub fn name(&self) -> &'static str {
+        self.kind().name()
+    }
+
+    /// The root the process is below, or `None` for a stray by its own
+    /// judgement.
+    pub const fn root(&self) -> Option<ProcessIdentity> {
+        match self {
+            Self::Itself => None,
+            Self::Below { root, .. } => Some(*root),
+        }
+    }
+
+    /// When the root was first suspected, or `None` for a stray by its own
+    /// judgement.
+    pub const fn root_since(&self) -> Option<Timestamp> {
+        match self {
+            Self::Itself => None,
+            Self::Below { since, .. } => Some(*since),
+        }
+    }
+
+    /// When a sighting of a process with this origin starts to count the
+    /// confirming time from: `now` for a stray by its own judgement, and the
+    /// time its root was first suspected for one below a stray (R-T7).
+    pub const fn suspected_since(&self, now: Timestamp) -> Timestamp {
+        match self {
+            Self::Itself => now,
+            Self::Below { since, .. } => *since,
+        }
+    }
+
+    /// The origin a kind and the columns that go with it stand for. The root
+    /// columns belong to [`OriginKind::Below`] alone, and it needs all three.
+    ///
+    /// # Errors
+    ///
+    /// [`MisfitColumn`] naming the column that does not fit the kind.
+    pub fn from_parts(
+        kind: OriginKind,
+        root_pid: Option<u32>,
+        root_started_at: Option<Timestamp>,
+        root_since: Option<Timestamp>,
+    ) -> Result<Self, MisfitColumn> {
+        match kind {
+            OriginKind::Itself => {
+                if root_pid.is_some() {
+                    return Err(MisfitColumn("root_pid"));
+                }
+                if root_started_at.is_some() {
+                    return Err(MisfitColumn("root_started_at"));
+                }
+                if root_since.is_some() {
+                    return Err(MisfitColumn("root_since"));
+                }
+                Ok(Self::Itself)
+            }
+            OriginKind::Below => {
+                let pid = root_pid.ok_or(MisfitColumn("root_pid"))?;
+                let started_at = root_started_at.ok_or(MisfitColumn("root_started_at"))?;
+                let since = root_since.ok_or(MisfitColumn("root_since"))?;
+                Ok(Self::Below {
+                    root: ProcessIdentity::new(pid, started_at),
+                    since,
+                })
+            }
+        }
+    }
+}
+
 /// What is known about the process a sighting follows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Subject {
     /// The process.
     pub process: ProcessIdentity,
-    /// The recipe whose heavy pattern it matched.
+    /// The recipe whose heavy pattern it matched, or its root's when it is
+    /// below a stray.
     pub recipe: RecipeName,
     /// What it was started with.
     pub command: CommandSummary,
     /// Where it was found when it was first seen. A later round does not
     /// change it.
     pub place: Place,
+    /// How it came to be followed.
+    pub origin: Origin,
+}
+
+impl Subject {
+    /// The subject of a process that `target` says is below a stray: its own
+    /// command, the recipe of its root, a place that was not read (the
+    /// directory of a process below a stray is not asked for) and an origin
+    /// that names the root and the time its confirming counts from. `None` when
+    /// the process or its root is not a heavy process of `classified`, or the
+    /// command of the process was not read; such a process is not one
+    /// [`Descent`](super::Descent) gives a target for.
+    pub fn below(classified: &Classified, target: &BelowTarget) -> Option<Self> {
+        let (process, _) = classified.get(&target.process)?;
+        let (program, args) = process.read_command()?;
+        let Some(Class::Heavy { recipe, .. }) = classified.class(&target.root) else {
+            return None;
+        };
+        Some(Self {
+            process: target.process,
+            recipe: recipe.clone(),
+            command: CommandSummary {
+                program: program.to_owned(),
+                args: args.to_vec(),
+            },
+            place: Place::Recorded(Whereabouts::Unknown(NoPlace::NotRead)),
+            origin: Origin::Below {
+                root: target.root,
+                since: target.since,
+            },
+        })
+    }
+}
+
+/// Whether, and how far, a sighting got in asking its process to stop: the one
+/// answer that [`Descent`](super::Descent) reads about a root and about a
+/// process below it, so
+/// that nothing outside this module tells the states apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AskedFate {
+    /// The process is being asked, and is still there to be: the request is
+    /// decided or sent and the sighting is not over.
+    Asking,
+    /// The process was asked to stop, or went away while it was to be asked,
+    /// and the sighting ended at this time.
+    AskedAndEnded {
+        /// When the sighting ended.
+        at: Timestamp,
+    },
+    /// No request was made of it: it was not yet flagged, the system refused
+    /// the request ([`SightingState::Refused`]), or it ended in some other way.
+    NotAsked,
 }
 
 /// Where a sighting stands.
@@ -612,9 +821,34 @@ impl Sighting {
         self.began_at
     }
 
+    /// How the process came to be followed.
+    pub fn origin(&self) -> Origin {
+        self.subject.origin
+    }
+
     /// Where the sighting stands.
     pub fn state(&self) -> SightingState {
         self.state
+    }
+
+    /// Whether the process was asked to stop, and if the sighting is over, when
+    /// it ended: the one place the states that stand for asking are told from
+    /// the others. A refusal is not asking ([`AskedFate::NotAsked`]): nothing
+    /// was sent.
+    pub fn asked_fate(&self) -> AskedFate {
+        match self.state {
+            SightingState::StopPending { .. }
+            | SightingState::Terminating { .. }
+            | SightingState::Killing { .. } => AskedFate::Asking,
+            SightingState::Ended {
+                at,
+                end: SightingEnd::Stopped { .. } | SightingEnd::GoneWhileStopping,
+            } => AskedFate::AskedAndEnded { at },
+            SightingState::Suspected { .. }
+            | SightingState::Flagged { .. }
+            | SightingState::Refused { .. }
+            | SightingState::Ended { .. } => AskedFate::NotAsked,
+        }
     }
 
     /// What the sighting is worth to a reader: [`Standing::Suspected`],
@@ -664,6 +898,7 @@ impl Sighting {
             process: self.subject.process,
             reason: end,
             place: self.subject.place.clone(),
+            origin: self.subject.origin,
         };
         (
             self.with_state(SightingState::Ended { at: now, end }),
@@ -679,6 +914,7 @@ impl Sighting {
             process: self.subject.process,
             by,
             place: self.subject.place.clone(),
+            origin: self.subject.origin,
         };
         let end = SightingEnd::Stopped { by };
         (
@@ -733,11 +969,16 @@ impl Sighting {
         };
         let Some(sighting) = current else {
             return match observation {
-                Observation::Seen(Verdict::Stray) => Step::keep(Self {
-                    subject: subject.clone(),
-                    began_at: now,
-                    state: SightingState::Suspected { since: now },
-                }),
+                Observation::Seen(Verdict::Stray) => {
+                    // A process below a stray is confirmed with its root: the
+                    // time counts from when the root was first suspected.
+                    let since = subject.origin.suspected_since(now);
+                    Step::keep(Self {
+                        subject: subject.clone(),
+                        began_at: since,
+                        state: SightingState::Suspected { since },
+                    })
+                }
                 _ => Step::drop_it(),
             };
         };
@@ -789,6 +1030,7 @@ impl Sighting {
                     process: self.subject.process,
                     recipe: self.subject.recipe.clone(),
                     place: self.subject.place.clone(),
+                    origin: self.subject.origin,
                 };
                 Step {
                     next: Some(self.with_state(SightingState::Flagged {
@@ -951,6 +1193,7 @@ impl Sighting {
                 process,
                 kind,
                 place: self.subject.place.clone(),
+                origin: self.subject.origin,
             };
             (self.with_state(state), event)
         };
@@ -978,6 +1221,7 @@ impl Sighting {
                     process,
                     kind,
                     place: self.subject.place.clone(),
+                    origin: self.subject.origin,
                 };
                 // The process is still a stray that may not be asked: it is
                 // kept, and never asked again, so this is recorded once.
@@ -1010,5 +1254,7 @@ impl Sighting {
     }
 }
 
+#[cfg(test)]
+mod below_tests;
 #[cfg(test)]
 mod tests;

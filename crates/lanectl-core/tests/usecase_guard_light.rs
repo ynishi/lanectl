@@ -32,8 +32,8 @@ use lanectl_core::domain::cleanup::{
     CleanMode, CleanScope, KeepReason, Kept, SweepResult, SweepSkip, ToolEnd,
 };
 use lanectl_core::domain::guard::{
-    ActiveMode, CommandSummary, GuardMode, Location, Place, Sighting, SightingEnd, SightingState,
-    Subject,
+    ActiveMode, CommandSummary, GuardMode, Location, Origin, Place, Sighting, SightingEnd,
+    SightingState, Subject,
 };
 use lanectl_core::domain::ids::{LeaseId, RecipeName, SweepName, WorkspaceKey};
 use lanectl_core::domain::time::{Span, Timestamp};
@@ -169,6 +169,7 @@ async fn a_cargo_check_that_is_flagged_now_is_cleared_as_no_longer_judged() {
                 args: vec!["check".into()],
             },
             place: Place::NotRecorded,
+            origin: Origin::Itself,
         },
         at(0),
         SightingState::Flagged {
@@ -201,6 +202,7 @@ async fn a_cargo_check_that_is_flagged_now_is_cleared_as_no_longer_judged() {
             process: identity(505),
             reason: SightingEnd::NoLongerJudged,
             place: Place::NotRecorded,
+            origin: Origin::Itself,
         }]
     );
 }

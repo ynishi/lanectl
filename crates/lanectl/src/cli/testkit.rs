@@ -4,8 +4,8 @@
 use lanectl::app::{DaemonStatus, GuardStatus, HealthStatus, LaneStatus, LoadStatus, StatusReport};
 use lanectl::domain::cleanup::WorkspaceGroup;
 use lanectl::domain::guard::{
-    ActiveMode, CommandSummary, Cwd, GuardMode, LeaseLoad, Place, Sighting, SightingEnd,
-    SightingState, Subject, Whereabouts,
+    ActiveMode, CommandSummary, Cwd, GuardMode, LeaseLoad, NoPlace, Origin, Place, Sighting,
+    SightingEnd, SightingState, Subject, Whereabouts,
 };
 use lanectl::domain::ids::{
     JobId, LaneName, LeaseId, OwnerName, RecipeName, ResourceClass, WorkspaceKey,
@@ -223,7 +223,35 @@ fn subject(pid: u32) -> Subject {
             cwd: must(Cwd::new("/opt/u/ws/crates")),
             workspace: Some(must(WorkspaceKey::new("/opt/u/ws"))),
         }),
+        origin: Origin::Itself,
     }
+}
+
+/// The sighting of `java -jar server.jar` as process `pid`, below the stray that
+/// is process `root` (which was first suspected at second `since`): it began at
+/// second `since` and was flagged at second `flagged`.
+pub fn flagged_below(pid: u32, root: u32, since: i64, flagged: i64) -> Sighting {
+    let subject = Subject {
+        process: ProcessIdentity::new(pid, at(1)),
+        recipe: must(RecipeName::new("cargo")),
+        command: CommandSummary {
+            program: "java".into(),
+            args: vec!["-jar".into(), "server.jar".into()],
+        },
+        place: Place::Recorded(Whereabouts::Unknown(NoPlace::NotRead)),
+        origin: Origin::Below {
+            root: ProcessIdentity::new(root, at(1)),
+            since: at(since),
+        },
+    };
+    Sighting::from_parts(
+        subject,
+        at(since),
+        SightingState::Flagged {
+            at: at(flagged),
+            under: ActiveMode::Shadow,
+        },
+    )
 }
 
 /// What was counted below `lease`, as `status` shows it for its holder `alpha`.
