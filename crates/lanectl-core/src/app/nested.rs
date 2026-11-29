@@ -54,7 +54,7 @@ use super::stop_child::Grace;
 use crate::domain::guard::{Covers, Nesting, NestingUnknown};
 use crate::domain::ids::ResourceClass;
 
-impl<S, C, I, P, R, G, W, H, L, K> App<S, C, I, P, R, G, W, H, L, K>
+impl<S, C, I, P, R, G, W, H, L, K, T> App<S, C, I, P, R, G, W, H, L, K, T>
 where
     S: Store,
     C: Clock,

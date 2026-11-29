@@ -309,8 +309,8 @@ fn store_answer(tx: &mut dyn StoreTx, answered: Answered) -> Result<(), StoreErr
     Ok(())
 }
 
-impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K: ProcessStopper>
-    App<S, C, I, P, R, G, W, H, L, K>
+impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K: ProcessStopper, T>
+    App<S, C, I, P, R, G, W, H, L, K, T>
 {
     /// Runs one round of the guard: finds the builds that no lease covers,
     /// follows them, counts the builds below each lease and, in the mode

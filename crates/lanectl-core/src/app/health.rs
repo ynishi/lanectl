@@ -230,8 +230,8 @@ enum Change {
     Delete(GaugeId),
 }
 
-impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H: Probe, L, K>
-    App<S, C, I, P, R, G, W, H, L, K>
+impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H: Probe, L, K, T>
+    App<S, C, I, P, R, G, W, H, L, K, T>
 {
     /// Reads one resource, and gives the read up when it takes longer than
     /// `timing.probe_timeout`. The clock's sleep is made only when the read

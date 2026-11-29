@@ -70,9 +70,12 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 use super::SourceError;
+use crate::app::CleanCancel;
 use crate::domain::cleanup::{Keep, KeepRelation, TargetMatch, TargetRule, WorkspaceGroup};
 use crate::domain::ids::{InvalidName, RecipeName, WorkspaceKey};
 use crate::domain::recipe::Recipes;
+use crate::domain::time::Span;
+use crate::domain::worktree::Inner;
 
 /// Where a command runs: the directory the runner starts the child in.
 ///
@@ -154,6 +157,35 @@ pub trait WorkspaceInspector: Send + Sync {
         workspace: &WorkspaceKey,
         rules: &[TargetRule],
     ) -> impl Future<Output = TargetMatch> + Send;
+
+    /// The keys among `candidates` that lie inside `outer`, by path
+    /// components (not by text: `/a/bc` is not inside `/a/b`). `outer` itself
+    /// is not in the answer. It never fails: a key that is no path of the
+    /// platform lies inside nothing.
+    fn inside(
+        &self,
+        outer: &WorkspaceKey,
+        candidates: &[WorkspaceKey],
+    ) -> impl Future<Output = Vec<WorkspaceKey>> + Send;
+
+    /// Whether another work tree lies inside `root`: a directory below it
+    /// that has an entry named `.git`. It walks to any depth, skips no
+    /// directory by its name (`node_modules` and ignored directories included),
+    /// does not enter a `.git` or a work tree it found, and does not follow a
+    /// link. A directory it could not look into, or that is on another device,
+    /// makes the answer [`Inner::Unknown`]; the `.git` of `root` itself is not
+    /// counted. This is a question of its own, apart from the finding of work
+    /// trees for a cleaning, which stops at a depth and skips build output.
+    ///
+    /// The walk has a `limit` of time and the caller's `cancel`: when the time
+    /// runs out the answer is [`Inner::TimedOut`], when the cancel is raised it
+    /// is [`Inner::Cancelled`], never "none".
+    fn holds_work_tree(
+        &self,
+        root: &WorkspaceKey,
+        limit: Span,
+        cancel: &CleanCancel,
+    ) -> impl Future<Output = Inner> + Send;
 
     /// `dir` spelled the way a workspace key and [`keep_relation`] spell a
     /// place: the part of it that exists made canonical, the rest as written.

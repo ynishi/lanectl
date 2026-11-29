@@ -38,6 +38,12 @@
 //!   removed, a process table that could not be listed and a record that could
 //!   not be written are warnings, and the report says what was kept.
 //!   [`CleanError::Name`] is the domain refusing a name written into the code.
+//! - [`WorktreeError::Store`] and [`WorktreeError::Name`] are the same two for
+//!   the removal of worktrees; [`WorktreeError::UnknownProject`] is a project
+//!   the request names that the settings do not have. A listing that failed,
+//!   a git that refused, a process table that could not be listed and a store
+//!   that could not be read for one worktree are in the report (the worktree
+//!   is kept), not errors.
 //! - [`KeepError::Path`] and [`UnkeepError::Path`] mean the path is not an
 //!   absolute path of valid UTF-8; [`KeepError::Resolve`] and
 //!   [`UnkeepError::Resolve`] mean the place could not be read (a place that
@@ -51,6 +57,7 @@ use super::keep::KeepPathError;
 use super::ports::{IdentifyError, RunnerError, StoreError, WorkspaceError};
 use crate::domain::ids::InvalidName;
 use crate::domain::recipe::ResolveError;
+use crate::domain::worktree::ProjectName;
 
 /// Why `run` failed.
 #[derive(Debug, Error)]
@@ -170,6 +177,20 @@ pub enum CleanError {
     /// The name a cleaning holds a workspace under was refused by the domain.
     #[error("the name of the hold was refused")]
     Name(#[from] InvalidName),
+}
+
+/// Why `remove_worktrees` failed.
+#[derive(Debug, Error)]
+pub enum WorktreeError {
+    /// The store failed before the run began. Nothing was held.
+    #[error("the store failed")]
+    Store(#[from] StoreError),
+    /// The name a removal holds a worktree under was refused by the domain.
+    #[error("the name of the hold was refused")]
+    Name(#[from] InvalidName),
+    /// The project the request names is not in the settings.
+    #[error("no project named {0} in [worktrees.projects]")]
+    UnknownProject(ProjectName),
 }
 
 /// Why `keep` failed.

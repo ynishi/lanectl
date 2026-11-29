@@ -169,6 +169,8 @@ mod tests;
 mod tool_tests;
 #[cfg(test)]
 mod watch_tests;
+#[cfg(test)]
+mod worktree_tests;
 
 use std::future::Future;
 use std::path::Path;

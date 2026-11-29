@@ -82,7 +82,7 @@ pub(super) struct Launch {
     pub(super) env: BTreeMap<EnvName, String>,
 }
 
-impl<S, C, I, P, R, G, W, H, L, K> App<S, C, I, P, R, G, W, H, L, K>
+impl<S, C, I, P, R, G, W, H, L, K, T> App<S, C, I, P, R, G, W, H, L, K, T>
 where
     S: Store,
     C: Clock,

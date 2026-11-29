@@ -66,6 +66,7 @@ mod keep;
 mod report;
 mod results;
 mod service;
+mod worktrees;
 
 use lanectl::app::{WaitEnd, WaiterGone};
 use lanectl::domain::job::{Signal, WaiterExpiry};
@@ -80,6 +81,7 @@ use self::keep::{KeptDto, UnkeptDto};
 use self::report::{ConfigDto, StatusDto};
 use self::results::{AcquireDto, HeartbeatDto, ReleaseDto, RunDto};
 use self::service::{ServiceInstallDto, ServiceStatusDto, ServiceUninstallDto};
+use self::worktrees::WorktreesDto;
 use super::exit::CliOutcome;
 
 /// The JSON text of an outcome, or `None` for the text of `--help`.
@@ -102,6 +104,9 @@ pub fn to_json(outcome: &CliOutcome) -> Result<Option<String>, serde_json::Error
         CliOutcome::Daemon(outcome) => serde_json::to_string(&DaemonDto::from(outcome)),
         CliOutcome::Clean(report) | CliOutcome::CleanCancelled { report, .. } => {
             serde_json::to_string(&CleanDto::from(report))
+        }
+        CliOutcome::Worktrees(report) | CliOutcome::WorktreesCancelled { report, .. } => {
+            serde_json::to_string(&WorktreesDto::from(report))
         }
         CliOutcome::Keep(declaration) => serde_json::to_string(&KeptDto::from(declaration)),
         CliOutcome::Unkeep(report) => serde_json::to_string(&UnkeptDto::from(report)),

@@ -1,0 +1,108 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "a8a3bfe9a6bb942c70900fab3a1ade57d5ceea2f",
+      "hash": "sha256:b6d9cd66391119074c3bdc60a5791a233b2851886173e3d2c6daccbd8903d8fd",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/busy_elevated.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "df134ff086389720bae55e867882c66abc5dd463",
+      "hash": "sha256:59e6f1812fedffb79a6610f9edfe83222ba0a7b8768e9a036567a2de1ca71522",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/holds_work_tree_fs.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "f7247804d3a36f71641f8f40811a3c024ed74ac6",
+      "hash": "sha256:5053fd05179767697ef4403e329530c1607588bd8d59adbd3249b2eeb44eedd7",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/lost_place.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "69c36f420e4942b7f56fd80ce9a0ed4abd7f797c",
+      "hash": "sha256:492ef2f4d614047a3610c214858d26d1065cdc495b87790a748f347b7ec94b02",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/process_zombies.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "f184921c45529f1584003e1e10d7699d95cc590d",
+      "hash": "sha256:ac8f75507225041c532d223b27a3ab1ea6f64e8785a4b8b4951e68b5fa4201cb",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/settings_worktrees.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "fac20a1b605d59566f68524af28739935cdb682d",
+      "hash": "sha256:f9784e9e11ecc0fe19b09ce45f19c4e0965867ac9de9f6c205168c5273e89161",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_worktrees.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "0c2fe4c63d24d3dcf2aa1569f627bf7a649b9a5d",
+      "hash": "sha256:d8f936e623aefd96eaedb642942dca8f82f41a4d5195fcb3ccb7a9deeefd1198",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/worktrees_git_env.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "103da17a2a4af6988416b641d2440e63e47868bb",
+      "hash": "sha256:491b06d2817792bdc245398ee4b42de3350c27469aebe056601a7743dbb1169e",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/worktrees_git_fs.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "dd541542f356e48d400472d5eac0dfcbf682f5fb",
+      "hash": "sha256:d73341a25975fc01642004e7c746fd8785cfa378bc636d438603b052458e4696",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_worktrees.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1795967814998,
+  "expires": null,
+  "frame": [
+    {
+      "address": "06ea20c0fbbc51208a5d57a482704f11cb1caba4",
+      "hash": "sha256:bea533f9d580eb2973a0a5ab8079d3b44e5d56d0e85117aa9d7623ddd682c242",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "20"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a22806-0cee-7789-bb7d-0d56105861b4"
+    }
+  ],
+  "id": "01a22806-0eb3-7665-86be-2d0027cf11b4",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner approves the documents behind the removal of unused git worktrees on 2026-11-30: the design passed an independent review, was amended from measurements on the machine and reviewed again, the step is implemented, its tests pass, and the built command was run by hand on a repository made for it.",
+  "revision": "1394b40334e154122ad4bc32f7d5700a9c147f76",
+  "seen": "sha256:e13eab455e98fbed497212927cd62b27ae7d6b496ddf44d273e6e41438bc5e8c",
+  "seen_address": "64fd45b869ac15a9cef3e067ba85cb5a8a532a3f",
+  "subject": "01a22806-0cee-7789-bb7d-0d572908fb91",
+  "v": 1,
+  "verb": "approve"
+}

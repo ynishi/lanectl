@@ -97,6 +97,12 @@
 //!   exist, or the settings are refused naming the key of the field;
 //!   `cleanup.sweep_budget` is held to the same limit as `cleanup.work_budget`.
 //!
+//! - Nothing is removed in a git worktree unless a project is written under
+//!   `[worktrees.projects.<name>]` with `mode = "on"`, and nothing runs by
+//!   itself unless a schedule is written (see the worktrees module). Those
+//!   keys are read from the settings file only, merged by project name and by
+//!   field.
+//!
 //! # Errors
 //!
 //! [`SettingsError`] names the key that is wrong and what is wrong with it, or
@@ -110,6 +116,7 @@ pub mod key;
 mod layered;
 mod partial;
 mod timing;
+mod worktrees;
 
 pub use cleanup::CleanupSettings;
 pub use entries::{ConfigValue, SettingEntry};
@@ -117,10 +124,11 @@ pub use error::SettingsError;
 pub use health::HealthSettings;
 pub use partial::{
     PartialCleanup, PartialDisk, PartialGuard, PartialHealth, PartialLane, PartialLevel,
-    PartialMemory, PartialProcesses, PartialRecipe, PartialSchedule, PartialSettings, PartialSwap,
-    PartialSweep, PartialTarget, PartialTool,
+    PartialMemory, PartialProcesses, PartialProject, PartialRecipe, PartialSchedule,
+    PartialSettings, PartialSwap, PartialSweep, PartialTarget, PartialTool, PartialWorktrees,
 };
 pub use timing::{PartialTiming, Timing};
+pub use worktrees::WorktreesSettings;
 
 use crate::domain::guard::{GuardMode, GuardPolicy, ProcessPattern, StopScope};
 use crate::domain::ids::ResourceClass;
@@ -222,6 +230,7 @@ pub struct Settings {
     guard: GuardSettings,
     health: HealthSettings,
     cleanup: CleanupSettings,
+    trees: WorktreesSettings,
 }
 
 impl Settings {
@@ -263,6 +272,11 @@ impl Settings {
     /// What the cleanup does and when.
     pub fn cleanup(&self) -> &CleanupSettings {
         &self.cleanup
+    }
+
+    /// The projects whose worktrees may be removed, and the git to run.
+    pub fn trees(&self) -> &WorktreesSettings {
+        &self.trees
     }
 }
 

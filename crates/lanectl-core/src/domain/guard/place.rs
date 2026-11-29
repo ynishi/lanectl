@@ -108,6 +108,18 @@ pub enum Whereabouts {
         /// The workspace that contains it, or `None` when it is in none.
         workspace: Option<WorkspaceKey>,
     },
+    /// The working directory was read and is gone (the process sits in a
+    /// directory that was removed). Only the removal worktrees asks about is
+    /// told apart from [`NoPlace::NotResolved`]; for everything else it is
+    /// that: [`Whereabouts::location`] gives what it gives, and a stored place
+    /// is written under the name of `not_resolved`.
+    Lost {
+        /// The nearest ancestor of the vanished directory that still exists,
+        /// resolved.
+        nearest: Cwd,
+        /// The innermost known workspace around `nearest`, or `None`.
+        workspace: Option<WorkspaceKey>,
+    },
     /// It could not be placed, for this reason.
     Unknown(NoPlace),
 }
@@ -124,7 +136,9 @@ impl Whereabouts {
             Self::At {
                 workspace: None, ..
             } => Location::Outside,
-            Self::Unknown(_) => Location::Unreadable,
+            // As `Unknown(NotResolved)` gave: the guard and the cleanup do not
+            // learn that the directory is gone.
+            Self::Lost { .. } | Self::Unknown(_) => Location::Unreadable,
         }
     }
 }
@@ -197,7 +211,11 @@ impl Place {
             Self::Recorded(Whereabouts::Unknown(NoPlace::CwdUnreadable)) => {
                 PlaceKind::CwdUnreadable
             }
-            Self::Recorded(Whereabouts::Unknown(NoPlace::NotResolved)) => PlaceKind::NotResolved,
+            // A lost directory is stored under the name `not_resolved`, as it
+            // always was: no new shape, no migration.
+            Self::Recorded(
+                Whereabouts::Lost { .. } | Whereabouts::Unknown(NoPlace::NotResolved),
+            ) => PlaceKind::NotResolved,
             Self::Recorded(Whereabouts::Unknown(NoPlace::Gone)) => PlaceKind::Gone,
             Self::Recorded(Whereabouts::Unknown(NoPlace::NotRead)) => PlaceKind::NotRead,
             Self::NotRecorded => PlaceKind::NotRecorded,
@@ -214,7 +232,10 @@ impl Place {
     pub fn cwd(&self) -> Option<&Cwd> {
         match self {
             Self::Recorded(Whereabouts::At { cwd, .. }) => Some(cwd),
-            Self::Recorded(Whereabouts::Unknown(_)) | Self::NotRecorded => None,
+            // Nothing of a lost place is stored: the nearest directory is
+            // not the directory of the process.
+            Self::Recorded(Whereabouts::Lost { .. } | Whereabouts::Unknown(_))
+            | Self::NotRecorded => None,
         }
     }
 
@@ -222,7 +243,8 @@ impl Place {
     pub fn workspace(&self) -> Option<&WorkspaceKey> {
         match self {
             Self::Recorded(Whereabouts::At { workspace, .. }) => workspace.as_ref(),
-            Self::Recorded(Whereabouts::Unknown(_)) | Self::NotRecorded => None,
+            Self::Recorded(Whereabouts::Lost { .. } | Whereabouts::Unknown(_))
+            | Self::NotRecorded => None,
         }
     }
 

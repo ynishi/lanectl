@@ -18,6 +18,7 @@
 //!   lanectl [--json] wait (--job ID | --lease ID | --owner NAME) [--wait-timeout SECS|none]
 //!   lanectl [--json] daemon
 //!   lanectl [--json] clean [--dry-run]
+//!   lanectl [--json] worktrees [--project NAME] [--dry-run]
 //!   lanectl [--json] keep <DIR> [--until TIME] [--owner NAME]
 //!   lanectl [--json] unkeep <DIR> [--owner NAME]
 //!   lanectl [--json] service install [--print]
@@ -67,6 +68,7 @@ use lanectl::domain::job::{CommandLine, Priority};
 use lanectl::domain::queue::WaitLimit;
 use lanectl::domain::time::{Span, Timestamp};
 use lanectl::domain::watched::Watched;
+use lanectl::domain::worktree::ProjectName;
 
 use super::error::CliError;
 use super::until;
@@ -531,6 +533,47 @@ pub enum Command {
     /// Exits 0 when it ran, also when nothing was removed or a tool failed,
     /// and 125 when lanectl itself failed.
     Clean(CleanArgs),
+    /// Remove the git worktrees of the projects in the settings that are no
+    /// longer used.
+    ///
+    /// A project is written in the settings file as
+    /// `[worktrees.projects.<name>]` with the `repo` whose worktrees it looks
+    /// at, a `mode` (`off`, `dry_run`, `on`; `dry_run` unless written), and
+    /// the terms a worktree must meet: made at least `grace` seconds ago (900
+    /// unless written), `pushed` (every commit is on a remote; true unless
+    /// written), `merged` (HEAD is in `main_branch`, or in the branch of the
+    /// main checkout; false unless written) and `idle` (not touched for that
+    /// many seconds; not looked at unless written). A project that asks for
+    /// none of `pushed`, `merged` and `idle` is refused. `[worktrees] git` is
+    /// the git program (`/usr/bin/git` unless written; on macOS that is a stub
+    /// that offers to install the developer tools when they are not
+    /// installed).
+    ///
+    /// Nothing is removed unless a project is written with `mode = "on"`, and
+    /// `--dry-run` only narrows that to `dry_run`. Whatever the terms say, a
+    /// worktree is never removed when it is the main checkout, locked or
+    /// prunable, holds another work tree (a directory with a `.git`, however
+    /// deep, in an ignored directory too), has a change, a file git does not
+    /// track, a merge, rebase, cherry-pick, revert or bisect in progress, a
+    /// submodule or a commit that no branch, tag or remote reaches, is covered
+    /// by a keep (`lanectl keep`), has a process whose working directory is
+    /// inside it, has a lease, a waiting job or a cleaning hold, or when
+    /// anything that decides this could not be read. A worktree is removed
+    /// with `git worktree remove`, without force; git's refusal is in the
+    /// output, and the branch is never removed. Files git ignores (build
+    /// output) go with the worktree.
+    ///
+    /// The output has one line for each worktree, with the reason in words.
+    /// `--project` looks at one project. The command runs once and by hand;
+    /// nothing runs by itself unless a schedule is written with `{ do =
+    /// "worktrees" }` (or `{ do = "worktrees", project = "NAME" }`). The first
+    /// SIGINT, SIGTERM or SIGHUP cancels the run: it finishes the worktree it is
+    /// removing, releases every hold, starts no other and exits 128 plus the
+    /// signal number.
+    ///
+    /// Exits 0 when it ran, also when nothing was removed or git refused a
+    /// worktree, and 125 when lanectl itself failed.
+    Worktrees(WorktreesArgs),
     /// Keep the build output of a workspace: `clean` never removes it.
     ///
     /// Say it for a workspace whose build output must stay (a checkout you are
@@ -753,6 +796,19 @@ pub struct CleanArgs {
     pub dry_run: bool,
 }
 
+/// The arguments of `worktrees`.
+#[derive(Debug, Args)]
+pub struct WorktreesArgs {
+    /// Only this project of `[worktrees.projects]`; every project when left
+    /// out.
+    #[arg(long, value_name = "NAME", value_parser = project_name)]
+    pub project: Option<ProjectName>,
+    /// Only show what would be removed, even when the mode of a project is
+    /// `on`.
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
 /// The owner `keep` and `unkeep` use when `--owner` is left out. It is one
 /// name and not one that holds the process id (as the default owner of `run`
 /// does), so that `unkeep` finds what `keep` declared.
@@ -866,6 +922,11 @@ where
     T: for<'a> TryFrom<&'a str, Error = InvalidName>,
 {
     T::try_from(raw)
+}
+
+/// A project name, checked by the domain's own constructor.
+fn project_name(raw: &str) -> Result<ProjectName, lanectl::domain::worktree::InvalidProjectName> {
+    ProjectName::new(raw)
 }
 
 fn lease_id(raw: &str) -> Result<LeaseId, String> {

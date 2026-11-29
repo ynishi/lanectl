@@ -75,7 +75,9 @@ use std::collections::{BTreeSet, HashMap};
 
 use super::classify::{Class, Classified, ExemptStanding, MAX_DEPTH};
 use super::judge::{Covers, Verdict};
-use super::seen::{ProcessOwner, ProcessSeen};
+#[cfg(test)]
+use super::seen::ProcessOwner;
+use super::seen::{ProcessSeen, Reach};
 use super::sighting::{ActiveMode, AskedFate, GuardPolicy, Observation, Sighting};
 use crate::domain::owner::ProcessIdentity;
 use crate::domain::time::Timestamp;
@@ -347,10 +349,10 @@ impl Walk<'_> {
     /// Whether `process` may be a stray below another (rule R-T3).
     fn entry(&self, process: &ProcessSeen, class: &Class) -> Entry {
         let out = Entry::StaysOut;
-        match process.owner {
-            ProcessOwner::Other => return out(Reason::OtherUser),
-            ProcessOwner::Unreadable => return out(Reason::OwnerUnreadable),
-            ProcessOwner::Mine => {}
+        match process.owner.reach() {
+            Reach::Beyond => return out(Reason::OtherUser),
+            Reach::Unreadable => return out(Reason::OwnerUnreadable),
+            Reach::Within => {}
         }
         if matches!(class, Class::Unreadable) {
             return out(Reason::CommandUnreadable);

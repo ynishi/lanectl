@@ -141,7 +141,8 @@
 //!   directory that could not be read in between: the job time, the places, the
 //!   time the output was written and the keeps are all read again.
 //! - A look that answers [`Busy::Unknown`] is made again, up to
-//!   [`UNKNOWN_LOOKS_AGAIN`] more times with [`UNKNOWN_LOOK_WAIT`] between them
+//!   [`UNKNOWN_LOOKS_AGAIN`](super::hold::UNKNOWN_LOOKS_AGAIN) more times with
+//!   [`UNKNOWN_LOOK_WAIT`](super::hold::UNKNOWN_LOOK_WAIT) between them
 //!   (the first look as well as the second, and not with the mode off), because
 //!   a process between `fork` and `exec` is unreadable for a moment only. Only
 //!   an answer that is still unknown after the last look keeps the workspace.
@@ -219,7 +220,6 @@
 //! is a warning, and the report says what was kept.
 
 use std::collections::{BTreeSet, HashMap};
-use std::future::Future;
 
 mod sweep;
 
@@ -229,10 +229,9 @@ use super::error::CleanError;
 use super::guard::{classify_listing, locations_of};
 use super::own::Own;
 use super::ports::{
-    CleanTools, Cleaner, Clock, OutputClockReader, Probe, ProcessTable, Store, StoreError, StoreTx,
+    CleanTools, Cleaner, Clock, OutputClockReader, Probe, ProcessTable, Store, StoreError,
     WorkspaceFinder, WorkspaceInspector,
 };
-use super::reclaim::{Scope, load_queue};
 use crate::domain::cleanup::{
     Activity, ArtifactDir, ArtifactRule, Boundaries, CleanMode, CleanScope, CleanTarget, ClockRead,
     DeclaredKeep, Discovery, Findings, Inspection, KeepAnswer, KeepRelation, Keeps, Kept, KnownSet,
@@ -247,30 +246,12 @@ use crate::domain::health::Bytes;
 use crate::domain::ids::RecipeName;
 use crate::domain::ids::{OwnerName, WorkspaceKey};
 use crate::domain::owner::ProcessIdentity;
-use crate::domain::queue::{Cleaning, HoldDecision, Queue};
-use crate::domain::time::{Span, Timestamp};
+use crate::domain::queue::{Cleaning, HoldDecision};
+use crate::domain::time::Timestamp;
 use crate::domain::watch::WatchEvent;
 
 /// The name a cleaning holds a workspace under.
 const HOLDER_NAME: &str = "lanectl-clean";
-
-/// How many more times a look at the process table is made when it answered
-/// that whether a build runs in the workspace could not be told.
-///
-/// On a real process table a process caught between `fork` and `exec` has a
-/// command that cannot be read, and one that exits between the listing and the
-/// reading of its working directory has no place; each makes the answer
-/// "not known" for a moment, and a workspace that is kept for it is kept
-/// because of a process that is already gone. A process whose command or place
-/// stays unreadable is still there at every look, so the workspace is kept
-/// after the last one.
-const UNKNOWN_LOOKS_AGAIN: u32 = 2;
-
-/// How long to wait before each look that [`UNKNOWN_LOOKS_AGAIN`] allows: long
-/// enough for a process between `fork` and `exec` to have become what it will
-/// be, short enough that a workspace that stays unknown costs a fraction of a
-/// second. Waited on the [`Clock`] port, as every wait of the use cases is.
-const UNKNOWN_LOOK_WAIT: Span = Span::from_micros(250_000);
 
 /// What `clean` is asked to do.
 #[derive(Debug, Clone)]
@@ -499,7 +480,7 @@ struct Run {
     recipes: Vec<PlaceRecipe>,
 }
 
-impl<S, C, I, P, R, G, W, H, L, K> App<S, C, I, P, R, G, W, H, L, K>
+impl<S, C, I, P, R, G, W, H, L, K, T> App<S, C, I, P, R, G, W, H, L, K, T>
 where
     S: Store,
     C: Clock,
@@ -742,7 +723,7 @@ where
         };
         let volume = self.volume_of(workspace, &run.scope).await;
         // A look that could not tell is made again (see
-        // [`UNKNOWN_LOOKS_AGAIN`]).
+        // `UNKNOWN_LOOKS_AGAIN` of the hold module).
         let busy = self.settled(known, group, first.busy_in(group)).await;
         let at = self.ports.clock.now();
         let (keep, keeps) = self.keep_answer(workspace, declared, at).await;
@@ -807,8 +788,7 @@ where
         (answer, keeps)
     }
 
-    /// Looks again, up to [`UNKNOWN_LOOKS_AGAIN`] times and with
-    /// [`UNKNOWN_LOOK_WAIT`] between the looks, while the answer `busy` is that
+    /// Looks again ([`settle`](Self::settle)) while the answer `busy` is that
     /// it could not be told. Gives the last answer.
     async fn settled(&self, known: &[WorkspaceKey], group: &WorkspaceGroup, busy: Busy) -> Busy {
         self.settle(busy, Busy::is_unknown, move || async move {
@@ -848,30 +828,6 @@ where
             Some(classified) => builds_anywhere(&classified, blocked_by, own),
             None => BuildsAnywhere::unlisted(),
         }
-    }
-
-    /// The one place a look that could not tell is made again: up to
-    /// [`UNKNOWN_LOOKS_AGAIN`] times, with [`UNKNOWN_LOOK_WAIT`] between the
-    /// looks, while `unknown` says the answer is one that could not be told.
-    /// The last answer. A workspace's look and a sweep's both go through here.
-    async fn settle<A, F>(
-        &self,
-        first: A,
-        unknown: fn(&A) -> bool,
-        mut look_again: impl FnMut() -> F,
-    ) -> A
-    where
-        F: Future<Output = A>,
-    {
-        let mut answer = first;
-        for _ in 0..UNKNOWN_LOOKS_AGAIN {
-            if !unknown(&answer) {
-                break;
-            }
-            self.ports.clock.sleep(UNKNOWN_LOOK_WAIT).await;
-            answer = look_again().await;
-        }
-        answer
     }
 
     /// Whether the workspace is on the volume the scope is about; not asked
@@ -919,102 +875,6 @@ where
             })
             .await?;
         Ok(answer)
-    }
-
-    /// The one way a hold is taken, for a workspace and for a sweep: the
-    /// processes are observed and the queue is reaped ([`Reclaim`](super::reclaim::Reclaim)),
-    /// then `ask` puts its question to that queue, and the holds it answers
-    /// with are stored. `ask` is given the transaction (to read what its
-    /// question needs in the same one), the reaped queue, and the moment the
-    /// hold is taken and the moment it ends (`cleanup.max_hold` later); it
-    /// gives its answer and the holds to store. Mode On stores them in a write
-    /// transaction; a dry run asks the same question of the same reaped queue
-    /// in a read transaction and stores nothing, so every reason is the one
-    /// mode On would give. Also gives the moment the hold was taken, where the
-    /// time budget of the work counts from.
-    async fn take_hold<A>(
-        &self,
-        mode: CleanMode,
-        ask: impl FnOnce(
-            &dyn StoreTx,
-            &mut Queue,
-            Timestamp,
-            Timestamp,
-        ) -> Result<(A, Vec<Cleaning>), StoreError>
-        + Send
-        + 'static,
-    ) -> Result<(A, Timestamp), StoreError>
-    where
-        A: Send + 'static,
-    {
-        let reclaim = self.reclaimed().await?;
-        let taken = reclaim.now;
-        let until = taken.saturating_add(self.settings.cleanup().max_hold());
-        if mode.removes() {
-            return self
-                .ports
-                .store
-                .write(move |tx| {
-                    let mut queue = reclaim.apply(tx, Scope::default())?;
-                    let (answer, holds) = ask(&*tx, &mut queue, taken, until)?;
-                    for cleaning in &holds {
-                        tx.put_cleaning(cleaning)?;
-                    }
-                    Ok((answer, taken))
-                })
-                .await;
-        }
-        self.ports
-            .store
-            .read(move |tx| {
-                let (mut queue, _) = reclaim.preview(tx)?;
-                let (answer, _) = ask(tx, &mut queue, taken, until)?;
-                Ok((answer, taken))
-            })
-            .await
-    }
-
-    /// The one way a hold ends, for a workspace and for a sweep: in one write
-    /// transaction every hold of `held` that is still the hold of its target
-    /// is ended and forgotten ([`Queue::release_held`]: one that ended at its
-    /// time limit and was taken by another process is left alone), and
-    /// `events` are appended. Nothing is written when there is neither. A
-    /// failure is a warning, and a hold that is not released ends at its time
-    /// limit. `what` names the workspace or the sweep for that warning.
-    async fn release_and_record(
-        &self,
-        held: Vec<Cleaning>,
-        events: Vec<WatchEvent>,
-        what: &(impl std::fmt::Display + Sync),
-    ) {
-        if held.is_empty() && events.is_empty() {
-            return;
-        }
-        let lanes = self.settings.lanes().to_vec();
-        let written = self
-            .ports
-            .store
-            .write(move |tx| {
-                if !held.is_empty() {
-                    let mut queue = load_queue(tx, lanes, Scope::default())?;
-                    for cleaning in &held {
-                        if queue.release_held(cleaning).is_some() {
-                            tx.delete_cleaning(cleaning.target())?;
-                        }
-                    }
-                }
-                events
-                    .iter()
-                    .try_for_each(|event| tx.append_watch_event(event))
-            })
-            .await;
-        if let Err(error) = written {
-            tracing::warn!(
-                ?error,
-                %what,
-                "the end of a cleaning could not be recorded or its holds released; they end at their time limit"
-            );
-        }
     }
 
     /// What the second look at `workspace` found, for the second plan: the

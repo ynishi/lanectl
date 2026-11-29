@@ -361,6 +361,9 @@ pub fn watch_event_detail(event: &WatchEvent) -> String {
                 words.push(command.program().to_owned());
                 words.extend(command.args().iter().cloned());
             }
+            if let Some(project) = what.project() {
+                words.push(project.to_string());
+            }
             format!("{}: timed out, {}", owner.name(), words.join(" "))
         }
         WatchEvent::ArtifactsPurged {
@@ -382,6 +385,15 @@ pub fn watch_event_detail(event: &WatchEvent) -> String {
         }
         WatchEvent::WorkspaceKept { path, by, .. }
         | WatchEvent::WorkspaceUnkept { path, by, .. } => format!("{} by {by}", path.as_str()),
+        WatchEvent::WorktreeRemoved {
+            project,
+            path,
+            branch,
+            ..
+        } => match branch {
+            Some(branch) => format!("{project}: {path} (branch {branch})"),
+            None => format!("{project}: {path}"),
+        },
     }
 }
 

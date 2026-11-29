@@ -81,14 +81,21 @@
 
 use std::future::Future;
 use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use thiserror::Error;
 
+use crate::app::CleanCancel;
 use crate::app::ports::{Located, WorkspaceError, WorkspaceInspector, WorkspaceLocation};
-use crate::domain::cleanup::{Keep, KeepRelation, TargetMatch, TargetRule, WorkspaceGroup};
+use crate::domain::cleanup::{
+    CancelState, Keep, KeepRelation, TargetMatch, TargetRule, WorkspaceGroup,
+};
 use crate::domain::ids::{RecipeName, WorkspaceKey};
 use crate::domain::recipe::Recipes;
+use crate::domain::time::Span;
+use crate::domain::worktree::Inner;
 
 /// Locates workspaces on the local file system.
 #[derive(Debug, Clone, Copy, Default)]
@@ -191,15 +198,41 @@ fn resolve(dir: Option<PathBuf>) -> Result<PathBuf, LocateError> {
     }
 }
 
+/// The key of a path that is already canonical: its text, which must be valid
+/// UTF-8. The one place a canonical path becomes a key.
+fn key_of_canonical(canonical: &Path) -> Result<WorkspaceKey, WorkspaceError> {
+    let Some(text) = canonical.to_str() else {
+        return Err(locate_error(LocateError::NotUtf8 {
+            path: canonical.to_path_buf(),
+        }));
+    };
+    Ok(WorkspaceKey::new(text)?)
+}
+
+/// The key of the directory at `path`, made the way [`WorkspaceInspector::locate`]
+/// makes one: canonical (every link followed), as valid UTF-8 text. Blocks.
+///
+/// # Errors
+///
+/// [`WorkspaceError::Locate`] when the path cannot be resolved or is not valid
+/// UTF-8; [`WorkspaceError::Key`] when the domain refuses it.
+pub(super) fn key_of(path: &Path) -> Result<WorkspaceKey, WorkspaceError> {
+    // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in the worktrees adapter)"
+    let canonical = std::fs::canonicalize(path).map_err(|source| {
+        locate_error(LocateError::Resolve {
+            path: path.to_path_buf(),
+            source,
+        })
+    })?;
+    key_of_canonical(&canonical)
+}
+
 type Patterns = Vec<(RecipeName, Vec<String>)>;
 
 /// Everything `locate` does, on the blocking pool.
 fn inspect(dir: Option<PathBuf>, recipes: &Patterns) -> Result<Located, WorkspaceError> {
     let canonical = resolve(dir).map_err(locate_error)?;
-    let Some(text) = canonical.to_str() else {
-        return Err(locate_error(LocateError::NotUtf8 { path: canonical }));
-    };
-    let key = WorkspaceKey::new(text)?;
+    let key = key_of_canonical(&canonical)?;
     let names = entry_names(&canonical).map_err(locate_error)?;
     let detected = recipes
         .iter()
@@ -288,6 +321,32 @@ impl WorkspaceInspector for FsWorkspaces {
             // "no rule holds it": it could not be told, which is the domain's
             // to give a meaning (rule AR-014).
             matched.unwrap_or(TargetMatch::Unknown)
+        }
+    }
+
+    fn inside(
+        &self,
+        outer: &WorkspaceKey,
+        candidates: &[WorkspaceKey],
+    ) -> impl Future<Output = Vec<WorkspaceKey>> + Send {
+        std::future::ready(inside_of(outer, candidates))
+    }
+
+    fn holds_work_tree(
+        &self,
+        root: &WorkspaceKey,
+        limit: Span,
+        cancel: &CleanCancel,
+    ) -> impl Future<Output = Inner> + Send {
+        let root = PathBuf::from(root.as_str());
+        let limit = Duration::from_micros(limit.as_micros());
+        let cancel = cancel.clone();
+        async move {
+            // A walk that did not finish answers nothing, and nothing is not
+            // "no work tree inside".
+            tokio::task::spawn_blocking(move || work_trees_below(&root, limit, &cancel))
+                .await
+                .unwrap_or(Inner::Unknown)
         }
     }
 
@@ -385,6 +444,96 @@ pub(super) fn resolved(path: &Path) -> io::Result<PathBuf> {
             }
             Err(error) => return Err(error),
         }
+    }
+}
+
+/// The keys among `candidates` strictly inside `outer`, by path components; no
+/// file system is read.
+fn inside_of(outer: &WorkspaceKey, candidates: &[WorkspaceKey]) -> Vec<WorkspaceKey> {
+    let at = Path::new(outer.as_str());
+    candidates
+        .iter()
+        .filter(|key| {
+            let other = Path::new(key.as_str());
+            other != at && other.starts_with(at)
+        })
+        .cloned()
+        .collect()
+}
+
+/// How many directories below `root` have an entry named `.git`, and whether
+/// every directory could be looked into. Blocks.
+///
+/// Every directory is walked to any depth, whatever its name. A directory
+/// that has a `.git` entry (a directory, a file or a link: the name is what
+/// counts) is a work tree: it is counted and not entered. The `.git` of `root`
+/// itself is not counted and not entered; the rest of `root` is walked. A link
+/// is not followed. A directory that cannot be read, an entry that cannot be
+/// looked at, or one on another device than `root` makes the answer
+/// [`Inner::Unknown`] unless a work tree was found, which is the answer then.
+///
+/// The walk has a `limit` of time and a `cancel`, both asked before each
+/// directory: past the limit the answer is [`Inner::TimedOut`], and with the
+/// cancel raised it is [`Inner::Cancelled`], whatever was found so far; neither
+/// is ever "none".
+fn work_trees_below(root: &Path, limit: Duration, cancel: &CleanCancel) -> Inner {
+    let started = Instant::now();
+    // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in holds_work_tree)"
+    let Ok(root_meta) = std::fs::symlink_metadata(root) else {
+        return Inner::Unknown;
+    };
+    let device = root_meta.dev();
+    let mut stack = vec![(root.to_path_buf(), true)];
+    let mut found: u32 = 0;
+    let mut unsure = false;
+    while let Some((dir, is_root)) = stack.pop() {
+        if let CancelState::Raised = cancel.state() {
+            return Inner::Cancelled;
+        }
+        if started.elapsed() >= limit {
+            return Inner::TimedOut;
+        }
+        // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in holds_work_tree)"
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            unsure = true;
+            continue;
+        };
+        let mut below = Vec::new();
+        let mut has_git = false;
+        for entry in entries {
+            let Ok(entry) = entry else {
+                unsure = true;
+                continue;
+            };
+            if entry.file_name() == ".git" {
+                has_git = true;
+                continue;
+            }
+            match entry.file_type() {
+                // arch-lint: allow(no-sync-io) reason="is_dir of a FileType already read; no I/O"
+                Ok(kind) if kind.is_dir() => below.push(entry.path()),
+                Ok(_) => {}
+                Err(_) => unsure = true,
+            }
+        }
+        if has_git && !is_root {
+            found = found.saturating_add(1);
+            continue;
+        }
+        for path in below {
+            // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in holds_work_tree)"
+            match std::fs::symlink_metadata(&path) {
+                Ok(meta) if meta.dev() == device => stack.push((path, false)),
+                Ok(_) | Err(_) => unsure = true,
+            }
+        }
+    }
+    if found > 0 {
+        Inner::Some { count: found }
+    } else if unsure {
+        Inner::Unknown
+    } else {
+        Inner::None
     }
 }
 

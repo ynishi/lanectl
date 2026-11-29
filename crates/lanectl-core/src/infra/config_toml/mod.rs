@@ -201,6 +201,22 @@
 //! above = "16GiB"
 //! recover_below = "14GiB"
 //! on_alert = [{ do = "command", argv = ["notify-send", "java is large"] }]
+//!
+//! # The git worktrees of a repository that are no longer used, removed by `lanectl worktrees`
+//! # (or by a schedule's `{ do = "worktrees" }`). Nothing is removed unless a project is written
+//! # with `mode = "on"`.
+//! [worktrees]
+//! git = "/usr/bin/git"     # an absolute path; this is the default. On macOS it is a stub that
+//!                          # offers to install the developer tools when they are not installed.
+//!
+//! [worktrees.projects.webapp]   # the name follows the rule of a disk's
+//! repo = "/abs/path/to/repo"   # required, absolute: the repository whose worktrees it looks at
+//! mode = "dry_run"             # off | dry_run | on; the default is dry_run
+//! grace = 900                  # seconds, longer than zero: left alone this long after it was made
+//! pushed = true                # every commit reachable from HEAD is on a remote (the default)
+//! merged = false               # HEAD is in main_branch (the default is not to look)
+//! # idle = 86400               # seconds, longer than zero: not touched for this long (not looked at unless written)
+//! # main_branch = "main"       # what `merged` compares with; the branch of the main checkout unless written
 //! ```
 //!
 //! Each key is the dotted key `config show` prints: `lanes.local.capacity.build`
@@ -275,6 +291,24 @@
 //! while another alert runs); that does not hold for a `run` that has a
 //! `clean` in it, whose time can pass `timeout` by the time a removal that
 //! has started takes to return.
+//!
+//! `{ do = "worktrees" }` in a `run` removes the unused worktrees of every project, as
+//! `lanectl worktrees` does, each in its own mode; `{ do = "worktrees", project = "webapp" }`
+//! only those of that project, which must be in `[worktrees.projects]` (a `project` that is not
+//! is refused naming its key). It takes no `argv`, and an `on_alert` list refuses it (the
+//! disk's too, naming its key): only a schedule runs it. A time limit cancels the run, which
+//! finishes the worktree it is removing and starts no other.
+//!
+//! `[worktrees]` and `[worktrees.projects.<name>]` are written in the file only, and merged by
+//! project name and by field. `git` and every `repo` must be absolute, and two projects may not
+//! name the same `repo` text (two spellings that reach one repository are found when it runs:
+//! the later project is not run). `grace` and `idle` are longer than zero, and a project that
+//! asks for none of `pushed`, `merged` and `idle` is refused naming the project's table. A worktree
+//! is never removed, whatever the terms say, when it is the main checkout, locked or prunable,
+//! holds another work tree, has a change or an untracked file, a git operation in progress, a
+//! submodule or a commit no branch, tag or remote reaches, is covered by a keep, has a process
+//! working inside it, is in use by a lease, a waiting job or a hold, or when anything of that
+//! could not be read. Files git ignores (build output) go with the worktree; the branch stays.
 //!
 //! `[health.env]` names variables for the commands of every alert: they are laid
 //! over the environment of the daemon, a name already there is replaced, and the

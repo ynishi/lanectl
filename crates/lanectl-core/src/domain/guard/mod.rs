@@ -109,7 +109,7 @@ pub use load::{LeaseLoad, lease_loads};
 pub use nesting::{Nesting, NestingUnknown};
 pub use pattern::{InvalidPattern, InvalidValueFlag, ProcessPattern, check_value_flags};
 pub use place::{Cwd, InvalidCwd, MisfitColumn, NoPlace, Place, PlaceKind, Whereabouts};
-pub use seen::{Command, ProcessOwner, ProcessSeen, ProcessUsage, Resident};
+pub use seen::{Command, ProcessOwner, ProcessSeen, ProcessUsage, Reach, Resident};
 pub use sighting::{
     ActiveMode, Answered, AskedFate, CommandSummary, GuardMode, GuardPolicy, Observation, Origin,
     OriginKind, Sighting, SightingEnd, SightingState, Standing, Step, Stopping, Subject,

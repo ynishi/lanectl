@@ -167,7 +167,9 @@ impl Reclaim {
     }
 }
 
-impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K> App<S, C, I, P, R, G, W, H, L, K> {
+impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
+    App<S, C, I, P, R, G, W, H, L, K, T>
+{
     /// Steps 1 and 2: reads the processes that matter and observes them.
     pub(super) async fn reclaimed(&self) -> Result<Reclaim, StoreError> {
         Ok(self.observed(false).await?.0)
@@ -184,10 +186,10 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K> App<S, C, I, P, R
     /// Steps 1 and 2 as [`App::reclaimed`], and `extra` run in the same read
     /// transaction, so a use case that needs more of the store before it
     /// looks at processes reads it in the one transaction of step 1.
-    pub(super) async fn reclaimed_reading<T: Send + 'static>(
+    pub(super) async fn reclaimed_reading<V: Send + 'static>(
         &self,
-        extra: impl FnOnce(&dyn StoreTx) -> Result<T, StoreError> + Send + 'static,
-    ) -> Result<(Reclaim, T), StoreError> {
+        extra: impl FnOnce(&dyn StoreTx) -> Result<V, StoreError> + Send + 'static,
+    ) -> Result<(Reclaim, V), StoreError> {
         let (reclaim, _, read) = self.observed_with(false, extra).await?;
         Ok((reclaim, read))
     }
@@ -198,10 +200,10 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K> App<S, C, I, P, R
     /// `read` returns is of the same moment as the reaping, so a job it reads
     /// can be put through [`Reaped::settle`] and seen as the next writing
     /// command would find it. Nothing is written.
-    pub(super) async fn reading_reaped<T: Send + 'static>(
+    pub(super) async fn reading_reaped<V: Send + 'static>(
         &self,
-        read: impl FnOnce(&dyn StoreTx, Timestamp, &Reaped) -> Result<T, StoreError> + Send + 'static,
-    ) -> Result<T, StoreError> {
+        read: impl FnOnce(&dyn StoreTx, Timestamp, &Reaped) -> Result<V, StoreError> + Send + 'static,
+    ) -> Result<V, StoreError> {
         let reclaim = self.reclaimed().await?;
         self.ports
             .store
@@ -218,11 +220,11 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K> App<S, C, I, P, R
         Ok((reclaim, beat))
     }
 
-    async fn observed_with<T: Send + 'static>(
+    async fn observed_with<V: Send + 'static>(
         &self,
         with_beat: bool,
-        extra: impl FnOnce(&dyn StoreTx) -> Result<T, StoreError> + Send + 'static,
-    ) -> Result<(Reclaim, Option<DaemonBeat>, T), StoreError> {
+        extra: impl FnOnce(&dyn StoreTx) -> Result<V, StoreError> + Send + 'static,
+    ) -> Result<(Reclaim, Option<DaemonBeat>, V), StoreError> {
         let lanes = self.settings.lanes().to_vec();
         let for_read = lanes.clone();
         let (mut owners, beat, read) = self

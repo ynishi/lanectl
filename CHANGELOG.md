@@ -34,6 +34,26 @@ and this project adheres to
   wait. Two entries with terms in one list that do the same are refused; entries
   without terms may repeat, as before. A reaction whose terms could not be
   checked is not run and is recorded as `unchecked`.
+- `lanectl worktrees` (`--project NAME`, `--dry-run`): removes the git
+  worktrees of the projects written under `[worktrees.projects.<name>]` (a
+  `repo`, a `mode`, and the terms `grace`, `pushed`, `merged`, `idle` and
+  `main_branch`) that nobody uses any more, one line for each worktree with the
+  reason in words, and `--json`. Nothing is removed unless a project is written
+  with `mode = "on"` (the default, `dry_run`, only says what it would remove),
+  and nothing runs by itself unless a schedule is written with `{ do =
+  "worktrees" }` (or `project = "NAME"` for one project), which an `on_alert`
+  refuses. Whatever the terms say, a worktree is never removed when it is the
+  main checkout, locked or prunable, holds another work tree at any depth, has a
+  change or an untracked file, a merge, rebase, cherry-pick, revert or bisect in
+  progress, a submodule or a commit no branch, tag or remote reaches, is covered
+  by a keep, has a process working inside it, has a lease, a waiting job or a
+  hold, or when any of that could not be read. It is removed with `git worktree
+  remove`, without force, while the worktree is held in the queue (a dry run asks
+  the same question and stores nothing); git's refusal is in the output and the
+  log, ignored files go with the worktree and the branch is never removed. Only
+  a removal is recorded (`worktree_removed`). `[worktrees] git` names the git
+  program (`/usr/bin/git` by default). The first signal lets the worktree being
+  removed finish and starts no other.
 - `[health.env]`: variables for the commands of every alert, laid over the
   daemon's environment; a `PATH` there is also where the program is looked up.
 - Schedules and time limits for the health check: `[[health.schedule]]` runs a

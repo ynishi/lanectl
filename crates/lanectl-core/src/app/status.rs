@@ -306,7 +306,9 @@ impl StatusReport {
     }
 }
 
-impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K> App<S, C, I, P, R, G, W, H, L, K> {
+impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
+    App<S, C, I, P, R, G, W, H, L, K, T>
+{
     /// Reports what each lane holds, what the next command will reclaim and
     /// who waits for what. Writes nothing.
     ///

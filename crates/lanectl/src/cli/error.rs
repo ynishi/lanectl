@@ -46,7 +46,7 @@ use lanectl::app::ports::ServiceError;
 use lanectl::app::settings::SettingsError;
 use lanectl::app::{
     AcquireError, CleanError, DaemonError, HeartbeatError, HistoryError, KeepError, LogError,
-    ReleaseError, RunError, StatusError, UnkeepError, WatchError,
+    ReleaseError, RunError, StatusError, UnkeepError, WatchError, WorktreeError,
 };
 use lanectl::domain::ids::InvalidName;
 use lanectl::infra::{AssembleError, ConfigReadError, InstanceLockError, LocationError};
@@ -100,6 +100,9 @@ pub enum CliError {
     /// `clean` failed.
     #[error(transparent)]
     Clean(#[from] CleanError),
+    /// `worktrees` failed.
+    #[error(transparent)]
+    Worktrees(#[from] WorktreeError),
     /// `keep` failed.
     #[error(transparent)]
     Keep(#[from] KeepError),

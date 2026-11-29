@@ -93,8 +93,8 @@ pub struct LogReport {
     pub lines: Vec<LogLine>,
 }
 
-impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W: WorkspaceInspector, H, L, K>
-    App<S, C, I, P, R, G, W, H, L, K>
+impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W: WorkspaceInspector, H, L, K, T>
+    App<S, C, I, P, R, G, W, H, L, K, T>
 {
     /// The jobs that have not ended, and the newest `limit` that ended within
     /// `back` of now, each with how long it waited and ran. Writes nothing.

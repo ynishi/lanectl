@@ -42,12 +42,43 @@ pub enum Command {
 /// Whose process it is, compared with the user lanectl runs as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProcessOwner {
-    /// The user lanectl runs as.
+    /// The user lanectl runs as, really and effectively.
     Mine,
+    /// The real user is lanectl's and the effective user is another (a setuid
+    /// program such as `login`, or `sudo`): it lists as the user's own, but
+    /// runs with another's rights, so lanectl's signal does not reach it and
+    /// its working directory may not be readable. Each consumer decides what
+    /// this means for it; it is never folded into `Other`.
+    Elevated,
     /// Another user.
     Other,
     /// The table could not say.
     Unreadable,
+}
+
+/// Whether lanectl's signal can act on a process, by whose it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    /// The user's own, really and effectively: lanectl may act on it.
+    Within,
+    /// Another user's, or running with another user's rights: lanectl's signal
+    /// does not reach it.
+    Beyond,
+    /// The table could not say whose it is.
+    Unreadable,
+}
+
+impl ProcessOwner {
+    /// Whether lanectl may act on a process of this owner: the one answer the
+    /// guard's judging and descent read. An [`Elevated`](Self::Elevated)
+    /// process is beyond reach, as another user's is.
+    pub const fn reach(self) -> Reach {
+        match self {
+            Self::Mine => Reach::Within,
+            Self::Elevated | Self::Other => Reach::Beyond,
+            Self::Unreadable => Reach::Unreadable,
+        }
+    }
 }
 
 /// One process of one listing.
@@ -83,8 +114,13 @@ pub struct ProcessUsage {
 }
 
 impl ProcessSeen {
-    /// Whether the process is another user's: the one answer to whether the
-    /// guard leaves it out. A process whose owner could not be read is not.
+    /// Whether the real user of the process is another one: whether the
+    /// classification and the cleanup's looks leave it out (`exempt_standing_of`,
+    /// `hides_an_ancestor`, `to_locate` and `builds_anywhere`). It is not the
+    /// question "may lanectl act on it", which is [`ProcessOwner::reach`]: an
+    /// [`Elevated`](ProcessOwner::Elevated) process is not another user's here
+    /// (a `sudo cargo build` in a workspace is still a build to wait for), and
+    /// is beyond reach there.
     pub fn is_another_users(&self) -> bool {
         self.owner == ProcessOwner::Other
     }

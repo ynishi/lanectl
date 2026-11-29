@@ -49,15 +49,16 @@ use std::path::Path;
 
 use lanectl::app::ports::{
     CleanTools, Cleaner, Clock, IdSource, OutputClockReader, Probe, ProcessStopper, ProcessTable,
-    Runner, Signals, Store, WorkspaceFinder, WorkspaceInspector,
+    Runner, Signals, Store, WorkspaceFinder, WorkspaceInspector, Worktrees,
 };
 use lanectl::app::settings::{Settings, SourcedSettings};
 use lanectl::app::{
-    App, CleanCancel, CleanEnd, CleanRequest, ServiceMode, ServiceRequest, config_show,
-    service_install, service_status, service_uninstall,
+    App, CleanCancel, CleanEnd, CleanRequest, ServiceMode, ServiceRequest, WorktreeRequest,
+    config_show, service_install, service_status, service_uninstall,
 };
 use lanectl::domain::cleanup::CleanScope;
 use lanectl::domain::job::Signal;
+use lanectl::domain::worktree::ProjectName;
 use lanectl::infra::instance_lock;
 use lanectl::infra::{
     Assembled, Environment, InstanceLockError, Locations, assemble, local_service, read_layers,
@@ -101,8 +102,8 @@ fn show_config(sourced: &SourcedSettings, action: ConfigCommand) -> CliOutcome {
 
 /// Runs the daemon while holding the lock of the state directory. A lock that
 /// another daemon holds is an outcome, not a failure: nothing is started.
-async fn run_daemon<S, C, I, P, R, G, W, H, L, K>(
-    app: &App<S, C, I, P, R, G, W, H, L, K>,
+async fn run_daemon<S, C, I, P, R, G, W, H, L, K, T>(
+    app: &App<S, C, I, P, R, G, W, H, L, K, T>,
     state_dir: &Path,
 ) -> Result<DaemonOutcome, CliError>
 where
@@ -115,6 +116,7 @@ where
     H: Probe,
     L: Cleaner + OutputClockReader + CleanTools,
     K: ProcessStopper,
+    T: Worktrees,
 {
     let lock = match instance_lock::acquire(state_dir).await {
         Ok(lock) => lock,
@@ -205,8 +207,8 @@ async fn service(
 /// command ends as a run that a signal ended does. A later signal is not acted
 /// on while the cleaning closes: it is kept by the signal adapter and nothing
 /// more.
-async fn clean_until_signalled<S, C, I, P, R, G, W, H, L, K>(
-    app: &App<S, C, I, P, R, G, W, H, L, K>,
+async fn clean_until_signalled<S, C, I, P, R, G, W, H, L, K, T>(
+    app: &App<S, C, I, P, R, G, W, H, L, K, T>,
     dry_run: bool,
 ) -> Result<CliOutcome, CliError>
 where
@@ -242,8 +244,51 @@ where
     })
 }
 
-async fn dispatch<S, C, I, P, R, G, W, H, L, K>(
-    app: &App<S, C, I, P, R, G, W, H, L, K>,
+/// Runs `worktrees`, and cancels it on the first signal (SIGINT, SIGTERM or
+/// SIGHUP): the worktree being removed is finished (git's child leads a
+/// process group of its own, so a Ctrl-C at the terminal does not reach it),
+/// every hold is released and no worktree after it is started; the command
+/// then ends as a run that a signal ended does. A later signal is not acted on
+/// while it closes.
+async fn worktrees_until_signalled<S, C, I, P, R, G, W, H, L, K, T>(
+    app: &App<S, C, I, P, R, G, W, H, L, K, T>,
+    project: Option<ProjectName>,
+    dry_run: bool,
+) -> Result<CliOutcome, CliError>
+where
+    S: Store,
+    C: Clock,
+    P: ProcessTable,
+    G: Signals,
+    W: WorkspaceInspector,
+    T: Worktrees,
+{
+    let (switch, cancel) = CleanCancel::new();
+    let run = app.remove_worktrees(WorktreeRequest {
+        project,
+        dry_run,
+        cancel,
+    });
+    tokio::pin!(run);
+    let mut signalled: Option<Signal> = None;
+    let report = loop {
+        tokio::select! {
+            biased;
+            done = &mut run => break done?,
+            signal = app.ports().signals.next(), if signalled.is_none() => {
+                switch.raise();
+                signalled = Some(signal);
+            }
+        }
+    };
+    Ok(match (report.end, signalled) {
+        (CleanEnd::Cancelled, Some(signal)) => CliOutcome::WorktreesCancelled { report, signal },
+        (CleanEnd::Cancelled | CleanEnd::Finished, _) => CliOutcome::Worktrees(report),
+    })
+}
+
+async fn dispatch<S, C, I, P, R, G, W, H, L, K, T>(
+    app: &App<S, C, I, P, R, G, W, H, L, K, T>,
     sourced: &SourcedSettings,
     locations: &Locations,
     env: &Environment,
@@ -260,6 +305,7 @@ where
     H: Probe,
     L: Cleaner + OutputClockReader + CleanTools,
     K: ProcessStopper,
+    T: Worktrees,
 {
     Ok(match command {
         Command::Run(args) => {
@@ -285,6 +331,9 @@ where
         }
         Command::Daemon => CliOutcome::Daemon(run_daemon(app, &locations.state_dir).await?),
         Command::Clean(args) => clean_until_signalled(app, args.dry_run).await?,
+        Command::Worktrees(args) => {
+            worktrees_until_signalled(app, args.project, args.dry_run).await?
+        }
         Command::Keep(args) => {
             let request = args.into_request(made_absolute)?;
             CliOutcome::Keep(app.keep(request).await?)

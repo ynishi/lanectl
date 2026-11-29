@@ -22,6 +22,7 @@ use std::collections::BTreeSet;
 use super::cleanup::{clean_tool, merge_cleanup};
 use super::health::merge_health;
 use super::key::{self, DefaultsKey, GuardKey, TimingKey};
+use super::worktrees::merge_worktrees;
 use super::{
     ConfigValue, GuardSettings, Layer, PartialSettings, PartialTool, SettingEntry, Settings,
     SettingsError, Sourced, SourcedSettings, Timing,
@@ -126,7 +127,8 @@ impl Settings {
         let lanes = merge_lanes(&stack, &mut entries)?;
         let recipes = merge_recipes(&stack, &mut entries)?;
         let guard = merge_guard(&stack, &mut entries, &timing)?;
-        let health = merge_health(&stack, &mut entries)?;
+        let worktrees = merge_worktrees(&stack, &mut entries)?;
+        let health = merge_health(&stack, &mut entries, &worktrees.names())?;
         let cleanup = merge_cleanup(&stack, &mut entries, &timing, &recipes)?;
         entries.sort_by(|a, b| a.key.cmp(&b.key));
         Ok(SourcedSettings {
@@ -139,6 +141,7 @@ impl Settings {
                 guard,
                 health,
                 cleanup,
+                trees: worktrees,
             },
             entries,
         })

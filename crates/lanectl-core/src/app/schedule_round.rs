@@ -43,7 +43,7 @@ use super::error::HealthError;
 use super::ports::{Clock, Store};
 use crate::domain::health::{Offer, ScheduleName, ScheduleRecord, ScheduleRounds, ScheduledOrder};
 
-impl<S: Store, C: Clock, I, P, R, G, W, H, L, K> App<S, C, I, P, R, G, W, H, L, K> {
+impl<S: Store, C: Clock, I, P, R, G, W, H, L, K, T> App<S, C, I, P, R, G, W, H, L, K, T> {
     /// Finds the schedules that are due and not held back by `rounds`, and
     /// returns their orders in the order the settings list them.
     ///

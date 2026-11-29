@@ -5,11 +5,11 @@
 //! runner), because it is defined in an `impl` block that bounds just those.
 //!
 //! ```text
-//!   Ports { store, clock, ids, processes, runner, signals, workspaces, probe, cleaner, stopper }
+//!   Ports { store, clock, ids, processes, runner, signals, workspaces, probe, cleaner, stopper, trees }
 //!        │
 //!        ▼
 //!   App::new(ports, settings) ──> run  acquire  release  heartbeat
-//!                                 status  daemon  guard_tick  health_tick  clean
+//!                                 status  daemon  guard_tick  health_tick  clean  remove_worktrees
 //!                                 (config_show and the service use cases take what they
 //!                                  need alone: settings, or the service manager)
 //! ```
@@ -26,7 +26,7 @@ use super::settings::Settings;
 
 /// One value of each port a use case may need.
 #[derive(Debug)]
-pub struct Ports<S, C, I, P, R, G, W, H, L, K> {
+pub struct Ports<S, C, I, P, R, G, W, H, L, K, T> {
     /// The durable record.
     pub store: S,
     /// Time and sleeping.
@@ -47,23 +47,25 @@ pub struct Ports<S, C, I, P, R, G, W, H, L, K> {
     pub cleaner: L,
     /// Asks a process to stop.
     pub stopper: K,
+    /// Lists, reads and removes the git worktrees of a project.
+    pub trees: T,
 }
 
 /// The use cases, over a set of ports and the settings they run with.
 #[derive(Debug)]
-pub struct App<S, C, I, P, R, G, W, H, L, K> {
-    pub(super) ports: Ports<S, C, I, P, R, G, W, H, L, K>,
+pub struct App<S, C, I, P, R, G, W, H, L, K, T> {
+    pub(super) ports: Ports<S, C, I, P, R, G, W, H, L, K, T>,
     pub(super) settings: Settings,
 }
 
-impl<S, C, I, P, R, G, W, H, L, K> App<S, C, I, P, R, G, W, H, L, K> {
+impl<S, C, I, P, R, G, W, H, L, K, T> App<S, C, I, P, R, G, W, H, L, K, T> {
     /// An `App` that runs on `ports` with `settings`.
-    pub fn new(ports: Ports<S, C, I, P, R, G, W, H, L, K>, settings: Settings) -> Self {
+    pub fn new(ports: Ports<S, C, I, P, R, G, W, H, L, K, T>, settings: Settings) -> Self {
         Self { ports, settings }
     }
 
     /// The ports.
-    pub fn ports(&self) -> &Ports<S, C, I, P, R, G, W, H, L, K> {
+    pub fn ports(&self) -> &Ports<S, C, I, P, R, G, W, H, L, K, T> {
         &self.ports
     }
 

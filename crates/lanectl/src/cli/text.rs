@@ -85,6 +85,7 @@ use super::exit::CliOutcome;
 mod history;
 mod keep;
 mod service;
+mod worktrees;
 
 pub use self::history::{followed_text, jobs_text, outcome_text, watch_event_detail};
 
@@ -121,6 +122,9 @@ pub fn stdout_text(outcome: &CliOutcome) -> String {
         CliOutcome::Wait { report, .. } => wait_text(report),
         CliOutcome::Daemon(_) => String::new(),
         CliOutcome::Clean(report) | CliOutcome::CleanCancelled { report, .. } => clean_text(report),
+        CliOutcome::Worktrees(report) | CliOutcome::WorktreesCancelled { report, .. } => {
+            worktrees::worktrees_text(report)
+        }
         CliOutcome::Keep(declaration) => keep::declaration_text(declaration),
         CliOutcome::Unkeep(report) => keep::unkept_text(report),
         CliOutcome::ServiceInstall(report) => service::install_text(report),
@@ -599,7 +603,7 @@ fn waiting_reaction_text(waiting: &WaitingReaction) -> String {
             words.extend(line.args().iter().map(|arg| format!("{arg:?}")));
             format!("{} {}", waiting.what.name(), words.join(" "))
         }
-        ReactionWhat::Clean => waiting.what.name().to_owned(),
+        ReactionWhat::Clean | ReactionWhat::Worktrees(_) => waiting.what.name().to_owned(),
     };
     format!(
         "{}: {what} waits: {} (since {})",
@@ -668,7 +672,8 @@ pub fn place_text(place: &Place) -> String {
         Place::Recorded(Whereabouts::Unknown(NoPlace::CwdUnreadable)) => {
             "place unknown: its working directory could not be read".to_owned()
         }
-        Place::Recorded(Whereabouts::Unknown(NoPlace::NotResolved)) => {
+        // A lost place is worded as not resolved, as it is stored.
+        Place::Recorded(Whereabouts::Lost { .. } | Whereabouts::Unknown(NoPlace::NotResolved)) => {
             "place unknown: its working directory could not be resolved to a path".to_owned()
         }
         Place::Recorded(Whereabouts::Unknown(NoPlace::Gone)) => {
@@ -924,6 +929,7 @@ fn value_text(value: &ConfigValue) -> String {
             format!("[{}]", quoted.join(", "))
         }
         ConfigValue::Text(text) => text.clone(),
+        ConfigValue::Bool(on) => on.to_string(),
         ConfigValue::GuardMode(mode) => mode.name().to_owned(),
         ConfigValue::StopScope(scope) => scope.name().to_owned(),
         ConfigValue::Processes(patterns) => {
@@ -1049,7 +1055,14 @@ fn action_text(what: &ReactionWhat, tail: &str) -> String {
                 words.join(", ")
             )
         }
-        ReactionWhat::Clean => format!("{{ do = {:?}{tail} }}", what.name()),
+        ReactionWhat::Clean | ReactionWhat::Worktrees(None) => {
+            format!("{{ do = {:?}{tail} }}", what.name())
+        }
+        ReactionWhat::Worktrees(Some(project)) => format!(
+            "{{ do = {:?}, project = {:?}{tail} }}",
+            what.name(),
+            project.as_str()
+        ),
     }
 }
 

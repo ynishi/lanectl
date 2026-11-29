@@ -119,6 +119,7 @@
 //! lanectl [--json] wait (--job ID | --lease ID | --owner NAME) [--wait-timeout SECS|none]
 //! lanectl [--json] daemon
 //! lanectl [--json] clean [--dry-run]
+//! lanectl [--json] worktrees [--project NAME] [--dry-run]
 //! lanectl [--json] keep <DIR> [--until TIME] [--owner NAME]
 //! lanectl [--json] unkeep <DIR> [--owner NAME]
 //! lanectl [--json] service install [--print]

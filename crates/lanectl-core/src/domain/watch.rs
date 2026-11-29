@@ -28,6 +28,9 @@
 //!                      │    | SweepRan (a sweep's program, and how it ended)
 //!                      │    | SweepSkipped (a sweep that did not run, and why; not for a mode that is off)
 //!                      │ `lanectl keep` and `lanectl unkeep`
+//!                      │ `lanectl worktrees`, and a schedule's `{ do = "worktrees" }`
+//!                      ├──> WorktreeRemoved (a git worktree that was removed; never a dry run, a
+//!                      │    refusal of git or a worktree that was kept: those are in the report)
 //!                      └──> WorkspaceKept (a place declared, and until when)
 //!                           | WorkspaceUnkept (a declaration taken back)
 //!
@@ -59,6 +62,7 @@ use super::ids::{OwnerName, RecipeName, SweepName, WorkspaceKey};
 use super::job::{CommandLine, RunOutcome};
 use super::owner::{Evidence, Owner, OwnerObservation, OwnerState, ProcessIdentity};
 use super::time::Timestamp;
+use super::worktree::{BranchName, ProjectName};
 
 /// One thing the daemon did or saw, with its time.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -310,11 +314,25 @@ pub enum WatchEvent {
         /// Whose declaration was removed.
         by: OwnerName,
     },
+    /// A git worktree was removed. Only a removal that happened is an event:
+    /// what a dry run would remove, what was kept and what git refused are in
+    /// the report of the run, not here.
+    WorktreeRemoved {
+        /// When git had removed it.
+        at: Timestamp,
+        /// The project it belonged to.
+        project: ProjectName,
+        /// Where it was, as git showed it.
+        path: String,
+        /// The branch it had checked out, when it had one (the branch is not
+        /// removed).
+        branch: Option<BranchName>,
+    },
 }
 
 impl WatchEvent {
     /// The name of every kind of watch event, as the record keeps it.
-    pub const KINDS: [&'static str; 22] = [
+    pub const KINDS: [&'static str; 23] = [
         "daemon_started",
         "daemon_stopped",
         "stray_seen",
@@ -337,6 +355,7 @@ impl WatchEvent {
         "sweep_skipped",
         "workspace_kept",
         "workspace_unkept",
+        "worktree_removed",
     ];
 
     /// The name of this event's kind, one of [`WatchEvent::KINDS`].
@@ -364,6 +383,7 @@ impl WatchEvent {
             Self::SweepSkipped { .. } => "sweep_skipped",
             Self::WorkspaceKept { .. } => "workspace_kept",
             Self::WorkspaceUnkept { .. } => "workspace_unkept",
+            Self::WorktreeRemoved { .. } => "worktree_removed",
         }
     }
 
@@ -417,7 +437,8 @@ impl WatchEvent {
             | Self::SweepRan { at, .. }
             | Self::SweepSkipped { at, .. }
             | Self::WorkspaceKept { at, .. }
-            | Self::WorkspaceUnkept { at, .. } => *at,
+            | Self::WorkspaceUnkept { at, .. }
+            | Self::WorktreeRemoved { at, .. } => *at,
         }
     }
 }
@@ -662,10 +683,17 @@ mod tests {
             what: ReactionWhat::Clean,
         };
         assert_eq!(timed_out.at(), at(22));
+        let removed = WatchEvent::WorktreeRemoved {
+            at: at(23),
+            project: ProjectName::new("webapp").unwrap(),
+            path: "/work/trees/a".to_owned(),
+            branch: None,
+        };
+        assert_eq!(removed.at(), at(23));
         let mut kinds: Vec<&str> = events
             .iter()
             .chain([
-                &started, &stopped, &seen, &cleared, &kept, &unkept, &timed_out,
+                &started, &stopped, &seen, &cleared, &kept, &unkept, &timed_out, &removed,
             ])
             .map(WatchEvent::kind)
             .collect();

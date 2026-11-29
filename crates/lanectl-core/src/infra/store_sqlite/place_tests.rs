@@ -506,3 +506,39 @@ async fn a_new_store_has_the_place_columns_and_the_version_of_the_ninth_migratio
         assert!(columns.iter().any(|name| name == column), "{column}");
     }
 }
+
+#[tokio::test]
+async fn a_lost_place_is_stored_as_not_resolved_is_and_reads_back_as_it() {
+    let store = opened(BUSY).await;
+    let lost = Place::Recorded(Whereabouts::Lost {
+        nearest: Cwd::new("/opt/u/ws").unwrap(),
+        workspace: Some(WorkspaceKey::new("/opt/u/ws").unwrap()),
+    });
+    let unresolved = Place::Recorded(Whereabouts::Unknown(NoPlace::NotResolved));
+    let both = [sighting(10, lost), sighting(11, unresolved.clone())];
+    store
+        .handle
+        .write(move |tx| both.iter().try_for_each(|s| tx.put_sighting(s)))
+        .await
+        .unwrap();
+    let mut read = store.handle.read(|tx| tx.live_sightings()).await.unwrap();
+    read.sort_by_key(|s| s.process().pid());
+    let db = store.db();
+    store.driver.shutdown().await.unwrap();
+
+    assert_eq!(read[0].place(), &unresolved, "read back as not resolved");
+    let conn = raw(&db);
+    let mut statement = conn
+        .prepare("SELECT place, cwd, workspace FROM sightings ORDER BY pid")
+        .unwrap();
+    let rows: Vec<(String, Option<String>, Option<String>)> = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(
+        rows[0], rows[1],
+        "the stored text of a lost place is the one of not resolved"
+    );
+    assert_eq!(rows[0], ("not_resolved".to_owned(), None, None));
+}

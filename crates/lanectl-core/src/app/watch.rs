@@ -138,8 +138,8 @@ fn job_of(lease: &Lease) -> JobId {
     }
 }
 
-impl<S: Store, C: Clock, I, P: ProcessTable, R, G: Signals, W, H, L, K>
-    App<S, C, I, P, R, G, W, H, L, K>
+impl<S: Store, C: Clock, I, P: ProcessTable, R, G: Signals, W, H, L, K, T>
+    App<S, C, I, P, R, G, W, H, L, K, T>
 {
     /// Follows what `request` names until it has ended, saying to `notices`
     /// that it does and, now and then, that it still does. Writes nothing.

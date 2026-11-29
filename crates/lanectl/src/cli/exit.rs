@@ -17,6 +17,8 @@
 //!   status, history, log, config show, --help, --version    0
 //!   clean      0 it ran, whatever it removed or kept (also nothing, and also a tool that failed)
 //!              | 128+n a signal n cancelled it: it closed by itself first (see `lanectl::app::CleanCancel`)
+//!   worktrees  0 it ran, whatever it removed or kept (also nothing, and also a worktree git refused)
+//!              | 128+n a signal n cancelled it: the worktree being removed was finished first
 //!   keep       0 the keep was declared (also one that replaced the owner's own)
 //!   unkeep     0 the owner's keep was removed, or there was none to remove (it says which)
 //!   daemon     0 it ended on a signal (also when it gave up a cleaning)
@@ -72,7 +74,7 @@ use lanectl::app::ports::ServiceState;
 use lanectl::app::{AcquireReport, DaemonEnd, RunReport, StatusReport, WaitEnd, signal_number};
 use lanectl::app::{
     CleanReport, ConfigLine, HistoryReport, InstallReport, LogReport, UninstallReport,
-    UnkeepReport, WatchReport,
+    UnkeepReport, WatchReport, WorktreeReport,
 };
 use lanectl::domain::cleanup::Declaration;
 use lanectl::domain::job::{ChildExit, Signal, SpawnFailure};
@@ -154,6 +156,16 @@ pub enum CliOutcome {
         /// The signal that cancelled it.
         signal: Signal,
     },
+    /// What `worktrees` removed and kept.
+    Worktrees(WorktreeReport),
+    /// What `worktrees` removed and kept before a signal cancelled it: the
+    /// worktree being removed was finished and no hold is left.
+    WorktreesCancelled {
+        /// What it did before it closed.
+        report: WorktreeReport,
+        /// The signal that cancelled it.
+        signal: Signal,
+    },
     /// The keep `keep` declared, and the one of the same owner it replaced.
     Keep(Declaration),
     /// What `unkeep` removed, and which keeps still name the path.
@@ -180,6 +192,9 @@ pub fn exit_code(result: &Result<CliOutcome, CliError>) -> u8 {
         Ok(CliOutcome::CleanCancelled { signal, .. }) => {
             EXIT_SIGNAL_BASE.saturating_add(signal_number(*signal))
         }
+        Ok(CliOutcome::WorktreesCancelled { signal, .. }) => {
+            EXIT_SIGNAL_BASE.saturating_add(signal_number(*signal))
+        }
         Ok(
             CliOutcome::Help(_)
             | CliOutcome::Status(_)
@@ -187,6 +202,7 @@ pub fn exit_code(result: &Result<CliOutcome, CliError>) -> u8 {
             | CliOutcome::Log(_)
             | CliOutcome::Daemon(_)
             | CliOutcome::Clean(_)
+            | CliOutcome::Worktrees(_)
             | CliOutcome::Keep(_)
             | CliOutcome::Unkeep(_)
             | CliOutcome::ServiceInstall(_)
