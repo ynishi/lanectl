@@ -35,8 +35,9 @@ use lanectl_core::app::{AcquireHolder, AcquireReport, DaemonEnd, WaitMode};
 use lanectl_core::domain::cleanup::WorkspaceGroup;
 use lanectl_core::domain::guard::GuardMode;
 use lanectl_core::domain::health::{
-    BusyWhy, Bytes, Conditioned, DiskReaction, GaugeKind, GaugeRecord, GaugeState, ProbeState,
-    ReactionKey, ReactionRecord, ReactionTerms, SkipKind, SkipReason, Subject, Waiting, When,
+    Alarm, BusyWhy, Bytes, Conditioned, DiskReaction, DiskSlot, GaugeId, GaugeKind, GaugeRecord,
+    GaugeState, LadderState, Level, ProbeState, ReactionKey, ReactionRecord, ReactionTerms,
+    SkipKind, SkipReason, Subject, Waiting, When,
 };
 use lanectl_core::domain::ids::{EnvName, OwnerName, WorkspaceKey};
 use lanectl_core::domain::job::{ChildExit, CommandLine, RunOutcome, Signal, SpawnFailure};
@@ -89,6 +90,7 @@ fn disk(reactions: Vec<Conditioned<DiskReaction>>) -> PartialDisk {
         recover_above: Some(gib(12)),
         hold: Some(secs(0)),
         on_alert: Some(reactions),
+        critical: None,
     }
 }
 
@@ -113,8 +115,20 @@ fn watching_with(edit: impl FnOnce(&mut PartialHealth)) -> Harness {
     h
 }
 
+/// The alarm of the first level of the disk of `[health.disk]`, or of memory.
+fn alarm(kind: GaugeKind) -> Alarm {
+    Alarm {
+        gauge: match kind {
+            GaugeKind::DiskFree => GaugeId::Disk(DiskSlot::Main),
+            GaugeKind::MemoryAvailable => GaugeId::Memory,
+            GaugeKind::SwapUsed => GaugeId::Swap,
+        },
+        level: Level::Warning,
+    }
+}
+
 fn key(program: &str) -> ReactionKey {
-    ReactionKey::of(GaugeKind::DiskFree, &command(program))
+    ReactionKey::of(&alarm(GaugeKind::DiskFree), &command(program))
 }
 
 /// What is kept of the reaction that runs `program`.
@@ -733,6 +747,7 @@ async fn the_variables_of_health_env_reach_the_command_of_a_memory_alert_too() {
             recover_above: Some(gib(3)),
             hold: Some(secs(0)),
             on_alert: Some(vec![Conditioned::always(command("from-memory"))]),
+            critical: None,
         });
     });
     h.probe.set_memory_available(GIB);
@@ -786,7 +801,7 @@ async fn status_lists_the_reactions_that_wait_and_only_the_ones_the_settings_sti
     h.store
         .plant_reaction_run(key("free"), waiting(SkipKind::Leases, at(5)));
     h.store.plant_reaction_run(
-        ReactionKey::of(GaugeKind::DiskFree, &DiskReaction::Clean),
+        ReactionKey::of(&alarm(GaugeKind::DiskFree), &DiskReaction::Clean),
         waiting(SkipKind::TooSoon, at(6)),
     );
     // Rewritten or removed from the settings: its row stays and is not shown.
@@ -794,7 +809,7 @@ async fn status_lists_the_reactions_that_wait_and_only_the_ones_the_settings_sti
         .plant_reaction_run(key("old"), waiting(SkipKind::Waiting, at(7)));
     // A reaction of a resource that is not watched is not shown either.
     h.store.plant_reaction_run(
-        ReactionKey::of(GaugeKind::MemoryAvailable, &command("free")),
+        ReactionKey::of(&alarm(GaugeKind::MemoryAvailable), &command("free")),
         waiting(SkipKind::Cleaning, at(8)),
     );
     plant_disk_short_since(&h, at(5));
@@ -807,7 +822,7 @@ async fn status_lists_the_reactions_that_wait_and_only_the_ones_the_settings_sti
         .iter()
         .map(|w| {
             (
-                w.resource,
+                w.alarm.gauge.kind(),
                 w.what.command().map(|line| line.program().to_owned()),
                 w.why,
                 w.since,
@@ -833,12 +848,16 @@ async fn status_lists_the_reactions_that_wait_and_only_the_ones_the_settings_sti
 fn plant_disk_short_since(h: &Harness, since: Timestamp) {
     h.store.plant_gauge_state(GaugeRecord {
         subject: Subject::Disk {
+            slot: DiskSlot::Main,
             path: "/data".into(),
         },
-        gauge: GaugeState::Alerting {
-            since,
-            notified_at: since,
-        },
+        ladder: LadderState::normal().with(
+            Level::Warning,
+            GaugeState::Alerting {
+                since,
+                notified_at: since,
+            },
+        ),
         probe: ProbeState::Readable,
         read_at: Some(since),
     });

@@ -339,12 +339,13 @@ pub fn watch_event_detail(event: &WatchEvent) -> String {
                 place_text(place)
             )
         }
-        WatchEvent::GaugeAlert { kind, repeat, .. } => {
-            format!("{}{}", kind.name(), if *repeat { " again" } else { "" })
+        WatchEvent::GaugeAlert { alarm, repeat, .. } => {
+            format!("{}{}", alarm.name(), if *repeat { " again" } else { "" })
         }
-        WatchEvent::GaugeRecovered { kind, .. }
-        | WatchEvent::ProbeFailing { kind, .. }
-        | WatchEvent::ProbeBack { kind, .. } => kind.name().to_owned(),
+        WatchEvent::GaugeRecovered { alarm, .. } => alarm.name(),
+        WatchEvent::ProbeFailing { gauge, .. } | WatchEvent::ProbeBack { gauge, .. } => {
+            gauge.name()
+        }
         WatchEvent::ReactionAbandoned { owner, .. } => owner.name(),
         WatchEvent::ReactionSkipped { owner, reason, .. } => {
             format!("{}: {}", owner.name(), skip_reason_detail(*reason))

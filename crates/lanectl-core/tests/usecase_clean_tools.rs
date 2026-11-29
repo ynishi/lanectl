@@ -749,6 +749,7 @@ async fn alerting_with_a_tool() -> Harness {
             recover_above: Some(Bytes::new(12 * GIB)),
             hold: Some(secs(0)),
             on_alert: Some(vec![Conditioned::always(DiskReaction::Clean)]),
+            critical: None,
         });
     });
     ran_in(&h, A, 4001).await;

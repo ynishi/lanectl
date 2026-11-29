@@ -33,6 +33,9 @@ enum Answer {
 
 struct State {
     disk: Answer,
+    /// What a disk read at one path gives, for a test of more than one disk;
+    /// a path with no answer here is answered by `disk`.
+    disk_at: BTreeMap<PathBuf, Answer>,
     memory: Answer,
     swap: Answer,
     calls: Vec<GaugeKind>,
@@ -49,6 +52,7 @@ impl Default for ScriptedProbe {
     fn default() -> Self {
         Self(Arc::new(Mutex::new(State {
             disk: Answer::Unscripted,
+            disk_at: BTreeMap::new(),
             memory: Answer::Unscripted,
             swap: Answer::Unscripted,
             calls: Vec::new(),
@@ -70,6 +74,18 @@ impl ScriptedProbe {
             volume: "/".to_owned(),
             bytes: free,
         };
+    }
+
+    /// The disk read at `path` gives `free` bytes free on the volume `volume`,
+    /// from now on, whatever the other disks read.
+    pub fn set_disk_free_at(&self, path: &str, volume: &str, free: u64) {
+        self.state().disk_at.insert(
+            PathBuf::from(path),
+            Answer::Reads {
+                volume: volume.to_owned(),
+                bytes: free,
+            },
+        );
     }
 
     /// The memory reads as `bytes` available, from now on.
@@ -150,7 +166,8 @@ impl Probe for ScriptedProbe {
         let mut state = self.state();
         state.calls.push(GaugeKind::DiskFree);
         state.disk_paths.push(path.to_path_buf());
-        let result = match &state.disk {
+        let scripted = state.disk_at.get(path).unwrap_or(&state.disk).clone();
+        let result = match &scripted {
             Answer::Reads { volume, bytes } => Some(Ok(Reading::DiskFree {
                 volume: VolumeName::new(volume.clone()).unwrap(),
                 free: Bytes::new(*bytes),

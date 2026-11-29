@@ -204,6 +204,17 @@ The settings file:
       hold = 60                           # seconds it stays short before the alert; 0 at once
       on_alert = [{ do = \"command\", argv = [\"notify-send\", \"disk is low\"] }]
 
+      [health.disk.critical]              # a second level, past the first; the same fields but `path`
+      below = \"5GiB\"                      # lower than the rule's `below`
+      recover_above = \"6GiB\"              # not higher than the rule's `recover_above`
+      hold = 0                            # not written: the rule's own `hold`
+      on_alert = [{ do = \"clean\" }]       # while it alerts the first level says and runs nothing
+
+      [health.disks.data]                 # another disk, watched as `disk:data`; its `path` must differ
+      path = \"/Volumes/data\"
+      below = \"50GiB\"
+      recover_above = \"55GiB\"
+
       [health.swap]                       # short ABOVE `above`, recovered BELOW `recover_below`
       above = \"8GiB\"
       recover_below = \"6GiB\"
@@ -232,7 +243,9 @@ The settings file:
       artifacts = [{ dir = \"target\", beside = [\"Cargo.toml\"], cachedir_tag = true }]
       output_clock = \"trusted\"            # their time shows a build (default \"untrusted\"; written with `artifacts`)
 
-  [health.memory] has `below` and `recover_above` like the disk. `on_alert`
+  [health.memory] has `below` and `recover_above` like the disk, and
+  [health.memory.critical] and [health.swap.critical] are written as the
+  disk's. `on_alert`
   commands run as you, from the daemon, and come only from this file. The
   disk's `on_alert` also takes `{ do = \"clean\" }`, which cleans the workspaces on
   the volume that ran short; memory and swap refuse it. The directories a

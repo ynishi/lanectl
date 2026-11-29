@@ -2,12 +2,14 @@
 //! resources, judges each against its rule and records what changed.
 //!
 //! ```text
-//!   1. no transaction   for each rule in the settings: Probe::disk_free / memory_available / swap_used,
+//!   1. no transaction   for each watch in the settings (a disk for each name, memory, swap):
+//!                       Probe::disk_free / memory_available / swap_used,
 //!                       each raced against Clock::sleep(timing.probe_timeout)
 //!                       (an error or a timeout is `Probe::Failed`)
-//!   2. Store::write     gauge_states ─> GaugeRecord::kept_for(the rule's subject): another subject, a new
-//!                       record; no rule any more, the record is deleted
-//!                       ─> GaugeRecord::assess(probe, now, rule), one resource at a time
+//!   2. Store::write     gauge_states ─> GaugeRecord::kept_for(the watch, found by its GaugeId): another subject,
+//!                       a new record; a level the rule no longer has is normal; no watch any more, the
+//!                       record is deleted
+//!                       ─> GaugeRecord::assess(probe, now, watch), one thing at a time
 //!                       ─> put_gauge_state (what changed) + append_watch_event (what it recorded)
 //!                       ─> the orders of the alerts of this round
 //!   3. after the commit a read that failed is logged: a warning on the round its probe state turned
@@ -31,12 +33,15 @@
 //!   `timing.probe_timeout` and judged as a failed read. Giving up drops the
 //!   future of the read, which the [`Probe`] port allows; what the adapter
 //!   does with a read that is still running is its own business.
-//! - The use case never builds an order and never decides what a failed read
-//!   or a state of another rule means: [`GaugeRecord::assess`] returns the
-//!   events, the order and whether the probe turned failing,
+//! - The use case never builds an order and never decides what a failed read,
+//!   a level that is covered or a state of another rule means:
+//!   [`GaugeRecord::assess`] returns the events, the order (at most one for a
+//!   thing in a round) and whether the probe turned failing,
 //!   [`GaugeRecord::kept_for`] says whether a stored record is still the
-//!   rule's, and this function stores the first, hands back the second and
-//!   words the third. What runs an order is the daemon's reaction loop.
+//!   rule's and fits its levels to it, and this function stores the first,
+//!   hands back the second and words the third. A record is found by the name
+//!   of the watch ([`GaugeId`]) and nothing else. What runs an order is the
+//!   daemon's reaction loop.
 //! - A failed read is a [`Probe::Failed`], never an error of the round: the
 //!   other resources are still judged. A resource that keeps failing warns once.
 //! - A record of a resource nobody watches any more is deleted, so a rule
@@ -50,16 +55,14 @@
 //! The daemon logs it and the next round reads again.
 
 use std::future::Future;
+use std::path::Path;
 
 use thiserror::Error;
 
 use super::context::App;
 use super::error::HealthError;
 use super::ports::{Clock, Probe, ProbeError, Store, StoreError, StoreTx};
-use super::settings::Watch;
-use crate::domain::health::{
-    self, GaugeKind, GaugeRecord, GaugeRule, ReactionOrder, Reading, Subject,
-};
+use crate::domain::health::{self, GaugeId, GaugeRecord, ReactionOrder, Reading, Subject, Watched};
 use crate::domain::time::{Span, Timestamp};
 
 /// Why a resource could not be read this round.
@@ -73,10 +76,9 @@ enum Lost {
     TimedOut(Span),
 }
 
-/// What one resource's read gave, with the rule to judge it by.
+/// What one resource's read gave, with what it is judged by.
 struct Taken {
-    subject: Subject,
-    rule: GaugeRule,
+    watched: Watched,
     probe: health::Probe,
     /// Why there is no reading, when there is none.
     lost: Option<Lost>,
@@ -84,7 +86,7 @@ struct Taken {
 
 /// A read that did not give a reading, once the round was judged.
 struct Loss {
-    kind: GaugeKind,
+    gauge: GaugeId,
     why: Lost,
     /// Whether this round moved the resource into a failing state.
     turned: bool,
@@ -97,14 +99,13 @@ struct Judged {
 }
 
 impl Taken {
-    fn new(subject: Subject, rule: &GaugeRule, read: Result<Reading, Lost>) -> Self {
+    fn new(watched: Watched, read: Result<Reading, Lost>) -> Self {
         let (probe, lost) = match read {
             Ok(reading) => (health::Probe::Read(reading), None),
             Err(lost) => (health::Probe::Failed, Some(lost)),
         };
         Self {
-            subject,
-            rule: rule.clone(),
+            watched,
             probe,
             lost,
         }
@@ -115,7 +116,8 @@ impl Taken {
 /// resource turned failing, and a line for the debugging otherwise, so a
 /// resource that keeps failing does not fill the log once a round.
 fn say(loss: &Loss) {
-    let resource = loss.kind.name();
+    let name = loss.gauge.name();
+    let resource = name.as_str();
     if loss.turned {
         tracing::warn!(
             resource,
@@ -136,32 +138,32 @@ fn judge_round(
     let stored = tx.gauge_states()?;
     let mut kept: Vec<GaugeRecord> = Vec::new();
     for record in &stored {
-        let subject = taken
+        let id = record.id();
+        let watched = taken
             .iter()
-            .map(|taken| &taken.subject)
-            .find(|subject| subject.kind() == record.kind());
-        match record.clone().kept_for(subject) {
+            .map(|taken| &taken.watched)
+            .find(|watched| watched.id() == id);
+        match record.clone().kept_for(watched) {
             Some(record) => kept.push(record),
-            None => tx.delete_gauge_state(record.kind())?,
+            None => tx.delete_gauge_state(&id)?,
         }
     }
     let mut orders = Vec::new();
     let mut losses = Vec::new();
     for Taken {
-        subject,
-        rule,
+        watched,
         probe,
         lost,
     } in taken
     {
-        let kind = subject.kind();
+        let gauge = watched.id();
         let before = kept
             .iter()
-            .find(|record| record.kind() == kind)
+            .find(|record| record.id() == gauge)
             .cloned()
-            .unwrap_or_else(|| GaugeRecord::new(subject));
-        let checked = before.assess(&probe, now, &rule);
-        let known = stored.iter().find(|record| record.kind() == kind);
+            .unwrap_or_else(|| GaugeRecord::new(watched.subject()));
+        let checked = before.assess(&probe, now, &watched);
+        let known = stored.iter().find(|record| record.id() == gauge);
         if known != Some(&checked.next) {
             tx.put_gauge_state(&checked.next)?;
         }
@@ -170,7 +172,7 @@ fn judge_round(
         }
         orders.extend(checked.order);
         losses.extend(lost.map(|why| Loss {
-            kind,
+            gauge,
             why,
             turned: checked.turned_failing,
         }));
@@ -181,7 +183,7 @@ fn judge_round(
 /// What `health_forget_unreported` does to one stored record.
 enum Change {
     Put(GaugeRecord),
-    Delete(GaugeKind),
+    Delete(GaugeId),
 }
 
 impl<S: Store, C: Clock, I, P, R, G, W, H: Probe, L, K> App<S, C, I, P, R, G, W, H, L, K> {
@@ -212,13 +214,7 @@ impl<S: Store, C: Clock, I, P, R, G, W, H: Probe, L, K> App<S, C, I, P, R, G, W,
     ///
     /// [`HealthError`] when the store fails.
     pub(super) async fn health_forget_unreported(&self) -> Result<(), HealthError> {
-        let subjects: Vec<Subject> = self
-            .settings
-            .health()
-            .watches()
-            .iter()
-            .map(Watch::subject)
-            .collect();
+        let watches = self.settings.health().watches();
         let changes: Vec<Change> = self
             .ports
             .store
@@ -226,11 +222,10 @@ impl<S: Store, C: Clock, I, P, R, G, W, H: Probe, L, K> App<S, C, I, P, R, G, W,
             .await?
             .into_iter()
             .filter_map(|record| {
-                let subject = subjects
-                    .iter()
-                    .find(|subject| subject.kind() == record.kind());
-                match record.clone().kept_for(subject) {
-                    None => Some(Change::Delete(record.kind())),
+                let id = record.id();
+                let watched = watches.iter().find(|watched| watched.id() == id);
+                match record.clone().kept_for(watched) {
+                    None => Some(Change::Delete(id)),
                     Some(kept) => {
                         let resumed = kept.resumed();
                         (resumed != record).then_some(Change::Put(resumed))
@@ -247,7 +242,7 @@ impl<S: Store, C: Clock, I, P, R, G, W, H: Probe, L, K> App<S, C, I, P, R, G, W,
                 for change in &changes {
                     match change {
                         Change::Put(record) => tx.put_gauge_state(record)?,
-                        Change::Delete(kind) => tx.delete_gauge_state(*kind)?,
+                        Change::Delete(gauge) => tx.delete_gauge_state(gauge)?,
                     }
                 }
                 Ok(())
@@ -269,15 +264,16 @@ impl<S: Store, C: Clock, I, P, R, G, W, H: Probe, L, K> App<S, C, I, P, R, G, W,
             return Ok(Vec::new());
         }
         let mut taken = Vec::with_capacity(watches.len());
-        for watch in watches {
-            let read = match watch {
-                Watch::Disk { path, .. } => {
-                    self.read_within(self.ports.probe.disk_free(path)).await
+        for watched in watches {
+            let read = match watched.subject() {
+                Subject::Disk { path, .. } => {
+                    self.read_within(self.ports.probe.disk_free(Path::new(&path)))
+                        .await
                 }
-                Watch::Memory { .. } => self.read_within(self.ports.probe.memory_available()).await,
-                Watch::Swap { .. } => self.read_within(self.ports.probe.swap_used()).await,
+                Subject::Memory => self.read_within(self.ports.probe.memory_available()).await,
+                Subject::Swap => self.read_within(self.ports.probe.swap_used()).await,
             };
-            taken.push(Taken::new(watch.subject(), watch.rule(), read));
+            taken.push(Taken::new(watched, read));
         }
         let now = self.ports.clock.now();
         let judged = self

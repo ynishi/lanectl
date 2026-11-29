@@ -32,8 +32,9 @@ use lanectl_core::app::settings::{PartialDisk, PartialHealth, PartialMemory, Par
 use lanectl_core::app::{AcquireHolder, AcquireReport, DaemonEnd, HealthError, WaitMode};
 use lanectl_core::domain::guard::GuardMode;
 use lanectl_core::domain::health::{
-    Bytes, Conditioned, DiskReaction, GaugeKind, GaugeRecord, GaugeState, GaugeView, ProbeState,
-    ProbeView, ReactionOrder, ReactionOwner, Reading, SkipReason, Subject, VolumeName,
+    Alarm, Bytes, Conditioned, DiskReaction, DiskSlot, GaugeId, GaugeKind, GaugeRecord, GaugeState,
+    GaugeView, LadderState, Level, ProbeState, ProbeView, ReactionOrder, ReactionOwner, Reading,
+    SkipReason, Subject, VolumeName,
 };
 use lanectl_core::domain::job::{ChildExit, CommandLine, RunOutcome, Signal, SpawnFailure};
 use lanectl_core::domain::lease::{LeaseEnd, LeaseExpiry};
@@ -73,6 +74,7 @@ fn disk(hold: u64, commands: Vec<CommandLine>) -> PartialDisk {
                 .map(|line| Conditioned::always(DiskReaction::Command(line)))
                 .collect(),
         ),
+        critical: None,
     }
 }
 
@@ -83,6 +85,7 @@ fn memory(hold: u64, commands: Vec<CommandLine>) -> PartialMemory {
         recover_above: Some(gib(3)),
         hold: Some(secs(hold)),
         on_alert: Some(commands.into_iter().map(Conditioned::always).collect()),
+        critical: None,
     }
 }
 
@@ -93,6 +96,7 @@ fn swap(hold: u64, commands: Vec<CommandLine>) -> PartialSwap {
         recover_below: Some(gib(6)),
         hold: Some(secs(hold)),
         on_alert: Some(commands.into_iter().map(Conditioned::always).collect()),
+        critical: None,
     }
 }
 
@@ -122,10 +126,38 @@ fn disk_reading(free: Bytes) -> Reading {
     }
 }
 
+/// What a rule of `kind` watches: the disk of `[health.disk]`, the memory or
+/// the swap.
+fn gauge_id(kind: GaugeKind) -> GaugeId {
+    match kind {
+        GaugeKind::DiskFree => GaugeId::Disk(DiskSlot::Main),
+        GaugeKind::MemoryAvailable => GaugeId::Memory,
+        GaugeKind::SwapUsed => GaugeId::Swap,
+    }
+}
+
+/// The first level of what a rule of `kind` watches.
+fn alarm(kind: GaugeKind) -> Alarm {
+    Alarm {
+        gauge: gauge_id(kind),
+        level: Level::Warning,
+    }
+}
+
+/// Who the orders of the first level of a rule of `kind` answer.
+fn owner_of(kind: GaugeKind) -> ReactionOwner {
+    ReactionOwner::Gauge(alarm(kind))
+}
+
+/// The states of a thing whose first level is `state` and whose second is normal.
+fn first_level(state: GaugeState) -> LadderState {
+    LadderState::normal().with(Level::Warning, state)
+}
+
 fn alert(kind: GaugeKind, reading: Reading, when: u64, repeat: bool) -> WatchEvent {
     WatchEvent::GaugeAlert {
         at: at(when),
-        kind,
+        alarm: alarm(kind),
         reading,
         repeat,
     }
@@ -136,13 +168,13 @@ fn stored(h: &Harness, kind: GaugeKind) -> GaugeRecord {
     h.store
         .gauge_states()
         .into_iter()
-        .find(|record| record.kind() == kind)
+        .find(|record| record.id() == gauge_id(kind))
         .unwrap_or_else(|| panic!("nothing is stored for {kind:?}"))
 }
 
-/// What is stored of the state of `kind`.
+/// What is stored of the state of the first level of `kind`.
 fn gauge(h: &Harness, kind: GaugeKind) -> GaugeState {
-    stored(h, kind).gauge
+    *stored(h, kind).ladder.step(Level::Warning)
 }
 
 fn probe_state(h: &Harness, kind: GaugeKind) -> ProbeState {
@@ -151,6 +183,7 @@ fn probe_state(h: &Harness, kind: GaugeKind) -> ProbeState {
 
 fn data() -> Subject {
     Subject::Disk {
+        slot: DiskSlot::Main,
         path: "/data".into(),
     }
 }
@@ -249,6 +282,7 @@ async fn a_shortage_that_lasts_the_hold_is_one_alert_with_the_order_the_rule_ask
     assert_eq!(
         orders,
         [ReactionOrder::Disk {
+            alarm: alarm(GaugeKind::DiskFree),
             volume: root(),
             since: at(0),
             reactions: vec![Conditioned::always(DiskReaction::Command(notify))],
@@ -301,7 +335,7 @@ async fn a_hold_of_zero_alerts_at_the_first_short_reading() {
     assert_eq!(
         orders,
         [ReactionOrder::Other {
-            kind: GaugeKind::MemoryAvailable,
+            alarm: alarm(GaugeKind::MemoryAvailable),
             since: at(0),
             commands: vec![Conditioned::always(command("vm_stat", &[]))]
         }]
@@ -343,7 +377,7 @@ async fn the_recovery_is_recorded_once_and_between_the_limits_nothing_changes() 
         h.store.watch_events()[1],
         WatchEvent::GaugeRecovered {
             at: at(20),
-            kind: GaugeKind::DiskFree,
+            alarm: alarm(GaugeKind::DiskFree),
             reading: disk_reading(gib(13)),
         }
     );
@@ -414,7 +448,7 @@ async fn a_failed_read_changes_no_gauge_state_and_is_reported_once_then_the_retu
         failing,
         [WatchEvent::ProbeFailing {
             at: at(130),
-            kind: GaugeKind::SwapUsed
+            gauge: gauge_id(GaugeKind::SwapUsed)
         }],
         "reported once, when the hold was over"
     );
@@ -432,7 +466,7 @@ async fn a_failed_read_changes_no_gauge_state_and_is_reported_once_then_the_retu
         events[2],
         WatchEvent::ProbeBack {
             at: at(260),
-            kind: GaugeKind::SwapUsed
+            gauge: gauge_id(GaugeKind::SwapUsed)
         }
     );
     assert!(
@@ -454,7 +488,7 @@ async fn a_resource_that_cannot_be_read_does_not_keep_the_others_from_being_judg
     let orders = h.app.health_tick().await.unwrap();
 
     assert_eq!(orders.len(), 1);
-    assert_eq!(orders[0].owner().gauge(), Some(GaugeKind::MemoryAvailable));
+    assert_eq!(orders[0].owner(), owner_of(GaugeKind::MemoryAvailable));
     assert_eq!(gauge(&h, GaugeKind::DiskFree), GaugeState::Normal);
     assert!(matches!(
         gauge(&h, GaugeKind::MemoryAvailable),
@@ -479,7 +513,7 @@ async fn the_orders_of_one_round_come_in_the_order_of_the_resources() {
         .await
         .unwrap()
         .iter()
-        .filter_map(|order| order.owner().gauge())
+        .filter_map(|order| order.owner().alarm().map(|alarm| alarm.gauge.kind()))
         .collect();
 
     assert_eq!(
@@ -530,15 +564,15 @@ async fn a_read_that_never_returns_is_given_up_after_the_probe_timeout_as_a_fail
     assert!(orders.unwrap().is_empty());
     let memory = stored(&h, GaugeKind::MemoryAvailable);
     assert_eq!(
-        memory.gauge,
-        GaugeState::Normal,
+        memory.ladder,
+        first_level(GaugeState::Normal),
         "a failed read moves nothing"
     );
     assert_eq!(memory.probe, ProbeState::FailingReported { since: at(3) });
     assert_eq!(memory.gauge_view(), GaugeView::NotRead);
     assert!(h.store.watch_events().contains(&WatchEvent::ProbeFailing {
         at: at(3),
-        kind: GaugeKind::MemoryAvailable
+        gauge: gauge_id(GaugeKind::MemoryAvailable)
     }));
     assert_eq!(
         stored(&h, GaugeKind::SwapUsed).gauge_view(),
@@ -565,12 +599,13 @@ async fn a_state_judged_for_another_path_is_not_the_rules_and_starts_again_witho
     h.probe.set_disk_free(50 * GIB);
     h.store.plant_gauge_state(GaugeRecord {
         subject: Subject::Disk {
+            slot: DiskSlot::Main,
             path: "/old".into(),
         },
-        gauge: GaugeState::Alerting {
+        ladder: first_level(GaugeState::Alerting {
             since: at(0),
             notified_at: at(0),
-        },
+        }),
         probe: ProbeState::Readable,
         read_at: Some(at(0)),
     });
@@ -582,7 +617,7 @@ async fn a_state_judged_for_another_path_is_not_the_rules_and_starts_again_witho
         stored(&h, GaugeKind::DiskFree),
         GaugeRecord {
             subject: data(),
-            gauge: GaugeState::Normal,
+            ladder: first_level(GaugeState::Normal),
             probe: ProbeState::Readable,
             read_at: Some(at(20)),
         }
@@ -600,10 +635,10 @@ async fn a_state_judged_for_the_same_path_is_kept_and_recovers() {
     h.probe.set_disk_free(50 * GIB);
     h.store.plant_gauge_state(GaugeRecord {
         subject: data(),
-        gauge: GaugeState::Alerting {
+        ladder: first_level(GaugeState::Alerting {
             since: at(0),
             notified_at: at(0),
-        },
+        }),
         probe: ProbeState::Readable,
         read_at: Some(at(0)),
     });
@@ -622,7 +657,7 @@ async fn a_record_of_a_resource_whose_rule_is_gone_is_deleted_and_the_others_are
     let h = watching(|health| health.memory = Some(memory(60, vec![])));
     h.probe.set_memory_available(8 * GIB);
     let pending = |subject| GaugeRecord {
-        gauge: GaugeState::Pending { since: at(0) },
+        ladder: first_level(GaugeState::Pending { since: at(0) }),
         read_at: Some(at(0)),
         ..GaugeRecord::new(subject)
     };
@@ -636,7 +671,7 @@ async fn a_record_of_a_resource_whose_rule_is_gone_is_deleted_and_the_others_are
         .store
         .gauge_states()
         .iter()
-        .map(GaugeRecord::kind)
+        .map(|record| record.id().kind())
         .collect();
     assert_eq!(kinds, [GaugeKind::MemoryAvailable]);
     assert_eq!(gauge(&h, GaugeKind::MemoryAvailable), GaugeState::Normal);
@@ -683,6 +718,7 @@ async fn status_shows_where_each_resource_stands_and_that_a_stopped_daemon_is_no
     assert_eq!(
         health.watched[0].gauge,
         GaugeView::Short {
+            level: Level::Warning,
             since: at(0),
             reported: true
         }
@@ -691,6 +727,7 @@ async fn status_shows_where_each_resource_stands_and_that_a_stopped_daemon_is_no
     assert_eq!(
         health.watched[1].gauge,
         GaugeView::Short {
+            level: Level::Warning,
             since: at(0),
             reported: false
         }
@@ -727,12 +764,13 @@ async fn status_does_not_show_the_state_of_another_path_as_the_rules() {
     let h = watching(|health| health.disk = Some(disk(0, vec![])));
     h.store.plant_gauge_state(GaugeRecord {
         subject: Subject::Disk {
+            slot: DiskSlot::Main,
             path: "/old".into(),
         },
-        gauge: GaugeState::Alerting {
+        ladder: first_level(GaugeState::Alerting {
             since: at(0),
             notified_at: at(0),
-        },
+        }),
         probe: ProbeState::Failing { since: at(0) },
         read_at: Some(at(0)),
     });
@@ -749,7 +787,7 @@ async fn status_does_not_show_the_state_of_another_path_as_the_rules() {
 async fn a_record_of_a_resource_nobody_watches_any_more_is_not_listed() {
     let h = watching(|_| {});
     h.store.plant_gauge_state(GaugeRecord {
-        gauge: GaugeState::Pending { since: at(0) },
+        ladder: first_level(GaugeState::Pending { since: at(0) }),
         read_at: Some(at(0)),
         ..GaugeRecord::new(data())
     });
@@ -781,10 +819,10 @@ async fn a_daemon_that_starts_with_no_rule_deletes_the_records_an_earlier_rule_l
     let h = watching(|_| {});
     for subject in [data(), Subject::Memory, Subject::Swap] {
         h.store.plant_gauge_state(GaugeRecord {
-            gauge: GaugeState::Alerting {
+            ladder: first_level(GaugeState::Alerting {
                 since: at(0),
                 notified_at: at(0),
-            },
+            }),
             read_at: Some(at(0)),
             ..GaugeRecord::new(subject)
         });
@@ -807,12 +845,13 @@ async fn a_daemon_that_starts_under_another_path_starts_that_resource_again() {
     h.probe.set_disk_free(GIB);
     h.store.plant_gauge_state(GaugeRecord {
         subject: Subject::Disk {
+            slot: DiskSlot::Main,
             path: "/old".into(),
         },
-        gauge: GaugeState::Alerting {
+        ladder: first_level(GaugeState::Alerting {
             since: at(0),
             notified_at: at(0),
-        },
+        }),
         probe: ProbeState::FailingReported { since: at(0) },
         read_at: Some(at(0)),
     });
@@ -828,7 +867,7 @@ async fn a_daemon_that_starts_under_another_path_starts_that_resource_again() {
         stored(&h, GaugeKind::DiskFree),
         GaugeRecord {
             subject: data(),
-            gauge: GaugeState::Pending { since: START },
+            ladder: first_level(GaugeState::Pending { since: START }),
             probe: ProbeState::Readable,
             read_at: Some(START),
         },
@@ -925,7 +964,7 @@ async fn an_alert_runs_its_command_once_and_records_how_it_ended() {
             alert(GaugeKind::DiskFree, disk_reading(gib(5)), 0, false),
             WatchEvent::ReactionRan {
                 at: START,
-                owner: ReactionOwner::Gauge(GaugeKind::DiskFree),
+                owner: owner_of(GaugeKind::DiskFree),
                 command: notify.clone(),
                 outcome: RunOutcome::Completed(ChildExit::Exited(3)),
             },
@@ -1124,7 +1163,7 @@ async fn of_two_orders_made_in_one_round_the_second_is_skipped_as_busy() {
             .watch_events()
             .contains(&WatchEvent::ReactionSkipped {
                 at: START,
-                owner: ReactionOwner::Gauge(GaugeKind::MemoryAvailable),
+                owner: owner_of(GaugeKind::MemoryAvailable),
                 reason: SkipReason::Busy,
             })
     );
@@ -1184,7 +1223,7 @@ async fn a_stop_while_a_command_runs_passes_a_signal_on_and_waits_for_it() {
     assert_eq!(child.killed_at(), None, "it ended inside the grace period");
     assert!(h.store.watch_events().contains(&WatchEvent::ReactionRan {
         at: at(2),
-        owner: ReactionOwner::Gauge(GaugeKind::DiskFree),
+        owner: owner_of(GaugeKind::DiskFree),
         command: command("long", &[]),
         outcome: RunOutcome::Completed(ChildExit::Signaled(
             lanectl_core::domain::job::TerminationSignal::new(15).unwrap()
@@ -1230,7 +1269,7 @@ async fn a_command_that_ignores_the_signal_is_killed_when_the_grace_period_is_ov
     );
     assert!(h.store.watch_events().contains(&WatchEvent::ReactionRan {
         at: at(5),
-        owner: ReactionOwner::Gauge(GaugeKind::DiskFree),
+        owner: owner_of(GaugeKind::DiskFree),
         command: command("stubborn", &[]),
         outcome: RunOutcome::Completed(common::killed()),
     }));

@@ -2,11 +2,11 @@
 //! the new reasons a skipped reaction is recorded for, and the ninth migration
 //! that makes the table.
 
-use super::test_fixtures::{at, opened, raw};
+use super::test_fixtures::{at, first, main_disk, opened, owner_of, raw};
 use super::watch_row;
 use crate::app::ports::Store;
 use crate::domain::health::{
-    BusyWhy, GaugeKind, ReactionKey, ReactionOwner, ReactionRecord, SkipKind, SkipReason, Waiting,
+    BusyWhy, GaugeId, ReactionKey, ReactionRecord, SkipKind, SkipReason, Waiting,
 };
 use crate::domain::job::CommandLine;
 use crate::domain::time::Span;
@@ -16,7 +16,7 @@ const BUSY: Span = Span::from_secs(5);
 
 fn key(program: &str) -> ReactionKey {
     ReactionKey::of(
-        GaugeKind::DiskFree,
+        &first(main_disk()),
         &CommandLine::new(program, vec!["--now".into()]),
     )
 }
@@ -154,7 +154,7 @@ async fn the_table_keeps_the_reason_and_its_time_together_and_a_name_that_is_no_
 async fn the_new_reasons_of_a_skipped_reaction_read_back_as_written() {
     let skipped = |reason| WatchEvent::ReactionSkipped {
         at: at(7),
-        owner: ReactionOwner::Gauge(GaugeKind::DiskFree),
+        owner: owner_of(main_disk()),
         reason,
     };
     let events = vec![
@@ -203,7 +203,7 @@ async fn a_skipped_reaction_of_the_old_reasons_keeps_the_document_it_always_had(
         .write(|tx| {
             tx.append_watch_event(&WatchEvent::ReactionSkipped {
                 at: at(1),
-                owner: ReactionOwner::Gauge(GaugeKind::SwapUsed),
+                owner: owner_of(GaugeId::Swap),
                 reason: SkipReason::Busy,
             })
         })

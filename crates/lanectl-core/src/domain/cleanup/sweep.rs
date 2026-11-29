@@ -553,6 +553,7 @@ mod tests {
 
     fn disk_scope() -> CleanScope {
         let order = ReactionOrder::Disk {
+            alarm: crate::domain::testkit::disk_alarm(),
             volume: VolumeName::new("/").unwrap(),
             since: at(0),
             reactions: vec![Conditioned::always(DiskReaction::Clean)],

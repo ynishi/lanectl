@@ -32,7 +32,13 @@
 //! Whose order a reaction event answers is one of two fields, never both and
 //! never neither: `resource` for a watched resource (as it always was), or
 //! `schedule` for a schedule. A row with both or neither is refused when it is
-//! read.
+//! read. A resource is the name of a thing watched (`disk`, `disk:data`,
+//! `memory`, `swap`); the level of its rule is a field `level` that a row has
+//! only for a level that is not the first (`critical`), so a row of the first
+//! level is what it was before levels existed. A `level` with a schedule, or
+//! without a resource, is refused when it is read. The same two fields name
+//! the alarm of a `gauge_alert` and a `gauge_recovered`; a `probe_failing` and
+//! a `probe_back` have the resource only.
 //!
 //! The place of the five guard events is a nested document `place` (the name,
 //! and `cwd` and `workspace` when there are any, as the domain's `Place` has
@@ -62,7 +68,7 @@ use crate::domain::cleanup::{
 };
 use crate::domain::guard::{MisfitColumn, Origin, OriginKind, Place, PlaceKind};
 use crate::domain::health::{
-    BusyWhy, GaugeKind, ReactionOwner, Reading, SkipKind, SkipLabel, SkipReason,
+    Alarm, BusyWhy, OwnerFields, ReactionOwner, Reading, SkipKind, SkipLabel, SkipReason,
 };
 use crate::domain::ids::{SweepName, WorkspaceKey};
 use crate::domain::job::{ChildExit, RunOutcome, SpawnFailure};
@@ -253,6 +259,8 @@ impl ReadingDto {
 #[serde(deny_unknown_fields)]
 struct AlertDetail {
     resource: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    level: Option<String>,
     reading: ReadingDto,
     repeat: bool,
 }
@@ -262,6 +270,8 @@ struct AlertDetail {
 #[serde(deny_unknown_fields)]
 struct RecoveredDetail {
     resource: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    level: Option<String>,
     reading: ReadingDto,
 }
 
@@ -325,6 +335,8 @@ struct RanDetail {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     resource: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    level: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     schedule: Option<String>,
     program: String,
     args: Vec<String>,
@@ -337,6 +349,8 @@ struct RanDetail {
 struct TimedOutDetail {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     resource: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    level: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     schedule: Option<String>,
     #[serde(rename = "do")]
@@ -353,6 +367,8 @@ struct TimedOutDetail {
 struct SkippedDetail {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     resource: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    level: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     schedule: Option<String>,
     reason: String,
@@ -371,9 +387,14 @@ impl SkippedDetail {
     /// The document of a skipped order or step. The names are the domain's
     /// ([`SkipLabel::name`], [`SkipKind::name`]).
     fn of(owner: &ReactionOwner, reason: &SkipReason) -> Result<Self, RowError> {
-        let (resource, schedule) = owner_fields(owner);
+        let OwnerFields {
+            resource,
+            level,
+            schedule,
+        } = owner.to_fields();
         let mut detail = Self {
             resource,
+            level,
             schedule,
             reason: reason.label().name().to_owned(),
             again_at: None,
@@ -467,6 +488,8 @@ tags!(DirSkip {
 struct AbandonedDetail {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     resource: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    level: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     schedule: Option<String>,
 }
@@ -827,16 +850,11 @@ fn removed_dto(removed: &Removed) -> RemovedDto {
     }
 }
 
-/// The resource of an event, as the name the settings and the output use.
-fn resource(kind: GaugeKind) -> String {
-    kind.name().to_owned()
-}
-
-/// The two fields that say whose order a reaction event answers: the resource
-/// or the schedule, one of them set.
-fn owner_fields(owner: &ReactionOwner) -> (Option<String>, Option<String>) {
-    let fields = owner.to_fields();
-    (fields.resource, fields.schedule)
+/// The fields that say which alarm an alert or a recovery is about: the
+/// gauge's name, and the level's name when it is not the first level.
+fn alarm_fields(alarm: &Alarm) -> (String, Option<String>) {
+    let fields = alarm.to_fields();
+    (fields.resource, fields.level)
 }
 
 /// One row of `watch_events` without its sequence number.
@@ -934,34 +952,38 @@ impl WatchRow {
                 ("process_stopped", Some(to_json(&detail, "detail")?))
             }
             WatchEvent::GaugeAlert {
-                kind,
+                alarm,
                 reading,
                 repeat,
                 ..
             } => {
+                let (resource, level) = alarm_fields(alarm);
                 let detail = AlertDetail {
-                    resource: resource(*kind),
+                    resource,
+                    level,
                     reading: ReadingDto::from_domain(reading),
                     repeat: *repeat,
                 };
                 ("gauge_alert", Some(to_json(&detail, "detail")?))
             }
-            WatchEvent::GaugeRecovered { kind, reading, .. } => {
+            WatchEvent::GaugeRecovered { alarm, reading, .. } => {
+                let (resource, level) = alarm_fields(alarm);
                 let detail = RecoveredDetail {
-                    resource: resource(*kind),
+                    resource,
+                    level,
                     reading: ReadingDto::from_domain(reading),
                 };
                 ("gauge_recovered", Some(to_json(&detail, "detail")?))
             }
-            WatchEvent::ProbeFailing { kind, .. } => {
+            WatchEvent::ProbeFailing { gauge, .. } => {
                 let detail = ProbeDetail {
-                    resource: resource(*kind),
+                    resource: gauge.name(),
                 };
                 ("probe_failing", Some(to_json(&detail, "detail")?))
             }
-            WatchEvent::ProbeBack { kind, .. } => {
+            WatchEvent::ProbeBack { gauge, .. } => {
                 let detail = ProbeDetail {
-                    resource: resource(*kind),
+                    resource: gauge.name(),
                 };
                 ("probe_back", Some(to_json(&detail, "detail")?))
             }
@@ -971,9 +993,14 @@ impl WatchRow {
                 outcome,
                 ..
             } => {
-                let (resource, schedule) = owner_fields(owner);
+                let OwnerFields {
+                    resource,
+                    level,
+                    schedule,
+                } = owner.to_fields();
                 let detail = RanDetail {
                     resource,
+                    level,
                     schedule,
                     program: command.program().to_owned(),
                     args: command.args().to_vec(),
@@ -986,14 +1013,27 @@ impl WatchRow {
                 ("reaction_skipped", Some(to_json(&detail, "detail")?))
             }
             WatchEvent::ReactionAbandoned { owner, .. } => {
-                let (resource, schedule) = owner_fields(owner);
-                let detail = AbandonedDetail { resource, schedule };
+                let OwnerFields {
+                    resource,
+                    level,
+                    schedule,
+                } = owner.to_fields();
+                let detail = AbandonedDetail {
+                    resource,
+                    level,
+                    schedule,
+                };
                 ("reaction_abandoned", Some(to_json(&detail, "detail")?))
             }
             WatchEvent::ReactionTimedOut { owner, what, .. } => {
-                let (resource, schedule) = owner_fields(owner);
+                let OwnerFields {
+                    resource,
+                    level,
+                    schedule,
+                } = owner.to_fields();
                 let detail = TimedOutDetail {
                     resource,
+                    level,
                     schedule,
                     action: what.name().to_owned(),
                     program: what.command().map(|line| line.program().to_owned()),
@@ -1092,7 +1132,7 @@ pub(super) mod read {
     use crate::domain::cleanup::{ArtifactDir, KeepPath, PlaceDir, Removed, ToolProgram};
     use crate::domain::guard::{SightingEnd, StopKind};
     use crate::domain::health::{
-        Bytes, GaugeKind, InvalidOwnerFields, ReactionOwner, ReactionWhat,
+        Alarm, Bytes, GaugeId, InvalidAlarmFields, InvalidOwnerFields, ReactionOwner, ReactionWhat,
     };
     use crate::domain::ids::{OwnerName, RecipeName, SweepName, WorkspaceKey};
     use crate::domain::job::CommandLine;
@@ -1116,22 +1156,45 @@ pub(super) mod read {
     }
 
     /// The resource a document names.
-    fn resource(text: &str) -> Result<GaugeKind, RowError> {
-        GaugeKind::from_tag("detail", text)
+    fn gauge(text: &str) -> Result<GaugeId, RowError> {
+        GaugeId::from_name(text).map_err(|_| RowError::Tag {
+            column: "detail",
+            value: text.to_owned(),
+        })
+    }
+
+    /// The alarm a document names: its resource, and its level when it has
+    /// one.
+    fn alarm(resource: &str, level: Option<&str>) -> Result<Alarm, RowError> {
+        Alarm::from_fields(resource, level).map_err(|error| match error {
+            InvalidAlarmFields::Gauge(_) => RowError::Tag {
+                column: "detail",
+                value: resource.to_owned(),
+            },
+            InvalidAlarmFields::Level(value) => RowError::Tag {
+                column: "detail",
+                value,
+            },
+        })
     }
 
     /// Whose order a reaction document names: exactly one of the resource and
-    /// the schedule.
+    /// the schedule, and a level only with a resource.
     fn owner_of(
         resource_name: Option<&str>,
+        level: Option<&str>,
         schedule: Option<&str>,
     ) -> Result<ReactionOwner, RowError> {
-        ReactionOwner::from_fields(resource_name, schedule).map_err(|error| match error {
-            InvalidOwnerFields::Both | InvalidOwnerFields::Neither => RowError::Shape {
+        ReactionOwner::from_fields(resource_name, level, schedule).map_err(|error| match error {
+            InvalidOwnerFields::Both
+            | InvalidOwnerFields::Neither
+            | InvalidOwnerFields::LevelWithSchedule
+            | InvalidOwnerFields::LevelWithoutResource => RowError::Shape {
                 column: "detail",
                 state: error.to_string(),
             },
-            InvalidOwnerFields::UnknownResource(value) => RowError::Tag {
+            InvalidOwnerFields::UnknownResource(value)
+            | InvalidOwnerFields::UnknownLevel(value) => RowError::Tag {
                 column: "detail",
                 value,
             },
@@ -1218,7 +1281,7 @@ pub(super) mod read {
                 let alert: AlertDetail = from_json(document()?, "detail")?;
                 Ok(WatchEvent::GaugeAlert {
                     at: when,
-                    kind: resource(&alert.resource)?,
+                    alarm: alarm(&alert.resource, alert.level.as_deref())?,
                     reading: alert.reading.into_domain()?,
                     repeat: alert.repeat,
                 })
@@ -1227,7 +1290,7 @@ pub(super) mod read {
                 let recovered: RecoveredDetail = from_json(document()?, "detail")?;
                 Ok(WatchEvent::GaugeRecovered {
                     at: when,
-                    kind: resource(&recovered.resource)?,
+                    alarm: alarm(&recovered.resource, recovered.level.as_deref())?,
                     reading: recovered.reading.into_domain()?,
                 })
             }
@@ -1235,21 +1298,25 @@ pub(super) mod read {
                 let probe: ProbeDetail = from_json(document()?, "detail")?;
                 Ok(WatchEvent::ProbeFailing {
                     at: when,
-                    kind: resource(&probe.resource)?,
+                    gauge: gauge(&probe.resource)?,
                 })
             }
             "probe_back" => {
                 let probe: ProbeDetail = from_json(document()?, "detail")?;
                 Ok(WatchEvent::ProbeBack {
                     at: when,
-                    kind: resource(&probe.resource)?,
+                    gauge: gauge(&probe.resource)?,
                 })
             }
             "reaction_ran" => {
                 let ran: RanDetail = from_json(document()?, "detail")?;
                 Ok(WatchEvent::ReactionRan {
                     at: when,
-                    owner: owner_of(ran.resource.as_deref(), ran.schedule.as_deref())?,
+                    owner: owner_of(
+                        ran.resource.as_deref(),
+                        ran.level.as_deref(),
+                        ran.schedule.as_deref(),
+                    )?,
                     command: CommandLine::new(ran.program, ran.args),
                     outcome: ran.outcome.into_domain()?,
                 })
@@ -1258,7 +1325,11 @@ pub(super) mod read {
                 let skipped: SkippedDetail = from_json(document()?, "detail")?;
                 Ok(WatchEvent::ReactionSkipped {
                     at: when,
-                    owner: owner_of(skipped.resource.as_deref(), skipped.schedule.as_deref())?,
+                    owner: owner_of(
+                        skipped.resource.as_deref(),
+                        skipped.level.as_deref(),
+                        skipped.schedule.as_deref(),
+                    )?,
                     reason: skipped.into_reason()?,
                 })
             }
@@ -1266,7 +1337,11 @@ pub(super) mod read {
                 let abandoned: AbandonedDetail = from_json(document()?, "detail")?;
                 Ok(WatchEvent::ReactionAbandoned {
                     at: when,
-                    owner: owner_of(abandoned.resource.as_deref(), abandoned.schedule.as_deref())?,
+                    owner: owner_of(
+                        abandoned.resource.as_deref(),
+                        abandoned.level.as_deref(),
+                        abandoned.schedule.as_deref(),
+                    )?,
                 })
             }
             "reaction_timed_out" => {
@@ -1276,7 +1351,11 @@ pub(super) mod read {
                     .map(|program| CommandLine::new(program, stopped.args));
                 Ok(WatchEvent::ReactionTimedOut {
                     at: when,
-                    owner: owner_of(stopped.resource.as_deref(), stopped.schedule.as_deref())?,
+                    owner: owner_of(
+                        stopped.resource.as_deref(),
+                        stopped.level.as_deref(),
+                        stopped.schedule.as_deref(),
+                    )?,
                     what: ReactionWhat::from_stored(&stopped.action, command).ok_or_else(|| {
                         RowError::Shape {
                             column: "detail",

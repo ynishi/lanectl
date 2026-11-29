@@ -164,6 +164,26 @@
 //! [health.swap]            # the swap in use: short ABOVE `above`, recovered BELOW `recover_below`
 //! above = "8GiB"
 //! recover_below = "6GiB"   # at most `above`
+//!
+//! # A second, more serious level of a rule. Written only for a rule that is written, in the table
+//! # inside it; the limits are named as the rule's own are, and must lie past the rule's (`below`
+//! # lower, `recover_above` not higher; for swap `above` higher, `recover_below` not lower).
+//! [health.disk.critical]
+//! below = "5GiB"
+//! recover_above = "6GiB"
+//! hold = 0                 # not written: the rule's own `hold`
+//! on_alert = [{ do = "clean" }]
+//!
+//! [health.swap.critical]
+//! above = "16GiB"
+//! recover_below = "12GiB"
+//!
+//! # Another disk, watched under the name `disk:data`: the fields of `[health.disk]`, and its own
+//! # `critical` table. Its `path` must not be the path of another disk's.
+//! [health.disks.data]
+//! path = "/Volumes/data"
+//! below = "50GiB"
+//! recover_above = "55GiB"
 //! ```
 //!
 //! Each key is the dotted key `config show` prints: `lanes.local.capacity.build`
@@ -181,6 +201,15 @@
 //! depends on `cleanup.mode`, which removes nothing unless it is `on`. Leaving
 //! `on_alert` out records the alert and does nothing else. A rule is written in
 //! the file only: it has structure, so no variable sets it.
+//!
+//! A rule has one level, or two when it has a `critical` table. While the
+//! critical level is alerting the first level says nothing and runs nothing;
+//! when the critical level ends and the shortage goes on, the first level alerts
+//! at once if its `hold` has passed. A `critical` table without the rule around
+//! it, a critical limit that is not past the rule's own, two disks with the same
+//! `path` and a disk name with a `:` or a `/` in it are refused naming the key
+//! (`health.disk.critical.below`, `health.disks.data.path`). `repeat_after` is
+//! one value for every level.
 //!
 //! An `on_alert` entry may say under which terms it runs. `when` is `"always"`
 //! (the default) or `"quiet"`: a `quiet` entry runs only when no lease is

@@ -1,7 +1,7 @@
 //! The JSON of the health check's part of `status`.
 //!
 //! ```text
-//!   WatchedStatus ──> { "kind", ["path"] ──Subject──, "state", ["since_micros"] ──GaugeView──, "probe" }
+//!   WatchedStatus ──> { "kind", ["name"], ["path"] ──Subject──, "state", ["since_micros", "level"] ──GaugeView──, "probe" }
 //!   WaitingReaction ──> { "resource", "do", ["argv"], "why", "since_micros" }   (listed under "waiting", only when some wait)
 //!   ScheduleStatus  ──> { "name", "state", ... ──ScheduleView── }               (listed under "schedules", only when some is written)
 //!                       not_seen | scheduled + "next_micros" | due + "since_micros", ["why", "why_since_micros"]
@@ -9,10 +9,15 @@
 //!
 //! Each field that only some resources have is a field of a variant, so it is
 //! present exactly when the variant has it: `path` for the disk,
-//! `since_micros` for a resource that is short.
+//! `since_micros` for a resource that is short. `name` is the name of a disk
+//! that was added (`disk:data`) and `level` the name of a level after the
+//! first (`critical`); both are left out otherwise, so the output for what was
+//! watched before disks could be added and levels existed has no new field.
+//! `resource` of a waiting reaction is the name of the resource, and of its
+//! level when that is not the first.
 
 use lanectl::app::{HealthStatus, ScheduleStatus, ScheduleView, WaitingReaction, WatchedStatus};
-use lanectl::domain::health::{GaugeView, ProbeView, ReactionWhat, Subject};
+use lanectl::domain::health::{DiskSlot, GaugeView, Level, ProbeView, ReactionWhat, Subject};
 use serde::Serialize;
 
 /// Whether a resource can be read.
@@ -34,15 +39,30 @@ impl From<ProbeView> for ProbeDto {
     }
 }
 
+/// The name of the level a shortage is shown at, left out for the first level,
+/// so what was shown before levels existed is shown as it was.
+fn level_name(level: Level) -> Option<&'static str> {
+    (!level.is_first()).then(|| level.name())
+}
+
 /// Where a resource stands: `not_read`, `ok`, `pending` (short, not yet
-/// reported) or `alerting` (short, reported).
+/// reported) or `alerting` (short, reported), with the level when it is not
+/// the first.
 #[derive(Debug, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 enum GaugeDto {
     NotRead,
     Ok,
-    Pending { since_micros: i64 },
-    Alerting { since_micros: i64 },
+    Pending {
+        since_micros: i64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        level: Option<&'static str>,
+    },
+    Alerting {
+        since_micros: i64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        level: Option<&'static str>,
+    },
 }
 
 impl From<GaugeView> for GaugeDto {
@@ -51,33 +71,48 @@ impl From<GaugeView> for GaugeDto {
             GaugeView::NotRead => Self::NotRead,
             GaugeView::Ok => Self::Ok,
             GaugeView::Short {
+                level,
                 since,
                 reported: false,
             } => Self::Pending {
                 since_micros: since.as_micros(),
+                level: level_name(level),
             },
             GaugeView::Short {
+                level,
                 since,
                 reported: true,
             } => Self::Alerting {
                 since_micros: since.as_micros(),
+                level: level_name(level),
             },
         }
     }
 }
 
-/// What is watched, beyond its kind: the disk's path, and nothing for the others.
+/// What is watched, beyond its kind: the disk's path, and its name when it
+/// was added, and nothing for the others.
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 enum SubjectDto {
-    Disk { path: String },
+    Disk {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        path: String,
+    },
     Machine {},
 }
 
 impl From<&Subject> for SubjectDto {
     fn from(subject: &Subject) -> Self {
         match subject {
-            Subject::Disk { path } => Self::Disk { path: path.clone() },
+            Subject::Disk { slot, path } => Self::Disk {
+                name: match slot {
+                    DiskSlot::Main => None,
+                    DiskSlot::Named(_) => Some(subject.id().name()),
+                },
+                path: path.clone(),
+            },
             Subject::Memory | Subject::Swap => Self::Machine {},
         }
     }
@@ -97,7 +132,7 @@ struct WatchedDto {
 impl From<&WatchedStatus> for WatchedDto {
     fn from(watched: &WatchedStatus) -> Self {
         Self {
-            kind: watched.subject.kind().name(),
+            kind: watched.subject.id().kind().name(),
             subject: (&watched.subject).into(),
             gauge: watched.gauge.into(),
             probe: watched.probe.into(),
@@ -110,7 +145,7 @@ impl From<&WatchedStatus> for WatchedDto {
 /// keeps it (`SkipKind`'s name) and since when.
 #[derive(Debug, Serialize)]
 struct WaitingDto {
-    resource: &'static str,
+    resource: String,
     #[serde(rename = "do")]
     action: &'static str,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -130,7 +165,7 @@ impl From<&WaitingReaction> for WaitingDto {
             ReactionWhat::Clean => Vec::new(),
         };
         Self {
-            resource: waiting.resource.name(),
+            resource: waiting.alarm.name(),
             action: waiting.what.name(),
             argv,
             why: waiting.why.name(),

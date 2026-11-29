@@ -23,12 +23,23 @@
 //! reading as `Pending{since: now}` and judges that, so `now - since` is zero,
 //! which is not less than a hold of zero.
 //!
+//! One state is the state of one level of a rule ([`StepRef`]); a rule with
+//! two levels has two of them, which [`LadderState`](super::LadderState) moves
+//! together. A level that a more serious one covers is moved by
+//! [`GaugeState::covered`] instead, which says and orders nothing:
+//!
+//! | state | short | not short |
+//! |---|---|---|
+//! | `Normal` | `Pending{since: now}` | unchanged |
+//! | `Pending{..}`, `Alerting{..}` | unchanged | unchanged |
+//!
 //! # Invariants
 //!
-//! - [`GaugeState::assess`] is the only function that changes a state, and it
-//!   returns the event to record and the order to run together with it. An
-//!   order is returned exactly when an alert is, and only when the rule has
-//!   something to do. Nothing else builds an order.
+//! - [`GaugeState::assess`] and [`GaugeState::covered`] are the only functions
+//!   that change a state. `assess` returns the event to record and the order
+//!   to run together with it. An order is returned exactly when an alert is,
+//!   and only when the level has something to do. Nothing else builds an
+//!   order.
 //! - A shortage that ends before its holding time records nothing: `Pending`
 //!   goes back to `Normal` without an event.
 //! - Between the two limits nothing changes. `Pending` counts as not short
@@ -42,7 +53,7 @@
 
 use super::order::ReactionOrder;
 use super::reading::Reading;
-use super::rule::GaugeRule;
+use super::rule::StepRef;
 use crate::domain::time::Timestamp;
 use crate::domain::watch::WatchEvent;
 
@@ -88,14 +99,14 @@ impl Assessed {
 }
 
 impl GaugeState {
-    /// The state after `reading` was taken at `now`, under `rule`, with what
-    /// to record and what to do about it.
+    /// The state after `reading` was taken at `now`, under one level of a
+    /// rule, with what to record and what to do about it.
     #[must_use]
-    pub fn assess(self, reading: &Reading, now: Timestamp, rule: &GaugeRule) -> Assessed {
-        if reading.kind() != rule.kind() {
+    pub fn assess(self, reading: &Reading, now: Timestamp, rule: &StepRef<'_>) -> Assessed {
+        if reading.kind() != rule.alarm().gauge.kind() {
             return Assessed::quiet(self);
         }
-        let limits = rule.terms().limits();
+        let limits = rule.limits();
         let amount = reading.amount();
         let short = limits.is_short(amount);
         match self {
@@ -109,13 +120,13 @@ impl GaugeState {
                         next: Self::Normal,
                         event: Some(WatchEvent::GaugeRecovered {
                             at: now,
-                            kind: rule.kind(),
+                            alarm: rule.alarm().clone(),
                             reading: reading.clone(),
                         }),
                         order: None,
                     };
                 }
-                if now.since(notified_at) >= rule.terms().repeat_after() {
+                if now.since(notified_at) >= rule.repeat_after() {
                     Self::alert(since, true, reading, now, rule)
                 } else {
                     Assessed::quiet(self)
@@ -124,10 +135,32 @@ impl GaugeState {
         }
     }
 
+    /// The state of a level that a more serious level covers (rule R-L5): it
+    /// says nothing and orders nothing, and what it already knows is kept.
+    /// `Normal` takes a short `reading` as a shortage that began at `now`, so
+    /// its holding time counts from the round it was covered in; `Pending`
+    /// and `Alerting` stay as they are, with their own times, and a level
+    /// asked about a reading of another resource stays as it is.
+    #[must_use]
+    pub fn covered(self, reading: &Reading, now: Timestamp, rule: &StepRef<'_>) -> Self {
+        let own = reading.kind() == rule.alarm().gauge.kind();
+        match self {
+            Self::Normal if own && rule.limits().is_short(reading.amount()) => {
+                Self::Pending { since: now }
+            }
+            Self::Normal | Self::Pending { .. } | Self::Alerting { .. } => self,
+        }
+    }
+
     /// A short reading of a shortage that began at `since`: reported once it
     /// has lasted the holding time.
-    fn pending(since: Timestamp, reading: &Reading, now: Timestamp, rule: &GaugeRule) -> Assessed {
-        if now.since(since) >= rule.terms().hold() {
+    fn pending(
+        since: Timestamp,
+        reading: &Reading,
+        now: Timestamp,
+        rule: &StepRef<'_>,
+    ) -> Assessed {
+        if now.since(since) >= rule.hold() {
             Self::alert(since, false, reading, now, rule)
         } else {
             Assessed::quiet(Self::Pending { since })
@@ -139,7 +172,7 @@ impl GaugeState {
         repeat: bool,
         reading: &Reading,
         now: Timestamp,
-        rule: &GaugeRule,
+        rule: &StepRef<'_>,
     ) -> Assessed {
         Assessed {
             next: Self::Alerting {
@@ -148,7 +181,7 @@ impl GaugeState {
             },
             event: Some(WatchEvent::GaugeAlert {
                 at: now,
-                kind: rule.kind(),
+                alarm: rule.alarm().clone(),
                 reading: reading.clone(),
                 repeat,
             }),
@@ -161,9 +194,10 @@ impl GaugeState {
 mod tests {
     use super::*;
     use crate::domain::health::bytes::Bytes;
-    use crate::domain::health::kind::GaugeKind;
+    use crate::domain::health::gauge_id::{Alarm, DiskSlot, GaugeId, Level};
     use crate::domain::health::order::DiskReaction;
     use crate::domain::health::reading::VolumeName;
+    use crate::domain::health::rule::{StepSpec, Watched};
     use crate::domain::health::terms::Conditioned;
     use crate::domain::job::CommandLine;
     use crate::domain::testkit::{at, secs};
@@ -185,23 +219,57 @@ mod tests {
         CommandLine::new("notify", vec!["disk".into()])
     }
 
+    /// The first level of `watched`, for the whole test: the rule is leaked so
+    /// that the borrowed level can be passed around as a plain value.
+    fn level(watched: Watched) -> StepRef<'static> {
+        let watched: &'static Watched = Box::leak(Box::new(watched));
+        watched.step(Level::Warning).unwrap()
+    }
+
+    fn spec<R>(enter: u64, leave: u64, hold: u64, reactions: Vec<Conditioned<R>>) -> StepSpec<R> {
+        StepSpec {
+            enter: gib(enter),
+            leave: gib(leave),
+            hold: secs(hold),
+            reactions,
+        }
+    }
+
+    /// A disk rule that is short below 10 GiB, recovered above 12, held for
+    /// `hold` seconds, repeated every 900 s, with `reactions`.
+    fn disk_with(hold: u64, reactions: Vec<Conditioned<DiskReaction>>) -> StepRef<'static> {
+        level(
+            Watched::disk(
+                DiskSlot::Main,
+                "/",
+                spec(10, 12, hold, reactions),
+                None,
+                secs(900),
+            )
+            .unwrap(),
+        )
+    }
+
     /// Disk short below 10 GiB, recovered above 12, held 60 s, repeated every
     /// 900 s, with one command.
-    fn disk() -> GaugeRule {
-        GaugeRule::disk(
-            gib(10),
-            gib(12),
-            secs(60),
-            secs(900),
+    fn disk() -> StepRef<'static> {
+        disk_with(
+            60,
             vec![Conditioned::always(DiskReaction::Command(command()))],
         )
-        .unwrap()
+    }
+
+    fn disk_alarm() -> Alarm {
+        Alarm {
+            gauge: GaugeId::Disk(DiskSlot::Main),
+            level: Level::Warning,
+        }
     }
 
     fn alert(now: i64, reading: Reading, repeat: bool) -> WatchEvent {
         WatchEvent::GaugeAlert {
             at: at(now),
-            kind: GaugeKind::DiskFree,
+            alarm: disk_alarm(),
             reading,
             repeat,
         }
@@ -209,6 +277,7 @@ mod tests {
 
     fn order() -> ReactionOrder {
         ReactionOrder::Disk {
+            alarm: disk_alarm(),
             volume: VolumeName::new("/").unwrap(),
             since: at(100),
             reactions: vec![Conditioned::always(DiskReaction::Command(command()))],
@@ -276,7 +345,7 @@ mod tests {
 
     #[test]
     fn a_hold_of_zero_alerts_at_the_first_short_reading() {
-        let rule = GaugeRule::disk(gib(10), gib(12), secs(0), secs(900), vec![]).unwrap();
+        let rule = disk_with(0, vec![]);
         let done = GaugeState::Normal.assess(&free(9), at(100), &rule);
         assert_eq!(
             done.next,
@@ -290,14 +359,14 @@ mod tests {
 
     #[test]
     fn a_hold_of_zero_still_ignores_a_reading_that_is_not_short() {
-        let rule = GaugeRule::disk(gib(10), gib(12), secs(0), secs(900), vec![]).unwrap();
+        let rule = disk_with(0, vec![]);
         let done = GaugeState::Normal.assess(&free(10), at(100), &rule);
         assert_eq!(done, Assessed::quiet(GaugeState::Normal));
     }
 
     #[test]
     fn a_rule_with_nothing_to_do_alerts_without_an_order() {
-        let rule = GaugeRule::disk(gib(10), gib(12), secs(60), secs(900), vec![]).unwrap();
+        let rule = disk_with(60, vec![]);
         let pending = GaugeState::Pending { since: at(0) };
         let done = pending.assess(&free(9), at(60), &rule);
         assert!(done.event.is_some());
@@ -353,7 +422,7 @@ mod tests {
                 next: GaugeState::Normal,
                 event: Some(WatchEvent::GaugeRecovered {
                     at: at(200),
-                    kind: GaugeKind::DiskFree,
+                    alarm: disk_alarm(),
                     reading: free(13),
                 }),
                 order: None,
@@ -382,15 +451,15 @@ mod tests {
         assert_eq!(done, Assessed::quiet(pending));
     }
 
-    fn memory() -> GaugeRule {
-        GaugeRule::memory(
-            gib(2),
-            gib(3),
-            secs(60),
-            secs(900),
-            vec![Conditioned::always(command())],
+    fn memory() -> StepRef<'static> {
+        level(
+            Watched::memory(
+                spec(2, 3, 60, vec![Conditioned::always(command())]),
+                None,
+                secs(900),
+            )
+            .unwrap(),
         )
-        .unwrap()
     }
 
     #[test]
@@ -403,7 +472,10 @@ mod tests {
         assert_eq!(
             alerted.order,
             Some(ReactionOrder::Other {
-                kind: GaugeKind::MemoryAvailable,
+                alarm: Alarm {
+                    gauge: GaugeId::Memory,
+                    level: Level::Warning
+                },
                 since: at(0),
                 commands: vec![Conditioned::always(command())]
             })
@@ -417,15 +489,15 @@ mod tests {
         ));
     }
 
-    fn swap() -> GaugeRule {
-        GaugeRule::swap(
-            gib(8),
-            gib(6),
-            secs(60),
-            secs(900),
-            vec![Conditioned::always(command())],
+    fn swap() -> StepRef<'static> {
+        level(
+            Watched::swap(
+                spec(8, 6, 60, vec![Conditioned::always(command())]),
+                None,
+                secs(900),
+            )
+            .unwrap(),
         )
-        .unwrap()
     }
 
     #[test]
@@ -443,7 +515,10 @@ mod tests {
         assert_eq!(
             alerted.order,
             Some(ReactionOrder::Other {
-                kind: GaugeKind::SwapUsed,
+                alarm: Alarm {
+                    gauge: GaugeId::Swap,
+                    level: Level::Warning
+                },
                 since: at(0),
                 commands: vec![Conditioned::always(command())]
             })
@@ -467,5 +542,55 @@ mod tests {
             let done = state.assess(&swap_reading, at(5000), &disk());
             assert_eq!(done, Assessed::quiet(state));
         }
+    }
+
+    #[test]
+    fn a_covered_level_takes_a_short_reading_as_a_shortage_that_began_now() {
+        let done = GaugeState::Normal.covered(&free(9), at(100), &disk());
+        assert_eq!(done, GaugeState::Pending { since: at(100) });
+    }
+
+    #[test]
+    fn a_covered_level_does_not_start_a_shortage_for_a_reading_that_is_not_short() {
+        for n in [10, 11, 12, 13, 50] {
+            let done = GaugeState::Normal.covered(&free(n), at(100), &disk());
+            assert_eq!(done, GaugeState::Normal, "{n} GiB");
+        }
+    }
+
+    #[test]
+    fn a_covered_level_keeps_a_pending_or_alerting_state_with_its_own_times() {
+        let pending = GaugeState::Pending { since: at(50) };
+        for state in [pending, alerting()] {
+            for n in [9, 11, 13] {
+                let done = state.covered(&free(n), at(5000), &disk());
+                assert_eq!(done, state, "{state:?} at {n} GiB");
+            }
+        }
+    }
+
+    #[test]
+    fn a_covered_level_says_and_orders_nothing_even_when_its_hold_is_zero() {
+        // `covered` returns a state and nothing else: no event, no order.
+        let rule = disk_with(0, vec![Conditioned::always(DiskReaction::Clean)]);
+        let done = GaugeState::Normal.covered(&free(9), at(100), &rule);
+        assert_eq!(done, GaugeState::Pending { since: at(100) });
+        assert_eq!(
+            GaugeState::Normal.assess(&free(9), at(100), &rule).next,
+            GaugeState::Alerting {
+                since: at(100),
+                notified_at: at(100)
+            },
+            "the same reading, judged and not covered, alerts"
+        );
+    }
+
+    #[test]
+    fn a_covered_level_leaves_a_reading_of_another_kind_alone() {
+        let swap_reading = Reading::SwapUsed(gib(100));
+        assert_eq!(
+            GaugeState::Normal.covered(&swap_reading, at(5), &disk()),
+            GaugeState::Normal
+        );
     }
 }

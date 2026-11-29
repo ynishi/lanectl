@@ -35,9 +35,9 @@ use lanectl_core::app::{AcquireHolder, AcquireReport, DaemonEnd, ScheduleView, W
 use lanectl_core::domain::cleanup::CleanMode;
 use lanectl_core::domain::guard::GuardMode;
 use lanectl_core::domain::health::{
-    BusyWhy, Bytes, Conditioned, DiskReaction, GaugeKind, Limit, ReactionKey, ReactionOwner,
-    ReactionRecord, ReactionTerms, ReactionWhat, ScheduleName, ScheduledReaction, SkipKind,
-    SkipReason, Waiting, When,
+    Alarm, BusyWhy, Bytes, Conditioned, DiskReaction, DiskSlot, GaugeId, Level, Limit, ReactionKey,
+    ReactionOwner, ReactionRecord, ReactionTerms, ReactionWhat, ScheduleName, ScheduledReaction,
+    SkipKind, SkipReason, Waiting, When,
 };
 use lanectl_core::domain::job::{CommandLine, RunOutcome, Signal};
 use lanectl_core::domain::time::{Span, Timestamp};
@@ -62,7 +62,10 @@ fn owner(text: &str) -> ReactionOwner {
 }
 
 fn disk_owner() -> ReactionOwner {
-    ReactionOwner::Gauge(GaugeKind::DiskFree)
+    ReactionOwner::Gauge(Alarm {
+        gauge: GaugeId::Disk(DiskSlot::Main),
+        level: Level::Warning,
+    })
 }
 
 fn command(program: &str) -> CommandLine {
@@ -124,6 +127,7 @@ fn disk(reactions: Vec<Conditioned<DiskReaction>>) -> PartialDisk {
         recover_above: Some(Bytes::new(12 * GIB)),
         hold: Some(secs(0)),
         on_alert: Some(reactions),
+        critical: None,
     }
 }
 

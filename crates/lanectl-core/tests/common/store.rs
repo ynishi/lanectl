@@ -19,7 +19,7 @@ use lanectl_core::domain::cleanup::{DeclaredKeep, WorkspaceUse};
 use lanectl_core::domain::event::Event;
 use lanectl_core::domain::guard::{LeaseLoad, Sighting, SightingState, Standing};
 use lanectl_core::domain::health::{
-    GaugeKind, GaugeRecord, ReactionKey, ReactionRecord, ScheduleName,
+    GaugeId, GaugeRecord, ReactionKey, ReactionRecord, ScheduleName,
 };
 use lanectl_core::domain::history::{JobFilter, LogFilter, RecordLimit};
 use lanectl_core::domain::ids::{JobId, KeepId, LeaseId, OwnerName, WorkspaceKey};
@@ -40,7 +40,7 @@ struct Data {
     beat: Option<DaemonBeat>,
     sightings: Vec<Sighting>,
     loads: BTreeMap<LeaseId, LeaseLoad>,
-    gauges: BTreeMap<GaugeKind, GaugeRecord>,
+    gauges: BTreeMap<GaugeId, GaugeRecord>,
     reaction_runs: BTreeMap<ReactionKey, ReactionRecord>,
     schedules: BTreeMap<ScheduleName, Timestamp>,
     cleanings: BTreeMap<WorkspaceKey, Cleaning>,
@@ -428,12 +428,12 @@ impl StoreTx for Tx {
     }
 
     fn put_gauge_state(&mut self, record: &GaugeRecord) -> Result<(), StoreError> {
-        self.data.gauges.insert(record.kind(), record.clone());
+        self.data.gauges.insert(record.id(), record.clone());
         Ok(())
     }
 
-    fn delete_gauge_state(&mut self, kind: GaugeKind) -> Result<(), StoreError> {
-        self.data.gauges.remove(&kind);
+    fn delete_gauge_state(&mut self, gauge: &GaugeId) -> Result<(), StoreError> {
+        self.data.gauges.remove(gauge);
         Ok(())
     }
 
@@ -548,7 +548,7 @@ impl MemoryStore {
         self.state().data.loads.get(&lease).copied()
     }
 
-    /// What is kept of each watched resource, in the order of the kinds.
+    /// What is kept of each watched resource, in the order of the names.
     pub fn gauge_states(&self) -> Vec<GaugeRecord> {
         self.state().data.gauges.values().cloned().collect()
     }
@@ -590,7 +590,7 @@ impl MemoryStore {
     /// Plants a record of a watched resource, as the daemon of an earlier run
     /// would have left it.
     pub fn plant_gauge_state(&self, record: GaugeRecord) {
-        self.state().data.gauges.insert(record.kind(), record);
+        self.state().data.gauges.insert(record.id(), record);
     }
 
     /// Plants a sighting, as the daemon of an earlier run would have left it.

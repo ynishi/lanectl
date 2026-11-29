@@ -15,7 +15,8 @@ use std::error::Error;
 use lanectl_core::app::settings::{ConfigValue, Layer, PartialSettings, SettingsError};
 use lanectl_core::app::{Settings, SourcedSettings, config_show};
 use lanectl_core::domain::health::{
-    Conditioned, DiskReaction, GaugeRule, Limit, ReactionTerms, Schedule, ScheduledReaction, When,
+    Conditioned, DiskReaction, Level, Limit, ReactionTerms, Reactions, Schedule, ScheduledReaction,
+    When,
 };
 use lanectl_core::domain::job::CommandLine;
 use lanectl_core::domain::time::Span;
@@ -257,8 +258,14 @@ async fn an_entry_with_a_timeout_has_a_limit_and_no_terms() {
     .await
     .unwrap();
 
-    let GaugeRule::Disk { reactions, .. } = sourced.settings().health().disk().unwrap().rule()
-    else {
+    let first = sourced
+        .settings()
+        .health()
+        .disk()
+        .unwrap()
+        .step(Level::Warning)
+        .unwrap();
+    let Reactions::Disk(reactions) = first.reactions() else {
         panic!("a disk rule was expected");
     };
     assert_eq!(
@@ -311,7 +318,14 @@ async fn a_timeout_of_zero_is_refused_naming_its_key_and_memory_and_swap_take_on
     )
     .await
     .unwrap();
-    let GaugeRule::Memory { commands, .. } = sourced.settings().health().memory().unwrap() else {
+    let first = sourced
+        .settings()
+        .health()
+        .memory()
+        .unwrap()
+        .step(Level::Warning)
+        .unwrap();
+    let Reactions::Commands(commands) = first.reactions() else {
         panic!("a memory rule was expected");
     };
     assert_eq!(commands[0].limit, Limit::Within(secs(30)));

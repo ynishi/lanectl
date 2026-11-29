@@ -3,7 +3,7 @@
 //! which of these a record is, is decided here once.
 //!
 //! ```text
-//!   GaugeRecord::gauge_view()   NotRead | Ok | Short { since, reported }
+//!   GaugeRecord::gauge_view()   NotRead | Ok | Short { level, since, reported }
 //!   GaugeRecord::probe_view()   Readable | Failing { since }
 //! ```
 //!
@@ -12,9 +12,12 @@
 //! - A resource that was never read successfully is [`GaugeView::NotRead`],
 //!   whatever the probe state: a gauge state that no reading ever moved says
 //!   nothing about the resource, and "ok" would claim that it does.
-//! - [`GaugeView::Short`] carries the time the shortage began and whether it
-//!   was reported, so no caller has to ask a second question to word it.
+//! - [`GaugeView::Short`] carries the level it is short at, the time the
+//!   shortage began and whether it was reported, so no caller has to ask a
+//!   second question to word it. A gauge with two levels is shown as one of
+//!   them ([`LadderState::view`](super::LadderState::view)).
 
+use super::gauge_id::Level;
 use crate::domain::time::Timestamp;
 
 /// Whether a resource is short, as `status` shows it.
@@ -26,6 +29,8 @@ pub enum GaugeView {
     Ok,
     /// It is short, and has been since `since`.
     Short {
+        /// The level the shortage is shown at.
+        level: Level,
         /// When the shortage began.
         since: Timestamp,
         /// Whether the shortage was reported (an alert was recorded for it).

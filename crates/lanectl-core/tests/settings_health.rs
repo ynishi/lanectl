@@ -17,10 +17,13 @@ use std::path::PathBuf;
 use lanectl_core::app::settings::key::TimingKey;
 use lanectl_core::app::settings::{
     ConfigValue, Layer, PartialDisk, PartialHealth, PartialMemory, PartialSettings, PartialSwap,
-    PartialTiming, SettingsError, Watch,
+    PartialTiming, SettingsError,
 };
 use lanectl_core::app::{Settings, SourcedSettings, config_show};
-use lanectl_core::domain::health::{Bytes, Conditioned, DiskReaction, GaugeKind, GaugeRule};
+use lanectl_core::domain::health::{
+    Bytes, Conditioned, DiskReaction, DiskSlot, GaugeKind, Level, Reactions, StepRef, StepSpec,
+    Watched,
+};
 use lanectl_core::domain::job::CommandLine;
 use lanectl_core::domain::time::Span;
 use lanectl_core::infra::{ConfigFile, ConfigReadError, Environment, Locations, read_layers};
@@ -29,6 +32,27 @@ const GIB: u64 = 1024 * 1024 * 1024;
 
 fn gib(n: u64) -> Bytes {
     Bytes::new(n * GIB)
+}
+
+/// A level that is held for the default 60 seconds, short at `enter` GiB and
+/// recovered at `leave` GiB, with these reactions.
+fn step<R>(enter: u64, leave: u64, reactions: Vec<Conditioned<R>>) -> StepSpec<R> {
+    StepSpec {
+        enter: gib(enter),
+        leave: gib(leave),
+        hold: Span::from_secs(60),
+        reactions,
+    }
+}
+
+/// The first level of a rule that was written.
+fn first_level(watched: Option<&Watched>) -> StepRef<'_> {
+    watched.unwrap().step(Level::Warning).unwrap()
+}
+
+/// The resource a watch is about.
+fn kind_of(watched: &Watched) -> GaugeKind {
+    watched.id().kind()
 }
 
 fn layered(
@@ -121,17 +145,16 @@ fn a_table_the_file_writes_makes_a_rule_for_that_resource_only() {
     assert!(health.memory().is_none());
     assert!(health.swap().is_none());
     let watch = health.disk().unwrap();
-    assert_eq!(watch.path(), PathBuf::from("/"));
-    let expected = GaugeRule::disk(
-        gib(10),
-        gib(12),
-        Span::from_secs(60),
+    let expected = Watched::disk(
+        DiskSlot::Main,
+        "/",
+        step(10, 12, Vec::new()),
+        None,
         Span::from_secs(900),
-        Vec::new(),
     )
     .unwrap();
-    assert_eq!(watch.rule(), &expected);
-    let kinds: Vec<GaugeKind> = health.watches().iter().map(Watch::kind).collect();
+    assert_eq!(watch, &expected);
+    let kinds: Vec<GaugeKind> = health.watches().iter().map(kind_of).collect();
     assert_eq!(kinds, [GaugeKind::DiskFree]);
 }
 
@@ -149,7 +172,7 @@ fn the_three_tables_make_three_rules_in_the_order_of_the_kinds() {
         .health()
         .watches()
         .iter()
-        .map(Watch::kind)
+        .map(kind_of)
         .collect();
     assert_eq!(
         kinds,
@@ -162,22 +185,15 @@ fn the_three_tables_make_three_rules_in_the_order_of_the_kinds() {
     let swap_rule = sourced.settings().health().swap().unwrap();
     assert_eq!(
         swap_rule,
-        &GaugeRule::swap(
-            gib(8),
-            gib(6),
-            Span::from_secs(60),
-            Span::from_secs(900),
-            vec![]
-        )
-        .unwrap()
+        &Watched::swap(step(8, 6, vec![]), None, Span::from_secs(900)).unwrap()
     );
 }
 
 #[test]
 fn the_holding_time_is_sixty_seconds_unless_written_and_may_be_zero() {
     let default = from_file(health(|h| h.memory = Some(memory()))).unwrap();
-    let rule = default.settings().health().memory().unwrap();
-    assert_eq!(rule.terms().hold(), Span::from_secs(60));
+    let rule = first_level(default.settings().health().memory());
+    assert_eq!(rule.hold(), Span::from_secs(60));
     assert_eq!(default.layer_of("health.memory.hold"), Some(Layer::Default));
 
     let zero = from_file(health(|h| {
@@ -187,8 +203,8 @@ fn the_holding_time_is_sixty_seconds_unless_written_and_may_be_zero() {
         });
     }))
     .unwrap();
-    let rule = zero.settings().health().memory().unwrap();
-    assert_eq!(rule.terms().hold(), Span::from_micros(0));
+    let rule = first_level(zero.settings().health().memory());
+    assert_eq!(rule.hold(), Span::from_micros(0));
     assert_eq!(zero.layer_of("health.memory.hold"), Some(Layer::File));
 }
 
@@ -203,10 +219,10 @@ fn every_rule_repeats_at_the_one_interval_of_the_health_section() {
 
     for watch in sourced.settings().health().watches() {
         assert_eq!(
-            watch.rule().terms().repeat_after(),
+            first_level(Some(&watch)).repeat_after(),
             Span::from_secs(30),
             "{:?}",
-            watch.kind()
+            kind_of(&watch)
         );
     }
 }
@@ -214,7 +230,8 @@ fn every_rule_repeats_at_the_one_interval_of_the_health_section() {
 #[test]
 fn what_the_alert_does_is_empty_unless_written_and_is_replaced_as_a_whole() {
     let none = from_file(health(|h| h.swap = Some(swap()))).unwrap();
-    let GaugeRule::Swap { commands, .. } = none.settings().health().swap().unwrap() else {
+    let Reactions::Commands(commands) = first_level(none.settings().health().swap()).reactions()
+    else {
         panic!("a swap rule was expected");
     };
     assert!(commands.is_empty());
@@ -235,7 +252,8 @@ fn what_the_alert_does_is_empty_unless_written_and_is_replaced_as_a_whole() {
         });
     });
     let sourced = layered(file, env, PartialSettings::default()).unwrap();
-    let GaugeRule::Swap { commands, .. } = sourced.settings().health().swap().unwrap() else {
+    let Reactions::Commands(commands) = first_level(sourced.settings().health().swap()).reactions()
+    else {
         panic!("a swap rule was expected");
     };
     assert_eq!(
@@ -263,7 +281,7 @@ fn the_disk_alert_can_run_a_command_and_it_is_kept_in_order() {
     }))
     .unwrap();
 
-    let GaugeRule::Disk { reactions, .. } = sourced.settings().health().disk().unwrap().rule()
+    let Reactions::Disk(reactions) = first_level(sourced.settings().health().disk()).reactions()
     else {
         panic!("a disk rule was expected");
     };
@@ -564,6 +582,7 @@ hold = 0
                 ))),
                 Conditioned::always(DiskReaction::Command(command("true", &[]))),
             ]),
+            critical: None,
         })
     );
     assert_eq!(
@@ -573,6 +592,7 @@ hold = 0
             recover_above: Some(gib(1)),
             hold: None,
             on_alert: Some(vec![Conditioned::always(command("vm_stat", &[]))]),
+            critical: None,
         })
     );
     assert_eq!(
@@ -582,6 +602,7 @@ hold = 0
             recover_below: Some(Bytes::new(0)),
             hold: Some(Span::from_micros(0)),
             on_alert: None,
+            critical: None,
         })
     );
 }
@@ -775,8 +796,8 @@ async fn a_file_and_an_environment_together_give_the_layers_their_say() {
         Span::from_secs(60)
     );
     assert_eq!(sourced.layer_of("health.repeat_after"), Some(Layer::Env));
-    let rule = sourced.settings().health().swap().unwrap();
-    assert_eq!(rule.terms().repeat_after(), Span::from_secs(60));
+    let rule = first_level(sourced.settings().health().swap());
+    assert_eq!(rule.repeat_after(), Span::from_secs(60));
 }
 
 #[tokio::test]

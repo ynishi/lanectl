@@ -20,7 +20,7 @@ use super::timing::PartialTiming;
 use crate::domain::cleanup::{ArtifactRule, CleanMode, OutputClock, ToolScope};
 use crate::domain::guard::{GuardMode, ProcessPattern, StopScope};
 use crate::domain::health::{
-    Bytes, Conditioned, DiskReaction, ScheduleName, ScheduledReaction, When,
+    Bytes, Conditioned, DiskName, DiskReaction, ScheduleName, ScheduledReaction, When,
 };
 use crate::domain::ids::{EnvName, LaneName, RecipeName, ResourceClass, SweepName};
 use crate::domain::job::{CommandLine, Priority};
@@ -165,6 +165,36 @@ pub struct PartialGuard {
     pub stop_scope: Option<StopScope>,
 }
 
+/// What one layer wrote about the critical level of a rule
+/// (`[health.<resource>.critical]`): the same fields as the rule's own table
+/// except the disk's `path`, with the limits named by what they are, not by
+/// the way the resource is short (the file's own names for them are the
+/// rule's: `below` and `recover_above`, or `above` and `recover_below`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartialLevel<R> {
+    /// The limit a reading must pass to be short at this level.
+    pub enter: Option<Bytes>,
+    /// The limit a reading must pass to be recovered from this level.
+    pub leave: Option<Bytes>,
+    /// How long it must be short before it is reported; the rule's own hold
+    /// when no layer writes one.
+    pub hold: Option<Span>,
+    /// What an alert at this level does, under which terms. Replaced as a
+    /// whole.
+    pub on_alert: Option<Vec<Conditioned<R>>>,
+}
+
+impl<R> Default for PartialLevel<R> {
+    fn default() -> Self {
+        Self {
+            enter: None,
+            leave: None,
+            hold: None,
+            on_alert: None,
+        }
+    }
+}
+
 /// What one layer wrote about the disk rule.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PartialDisk {
@@ -178,6 +208,8 @@ pub struct PartialDisk {
     pub hold: Option<Span>,
     /// What an alert does, under which terms. Replaced as a whole.
     pub on_alert: Option<Vec<Conditioned<DiskReaction>>>,
+    /// The critical level (`[health.disk.critical]`).
+    pub critical: Option<PartialLevel<DiskReaction>>,
 }
 
 /// What one layer wrote about the memory rule.
@@ -191,6 +223,8 @@ pub struct PartialMemory {
     pub hold: Option<Span>,
     /// The commands an alert runs, under which terms. Replaced as a whole.
     pub on_alert: Option<Vec<Conditioned<CommandLine>>>,
+    /// The critical level (`[health.memory.critical]`).
+    pub critical: Option<PartialLevel<CommandLine>>,
 }
 
 /// What one layer wrote about the swap rule.
@@ -204,6 +238,8 @@ pub struct PartialSwap {
     pub hold: Option<Span>,
     /// The commands an alert runs, under which terms. Replaced as a whole.
     pub on_alert: Option<Vec<Conditioned<CommandLine>>>,
+    /// The critical level (`[health.swap.critical]`).
+    pub critical: Option<PartialLevel<CommandLine>>,
 }
 
 /// One entry of `[[health.schedule]]` as one layer wrote it. An entry that
@@ -240,6 +276,9 @@ pub struct PartialHealth {
     pub env: BTreeMap<EnvName, String>,
     /// The disk rule.
     pub disk: Option<PartialDisk>,
+    /// The disks that were added, by name (`[health.disks.<name>]`): each has
+    /// the fields of the disk rule.
+    pub disks: BTreeMap<DiskName, PartialDisk>,
     /// The memory rule.
     pub memory: Option<PartialMemory>,
     /// The swap rule.

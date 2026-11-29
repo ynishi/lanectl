@@ -69,8 +69,8 @@ use lanectl::domain::guard::{
     Whereabouts,
 };
 use lanectl::domain::health::{
-    Bytes, Doing, GaugeView, Limit, ProbeView, ReactionTerms, ReactionWhat, Schedule, SkipKind,
-    Subject, When,
+    Bytes, Doing, GaugeView, Level, Limit, ProbeView, ReactionTerms, ReactionWhat, Schedule,
+    SkipKind, Subject, When,
 };
 use lanectl::domain::job::{JobState, SpawnFailure, Work, WorkKind};
 use lanectl::domain::lane::LaneKind;
@@ -483,30 +483,41 @@ fn status_text(report: &StatusReport) -> String {
     text
 }
 
-/// What one watched resource is called on a line: the disk by the path it is
-/// watched at, the others by their name.
+/// What one watched resource is called on a line: its name, and for a disk the
+/// path it is watched at after it.
 fn watched_label(watched: &WatchedStatus) -> String {
-    let name = watched.subject.kind().name();
+    let name = watched.subject.id().name();
     match &watched.subject {
-        Subject::Disk { path } => format!("{name} {path}"),
-        Subject::Memory | Subject::Swap => name.to_owned(),
+        Subject::Disk { path, .. } => format!("{name} {path}"),
+        Subject::Memory | Subject::Swap => name,
     }
 }
 
-/// Where one watched resource stands, in words.
+/// Where one watched resource stands, in words. The first level is "short",
+/// as it was before there were levels; a later one is told by the name of the
+/// level.
 fn watched_text(watched: &WatchedStatus) -> String {
-    let short = |since, reported| {
+    let short = |level: Level, since, reported| {
         let reported = if reported {
             "alerting"
         } else {
             "not yet reported"
         };
-        format!("short since {} ({reported})", utc(since))
+        let word = if level.is_first() {
+            "short"
+        } else {
+            level.name()
+        };
+        format!("{word} since {} ({reported})", utc(since))
     };
     let gauge = match watched.gauge {
         GaugeView::NotRead => "not read yet".to_owned(),
         GaugeView::Ok => "ok".to_owned(),
-        GaugeView::Short { since, reported } => short(since, reported),
+        GaugeView::Short {
+            level,
+            since,
+            reported,
+        } => short(level, since, reported),
     };
     match (watched.probe, watched.gauge) {
         (ProbeView::Readable, _) => gauge,
@@ -592,7 +603,7 @@ fn waiting_reaction_text(waiting: &WaitingReaction) -> String {
     };
     format!(
         "{}: {what} waits: {} (since {})",
-        waiting.resource.name(),
+        waiting.alarm.name(),
         skip_kind_text(waiting.why),
         utc(waiting.since)
     )

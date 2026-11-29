@@ -8,8 +8,8 @@ use std::time::Duration;
 use lanectl::app::settings::ConfigValue;
 use lanectl::app::{ConfigLine, HealthStatus, LogReport, WaitingReaction};
 use lanectl::domain::health::{
-    BusyWhy, Conditioned, DiskReaction, GaugeKind, ReactionOwner, ReactionTerms, ReactionWhat,
-    SkipKind, SkipReason, When,
+    Alarm, BusyWhy, Conditioned, DiskReaction, DiskSlot, GaugeId, Level, ReactionOwner,
+    ReactionTerms, ReactionWhat, SkipKind, SkipReason, When,
 };
 use lanectl::domain::history::LogLine;
 use lanectl::domain::job::CommandLine;
@@ -34,19 +34,27 @@ fn command() -> CommandLine {
     CommandLine::new("/opt/tools/bin/free-disk", vec!["--now".into()])
 }
 
+/// The first level of the disk of `[health.disk]`.
+fn disk_alarm() -> Alarm {
+    Alarm {
+        gauge: GaugeId::Disk(DiskSlot::Main),
+        level: Level::Warning,
+    }
+}
+
 fn waiting_health() -> HealthStatus {
     HealthStatus {
         current: true,
         watched: Vec::new(),
         waiting: vec![
             WaitingReaction {
-                resource: GaugeKind::DiskFree,
+                alarm: disk_alarm(),
                 what: ReactionWhat::Command(command()),
                 why: SkipKind::Leases,
                 since: at(100),
             },
             WaitingReaction {
-                resource: GaugeKind::DiskFree,
+                alarm: disk_alarm(),
                 what: ReactionWhat::Clean,
                 why: SkipKind::TooSoon,
                 since: at(200),
@@ -66,7 +74,10 @@ fn status_of(health: HealthStatus) -> CliOutcome {
 fn a_reaction_that_waits_says_what_it_is_and_why_and_since_when() {
     let mut health = waiting_health();
     health.watched.push(lanectl::app::WatchedStatus {
-        subject: lanectl::domain::health::Subject::Disk { path: "/".into() },
+        subject: lanectl::domain::health::Subject::Disk {
+            slot: DiskSlot::Main,
+            path: "/".into(),
+        },
         gauge: lanectl::domain::health::GaugeView::Ok,
         probe: lanectl::domain::health::ProbeView::Readable,
     });
@@ -111,7 +122,7 @@ fn the_json_lists_the_reactions_that_wait_and_leaves_the_list_out_when_none_does
 fn skipped(reason: SkipReason) -> LogLine {
     LogLine::Watch(WatchEvent::ReactionSkipped {
         at: at(5),
-        owner: ReactionOwner::Gauge(GaugeKind::DiskFree),
+        owner: ReactionOwner::Gauge(disk_alarm()),
         reason,
     })
 }

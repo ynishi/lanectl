@@ -498,9 +498,12 @@ mod tests {
         }
     }
 
-    fn alert(kind: super::super::GaugeKind) -> ReactionOrder {
+    fn alert(gauge: super::super::GaugeId) -> ReactionOrder {
         ReactionOrder::Other {
-            kind,
+            alarm: super::super::Alarm {
+                gauge,
+                level: super::super::Level::Warning,
+            },
             since: at(1),
             commands: vec![Conditioned::always(CommandLine::new("notify", vec![]))],
         }
@@ -606,7 +609,8 @@ mod tests {
 
     #[test]
     fn a_round_hands_the_alerts_on_or_else_the_one_schedule_due_longest() {
-        use super::super::GaugeKind::{DiskFree, SwapUsed};
+        use super::super::{DiskSlot, GaugeId};
+        let (disk_free, swap_used) = (GaugeId::Disk(DiskSlot::Main), GaugeId::Swap);
         let a = schedule("a", 10).order(at(5));
         let b = schedule("b", 10).order(at(6));
         let c = schedule("c", 10).order(at(4));
@@ -637,19 +641,19 @@ mod tests {
                 vec!["b"],
             ),
             (
-                vec![alert(DiskFree), alert(SwapUsed)],
+                vec![alert(disk_free.clone()), alert(swap_used.clone())],
                 vec![],
                 vec!["disk", "swap"],
                 vec![],
             ),
             (
-                vec![alert(SwapUsed)],
+                vec![alert(swap_used)],
                 vec![a, b],
                 vec!["swap"],
                 vec!["a", "b"],
             ),
             (
-                vec![alert(DiskFree)],
+                vec![alert(disk_free)],
                 vec![c, a_too],
                 vec!["disk"],
                 vec!["c", "a"],

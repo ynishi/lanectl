@@ -114,11 +114,11 @@ mod timing;
 pub use cleanup::CleanupSettings;
 pub use entries::{ConfigValue, SettingEntry};
 pub use error::SettingsError;
-pub use health::{DiskWatch, HealthSettings, Watch};
+pub use health::HealthSettings;
 pub use partial::{
-    PartialCleanup, PartialDisk, PartialGuard, PartialHealth, PartialLane, PartialMemory,
-    PartialRecipe, PartialSchedule, PartialSettings, PartialSwap, PartialSweep, PartialTarget,
-    PartialTool,
+    PartialCleanup, PartialDisk, PartialGuard, PartialHealth, PartialLane, PartialLevel,
+    PartialMemory, PartialRecipe, PartialSchedule, PartialSettings, PartialSwap, PartialSweep,
+    PartialTarget, PartialTool,
 };
 pub use timing::{PartialTiming, Timing};
 

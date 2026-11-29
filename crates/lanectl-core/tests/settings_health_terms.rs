@@ -14,11 +14,18 @@ use std::error::Error;
 
 use lanectl_core::app::settings::{ConfigValue, Layer, PartialSettings, SettingsError};
 use lanectl_core::app::{Settings, SourcedSettings, config_show};
-use lanectl_core::domain::health::{Conditioned, DiskReaction, GaugeRule, ReactionTerms, When};
+use lanectl_core::domain::health::{
+    Conditioned, DiskReaction, Level, ReactionTerms, Reactions, StepRef, Watched, When,
+};
 use lanectl_core::domain::ids::EnvName;
 use lanectl_core::domain::job::CommandLine;
 use lanectl_core::domain::time::Span;
 use lanectl_core::infra::{ConfigFile, Environment, Locations, read_layers};
+
+/// The first level of a rule that was written.
+fn first_level(watched: Option<&Watched>) -> StepRef<'_> {
+    watched.unwrap().step(Level::Warning).unwrap()
+}
 
 fn command(program: &str, args: &[&str]) -> CommandLine {
     CommandLine::new(program, args.iter().map(|a| (*a).to_owned()).collect())
@@ -76,7 +83,7 @@ async fn an_entry_without_terms_has_none_and_one_with_terms_has_them() {
     .await
     .unwrap();
 
-    let GaugeRule::Disk { reactions, .. } = sourced.settings().health().disk().unwrap().rule()
+    let Reactions::Disk(reactions) = first_level(sourced.settings().health().disk()).reactions()
     else {
         panic!("a disk rule was expected");
     };
@@ -120,11 +127,14 @@ async fn the_entries_of_memory_and_swap_take_the_same_terms() {
     .await
     .unwrap();
 
-    let GaugeRule::Memory { commands, .. } = sourced.settings().health().memory().unwrap() else {
+    let Reactions::Commands(commands) =
+        first_level(sourced.settings().health().memory()).reactions()
+    else {
         panic!("a memory rule was expected");
     };
     assert_eq!(commands[0].terms.when, When::Quiet);
-    let GaugeRule::Swap { commands, .. } = sourced.settings().health().swap().unwrap() else {
+    let Reactions::Commands(commands) = first_level(sourced.settings().health().swap()).reactions()
+    else {
         panic!("a swap rule was expected");
     };
     assert_eq!(commands[0].terms.min_interval, Some(secs(60)));
@@ -224,7 +234,7 @@ async fn entries_without_terms_may_repeat_as_they_always_could() {
     ))
     .await
     .unwrap();
-    let GaugeRule::Disk { reactions, .. } = sourced.settings().health().disk().unwrap().rule()
+    let Reactions::Disk(reactions) = first_level(sourced.settings().health().disk()).reactions()
     else {
         panic!("a disk rule was expected");
     };
@@ -385,10 +395,11 @@ fn a_rule_without_terms_in_its_entries_is_the_rule_the_defaults_made_before() {
         recover_above: Some(lanectl_core::domain::health::Bytes::new(2 << 30)),
         hold: None,
         on_alert: Some(vec![Conditioned::always(DiskReaction::Clean)]),
+        critical: None,
     });
     let sourced =
         Settings::layered(file, PartialSettings::default(), PartialSettings::default()).unwrap();
-    let GaugeRule::Disk { reactions, .. } = sourced.settings().health().disk().unwrap().rule()
+    let Reactions::Disk(reactions) = first_level(sourced.settings().health().disk()).reactions()
     else {
         panic!("a disk rule was expected");
     };
