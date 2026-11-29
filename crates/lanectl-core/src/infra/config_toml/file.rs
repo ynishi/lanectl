@@ -212,6 +212,10 @@ struct PatternDto {
     any_arg: Vec<String>,
     #[serde(default)]
     no_arg: Vec<String>,
+    #[serde(default)]
+    lead: Vec<String>,
+    #[serde(default)]
+    script: Vec<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -270,6 +274,10 @@ struct RecipeDto {
     #[serde(default)]
     env: BTreeMap<String, String>,
     heavy: Option<Vec<PatternDto>>,
+    light: Option<Vec<PatternDto>>,
+    heavy_add: Option<Vec<PatternDto>>,
+    light_add: Option<Vec<PatternDto>>,
+    value_flags: Option<Vec<String>>,
     daemons: Option<Vec<PatternDto>>,
     artifacts: Option<Vec<ArtifactDto>>,
     clean: Option<CleanDto>,
@@ -587,7 +595,16 @@ fn patterns(
         dtos.into_iter()
             .enumerate()
             .map(|(at, dto)| {
-                values::pattern(format!("{key}[{at}]"), dto.program, dto.any_arg, dto.no_arg)
+                values::pattern(
+                    format!("{key}[{at}]"),
+                    values::PatternWords {
+                        program: dto.program,
+                        any_arg: dto.any_arg,
+                        no_arg: dto.no_arg,
+                        lead: dto.lead,
+                        script: dto.script,
+                    },
+                )
             })
             .collect()
     })
@@ -699,6 +716,10 @@ fn recipes(
                 class,
                 env,
                 heavy: patterns(&key::recipe_heavy(&raw), dto.heavy)?,
+                light: patterns(&key::recipe_light(&raw), dto.light)?,
+                heavy_add: patterns(&format!("{}_add", key::recipe_heavy(&raw)), dto.heavy_add)?,
+                light_add: patterns(&format!("{}_add", key::recipe_light(&raw)), dto.light_add)?,
+                value_flags: dto.value_flags,
                 daemons: patterns(&key::recipe_daemons(&raw), dto.daemons)?,
                 artifacts: artifacts(&dirs_key, dirs)?,
                 tool: clean_tool

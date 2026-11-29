@@ -409,6 +409,8 @@ struct PatternDto {
     program: Vec<String>,
     any_arg: Vec<String>,
     no_arg: Vec<String>,
+    lead: Vec<String>,
+    script: Vec<String>,
 }
 
 impl From<&ProcessPattern> for PatternDto {
@@ -417,6 +419,8 @@ impl From<&ProcessPattern> for PatternDto {
             program: pattern.program().to_vec(),
             any_arg: pattern.any_arg().to_vec(),
             no_arg: pattern.no_arg().to_vec(),
+            lead: pattern.lead().to_vec(),
+            script: pattern.script().to_vec(),
         }
     }
 }

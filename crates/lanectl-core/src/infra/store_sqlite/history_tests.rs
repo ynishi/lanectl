@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use super::test_fixtures::{at, every_event, job_id, lease_id, opened, stored_events};
 use crate::app::ports::{Store, StoreError};
 use crate::domain::event::Event;
+use crate::domain::guard::Place;
 use crate::domain::history::{JobFilter, LogFilter, LogKind, RecordLimit};
 use crate::domain::ids::{OwnerName, RecipeName, ResourceClass, WorkspaceKey};
 use crate::domain::job::{CancelReason, Job, JobEnd, JobSpec, Priority, Work};
@@ -400,6 +401,7 @@ fn seen(secs: i64) -> WatchEvent {
         at: at(secs),
         process: ProcessIdentity::new(4411, at(1)),
         recipe: RecipeName::new("cargo").unwrap(),
+        place: Place::NotRecorded,
     }
 }
 

@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "fcfbef163c23b45273bd7f24cd829b3b44cd0ab9",
+      "hash": "sha256:d506dcb2faabd37af3083e836518efef5feff471bb779704f3b0b4631439924a",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/guard/sighting/tests.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "4fa1b486118551f8483ec732dc9307abbba73b38",
+      "hash": "sha256:a9c0152b91839c5179d343e1e82fa69a2de9d9bfad64de81538d11c4f96f07f8",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/stopper_nix.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "24989475c4ab37f2b2c5b6b5eebede6f4a300089",
+      "hash": "sha256:1c4c48f2de7f566a429e8d0f5127c7987bd530c3df4c7329790e694fa182d916",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_guard_enforce.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "177587ea286347ea4e0b6bf8d855cc87f3b993a6",
+      "hash": "sha256:25d96f577bca61ffd176c5c57395aa4f59c6c3bfe5cbe00ba30dfc225108462d",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_guard_enforce.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1795918340326,
+  "expires": null,
+  "frame": [
+    {
+      "address": "57a437dd5c96eb5a45e7654ac66198656772b343",
+      "hash": "sha256:dc3b34c90a0d62819bf402c20b58931c77d08e7f42a1a8380388a188008b3438",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "8"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a2203f-20ff-7225-8574-e30e5dd5ffaa"
+    }
+  ],
+  "id": "01a22513-21ec-7031-a20a-ff178de95aa9",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved again on 2026-11-29 after the change was checked: the test literals of sightings and of the guard's events gained the place; what the tests check about stopping is unchanged.",
+  "revision": "2afa6ea6a7036b10c0988ba6cc9aae5283280d81",
+  "seen": "sha256:b46651bb07a13580c7901826cf374e935de4739d22c788dcbdb8e1f754b07232",
+  "seen_address": "edeb3ede078899fb56ff1594cbe413ce21186b24",
+  "subject": "01a2203f-20ff-7225-8574-e3138f681ca3",
+  "v": 1,
+  "verb": "approve"
+}

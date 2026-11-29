@@ -226,7 +226,7 @@ mod sweep;
 use super::clean_cancel::CleanCancel;
 use super::context::App;
 use super::error::CleanError;
-use super::guard::classify_listing;
+use super::guard::{classify_listing, locations_of};
 use super::own::Own;
 use super::ports::{
     CleanTools, Cleaner, Clock, OutputClockReader, Probe, ProcessTable, Store, StoreError, StoreTx,
@@ -633,12 +633,12 @@ where
         let Some(classified) = self.classified().await else {
             return Looked::Unlisted;
         };
-        let located = self
+        let found = self
             .ports
             .processes
             .locate(&classified.to_locate(), known)
             .await;
-        Looked::Listed(classified, located)
+        Looked::Listed(classified, locations_of(&found))
     }
 
     /// Steps 3 to 7 for one workspace. `None` for a workspace there is nothing

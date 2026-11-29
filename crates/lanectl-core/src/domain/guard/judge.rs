@@ -20,7 +20,7 @@
 //!          unreadable while a heartbeat-only lease exists
 //!                                            ──> Unknown(why)                    R-G5
 //!          else                              ──> Stray                           R-G4
-//!     class Daemon / Exempt / NotHeavy       ──> NotJudged(..)
+//!     class Daemon / Exempt / Light / NotHeavy ──> NotJudged(..)
 //!     class Unreadable                       ──> Unknown(CommandUnreadable)
 //! ```
 //!
@@ -130,6 +130,8 @@ pub enum NotJudged {
     Daemon,
     /// Below a program the user asked to leave alone.
     Exempt,
+    /// A command that writes build output but needs no lease (a `cargo check`).
+    Light,
     /// Not a build.
     NotHeavy,
 }
@@ -306,6 +308,7 @@ pub fn judge(
                 Class::Heavy { exemption, .. } => {
                     judge_heavy(classified, &covers, locations, process, *exemption)
                 }
+                Class::Light { .. } => Verdict::NotJudged(NotJudged::Light),
                 Class::Daemon { .. } => Verdict::NotJudged(NotJudged::Daemon),
                 Class::Exempt { .. } => Verdict::NotJudged(NotJudged::Exempt),
                 Class::NotHeavy => Verdict::NotJudged(NotJudged::NotHeavy),
@@ -627,7 +630,7 @@ mod tests {
         let processes = [
             process(10, None, "java", &[gradle], ProcessOwner::Mine),
             process(11, None, "rust-analyzer", &[], ProcessOwner::Mine),
-            process(12, Some(11), "cargo", &["check"], ProcessOwner::Mine),
+            process(12, Some(11), "cargo", &["build"], ProcessOwner::Mine),
             process(13, None, "vim", &[], ProcessOwner::Mine),
             unreadable(14, None, ProcessOwner::Mine),
         ];

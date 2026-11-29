@@ -9,11 +9,16 @@
 //! # Invariants
 //!
 //! - There is one entry per effective setting, and its layer is the last layer
-//!   that wrote that key, or [`Layer::Default`] when none did.
+//!   that wrote that key, or [`Layer::Default`] when none did. The lists of
+//!   process patterns are the one list the layers made (`heavy`, or `light`,
+//!   written in a layer replaces the list so far, and `heavy_add`, or
+//!   `light_add`, then adds), and their layer is the last that wrote either of
+//!   the two.
 //! - A key is a dotted path: `defaults.class`, `timing.poll_interval`,
 //!   `lanes.<lane>.kind`, `lanes.<lane>.capacity.<class>`,
 //!   `recipes.<recipe>.detect`, `recipes.<recipe>.class`,
-//!   `recipes.<recipe>.heavy`, `recipes.<recipe>.daemons`,
+//!   `recipes.<recipe>.heavy`, `recipes.<recipe>.light`,
+//!   `recipes.<recipe>.value_flags`, `recipes.<recipe>.daemons`,
 //!   `recipes.<recipe>.artifacts`, `recipes.<recipe>.clean.tool`,
 //!   `recipes.<recipe>.output_clock`,
 //!   `recipes.<recipe>.env.<VARIABLE>`, `guard.mode`, `guard.confirm_after`,
@@ -47,7 +52,8 @@ pub enum ConfigValue {
     Capacity(Capacity),
     /// A lane's kind.
     Kind(LaneKind),
-    /// Marker file name patterns.
+    /// A list of words: marker file name patterns, or the options of a recipe's
+    /// commands that take a value.
     Patterns(Vec<String>),
     /// Text, such as the value of an environment variable.
     Text(String),

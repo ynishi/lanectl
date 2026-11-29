@@ -25,6 +25,7 @@ use std::collections::BTreeSet;
 use common::store::MemoryStore;
 use lanectl_core::app::ports::Store;
 use lanectl_core::domain::event::{Event, JobWaiting};
+use lanectl_core::domain::guard::Place;
 use lanectl_core::domain::history::{JobFilter, LogFilter, LogKind, RecordLimit};
 use lanectl_core::domain::ids::{
     JobId, LaneName, LeaseId, OwnerName, RecipeName, ResourceClass, WorkspaceKey,
@@ -148,6 +149,7 @@ fn record() -> Record {
             at: at(20),
             process,
             recipe: RecipeName::new("cargo").unwrap(),
+            place: Place::NotRecorded,
         },
         WatchEvent::DaemonStopped { at: at(20) },
         WatchEvent::DaemonStarted { at: at(45) },

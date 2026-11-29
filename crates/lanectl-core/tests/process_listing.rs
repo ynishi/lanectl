@@ -143,10 +143,16 @@ async fn locate_finds_the_innermost_of_two_nested_workspaces() {
     let found_outer = table.locate(&[identity], &outer_only).await;
     let found_none = table.locate(&[identity], &[]).await;
 
-    assert_eq!(found[&identity], Location::Within(key(&inner)));
-    assert_eq!(found_reversed[&identity], Location::Within(key(&inner)));
-    assert_eq!(found_outer[&identity], Location::Within(key(&outer)));
-    assert_eq!(found_none[&identity], Location::Outside);
+    assert_eq!(found[&identity].location(), Location::Within(key(&inner)));
+    assert_eq!(
+        found_reversed[&identity].location(),
+        Location::Within(key(&inner))
+    );
+    assert_eq!(
+        found_outer[&identity].location(),
+        Location::Within(key(&outer))
+    );
+    assert_eq!(found_none[&identity].location(), Location::Outside);
 }
 
 #[tokio::test]
@@ -165,7 +171,7 @@ async fn a_workspace_is_a_prefix_by_path_components_and_not_by_characters() {
 
     let found = table.locate(&[identity], &[key(&short)]).await;
 
-    assert_eq!(found[&identity], Location::Outside);
+    assert_eq!(found[&identity].location(), Location::Outside);
 }
 
 #[tokio::test]
@@ -183,7 +189,7 @@ async fn a_process_is_found_in_the_workspace_when_its_directory_is_a_link_into_i
 
     let found = table.locate(&[identity], &[key(&real)]).await;
 
-    assert_eq!(found[&identity], Location::Within(key(&real)));
+    assert_eq!(found[&identity].location(), Location::Within(key(&real)));
 }
 
 #[tokio::test]
@@ -206,13 +212,13 @@ async fn a_process_that_is_gone_or_was_replaced_is_unreadable_and_every_process_
     let found = table.locate(&[identity, replaced, never], &[]).await;
 
     assert_eq!(found.len(), 3);
-    assert_eq!(found[&identity], Location::Unreadable, "gone");
+    assert_eq!(found[&identity].location(), Location::Unreadable, "gone");
     assert_eq!(
-        found[&replaced],
+        found[&replaced].location(),
         Location::Unreadable,
         "another process now"
     );
-    assert_eq!(found[&never], Location::Unreadable, "never was");
+    assert_eq!(found[&never].location(), Location::Unreadable, "never was");
     assert!(table.locate(&[], &[]).await.is_empty());
 }
 
@@ -273,7 +279,7 @@ async fn what_this_machine_lets_a_user_read_of_the_processes_in_a_listing() {
     let places = table.locate(&identities, &[]).await;
     let cwd_unreadable = places
         .values()
-        .filter(|place| **place == Location::Unreadable)
+        .filter(|place| place.location() == Location::Unreadable)
         .count();
     eprintln!(
         "listing: {} processes; mine {} ({} with an unreadable command, {} with an unreadable \

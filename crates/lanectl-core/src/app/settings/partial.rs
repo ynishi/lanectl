@@ -86,6 +86,20 @@ pub struct PartialRecipe {
     /// The commands that are the recipe's heavy work. A layer that writes the
     /// list replaces the whole list of the layers below it.
     pub heavy: Option<Vec<ProcessPattern>>,
+    /// The commands that write build output but need no lease. A layer that
+    /// writes the list replaces the whole list of the layers below it, like
+    /// `heavy`.
+    pub light: Option<Vec<ProcessPattern>>,
+    /// Heavy commands this layer adds after its own `heavy`, if it has one, or
+    /// after the list of the layers below it. A later layer that writes `heavy`
+    /// replaces them.
+    pub heavy_add: Option<Vec<ProcessPattern>>,
+    /// Light commands this layer adds, in the same way as `heavy_add`.
+    pub light_add: Option<Vec<ProcessPattern>>,
+    /// The options of the recipe's commands that take a value, which the
+    /// search for the first word of a command's arguments skips together with
+    /// that value. The list of the last layer that writes it is the one used.
+    pub value_flags: Option<Vec<String>>,
     /// The recipe's build daemons. Replaced as a whole like `heavy`.
     pub daemons: Option<Vec<ProcessPattern>>,
     /// The directories the recipe's build writes output to (`clean.dirs`, which

@@ -31,8 +31,8 @@ use lanectl_core::app::{
     AcquireHolder, AcquireReport, DaemonEnd, KEPT_CLEARED_SIGHTINGS, WaitMode,
 };
 use lanectl_core::domain::guard::{
-    ActiveMode, CommandSummary, GuardMode, LeaseLoad, Location, ProcessOwner, ProcessPattern,
-    Sighting, SightingEnd, SightingState, Subject,
+    ActiveMode, CommandSummary, GuardMode, LeaseLoad, Location, Place, ProcessOwner,
+    ProcessPattern, Sighting, SightingEnd, SightingState, Subject,
 };
 use lanectl_core::domain::ids::{LeaseId, RecipeName, WorkspaceKey};
 use lanectl_core::domain::job::{Signal, WorkKind};
@@ -111,7 +111,14 @@ fn subject(pid: u32) -> Subject {
             program: "cargo".into(),
             args: vec!["build".into()],
         },
+        place: Place::NotRecorded,
     }
+}
+
+/// Where the scripted process table finds a build it was not told to place: in
+/// no workspace, in its own directory.
+fn found_outside() -> Place {
+    common::process::place_of(&Location::Outside)
 }
 
 async fn until_sleeps(h: &Harness, n: usize) {
@@ -166,6 +173,7 @@ async fn a_stray_is_suspected_then_flagged_after_the_confirming_time_and_status_
             at: at(15),
             process: identity(500),
             recipe: cargo(),
+            place: found_outside(),
         }]
     );
     tick(&h).await;
@@ -256,12 +264,14 @@ async fn a_flagged_stray_that_exits_is_cleared_as_having_exited_itself() {
             WatchEvent::StraySeen {
                 at: at(15),
                 process: identity(500),
-                recipe: cargo()
+                recipe: cargo(),
+                place: found_outside()
             },
             WatchEvent::StrayCleared {
                 at: at(20),
                 process: identity(500),
-                reason: SightingEnd::ExitedItself
+                reason: SightingEnd::ExitedItself,
+                place: found_outside()
             },
         ]
     );
@@ -301,7 +311,8 @@ async fn a_flagged_stray_that_a_lease_covers_later_is_cleared_as_covered_later()
         Some(&WatchEvent::StrayCleared {
             at: at(20),
             process: identity(500),
-            reason: SightingEnd::CoveredLater
+            reason: SightingEnd::CoveredLater,
+            place: found_outside()
         })
     );
 }
@@ -453,7 +464,8 @@ async fn with_the_guard_off_nothing_is_listed_and_what_is_followed_ends_once() {
         vec![WatchEvent::StrayCleared {
             at: at(60),
             process: identity(501),
-            reason: SightingEnd::GuardOff
+            reason: SightingEnd::GuardOff,
+            place: Place::NotRecorded
         }]
     );
     let writes = h.store.writes();

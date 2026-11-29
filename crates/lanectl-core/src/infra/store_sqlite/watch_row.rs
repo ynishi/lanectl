@@ -10,10 +10,10 @@
 //!
 //! | kind | detail |
 //! |---|---|
-//! | `stray_seen` | the process (`pid`, `started_at`) and the recipe |
-//! | `stray_cleared` | the process and the reason |
-//! | `stop_asked`, `stop_denied` | the process and how it was asked (`graceful` or `forced`) |
-//! | `process_stopped` | the process and the last kind of stop it was asked |
+//! | `stray_seen` | the process (`pid`, `started_at`), the recipe and the place |
+//! | `stray_cleared` | the process, the reason and the place |
+//! | `stop_asked`, `stop_denied` | the process, how it was asked (`graceful` or `forced`) and the place |
+//! | `process_stopped` | the process, the last kind of stop it was asked and the place |
 //! | `gauge_alert` | the resource, what was read, and whether it repeats an alert |
 //! | `gauge_recovered` | the resource and what was read |
 //! | `probe_failing`, `probe_back` | the resource |
@@ -28,6 +28,11 @@
 //! | `workspace_kept` | the place, who asked (`by`) and when it ends (`until`, empty when it does not) |
 //! | `workspace_unkept` | the place and whose declaration was taken back (`by`) |
 //!
+//! The place of the five guard events is a nested document `place` (the name,
+//! and `cwd` and `workspace` when there are any, as the domain's `Place` has
+//! them). An event written before places were kept has none, and so does one
+//! whose place was not recorded: both are read as `Place::NotRecorded`.
+//!
 //! # Invariants
 //!
 //! - Rows are only inserted; the table's triggers refuse an update or a
@@ -39,12 +44,13 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::codes::{RowError, SpawnFailureDto, Tag, time, timestamp, to_json};
+use super::codes::{RowError, SpawnFailureDto, Tag, name, time, timestamp, to_json};
 use crate::domain::cleanup::{
     KeepReason, Kept, Removed, SkipReason as DirSkip, SweepSkip, ToolEnd,
 };
+use crate::domain::guard::{MisfitColumn, Place, PlaceKind};
 use crate::domain::health::{BusyWhy, GaugeKind, Reading, SkipKind, SkipLabel, SkipReason};
-use crate::domain::ids::SweepName;
+use crate::domain::ids::{SweepName, WorkspaceKey};
 use crate::domain::job::{ChildExit, RunOutcome, SpawnFailure};
 use crate::domain::queue::InUse;
 use crate::domain::watch::WatchEvent;
@@ -56,6 +62,8 @@ struct SeenDetail {
     pid: u32,
     started_at: i64,
     recipe: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    place: Option<PlaceDto>,
 }
 
 /// What a `stray_cleared` row says: which process, and why its sighting ended.
@@ -65,6 +73,8 @@ struct ClearedDetail {
     pid: u32,
     started_at: i64,
     reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    place: Option<PlaceDto>,
 }
 
 /// What a `stop_asked` or a `stop_denied` row says: which process, and how it
@@ -75,6 +85,8 @@ struct StopDetail {
     pid: u32,
     started_at: i64,
     kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    place: Option<PlaceDto>,
 }
 
 /// What a `process_stopped` row says: which process, and the last kind of stop
@@ -85,6 +97,54 @@ struct StoppedDetail {
     pid: u32,
     started_at: i64,
     by: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    place: Option<PlaceDto>,
+}
+
+/// The place of a guard event, as a document. A document of an event written
+/// before places were kept has none, and a place that was not recorded is
+/// written as none, so both read as [`Place::NotRecorded`].
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlaceDto {
+    place: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    workspace: Option<String>,
+}
+
+impl PlaceDto {
+    fn from_domain(place: &Place) -> Option<Self> {
+        match place {
+            Place::NotRecorded => None,
+            Place::Recorded(_) => Some(Self {
+                place: place.name().to_owned(),
+                cwd: place.cwd().map(|cwd| cwd.as_str().to_owned()),
+                workspace: place.workspace().map(|key| key.as_str().to_owned()),
+            }),
+        }
+    }
+
+    fn into_domain(found: Option<Self>) -> Result<Place, RowError> {
+        let Some(dto) = found else {
+            return Ok(Place::NotRecorded);
+        };
+        let kind = PlaceKind::from_name(&dto.place).ok_or_else(|| RowError::Tag {
+            column: "detail",
+            value: dto.place.clone(),
+        })?;
+        let workspace = dto
+            .workspace
+            .map(|text| name(text, "detail", WorkspaceKey::new))
+            .transpose()?;
+        Place::from_parts(kind, dto.cwd, workspace).map_err(|MisfitColumn(column)| {
+            RowError::Shape {
+                column,
+                state: dto.place.clone(),
+            }
+        })
+    }
 }
 
 /// What was read, as a document.
@@ -693,46 +753,69 @@ impl WatchRow {
             WatchEvent::DaemonStarted { .. } => ("daemon_started", None),
             WatchEvent::DaemonStopped { .. } => ("daemon_stopped", None),
             WatchEvent::StraySeen {
-                process, recipe, ..
+                process,
+                recipe,
+                place,
+                ..
             } => {
                 let detail = SeenDetail {
                     pid: process.pid(),
                     started_at: time(process.started_at()),
                     recipe: recipe.as_str().to_owned(),
+                    place: PlaceDto::from_domain(place),
                 };
                 ("stray_seen", Some(to_json(&detail, "detail")?))
             }
             WatchEvent::StrayCleared {
-                process, reason, ..
+                process,
+                reason,
+                place,
+                ..
             } => {
                 let detail = ClearedDetail {
                     pid: process.pid(),
                     started_at: time(process.started_at()),
                     reason: reason.tag().to_owned(),
+                    place: PlaceDto::from_domain(place),
                 };
                 ("stray_cleared", Some(to_json(&detail, "detail")?))
             }
-            WatchEvent::StopAsked { process, kind, .. } => {
+            WatchEvent::StopAsked {
+                process,
+                kind,
+                place,
+                ..
+            } => {
                 let detail = StopDetail {
                     pid: process.pid(),
                     started_at: time(process.started_at()),
                     kind: kind.name().to_owned(),
+                    place: PlaceDto::from_domain(place),
                 };
                 ("stop_asked", Some(to_json(&detail, "detail")?))
             }
-            WatchEvent::StopDenied { process, kind, .. } => {
+            WatchEvent::StopDenied {
+                process,
+                kind,
+                place,
+                ..
+            } => {
                 let detail = StopDetail {
                     pid: process.pid(),
                     started_at: time(process.started_at()),
                     kind: kind.name().to_owned(),
+                    place: PlaceDto::from_domain(place),
                 };
                 ("stop_denied", Some(to_json(&detail, "detail")?))
             }
-            WatchEvent::ProcessStopped { process, by, .. } => {
+            WatchEvent::ProcessStopped {
+                process, by, place, ..
+            } => {
                 let detail = StoppedDetail {
                     pid: process.pid(),
                     started_at: time(process.started_at()),
                     by: by.name().to_owned(),
+                    place: PlaceDto::from_domain(place),
                 };
                 ("process_stopped", Some(to_json(&detail, "detail")?))
             }
@@ -872,7 +955,7 @@ impl WatchRow {
 pub(super) mod read {
     use super::super::codes::{RowError, Tag, from_json, name, timestamp};
     use super::{
-        AbandonedDetail, AlertDetail, ClearedDetail, KeepDetail, KeptDetail, ProbeDetail,
+        AbandonedDetail, AlertDetail, ClearedDetail, KeepDetail, KeptDetail, PlaceDto, ProbeDetail,
         PurgedDetail, RanDetail, RecoveredDetail, SeenDetail, SkippedDetail, StopDetail,
         StoppedDetail, SweepRanDetail, SweepSkippedDetail, ToolRanDetail, UnkeepDetail,
     };
@@ -933,6 +1016,7 @@ pub(super) mod read {
                     at: when,
                     process: ProcessIdentity::new(seen.pid, timestamp(seen.started_at)),
                     recipe: name(seen.recipe, "detail", RecipeName::new)?,
+                    place: PlaceDto::into_domain(seen.place)?,
                 })
             }
             "stray_cleared" => {
@@ -941,6 +1025,7 @@ pub(super) mod read {
                     at: when,
                     process: ProcessIdentity::new(cleared.pid, timestamp(cleared.started_at)),
                     reason: SightingEnd::from_tag("detail", &cleared.reason)?,
+                    place: PlaceDto::into_domain(cleared.place)?,
                 })
             }
             "stop_asked" => {
@@ -949,6 +1034,7 @@ pub(super) mod read {
                     at: when,
                     process: ProcessIdentity::new(stop.pid, timestamp(stop.started_at)),
                     kind: kind_of(&stop.kind)?,
+                    place: PlaceDto::into_domain(stop.place)?,
                 })
             }
             "stop_denied" => {
@@ -957,6 +1043,7 @@ pub(super) mod read {
                     at: when,
                     process: ProcessIdentity::new(stop.pid, timestamp(stop.started_at)),
                     kind: kind_of(&stop.kind)?,
+                    place: PlaceDto::into_domain(stop.place)?,
                 })
             }
             "process_stopped" => {
@@ -965,6 +1052,7 @@ pub(super) mod read {
                     at: when,
                     process: ProcessIdentity::new(stopped.pid, timestamp(stopped.started_at)),
                     by: kind_of(&stopped.by)?,
+                    place: PlaceDto::into_domain(stopped.place)?,
                 })
             }
             "gauge_alert" => {

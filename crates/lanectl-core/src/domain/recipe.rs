@@ -35,10 +35,17 @@
 //!   machine without that tool is never broken by a default.
 //! - `detect` patterns are only stored. Matching them against files is the
 //!   infrastructure's job, which reports the names of the recipes it found.
-//! - `heavy` and `daemons` are stored as given and never used to resolve a
-//!   request. The built-in recipes name the commands that start a build or a
-//!   test run, not every command of the tool (`cargo fmt` is not heavy), and a
-//!   settings layer replaces the whole list of a recipe.
+//! - `heavy`, `light` and `daemons` are stored as given and never used to
+//!   resolve a request. The built-in recipes name the commands that start a
+//!   build or a test run, not every command of the tool (`cargo fmt` is
+//!   neither), and a settings layer replaces the whole list of a recipe, or
+//!   adds to it (`heavy_add`, `light_add`). A `heavy` command needs a lease and
+//!   the guard judges it; a `light` one writes build output (`cargo check`)
+//!   but needs none, and only the cleanup counts it.
+//! - `value_flags` are one list per recipe, held by the recipe alone: a pattern
+//!   does not carry it. Whoever matches a command against the patterns of a
+//!   recipe passes the recipe's list, so the first word of a command's
+//!   arguments is found one way for all of them.
 //! - `clean` is stored as given and never used to resolve a request either, and
 //!   a settings layer replaces the whole of it. It is one of two things, never
 //!   both ([`CleanMeans`]): directory rules (`artifacts`, written in the
@@ -79,7 +86,9 @@ pub struct Recipe {
     class: ResourceClass,
     env: BTreeMap<EnvName, String>,
     heavy: Vec<ProcessPattern>,
+    light: Vec<ProcessPattern>,
     daemons: Vec<ProcessPattern>,
+    value_flags: Vec<String>,
     clean: CleanMeans,
 }
 
@@ -100,7 +109,9 @@ impl Recipe {
             class,
             env,
             heavy: Vec::new(),
+            light: Vec::new(),
             daemons: Vec::new(),
+            value_flags: Vec::new(),
             clean: CleanMeans::default(),
         }
     }
@@ -115,6 +126,23 @@ impl Recipe {
     ) -> Self {
         self.heavy = heavy;
         self.daemons = daemons;
+        self
+    }
+
+    /// This recipe with the patterns of its light processes, replacing the ones
+    /// it had.
+    #[must_use]
+    pub fn with_light(mut self, light: Vec<ProcessPattern>) -> Self {
+        self.light = light;
+        self
+    }
+
+    /// This recipe with the options that take a value, replacing the ones it
+    /// had. They are the one list the lead word of every pattern of the recipe
+    /// is found with.
+    #[must_use]
+    pub fn with_value_flags(mut self, value_flags: Vec<String>) -> Self {
+        self.value_flags = value_flags;
         self
     }
 
@@ -154,10 +182,24 @@ impl Recipe {
         &self.heavy
     }
 
+    /// The commands that write build output but need no lease (a `cargo
+    /// check`). The guard does not judge them; a cleaning counts them as a
+    /// writer.
+    pub fn light(&self) -> &[ProcessPattern] {
+        &self.light
+    }
+
     /// The long-lived helper processes of this build system (a build daemon).
     /// They are never judged: they outlive the build that started them.
     pub fn daemons(&self) -> &[ProcessPattern] {
         &self.daemons
+    }
+
+    /// The options of this build system's command that take a value, which the
+    /// search for the first word of a command's arguments skips together with
+    /// that value.
+    pub fn value_flags(&self) -> &[String] {
+        &self.value_flags
     }
 
     /// How this build system's output is taken away: the directories its
@@ -323,7 +365,7 @@ impl Recipes {
 }
 
 fn builtin_recipe(name: &str, markers: &[&str]) -> Option<Recipe> {
-    let (heavy, daemons) = builtin_patterns(name);
+    let (heavy, light, daemons) = builtin_patterns(name);
     let recipe = Recipe::new(
         RecipeName::new(name).ok()?,
         markers.iter().map(|marker| (*marker).to_owned()).collect(),
@@ -332,7 +374,9 @@ fn builtin_recipe(name: &str, markers: &[&str]) -> Option<Recipe> {
     );
     Some(
         recipe
+            .with_value_flags(builtin_value_flags(name))
             .with_patterns(heavy, daemons)
+            .with_light(light)
             .with_clean(CleanMeans::dirs(
                 builtin_artifacts(name),
                 builtin_clock(name),
@@ -406,17 +450,55 @@ const GRADLE_NOT_BUILDING: [&str; 7] = [
     "-?",
 ];
 
-/// The heavy patterns and the daemon patterns of a built-in recipe, in that
-/// order.
-fn builtin_patterns(name: &str) -> (Vec<ProcessPattern>, Vec<ProcessPattern>) {
+/// The subcommands of Cargo that start a build or a run that needs a lease,
+/// with its built-in aliases (`b`, `t` and `r`): the subcommand is read by its
+/// place, so an alias is a word of its own.
+const CARGO_HEAVY: [&str; 10] = [
+    "build", "b", "test", "t", "run", "r", "bench", "doc", "nextest", "install",
+];
+
+/// The subcommands of Cargo that write build output but need no lease, with
+/// its built-in alias `c`.
+const CARGO_LIGHT: [&str; 3] = ["check", "c", "clippy"];
+
+/// The options of a built-in recipe's command that take a value. Only Cargo's
+/// are listed: the others have no pattern that reads the first word.
+fn builtin_value_flags(name: &str) -> Vec<String> {
+    let flags: &[&str] = match name {
+        "cargo" => &["-C", "--config", "--color", "-Z"],
+        _ => &[],
+    };
+    flags.iter().map(|flag| (*flag).to_owned()).collect()
+}
+
+/// A pattern whose lead word or script is one of the given, or `None` for a
+/// name the domain refuses, which no built-in one is.
+fn lead_pattern(
+    program: &[&str],
+    any_arg: &[&str],
+    lead: &[&str],
+    script: &[&str],
+) -> Option<ProcessPattern> {
+    let owned = |words: &[&str]| words.iter().map(|word| (*word).to_owned()).collect();
+    pattern(program, any_arg, &[])?
+        .with_lead(owned(lead), owned(script))
+        .ok()
+}
+
+/// The heavy, light and daemon patterns of a built-in recipe, in that order.
+fn builtin_patterns(
+    name: &str,
+) -> (
+    Vec<ProcessPattern>,
+    Vec<ProcessPattern>,
+    Vec<ProcessPattern>,
+) {
+    let light = match name {
+        "cargo" => vec![lead_pattern(&["cargo"], &[], &CARGO_LIGHT, &[])],
+        _ => Vec::new(),
+    };
     let heavy = match name {
-        "cargo" => vec![pattern(
-            &["cargo"],
-            &[
-                "build", "test", "check", "clippy", "run", "bench", "doc", "nextest", "install",
-            ],
-            &[],
-        )],
+        "cargo" => vec![lead_pattern(&["cargo"], &[], &CARGO_HEAVY, &[])],
         "gradle" => vec![
             pattern(
                 &["java"],
@@ -455,6 +537,7 @@ fn builtin_patterns(name: &str) -> (Vec<ProcessPattern>, Vec<ProcessPattern>) {
     };
     (
         heavy.into_iter().flatten().collect(),
+        light.into_iter().flatten().collect(),
         daemons.into_iter().flatten().collect(),
     )
 }
@@ -680,12 +763,21 @@ mod tests {
     fn heavy_of(name: &str, program: &str, args: &[&str]) -> bool {
         let builtin = Recipes::builtin();
         let args = words(args);
-        builtin
-            .get(&recipe_name(name))
-            .unwrap()
+        let recipe = builtin.get(&recipe_name(name)).unwrap();
+        recipe
             .heavy()
             .iter()
-            .any(|pattern| pattern.matches(program, &args))
+            .any(|pattern| pattern.matches_with(program, &args, recipe.value_flags()))
+    }
+
+    fn light_of(name: &str, program: &str, args: &[&str]) -> bool {
+        let builtin = Recipes::builtin();
+        let args = words(args);
+        let recipe = builtin.get(&recipe_name(name)).unwrap();
+        recipe
+            .light()
+            .iter()
+            .any(|pattern| pattern.matches_with(program, &args, recipe.value_flags()))
     }
 
     fn daemon_of(name: &str, program: &str, args: &[&str]) -> bool {
@@ -710,17 +802,67 @@ mod tests {
     }
 
     #[test]
+    fn the_value_flags_belong_to_the_recipe_whatever_the_order_it_was_given_in() {
+        let build = ProcessPattern::new(words(&["t"]), Vec::new(), Vec::new())
+            .unwrap()
+            .with_lead(words(&["build"]), Vec::new())
+            .unwrap();
+        let flags = words(&["--with"]);
+        let args = words(&["--with", "x", "build"]);
+        let first = recipe("a", "build", &[])
+            .with_value_flags(flags.clone())
+            .with_patterns(vec![build.clone()], Vec::new())
+            .with_light(vec![build.clone()]);
+        let last = recipe("a", "build", &[])
+            .with_patterns(vec![build.clone()], Vec::new())
+            .with_light(vec![build.clone()])
+            .with_value_flags(flags.clone());
+        assert_eq!(first, last);
+        assert_eq!(first.value_flags(), flags);
+        assert_eq!(first.heavy(), [build], "a pattern is as it was written");
+        let fits = |p: &ProcessPattern| p.matches_with("t", &args, first.value_flags());
+        assert!(first.heavy().iter().all(fits));
+        assert!(first.light().iter().all(fits));
+        assert!(
+            !first.heavy()[0].matches("t", &args),
+            "without the list the value is the first word"
+        );
+    }
+
+    #[test]
     fn cargo_is_heavy_for_the_commands_that_build_or_run_and_not_for_the_others() {
         for sub in [
-            "build", "test", "check", "clippy", "run", "bench", "doc", "nextest", "install",
+            "build", "b", "test", "t", "run", "r", "bench", "doc", "nextest", "install",
         ] {
             assert!(heavy_of("cargo", "cargo", &[sub]), "{sub}");
+            assert!(!light_of("cargo", "cargo", &[sub]), "{sub}");
         }
         assert!(heavy_of("cargo", "cargo", &["+nightly", "test", "-p", "x"]));
+        assert!(heavy_of("cargo", "cargo", &["--color", "always", "build"]));
         for sub in ["fmt", "metadata", "tree", "--version"] {
             assert!(!heavy_of("cargo", "cargo", &[sub]), "{sub}");
+            assert!(!light_of("cargo", "cargo", &[sub]), "{sub}");
         }
         assert!(!heavy_of("cargo", "rustc", &["build"]));
+    }
+
+    #[test]
+    fn cargo_check_and_clippy_are_light_and_the_subcommand_decides_by_its_place() {
+        for sub in ["check", "c", "clippy"] {
+            assert!(light_of("cargo", "cargo", &[sub]), "{sub}");
+            assert!(!heavy_of("cargo", "cargo", &[sub]), "{sub}");
+        }
+        assert!(light_of("cargo", "cargo", &["check", "-p", "test"]));
+        assert!(!heavy_of("cargo", "cargo", &["check", "-p", "test"]));
+        assert!(light_of("cargo", "cargo", &["clippy", "--bin", "run"]));
+        assert!(!heavy_of("cargo", "cargo", &["clippy", "--bin", "run"]));
+        assert!(light_of("cargo", "cargo", &["-C", "build", "check"]));
+        assert!(!heavy_of("cargo", "cargo", &["-C", "build", "check"]));
+        assert!(
+            !heavy_of("cargo", "cargo", &["--foo", "x", "build"])
+                && !light_of("cargo", "cargo", &["--foo", "x", "build"]),
+            "an option that is not listed makes its value the first word"
+        );
     }
 
     #[test]
@@ -782,6 +924,25 @@ mod tests {
             assert!(!heavy_of("node", tool, &["--version"]), "{tool}");
         }
         assert!(!heavy_of("node", "node", &["build"]));
+    }
+
+    #[test]
+    fn a_script_run_by_node_is_not_heavy_until_the_settings_name_it() {
+        for args in [
+            &["/x/npm", "test"][..],
+            &["/x/vitest.mjs"][..],
+            &["--require", "y", "/x/jest.js"][..],
+        ] {
+            assert!(!heavy_of("node", "node", args), "{args:?}");
+            assert!(!light_of("node", "node", args), "{args:?}");
+        }
+        assert!(
+            Recipes::builtin()
+                .get(&recipe_name("node"))
+                .unwrap()
+                .value_flags()
+                .is_empty()
+        );
     }
 
     fn artifacts_of(name: &str) -> Vec<(String, Vec<String>, bool)> {
@@ -911,6 +1072,13 @@ mod tests {
     /// AR-014). The recipes, their markers, their output rules, their clocks and
     /// their tools are compared exactly by the tests above; this one compares
     /// exactly every pattern of every recipe, so that none can be dropped.
+    type Expected = (
+        &'static str,
+        Vec<ProcessPattern>,
+        Vec<ProcessPattern>,
+        Vec<ProcessPattern>,
+    );
+
     #[test]
     fn every_builtin_process_pattern_is_there_in_the_order_it_is_written() {
         let pattern = |program: &[&str], any_arg: &[&str], no_arg: &[&str]| {
@@ -925,17 +1093,24 @@ mod tests {
             "-h",
             "-?",
         ];
-        let expected: [(&str, Vec<ProcessPattern>, Vec<ProcessPattern>); 4] = [
+        let led = |program: &[&str], any_arg: &[&str], lead: &[&str], script: &[&str]| {
+            pattern(program, any_arg, &[])
+                .with_lead(words(lead), words(script))
+                .unwrap()
+        };
+        let cargo_flags = words(&["-C", "--config", "--color", "-Z"]);
+        let expected: [Expected; 4] = [
             (
                 "cargo",
-                vec![pattern(
+                vec![led(
                     &["cargo"],
+                    &[],
                     &[
-                        "build", "test", "check", "clippy", "run", "bench", "doc", "nextest",
-                        "install",
+                        "build", "b", "test", "t", "run", "r", "bench", "doc", "nextest", "install",
                     ],
                     &[],
                 )],
+                vec![led(&["cargo"], &[], &["check", "c", "clippy"], &[])],
                 Vec::new(),
             ),
             (
@@ -947,6 +1122,7 @@ mod tests {
                     ],
                     &[],
                 )],
+                Vec::new(),
                 Vec::new(),
             ),
             (
@@ -962,6 +1138,7 @@ mod tests {
                     ),
                     pattern(&["gradle", "gradlew"], &[], &not_building),
                 ],
+                Vec::new(),
                 vec![pattern(
                     &["java"],
                     &[
@@ -979,14 +1156,22 @@ mod tests {
                     &[],
                 )],
                 Vec::new(),
+                Vec::new(),
             ),
         ];
         let builtin = Recipes::builtin();
         assert_eq!(builtin.iter().count(), expected.len());
-        for (name, heavy, daemons) in expected {
+        for (name, heavy, light, daemons) in expected {
             let recipe = builtin.get(&recipe_name(name)).unwrap();
             assert_eq!(recipe.heavy(), heavy, "{name}: heavy");
+            assert_eq!(recipe.light(), light, "{name}: light");
             assert_eq!(recipe.daemons(), daemons, "{name}: daemons");
+            let flags = if name == "cargo" {
+                &cargo_flags[..]
+            } else {
+                &[]
+            };
+            assert_eq!(recipe.value_flags(), flags, "{name}: value_flags");
         }
     }
 }

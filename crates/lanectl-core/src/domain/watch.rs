@@ -11,6 +11,7 @@
 //!                      ├──> StraySeen (flagged) ... StrayCleared (ended, with the reason)
 //!                      ├──> StopAsked (a request to stop was sent) ... ProcessStopped (it is gone)
 //!                      │    | StopDenied (it could not be asked)
+//!                      │    (each of these five carries the Place its sighting was first seen at)
 //!                      │ the health check, when a resource's state changes
 //!                      ├──> GaugeAlert (first or repeated) ... GaugeRecovered
 //!                      ├──> ProbeFailing ... ProbeBack
@@ -50,7 +51,7 @@
 use std::collections::HashMap;
 
 use super::cleanup::{KeepPath, Kept, PlaceDir, Removed, SweepSkip, ToolEnd, ToolProgram};
-use super::guard::{SightingEnd, StopKind};
+use super::guard::{Place, SightingEnd, StopKind};
 use super::health::{GaugeKind, Reading, SkipReason};
 use super::ids::{OwnerName, RecipeName, SweepName, WorkspaceKey};
 use super::job::{CommandLine, RunOutcome};
@@ -79,6 +80,9 @@ pub enum WatchEvent {
         process: ProcessIdentity,
         /// The recipe whose heavy pattern it matched.
         recipe: RecipeName,
+        /// Where it was found when it was first seen, copied from the
+        /// sighting when the event is made.
+        place: Place,
     },
     /// A flagged build is no longer outside a lease, or the guard no longer
     /// follows it.
@@ -89,6 +93,8 @@ pub enum WatchEvent {
         process: ProcessIdentity,
         /// Why it ended.
         reason: SightingEnd,
+        /// Where it was found when it was first seen.
+        place: Place,
     },
     /// The guard asked a build that no lease covers to stop, and the request
     /// was sent.
@@ -99,6 +105,8 @@ pub enum WatchEvent {
         process: ProcessIdentity,
         /// How it was asked.
         kind: StopKind,
+        /// Where it was found when it was first seen.
+        place: Place,
     },
     /// The guard could not ask a build to stop: it was not allowed to, or the
     /// process is not one that may be a target.
@@ -109,6 +117,8 @@ pub enum WatchEvent {
         process: ProcessIdentity,
         /// How it was to be asked.
         kind: StopKind,
+        /// Where it was found when it was first seen.
+        place: Place,
     },
     /// A build the guard asked to stop is gone.
     ProcessStopped {
@@ -118,6 +128,8 @@ pub enum WatchEvent {
         process: ProcessIdentity,
         /// The last kind of stop it was asked.
         by: StopKind,
+        /// Where it was found when it was first seen.
+        place: Place,
     },
     /// A resource has been short for its holding time, or still is at the
     /// repeat interval.
@@ -328,6 +340,19 @@ impl WatchEvent {
         }
     }
 
+    /// Where the process this event is about was found, for the events of the
+    /// guard that have a process; `None` for every other event.
+    pub fn place(&self) -> Option<&Place> {
+        match self {
+            Self::StraySeen { place, .. }
+            | Self::StrayCleared { place, .. }
+            | Self::StopAsked { place, .. }
+            | Self::StopDenied { place, .. }
+            | Self::ProcessStopped { place, .. } => Some(place),
+            _ => None,
+        }
+    }
+
     /// When it happened.
     pub fn at(&self) -> Timestamp {
         match self {
@@ -465,12 +490,14 @@ mod tests {
             at: at(3),
             process: pid(5, 1),
             recipe: crate::domain::testkit::recipe_name("cargo"),
+            place: Place::NotRecorded,
         };
         assert_eq!(seen.at(), at(3));
         let cleared = WatchEvent::StrayCleared {
             at: at(4),
             process: pid(5, 1),
             reason: SightingEnd::ExitedItself,
+            place: Place::NotRecorded,
         };
         assert_eq!(cleared.at(), at(4));
         let reading = Reading::MemoryAvailable(Bytes::new(1));
@@ -524,16 +551,19 @@ mod tests {
                 at: at(14),
                 process: pid(5, 1),
                 kind: StopKind::Graceful,
+                place: Place::NotRecorded,
             },
             WatchEvent::StopDenied {
                 at: at(15),
                 process: pid(5, 1),
                 kind: StopKind::Forced,
+                place: Place::NotRecorded,
             },
             WatchEvent::ProcessStopped {
                 at: at(16),
                 process: pid(5, 1),
                 by: StopKind::Forced,
+                place: Place::NotRecorded,
             },
             WatchEvent::CleanToolRan {
                 at: at(17),

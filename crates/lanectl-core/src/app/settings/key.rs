@@ -447,6 +447,16 @@ pub fn recipe_heavy(name: impl Display) -> String {
     format!("{}.heavy", recipe(name))
 }
 
+/// The key of a recipe's light process patterns.
+pub fn recipe_light(name: impl Display) -> String {
+    format!("{}.light", recipe(name))
+}
+
+/// The key of the options of a recipe's commands that take a value.
+pub fn recipe_value_flags(name: impl Display) -> String {
+    format!("{}.value_flags", recipe(name))
+}
+
 /// The key of a recipe's daemon process patterns.
 pub fn recipe_daemons(name: impl Display) -> String {
     format!("{}.daemons", recipe(name))

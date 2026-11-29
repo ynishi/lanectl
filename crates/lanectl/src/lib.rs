@@ -322,6 +322,37 @@
 //! `shadow`, the default, this is all the guard does: nothing is signalled or
 //! stopped. `guard.mode = "off"` turns it off. `status` shows what it recorded.
 //!
+//! What a recipe calls heavy is decided by the subcommand, not by any word of
+//! the arguments: a pattern's `lead` lists the words one of which must be the
+//! first of the arguments, and its `script` the file names one of which must be
+//! the file name of that first word, for a program that runs a script (`node
+//! /x/vitest.mjs`), which a pattern written in the settings can name. The first
+//! word is the first argument that does not start with
+//! `-` or `+`, skipping, for each option the recipe lists in `value_flags`, the
+//! value that follows it (`cargo --color always build` is a `build`; the options
+//! of Cargo that take a value are listed by default). So `cargo
+//! build` and `cargo test` are heavy and `cargo check -p test` is not. A recipe
+//! also lists `light` commands, which write build output but need no lease:
+//! `cargo check` and `cargo clippy` by default. The guard does not judge a light
+//! command, so it is never recorded or stopped (not even below a language
+//! server, which no longer matters for it), and it is not counted below a lease;
+//! a cleaning still counts it as a process that may write, and a sweep as a
+//! build. A recipe's lists are replaced in a layer of the settings by writing
+//! `heavy` or `light`, and added to by `heavy_add` and `light_add`, which go after
+//! the list as it stands (the built-in one or what an earlier layer made); a
+//! later layer that writes `heavy` drops what an earlier layer added. `value_flags`
+//! is one list for the recipe, and the last layer that writes it is the one used.
+//!
+//! The guard records where it found a build when it first saw it: its working
+//! directory, resolved, and the innermost workspace lanectl knows that contains
+//! it, if there is one. `status` and `log` say it (`in <workspace>`, `at <dir>,
+//! in no workspace`, or why it is not known: the directory could not be read, no
+//! path could be made of it, or the process was gone before it was read), and
+//! the JSON has `place` (`at`, `cwd_unreadable`, `not_resolved`, `gone` or
+//! `not_recorded` for what was written before places were kept), with `cwd` and
+//! `workspace` for `at`. The place of a build is the one it had when it was
+//! first seen, and does not change if the build moves.
+//!
 //! With `guard.mode = "enforce"` the guard also asks a flagged build to stop,
 //! one round after it was flagged and only if the build is still judged outside
 //! a lease at that round. It asks that one process (never its group or its
@@ -411,7 +442,8 @@
 //! source files, the markers and the workspace itself are never removed. A
 //! workspace is cleaned only when it has been idle for `cleanup.idle_after` and
 //! no process that may write is in it or in a workspace that overlaps it (one
-//! that contains it or lies inside it): a heavy build of a recipe, a build
+//! that contains it or lies inside it): a heavy build of a recipe, a light
+//! command of a recipe (a `cargo check`), a build
 //! daemon, a build that the guard leaves alone (an editor's language server), or
 //! a process whose command or place could not be read, which keeps the
 //! workspace as well. It takes a hold on the workspace in the queue first, so
@@ -575,9 +607,10 @@
 //! could not be read (so that the workspaces are not all known), stops it. And no
 //! build may run anywhere on the machine, in a workspace or not, looked at after
 //! the hold is taken, once more a fraction of a second later when a process could
-//! not be read: a heavy process of a recipe `blocked_by` names (every recipe when
-//! it names none), a build that the guard leaves alone because of an ancestor (an
-//! editor's language server, which has no recipe to be left out by), and a
+//! not be read: a heavy or light process of a recipe `blocked_by` names (every
+//! recipe when it names none), a build that the guard leaves alone because of an
+//! ancestor (an editor's language server, which has no recipe to be left out by;
+//! a light command below one is counted as a light command, by its recipe), and a
 //! process whose command could not be read (which is not known not to be a
 //! build) stop it. A build daemon does not, because a daemon stays idle for hours
 //! and would keep a sweep from ever running, and a keep does not either, because
@@ -839,8 +872,9 @@
 //! `covered_later`, `no_longer_judged`, `exited_itself`, `guard_off`,
 //! `stopped_graceful`, `stopped_forced` and `gone_while_stopping`) and, in
 //! `loads`, the counts of each lease that has any. A
-//! build there has its `pid`, `program`, `args`, `recipe` and
-//! `outside_since_micros`; one that is flagged has `flagged_at_micros`, and one
+//! build there has its `pid`, `program`, `args`, `recipe`,
+//! `outside_since_micros` and its place (`place`, and `cwd` and `workspace` when
+//! there are any, as described with the guard); one that is flagged has `flagged_at_micros`, and one
 //! that is being asked to stop, or that could not be, has a `stopping` object
 //! with its `state` (`pending` until the request is recorded, then `asked`, or
 //! `refused` for a build that may not be asked), its `kind` (`graceful` or
@@ -1143,7 +1177,28 @@
 //!   build is found by the program name and the arguments of its recipe's
 //!   patterns, so a build started through a wrapper that changes them (a script
 //!   run by an interpreter, which the table shows as the interpreter) is not
-//!   found until a pattern names it.
+//!   found until a pattern names it. A pattern's `script` names it by the file
+//!   name of the script the interpreter runs (with `value_flags` for the options
+//!   of the interpreter that take a value), as the table shows it; no script is
+//!   named by default.
+//! - The first word of the arguments is taken to be the subcommand. An option
+//!   that takes a value and is not in the recipe's `value_flags` makes its value
+//!   the first word (`cargo --foo x build` reads `x`), and the command is then
+//!   not a `build`: it fits no pattern as written. Two cases follow, and the
+//!   guard errs on the side of not stopping. A command that would have been
+//!   heavy is read again with the words of the `lead` of the recipe's patterns
+//!   accepted in any position, and one that fits is light: the guard does not
+//!   judge it, and a cleaning and a sweep still count it, as they count a
+//!   build. A value that happens to be the word of a heavy command (`cargo
+//!   --foo build check`) can still be taken for the subcommand and be heavy
+//!   when it is not; `value_flags` is how that is kept small. A cargo command
+//!   that was heavy before the subcommand decided (it had one of the words
+//!   anywhere, as `cargo fmt -p test` has `test`) is heavy or light now, so what a
+//!   cleaning sees does not shrink; a command that was not heavy before is as it
+//!   was. Cargo's own aliases `b`, `t`, `r` and `c` are in the lists; an alias
+//!   the user defines is a word of its own and is found when a pattern names it.
+//!   A `script` is not read again this way: a script that was not found is not
+//!   judged, which is what it was before.
 //! - A process whose start time cannot be read (mostly the processes of other
 //!   users) is not in the listing. A build started below such a process is not
 //!   seen as a descendant of a lease holder above it, and can be recorded as

@@ -14,7 +14,8 @@
 //!               ──> one ProcessSeen each: identity, parent pid, program name + args, owner
 //!   locate(identities, workspaces)
 //!             spawn_blocking ──> refresh of those pids (working directory) ──> canonicalize
-//!               ──> Within(innermost workspace) | Outside | Unreadable
+//!               ──> At{cwd, innermost workspace or none}
+//!                   | Unknown(Gone | CwdUnreadable | NotResolved)
 //! ```
 //!
 //! # Invariants
@@ -46,7 +47,12 @@
 //!   about, with the same start time, and compares canonical paths by their
 //!   components, so a workspace `/a/b` does not contain `/a/bc`. A workspace
 //!   key is the canonical path that `workspace_fs` made of a directory, so the
-//!   same spelling is compared.
+//!   same spelling is compared. The three reasons it cannot place a process
+//!   are kept apart: the process is gone or replaced (`Gone`), its directory
+//!   cannot be read (`CwdUnreadable`, which is also the answer for every process
+//!   when the table cannot be read), or the directory read has no canonical
+//!   path (`NotResolved`). A canonical path that is not text is placed by the
+//!   path itself and recorded with its text made lossily.
 //!
 //! # Errors
 //!
@@ -69,7 +75,7 @@ use sysinfo::{
 use thiserror::Error;
 
 use crate::app::ports::{IdentifyError, ListError, ProcessTable, SourceError};
-use crate::domain::guard::{Command, Location, ProcessOwner, ProcessSeen};
+use crate::domain::guard::{Command, Cwd, NoPlace, ProcessOwner, ProcessSeen, Whereabouts};
 use crate::domain::ids::WorkspaceKey;
 use crate::domain::owner::{OwnerObservation, ProcessIdentity};
 use crate::domain::time::Timestamp;
@@ -242,10 +248,10 @@ async fn list_all() -> Result<Vec<ProcessSeen>, ListError> {
 }
 
 /// Every process asked about, with no known place.
-fn unknown_places(processes: Vec<ProcessIdentity>) -> HashMap<ProcessIdentity, Location> {
+fn unknown_places(processes: Vec<ProcessIdentity>) -> HashMap<ProcessIdentity, Whereabouts> {
     processes
         .into_iter()
-        .map(|process| (process, Location::Unreadable))
+        .map(|process| (process, Whereabouts::Unknown(NoPlace::CwdUnreadable)))
         .collect()
 }
 
@@ -266,7 +272,7 @@ fn innermost<'a>(
 fn locate_in(
     processes: &[ProcessIdentity],
     workspaces: &[WorkspaceKey],
-) -> Result<HashMap<ProcessIdentity, Location>, sysinfo::Error> {
+) -> Result<HashMap<ProcessIdentity, Whereabouts>, sysinfo::Error> {
     let mut system = System::new()?;
     let wanted: Vec<Pid> = processes
         .iter()
@@ -294,24 +300,30 @@ fn place_of(
     system: &System,
     identity: &ProcessIdentity,
     places: &[(WorkspaceKey, PathBuf)],
-) -> Location {
+) -> Whereabouts {
     match seen(system, identity.pid()) {
         Seen::Running(started_at) if started_at == identity.started_at() => {}
-        Seen::Running(_) | Seen::Gone | Seen::Unreadable => return Location::Unreadable,
+        Seen::Running(_) | Seen::Gone => return Whereabouts::Unknown(NoPlace::Gone),
+        Seen::Unreadable => return Whereabouts::Unknown(NoPlace::CwdUnreadable),
     }
     let Some(cwd) = system
         .process(Pid::from_u32(identity.pid()))
         .and_then(Process::cwd)
     else {
-        return Location::Unreadable;
+        return Whereabouts::Unknown(NoPlace::CwdUnreadable);
     };
     // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in locate)"
     let Ok(directory) = std::fs::canonicalize(cwd) else {
-        return Location::Unreadable;
+        return Whereabouts::Unknown(NoPlace::NotResolved);
     };
-    match innermost(places, &directory) {
-        Some(key) => Location::Within(key.clone()),
-        None => Location::Outside,
+    // A directory whose path is not text is still placed by its real path; only
+    // the record of it is written lossily, so the judging does not change.
+    let Ok(text) = Cwd::new(directory.to_string_lossy().into_owned()) else {
+        return Whereabouts::Unknown(NoPlace::NotResolved);
+    };
+    Whereabouts::At {
+        cwd: text,
+        workspace: innermost(places, &directory).cloned(),
     }
 }
 
@@ -343,7 +355,7 @@ impl ProcessTable for SysinfoProcesses {
         &self,
         processes: &[ProcessIdentity],
         workspaces: &[WorkspaceKey],
-    ) -> impl Future<Output = HashMap<ProcessIdentity, Location>> + Send {
+    ) -> impl Future<Output = HashMap<ProcessIdentity, Whereabouts>> + Send {
         let processes = processes.to_vec();
         let workspaces = workspaces.to_vec();
         async move {

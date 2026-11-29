@@ -225,7 +225,7 @@ async fn a_row_that_says_too_soon_without_the_time_is_corrupt() {
 }
 
 #[tokio::test]
-async fn a_database_with_the_first_eight_migrations_gets_the_table_and_keeps_its_rows() {
+async fn a_database_with_the_first_nine_migrations_gets_the_table_and_keeps_its_rows() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("lanectl.db");
     {
@@ -239,10 +239,11 @@ async fn a_database_with_the_first_eight_migrations_gets_the_table_and_keeps_its
             include_str!("migrations/0006_guard_enforce.sql"),
             include_str!("migrations/0007_keeps.sql"),
             include_str!("migrations/0008_history_indexes.sql"),
+            include_str!("migrations/0009_sighting_place.sql"),
         ] {
             conn.execute_batch(step).unwrap();
         }
-        conn.pragma_update(None, "user_version", 8).unwrap();
+        conn.pragma_update(None, "user_version", 9).unwrap();
         conn.execute(
             "INSERT INTO watch_events (at, kind, detail) VALUES (5, 'daemon_started', NULL)",
             [],

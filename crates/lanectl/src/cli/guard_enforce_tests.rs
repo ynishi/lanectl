@@ -62,7 +62,7 @@ fn a_build_that_is_to_be_asked_to_stop_says_how() {
     assert_eq!(
         guard_lines(&outcome),
         "guard: enforce, 1 build outside a lease\n\
-         \x20 pid 123 cargo build --release (recipe cargo), outside since 1970-01-01T00:01:40Z, \
+         \x20 pid 123 cargo build --release (recipe cargo), outside since 1970-01-01T00:01:40Z, in /opt/u/ws, \
          to be asked to stop (graceful)\n"
     );
     let stray = &json_of(&outcome)["guard"]["strays"][0];
@@ -85,7 +85,7 @@ fn a_build_that_was_asked_to_stop_says_when_and_how() {
     assert_eq!(
         guard_lines(&outcome),
         "guard: enforce, 1 build outside a lease\n\
-         \x20 pid 123 cargo build --release (recipe cargo), outside since 1970-01-01T00:01:40Z, \
+         \x20 pid 123 cargo build --release (recipe cargo), outside since 1970-01-01T00:01:40Z, in /opt/u/ws, \
          asked to stop (graceful) at 1970-01-01T00:02:00Z\n"
     );
     let stray = &json_of(&outcome)["guard"]["strays"][0];
@@ -110,7 +110,7 @@ fn a_build_that_was_killed_and_no_round_has_seen_since_is_not_said_to_stay() {
     assert_eq!(
         guard_lines(&outcome),
         "guard: enforce, 1 build outside a lease\n\
-         \x20 pid 123 cargo build --release (recipe cargo), outside since 1970-01-01T00:01:40Z, \
+         \x20 pid 123 cargo build --release (recipe cargo), outside since 1970-01-01T00:01:40Z, in /opt/u/ws, \
          asked to stop (forced) at 1970-01-01T00:02:10Z\n"
     );
     let stray = &json_of(&outcome)["guard"]["strays"][0];
@@ -135,7 +135,7 @@ fn a_build_that_was_refused_is_shown_as_a_finding_that_could_not_be_stopped() {
     assert_eq!(
         guard_lines(&outcome),
         "guard: enforce, 1 build outside a lease\n\
-         \x20 pid 123 cargo build --release (recipe cargo), outside since 1970-01-01T00:01:40Z, \
+         \x20 pid 123 cargo build --release (recipe cargo), outside since 1970-01-01T00:01:40Z, in /opt/u/ws, \
          could not be stopped: it may not be asked (graceful), as of 1970-01-01T00:02:00Z; \
          it is not asked again\n"
     );
@@ -161,7 +161,7 @@ fn a_build_that_was_killed_and_was_seen_there_after_is_shown_as_not_stopping() {
     assert_eq!(
         guard_lines(&outcome),
         "guard: enforce, 1 build outside a lease\n\
-         \x20 pid 123 cargo build --release (recipe cargo), outside since 1970-01-01T00:01:40Z, \
+         \x20 pid 123 cargo build --release (recipe cargo), outside since 1970-01-01T00:01:40Z, in /opt/u/ws, \
          asked to stop (forced) at 1970-01-01T00:02:10Z; it is still running and does not stop\n"
     );
     let stray = &json_of(&outcome)["guard"]["strays"][0];

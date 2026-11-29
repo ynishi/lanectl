@@ -1,0 +1,34 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1795918337013,
+  "expires": null,
+  "frame": [
+    {
+      "address": "601bf1c171809ad91d93cc92bd891886e215bb12",
+      "hash": "sha256:a455f81eb8136db61c9223f8bf374f4dfc56253d9f2486fd780c88b485f68663",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "13"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a22513-1341-7660-877f-a166a4428afa"
+    }
+  ],
+  "id": "01a22513-1633-72fc-bc3a-314ef1ec0331",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner approves the documents behind the guard's light patterns and places on 2026-11-29: the design passed an independent review, the step is implemented, its tests pass, and the built command was run by hand for the settings.",
+  "revision": "2afa6ea6a7036b10c0988ba6cc9aae5283280d81",
+  "seen": "sha256:a8cb8b1e532429a4734e17d185fe0e7c651302f0a509c77140c3b3a5bd3c6d3b",
+  "seen_address": "7012b7afeb5d3ec1e5e52ae07b475c8385c0a14a",
+  "subject": "01a22513-1341-7660-877f-a1672b6e6ed8",
+  "v": 1,
+  "verb": "approve"
+}
