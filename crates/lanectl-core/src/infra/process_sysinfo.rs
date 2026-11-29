@@ -12,6 +12,9 @@
 //!
 //!   list()    spawn_blocking ──> System::new() + refresh of every process (command, user)
 //!               ──> one ProcessSeen each: identity, parent pid, program name + args, owner
+//!   usage()   the same collecting code with the memory of each process refreshed as well
+//!               ──> one ProcessUsage each: the ProcessSeen, and Resident::Read(rss) | Unreadable (rss 0)
+//!               (a flag "a read with memory is on its thread": set ──> ListError, no thread started)
 //!   locate(identities, workspaces)
 //!             spawn_blocking ──> refresh of those pids (working directory) ──> canonicalize
 //!               ──> At{cwd, innermost workspace or none}
@@ -41,6 +44,15 @@
 //!   what the table gives for a process it may not read, is
 //!   [`Command::Unreadable`] and is kept in the listing. A zombie and a process
 //!   with no start time are left out, as `observe` counts the zombie as gone.
+//! - `usage` collects the table with the same function as `list` (the same
+//!   processes, the same commands, owners and start times; a zombie and a
+//!   process with no start time are left out), and asks for memory only in
+//!   this read, so `list`, which the guard calls, does not pay for it. A
+//!   process for which `sysinfo` reports no memory (0) is
+//!   [`Resident::Unreadable`], not a size of zero. Like the probe's reads it
+//!   keeps one flag: while a read of its own kind is on its thread (the
+//!   caller gave up on it), the next call fails with [`ListError`] and starts
+//!   no thread, and the thread clears the flag when it returns.
 //! - A process is `Mine` when its user is the user of this process, `Other`
 //!   when it is another, and `Unreadable` when either user cannot be read.
 //! - `locate` finds a working directory only for the process that was asked
@@ -67,6 +79,7 @@ use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use sysinfo::{
@@ -75,7 +88,10 @@ use sysinfo::{
 use thiserror::Error;
 
 use crate::app::ports::{IdentifyError, ListError, ProcessTable, SourceError};
-use crate::domain::guard::{Command, Cwd, NoPlace, ProcessOwner, ProcessSeen, Whereabouts};
+use crate::domain::guard::{
+    Command, Cwd, NoPlace, ProcessOwner, ProcessSeen, ProcessUsage, Resident, Whereabouts,
+};
+use crate::domain::health::Bytes;
 use crate::domain::ids::WorkspaceKey;
 use crate::domain::owner::{OwnerObservation, ProcessIdentity};
 use crate::domain::time::Timestamp;
@@ -84,6 +100,8 @@ use crate::domain::time::Timestamp;
 #[derive(Debug, Default)]
 pub struct SysinfoProcesses {
     warned: AtomicBool,
+    /// Whether a read of the table with memory is still on its thread.
+    reading_memory: Arc<AtomicBool>,
 }
 
 impl SysinfoProcesses {
@@ -208,16 +226,32 @@ fn command_of(process: &Process) -> Command {
     }
 }
 
-/// Every process of a fresh table, with its command and its owner. Blocks.
+/// What a read of the table can ask for besides the command and the owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Memory {
+    /// Leave the memory of the processes unread.
+    Skip,
+    /// Read the resident memory of each process.
+    Read,
+}
+
+/// Every process of a fresh table, with its command and its owner, and the
+/// resident memory `sysinfo` reports for it (0 when it was not asked for, or
+/// when the table would not say). Blocks. This is the one place the table is
+/// collected: `list` and `usage` both read it here.
 ///
 /// A zombie runs nothing and is left out. So is a process with no start time:
 /// without one it cannot be told from a later process that has its id.
-fn list_table() -> Result<Vec<ProcessSeen>, sysinfo::Error> {
+fn collect_table(memory: Memory) -> Result<Vec<(ProcessSeen, u64)>, sysinfo::Error> {
     let mut system = System::new()?;
-    let kind = ProcessRefreshKind::nothing()
+    let base = ProcessRefreshKind::nothing()
         .with_cmd(UpdateKind::Always)
         .with_user(UpdateKind::Always)
         .without_tasks();
+    let kind = match memory {
+        Memory::Skip => base,
+        Memory::Read => base.with_memory(),
+    };
     system.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
     let me = system
         .process(Pid::from_u32(std::process::id()))
@@ -227,20 +261,84 @@ fn list_table() -> Result<Vec<ProcessSeen>, sysinfo::Error> {
         let Seen::Running(started_at) = seen(&system, pid.as_u32()) else {
             continue;
         };
-        listed.push(ProcessSeen {
-            identity: ProcessIdentity::new(pid.as_u32(), started_at),
-            parent: process.parent().map(Pid::as_u32),
-            command: command_of(process),
-            owner: owner_of(process, me),
-        });
+        listed.push((
+            ProcessSeen {
+                identity: ProcessIdentity::new(pid.as_u32(), started_at),
+                parent: process.parent().map(Pid::as_u32),
+                command: command_of(process),
+                owner: owner_of(process, me),
+            },
+            process.memory(),
+        ));
     }
-    listed.sort_by_key(|process| process.identity);
+    listed.sort_by_key(|(process, _)| process.identity);
     Ok(listed)
+}
+
+/// Every process of a fresh table. Blocks.
+fn list_table() -> Result<Vec<ProcessSeen>, sysinfo::Error> {
+    Ok(collect_table(Memory::Skip)?
+        .into_iter()
+        .map(|(process, _)| process)
+        .collect())
+}
+
+/// Every process of a fresh table with its resident memory. Blocks.
+///
+/// `sysinfo` reports 0 for a process whose memory it cannot read, and a
+/// process that is alive holds some memory, so a 0 is "could not read".
+fn usage_table() -> Result<Vec<ProcessUsage>, sysinfo::Error> {
+    Ok(collect_table(Memory::Read)?
+        .into_iter()
+        .map(|(seen, memory)| ProcessUsage {
+            seen,
+            resident: if memory == 0 {
+                Resident::Unreadable
+            } else {
+                Resident::Read(Bytes::new(memory))
+            },
+        })
+        .collect())
 }
 
 /// Lists the table on the blocking pool.
 async fn list_all() -> Result<Vec<ProcessSeen>, ListError> {
     match tokio::task::spawn_blocking(list_table).await {
+        Ok(Ok(processes)) => Ok(processes),
+        Ok(Err(error)) => Err(ListError::Unreadable(Box::new(error))),
+        Err(error) => Err(ListError::Unreadable(Box::new(error))),
+    }
+}
+
+/// A read of the table with memory is still on its thread.
+#[derive(Debug, Error)]
+#[error("the previous read of the process memory has not returned yet, so no new one was started")]
+struct StillReading;
+
+/// Clears the flag of a read that is on its thread when dropped: when the
+/// read returns, when it panics, and when the pool drops the work unrun.
+struct Clear(Arc<AtomicBool>);
+
+impl Drop for Clear {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+/// Reads the table with memory on the blocking pool, unless the previous such
+/// read is still on its thread: then it is an error and no thread is started.
+/// The flag is set before the thread is asked for and cleared by the thread,
+/// so a caller that dropped the future leaves it set until the read is over.
+async fn usage_all(in_flight: &Arc<AtomicBool>) -> Result<Vec<ProcessUsage>, ListError> {
+    if in_flight.swap(true, Ordering::AcqRel) {
+        return Err(ListError::Unreadable(Box::new(StillReading)));
+    }
+    let clear = Clear(Arc::clone(in_flight));
+    let task = tokio::task::spawn_blocking(move || {
+        let _clear = clear;
+        usage_table()
+    });
+    match task.await {
         Ok(Ok(processes)) => Ok(processes),
         Ok(Err(error)) => Err(ListError::Unreadable(Box::new(error))),
         Err(error) => Err(ListError::Unreadable(Box::new(error))),
@@ -349,6 +447,10 @@ impl ProcessTable for SysinfoProcesses {
 
     fn list(&self) -> impl Future<Output = Result<Vec<ProcessSeen>, ListError>> + Send {
         list_all()
+    }
+
+    fn usage(&self) -> impl Future<Output = Result<Vec<ProcessUsage>, ListError>> + Send {
+        usage_all(&self.reading_memory)
     }
 
     fn locate(
@@ -466,6 +568,68 @@ mod tests {
             }
             Err(IdentifyError::NotFound) => panic!("the running child was not found"),
         }
+    }
+
+    #[tokio::test]
+    async fn usage_lists_this_process_with_a_readable_resident_size() {
+        let table = SysinfoProcesses::new();
+        let usage = match table.usage().await {
+            Ok(usage) => usage,
+            Err(why) => {
+                eprintln!("this environment cannot read the process table: {why}");
+                return;
+            }
+        };
+        let me = std::process::id();
+        let mine = usage
+            .iter()
+            .find(|process| process.seen.identity.pid() == me)
+            .expect("this process is in its own table");
+        match mine.resident {
+            Resident::Read(size) => assert!(size.get() > 0, "{size}"),
+            Resident::Unreadable => panic!("this process's own memory could not be read"),
+        }
+        assert!(
+            usage
+                .iter()
+                .any(|process| matches!(process.seen.command, Command::Read { .. })),
+            "some command was read"
+        );
+        // The listing and the usage are the same processes read the same way.
+        let listed = table.list().await.unwrap();
+        let both = |seen: &ProcessSeen| {
+            usage
+                .iter()
+                .any(|process| process.seen.identity == seen.identity)
+        };
+        assert!(
+            listed
+                .iter()
+                .filter(|seen| seen.identity.pid() == me)
+                .all(both)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_read_of_memory_that_is_still_running_is_not_stacked() {
+        let table = SysinfoProcesses::new();
+        table.reading_memory.store(true, Ordering::Release);
+        let refused = table.usage().await;
+        assert!(
+            matches!(refused, Err(ListError::Unreadable(_))),
+            "{refused:?}"
+        );
+        // The flag is not cleared by the refused call: the read that holds it
+        // is still there.
+        assert!(table.reading_memory.load(Ordering::Acquire));
+        table.reading_memory.store(false, Ordering::Release);
+        if let Ok(usage) = table.usage().await {
+            assert!(!usage.is_empty());
+        }
+        assert!(
+            !table.reading_memory.load(Ordering::Acquire),
+            "a finished read frees the kind"
+        );
     }
 
     #[tokio::test]

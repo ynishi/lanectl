@@ -1,0 +1,34 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1795959655574,
+  "expires": null,
+  "frame": [
+    {
+      "address": "117aad157e42f62fa9021b4ce25c17cc6df5d9ed",
+      "hash": "sha256:9ea2f822bc9a2bb154f5cbf28c8201ba61b3adbfc308f39831036890f87827b5",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "18"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a22789-8c2c-710c-9dd0-0ffbf89bfb53"
+    }
+  ],
+  "id": "01a22789-8dba-743e-b04c-8363b51f7a11",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner approves the documents behind the share of memory and the groups of processes on 2026-11-29: the design passed an independent review, the step is implemented, its tests pass, and the built command was run by hand with a daemon of its own.",
+  "revision": "a7c57b7145141871da49d493ab83dec2758b4b00",
+  "seen": "sha256:4b35ce38282c584176e13ceb566ff4d3903417b4b54ff2dfe0e7dac22bd538c3",
+  "seen_address": "2f2efa4eee0278aed8304aeb9ff60dbde61e6d28",
+  "subject": "01a22789-8c2c-710c-9dd0-0ffc12f49a70",
+  "v": 1,
+  "verb": "approve"
+}

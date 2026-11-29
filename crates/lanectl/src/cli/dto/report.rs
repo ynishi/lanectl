@@ -426,6 +426,7 @@ impl From<&ConfigValue> for ValueDto {
                 Self::Processes(patterns.iter().map(PatternDto::from).collect())
             }
             ConfigValue::Size(size) => Self::Text(size.unit_text()),
+            ConfigValue::Amount(amount) => Self::Text(amount.unit_text()),
             ConfigValue::Path(path) => Self::Text(path.display().to_string()),
             ConfigValue::Paths(paths) => Self::List(
                 paths

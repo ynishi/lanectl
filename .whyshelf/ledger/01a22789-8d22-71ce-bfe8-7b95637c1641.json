@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1795959655574,
+  "expires": null,
+  "frame": [],
+  "id": "01a22789-8d22-71ce-bfe8-7b95637c1641",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner approves the documents behind the share of memory and the groups of processes on 2026-11-29: the design passed an independent review, the step is implemented, its tests pass, and the built command was run by hand with a daemon of its own.",
+  "revision": "a7c57b7145141871da49d493ab83dec2758b4b00",
+  "seen": "sha256:a7e639696770e108c5ac1eb089a34f16bd7e3d97fe1ca8fa66ac2de8d9ac98a8",
+  "seen_address": "95337cbe7769465edcc84be8b0d1c97a152592f1",
+  "subject": "01a22789-8c2c-710c-9dd0-0ffa53035835",
+  "v": 1,
+  "verb": "approve"
+}

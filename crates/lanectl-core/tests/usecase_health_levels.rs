@@ -159,7 +159,7 @@ fn alert(alarm: Alarm, free: u64, when: u64, repeat: bool) -> WatchEvent {
     WatchEvent::GaugeAlert {
         at: at(when),
         alarm,
-        reading: disk_reading(free),
+        reading: disk_reading(free).note(),
         repeat,
     }
 }
@@ -168,7 +168,7 @@ fn recovered(alarm: Alarm, free: u64, when: u64) -> WatchEvent {
     WatchEvent::GaugeRecovered {
         at: at(when),
         alarm,
-        reading: disk_reading(free),
+        reading: disk_reading(free).note(),
     }
 }
 
@@ -576,6 +576,7 @@ async fn two_disks_are_read_at_their_own_paths_and_judged_apart() {
             volume: VolumeName::new("/Volumes/data").unwrap(),
             free: gib(20)
         }
+        .note()
     );
 
     // The other disk falls short at the critical level; the first recovers.

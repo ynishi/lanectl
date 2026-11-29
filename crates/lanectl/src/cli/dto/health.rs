@@ -10,7 +10,8 @@
 //! Each field that only some resources have is a field of a variant, so it is
 //! present exactly when the variant has it: `path` for the disk,
 //! `since_micros` for a resource that is short. `name` is the name of a disk
-//! that was added (`disk:data`) and `level` the name of a level after the
+//! that was added (`disk:data`) or of a group of processes (`processes:java`,
+//! whose `kind` is `processes`) and `level` the name of a level after the
 //! first (`critical`); both are left out otherwise, so the output for what was
 //! watched before disks could be added and levels existed has no new field.
 //! `resource` of a waiting reaction is the name of the resource, and of its
@@ -100,6 +101,9 @@ enum SubjectDto {
         name: Option<String>,
         path: String,
     },
+    Group {
+        name: String,
+    },
     Machine {},
 }
 
@@ -112,6 +116,9 @@ impl From<&Subject> for SubjectDto {
                     DiskSlot::Named(_) => Some(subject.id().name()),
                 },
                 path: path.clone(),
+            },
+            Subject::Processes { .. } => Self::Group {
+                name: subject.id().name(),
             },
             Subject::Memory | Subject::Swap => Self::Machine {},
         }

@@ -489,7 +489,7 @@ fn watched_label(watched: &WatchedStatus) -> String {
     let name = watched.subject.id().name();
     match &watched.subject {
         Subject::Disk { path, .. } => format!("{name} {path}"),
-        Subject::Memory | Subject::Swap => name,
+        Subject::Memory | Subject::Swap | Subject::Processes { .. } => name,
     }
 }
 
@@ -931,6 +931,7 @@ fn value_text(value: &ConfigValue) -> String {
             format!("[{}]", shown.join(", "))
         }
         ConfigValue::Size(size) => size.unit_text(),
+        ConfigValue::Amount(amount) => amount.unit_text(),
         ConfigValue::Path(path) => path.display().to_string(),
         ConfigValue::Paths(paths) => {
             let quoted: Vec<String> = paths

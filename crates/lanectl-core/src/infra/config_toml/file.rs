@@ -7,10 +7,13 @@
 //! # Invariants
 //!
 //! - The DTOs refuse a key they do not have, so a misspelt key is an error.
-//! - The three resources of `[health]` have a DTO of their own each, and so do
-//!   their `on_alert` entries: what the disk may do on an alert is read by the
-//!   disk's entry type alone, and the entries of memory and swap read only
-//!   `command`. A `do` that an entry does not know is refused naming its key.
+//! - The resources of `[health]` have a DTO of their own each (a group of
+//!   processes too, whose `match` has a DTO of its own that takes `program`,
+//!   `any_arg` and `no_arg` and refuses every other key, `lead` and `script`
+//!   among them), and so do their `on_alert` entries: what the disk may do on
+//!   an alert is read by the disk's entry type alone, and the entries of
+//!   memory, swap and a group read only `command`. Only memory's limits are
+//!   read as a size or a share (`values::amount`). A `do` that an entry does not know is refused naming its key.
 //!   Every entry may carry `when` (`always` or `quiet`), `min_interval` and
 //!   `timeout` (seconds); `[health.env]` is a table of names and values.
 //!   `[[health.schedule]]` has its own DTO, and so do its `run` entries, which
@@ -36,14 +39,14 @@ use crate::app::settings::key::{
 };
 use crate::app::settings::{
     PartialCleanup, PartialDisk, PartialGuard, PartialHealth, PartialLane, PartialLevel,
-    PartialMemory, PartialRecipe, PartialSchedule, PartialSettings, PartialSwap, PartialSweep,
-    PartialTarget, PartialTiming, PartialTool,
+    PartialMemory, PartialProcesses, PartialRecipe, PartialSchedule, PartialSettings, PartialSwap,
+    PartialSweep, PartialTarget, PartialTiming, PartialTool,
 };
 use crate::domain::cleanup::ArtifactRule;
 use crate::domain::guard::ProcessPattern;
 use crate::domain::health::{
-    Bytes, Conditioned, DiskName, DiskReaction, DiskSlot, DoKind, GaugeId, Level, Limit,
-    ReactionTerms, ReactionWhat, ScheduledReaction, When,
+    Amount, Bytes, Conditioned, DiskName, DiskReaction, DiskSlot, DoKind, GaugeId, GroupName,
+    Level, Limit, ReactionTerms, ReactionWhat, ScheduledReaction, When,
 };
 use crate::domain::ids::{EnvName, LaneName, RecipeName, ResourceClass, SweepName};
 use crate::domain::job::{CommandLine, Priority};
@@ -256,6 +259,46 @@ struct SwapCriticalDto {
     on_alert: Option<Vec<CommandActionDto>>,
 }
 
+/// One pattern of the `match` of a group of processes: `program`, `any_arg`
+/// and `no_arg` only. It has no `lead` and no `script`, so a key that is not
+/// one of the three is refused naming it, which is what keeps a group from a
+/// judgment that needs the options of a recipe that take a value.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GroupPatternDto {
+    #[serde(default)]
+    program: Vec<String>,
+    #[serde(default)]
+    any_arg: Vec<String>,
+    #[serde(default)]
+    no_arg: Vec<String>,
+}
+
+/// The table of a group of processes, `[health.processes.<name>]`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProcessesDto {
+    #[serde(rename = "match")]
+    patterns: Option<Vec<GroupPatternDto>>,
+    older_than: Option<Seconds>,
+    larger_than: Option<SizeDto>,
+    above: Option<SizeDto>,
+    recover_below: Option<SizeDto>,
+    hold: Option<Seconds>,
+    on_alert: Option<Vec<CommandActionDto>>,
+    critical: Option<ProcessesCriticalDto>,
+}
+
+/// The `critical` table of a group of processes.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProcessesCriticalDto {
+    above: Option<SizeDto>,
+    recover_below: Option<SizeDto>,
+    hold: Option<Seconds>,
+    on_alert: Option<Vec<CommandActionDto>>,
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HealthDto {
@@ -268,6 +311,8 @@ struct HealthDto {
     disks: BTreeMap<String, DiskDto>,
     memory: Option<MemoryDto>,
     swap: Option<SwapDto>,
+    #[serde(default)]
+    processes: BTreeMap<String, ProcessesDto>,
 }
 
 /// A process pattern as the file writes it. A missing list is empty, so a
@@ -520,6 +565,16 @@ fn size(key: &str, dto: Option<SizeDto>) -> Result<Option<Bytes>, ValueError> {
     .transpose()
 }
 
+/// A limit of the memory rule at `key`: a size, or a share of the total, from
+/// the number or the text the file wrote.
+fn amount(key: &str, dto: Option<SizeDto>) -> Result<Option<Amount>, ValueError> {
+    dto.map(|dto| match dto {
+        SizeDto::Bytes(count) => Ok(Amount::from(Bytes::new(count))),
+        SizeDto::Text(text) => values::amount(key, &text),
+    })
+    .transpose()
+}
+
 /// The commands of an `on_alert` list of memory or swap. `key` is the key of
 /// the list; each entry is named by its position when it is refused.
 fn commands(
@@ -688,17 +743,19 @@ fn health_env(vars: BTreeMap<String, String>) -> Result<BTreeMap<EnvName, String
 
 /// The limits, the hold and the alert of one level, written by the fields the
 /// DTO of the level has: the keys they are named by in an error are the
-/// level's.
-fn level<R>(
+/// level's. `limit` reads a limit: [`size`] for a rule in sizes, [`amount`]
+/// for the one that may be a share.
+fn level<R, A>(
     gauge: &GaugeId,
     level: Level,
     written: LevelFields,
+    limit: fn(&str, Option<SizeDto>) -> Result<Option<A>, ValueError>,
     listed: impl FnOnce(&str) -> Result<Option<Vec<Conditioned<R>>>, ValueError>,
-) -> Result<PartialLevel<R>, ValueError> {
+) -> Result<PartialLevel<R, A>, ValueError> {
     let key = |field| health_rule(gauge, Some(level), field);
     Ok(PartialLevel {
-        enter: size(&key(RuleField::Enter), written.enter)?,
-        leave: size(&key(RuleField::Leave), written.leave)?,
+        enter: limit(&key(RuleField::Enter), written.enter)?,
+        leave: limit(&key(RuleField::Leave), written.leave)?,
         hold: span(&key(RuleField::Hold), written.hold)?,
         on_alert: listed(&key(RuleField::OnAlert))?,
     })
@@ -721,6 +778,7 @@ fn disk(gauge: &GaugeId, dto: DiskDto) -> Result<PartialDisk, ValueError> {
             leave: dto.recover_above,
             hold: dto.hold,
         },
+        size,
         |key| reactions(key, dto.on_alert),
     )?;
     let critical = dto
@@ -734,6 +792,7 @@ fn disk(gauge: &GaugeId, dto: DiskDto) -> Result<PartialDisk, ValueError> {
                     leave: critical.recover_above,
                     hold: critical.hold,
                 },
+                size,
                 |key| reactions(key, critical.on_alert),
             )
         })
@@ -758,6 +817,7 @@ fn memory(dto: MemoryDto) -> Result<PartialMemory, ValueError> {
             leave: dto.recover_above,
             hold: dto.hold,
         },
+        amount,
         |key| commands(key, dto.on_alert),
     )?;
     let critical = dto
@@ -771,6 +831,7 @@ fn memory(dto: MemoryDto) -> Result<PartialMemory, ValueError> {
                     leave: critical.recover_above,
                     hold: critical.hold,
                 },
+                amount,
                 |key| commands(key, critical.on_alert),
             )
         })
@@ -794,6 +855,7 @@ fn swap(dto: SwapDto) -> Result<PartialSwap, ValueError> {
             leave: dto.recover_below,
             hold: dto.hold,
         },
+        size,
         |key| commands(key, dto.on_alert),
     )?;
     let critical = dto
@@ -807,6 +869,7 @@ fn swap(dto: SwapDto) -> Result<PartialSwap, ValueError> {
                     leave: critical.recover_below,
                     hold: critical.hold,
                 },
+                size,
                 |key| commands(key, critical.on_alert),
             )
         })
@@ -818,6 +881,86 @@ fn swap(dto: SwapDto) -> Result<PartialSwap, ValueError> {
         on_alert: own.on_alert,
         critical,
     })
+}
+
+/// The patterns of the `match` of a group of processes at `key`; each is named
+/// by its position when it is refused. A pattern is made of `program`,
+/// `any_arg` and `no_arg` alone.
+fn group_patterns(
+    key: &str,
+    dtos: Option<Vec<GroupPatternDto>>,
+) -> Result<Option<Vec<ProcessPattern>>, ValueError> {
+    dtos.map(|dtos| {
+        dtos.into_iter()
+            .enumerate()
+            .map(|(at, dto)| {
+                values::group_pattern(
+                    format!("{key}[{at}]"),
+                    values::GroupPatternWords {
+                        program: dto.program,
+                        any_arg: dto.any_arg,
+                        no_arg: dto.no_arg,
+                    },
+                )
+            })
+            .collect()
+    })
+    .transpose()
+}
+
+fn processes(gauge: &GaugeId, dto: ProcessesDto) -> Result<PartialProcesses, ValueError> {
+    let key = |field| health_rule(gauge, None, field);
+    let own = level(
+        gauge,
+        Level::Warning,
+        LevelFields {
+            enter: dto.above,
+            leave: dto.recover_below,
+            hold: dto.hold,
+        },
+        size,
+        |key| commands(key, dto.on_alert),
+    )?;
+    let critical = dto
+        .critical
+        .map(|critical| {
+            level(
+                gauge,
+                Level::Critical,
+                LevelFields {
+                    enter: critical.above,
+                    leave: critical.recover_below,
+                    hold: critical.hold,
+                },
+                size,
+                |key| commands(key, critical.on_alert),
+            )
+        })
+        .transpose()?;
+    Ok(PartialProcesses {
+        patterns: group_patterns(&key(RuleField::Match), dto.patterns)?,
+        older_than: span(&key(RuleField::OlderThan), dto.older_than)?,
+        larger_than: size(&key(RuleField::LargerThan), dto.larger_than)?,
+        above: own.enter,
+        recover_below: own.leave,
+        hold: own.hold,
+        on_alert: own.on_alert,
+        critical,
+    })
+}
+
+/// The tables of `[health.processes]`, by name. A name that no group can have
+/// is refused naming its table.
+fn processes_tables(
+    dtos: BTreeMap<String, ProcessesDto>,
+) -> Result<BTreeMap<GroupName, PartialProcesses>, ValueError> {
+    dtos.into_iter()
+        .map(|(raw, dto)| {
+            let name = values::group_name(key::health_group_written(&raw), &raw)?;
+            let gauge = GaugeId::Processes(name.clone());
+            Ok((name, processes(&gauge, dto)?))
+        })
+        .collect()
 }
 
 /// The tables of `[health.disks]`, by name. A name that no disk can have is
@@ -844,6 +987,7 @@ fn health(dto: HealthDto) -> Result<PartialHealth, ValueError> {
         disks: disks(dto.disks)?,
         memory: dto.memory.map(memory).transpose()?,
         swap: dto.swap.map(swap).transpose()?,
+        processes: processes_tables(dto.processes)?,
     })
 }
 

@@ -15,6 +15,11 @@
 //!   [`Bytes`]; a fraction, another unit or a number past what a `u64` holds
 //!   is refused naming the key, and the refusal lists the units from the same
 //!   table. Whether two limits fit each other is the layering's check.
+//! - A limit of the memory rule is a size as above, or a whole number from 0
+//!   to 100 followed by `%` ([`amount`]); the refusal names both forms. No
+//!   other limit takes a `%`.
+//! - A pattern of a group of processes is made of `program`, `any_arg` and
+//!   `no_arg` alone ([`group_pattern`]).
 //! - A command is the words of `argv`: the first is the program. An empty
 //!   `argv` or none is refused naming the key.
 //!
@@ -30,8 +35,8 @@ use crate::domain::cleanup::{
 };
 use crate::domain::guard::{GuardMode, InvalidPattern, ProcessPattern, StopScope};
 use crate::domain::health::{
-    Bytes, DiskName, DoKind, InvalidDiskName, InvalidDo, InvalidScheduleName, ReactionWhat,
-    ScheduleName, When,
+    Amount, Bytes, DiskName, DoKind, GroupName, InvalidDiskName, InvalidDo, InvalidGroupName,
+    InvalidScheduleName, Percent, ReactionWhat, ScheduleName, When,
 };
 use crate::domain::ids::InvalidName;
 use crate::domain::lane::LaneKind;
@@ -104,6 +109,14 @@ pub(super) enum Problem {
     ScheduleName(#[source] InvalidScheduleName),
     #[error("not a valid disk name")]
     DiskName(#[source] InvalidDiskName),
+    #[error("not a valid process group name")]
+    GroupName(#[source] InvalidGroupName),
+    #[error(
+        "{text:?} is not a size or a share; write a size (a whole number of bytes, or a whole \
+         number with one of the units {units}), or a share of the total (a whole number from 0 \
+         to 100 followed by %, such as \"15%\")"
+    )]
+    Amount { text: String, units: String },
     #[error("a schedule needs {0}")]
     ScheduleMissing(&'static str),
     #[error("{0:?} is not something a schedule does; the ones are \"command\" and \"clean\"")]
@@ -161,6 +174,24 @@ pub(super) struct PatternWords {
     pub(super) script: Vec<String>,
 }
 
+/// The lists a pattern of a group of processes is written with. It has no
+/// `lead` and no `script`: those read the first word of the arguments, which
+/// needs the options of a recipe that take a value, and a group has none.
+pub(super) struct GroupPatternWords {
+    pub(super) program: Vec<String>,
+    pub(super) any_arg: Vec<String>,
+    pub(super) no_arg: Vec<String>,
+}
+
+/// A process pattern of a group from its lists.
+pub(super) fn group_pattern(
+    key: impl Into<String>,
+    words: GroupPatternWords,
+) -> Result<ProcessPattern, ValueError> {
+    ProcessPattern::new(words.program, words.any_arg, words.no_arg)
+        .map_err(|error| Problem::Pattern(error).at(key))
+}
+
 /// A process pattern from its lists.
 pub(super) fn pattern(
     key: impl Into<String>,
@@ -193,6 +224,37 @@ pub(super) fn size(key: impl Into<String>, raw: &str) -> Result<Bytes, ValueErro
             }
             .at(key)
         })
+}
+
+/// A limit that is a size or a share of the total: a size as [`size`] reads
+/// it, or a whole number from 0 to 100 followed by `%` (space between them is
+/// allowed). Only the memory rule takes a share, so only it calls this; the
+/// other limits are read by [`size`], which refuses a `%`. The refusal names
+/// both forms.
+pub(super) fn amount(key: impl Into<String>, raw: &str) -> Result<Amount, ValueError> {
+    let key = key.into();
+    let refusal = || {
+        Problem::Amount {
+            text: raw.to_owned(),
+            units: Bytes::unit_names().collect::<Vec<_>>().join(", "),
+        }
+        .at(key.clone())
+    };
+    let text = raw.trim();
+    let Some(number) = text.strip_suffix('%') else {
+        return size(key.clone(), raw)
+            .map(Amount::from)
+            .map_err(|_| refusal());
+    };
+    let number = number.trim();
+    if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(refusal());
+    }
+    number
+        .parse::<u8>()
+        .map_err(|_| refusal())
+        .and_then(|value| Percent::new(value).map_err(|_| refusal()))
+        .map(Amount::from)
 }
 
 /// What an entry wrote as its `do` and `argv`, through the domain's one rule
@@ -290,6 +352,11 @@ pub(super) fn schedule_name(key: impl Into<String>, raw: &str) -> Result<Schedul
 /// A checked disk name, or the error naming `key`.
 pub(super) fn disk_name(key: impl Into<String>, raw: &str) -> Result<DiskName, ValueError> {
     DiskName::new(raw).map_err(|error| Problem::DiskName(error).at(key))
+}
+
+/// A checked group name, or the error naming `key`.
+pub(super) fn group_name(key: impl Into<String>, raw: &str) -> Result<GroupName, ValueError> {
+    GroupName::new(raw).map_err(|error| Problem::GroupName(error).at(key))
 }
 
 /// The error for a field a `[[health.schedule]]` entry needs and does not have.

@@ -4,14 +4,15 @@
 //!   DiskFree          short when BELOW the entering limit   recovered when ABOVE the leaving limit
 //!   MemoryAvailable   short when BELOW the entering limit   recovered when ABOVE the leaving limit
 //!   SwapUsed          short when ABOVE the entering limit   recovered when BELOW the leaving limit
+//!   ProcessMemory     short when ABOVE the entering limit   recovered when BELOW the leaving limit
 //! ```
 //!
 //! # Invariants
 //!
 //! - The set is closed: a resource that is added is a new variant, and the
 //!   compiler lists every place that has to learn it.
-//! - Each kind has one stable name (`disk`, `memory`, `swap`), spelt here and
-//!   nowhere else. Settings, the store and the output all take it from
+//! - Each kind has one stable name (`disk`, `memory`, `swap`, `processes`),
+//!   spelt here and nowhere else. Settings, the store and the output all take it from
 //!   [`GaugeKind::name`].
 //! - Which way is short is a property of the kind ([`GaugeKind::direction`]),
 //!   not of a rule, so no rule can call a full disk healthy.
@@ -25,6 +26,8 @@ pub enum GaugeKind {
     MemoryAvailable,
     /// The swap in use.
     SwapUsed,
+    /// The resident memory of a group of processes.
+    ProcessMemory,
 }
 
 /// Which side of its entering limit a reading is short on.
@@ -40,7 +43,12 @@ pub enum Direction {
 
 impl GaugeKind {
     /// Every kind, in the order status lists them.
-    pub const ALL: [Self; 3] = [Self::DiskFree, Self::MemoryAvailable, Self::SwapUsed];
+    pub const ALL: [Self; 4] = [
+        Self::DiskFree,
+        Self::MemoryAvailable,
+        Self::SwapUsed,
+        Self::ProcessMemory,
+    ];
 
     /// The name of the kind as the settings and the output spell it.
     pub const fn name(self) -> &'static str {
@@ -48,6 +56,7 @@ impl GaugeKind {
             Self::DiskFree => "disk",
             Self::MemoryAvailable => "memory",
             Self::SwapUsed => "swap",
+            Self::ProcessMemory => "processes",
         }
     }
 
@@ -60,7 +69,7 @@ impl GaugeKind {
     pub const fn direction(self) -> Direction {
         match self {
             Self::DiskFree | Self::MemoryAvailable => Direction::Below,
-            Self::SwapUsed => Direction::Above,
+            Self::SwapUsed | Self::ProcessMemory => Direction::Above,
         }
     }
 }
@@ -72,7 +81,7 @@ mod tests {
     #[test]
     fn each_kind_has_one_name_and_the_name_finds_the_kind() {
         let names: Vec<&str> = GaugeKind::ALL.iter().map(|kind| kind.name()).collect();
-        assert_eq!(names, ["disk", "memory", "swap"]);
+        assert_eq!(names, ["disk", "memory", "swap", "processes"]);
         for kind in GaugeKind::ALL {
             assert_eq!(GaugeKind::from_name(kind.name()), Some(kind));
         }
@@ -81,9 +90,10 @@ mod tests {
     }
 
     #[test]
-    fn disk_and_memory_are_short_below_and_swap_is_short_above() {
+    fn disk_and_memory_are_short_below_and_swap_and_processes_are_short_above() {
         assert_eq!(GaugeKind::DiskFree.direction(), Direction::Below);
         assert_eq!(GaugeKind::MemoryAvailable.direction(), Direction::Below);
         assert_eq!(GaugeKind::SwapUsed.direction(), Direction::Above);
+        assert_eq!(GaugeKind::ProcessMemory.direction(), Direction::Above);
     }
 }

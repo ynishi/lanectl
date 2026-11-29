@@ -4,7 +4,8 @@
 //!   disk_free(path)        spawn_blocking ──> canonicalize(path) ──> the listed volume whose mount point
 //!                          holds it (the longest, by path components) ──> available_space()
 //!                          ──> Reading::DiskFree { volume: mount point, free }
-//!   memory_available()     spawn_blocking ──> System::new + refresh_memory(ram) ──> available_memory()
+//!   memory_available()     spawn_blocking ──> System::new + refresh_memory(ram) ──> available_memory(), total_memory()
+//!                          ──> Reading::MemoryAvailable { available, total }
 //!   swap_used()            spawn_blocking ──> System::new + refresh_memory(swap) ──> used_swap()
 //!        each: a fresh read, nothing kept         failure ──> ProbeError (with the cause)
 //!   same_volume(workspace, volume)
@@ -203,9 +204,10 @@ fn read_memory() -> Result<Reading, MemoryFailure> {
     if system.total_memory() == 0 {
         return Err(MemoryFailure::NoTotal);
     }
-    Ok(Reading::MemoryAvailable(Bytes::new(
-        system.available_memory(),
-    )))
+    Ok(Reading::MemoryAvailable {
+        available: Bytes::new(system.available_memory()),
+        total: Bytes::new(system.total_memory()),
+    })
 }
 
 /// Reads the swap in use. Blocks.
@@ -365,7 +367,11 @@ mod tests {
     async fn memory_and_swap_read_as_their_own_kinds() {
         let probe = SysinfoProbe::default();
         let memory = probe.memory_available().await.unwrap();
-        assert!(matches!(memory, Reading::MemoryAvailable(bytes) if bytes.get() > 0));
+        assert!(matches!(
+            memory,
+            Reading::MemoryAvailable { available, total }
+                if available.get() > 0 && total.get() >= available.get()
+        ));
         let swap = probe.swap_used().await.unwrap();
         assert!(matches!(swap, Reading::SwapUsed(_)));
     }

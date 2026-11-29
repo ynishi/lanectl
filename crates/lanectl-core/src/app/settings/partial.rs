@@ -20,7 +20,8 @@ use super::timing::PartialTiming;
 use crate::domain::cleanup::{ArtifactRule, CleanMode, OutputClock, ToolScope};
 use crate::domain::guard::{GuardMode, ProcessPattern, StopScope};
 use crate::domain::health::{
-    Bytes, Conditioned, DiskName, DiskReaction, ScheduleName, ScheduledReaction, When,
+    Amount, Bytes, Conditioned, DiskName, DiskReaction, GroupName, ScheduleName, ScheduledReaction,
+    When,
 };
 use crate::domain::ids::{EnvName, LaneName, RecipeName, ResourceClass, SweepName};
 use crate::domain::job::{CommandLine, Priority};
@@ -171,11 +172,11 @@ pub struct PartialGuard {
 /// the way the resource is short (the file's own names for them are the
 /// rule's: `below` and `recover_above`, or `above` and `recover_below`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PartialLevel<R> {
+pub struct PartialLevel<R, A = Bytes> {
     /// The limit a reading must pass to be short at this level.
-    pub enter: Option<Bytes>,
+    pub enter: Option<A>,
     /// The limit a reading must pass to be recovered from this level.
-    pub leave: Option<Bytes>,
+    pub leave: Option<A>,
     /// How long it must be short before it is reported; the rule's own hold
     /// when no layer writes one.
     pub hold: Option<Span>,
@@ -184,7 +185,7 @@ pub struct PartialLevel<R> {
     pub on_alert: Option<Vec<Conditioned<R>>>,
 }
 
-impl<R> Default for PartialLevel<R> {
+impl<R, A> Default for PartialLevel<R, A> {
     fn default() -> Self {
         Self {
             enter: None,
@@ -215,16 +216,18 @@ pub struct PartialDisk {
 /// What one layer wrote about the memory rule.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PartialMemory {
-    /// The available memory below which memory is short.
-    pub below: Option<Bytes>,
-    /// The available memory above which memory has recovered.
-    pub recover_above: Option<Bytes>,
+    /// The available memory below which memory is short: a size, or a share
+    /// of the total.
+    pub below: Option<Amount>,
+    /// The available memory above which memory has recovered, of the same
+    /// unit.
+    pub recover_above: Option<Amount>,
     /// How long memory must be short before it is reported.
     pub hold: Option<Span>,
     /// The commands an alert runs, under which terms. Replaced as a whole.
     pub on_alert: Option<Vec<Conditioned<CommandLine>>>,
     /// The critical level (`[health.memory.critical]`).
-    pub critical: Option<PartialLevel<CommandLine>>,
+    pub critical: Option<PartialLevel<CommandLine, Amount>>,
 }
 
 /// What one layer wrote about the swap rule.
@@ -239,6 +242,29 @@ pub struct PartialSwap {
     /// The commands an alert runs, under which terms. Replaced as a whole.
     pub on_alert: Option<Vec<Conditioned<CommandLine>>>,
     /// The critical level (`[health.swap.critical]`).
+    pub critical: Option<PartialLevel<CommandLine>>,
+}
+
+/// What one layer wrote about the rule of one group of processes
+/// (`[health.processes.<name>]`): which processes it counts, and the rule of
+/// their resident memory.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PartialProcesses {
+    /// The patterns that name the processes (`match`). Replaced as a whole.
+    pub patterns: Option<Vec<ProcessPattern>>,
+    /// A process counts only when it has run longer than this.
+    pub older_than: Option<Span>,
+    /// A process counts only when it holds more resident memory than this.
+    pub larger_than: Option<Bytes>,
+    /// The resident memory above which the group is short.
+    pub above: Option<Bytes>,
+    /// The resident memory below which the group has recovered.
+    pub recover_below: Option<Bytes>,
+    /// How long the group must be short before it is reported.
+    pub hold: Option<Span>,
+    /// The commands an alert runs, under which terms. Replaced as a whole.
+    pub on_alert: Option<Vec<Conditioned<CommandLine>>>,
+    /// The critical level (`[health.processes.<name>.critical]`).
     pub critical: Option<PartialLevel<CommandLine>>,
 }
 
@@ -283,6 +309,8 @@ pub struct PartialHealth {
     pub memory: Option<PartialMemory>,
     /// The swap rule.
     pub swap: Option<PartialSwap>,
+    /// The groups of processes, by name (`[health.processes.<name>]`).
+    pub processes: BTreeMap<GroupName, PartialProcesses>,
 }
 
 /// What one layer wrote.

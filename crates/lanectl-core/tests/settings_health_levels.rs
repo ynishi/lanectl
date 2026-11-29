@@ -111,9 +111,9 @@ async fn a_critical_table_makes_the_second_level_and_a_rule_without_one_has_one_
     let two = settings_of(&format!("{DISK}{CRITICAL}")).await.unwrap();
     let warning = level(&two, "disk", Level::Warning);
     let critical = level(&two, "disk", Level::Critical);
-    assert_eq!(warning.limits().enter(), gib(30));
-    assert_eq!(critical.limits().enter(), gib(10));
-    assert_eq!(critical.limits().leave(), gib(12));
+    assert_eq!(warning.limits().enter(), gib(30).into());
+    assert_eq!(critical.limits().enter(), gib(10).into());
+    assert_eq!(critical.limits().leave(), gib(12).into());
     assert_eq!(
         critical.alarm(),
         &Alarm {
@@ -214,15 +214,15 @@ async fn memory_and_swap_have_a_critical_table_too_with_the_limits_named_as_thei
     .unwrap();
     assert_eq!(
         level(&sourced, "memory", Level::Critical).limits().enter(),
-        gib(1)
+        gib(1).into()
     );
     assert_eq!(
         level(&sourced, "swap", Level::Critical).limits().enter(),
-        gib(16)
+        gib(16).into()
     );
     assert_eq!(
         level(&sourced, "swap", Level::Critical).limits().leave(),
-        gib(12)
+        gib(12).into()
     );
     // Swap's critical table is written as swap's own is: `below` is refused.
     let wrong = read_file(
@@ -505,11 +505,11 @@ async fn the_disks_are_watched_by_name_in_the_order_of_their_names_then_memory_t
         level(&sourced, "disk:alpha", Level::Warning)
             .limits()
             .enter(),
-        gib(50)
+        gib(50).into()
     );
     assert_eq!(
         level(&sourced, "disk", Level::Warning).limits().enter(),
-        gib(30)
+        gib(30).into()
     );
 }
 
@@ -563,11 +563,11 @@ async fn a_critical_table_and_an_added_disk_can_be_written_by_a_layer_in_code_to
                 ..PartialDisk::default()
             }),
             memory: Some(PartialMemory {
-                below: Some(gib(2)),
-                recover_above: Some(gib(3)),
+                below: Some(gib(2).into()),
+                recover_above: Some(gib(3).into()),
                 critical: Some(PartialLevel {
-                    enter: Some(gib(1)),
-                    leave: Some(gib(2)),
+                    enter: Some(gib(1).into()),
+                    leave: Some(gib(2).into()),
                     ..PartialLevel::default()
                 }),
                 ..PartialMemory::default()
@@ -589,7 +589,7 @@ async fn a_critical_table_and_an_added_disk_can_be_written_by_a_layer_in_code_to
     assert_eq!(level(&sourced, "disk", Level::Critical).hold(), secs(5));
     assert_eq!(
         level(&sourced, "disk", Level::Critical).limits().enter(),
-        gib(10)
+        gib(10).into()
     );
     assert_eq!(
         sourced.layer_of("health.disk.critical.hold"),

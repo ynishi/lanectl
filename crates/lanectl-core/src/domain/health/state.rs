@@ -45,15 +45,19 @@
 //! - Between the two limits nothing changes. `Pending` counts as not short
 //!   there (it goes back to `Normal`), and `Alerting` stays alerting, so a
 //!   reading that hovers near the line cannot alert and recover in turn.
-//! - A reading of another kind than the rule's says nothing about the
-//!   resource, so it changes nothing. The use case pairs readings and rules
-//!   by kind and never passes such a pair.
+//! - What a reading says of a level is [`StepRef::judge`]'s answer and nothing
+//!   else is compared here. A reading that is not of the level's gauge (another
+//!   kind, or another group) gets no answer, says nothing about the resource,
+//!   and changes nothing. The use case pairs readings and rules and never
+//!   passes such a pair.
+//! - An event carries what a person reads of the reading ([`Reading::note`]),
+//!   not the reading.
 //! - The time of an alert is `now`, and `since` is kept as the state it was
 //!   before: the time the shortage began, not the time it was reported.
 
 use super::order::ReactionOrder;
 use super::reading::Reading;
-use super::rule::StepRef;
+use super::rule::{Standing, StepRef};
 use crate::domain::time::Timestamp;
 use crate::domain::watch::WatchEvent;
 
@@ -103,25 +107,23 @@ impl GaugeState {
     /// rule, with what to record and what to do about it.
     #[must_use]
     pub fn assess(self, reading: &Reading, now: Timestamp, rule: &StepRef<'_>) -> Assessed {
-        if reading.kind() != rule.alarm().gauge.kind() {
+        let Some(standing) = rule.judge(reading) else {
             return Assessed::quiet(self);
-        }
-        let limits = rule.limits();
-        let amount = reading.amount();
-        let short = limits.is_short(amount);
+        };
+        let short = standing == Standing::Short;
         match self {
             Self::Normal if short => Self::pending(now, reading, now, rule),
             Self::Normal => Assessed::quiet(Self::Normal),
             Self::Pending { since } if short => Self::pending(since, reading, now, rule),
             Self::Pending { .. } => Assessed::quiet(Self::Normal),
             Self::Alerting { since, notified_at } => {
-                if limits.has_recovered(amount) {
+                if standing == Standing::Recovered {
                     return Assessed {
                         next: Self::Normal,
                         event: Some(WatchEvent::GaugeRecovered {
                             at: now,
                             alarm: rule.alarm().clone(),
-                            reading: reading.clone(),
+                            reading: reading.note(),
                         }),
                         order: None,
                     };
@@ -143,9 +145,8 @@ impl GaugeState {
     /// asked about a reading of another resource stays as it is.
     #[must_use]
     pub fn covered(self, reading: &Reading, now: Timestamp, rule: &StepRef<'_>) -> Self {
-        let own = reading.kind() == rule.alarm().gauge.kind();
         match self {
-            Self::Normal if own && rule.limits().is_short(reading.amount()) => {
+            Self::Normal if rule.judge(reading) == Some(Standing::Short) => {
                 Self::Pending { since: now }
             }
             Self::Normal | Self::Pending { .. } | Self::Alerting { .. } => self,
@@ -182,7 +183,7 @@ impl GaugeState {
             event: Some(WatchEvent::GaugeAlert {
                 at: now,
                 alarm: rule.alarm().clone(),
-                reading: reading.clone(),
+                reading: reading.note(),
                 repeat,
             }),
             order: rule.order_for(reading, since),
@@ -270,7 +271,7 @@ mod tests {
         WatchEvent::GaugeAlert {
             at: at(now),
             alarm: disk_alarm(),
-            reading,
+            reading: reading.note(),
             repeat,
         }
     }
@@ -423,7 +424,7 @@ mod tests {
                 event: Some(WatchEvent::GaugeRecovered {
                     at: at(200),
                     alarm: disk_alarm(),
-                    reading: free(13),
+                    reading: free(13).note(),
                 }),
                 order: None,
             }
@@ -464,7 +465,10 @@ mod tests {
 
     #[test]
     fn memory_goes_through_the_same_steps_below_its_limits() {
-        let low = Reading::MemoryAvailable(gib(1));
+        let low = Reading::MemoryAvailable {
+            available: gib(1),
+            total: gib(16),
+        };
         let pending = GaugeState::Normal.assess(&low, at(0), &memory());
         assert_eq!(pending.next, GaugeState::Pending { since: at(0) });
         let alerted = pending.next.assess(&low, at(60), &memory());
@@ -480,7 +484,10 @@ mod tests {
                 commands: vec![Conditioned::always(command())]
             })
         );
-        let enough = Reading::MemoryAvailable(gib(4));
+        let enough = Reading::MemoryAvailable {
+            available: gib(4),
+            total: gib(16),
+        };
         let recovered = alerted.next.assess(&enough, at(70), &memory());
         assert_eq!(recovered.next, GaugeState::Normal);
         assert!(matches!(

@@ -122,6 +122,9 @@ fn alarm(kind: GaugeKind) -> Alarm {
             GaugeKind::DiskFree => GaugeId::Disk(DiskSlot::Main),
             GaugeKind::MemoryAvailable => GaugeId::Memory,
             GaugeKind::SwapUsed => GaugeId::Swap,
+            GaugeKind::ProcessMemory => {
+                panic!("a group of processes is named, not picked by kind")
+            }
         },
         level: Level::Warning,
     }
@@ -743,8 +746,8 @@ async fn the_variables_of_health_env_reach_the_command_of_a_memory_alert_too() {
     let h = watching_with(|health| {
         health.env = tools_env();
         health.memory = Some(PartialMemory {
-            below: Some(gib(2)),
-            recover_above: Some(gib(3)),
+            below: Some(gib(2).into()),
+            recover_above: Some(gib(3).into()),
             hold: Some(secs(0)),
             on_alert: Some(vec![Conditioned::always(command("from-memory"))]),
             critical: None,

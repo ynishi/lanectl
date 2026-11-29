@@ -18,6 +18,10 @@ use lanectl_core::domain::cleanup::VolumeAnswer;
 use lanectl_core::domain::health::{Bytes, GaugeKind, Reading, VolumeName};
 use lanectl_core::domain::ids::WorkspaceKey;
 
+/// The total memory a read gives when the test set none: more than any test
+/// puts available.
+const DEFAULT_MEMORY_TOTAL: u64 = 1 << 50;
+
 /// What the probe answers for one kind.
 #[derive(Clone)]
 enum Answer {
@@ -37,6 +41,9 @@ struct State {
     /// a path with no answer here is answered by `disk`.
     disk_at: BTreeMap<PathBuf, Answer>,
     memory: Answer,
+    /// All the memory there is, which a read of memory gives with what is
+    /// available.
+    memory_total: u64,
     swap: Answer,
     calls: Vec<GaugeKind>,
     disk_paths: Vec<PathBuf>,
@@ -54,6 +61,7 @@ impl Default for ScriptedProbe {
             disk: Answer::Unscripted,
             disk_at: BTreeMap::new(),
             memory: Answer::Unscripted,
+            memory_total: DEFAULT_MEMORY_TOTAL,
             swap: Answer::Unscripted,
             calls: Vec::new(),
             disk_paths: Vec::new(),
@@ -88,12 +96,24 @@ impl ScriptedProbe {
         );
     }
 
-    /// The memory reads as `bytes` available, from now on.
+    /// The memory reads as `bytes` available, from now on, of the total that
+    /// was last set (a large one, when none was).
     pub fn set_memory_available(&self, bytes: u64) {
         self.state().memory = Answer::Reads {
             volume: String::new(),
             bytes,
         };
+    }
+
+    /// The memory reads as `available` bytes available of `total` in all, from
+    /// now on.
+    pub fn set_memory(&self, available: u64, total: u64) {
+        let mut state = self.state();
+        state.memory = Answer::Reads {
+            volume: String::new(),
+            bytes: available,
+        };
+        state.memory_total = total;
     }
 
     /// The swap reads as `bytes` in use, from now on.
@@ -111,6 +131,8 @@ impl ScriptedProbe {
             GaugeKind::DiskFree => state.disk = Answer::Fails,
             GaugeKind::MemoryAvailable => state.memory = Answer::Fails,
             GaugeKind::SwapUsed => state.swap = Answer::Fails,
+            // The probe reads no process: the process table fails instead.
+            GaugeKind::ProcessMemory => {}
         }
     }
 
@@ -122,6 +144,8 @@ impl ScriptedProbe {
             GaugeKind::DiskFree => state.disk = Answer::Hangs,
             GaugeKind::MemoryAvailable => state.memory = Answer::Hangs,
             GaugeKind::SwapUsed => state.swap = Answer::Hangs,
+            // The probe reads no process: the process table's gate holds it.
+            GaugeKind::ProcessMemory => {}
         }
     }
 
@@ -185,7 +209,10 @@ impl Probe for ScriptedProbe {
         let mut state = self.state();
         state.calls.push(GaugeKind::MemoryAvailable);
         let result = match &state.memory {
-            Answer::Reads { bytes, .. } => Some(Ok(Reading::MemoryAvailable(Bytes::new(*bytes)))),
+            Answer::Reads { bytes, .. } => Some(Ok(Reading::MemoryAvailable {
+                available: Bytes::new(*bytes),
+                total: Bytes::new(state.memory_total),
+            })),
             Answer::Unscripted | Answer::Fails => Some(Err(ProbeError::Memory(failure()))),
             Answer::Hangs => None,
         };

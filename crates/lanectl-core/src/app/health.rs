@@ -6,6 +6,9 @@
 //!                       Probe::disk_free / memory_available / swap_used,
 //!                       each raced against Clock::sleep(timing.probe_timeout)
 //!                       (an error or a timeout is `Probe::Failed`)
+//!                       with a group of processes watched: ProcessTable::usage once, under the same
+//!                       limit; then, after `now` is taken, ProcessGroup::measure(usage, now) for each
+//!                       group (a listing that failed or timed out is `Probe::Failed` for every group)
 //!   2. Store::write     gauge_states ─> GaugeRecord::kept_for(the watch, found by its GaugeId): another subject,
 //!                       a new record; a level the rule no longer has is normal; no watch any more, the
 //!                       record is deleted
@@ -26,6 +29,11 @@
 //!
 //! - A resource is read only when a rule for it is written. With no rule the
 //!   round is empty: no probe call, no store call.
+//! - The process table is listed only in a round that watches a group of
+//!   processes, once however many groups there are, under `timing.probe_timeout`
+//!   like a probe's read; the time of the round is taken after it, and a
+//!   group's reading is [`ProcessGroup::measure`]'s. This function does not
+//!   decide which process belongs to a group.
 //! - A resource is never read inside a transaction (as a process is not): the
 //!   readings come first, and the one write of the round judges them and
 //!   stores the result together, so a round is all stored or not at all.
@@ -56,13 +64,17 @@
 
 use std::future::Future;
 use std::path::Path;
+use std::sync::Arc;
 
 use thiserror::Error;
 
 use super::context::App;
 use super::error::HealthError;
-use super::ports::{Clock, Probe, ProbeError, Store, StoreError, StoreTx};
-use crate::domain::health::{self, GaugeId, GaugeRecord, ReactionOrder, Reading, Subject, Watched};
+use super::ports::{Clock, ListError, Probe, ProbeError, ProcessTable, Store, StoreError, StoreTx};
+use crate::domain::guard::ProcessUsage;
+use crate::domain::health::{
+    self, GaugeId, GaugeRecord, ProcessGroup, ReactionOrder, Reading, Watched,
+};
 use crate::domain::time::{Span, Timestamp};
 
 /// Why a resource could not be read this round.
@@ -71,9 +83,32 @@ enum Lost {
     /// The probe said it could not.
     #[error("the probe could not read it")]
     Failed(#[source] ProbeError),
+    /// The process table could not be listed. The listing is one read shared
+    /// by every group, so its error is shared too.
+    #[error("the process table could not be read")]
+    Listing(#[source] Arc<ListError>),
     /// The read did not return within `timing.probe_timeout`.
     #[error("the read did not return within {0:?}")]
     TimedOut(Span),
+}
+
+/// Why the one listing of the process table of this round gave nothing.
+#[derive(Debug, Clone)]
+enum ListingLoss {
+    /// The port said it could not.
+    Failed(Arc<ListError>),
+    /// The listing did not return within `timing.probe_timeout`.
+    TimedOut(Span),
+}
+
+impl ListingLoss {
+    /// The loss as one group of processes meets it.
+    fn lost(&self) -> Lost {
+        match self {
+            Self::Failed(error) => Lost::Listing(Arc::clone(error)),
+            Self::TimedOut(limit) => Lost::TimedOut(*limit),
+        }
+    }
 }
 
 /// What one resource's read gave, with what it is judged by.
@@ -82,6 +117,15 @@ struct Taken {
     probe: health::Probe,
     /// Why there is no reading, when there is none.
     lost: Option<Lost>,
+}
+
+/// How a watch is read in a round: by the probe, now, or from the one listing
+/// of the process table once the time of the round is known.
+enum Read {
+    /// What the probe gave.
+    Probed(Result<Reading, Lost>),
+    /// A group of processes, measured from the listing.
+    Listed(ProcessGroup),
 }
 
 /// A read that did not give a reading, once the round was judged.
@@ -186,7 +230,9 @@ enum Change {
     Delete(GaugeId),
 }
 
-impl<S: Store, C: Clock, I, P, R, G, W, H: Probe, L, K> App<S, C, I, P, R, G, W, H, L, K> {
+impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H: Probe, L, K>
+    App<S, C, I, P, R, G, W, H, L, K>
+{
     /// Reads one resource, and gives the read up when it takes longer than
     /// `timing.probe_timeout`. The clock's sleep is made only when the read
     /// is not ready at its first poll, and the read is polled first.
@@ -199,6 +245,16 @@ impl<S: Store, C: Clock, I, P, R, G, W, H: Probe, L, K> App<S, C, I, P, R, G, W,
             biased;
             read = read => read.map_err(Lost::Failed),
             () = async { self.ports.clock.sleep(limit).await } => Err(Lost::TimedOut(limit)),
+        }
+    }
+
+    /// Lists the process table once, under the same limit as a probe's read.
+    async fn list_within(&self) -> Result<Vec<ProcessUsage>, ListingLoss> {
+        let limit = self.settings.timing().probe_timeout();
+        tokio::select! {
+            biased;
+            read = self.ports.processes.usage() => read.map_err(|error| ListingLoss::Failed(Arc::new(error))),
+            () = async { self.ports.clock.sleep(limit).await } => Err(ListingLoss::TimedOut(limit)),
         }
     }
 
@@ -263,19 +319,42 @@ impl<S: Store, C: Clock, I, P, R, G, W, H: Probe, L, K> App<S, C, I, P, R, G, W,
         if watches.is_empty() {
             return Ok(Vec::new());
         }
-        let mut taken = Vec::with_capacity(watches.len());
+        // The process table is listed once for all the groups, and only when
+        // some group is watched.
+        let listing = if watches.iter().any(|watched| watched.group().is_some()) {
+            self.list_within().await
+        } else {
+            Ok(Vec::new())
+        };
+        let mut read = Vec::with_capacity(watches.len());
         for watched in watches {
-            let read = match watched.subject() {
-                Subject::Disk { path, .. } => {
-                    self.read_within(self.ports.probe.disk_free(Path::new(&path)))
-                        .await
+            let reading = match &watched {
+                Watched::Disk { path, .. } => Read::Probed(
+                    self.read_within(self.ports.probe.disk_free(Path::new(path)))
+                        .await,
+                ),
+                Watched::Memory { .. } => {
+                    Read::Probed(self.read_within(self.ports.probe.memory_available()).await)
                 }
-                Subject::Memory => self.read_within(self.ports.probe.memory_available()).await,
-                Subject::Swap => self.read_within(self.ports.probe.swap_used()).await,
+                Watched::Swap { .. } => {
+                    Read::Probed(self.read_within(self.ports.probe.swap_used()).await)
+                }
+                Watched::Processes { group, .. } => Read::Listed(group.clone()),
             };
-            taken.push(Taken::new(watched, read));
+            read.push((watched, reading));
         }
         let now = self.ports.clock.now();
+        let taken: Vec<Taken> = read
+            .into_iter()
+            .map(|(watched, read)| {
+                let reading = match (read, &listing) {
+                    (Read::Probed(reading), _) => reading,
+                    (Read::Listed(group), Ok(usage)) => Ok(group.measure(usage, now)),
+                    (Read::Listed(_), Err(loss)) => Err(loss.lost()),
+                };
+                Taken::new(watched, reading)
+            })
+            .collect();
         let judged = self
             .ports
             .store

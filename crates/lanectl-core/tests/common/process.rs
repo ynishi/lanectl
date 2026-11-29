@@ -1,5 +1,7 @@
 //! A process table whose answers a test sets, and a gate that holds an
-//! observation, or a listing, until the test lets it go.
+//! observation, or a listing, until the test lets it go. `usage` (the listing
+//! with memory the health check asks for) has its own answer, its own count
+//! and its own gate, apart from `list`'s.
 
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
@@ -7,7 +9,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Poll, Waker};
 
 use lanectl_core::app::ports::{IdentifyError, ListError, ProcessTable};
-use lanectl_core::domain::guard::{Cwd, Location, NoPlace, Place, ProcessSeen, Whereabouts};
+use lanectl_core::domain::guard::{
+    Cwd, Location, NoPlace, Place, ProcessSeen, ProcessUsage, Whereabouts,
+};
 use lanectl_core::domain::ids::WorkspaceKey;
 use lanectl_core::domain::owner::{OwnerObservation, ProcessIdentity};
 use lanectl_core::domain::time::Timestamp;
@@ -126,8 +130,24 @@ impl Default for Listing {
     }
 }
 
+/// What `usage` answers.
+#[derive(Clone)]
+enum Usage {
+    Processes(Vec<ProcessUsage>),
+    Unreadable,
+}
+
+impl Default for Usage {
+    fn default() -> Self {
+        Self::Processes(Vec::new())
+    }
+}
+
 #[derive(Default)]
 struct State {
+    usage: Usage,
+    usage_calls: usize,
+    usage_gate: Option<Gate>,
     current: Option<ProcessIdentity>,
     procs: HashMap<u32, Proc>,
     blind: bool,
@@ -219,6 +239,30 @@ impl ScriptedProcessTable {
         self.state().list_calls
     }
 
+    /// The whole listing, with memory, the next calls of `usage` return.
+    pub fn set_usage(&self, usage: Vec<ProcessUsage>) {
+        self.state().usage = Usage::Processes(usage);
+    }
+
+    /// The table cannot be listed with memory: `usage` fails until a listing
+    /// is set.
+    pub fn fail_usage(&self) {
+        self.state().usage = Usage::Unreadable;
+    }
+
+    /// How many times `usage` was called.
+    pub fn usage_calls(&self) -> usize {
+        self.state().usage_calls
+    }
+
+    /// Makes the next calls of `usage` wait at the returned gate: a listing
+    /// that does not return.
+    pub fn hold_usage(&self) -> Gate {
+        let gate = Gate::default();
+        self.state().usage_gate = Some(gate.clone());
+        gate
+    }
+
     /// Runs `hook` once, when the `nth` call of `list` (counting from 1, over
     /// the whole life of the table) is made: what the rest of the world looks
     /// like while the table is listed.
@@ -301,6 +345,24 @@ impl ProcessTable for ScriptedProcessTable {
         for (_, hook) in hooks {
             hook();
         }
+        async move {
+            if let Some(gate) = gate {
+                gate.pass().await;
+            }
+            answer
+        }
+    }
+
+    fn usage(&self) -> impl Future<Output = Result<Vec<ProcessUsage>, ListError>> + Send {
+        let (gate, answer) = {
+            let mut state = self.state();
+            state.usage_calls += 1;
+            let answer = match &state.usage {
+                Usage::Processes(processes) => Ok(processes.clone()),
+                Usage::Unreadable => Err(ListError::Unreadable("planted by the test".into())),
+            };
+            (state.usage_gate.clone(), answer)
+        };
         async move {
             if let Some(gate) = gate {
                 gate.pass().await;

@@ -68,7 +68,7 @@ use crate::domain::cleanup::{
 };
 use crate::domain::guard::{MisfitColumn, Origin, OriginKind, Place, PlaceKind};
 use crate::domain::health::{
-    Alarm, BusyWhy, OwnerFields, ReactionOwner, Reading, SkipKind, SkipLabel, SkipReason,
+    Alarm, BusyWhy, OwnerFields, ReactionOwner, ReadingNote, SkipKind, SkipLabel, SkipReason,
 };
 use crate::domain::ids::{SweepName, WorkspaceKey};
 use crate::domain::job::{ChildExit, RunOutcome, SpawnFailure};
@@ -224,32 +224,70 @@ impl OriginDto {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum ReadingDto {
-    DiskFree { volume: String, free: u64 },
-    MemoryAvailable { bytes: u64 },
-    SwapUsed { bytes: u64 },
+    DiskFree {
+        volume: String,
+        free: u64,
+    },
+    MemoryAvailable {
+        bytes: u64,
+    },
+    SwapUsed {
+        bytes: u64,
+    },
+    ProcessMemory {
+        group: String,
+        bytes: u64,
+        count: u32,
+        unread: u32,
+    },
 }
 
 impl ReadingDto {
-    fn from_domain(reading: &Reading) -> Self {
-        match reading {
-            Reading::DiskFree { volume, free } => Self::DiskFree {
+    fn from_domain(note: &ReadingNote) -> Self {
+        match note {
+            ReadingNote::DiskFree { volume, free } => Self::DiskFree {
                 volume: volume.as_str().to_owned(),
                 free: free.get(),
             },
-            Reading::MemoryAvailable(bytes) => Self::MemoryAvailable { bytes: bytes.get() },
-            Reading::SwapUsed(bytes) => Self::SwapUsed { bytes: bytes.get() },
+            ReadingNote::MemoryAvailable(bytes) => Self::MemoryAvailable { bytes: bytes.get() },
+            ReadingNote::SwapUsed(bytes) => Self::SwapUsed { bytes: bytes.get() },
+            ReadingNote::ProcessMemory {
+                group,
+                resident,
+                count,
+                unread,
+            } => Self::ProcessMemory {
+                group: group.as_str().to_owned(),
+                bytes: resident.get(),
+                count: *count,
+                unread: *unread,
+            },
         }
     }
 
-    fn into_domain(self) -> Result<Reading, RowError> {
-        use crate::domain::health::{Bytes, VolumeName};
+    fn into_domain(self) -> Result<ReadingNote, RowError> {
+        use crate::domain::health::{Bytes, GroupName, VolumeName};
         Ok(match self {
-            Self::DiskFree { volume, free } => Reading::DiskFree {
+            Self::DiskFree { volume, free } => ReadingNote::DiskFree {
                 volume: super::codes::name(volume, "detail", VolumeName::new)?,
                 free: Bytes::new(free),
             },
-            Self::MemoryAvailable { bytes } => Reading::MemoryAvailable(Bytes::new(bytes)),
-            Self::SwapUsed { bytes } => Reading::SwapUsed(Bytes::new(bytes)),
+            Self::MemoryAvailable { bytes } => ReadingNote::MemoryAvailable(Bytes::new(bytes)),
+            Self::SwapUsed { bytes } => ReadingNote::SwapUsed(Bytes::new(bytes)),
+            Self::ProcessMemory {
+                group,
+                bytes,
+                count,
+                unread,
+            } => ReadingNote::ProcessMemory {
+                group: GroupName::new(group.clone()).map_err(|_| RowError::Tag {
+                    column: "detail",
+                    value: group,
+                })?,
+                resident: Bytes::new(bytes),
+                count,
+                unread,
+            },
         })
     }
 }

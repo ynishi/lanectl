@@ -21,9 +21,16 @@
 //!   alert is about ([`GaugeId`], [`DiskSlot`], [`DiskName`], [`Level`],
 //!   [`Alarm`]).
 //! - `bytes`: an amount of data ([`Bytes`]).
-//! - `reading`: what a probe gave ([`Reading`], [`Probe`], [`VolumeName`]).
+//! - `amount`: what a limit is written as, a size or a share of the total, and
+//!   what a reading says in that unit ([`Amount`], [`Percent`], [`Unit`],
+//!   [`Measured`]).
+//! - `reading`: what a probe gave, and what an event writes down of it
+//!   ([`Reading`], [`ReadingNote`], [`Probe`], [`VolumeName`]).
+//! - `process_group`: which processes a group of processes counts, and the
+//!   one function that sums them ([`ProcessGroup`], [`Selection`],
+//!   [`SelectionMark`], [`ProcessGroup::measure`]).
 //! - `rule`: a watched thing with the limits and times of its levels, and what
-//!   to do ([`Watched`], [`StepSpec`], [`StepRef`]).
+//!   to do ([`Watched`], [`StepSpec`], [`StepRef`], [`Standing`]).
 //! - `order`: the reactions a rule carries and the order one alert makes
 //!   ([`DiskReaction`], [`Reaction`], [`ReactionOrder`], [`SkipReason`]).
 //! - `terms`: the conditions a reaction runs under, how long it may run, and
@@ -59,6 +66,8 @@
 //!   no reading was ever taken of is not "ok": it is not read.
 //! - A state is kept only for the rule it was judged for ([`Subject`], and
 //!   [`GaugeRecord::kept_for`] for the levels).
+//! - A reading meets a level in [`StepRef::judge`] and nowhere else; which
+//!   process belongs to a group is [`ProcessGroup::measure`]'s alone.
 //! - What a thing is called, and which resource that is, is [`GaugeId`]'s: its
 //!   name is [`GaugeId::name`] and its kind is [`GaugeId::kind`], and a level's
 //!   name is [`Level::name`]. Nothing else says them.
@@ -82,6 +91,7 @@
 //!   [`Schedule::due`]'s, and in which order a round hands orders on
 //!   [`RoundOrders::of`]'s.
 
+mod amount;
 mod bytes;
 mod gauge_id;
 mod kind;
@@ -89,6 +99,7 @@ mod ladder;
 mod order;
 mod owner;
 mod probe_state;
+mod process_group;
 mod quiet;
 mod reading;
 mod record;
@@ -99,10 +110,11 @@ mod subject;
 mod terms;
 mod view;
 
+pub use amount::{Amount, InvalidPercent, Measured, Percent, Unit};
 pub use bytes::Bytes;
 pub use gauge_id::{
-    Alarm, AlarmFields, DiskName, DiskSlot, GaugeId, InvalidAlarmFields, InvalidDiskName,
-    InvalidGaugeName, Level,
+    Alarm, AlarmFields, DiskName, DiskSlot, GaugeId, GroupName, InvalidAlarmFields,
+    InvalidDiskName, InvalidGaugeName, InvalidGroupName, Level,
 };
 pub use kind::{Direction, GaugeKind};
 pub use ladder::{LadderAssessed, LadderState};
@@ -112,11 +124,13 @@ pub use order::{
 };
 pub use owner::{InvalidOwnerFields, OwnerFields, ReactionOwner};
 pub use probe_state::ProbeState;
+pub use process_group::{InvalidSelection, ProcessGroup, Selection, SelectionMark};
 pub use quiet::{BusyWhy, Quietness};
-pub use reading::{Probe, Reading, VolumeName};
+pub use reading::{Probe, Reading, ReadingNote, VolumeName};
 pub use record::{Checked, GaugeRecord};
 pub use rule::{
-    InvalidLadder, InvalidLimits, Ladder, LimitSide, Limits, Reactions, StepRef, StepSpec, Watched,
+    InvalidLadder, InvalidLimits, Ladder, LimitSide, Limits, Reactions, Standing, StepRef,
+    StepSpec, Watched,
 };
 pub use schedule::{
     Due, InvalidSchedule, InvalidScheduleName, Offer, RoundOrders, Schedule, ScheduleName,
