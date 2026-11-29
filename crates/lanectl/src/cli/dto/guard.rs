@@ -1,7 +1,7 @@
 //! The JSON of the guard's part of `status`.
 
 use lanectl::app::{GuardStatus, LoadStatus};
-use lanectl::domain::guard::{Sighting, SightingState, Stopping};
+use lanectl::domain::guard::{Place, Sighting, SightingState, Stopping};
 use serde::Serialize;
 
 /// How far the asking of a build to stop has got.
@@ -45,9 +45,34 @@ impl StoppingDto {
     }
 }
 
+/// Where a process was found when it was first seen, as the domain's `Place`
+/// names it: `place` is `at`, `cwd_unreadable`, `not_resolved`, `gone` or
+/// `not_recorded`; `cwd` is there for `at`, and `workspace` for `at` inside a
+/// workspace. It is flattened into the object it belongs to.
+#[derive(Debug, Serialize)]
+pub(super) struct PlaceDto {
+    place: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cwd: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    workspace: Option<String>,
+}
+
+impl From<&Place> for PlaceDto {
+    fn from(place: &Place) -> Self {
+        Self {
+            place: place.name(),
+            cwd: place.cwd().map(|cwd| cwd.as_str().to_owned()),
+            workspace: place.workspace().map(|key| key.as_str().to_owned()),
+        }
+    }
+}
+
 /// A build that was outside a lease: flagged now, being stopped, or ended.
 #[derive(Debug, Serialize)]
 pub(super) struct SightingDto {
+    #[serde(flatten)]
+    place: PlaceDto,
     pid: u32,
     started_at_micros: i64,
     program: String,
@@ -77,6 +102,7 @@ impl From<&Sighting> for SightingDto {
             SightingState::Ended { at, end } => (None, Some(at.as_micros()), Some(end.name())),
         };
         Self {
+            place: sighting.place().into(),
             pid: sighting.process().pid(),
             started_at_micros: sighting.process().started_at().as_micros(),
             program: sighting.command().program.clone(),

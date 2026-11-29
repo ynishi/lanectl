@@ -52,7 +52,7 @@ fn each_build_outside_a_lease_has_its_own_line_and_the_count_is_in_the_first() {
     assert_eq!(
         guard_lines(&status_with(guard.clone())),
         "guard: shadow, 1 build outside a lease\n\
-         \x20 pid 123 cargo build --release (recipe cargo), outside since 1970-01-01T00:01:40Z\n"
+         \x20 pid 123 cargo build --release (recipe cargo), outside since 1970-01-01T00:01:40Z, in /opt/u/ws\n"
     );
     guard.strays.push(testkit::flagged(124, 200, 215));
     let text = guard_lines(&status_with(guard));
@@ -73,7 +73,7 @@ fn strays_of_a_daemon_that_is_not_running_are_said_to_be_from_its_last_round() {
         guard_lines(&outcome),
         "guard: shadow, 1 build outside a lease as of the daemon's last round \
          (the daemon is not running)\n\
-         \x20 pid 123 cargo build --release (recipe cargo), outside since 1970-01-01T00:01:40Z\n"
+         \x20 pid 123 cargo build --release (recipe cargo), outside since 1970-01-01T00:01:40Z, in /opt/u/ws\n"
     );
     assert_eq!(json_of(&outcome)["guard"]["current"], json!(false));
 
@@ -105,9 +105,9 @@ fn what_was_cleared_lately_is_listed_with_why() {
         guard_lines(&status_with(guard)),
         "guard: shadow, nothing outside a lease\n\
          recently cleared\n\
-         \x20 pid 7 cargo build --release (recipe cargo), outside since 1970-01-01T00:00:10Z, \
+         \x20 pid 7 cargo build --release (recipe cargo), outside since 1970-01-01T00:00:10Z, in /opt/u/ws, \
          cleared 1970-01-01T00:06:40Z (a lease covers it now)\n\
-         \x20 pid 8 cargo build --release (recipe cargo), outside since 1970-01-01T00:00:10Z, \
+         \x20 pid 8 cargo build --release (recipe cargo), outside since 1970-01-01T00:00:10Z, in /opt/u/ws, \
          cleared 1970-01-01T00:05:00Z (it ended)\n"
     );
 }
@@ -167,6 +167,9 @@ fn the_json_of_status_has_a_guard_object_with_its_three_lists() {
                 "recipe": "cargo",
                 "outside_since_micros": 100_000_000,
                 "flagged_at_micros": 115_000_000,
+                "place": "at",
+                "cwd": "/opt/u/ws/crates",
+                "workspace": "/opt/u/ws",
             }],
             "recently_cleared": [{
                 "pid": 7,
@@ -177,6 +180,9 @@ fn the_json_of_status_has_a_guard_object_with_its_three_lists() {
                 "outside_since_micros": 10_000_000,
                 "ended_at_micros": 400_000_000,
                 "end": "guard_off",
+                "place": "at",
+                "cwd": "/opt/u/ws/crates",
+                "workspace": "/opt/u/ws",
             }],
             "loads": [{
                 "lease": lease.id().to_string(),
@@ -211,6 +217,10 @@ fn patterns() -> ConfigValue {
     ConfigValue::Processes(vec![
         ProcessPattern::new(owned(&["cargo"]), owned(&["build", "test"]), Vec::new()).unwrap(),
         ProcessPattern::new(owned(&["java"]), Vec::new(), owned(&["--stop"])).unwrap(),
+        ProcessPattern::new(owned(&["node"]), Vec::new(), Vec::new())
+            .unwrap()
+            .with_lead(owned(&["run"]), owned(&["vitest.mjs"]))
+            .unwrap(),
     ])
 }
 
@@ -240,7 +250,8 @@ fn config_show_writes_the_guard_settings_as_the_file_does() {
         text,
         "guard.mode = off\n\
          recipes.cargo.heavy = [{ program = [\"cargo\"], any_arg = [\"build\", \"test\"] }, \
-         { program = [\"java\"], no_arg = [\"--stop\"] }]\n\
+         { program = [\"java\"], no_arg = [\"--stop\"] }, \
+         { program = [\"node\"], lead = [\"run\"], script = [\"vitest.mjs\"] }]\n\
          recipes.node.daemons = []\n"
     );
     assert_eq!(
@@ -248,8 +259,9 @@ fn config_show_writes_the_guard_settings_as_the_file_does() {
         json!({"outcome": "config", "settings": [
             {"key": "guard.mode", "value": "off"},
             {"key": "recipes.cargo.heavy", "value": [
-                {"program": ["cargo"], "any_arg": ["build", "test"], "no_arg": []},
-                {"program": ["java"], "any_arg": [], "no_arg": ["--stop"]},
+                {"program": ["cargo"], "any_arg": ["build", "test"], "no_arg": [], "lead": [], "script": []},
+                {"program": ["java"], "any_arg": [], "no_arg": ["--stop"], "lead": [], "script": []},
+                {"program": ["node"], "any_arg": [], "no_arg": [], "lead": ["run"], "script": ["vitest.mjs"]},
             ]},
             {"key": "recipes.node.daemons", "value": []},
         ]})

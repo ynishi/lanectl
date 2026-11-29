@@ -6,7 +6,8 @@
 //! ```text
 //!   1. Store::read     owners to observe, known workspaces, live sightings
 //!   2. no transaction  observe the owners   ProcessTable::list ── classify_all (once)
-//!                                           ProcessTable::locate(Classified::to_locate(), known workspaces)
+//!                                           ProcessTable::locate(Classified::to_locate(), known workspaces) ── Whereabouts
+//!                                           (the judging's Location is Whereabouts::location(), derived once)
 //!   3. Store::write    reap ─> judge (on the reaped Queue and the holders of its holds) ─> lease_loads + LeaseLoad::observe
 //!                      ─> Sighting::step for every process with a live sighting or a Stray verdict
 //!                      ─> store the sightings (a StopPending among them), the loads and the events
@@ -43,6 +44,12 @@
 //!   gone or whose time is up was ended by the reap of the same transaction, so
 //!   it covers nothing. This use case does not look at what covers a process:
 //!   it passes the holders and stores what the steps return.
+//! - The working directory is read once per process and round: the answer of
+//!   `locate` is what [`judge`] reads (as a [`Location`], derived by
+//!   [`Whereabouts::location`]) and what a new sighting records as its
+//!   [`Place`]. A sighting keeps the place of the round that first saw it and
+//!   no later round replaces it, so the record says where the process was when
+//!   it was found, not where it has moved to.
 //! - A build that runs in a workspace first used between the read and the
 //!   write is not located inside it, so one round can see it as a stray. It is
 //!   a suspected sighting at most: a sighting is dropped by any round that does
@@ -104,9 +111,9 @@ use super::ports::{Clock, ProcessStopper, ProcessTable, Store, StoreError, Store
 use super::reclaim::Scope;
 use super::settings::Settings;
 use crate::domain::guard::{
-    Answered, Class, Classified, CommandSummary, GuardPolicy, LeaseLoad, Observation, ProcessSeen,
-    Sighting, Standing, Step, StopKind, StopOutcome, Subject, Verdict, classify_all, judge,
-    lease_loads,
+    Answered, Class, Classified, CommandSummary, GuardPolicy, LeaseLoad, Location, NoPlace,
+    Observation, Place, ProcessSeen, Sighting, Standing, Step, StopKind, StopOutcome, Subject,
+    Verdict, Whereabouts, classify_all, judge, lease_loads,
 };
 use crate::domain::ids::WorkspaceKey;
 use crate::domain::owner::ProcessIdentity;
@@ -139,7 +146,11 @@ fn read_known(tx: &dyn StoreTx) -> Result<Known, StoreError> {
 
 /// What the guard knows about a process that is a heavy build, to start a
 /// sighting of it.
-fn subject_of(process: &ProcessSeen, class: &Class) -> Option<Subject> {
+fn subject_of(
+    process: &ProcessSeen,
+    class: &Class,
+    found: Option<&Whereabouts>,
+) -> Option<Subject> {
     let Class::Heavy { recipe, .. } = class else {
         return None;
     };
@@ -151,7 +162,27 @@ fn subject_of(process: &ProcessSeen, class: &Class) -> Option<Subject> {
             program: program.to_owned(),
             args: args.to_vec(),
         },
+        // A port that gave no answer for a process it was asked about could not
+        // read where it works. That is not `NotRecorded`, which is a record
+        // older than the places.
+        place: Place::Recorded(
+            found
+                .cloned()
+                .unwrap_or(Whereabouts::Unknown(NoPlace::CwdUnreadable)),
+        ),
     })
+}
+
+/// The [`Location`] each judging reads, derived from what `locate` found with
+/// [`Whereabouts::location`]: the one derivation, so the directory is read once
+/// and the record and the judging come from the same answer.
+pub(super) fn locations_of(
+    whereabouts: &HashMap<ProcessIdentity, Whereabouts>,
+) -> HashMap<ProcessIdentity, Location> {
+    whereabouts
+        .iter()
+        .map(|(process, found)| (*process, found.location()))
+        .collect()
 }
 
 /// The processes that a round's steps decided to ask to stop, in the order
@@ -346,11 +377,12 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K: ProcessStopper>
             }
         };
         let classified = classify_listing(&self.settings, &processes);
-        let locations = self
+        let whereabouts = self
             .ports
             .processes
             .locate(&classified.to_locate(), &workspaces)
             .await;
+        let locations = locations_of(&whereabouts);
         let stops = self
             .ports
             .store
@@ -359,7 +391,8 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K: ProcessStopper>
                 let queue = reclaim.apply(tx, Scope::default())?;
                 let verdicts = judge(&classified, &queue, queue.cleaning_holders(), &locations);
                 count_loads(tx, &classified, &verdicts)?;
-                let stops = follow_strays(tx, &classified, &verdicts, live, now, policy)?;
+                let stops =
+                    follow_strays(tx, &classified, &verdicts, &whereabouts, live, now, policy)?;
                 forget_old_records(tx)?;
                 Ok(stops)
             })
@@ -472,6 +505,7 @@ fn follow_strays(
     tx: &mut dyn StoreTx,
     classified: &Classified,
     verdicts: &HashMap<ProcessIdentity, Verdict>,
+    whereabouts: &HashMap<ProcessIdentity, Whereabouts>,
     live: Vec<Sighting>,
     now: Timestamp,
     policy: GuardPolicy,
@@ -488,7 +522,7 @@ fn follow_strays(
         following.follow(
             tx,
             process.identity,
-            subject_of(process, class),
+            subject_of(process, class, whereabouts.get(&process.identity)),
             Observation::Seen(*verdict),
         )?;
     }

@@ -7,7 +7,7 @@
 //!   observe(identities)──> one OwnerObservation each    (never fails)
 //!   list()             ──> every process of the table   Vec<ProcessSeen> | ListError
 //!   locate(identities, workspaces)
-//!                      ──> where each one works         one Location each (never fails)
+//!                      ──> where each one was found     one Whereabouts each (never fails)
 //! ```
 //!
 //! # Invariants
@@ -25,12 +25,16 @@
 //!   runs. A process whose command cannot be read is in the listing with
 //!   [`Command::Unreadable`](crate::domain::guard::Command::Unreadable); it is
 //!   not left out. The program in a command is a name, never a path.
-//! - [`ProcessTable::locate`] does not fail either. A process that has gone, or
-//!   whose working directory cannot be read, is
-//!   [`Location::Unreadable`]; a directory in none of the given workspaces is
-//!   [`Location::Outside`]; otherwise it is the innermost of the given
-//!   workspaces that contains the directory, compared the way the workspaces
-//!   were made (canonical paths).
+//! - [`ProcessTable::locate`] does not fail either, and it reads a working
+//!   directory once: what it answers is a [`Whereabouts`], from which the
+//!   judging's [`Location`](crate::domain::guard::Location) is derived by
+//!   [`Whereabouts::location`] and nowhere else. A process that has gone, or
+//!   that another process has replaced, is [`NoPlace::Gone`]; one whose working
+//!   directory cannot be read is [`NoPlace::CwdUnreadable`]; one whose
+//!   directory was read but could not be made a path is [`NoPlace::NotResolved`].
+//!   Otherwise the answer is the resolved directory with the innermost of the
+//!   given workspaces that contains it (compared the way the workspaces were
+//!   made, canonical paths), or with none when it is in none of them.
 //! - All the methods are `async` and do not block the polling thread: an
 //!   adapter wraps its one blocking read of the process list in a thread meant
 //!   for blocking work, and reads the table afresh on each call instead of
@@ -50,7 +54,7 @@ use std::future::Future;
 use thiserror::Error;
 
 use super::SourceError;
-use crate::domain::guard::{Location, ProcessSeen};
+use crate::domain::guard::{ProcessSeen, Whereabouts};
 use crate::domain::ids::WorkspaceKey;
 use crate::domain::owner::{OwnerObservation, ProcessIdentity};
 
@@ -96,11 +100,12 @@ pub trait ProcessTable: Send + Sync {
     /// command and whose it is.
     fn list(&self) -> impl Future<Output = Result<Vec<ProcessSeen>, ListError>> + Send;
 
-    /// Where each of `processes` works: the innermost of `workspaces` that
-    /// contains its working directory. One entry per process asked about.
+    /// Where each of `processes` was found: its working directory, resolved,
+    /// and the innermost of `workspaces` that contains it, or the reason it
+    /// could not be told. One entry per process asked about.
     fn locate(
         &self,
         processes: &[ProcessIdentity],
         workspaces: &[WorkspaceKey],
-    ) -> impl Future<Output = HashMap<ProcessIdentity, Location>> + Send;
+    ) -> impl Future<Output = HashMap<ProcessIdentity, Whereabouts>> + Send;
 }

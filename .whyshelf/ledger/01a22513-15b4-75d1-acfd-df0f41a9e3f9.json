@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1795918337013,
+  "expires": null,
+  "frame": [],
+  "id": "01a22513-15b4-75d1-acfd-df0f41a9e3f9",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner approves the documents behind the guard's light patterns and places on 2026-11-29: the design passed an independent review, the step is implemented, its tests pass, and the built command was run by hand for the settings.",
+  "revision": "2afa6ea6a7036b10c0988ba6cc9aae5283280d81",
+  "seen": "sha256:a455f81eb8136db61c9223f8bf374f4dfc56253d9f2486fd780c88b485f68663",
+  "seen_address": "601bf1c171809ad91d93cc92bd891886e215bb12",
+  "subject": "01a22513-1341-7660-877f-a166a4428afa",
+  "v": 1,
+  "verb": "approve"
+}

@@ -25,8 +25,8 @@ use common::listing::{identity, mine, owned_by};
 use common::{EARLIER, Harness, START, acquire_request, secs, settings};
 use lanectl_core::app::{AcquireHolder, AcquireReport, WaitMode};
 use lanectl_core::domain::guard::{
-    ActiveMode, CommandSummary, GuardMode, ProcessOwner, ProcessSeen, Sighting, SightingEnd,
-    SightingState, StopKind, StopOutcome, Stopping, Subject,
+    ActiveMode, CommandSummary, GuardMode, Location, Place, ProcessOwner, ProcessSeen, Sighting,
+    SightingEnd, SightingState, StopKind, StopOutcome, Stopping, Subject,
 };
 use lanectl_core::domain::ids::{LeaseId, RecipeName};
 use lanectl_core::domain::owner::ProcessIdentity;
@@ -96,7 +96,13 @@ fn subject() -> Subject {
             program: "cargo".into(),
             args: vec!["build".into()],
         },
+        place: Place::NotRecorded,
     }
+}
+
+/// Where the scripted process table finds a build it was not told to place.
+fn found_outside() -> Place {
+    common::process::place_of(&Location::Outside)
 }
 
 fn planted(began: u64, state: SightingState) -> Sighting {
@@ -325,16 +331,19 @@ async fn a_stray_is_flagged_first_asked_gently_after_that_and_forced_after_the_g
                 at: at(15),
                 process: identity(STRAY),
                 recipe: RecipeName::new("cargo").unwrap(),
+                place: found_outside(),
             },
             WatchEvent::StopAsked {
                 at: at(20),
                 process: identity(STRAY),
                 kind: StopKind::Graceful,
+                place: found_outside(),
             },
             WatchEvent::StopAsked {
                 at: at(30),
                 process: identity(STRAY),
                 kind: StopKind::Forced,
+                place: found_outside(),
             },
         ]
     );
@@ -364,6 +373,7 @@ async fn a_stray_is_flagged_first_asked_gently_after_that_and_forced_after_the_g
             at: at(135),
             process: identity(STRAY),
             by: StopKind::Forced,
+            place: found_outside(),
         })
     );
     assert_eq!(h.stopper.calls().len(), 2);
@@ -394,6 +404,7 @@ async fn a_process_that_ends_in_the_grace_was_stopped_gently_and_is_not_forced()
             at: at(25),
             process: identity(STRAY),
             by: StopKind::Graceful,
+            place: found_outside(),
         })
     );
 }
@@ -511,6 +522,7 @@ async fn a_process_the_stopper_refuses_is_recorded_once_and_never_asked_again() 
             at: ended_at,
             process: identity(STRAY),
             reason: SightingEnd::ExitedItself,
+            place: found_outside(),
         })
     );
     assert_eq!(h.stopper.calls().len(), 1);

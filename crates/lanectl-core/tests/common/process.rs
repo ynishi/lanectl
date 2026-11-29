@@ -7,10 +7,40 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Poll, Waker};
 
 use lanectl_core::app::ports::{IdentifyError, ListError, ProcessTable};
-use lanectl_core::domain::guard::{Location, ProcessSeen};
+use lanectl_core::domain::guard::{Cwd, Location, NoPlace, Place, ProcessSeen, Whereabouts};
 use lanectl_core::domain::ids::WorkspaceKey;
 use lanectl_core::domain::owner::{OwnerObservation, ProcessIdentity};
 use lanectl_core::domain::time::Timestamp;
+
+/// The directory the table gives a process that a test put outside every
+/// workspace, or did not place.
+pub const OUTSIDE_CWD: &str = "/outside";
+
+/// What `locate` answers for a process a test placed at `location`: a process
+/// within a workspace works in the workspace itself, one outside works in
+/// [`OUTSIDE_CWD`], and an unreadable one has no directory.
+pub fn whereabouts_of(location: &Location) -> Whereabouts {
+    match location {
+        Location::Within(key) => Whereabouts::At {
+            cwd: Cwd::new(key.as_str()).unwrap_or_else(|_| outside()),
+            workspace: Some(key.clone()),
+        },
+        Location::Outside => Whereabouts::At {
+            cwd: outside(),
+            workspace: None,
+        },
+        Location::Unreadable => Whereabouts::Unknown(NoPlace::CwdUnreadable),
+    }
+}
+
+/// The place a record holds for a process that a test placed at `location`.
+pub fn place_of(location: &Location) -> Place {
+    Place::Recorded(whereabouts_of(location))
+}
+
+fn outside() -> Cwd {
+    Cwd::new(OUTSIDE_CWD).unwrap()
+}
 
 #[derive(Default)]
 struct GateState {
@@ -108,7 +138,9 @@ struct State {
     list_calls: usize,
     /// What runs once, when the nth call of `list` (counting from 1) is made.
     list_hooks: Vec<(usize, Box<dyn FnOnce() + Send>)>,
-    locations: HashMap<ProcessIdentity, Location>,
+    locations: HashMap<ProcessIdentity, Whereabouts>,
+    /// Processes `locate` gives no answer for, though it was asked.
+    unanswered: Vec<ProcessIdentity>,
     located: Vec<(Vec<ProcessIdentity>, Vec<WorkspaceKey>)>,
 }
 
@@ -204,7 +236,19 @@ impl ScriptedProcessTable {
     /// Where `locate` places this process. A process not set is outside every
     /// workspace.
     pub fn set_location(&self, process: ProcessIdentity, location: Location) {
-        self.state().locations.insert(process, location);
+        self.state()
+            .locations
+            .insert(process, whereabouts_of(&location));
+    }
+
+    /// Where `locate` finds this process, exactly as given.
+    pub fn set_whereabouts(&self, process: ProcessIdentity, found: Whereabouts) {
+        self.state().locations.insert(process, found);
+    }
+
+    /// Makes `locate` leave this process out of its answer.
+    pub fn leave_unlocated(&self, process: ProcessIdentity) {
+        self.state().unanswered.push(process);
     }
 
     /// What each call of `locate` was asked, in order.
@@ -269,16 +313,20 @@ impl ProcessTable for ScriptedProcessTable {
         &self,
         processes: &[ProcessIdentity],
         workspaces: &[WorkspaceKey],
-    ) -> impl Future<Output = HashMap<ProcessIdentity, Location>> + Send {
+    ) -> impl Future<Output = HashMap<ProcessIdentity, Whereabouts>> + Send {
         let mut state = self.state();
         state
             .located
             .push((processes.to_vec(), workspaces.to_vec()));
         let places: HashMap<_, _> = processes
             .iter()
+            .filter(|process| !state.unanswered.contains(process))
             .map(|process| {
                 let place = state.locations.get(process).cloned();
-                (*process, place.unwrap_or(Location::Outside))
+                (
+                    *process,
+                    place.unwrap_or_else(|| whereabouts_of(&Location::Outside)),
+                )
             })
             .collect();
         std::future::ready(places)

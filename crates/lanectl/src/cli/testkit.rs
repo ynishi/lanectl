@@ -4,7 +4,8 @@
 use lanectl::app::{DaemonStatus, GuardStatus, HealthStatus, LaneStatus, LoadStatus, StatusReport};
 use lanectl::domain::cleanup::WorkspaceGroup;
 use lanectl::domain::guard::{
-    ActiveMode, CommandSummary, GuardMode, LeaseLoad, Sighting, SightingEnd, SightingState, Subject,
+    ActiveMode, CommandSummary, Cwd, GuardMode, LeaseLoad, Place, Sighting, SightingEnd,
+    SightingState, Subject, Whereabouts,
 };
 use lanectl::domain::ids::{
     JobId, LaneName, LeaseId, OwnerName, RecipeName, ResourceClass, WorkspaceKey,
@@ -217,6 +218,10 @@ fn subject(pid: u32) -> Subject {
             program: "cargo".into(),
             args: vec!["build".into(), "--release".into()],
         },
+        place: Place::Recorded(Whereabouts::At {
+            cwd: must(Cwd::new("/opt/u/ws/crates")),
+            workspace: Some(must(WorkspaceKey::new("/opt/u/ws"))),
+        }),
     }
 }
 

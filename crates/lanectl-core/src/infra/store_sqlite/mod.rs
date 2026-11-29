@@ -63,6 +63,9 @@
 //! the events of declaring and taking back are rows of `watch_events`. The
 //! eighth migration adds indexes only, for reading the record back by time:
 //! `events` and `watch_events` by `(at, seq)`, and `jobs` by `(ended_at, id)`.
+//! The ninth migration gives `sightings` the place its process was first seen
+//! at: `cwd` and `workspace` (NULL when there is none) and `place`, the name of
+//! the domain's `Place`, which a row written before it reads as `not_recorded`.
 //! The workspaces lanectl knows are the
 //! distinct `workspace` values of `jobs`, and when each was last used is the
 //! newest time any of its jobs records.
@@ -144,6 +147,8 @@ mod history_tests;
 mod keep_tests;
 #[cfg(test)]
 mod open_tests;
+#[cfg(test)]
+mod place_tests;
 #[cfg(test)]
 mod schema_tests;
 #[cfg(test)]

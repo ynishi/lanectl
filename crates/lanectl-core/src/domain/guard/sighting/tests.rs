@@ -25,7 +25,13 @@ fn subject() -> Subject {
             program: "cargo".into(),
             args: vec!["build".into()],
         },
+        place: place(),
     }
+}
+
+/// Where the process of every cell was found when it was first seen.
+fn place() -> Place {
+    Place::NotRecorded
 }
 
 fn sighting(began: i64, state: SightingState) -> Sighting {
@@ -175,6 +181,7 @@ fn cleared_event(end: SightingEnd, now: i64) -> WatchEvent {
         at: at(now),
         process: pid(50, 10),
         reason: end,
+        place: place(),
     }
 }
 
@@ -183,6 +190,7 @@ fn stopped_event(by: StopKind, now: i64) -> WatchEvent {
         at: at(now),
         process: pid(50, 10),
         by,
+        place: place(),
     }
 }
 
@@ -450,6 +458,7 @@ fn a_suspected_stray_is_flagged_under_the_mode_when_the_confirming_time_has_pass
                     at: at(now),
                     process: pid(50, 10),
                     recipe: recipe_name("cargo"),
+                    place: place(),
                 })
             );
         }
@@ -796,11 +805,13 @@ fn every_cell_of_the_table_of_answers_does_what_it_says() {
         at: at(140),
         process: pid(50, 10),
         kind,
+        place: place(),
     };
     let denied = |kind| WatchEvent::StopDenied {
         at: at(140),
         process: pid(50, 10),
         kind,
+        place: place(),
     };
     let graceful = pending(StopKind::Graceful);
     let forced = pending(StopKind::Forced);

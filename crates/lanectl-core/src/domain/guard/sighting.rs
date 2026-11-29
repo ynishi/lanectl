@@ -113,8 +113,13 @@
 //!   the asking has got. Callers match on those and do not rebuild the
 //!   questions from [`SightingState`]; the stored form keeps its own tag for
 //!   each state ([`SightingState::name`]) and builds its conditions from them.
+//! - A sighting keeps the [`Place`] of the round that first saw its process, in
+//!   its [`Subject`], and no later round replaces it. The events a sighting
+//!   makes copy that place at the moment they are made, so an event does not
+//!   need the sighting to be looked up again to say where the process was.
 
 use super::judge::Verdict;
+use super::place::Place;
 use super::stop::{StopKind, StopOutcome};
 use crate::domain::ids::RecipeName;
 use crate::domain::owner::ProcessIdentity;
@@ -319,6 +324,9 @@ pub struct Subject {
     pub recipe: RecipeName,
     /// What it was started with.
     pub command: CommandSummary,
+    /// Where it was found when it was first seen. A later round does not
+    /// change it.
+    pub place: Place,
 }
 
 /// Where a sighting stands.
@@ -592,6 +600,11 @@ impl Sighting {
         &self.subject.command
     }
 
+    /// Where the process was found when this sighting began.
+    pub fn place(&self) -> &Place {
+        &self.subject.place
+    }
+
     /// When the process was first judged a stray in the run of readings this
     /// sighting follows. Together with the process it tells this sighting from
     /// an earlier or a later one of the same process.
@@ -650,6 +663,7 @@ impl Sighting {
             at: now,
             process: self.subject.process,
             reason: end,
+            place: self.subject.place.clone(),
         };
         (
             self.with_state(SightingState::Ended { at: now, end }),
@@ -664,6 +678,7 @@ impl Sighting {
             at: now,
             process: self.subject.process,
             by,
+            place: self.subject.place.clone(),
         };
         let end = SightingEnd::Stopped { by };
         (
@@ -773,6 +788,7 @@ impl Sighting {
                     at: now,
                     process: self.subject.process,
                     recipe: self.subject.recipe.clone(),
+                    place: self.subject.place.clone(),
                 };
                 Step {
                     next: Some(self.with_state(SightingState::Flagged {
@@ -934,6 +950,7 @@ impl Sighting {
                 at: now,
                 process,
                 kind,
+                place: self.subject.place.clone(),
             };
             (self.with_state(state), event)
         };
@@ -960,6 +977,7 @@ impl Sighting {
                     at: now,
                     process,
                     kind,
+                    place: self.subject.place.clone(),
                 };
                 // The process is still a stray that may not be asked: it is
                 // kept, and never asked again, so this is recorded once.

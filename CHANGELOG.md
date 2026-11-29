@@ -80,9 +80,52 @@ and this project adheres to
   never gives up because of time. It ends when the slot comes (or the jobs
   end), on a signal, or when no slot can come by waiting. `timing.wait_timeout`
   stays a number of seconds.
+- Light commands: a recipe's `light` list names commands that write build output
+  but need no lease (`cargo check` and `cargo clippy` by default). The guard does
+  not judge them, so they are never recorded or stopped; a cleaning still counts
+  them as a process that may write, and a sweep as a build.
+- A pattern of a recipe may say `lead` (the first word of the arguments, the
+  subcommand, is one of these) and `script` (the file name of that first word is
+  one of these), so that a script an interpreter runs can be named in the
+  settings (`node /x/vitest.mjs`). The first word skips what starts with `-` or
+  `+` and the value of each option in the recipe's `value_flags` (a list of its
+  own, one per recipe; Cargo's options that take a value are listed by
+  default).
+- `heavy_add` and `light_add` in a recipe: patterns added after the list as it
+  stands, so a build tool is added without rewriting the built-in list. A layer
+  that writes `heavy` or `light` replaces the list of the layers below it, and
+  its own adds go after it.
+- Where the guard found a build when it first saw it: `status` and `log` say the
+  workspace it was in, or its directory when it was in none of the workspaces
+  lanectl knows, or why that is not known; `--json` has `place`, `cwd` and
+  `workspace` for a build of `status` and for the events of the guard
+  (`stray_seen`, `stray_cleared`, `stop_asked`, `stop_denied`, `process_stopped`).
+  What was recorded before reads as `not_recorded`.
+- The help for a coding agent says how to see whether the guard stopped a build
+  that ended with 143 (`lanectl log --kind stop_asked --since 10m`).
 
 ### Changed
 
+- `cargo check` and `cargo clippy` are no longer judged by the guard: they are
+  light commands. A cleaning still sees the workspaces they run in as in use,
+  and a sweep as a build, as before. They no longer count in the builds shown
+  below a lease in `status`.
+- The heavy commands of Cargo are decided by the subcommand (the first word of
+  the arguments after options and their values), not by any word among them:
+  `cargo check -p test` is no longer heavy. A subcommand that follows an option
+  that takes a value which `value_flags` does not list is read in any position
+  and the command is light, so the guard does not judge it and a cleaning still
+  counts it. A cargo command that was heavy before (it had one of the words
+  anywhere, as `cargo fmt -p test` has `test`) is heavy or light now, so what a
+  cleaning sees does not shrink; a command that was not heavy before is as it
+  was.
+- Cargo's own aliases are told apart too: `b`, `t` and `r` are heavy as `build`,
+  `test` and `run` are, and `c` is light as `check` is.
+- A `cargo check` below `rust-analyzer` was left alone as a build the guard
+  does not judge, which a sweep counted whatever recipes it named. It is a light
+  command now: a sweep counts it when its recipe is among the sweep's
+  `blocked_by` or when `blocked_by` names none, and a cleaning counts it as a
+  writer, as before. A `cargo build` below `rust-analyzer` is as before.
 - `acquire` without `--wait` exits 3 instead of 2, and says `unservable` in
   JSON instead of `busy`, when no lane runs the class or every such lane is off.
   2 stays for a slot that is not free now.

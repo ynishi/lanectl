@@ -127,7 +127,8 @@ For a coding agent:
 
   Builds started without `lanectl run` are recorded by the daemon and shown by
   `lanectl status`, which also shows a disk, memory or swap that the daemon
-  watches and finds short.
+  watches and finds short. If a build ended with 143, see whether the guard
+  stopped it: `lanectl log --kind stop_asked --since 10m`.
 
   Keep a workspace whose build output must stay, so that `lanectl clean` never
   removes it, and take the word back when it need not:
@@ -1596,6 +1597,8 @@ mod tests {
             "lanectl wait",
             "lanectl history",
             "lanectl log",
+            "ended with 143",
+            "lanectl log --kind stop_asked --since 10m",
         ] {
             assert!(agent.contains(part), "{part} missing:\n{agent}");
         }

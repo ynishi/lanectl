@@ -62,7 +62,9 @@ use lanectl::domain::cleanup::{
     ArtifactRule, CleanMode, CleanTool, Kept, ScanDir, SkipReason, StopCause, Sweep, SweepResult,
     SweepRun, SweepSkip, ToolBy, ToolEnd, ToolResult, ToolRun,
 };
-use lanectl::domain::guard::{ProcessPattern, Sighting, SightingEnd, SightingState, Stopping};
+use lanectl::domain::guard::{
+    NoPlace, Place, ProcessPattern, Sighting, SightingEnd, SightingState, Stopping, Whereabouts,
+};
 use lanectl::domain::health::{Bytes, DiskReaction, GaugeView, ProbeView, Subject};
 use lanectl::domain::job::{CommandLine, JobState, SpawnFailure, Work, WorkKind};
 use lanectl::domain::lane::LaneKind;
@@ -550,12 +552,39 @@ fn command_text(sighting: &Sighting) -> String {
 
 fn sighting_text(sighting: &Sighting) -> String {
     format!(
-        "pid {} {} (recipe {}), outside since {}",
+        "pid {} {} (recipe {}), outside since {}, {}",
         sighting.process().pid(),
         command_text(sighting),
         sighting.recipe(),
         utc(sighting.began_at()),
+        place_text(sighting.place()),
     )
+}
+
+/// Where a process was found when it was first seen, in words: the workspace
+/// it was in, or its directory when it was in none, or why that is not known.
+/// Every place that shows one (`status`, `log`) words it here.
+pub fn place_text(place: &Place) -> String {
+    match place {
+        Place::Recorded(Whereabouts::At {
+            workspace: Some(key),
+            ..
+        }) => format!("in {key}"),
+        Place::Recorded(Whereabouts::At {
+            cwd,
+            workspace: None,
+        }) => format!("at {cwd}, in no workspace"),
+        Place::Recorded(Whereabouts::Unknown(NoPlace::CwdUnreadable)) => {
+            "place unknown: its working directory could not be read".to_owned()
+        }
+        Place::Recorded(Whereabouts::Unknown(NoPlace::NotResolved)) => {
+            "place unknown: its working directory could not be resolved to a path".to_owned()
+        }
+        Place::Recorded(Whereabouts::Unknown(NoPlace::Gone)) => {
+            "place unknown: it was gone before its directory was read".to_owned()
+        }
+        Place::NotRecorded => "place not recorded (seen before places were kept)".to_owned(),
+    }
 }
 
 /// Why a sighting ended, in words.
@@ -905,6 +934,12 @@ fn pattern_text(pattern: &ProcessPattern) -> String {
     }
     if !pattern.no_arg().is_empty() {
         parts.push(format!("no_arg = {}", list(pattern.no_arg())));
+    }
+    if !pattern.lead().is_empty() {
+        parts.push(format!("lead = {}", list(pattern.lead())));
+    }
+    if !pattern.script().is_empty() {
+        parts.push(format!("script = {}", list(pattern.script())));
     }
     format!("{{ {} }}", parts.join(", "))
 }

@@ -13,6 +13,7 @@
 //!   per process, unless it is, or is below, a process of the asker's own holders
 //!   (and unless it is another user's)
 //!     class Heavy, its recipe is in blocked_by (all recipes when none is named)  ──> Running
+//!     class Light, its recipe is in blocked_by (all recipes when none is named)  ──> Running
 //!     class Exempt (below a program the guard leaves alone, which has no recipe) ──> Running
 //!     class Heavy of another recipe, its exemption is unknown                    ──> Unknown
 //!     class Unreadable (its command could not be read)                           ──> Unknown
@@ -34,6 +35,12 @@
 //!   language server) is counted whatever `blocked_by` says. It has no recipe
 //!   (see [`Class::Exempt`]), so which recipe it belongs to is not known, and a
 //!   build that is not known to be harmless to the sweep is a build.
+//! - A light process (a `cargo check`) is a build for this question too: it
+//!   writes into the caches a sweep removes. It is never exempt, so its
+//!   recipe is always known and it never makes the answer
+//!   [`BuildsAnywhere::Unknown`]; it counts when its recipe is in `blocked_by`,
+//!   or when `blocked_by` is empty. This is a different question from the
+//!   one [`busy`](super::busy) answers, and the two stay two functions.
 //! - A process whose command could not be read, and a heavy process whose
 //!   exemption is not known (an ancestor's command could not be read), are
 //!   [`BuildsAnywhere::Unknown`]: not knowing is not "no build". A heavy
@@ -120,6 +127,11 @@ pub fn builds_anywhere(
                     running += 1;
                 } else if *exemption == Exemption::Unknown {
                     unknown = true;
+                }
+            }
+            Class::Light { recipe } => {
+                if blocked_by.is_empty() || blocked_by.contains(recipe) {
+                    running += 1;
                 }
             }
             Class::Exempt { .. } => running += 1,

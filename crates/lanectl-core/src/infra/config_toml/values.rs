@@ -126,14 +126,23 @@ pub(super) fn guard_mode(key: impl Into<String>, raw: &str) -> Result<GuardMode,
     })
 }
 
-/// A process pattern from its three lists.
+/// The lists a pattern is written with, as the file gives them.
+pub(super) struct PatternWords {
+    pub(super) program: Vec<String>,
+    pub(super) any_arg: Vec<String>,
+    pub(super) no_arg: Vec<String>,
+    pub(super) lead: Vec<String>,
+    pub(super) script: Vec<String>,
+}
+
+/// A process pattern from its lists.
 pub(super) fn pattern(
     key: impl Into<String>,
-    program: Vec<String>,
-    any_arg: Vec<String>,
-    no_arg: Vec<String>,
+    words: PatternWords,
 ) -> Result<ProcessPattern, ValueError> {
-    ProcessPattern::new(program, any_arg, no_arg).map_err(|error| Problem::Pattern(error).at(key))
+    ProcessPattern::new(words.program, words.any_arg, words.no_arg)
+        .and_then(|built| built.with_lead(words.lead, words.script))
+        .map_err(|error| Problem::Pattern(error).at(key))
 }
 
 /// An amount of data: a whole number of bytes, or a whole number with one of
