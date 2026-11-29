@@ -5,10 +5,10 @@
 //!        │ busy
 //!        ▼
 //!   for each process of Classified::to_locate()  (mine or of an unreadable owner, and
-//!   heavy, a daemon, left alone by the guard, or with an unreadable command):
+//!   heavy, light, a daemon, left alone by the guard, or with an unreadable command):
 //!
 //!     class                          location in the group   outside / in another   unreadable
-//!     Heavy | Daemon | Exempt        Busy                    not counted            Unknown
+//!     Heavy | Light | Daemon | Exempt Busy                   not counted            Unknown
 //!     Unreadable (command)           Unknown                 not counted            Unknown
 //!     (NotHeavy is never looked at)
 //!
@@ -23,8 +23,9 @@
 //!   process table to locate, so what is looked for and what is judged cannot
 //!   drift apart.
 //! - A process the guard leaves alone (a build below an editor's language
-//!   server, a build daemon) still counts as a writer: that it is not stopped
-//!   says nothing about whether its output may be removed.
+//!   server, a build daemon, a light command such as `cargo check`) still counts
+//!   as a writer: that it is not stopped says nothing about whether its output
+//!   may be removed.
 //! - A process whose place was not asked for, or could not be read, is
 //!   [`Unread::Location`], never "outside": not knowing is not an answer.
 //! - Processes of other users are not looked at.
@@ -125,13 +126,21 @@ pub fn busy(
                 process,
                 unread: Unread::CommandAndLocation,
             }),
-            Class::Heavy { .. } | Class::Daemon { .. } | Class::Exempt { .. } if inside => {
+            Class::Heavy { .. }
+            | Class::Light { .. }
+            | Class::Daemon { .. }
+            | Class::Exempt { .. }
+                if inside =>
+            {
                 writers.push(Writer {
                     process,
                     class: class.clone(),
                 });
             }
-            Class::Heavy { .. } | Class::Daemon { .. } | Class::Exempt { .. }
+            Class::Heavy { .. }
+            | Class::Light { .. }
+            | Class::Daemon { .. }
+            | Class::Exempt { .. }
                 if unreadable_place =>
             {
                 doubts.push(Doubt::Process {
@@ -140,6 +149,7 @@ pub fn busy(
                 });
             }
             Class::Heavy { .. }
+            | Class::Light { .. }
             | Class::Daemon { .. }
             | Class::Exempt { .. }
             | Class::Unreadable

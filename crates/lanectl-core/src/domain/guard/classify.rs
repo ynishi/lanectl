@@ -14,6 +14,10 @@
 //!       unreadable command and an owner who is mine or
 //!       unreadable                                         ──> Heavy { exemption: Unknown }
 //!     matches a heavy pattern                              ──> Heavy { exemption: NotExempt }
+//!     matches a light pattern (no exemption is asked)      ──> Light { recipe }
+//!     matches a heavy or light pattern that has a `lead`,
+//!       with the lead words read in any position
+//!       (ProcessPattern::loosened)                         ──> Light { recipe }
 //!     otherwise                                            ──> NotHeavy
 //!
 //!   Classified: the listing, the class of each process, and its tree
@@ -40,7 +44,20 @@
 //!   cannot be read, and whose owner is mine or unreadable, is a reason for
 //!   doubt, because it may be the program that exempts the process.
 //! - A heavy pattern is tried recipe by recipe in the order of the recipes'
-//!   names, and the first recipe that fits names the process.
+//!   names, and the first recipe that fits names the process. The light
+//!   patterns, and then the loosened ones, are tried the same way, and only
+//!   after every heavy pattern has been tried (R-D2).
+//! - Only a heavy command is asked about an exemption. A light one is `Light`
+//!   whatever is above it, so a command that the guard does not judge is never
+//!   hidden behind one that it would.
+//! - A command whose first word could have been mistaken (an option that takes
+//!   a value and is not in the recipe's `value_flags`) fits no pattern as
+//!   written, and is `Light` through its loosened form instead of `NotHeavy`: a
+//!   cleanup still counts it as a writer, and the guard does not judge a command
+//!   whose subcommand it could not read (R-D5b). The loosened form is tried for
+//!   every command that fits no pattern as written, not only for one where an
+//!   unlisted option comes first, so a lead word anywhere in the arguments
+//!   (`cargo new test`, `cargo watch -x build`) also makes a command `Light`.
 
 use std::collections::{HashMap, HashSet};
 
@@ -48,7 +65,7 @@ use super::pattern::ProcessPattern;
 use super::seen::{Command, ProcessSeen};
 use crate::domain::ids::RecipeName;
 use crate::domain::owner::ProcessIdentity;
-use crate::domain::recipe::Recipes;
+use crate::domain::recipe::{Recipe, Recipes};
 
 /// The longest chain of parents that is followed.
 pub const MAX_DEPTH: usize = 64;
@@ -73,6 +90,14 @@ pub enum Class {
         recipe: RecipeName,
         /// Whether it may be exempt.
         exemption: Exemption,
+    },
+    /// A command that writes build output but needs no lease: a light pattern
+    /// of a recipe, or a heavy or light pattern with a lead that is read in
+    /// any position because the first word could have been mistaken. It is
+    /// never exempt and never judged.
+    Light {
+        /// The recipe whose pattern it matches.
+        recipe: RecipeName,
     },
     /// A helper daemon of a recipe's build system.
     Daemon {
@@ -136,19 +161,25 @@ impl Classified {
         let Some((program, args)) = process.read_command() else {
             return Class::Unreadable;
         };
-        if let Some(recipe) = recipes
-            .iter()
-            .find(|recipe| recipe.daemons().iter().any(|p| p.matches(program, args)))
-        {
+        if let Some(recipe) = recipes.iter().find(|recipe| {
+            let flags = recipe.value_flags();
+            recipe
+                .daemons()
+                .iter()
+                .any(|p| p.matches_with(program, args, flags))
+        }) {
             return Class::Daemon {
                 recipe: recipe.name().clone(),
             };
         }
-        let Some(recipe) = recipes
-            .iter()
-            .find(|recipe| recipe.heavy().iter().any(|p| p.matches(program, args)))
-        else {
-            return Class::NotHeavy;
+        let Some(recipe) = recipes.iter().find(|recipe| {
+            let flags = recipe.value_flags();
+            recipe
+                .heavy()
+                .iter()
+                .any(|p| p.matches_with(program, args, flags))
+        }) else {
+            return Self::light_class(recipes, program, args);
         };
         let ancestors = self.ancestor_indices(at);
         if let Some(by) = self.exempting_ancestor(&ancestors, exempt_ancestors) {
@@ -163,6 +194,37 @@ impl Classified {
             recipe: recipe.name().clone(),
             exemption,
         }
+    }
+
+    /// The class of a command that no daemon or heavy pattern fits (R-D2,
+    /// R-D5b): a light pattern, then a heavy or light pattern with its `lead`
+    /// loosened (the lead words read in any position). A command that fits none
+    /// of them is not heavy. Neither is asked about an exemption.
+    fn light_class(recipes: &Recipes, program: &str, args: &[String]) -> Class {
+        let light = |recipe: &Recipe| Class::Light {
+            recipe: recipe.name().clone(),
+        };
+        if let Some(recipe) = recipes.iter().find(|recipe| {
+            let flags = recipe.value_flags();
+            recipe
+                .light()
+                .iter()
+                .any(|p| p.matches_with(program, args, flags))
+        }) {
+            return light(recipe);
+        }
+        recipes
+            .iter()
+            .find(|recipe| {
+                let flags = recipe.value_flags();
+                recipe
+                    .heavy()
+                    .iter()
+                    .chain(recipe.light())
+                    .filter_map(ProcessPattern::loosened)
+                    .any(|p| p.matches_with(program, args, flags))
+            })
+            .map_or(Class::NotHeavy, light)
     }
 
     /// The program name of the nearest ancestor that matches an exempt
@@ -310,6 +372,7 @@ impl Classified {
                     && matches!(
                         class,
                         Class::Heavy { .. }
+                            | Class::Light { .. }
                             | Class::Daemon { .. }
                             | Class::Exempt { .. }
                             | Class::Unreadable
@@ -384,7 +447,7 @@ mod tests {
         let classified = classify(&[
             process(10, None, "rust-analyzer", &[], ProcessOwner::Mine),
             process(11, Some(10), "sh", &[], ProcessOwner::Mine),
-            process(12, Some(11), "cargo", &["check"], ProcessOwner::Mine),
+            process(12, Some(11), "cargo", &["build"], ProcessOwner::Mine),
         ]);
         assert_eq!(
             class_of(&classified, 12),
@@ -438,7 +501,7 @@ mod tests {
     fn an_exempt_program_of_another_user_does_not_exempt() {
         let classified = classify(&[
             process(10, None, "rust-analyzer", &[], ProcessOwner::Other),
-            process(11, Some(10), "cargo", &["check"], ProcessOwner::Mine),
+            process(11, Some(10), "cargo", &["build"], ProcessOwner::Mine),
         ]);
         assert_eq!(
             class_of(&classified, 11),
@@ -451,9 +514,139 @@ mod tests {
         let classified = classify(&[
             process(10, None, "rust-analyzer", &[], ProcessOwner::Mine),
             unreadable(11, Some(10), ProcessOwner::Mine),
-            process(12, Some(11), "cargo", &["check"], ProcessOwner::Mine),
+            process(12, Some(11), "cargo", &["build"], ProcessOwner::Mine),
         ]);
         assert!(matches!(class_of(&classified, 12), Class::Exempt { .. }));
+    }
+
+    fn light(recipe: &str) -> Class {
+        Class::Light {
+            recipe: crate::domain::testkit::recipe_name(recipe),
+        }
+    }
+
+    #[test]
+    fn a_light_command_is_light_even_below_an_exempt_program_and_asks_no_exemption() {
+        let classified = classify(&[
+            process(10, None, "rust-analyzer", &[], ProcessOwner::Mine),
+            process(11, Some(10), "cargo", &["check"], ProcessOwner::Mine),
+            unreadable(12, None, ProcessOwner::Mine),
+            process(13, Some(12), "cargo", &["clippy"], ProcessOwner::Mine),
+            process(
+                14,
+                None,
+                "cargo",
+                &["check", "-p", "test"],
+                ProcessOwner::Mine,
+            ),
+        ]);
+        assert_eq!(class_of(&classified, 11), light("cargo"));
+        assert_eq!(
+            class_of(&classified, 13),
+            light("cargo"),
+            "no unknown exemption"
+        );
+        assert_eq!(class_of(&classified, 14), light("cargo"));
+    }
+
+    #[test]
+    fn the_first_word_decides_cargo_by_its_place_and_a_build_cargo_is_a_light_command() {
+        let table: [(&[&str], Class); 8] = [
+            (&["check", "-p", "test"], light("cargo")),
+            (&["clippy", "--bin", "run"], light("cargo")),
+            (&["+nightly", "test"], heavy("cargo", Exemption::NotExempt)),
+            (
+                &["--color", "always", "build"],
+                heavy("cargo", Exemption::NotExempt),
+            ),
+            (&["-C", "build", "check"], light("cargo")),
+            (&["--foo", "x", "build"], light("cargo")),
+            (&["--foo", "x", "check"], light("cargo")),
+            (&["fmt"], Class::NotHeavy),
+        ];
+        for (args, expected) in table {
+            let classified = classify(&[process(10, None, "cargo", args, ProcessOwner::Mine)]);
+            assert_eq!(class_of(&classified, 10), expected, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn a_mistaken_first_word_is_light_in_every_position_the_lead_word_is_found() {
+        let classified = classify(&[process(
+            10,
+            None,
+            "cargo",
+            &["--foo", "x", "build", "--list"],
+            ProcessOwner::Mine,
+        )]);
+        assert_eq!(class_of(&classified, 10), light("cargo"));
+        let rustc = classify(&[process(11, None, "rustc", &["build"], ProcessOwner::Mine)]);
+        assert_eq!(class_of(&rustc, 11), Class::NotHeavy, "the program stays");
+    }
+
+    #[test]
+    fn a_daemon_wins_over_light_and_heavy_wins_over_light() {
+        let both = recipes_with("both", &["java"], &["boom"], &["java"], &["boom"]);
+        let classified = classify_all(
+            &[process(11, None, "java", &["boom"], ProcessOwner::Mine)],
+            &both,
+            &[],
+        );
+        assert!(matches!(class_of(&classified, 11), Class::Daemon { .. }));
+    }
+
+    #[test]
+    fn a_script_run_by_node_is_heavy_only_when_the_recipe_names_it_and_its_value_flags_are_the_recipes()
+     {
+        let listing = [
+            process(
+                20,
+                None,
+                "node",
+                &["--require", "y", "/x/vitest.mjs"],
+                ProcessOwner::Mine,
+            ),
+            process(
+                21,
+                None,
+                "node",
+                &["/x/server.js", "test"],
+                ProcessOwner::Mine,
+            ),
+        ];
+        let by_default = classify(&listing);
+        assert_eq!(class_of(&by_default, 20), Class::NotHeavy);
+        let vitest = ProcessPattern::new(names(&["node"]), Vec::new(), Vec::new())
+            .unwrap()
+            .with_lead(Vec::new(), names(&["vitest.mjs"]))
+            .unwrap();
+        let named = Recipes::builtin().with(
+            Recipes::builtin()
+                .get(&crate::domain::testkit::recipe_name("node"))
+                .unwrap()
+                .clone()
+                .with_patterns(vec![vitest.clone()], Vec::new())
+                .with_value_flags(names(&["--require"])),
+        );
+        let classified = classify_all(&listing, &named, &exempt());
+        assert_eq!(
+            class_of(&classified, 20),
+            heavy("node", Exemption::NotExempt)
+        );
+        assert_eq!(class_of(&classified, 21), Class::NotHeavy);
+        let without_flags = Recipes::builtin().with(
+            Recipes::builtin()
+                .get(&crate::domain::testkit::recipe_name("node"))
+                .unwrap()
+                .clone()
+                .with_patterns(vec![vitest], Vec::new()),
+        );
+        let classified = classify_all(&listing, &without_flags, &exempt());
+        assert_eq!(
+            class_of(&classified, 20),
+            Class::NotHeavy,
+            "an option the recipe does not list makes its value the first word"
+        );
     }
 
     #[test]

@@ -78,7 +78,9 @@ impl LeaseLoad {
 }
 
 /// How many root build entries each lease covers by ancestry in this round.
-/// A lease that covers none is not in the map.
+/// A lease that covers none is not in the map. Only a heavy entry counts: a
+/// light command (a `cargo check`) needs no lease, so it is not an entry below
+/// one.
 pub fn lease_loads(
     classified: &Classified,
     verdicts: &HashMap<ProcessIdentity, Verdict>,

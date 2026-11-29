@@ -28,6 +28,8 @@
 //!
 //! - `seen`: a process as one listing showed it ([`ProcessSeen`]).
 //! - `pattern`: the shape of a command that a rule looks for ([`ProcessPattern`]).
+//! - `place`: where a process was found, and what a record keeps of it
+//!   ([`Whereabouts`], [`Place`]).
 //! - `classify`: what each process is, by the recipes (R-G1) ([`classify_all`]).
 //! - `judge`: which build entries no lease covers (R-G2 to R-G5), and which a
 //!   cleaning covers (R-U13) ([`judge`]).
@@ -50,7 +52,11 @@
 //!   arguments.
 //! - Each decision has one entry point. A caller matches on the value it
 //!   returns and does not rebuild the decision from the data behind it:
-//!   classification happens in [`classify_all`] and nowhere else, judging in
+//!   classification (the order the patterns are tried in included) happens in
+//!   [`classify_all`] and nowhere else, whether a command fits a pattern in
+//!   [`ProcessPattern::matches`] and its loosened form in
+//!   [`ProcessPattern::loosened`], the [`Location`] a judging reads in
+//!   [`Whereabouts::location`], judging in
 //!   [`judge`], whether a workspace may be written to in [`busy`], whether a
 //!   build runs anywhere in [`builds_anywhere`], and the
 //!   state of a sighting changes only in [`Sighting::step`],
@@ -76,6 +82,7 @@ mod judge;
 mod load;
 mod nesting;
 mod pattern;
+mod place;
 mod seen;
 mod sighting;
 mod stop;
@@ -89,7 +96,8 @@ pub use classify::{Class, Classified, Exemption, MAX_DEPTH, classify_all};
 pub use judge::{Above, Coverage, Covers, Location, NotJudged, Verdict, Why, judge};
 pub use load::{LeaseLoad, lease_loads};
 pub use nesting::{Nesting, NestingUnknown};
-pub use pattern::{InvalidPattern, ProcessPattern};
+pub use pattern::{InvalidPattern, InvalidValueFlag, ProcessPattern, check_value_flags};
+pub use place::{Cwd, InvalidCwd, MisfitColumn, NoPlace, Place, PlaceKind, Whereabouts};
 pub use seen::{Command, ProcessOwner, ProcessSeen};
 pub use sighting::{
     ActiveMode, Answered, CommandSummary, GuardMode, GuardPolicy, Observation, Sighting,

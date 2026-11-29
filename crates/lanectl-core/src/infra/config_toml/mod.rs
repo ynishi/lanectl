@@ -55,9 +55,24 @@
 //! detect = ["Cargo.toml"]  # marker file names; `*` matches any run of characters
 //! class = "build"
 //! env = { CARGO_BUILD_JOBS = "4" }
-//! # The commands that are this recipe's heavy work, and its build daemons. A
-//! # list written here replaces the whole built-in list of the recipe.
-//! heavy = [{ program = ["cargo"], any_arg = ["build", "test"], no_arg = [] }]
+//! # The commands that are this recipe's heavy work (the guard judges them and
+//! # they need a lease), its light work (they write build output and need no
+//! # lease: the guard leaves them alone, a cleaning counts them as a writer), and
+//! # its build daemons. A list written here replaces the whole built-in list of
+//! # the recipe in that layer, and `heavy_add` and `light_add` add to the list
+//! # as it stands (the built-in one, or the one a `heavy` or `light` of the
+//! # same layer wrote). A pattern is `program` (the program names), `any_arg`
+//! # (one of these must be among the arguments), `no_arg` (none may be),
+//! # `lead` (the first word of the arguments, the subcommand, must be one of
+//! # these) and `script` (the file name of that first word, for a program that
+//! # runs a script, must be one of these). The first word skips what starts
+//! # with `-` or `+`, and, for an option listed in `value_flags`, the value after
+//! # it. `value_flags` is one list for the recipe; the list of the last layer
+//! # that writes it is the one used.
+//! heavy = [{ program = ["cargo"], lead = ["build", "test"] }]
+//! light = [{ program = ["cargo"], lead = ["check", "clippy"] }]
+//! heavy_add = [{ program = ["just"], any_arg = ["build"] }]
+//! value_flags = ["-C", "--config", "--color", "-Z"]
 //! daemons = []
 //! # The directories this recipe's build writes output to, which `lanectl clean`
 //! # may remove; a list written here replaces the whole built-in list. A directory

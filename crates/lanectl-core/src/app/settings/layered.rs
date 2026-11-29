@@ -27,7 +27,7 @@ use super::{
     SettingsError, Sourced, SourcedSettings, Timing,
 };
 use crate::domain::cleanup::{ArtifactRule, CleanMeans, OutputClock};
-use crate::domain::guard::{GuardMode, ProcessPattern};
+use crate::domain::guard::{GuardMode, ProcessPattern, check_value_flags};
 use crate::domain::ids::{EnvName, LaneName, RecipeName, ResourceClass};
 use crate::domain::job::Priority;
 use crate::domain::lane::{Capacity, Lane, LaneKind};
@@ -448,7 +448,21 @@ fn merge_recipe(
         entries,
         key::recipe_heavy(name),
         base.map(|recipe| recipe.heavy().to_vec()),
-        |recipe| recipe.heavy.clone(),
+        (
+            |recipe| recipe.heavy.clone(),
+            |recipe| recipe.heavy_add.clone(),
+        ),
+        name,
+    );
+    let light = merge_patterns(
+        stack,
+        entries,
+        key::recipe_light(name),
+        base.map(|recipe| recipe.light().to_vec()),
+        (
+            |recipe| recipe.light.clone(),
+            |recipe| recipe.light_add.clone(),
+        ),
         name,
     );
     let daemons = merge_patterns(
@@ -456,8 +470,22 @@ fn merge_recipe(
         entries,
         key::recipe_daemons(name),
         base.map(|recipe| recipe.daemons().to_vec()),
-        |recipe| recipe.daemons.clone(),
+        (|recipe| recipe.daemons.clone(), |_| None),
         name,
+    );
+    let value_flags = stack.pick_opt(base.map(|recipe| recipe.value_flags().to_vec()), |p| {
+        p.recipes
+            .get(name)
+            .and_then(|recipe| recipe.value_flags.clone())
+    });
+    let value_flags_value = value_flags.value.unwrap_or_default();
+    check_value_flags(&value_flags_value)
+        .map_err(|error| invalid(key::recipe_value_flags(name), error.to_string()))?;
+    add(
+        entries,
+        key::recipe_value_flags(name),
+        ConfigValue::Patterns(value_flags_value.clone()),
+        value_flags.layer,
     );
     let clean = merge_clean(stack, base, name)?;
     add(
@@ -479,7 +507,11 @@ fn merge_recipe(
         clean.clock_layer,
     );
     let recipe = Recipe::new(name.clone(), detect_value, class_value, env);
-    Ok(recipe.with_patterns(heavy, daemons).with_clean(clean.means))
+    Ok(recipe
+        .with_value_flags(value_flags_value)
+        .with_patterns(heavy, daemons)
+        .with_light(light)
+        .with_clean(clean.means))
 }
 
 /// How a recipe's output is taken away once the layers are put together, and
@@ -576,23 +608,44 @@ fn merge_clean(
     })
 }
 
-/// One list of process patterns of a recipe: the whole list of the last layer
-/// that wrote it, or the built-in one.
+/// What a layer wrote of one list of patterns of a recipe.
+type Written = fn(&super::PartialRecipe) -> Option<Vec<ProcessPattern>>;
+
+/// One list of process patterns of a recipe, the one place the layers are put
+/// together for them. The layers are folded weakest first, starting from the
+/// built-in list: a layer that writes the list (`get`) replaces what the layers
+/// below it made, and then adds what it wrote to add (`add`). So a later
+/// layer's replacement drops an earlier layer's additions, and a layer that
+/// writes both gets its own list with its own additions after it. The layer
+/// shown for the key is the last one that wrote either.
 fn merge_patterns(
     stack: &Stack<'_>,
     entries: &mut Vec<SettingEntry>,
     key: String,
     base: Option<Vec<ProcessPattern>>,
-    get: impl Fn(&super::PartialRecipe) -> Option<Vec<ProcessPattern>>,
+    (get, add_to): (Written, Written),
     name: &RecipeName,
 ) -> Vec<ProcessPattern> {
-    let picked = stack.pick_opt(base, |p| p.recipes.get(name).and_then(&get));
-    let patterns = picked.value.unwrap_or_default();
+    let mut patterns = base.unwrap_or_default();
+    let mut layer = Layer::Default;
+    for (written_in, partial) in stack.layers() {
+        let Some(recipe) = partial.recipes.get(name) else {
+            continue;
+        };
+        if let Some(replacing) = get(recipe) {
+            patterns = replacing;
+            layer = written_in;
+        }
+        if let Some(adding) = add_to(recipe) {
+            patterns.extend(adding);
+            layer = written_in;
+        }
+    }
     add(
         entries,
         key,
         ConfigValue::Processes(patterns.clone()),
-        picked.layer,
+        layer,
     );
     patterns
 }

@@ -582,7 +582,7 @@ impl StoreTx for SqliteTx<'_> {
         }
         let sql = format!(
             "INSERT OR REPLACE INTO sightings ({}) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             sighting_row::COLUMNS
         );
         let mut statement = self.conn.prepare(&sql).map_err(query)?;
@@ -600,6 +600,9 @@ impl StoreTx for SqliteTx<'_> {
                 r.recipe,
                 r.program,
                 r.args,
+                r.cwd,
+                r.workspace,
+                r.place,
             ])
             .map_err(query)?;
         Ok(())

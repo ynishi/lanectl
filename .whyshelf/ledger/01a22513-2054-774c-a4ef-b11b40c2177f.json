@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "acdb6f2ee3c401343e937d146b2b52b54d8d7e47",
+      "hash": "sha256:4ee235dc5387a3409d83754cfe86211ff034971f93d8c6ebe7b70312fd04f404",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/guard/judge.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "ba0bdb89afc72dd951b03c8768496f926a94256a",
+      "hash": "sha256:5b08a3e46aed5f8fc808c91949a3ffe00b8fea7b00697bb246f90181f69bd70e",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/process_listing.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "771995ec7ab63ec7f417ab9e2e7498fc36d7af0d",
+      "hash": "sha256:64c09a2b6859260738c57e302a549692d859386646cb7618119ca13dc8ce5665",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_guard.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "36428cd36d2d03be31a0038b6b8d13b8fa20b6ae",
+      "hash": "sha256:5c80b3f9ce0ab9aba3bace7683e142e89fbce9c9ae8db55fc397d53ff5f1254f",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_guard.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1795918339754,
+  "expires": null,
+  "frame": [
+    {
+      "address": "3ebed4809d02947caf1ec5bcb80747f9904664f4",
+      "hash": "sha256:ba8c3cf7b1fe54189913bb8f5a0e79ec7751a80c966feb9b195b0b8036c5923c",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "7"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a2203f-20ff-7225-8574-e30df22c0d26"
+    }
+  ],
+  "id": "01a22513-2054-774c-a4ef-b11b40c2177f",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved again on 2026-11-29 after the change was checked: judge.rs gained an arm for the light class, which it does not judge; one test now runs  below the exempt program where it ran , so that it still shows the exempt case now that a check is light; process_listing.rs compares the location derived from the place, and usecase_guard.rs writes the place in its literals. The verdicts are unchanged.",
+  "revision": "2afa6ea6a7036b10c0988ba6cc9aae5283280d81",
+  "seen": "sha256:977b91a0acdb0ba41a4b2c21a1633383510bebe46ebd2753dbb864f229b77f81",
+  "seen_address": "6978dca05f992d4d9b500290c98340997bde0c75",
+  "subject": "01a2203f-20ff-7225-8574-e312a75aeee5",
+  "v": 1,
+  "verb": "approve"
+}

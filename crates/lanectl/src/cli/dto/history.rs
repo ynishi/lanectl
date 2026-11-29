@@ -27,6 +27,7 @@ use lanectl::domain::job::{CancelReason, JobEnd, JobOutcome, RunOutcome, RunSpan
 use lanectl::domain::queue::WaitKind;
 use serde::Serialize;
 
+use super::guard::PlaceDto;
 use super::report::WorkDto;
 use super::results::{ChildDto, FailureDto};
 use super::{LeaseExpiryDto, SignalDto, WaitEndDto, WaiterExpiryDto};
@@ -285,6 +286,10 @@ pub(super) enum LogLineDto {
         at_micros: i64,
         kind: &'static str,
         detail: String,
+        /// Where the process of a guard event was found (`place`, `cwd` and
+        /// `workspace`): set for the guard's events and for no other.
+        #[serde(flatten)]
+        place: Option<PlaceDto>,
     },
 }
 
@@ -301,6 +306,7 @@ impl From<&LogLine> for LogLineDto {
                 at_micros: event.at().as_micros(),
                 kind: event.kind(),
                 detail: watch_event_detail(event),
+                place: event.place().map(PlaceDto::from),
             },
         }
     }
