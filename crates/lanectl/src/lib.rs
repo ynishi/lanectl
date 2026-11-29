@@ -284,7 +284,10 @@
 //! ..`, or `not read yet` until a read of it has worked, which stays so while
 //! its reads fail: `  disk /: not read yet (cannot be read since ..)`); with
 //! the daemon not running, the header says the lines are as of its last round
-//! (unless the daemon has read nothing yet). It writes nothing.
+//! (unless the daemon has read nothing yet). After them comes a line for each
+//! reaction of an alert that waits, as the settings still write it (`  disk:
+//! command free-disk waits: a lease is active (since ..)`, `  disk: clean waits:
+//! its minimum interval is not over (since ..)`). It writes nothing.
 //!
 //! **`daemon`** runs in the foreground until it gets SIGINT, SIGTERM or SIGHUP,
 //! and then exits 0. It does not put itself in the background: it is meant to be
@@ -373,8 +376,24 @@
 //! the volume that ran short, as `clean` does below; a cleaning that is still
 //! running when the daemon is stopped is given `timing.signal_grace` too, and
 //! is then given up: the daemon ends with exit 0 and a note on stderr, and the
-//! workspace it holds is released by itself (see `clean`). The settings
-//! are described in [`infra::config_toml`].
+//! workspace it holds is released by itself (see `clean`).
+//!
+//! An `on_alert` entry may carry terms. `when = "quiet"` runs it only when no
+//! lease is active, no job waits, no cleaning holds a workspace and no build
+//! runs anywhere on the machine; a machine on which that cannot be told is not
+//! quiet. `min_interval = <seconds>` keeps it from being started again within
+//! that time of the last time it was started or tried to be, even when its
+//! program could not start. An entry that is left out for either reason is
+//! recorded once (`reaction_skipped`, with the reason) for as long as the reason
+//! stays of one kind, and again when the kind changes, when the entry runs,
+//! when a new shortage begins or when the daemon starts; `status` lists the
+//! entries that wait. An entry without terms runs at every alert, reads nothing
+//! to decide and writes no record, as it always did. `[health.env]` adds
+//! variables to the environment of every command of an alert, over the
+//! daemon's own; a `PATH` written there is also where the command's program is
+//! looked up. The tools a `{ do = "clean" }` runs do not get them: they start
+//! in the daemon's environment. The settings are described in
+//! [`infra::config_toml`].
 //!
 //! ```text
 //! lanectl daemon
@@ -834,7 +853,13 @@
 //! for the disk, its `state` (`not_read` until a read of it has worked, `ok`,
 //! `pending` for a shortage not yet reported, or `alerting`), `since_micros`
 //! for `pending` and `alerting` only, and a `probe` whose `state` is `readable`
-//! or `failing` (with `since_micros`).
+//! or `failing` (with `since_micros`). When a reaction of an alert waits,
+//! `health` also has `waiting`, one entry for each: its `resource`, what it
+//! does (`do` is `command` with its `argv`, or `clean`), the kind of reason that
+//! keeps it (`why`: `too_soon`, `leases`, `waiting`, `cleaning`,
+//! `builds_running` or `builds_unknown`) and `since_micros`; the list is left
+//! out when none waits. In `config show --json` an `on_alert` entry has `when`
+//! (`quiet`) and `min_interval` (seconds) only when it has those terms.
 //!
 //! For `run`, the JSON follows the command's own output as the last line.
 //! Times in it are microseconds since the Unix epoch, in fields ending in
@@ -1102,6 +1127,16 @@
 //!   at once), and the `daemon` command does not wait for it when it ends. A command of
 //!   `on_alert` that is still running when the daemon is killed (SIGKILL) is
 //!   not stopped by lanectl, and its output goes where the daemon's does.
+//! - A command of `on_alert` has no time limit of its own: only the stop of the
+//!   daemon ends one that does not end. A command that hangs holds the loop
+//!   that runs the reactions, so every alert that comes meanwhile is recorded as
+//!   skipped (`busy`) and its reactions are not run, whatever their terms.
+//!   `when = "quiet"` and `min_interval` do not change that.
+//! - `[health.env]` reaches the commands of `on_alert` and nothing else: not
+//!   the tools a `{ do = "clean" }` runs, which start in the daemon's own
+//!   environment, and not the recipes' commands. Whether a build runs anywhere
+//!   is read from the process table of the user the daemon runs as, so a build
+//!   of another user is not seen by `when = "quiet"`.
 //! - The guard stops no process unless `guard.mode` is `enforce`, which is not
 //!   the default. It sees only the processes of the user it runs as, and a process whose
 //!   command or start time the platform does not give is not judged. A heavy

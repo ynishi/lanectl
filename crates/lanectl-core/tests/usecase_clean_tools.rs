@@ -735,7 +735,7 @@ async fn alerting_with_a_tool() -> Harness {
     use lanectl_core::app::settings::PartialDisk;
     use lanectl_core::domain::cleanup::VolumeAnswer;
     use lanectl_core::domain::guard::GuardMode;
-    use lanectl_core::domain::health::{Bytes, DiskReaction};
+    use lanectl_core::domain::health::{Bytes, Conditioned, DiskReaction};
     const GIB: u64 = 1024 * 1024 * 1024;
     let by = node_by(tool(ToolScope::Workspace, &["{workspace}"]));
     let h = harness_with(|settings| {
@@ -748,7 +748,7 @@ async fn alerting_with_a_tool() -> Harness {
             below: Some(Bytes::new(10 * GIB)),
             recover_above: Some(Bytes::new(12 * GIB)),
             hold: Some(secs(0)),
-            on_alert: Some(vec![DiskReaction::Clean]),
+            on_alert: Some(vec![Conditioned::always(DiskReaction::Clean)]),
         });
     });
     ran_in(&h, A, 4001).await;

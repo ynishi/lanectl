@@ -2,13 +2,14 @@
 //!
 //! ```text
 //!   WatchedStatus ──> { "kind", ["path"] ──Subject──, "state", ["since_micros"] ──GaugeView──, "probe" }
+//!   WaitingReaction ──> { "resource", "do", ["argv"], "why", "since_micros" }   (listed under "waiting", only when some wait)
 //! ```
 //!
 //! Each field that only some resources have is a field of a variant, so it is
 //! present exactly when the variant has it: `path` for the disk,
 //! `since_micros` for a resource that is short.
 
-use lanectl::app::{HealthStatus, WatchedStatus};
+use lanectl::app::{HealthStatus, WaitingReaction, WatchedStatus};
 use lanectl::domain::health::{GaugeView, ProbeView, Subject};
 use serde::Serialize;
 
@@ -102,6 +103,40 @@ impl From<&WatchedStatus> for WatchedDto {
     }
 }
 
+/// A reaction of an alert that waits: the resource, what it does (`do` is
+/// `command` with its `argv`, or `clean` without one), the kind of reason that
+/// keeps it (`SkipKind`'s name) and since when.
+#[derive(Debug, Serialize)]
+struct WaitingDto {
+    resource: &'static str,
+    #[serde(rename = "do")]
+    action: &'static str,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    argv: Vec<String>,
+    why: &'static str,
+    since_micros: i64,
+}
+
+impl From<&WaitingReaction> for WaitingDto {
+    fn from(waiting: &WaitingReaction) -> Self {
+        let (action, argv) = match &waiting.command {
+            Some(line) => {
+                let mut argv = vec![line.program().to_owned()];
+                argv.extend(line.args().iter().cloned());
+                ("command", argv)
+            }
+            None => ("clean", Vec::new()),
+        };
+        Self {
+            resource: waiting.resource.name(),
+            action,
+            argv,
+            why: waiting.why.name(),
+            since_micros: waiting.since.as_micros(),
+        }
+    }
+}
+
 /// The health check's part of `status`.
 #[derive(Debug, Serialize)]
 pub(super) struct HealthDto {
@@ -109,6 +144,9 @@ pub(super) struct HealthDto {
     /// states are from its last round.
     current: bool,
     watched: Vec<WatchedDto>,
+    /// The reactions of an alert that wait; left out when none does.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    waiting: Vec<WaitingDto>,
 }
 
 impl From<&HealthStatus> for HealthDto {
@@ -116,6 +154,7 @@ impl From<&HealthStatus> for HealthDto {
         Self {
             current: health.current,
             watched: health.watched.iter().map(WatchedDto::from).collect(),
+            waiting: health.waiting.iter().map(WaitingDto::from).collect(),
         }
     }
 }

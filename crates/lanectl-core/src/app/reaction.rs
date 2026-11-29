@@ -6,7 +6,13 @@
 //!        running := true                       before any await, so the slow loop sees it
 //!        for each reaction of the order, in turn:
 //!            stop flag set? ──> record ReactionSkipped(ShuttingDown), leave the rest
-//!            Command: Runner::spawn ──┬─ Err ──> ReactionRan { NotStarted }
+//!            terms? (when = quiet, or a min_interval; none ──> no fact is read, go on)
+//!                read   the queue (Reclaim::preview, nothing written) and the reaction's record
+//!                       builds_now(no recipe, no holder) ──> Quietness::of ──> Conditioned::admit
+//!                write  the next record, and ReactionSkipped when the notice says to
+//!                Skip ──> next reaction          Run ──> go on
+//!            Command: Runner::spawn (env = the daemon's + [health.env])
+//!                                     ──┬─ Err ──> ReactionRan { NotStarted }
 //!                                     └─ child: wait ──> ReactionRan { Completed(exit) }
 //!                                       stop flag set while it runs
 //!                                          ──> pass_on(Terminate), then kill after timing.signal_grace
@@ -40,9 +46,29 @@
 //!   [`ReactionSkipped`](WatchEvent::ReactionSkipped) with
 //!   [`SkipReason::ShuttingDown`].
 //! - A command runs as the user lanectl runs as, in the directory the daemon
-//!   was started in (the runner's `.`), with the daemon's environment and no
-//!   recipe's. It comes only from the user's own settings file, never from a
-//!   repository.
+//!   was started in (the runner's `.`), with the daemon's environment and the
+//!   variables of `[health.env]` laid over it (a variable of the same name is
+//!   replaced), and no recipe's. A `PATH` written there is also the `PATH` the
+//!   program is looked up in. It comes only from the user's own settings file,
+//!   never from a repository. The variables do not reach what a `clean`
+//!   reaction runs: the tools of a cleaning are the cleanup settings' and start
+//!   in the environment of the daemon.
+//! - A reaction without terms is run without reading any fact, as it always
+//!   was. One with terms is asked of [`Conditioned::admit`] and nothing else:
+//!   this loop reads the facts it needs (the queue as `status` sees it, whether
+//!   a build runs anywhere through the one function a sweep uses, the
+//!   reaction's own record), writes what `admit` returns and does what it says.
+//!   It decides nothing about quietness, the interval or what is worth saying.
+//! - The records of reactions are written by this loop and by nothing else: the
+//!   round of the health check never reads or writes one, so no row has two
+//!   writers. The time of a start is written before the program is started, so
+//!   a program that cannot start still keeps to its interval.
+//! - A fact that cannot be read, or a record that cannot be written, leaves the
+//!   reaction unrun: not knowing is not "quiet", and a reaction that cannot keep
+//!   its interval is not run. A warning says which of the two it was, and a
+//!   `ReactionSkipped` with [`SkipReason::Unchecked`] is recorded each time (it
+//!   is not held to "said once", since the record that would remember it may be
+//!   the thing that failed). If that write fails too, only the warning is left.
 //! - A command whose end cannot be learned is killed and not recorded as run:
 //!   a [`RunOutcome`] says how a command ended, and here nothing is known.
 //! - A cleaning is run as `lanectl clean` is, with the scope of the volume that
@@ -78,13 +104,17 @@ use super::context::App;
 use super::daemon::DaemonEnd;
 use super::ports::{
     CleanTools, Cleaner, Clock, OutputClockReader, Probe, ProcessTable, Runner, RunnerError,
-    RunningChild, Store, WorkspaceFinder, WorkspaceInspector, WorkspaceLocation,
+    RunningChild, Store, StoreError, WorkspaceFinder, WorkspaceInspector, WorkspaceLocation,
 };
 use super::stop_child::Grace;
 use crate::domain::cleanup::CleanScope;
-use crate::domain::health::{GaugeKind, Reaction, ReactionOrder, SkipReason};
+use crate::domain::health::{
+    Admission, Conditioned, Episode, GaugeKind, Notice, Quietness, Reaction, ReactionKey,
+    ReactionOrder, SkipReason, When,
+};
 use crate::domain::ids::EnvName;
 use crate::domain::job::{ChildExit, CommandLine, RunOutcome, Signal};
+use crate::domain::time::Timestamp;
 use crate::domain::watch::WatchEvent;
 
 impl<S, C, I, P, R, G, W, H, L, K> App<S, C, I, P, R, G, W, H, L, K>
@@ -106,11 +136,16 @@ where
         mut orders: mpsc::Receiver<ReactionOrder>,
         running: watch::Sender<bool>,
         mut stopped: watch::Receiver<bool>,
+        daemon_started_at: Timestamp,
     ) -> DaemonEnd {
         let mut end = DaemonEnd::Finished;
         while let Some(order) = orders.recv().await {
             running.send_replace(true);
-            if self.run_order(&order, &mut stopped).await == DaemonEnd::Abandoned {
+            if self
+                .run_order(&order, daemon_started_at, &mut stopped)
+                .await
+                == DaemonEnd::Abandoned
+            {
                 end = DaemonEnd::Abandoned;
             }
             running.send_replace(false);
@@ -124,11 +159,16 @@ where
     async fn run_order(
         &self,
         order: &ReactionOrder,
+        daemon_started_at: Timestamp,
         stopped: &mut watch::Receiver<bool>,
     ) -> DaemonEnd {
         let kind = order.kind();
+        let episode = Episode {
+            short_since: order.since(),
+            daemon_started_at,
+        };
         let location = WorkspaceLocation::new(PathBuf::from("."));
-        for reaction in order.reactions() {
+        for step in order.reactions() {
             if *stopped.borrow() {
                 self.record_watch(WatchEvent::ReactionSkipped {
                     at: self.ports.clock.now(),
@@ -138,7 +178,24 @@ where
                 .await;
                 return DaemonEnd::Finished;
             }
-            match reaction {
+            if !step.terms.is_unconditional() {
+                if !self.admitted(kind, &step, &episode).await {
+                    continue;
+                }
+                // The look at the facts can take time (a process table that
+                // cannot be told is looked at again): a stop that came
+                // meanwhile is not answered by starting the reaction.
+                if *stopped.borrow() {
+                    self.record_watch(WatchEvent::ReactionSkipped {
+                        at: self.ports.clock.now(),
+                        kind,
+                        reason: SkipReason::ShuttingDown,
+                    })
+                    .await;
+                    return DaemonEnd::Finished;
+                }
+            }
+            match step.what {
                 Reaction::Command(line) => {
                     if let Some(outcome) = self.run_command(line, &location, stopped).await {
                         self.record_watch(WatchEvent::ReactionRan {
@@ -158,6 +215,96 @@ where
             }
         }
         DaemonEnd::Finished
+    }
+
+    /// Whether a reaction that has terms runs now. Reads what
+    /// [`Conditioned::admit`] needs: the queue as `status` sees it (reaped in
+    /// memory, nothing written), whether a build runs anywhere (every recipe
+    /// counts, and no holder is the asker's own, because the reactions of an
+    /// order run one at a time and none of ours is running), and the record of
+    /// this reaction. Then writes the record `admit` returns, and the event
+    /// when it says to say one, in one transaction. A fact that cannot be read
+    /// or a record that cannot be written means "no": a warning is logged.
+    async fn admitted(
+        &self,
+        kind: GaugeKind,
+        step: &Conditioned<Reaction<'_>>,
+        episode: &Episode,
+    ) -> bool {
+        let key = ReactionKey::of(kind, &step.what);
+        let read_key = key.clone();
+        let facts = async {
+            let (reclaim, stored) = self
+                .reclaimed_reading(move |tx| tx.reaction_run(&read_key))
+                .await?;
+            let queue = self
+                .ports
+                .store
+                .read(move |tx| reclaim.preview(tx).map(|(queue, _)| queue))
+                .await?;
+            Ok::<_, StoreError>((queue, stored.unwrap_or_default()))
+        };
+        let (queue, record) = match facts.await {
+            Ok(facts) => facts,
+            Err(error) => {
+                tracing::warn!(
+                    ?error,
+                    "the facts for a reaction's terms could not be read; it is not run"
+                );
+                self.record_unchecked(kind).await;
+                return false;
+            }
+        };
+        // Only a reaction that asks for a quiet machine looks at the process
+        // table: `admit` does not ask an `always` one about quietness, and the
+        // look may be made again and waited for when it cannot be told.
+        let quietness = match step.terms.when {
+            When::Quiet => Quietness::of(&queue, self.builds_now(&[], &[]).await),
+            When::Always => Quietness::Quiet,
+        };
+        let now = self.ports.clock.now();
+        let admitted = step.admit(&record, episode, now, &quietness);
+        let notice = admitted.notice;
+        let next = admitted.record;
+        if next != record || matches!(notice, Notice::Say(_)) {
+            let written = self
+                .ports
+                .store
+                .write(move |tx| {
+                    tx.put_reaction_run(&key, &next)?;
+                    if let Notice::Say(reason) = notice {
+                        tx.append_watch_event(&WatchEvent::ReactionSkipped {
+                            at: now,
+                            kind,
+                            reason,
+                        })?;
+                    }
+                    Ok(())
+                })
+                .await;
+            if let Err(error) = written {
+                tracing::warn!(
+                    ?error,
+                    "the record of a reaction could not be written; it is not run"
+                );
+                self.record_unchecked(kind).await;
+                return false;
+            }
+        }
+        admitted.admission == Admission::Run
+    }
+
+    /// Records that a reaction was not run because its terms could not be
+    /// checked ([`SkipReason::Unchecked`]). It is recorded at every time it
+    /// happens: when the record cannot be written there is nowhere to remember
+    /// that it was said. If this write fails too, it is a warning and no more.
+    async fn record_unchecked(&self, kind: GaugeKind) {
+        self.record_watch(WatchEvent::ReactionSkipped {
+            at: self.ports.clock.now(),
+            kind,
+            reason: SkipReason::Unchecked,
+        })
+        .await;
     }
 
     /// Runs a cleaning of `scope` and waits for it, unless the daemon is
@@ -227,8 +374,8 @@ where
         location: &WorkspaceLocation,
         stopped: &mut watch::Receiver<bool>,
     ) -> Option<RunOutcome> {
-        let no_env: BTreeMap<EnvName, String> = BTreeMap::new();
-        let child = match self.ports.runner.spawn(line, location, &no_env).await {
+        let env: &BTreeMap<EnvName, String> = self.settings.health().env();
+        let child = match self.ports.runner.spawn(line, location, env).await {
             Ok(child) => child,
             Err(error) => {
                 tracing::warn!(

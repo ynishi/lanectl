@@ -535,7 +535,7 @@ impl SweepRun {
 mod tests {
     use super::*;
     use crate::domain::cleanup::ScanDir;
-    use crate::domain::health::{DiskReaction, Reaction, ReactionOrder};
+    use crate::domain::health::{Conditioned, DiskReaction, Reaction, ReactionOrder};
     use crate::domain::ids::WorkspaceKey;
     use crate::domain::queue::Queue;
     use crate::domain::testkit::{at, name, pid, queue_of, recipe_name};
@@ -554,9 +554,10 @@ mod tests {
     fn disk_scope() -> CleanScope {
         let order = ReactionOrder::Disk {
             volume: VolumeName::new("/").unwrap(),
-            reactions: vec![DiskReaction::Clean],
+            since: at(0),
+            reactions: vec![Conditioned::always(DiskReaction::Clean)],
         };
-        match order.reactions().into_iter().next() {
+        match order.reactions().into_iter().next().map(|step| step.what) {
             Some(Reaction::Clean(scope)) => scope,
             other => panic!("no cleaning in the order: {other:?}"),
         }

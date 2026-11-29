@@ -190,6 +190,7 @@ mod tests {
     use super::*;
     use crate::domain::health::bytes::Bytes;
     use crate::domain::health::reading::Reading;
+    use crate::domain::health::terms::Conditioned;
     use crate::domain::job::CommandLine;
     use crate::domain::testkit::{at, secs};
 
@@ -205,7 +206,7 @@ mod tests {
             gib(6),
             secs(60),
             secs(900),
-            vec![CommandLine::new("notify", vec![])],
+            vec![Conditioned::always(CommandLine::new("notify", vec![]))],
         )
         .unwrap()
     }

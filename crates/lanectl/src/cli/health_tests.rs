@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use lanectl::app::settings::ConfigValue;
 use lanectl::app::{ConfigLine, HealthStatus, WatchedStatus};
-use lanectl::domain::health::{Bytes, DiskReaction, GaugeView, ProbeView, Subject};
+use lanectl::domain::health::{Bytes, Conditioned, DiskReaction, GaugeView, ProbeView, Subject};
 use lanectl::domain::job::CommandLine;
 use lanectl::domain::time::Timestamp;
 use serde_json::json;
@@ -54,7 +54,11 @@ fn other(subject: Subject, gauge: GaugeView, probe: ProbeView) -> WatchedStatus 
 }
 
 fn watching(current: bool, watched: Vec<WatchedStatus>) -> CliOutcome {
-    status_with(HealthStatus { current, watched })
+    status_with(HealthStatus {
+        current,
+        watched,
+        waiting: Vec::new(),
+    })
 }
 
 #[test]
@@ -258,11 +262,11 @@ fn the_health_settings_of_config_show_read_as_the_file_writes_them() {
         line("health.swap.above", ConfigValue::Size(Bytes::new(1000))),
         line(
             "health.disk.on_alert",
-            ConfigValue::Reactions(vec![DiskReaction::Command(command())]),
+            ConfigValue::Reactions(vec![Conditioned::always(DiskReaction::Command(command()))]),
         ),
         line(
             "health.memory.on_alert",
-            ConfigValue::Commands(vec![command()]),
+            ConfigValue::Commands(vec![Conditioned::always(command())]),
         ),
         line("health.swap.on_alert", ConfigValue::Commands(Vec::new())),
     ];

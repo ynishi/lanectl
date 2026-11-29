@@ -1,7 +1,8 @@
 //! A store that keeps domain values in memory, with failures a test can plant.
 //! Besides jobs, leases and events it keeps the daemon's watch events and beat,
-//! what the guard follows (sightings and the load of each lease) and what the
-//! health check follows (one record per watched resource).
+//! what the guard follows (sightings and the load of each lease), what the
+//! health check follows (one record per watched resource) and what the
+//! reactions of an alert keep (one record per reaction run under terms).
 //!
 //! A write works on a copy of the data and keeps it only when the closure
 //! returns `Ok`, as a transaction does. A failure can be planted for the nth
@@ -17,7 +18,7 @@ use lanectl_core::app::ports::{Store, StoreError, StoreTx};
 use lanectl_core::domain::cleanup::{DeclaredKeep, WorkspaceUse};
 use lanectl_core::domain::event::Event;
 use lanectl_core::domain::guard::{LeaseLoad, Sighting, SightingState, Standing};
-use lanectl_core::domain::health::{GaugeKind, GaugeRecord};
+use lanectl_core::domain::health::{GaugeKind, GaugeRecord, ReactionKey, ReactionRecord};
 use lanectl_core::domain::history::{JobFilter, LogFilter, RecordLimit};
 use lanectl_core::domain::ids::{JobId, KeepId, LeaseId, OwnerName, WorkspaceKey};
 use lanectl_core::domain::job::{Job, JobState};
@@ -38,6 +39,7 @@ struct Data {
     sightings: Vec<Sighting>,
     loads: BTreeMap<LeaseId, LeaseLoad>,
     gauges: BTreeMap<GaugeKind, GaugeRecord>,
+    reaction_runs: BTreeMap<ReactionKey, ReactionRecord>,
     cleanings: BTreeMap<WorkspaceKey, Cleaning>,
     keeps: BTreeMap<KeepId, DeclaredKeep>,
 }
@@ -419,6 +421,28 @@ impl StoreTx for Tx {
         Ok(())
     }
 
+    fn reaction_run(&self, key: &ReactionKey) -> Result<Option<ReactionRecord>, StoreError> {
+        Ok(self.data.reaction_runs.get(key).copied())
+    }
+
+    fn reaction_runs(&self) -> Result<Vec<(ReactionKey, ReactionRecord)>, StoreError> {
+        Ok(self
+            .data
+            .reaction_runs
+            .iter()
+            .map(|(key, record)| (key.clone(), *record))
+            .collect())
+    }
+
+    fn put_reaction_run(
+        &mut self,
+        key: &ReactionKey,
+        record: &ReactionRecord,
+    ) -> Result<(), StoreError> {
+        self.data.reaction_runs.insert(key.clone(), *record);
+        Ok(())
+    }
+
     fn keeps(&self) -> Result<Vec<DeclaredKeep>, StoreError> {
         Ok(self.data.keeps_in_order())
     }
@@ -490,6 +514,23 @@ impl MemoryStore {
     /// What is kept of each watched resource, in the order of the kinds.
     pub fn gauge_states(&self) -> Vec<GaugeRecord> {
         self.state().data.gauges.values().cloned().collect()
+    }
+
+    /// What is kept of each reaction that ran under terms, in the order of
+    /// their names.
+    pub fn reaction_runs(&self) -> Vec<(ReactionKey, ReactionRecord)> {
+        self.state()
+            .data
+            .reaction_runs
+            .iter()
+            .map(|(key, record)| (key.clone(), *record))
+            .collect()
+    }
+
+    /// Plants the record of a reaction, as the daemon of an earlier run would
+    /// have left it.
+    pub fn plant_reaction_run(&self, key: ReactionKey, record: ReactionRecord) {
+        self.state().data.reaction_runs.insert(key, record);
     }
 
     /// Plants a record of a watched resource, as the daemon of an earlier run

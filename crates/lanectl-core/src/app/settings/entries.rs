@@ -20,7 +20,7 @@
 //!   `guard.stop_grace`, `guard.exempt_ancestors`, `cleanup.mode`, `cleanup.idle_after`,
 //!   `cleanup.max_hold`, `cleanup.keep`, `cleanup.roots`, `cleanup.work_budget`,
 //!   `cleanup.targets`, `cleanup.sweep_budget`, `cleanup.sweeps`,
-//!   `health.repeat_after` and, for each resource with
+//!   `health.repeat_after`, `health.env.<VARIABLE>` and, for each resource with
 //!   a rule, `health.<disk|memory|swap>.<field>` (see [`key`](super::key)).
 
 use std::path::PathBuf;
@@ -28,7 +28,7 @@ use std::path::PathBuf;
 use super::Layer;
 use crate::domain::cleanup::{ArtifactRule, CleanMode, CleanTool, OutputClock, Sweep, TargetRule};
 use crate::domain::guard::{GuardMode, ProcessPattern};
-use crate::domain::health::{Bytes, DiskReaction};
+use crate::domain::health::{Bytes, Conditioned, DiskReaction};
 use crate::domain::ids::ResourceClass;
 use crate::domain::job::{CommandLine, Priority};
 use crate::domain::lane::{Capacity, LaneKind};
@@ -62,9 +62,9 @@ pub enum ConfigValue {
     /// Absolute paths, in the order written.
     Paths(Vec<PathBuf>),
     /// Commands an alert of memory or swap runs, in order.
-    Commands(Vec<CommandLine>),
+    Commands(Vec<Conditioned<CommandLine>>),
     /// What an alert of the disk does, in order.
-    Reactions(Vec<DiskReaction>),
+    Reactions(Vec<Conditioned<DiskReaction>>),
     /// How far a cleaning may go.
     CleanMode(CleanMode),
     /// The directories a recipe's build writes output to.

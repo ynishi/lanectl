@@ -91,13 +91,22 @@
 //! [health]
 //! repeat_after = 900       # seconds; a shortage that goes on is reported again this often
 //!
+//! # Variables the commands of every alert get, laid over the environment of the daemon.
+//! [health.env]
+//! LANG = "en_US.UTF-8"
+//! PATH = "/opt/tools/bin:/usr/bin:/bin"   # also where the program of a command is looked up
+//!
 //! # A resource is watched only when its table is written; by default none is.
 //! [health.disk]
 //! path = "/"               # required, absolute: the volume that holds it is watched
 //! below = "10GiB"          # short when the free space is below this
 //! recover_above = "12GiB"  # recovered when it is above this (at least `below`)
 //! hold = 60                # seconds it must stay short before it is reported; 0 reports at once
-//! on_alert = [{ do = "command", argv = ["notify-send", "disk is low"] }, { do = "clean" }]
+//! on_alert = [
+//!   { do = "command", argv = ["notify-send", "disk is low"] },
+//!   { do = "command", argv = ["/opt/tools/bin/free-disk"], when = "quiet", min_interval = 3600 },
+//!   { do = "clean", when = "quiet" },
+//! ]
 //!
 //! [cleanup]                # build output removed from workspaces lanectl has run jobs in, and from work trees under the roots
 //! mode = "dry_run"         # off | dry_run | on; with the default nothing is removed
@@ -145,6 +154,27 @@
 //! depends on `cleanup.mode`, which removes nothing unless it is `on`. Leaving
 //! `on_alert` out records the alert and does nothing else. A rule is written in
 //! the file only: it has structure, so no variable sets it.
+//!
+//! An `on_alert` entry may say under which terms it runs. `when` is `"always"`
+//! (the default) or `"quiet"`: a `quiet` entry runs only when no lease is
+//! active, no job waits, no cleaning holds a workspace and no build runs
+//! anywhere on the machine (a machine on which that cannot be told is not
+//! quiet). `min_interval` is a number of seconds, longer than zero: the entry is
+//! not started again within that time of the last time it was started or tried
+//! to be, even when its program could not start. An entry that is left out of an
+//! alert for either reason is recorded once (`reaction_skipped`) for as long as
+//! the reason stays of the same kind. An entry with neither runs at every alert
+//! as it always did. Two entries with terms in one list that do the same (the
+//! same `argv`, or two `clean`) are refused naming the second, because each
+//! entry with terms keeps its record under what it does; entries without terms
+//! keep none, and the same one may be written twice.
+//!
+//! `[health.env]` names variables for the commands of every alert: they are laid
+//! over the environment of the daemon, a name already there is replaced, and the
+//! names are the ones a recipe's `env` accepts. A `PATH` written there is also
+//! the `PATH` the program of a command is looked up in. The variables reach the
+//! commands only: the tools a `{ do = "clean" }` runs are the ones of the
+//! cleanup settings and start in the environment of the daemon.
 //!
 //! `cleanup.mode` is the upper limit of what a cleaning may do: `off` does
 //! nothing, `dry_run` (the default) says what would be removed, `on` removes it;

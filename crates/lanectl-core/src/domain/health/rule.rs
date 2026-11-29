@@ -5,9 +5,9 @@
 //!   Limits { enter, leave }      short when past `enter`, recovered when past `leave`
 //!                                (the same side as `enter` is short, `leave` is further out)
 //!   Terms  { limits, hold, repeat_after }
-//!   GaugeRule::Disk   { terms, reactions: Vec<DiskReaction> }
-//!   GaugeRule::Memory { terms, commands:  Vec<CommandLine>  }
-//!   GaugeRule::Swap   { terms, commands:  Vec<CommandLine>  }
+//!   GaugeRule::Disk   { terms, reactions: Vec<Conditioned<DiskReaction>> }
+//!   GaugeRule::Memory { terms, commands:  Vec<Conditioned<CommandLine>>  }
+//!   GaugeRule::Swap   { terms, commands:  Vec<Conditioned<CommandLine>>  }
 //!
 //!   disk, memory      enter = 10 GiB   leave = 12 GiB      short below 10, recovered above 12
 //!   swap              enter =  8 GiB   leave =  6 GiB      short above  8, recovered below  6
@@ -37,8 +37,9 @@ use super::bytes::Bytes;
 use super::kind::{Direction, GaugeKind};
 use super::order::{DiskReaction, ReactionOrder};
 use super::reading::Reading;
+use super::terms::{Conditioned, ReactionKey};
 use crate::domain::job::CommandLine;
-use crate::domain::time::Span;
+use crate::domain::time::{Span, Timestamp};
 
 /// Why two limits were refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
@@ -180,22 +181,22 @@ pub enum GaugeRule {
     Disk {
         /// The limits and times.
         terms: Terms,
-        /// What to do at each alert, in order.
-        reactions: Vec<DiskReaction>,
+        /// What to do at each alert, in order, under which terms.
+        reactions: Vec<Conditioned<DiskReaction>>,
     },
     /// A rule for the memory available to programs.
     Memory {
         /// The limits and times.
         terms: Terms,
-        /// The commands to run at each alert, in order.
-        commands: Vec<CommandLine>,
+        /// The commands to run at each alert, in order, under which terms.
+        commands: Vec<Conditioned<CommandLine>>,
     },
     /// A rule for the swap in use.
     Swap {
         /// The limits and times.
         terms: Terms,
-        /// The commands to run at each alert, in order.
-        commands: Vec<CommandLine>,
+        /// The commands to run at each alert, in order, under which terms.
+        commands: Vec<Conditioned<CommandLine>>,
     },
 }
 
@@ -211,7 +212,7 @@ impl GaugeRule {
         leave: Bytes,
         hold: Span,
         repeat_after: Span,
-        reactions: Vec<DiskReaction>,
+        reactions: Vec<Conditioned<DiskReaction>>,
     ) -> Result<Self, InvalidLimits> {
         Ok(Self::Disk {
             terms: Terms::new(GaugeKind::DiskFree, enter, leave, hold, repeat_after)?,
@@ -230,7 +231,7 @@ impl GaugeRule {
         leave: Bytes,
         hold: Span,
         repeat_after: Span,
-        commands: Vec<CommandLine>,
+        commands: Vec<Conditioned<CommandLine>>,
     ) -> Result<Self, InvalidLimits> {
         Ok(Self::Memory {
             terms: Terms::new(GaugeKind::MemoryAvailable, enter, leave, hold, repeat_after)?,
@@ -249,7 +250,7 @@ impl GaugeRule {
         leave: Bytes,
         hold: Span,
         repeat_after: Span,
-        commands: Vec<CommandLine>,
+        commands: Vec<Conditioned<CommandLine>>,
     ) -> Result<Self, InvalidLimits> {
         Ok(Self::Swap {
             terms: Terms::new(GaugeKind::SwapUsed, enter, leave, hold, repeat_after)?,
@@ -275,15 +276,46 @@ impl GaugeRule {
         }
     }
 
-    /// The order an alert about `reading` turns into: `None` when the rule says
-    /// to do nothing, or when `reading` is not of the rule's kind.
-    pub(super) fn order_for(&self, reading: &Reading) -> Option<ReactionOrder> {
+    /// Every reaction the rule carries that has terms, in order, with its name
+    /// and the command it runs (`None` for a cleaning). This is how a record
+    /// found in the store is matched to what is written now. A reaction without
+    /// terms is left out: it keeps no record, so a row left from when it had
+    /// terms is not about it any more.
+    pub fn named_reactions(&self) -> Vec<(ReactionKey, Option<&CommandLine>)> {
+        let kind = self.kind();
+        match self {
+            Self::Disk { reactions, .. } => reactions
+                .iter()
+                .filter(|step| !step.terms.is_unconditional())
+                .map(|step| {
+                    (
+                        ReactionKey::of(kind, &step.what),
+                        match &step.what {
+                            DiskReaction::Command(line) => Some(line),
+                            DiskReaction::Clean => None,
+                        },
+                    )
+                })
+                .collect(),
+            Self::Memory { commands, .. } | Self::Swap { commands, .. } => commands
+                .iter()
+                .filter(|step| !step.terms.is_unconditional())
+                .map(|step| (ReactionKey::of(kind, &step.what), Some(&step.what)))
+                .collect(),
+        }
+    }
+
+    /// The order an alert about `reading` turns into, for a shortage that
+    /// began at `since`: `None` when the rule says to do nothing, or when
+    /// `reading` is not of the rule's kind.
+    pub(super) fn order_for(&self, reading: &Reading, since: Timestamp) -> Option<ReactionOrder> {
         match (self, reading) {
             (Self::Disk { reactions, .. }, Reading::DiskFree { volume, .. })
                 if !reactions.is_empty() =>
             {
                 Some(ReactionOrder::Disk {
                     volume: volume.clone(),
+                    since,
                     reactions: reactions.clone(),
                 })
             }
@@ -293,6 +325,7 @@ impl GaugeRule {
             {
                 Some(ReactionOrder::Other {
                     kind: self.kind(),
+                    since,
                     commands: commands.clone(),
                 })
             }
@@ -409,30 +442,40 @@ mod tests {
             volume: volume.clone(),
             free: gib(1),
         };
+        let began = Timestamp::from_micros(5_000_000);
         let silent = GaugeRule::disk(gib(10), gib(12), span, span, vec![]).unwrap();
-        assert_eq!(silent.order_for(&disk_reading), None);
+        assert_eq!(silent.order_for(&disk_reading, began), None);
         let acting = GaugeRule::disk(
             gib(10),
             gib(12),
             span,
             span,
-            vec![DiskReaction::Command(line.clone())],
+            vec![Conditioned::always(DiskReaction::Command(line.clone()))],
         )
         .unwrap();
         assert_eq!(
-            acting.order_for(&disk_reading),
+            acting.order_for(&disk_reading, began),
             Some(ReactionOrder::Disk {
                 volume,
-                reactions: vec![DiskReaction::Command(line.clone())]
+                since: began,
+                reactions: vec![Conditioned::always(DiskReaction::Command(line.clone()))]
             })
         );
-        assert_eq!(acting.order_for(&Reading::SwapUsed(gib(1))), None);
-        let memory = GaugeRule::memory(gib(2), gib(3), span, span, vec![line.clone()]).unwrap();
+        assert_eq!(acting.order_for(&Reading::SwapUsed(gib(1)), began), None);
+        let memory = GaugeRule::memory(
+            gib(2),
+            gib(3),
+            span,
+            span,
+            vec![Conditioned::always(line.clone())],
+        )
+        .unwrap();
         assert_eq!(
-            memory.order_for(&Reading::MemoryAvailable(gib(1))),
+            memory.order_for(&Reading::MemoryAvailable(gib(1)), began),
             Some(ReactionOrder::Other {
                 kind: GaugeKind::MemoryAvailable,
-                commands: vec![line]
+                since: began,
+                commands: vec![Conditioned::always(line)]
             })
         );
     }

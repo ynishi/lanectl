@@ -123,6 +123,7 @@ mod keep_row;
 mod lease_row;
 mod load_row;
 mod open_lock;
+mod reaction_row;
 mod sighting_row;
 mod thread;
 mod tx;
@@ -144,6 +145,8 @@ mod history_tests;
 mod keep_tests;
 #[cfg(test)]
 mod open_tests;
+#[cfg(test)]
+mod reaction_tests;
 #[cfg(test)]
 mod schema_tests;
 #[cfg(test)]

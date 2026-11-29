@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use super::timing::PartialTiming;
 use crate::domain::cleanup::{ArtifactRule, CleanMode, OutputClock, ToolScope};
 use crate::domain::guard::{GuardMode, ProcessPattern};
-use crate::domain::health::{Bytes, DiskReaction};
+use crate::domain::health::{Bytes, Conditioned, DiskReaction};
 use crate::domain::ids::{EnvName, LaneName, RecipeName, ResourceClass, SweepName};
 use crate::domain::job::{CommandLine, Priority};
 use crate::domain::lane::LaneKind;
@@ -158,8 +158,8 @@ pub struct PartialDisk {
     pub recover_above: Option<Bytes>,
     /// How long the disk must be short before it is reported.
     pub hold: Option<Span>,
-    /// What an alert does. Replaced as a whole.
-    pub on_alert: Option<Vec<DiskReaction>>,
+    /// What an alert does, under which terms. Replaced as a whole.
+    pub on_alert: Option<Vec<Conditioned<DiskReaction>>>,
 }
 
 /// What one layer wrote about the memory rule.
@@ -171,8 +171,8 @@ pub struct PartialMemory {
     pub recover_above: Option<Bytes>,
     /// How long memory must be short before it is reported.
     pub hold: Option<Span>,
-    /// The commands an alert runs. Replaced as a whole.
-    pub on_alert: Option<Vec<CommandLine>>,
+    /// The commands an alert runs, under which terms. Replaced as a whole.
+    pub on_alert: Option<Vec<Conditioned<CommandLine>>>,
 }
 
 /// What one layer wrote about the swap rule.
@@ -184,8 +184,8 @@ pub struct PartialSwap {
     pub recover_below: Option<Bytes>,
     /// How long swap must be short before it is reported.
     pub hold: Option<Span>,
-    /// The commands an alert runs. Replaced as a whole.
-    pub on_alert: Option<Vec<CommandLine>>,
+    /// The commands an alert runs, under which terms. Replaced as a whole.
+    pub on_alert: Option<Vec<Conditioned<CommandLine>>>,
 }
 
 /// What one layer wrote about the health check. A rule's table is `None`
@@ -195,6 +195,9 @@ pub struct PartialSwap {
 pub struct PartialHealth {
     /// How long a shortage that goes on is reported again.
     pub repeat_after: Option<Span>,
+    /// Variables the commands of an alert get besides the daemon's own
+    /// environment (`[health.env]`).
+    pub env: BTreeMap<EnvName, String>,
     /// The disk rule.
     pub disk: Option<PartialDisk>,
     /// The memory rule.

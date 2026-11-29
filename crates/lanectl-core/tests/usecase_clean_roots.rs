@@ -31,7 +31,9 @@ use lanectl_core::domain::cleanup::{
     Removed, SkipReason, VolumeAnswer,
 };
 use lanectl_core::domain::guard::{Command, Location, ProcessOwner, ProcessSeen};
-use lanectl_core::domain::health::{Bytes, DiskReaction, Reaction, ReactionOrder, VolumeName};
+use lanectl_core::domain::health::{
+    Bytes, Conditioned, DiskReaction, Reaction, ReactionOrder, VolumeName,
+};
 use lanectl_core::domain::ids::{OwnerName, RecipeName, WorkspaceKey};
 use lanectl_core::domain::owner::ProcessIdentity;
 use lanectl_core::domain::time::Timestamp;
@@ -79,9 +81,10 @@ fn everywhere(dry_run: bool) -> CleanRequest {
 fn volume_scope() -> CleanScope {
     let order = ReactionOrder::Disk {
         volume: VolumeName::new("/").unwrap(),
-        reactions: vec![DiskReaction::Clean],
+        since: Timestamp::from_micros(0),
+        reactions: vec![Conditioned::always(DiskReaction::Clean)],
     };
-    match order.reactions().into_iter().next() {
+    match order.reactions().into_iter().next().map(|step| step.what) {
         Some(Reaction::Clean(scope)) => scope,
         other => panic!("no cleaning in the order: {other:?}"),
     }

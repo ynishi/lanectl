@@ -20,7 +20,7 @@ use lanectl_core::app::settings::{
     PartialTiming, SettingsError, Watch,
 };
 use lanectl_core::app::{Settings, SourcedSettings, config_show};
-use lanectl_core::domain::health::{Bytes, DiskReaction, GaugeKind, GaugeRule};
+use lanectl_core::domain::health::{Bytes, Conditioned, DiskReaction, GaugeKind, GaugeRule};
 use lanectl_core::domain::job::CommandLine;
 use lanectl_core::domain::time::Span;
 use lanectl_core::infra::{ConfigFile, ConfigReadError, Environment, Locations, read_layers};
@@ -221,13 +221,16 @@ fn what_the_alert_does_is_empty_unless_written_and_is_replaced_as_a_whole() {
 
     let file = health(|h| {
         h.swap = Some(PartialSwap {
-            on_alert: Some(vec![command("a", &[]), command("b", &[])]),
+            on_alert: Some(vec![
+                Conditioned::always(command("a", &[])),
+                Conditioned::always(command("b", &[])),
+            ]),
             ..swap()
         });
     });
     let env = health(|h| {
         h.swap = Some(PartialSwap {
-            on_alert: Some(vec![command("c", &["--now"])]),
+            on_alert: Some(vec![Conditioned::always(command("c", &["--now"]))]),
             ..PartialSwap::default()
         });
     });
@@ -235,7 +238,10 @@ fn what_the_alert_does_is_empty_unless_written_and_is_replaced_as_a_whole() {
     let GaugeRule::Swap { commands, .. } = sourced.settings().health().swap().unwrap() else {
         panic!("a swap rule was expected");
     };
-    assert_eq!(commands, &vec![command("c", &["--now"])]);
+    assert_eq!(
+        commands,
+        &vec![Conditioned::always(command("c", &["--now"]))]
+    );
     assert_eq!(sourced.layer_of("health.swap.on_alert"), Some(Layer::Env));
     assert_eq!(
         sourced.layer_of("health.swap.above"),
@@ -249,8 +255,8 @@ fn the_disk_alert_can_run_a_command_and_it_is_kept_in_order() {
     let sourced = from_file(health(|h| {
         h.disk = Some(PartialDisk {
             on_alert: Some(vec![
-                DiskReaction::Command(command("first", &[])),
-                DiskReaction::Command(command("second", &["x"])),
+                Conditioned::always(DiskReaction::Command(command("first", &[]))),
+                Conditioned::always(DiskReaction::Command(command("second", &["x"]))),
             ]),
             ..disk()
         });
@@ -264,8 +270,8 @@ fn the_disk_alert_can_run_a_command_and_it_is_kept_in_order() {
     assert_eq!(
         reactions,
         &vec![
-            DiskReaction::Command(command("first", &[])),
-            DiskReaction::Command(command("second", &["x"])),
+            Conditioned::always(DiskReaction::Command(command("first", &[]))),
+            Conditioned::always(DiskReaction::Command(command("second", &["x"]))),
         ]
     );
 }
@@ -425,7 +431,10 @@ fn a_bad_value_that_a_later_layer_overrides_is_no_error() {
 fn config_show_lists_each_key_of_a_rule_with_its_value_and_layer() {
     let sourced = from_file(health(|h| {
         h.disk = Some(PartialDisk {
-            on_alert: Some(vec![DiskReaction::Command(command("notify", &["low"]))]),
+            on_alert: Some(vec![Conditioned::always(DiskReaction::Command(command(
+                "notify",
+                &["low"],
+            )))]),
             ..disk()
         });
         h.swap = Some(swap());
@@ -451,7 +460,10 @@ fn config_show_lists_each_key_of_a_rule_with_its_value_and_layer() {
     assert_eq!(find("health.disk.below").layer, Some(Layer::File));
     assert_eq!(
         find("health.disk.on_alert").value,
-        ConfigValue::Reactions(vec![DiskReaction::Command(command("notify", &["low"]))])
+        ConfigValue::Reactions(vec![Conditioned::always(DiskReaction::Command(command(
+            "notify",
+            &["low"]
+        )))])
     );
     assert_eq!(find("health.swap.above").value, ConfigValue::Size(gib(8)));
     assert_eq!(
@@ -546,8 +558,11 @@ hold = 0
             recover_above: Some(gib(12)),
             hold: Some(Span::from_secs(30)),
             on_alert: Some(vec![
-                DiskReaction::Command(command("notify-send", &["disk is low"])),
-                DiskReaction::Command(command("true", &[])),
+                Conditioned::always(DiskReaction::Command(command(
+                    "notify-send",
+                    &["disk is low"]
+                ))),
+                Conditioned::always(DiskReaction::Command(command("true", &[]))),
             ]),
         })
     );
@@ -557,7 +572,7 @@ hold = 0
             below: Some(Bytes::new(512 * 1024 * 1024)),
             recover_above: Some(gib(1)),
             hold: None,
-            on_alert: Some(vec![command("vm_stat", &[])]),
+            on_alert: Some(vec![Conditioned::always(command("vm_stat", &[]))]),
         })
     );
     assert_eq!(

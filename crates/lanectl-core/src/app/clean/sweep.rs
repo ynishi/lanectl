@@ -10,8 +10,9 @@
 //!             Ask(Hold(p))    one transaction: reclaim, KnownSet::of(the uses read there, the run's
 //!                             discovery), Queue::hold_all, put_cleaning       (mode On)
 //!                             the same on the preview queue, nothing stored    (a dry run)   ─> facts.hold
-//!             Ask(Builds)     list ─> classify_all ─> builds_anywhere(blocked_by, own holders);
-//!                             looked at again while Unknown (`settle`)                       ─> facts.builds
+//!             Ask(Builds)     builds_now(blocked_by, own holders): list ─> classify_all ─>
+//!                             builds_anywhere, looked at again while Unknown (`settle`); the same
+//!                             function the reactions of an alert ask with neither       ─> facts.builds
 //!             Skip(why)       ──> SweepResult::Skipped(why)
 //!             Run             ──> budget from the hold, asked once more before the start
 //!                                  a dry run: WouldRun
@@ -45,7 +46,6 @@ use crate::domain::cleanup::{
     Fact, Holder, KnownSet, PlaceDir, Standing, Sweep, SweepAsk, SweepFacts, SweepResult, SweepRun,
     SweepSkip, SweepStep, WorkBudget,
 };
-use crate::domain::guard::{BuildsAnywhere, builds_anywhere};
 use crate::domain::ids::WorkspaceKey;
 use crate::domain::owner::ProcessIdentity;
 use crate::domain::queue::{AllHold, Cleaning};
@@ -90,7 +90,9 @@ where
                     held_at = taken;
                 }
                 SweepStep::Ask(SweepAsk::Builds) => {
-                    let builds = self.builds_now(sweep, &facts.own_holders()).await;
+                    let builds = self
+                        .builds_now(sweep.blocked_by(), &facts.own_holders())
+                        .await;
                     facts.builds = Fact::Known(builds);
                 }
                 SweepStep::Skip(why) => break SweepResult::Skipped(why),
@@ -121,27 +123,6 @@ where
             Ok((hold, holds))
         })
         .await
-    }
-
-    /// Whether a build runs anywhere, by one listing of the process table,
-    /// looked at again while it cannot be told (the same bounded look as a
-    /// workspace's, [`settle`](Self::settle)).
-    async fn builds_now(&self, sweep: &Sweep, own: &[ProcessIdentity]) -> BuildsAnywhere {
-        let first = self.builds_look(sweep, own).await;
-        self.settle(first, BuildsAnywhere::is_unknown, move || {
-            self.builds_look(sweep, own)
-        })
-        .await
-    }
-
-    /// One look: the listing, classified, asked whether a build of a recipe the
-    /// sweep waits for runs anywhere. A table that cannot be listed is not
-    /// known, and so is not "no build".
-    async fn builds_look(&self, sweep: &Sweep, own: &[ProcessIdentity]) -> BuildsAnywhere {
-        match self.classified().await {
-            Some(classified) => builds_anywhere(&classified, sweep.blocked_by(), own),
-            None => BuildsAnywhere::unlisted(),
-        }
     }
 
     /// What a sweep that was decided to run comes to: the budget (counted from

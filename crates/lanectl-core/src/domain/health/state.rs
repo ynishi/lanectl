@@ -152,7 +152,7 @@ impl GaugeState {
                 reading: reading.clone(),
                 repeat,
             }),
-            order: rule.order_for(reading),
+            order: rule.order_for(reading, since),
         }
     }
 }
@@ -164,6 +164,7 @@ mod tests {
     use crate::domain::health::kind::GaugeKind;
     use crate::domain::health::order::DiskReaction;
     use crate::domain::health::reading::VolumeName;
+    use crate::domain::health::terms::Conditioned;
     use crate::domain::job::CommandLine;
     use crate::domain::testkit::{at, secs};
 
@@ -192,7 +193,7 @@ mod tests {
             gib(12),
             secs(60),
             secs(900),
-            vec![DiskReaction::Command(command())],
+            vec![Conditioned::always(DiskReaction::Command(command()))],
         )
         .unwrap()
     }
@@ -209,7 +210,8 @@ mod tests {
     fn order() -> ReactionOrder {
         ReactionOrder::Disk {
             volume: VolumeName::new("/").unwrap(),
-            reactions: vec![DiskReaction::Command(command())],
+            since: at(100),
+            reactions: vec![Conditioned::always(DiskReaction::Command(command()))],
         }
     }
 
@@ -381,7 +383,14 @@ mod tests {
     }
 
     fn memory() -> GaugeRule {
-        GaugeRule::memory(gib(2), gib(3), secs(60), secs(900), vec![command()]).unwrap()
+        GaugeRule::memory(
+            gib(2),
+            gib(3),
+            secs(60),
+            secs(900),
+            vec![Conditioned::always(command())],
+        )
+        .unwrap()
     }
 
     #[test]
@@ -395,7 +404,8 @@ mod tests {
             alerted.order,
             Some(ReactionOrder::Other {
                 kind: GaugeKind::MemoryAvailable,
-                commands: vec![command()]
+                since: at(0),
+                commands: vec![Conditioned::always(command())]
             })
         );
         let enough = Reading::MemoryAvailable(gib(4));
@@ -408,7 +418,14 @@ mod tests {
     }
 
     fn swap() -> GaugeRule {
-        GaugeRule::swap(gib(8), gib(6), secs(60), secs(900), vec![command()]).unwrap()
+        GaugeRule::swap(
+            gib(8),
+            gib(6),
+            secs(60),
+            secs(900),
+            vec![Conditioned::always(command())],
+        )
+        .unwrap()
     }
 
     #[test]
@@ -427,7 +444,8 @@ mod tests {
             alerted.order,
             Some(ReactionOrder::Other {
                 kind: GaugeKind::SwapUsed,
-                commands: vec![command()]
+                since: at(0),
+                commands: vec![Conditioned::always(command())]
             })
         );
         let between = alerted.next.assess(&used(7), at(70), &swap());

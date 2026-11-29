@@ -374,6 +374,17 @@ pub fn health_table(kind: GaugeKind) -> String {
     format!("health.{}", kind.name())
 }
 
+/// The key of one environment variable of the commands of an alert.
+pub fn health_env(variable: impl Display) -> String {
+    format!("health.env.{variable}")
+}
+
+/// The key of one entry of the `on_alert` list of a resource, by its position,
+/// such as `health.disk.on_alert[1]`.
+pub fn health_reaction(kind: GaugeKind, index: usize) -> String {
+    format!("{}[{index}]", health_rule(kind, RuleField::OnAlert))
+}
+
 /// The key of one field of a resource's rule, such as `health.swap.above`.
 pub fn health_rule(kind: GaugeKind, field: RuleField) -> String {
     format!("{}.{}", health_table(kind), field.name(kind))

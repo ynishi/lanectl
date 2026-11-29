@@ -240,7 +240,9 @@ use crate::domain::cleanup::{
     ScanDir, Selection, Standing, Step, StopCause, SweepRun, ToolResult, ToolRun, ToolStep,
     VolumeFinding, WorkBudget, WorkspaceGroup, WorkspaceMeans, WorkspaceUse, means_for, plan,
 };
-use crate::domain::guard::{Busy, Classified, Location, ProcessSeen, busy};
+use crate::domain::guard::{
+    BuildsAnywhere, Busy, Classified, Location, ProcessSeen, builds_anywhere, busy,
+};
 use crate::domain::health::Bytes;
 use crate::domain::ids::RecipeName;
 use crate::domain::ids::{OwnerName, WorkspaceKey};
@@ -813,6 +815,39 @@ where
             self.look(known).await.busy_in(group)
         })
         .await
+    }
+
+    /// Whether a build runs anywhere on the machine, by one listing of the
+    /// process table, looked at again while it cannot be told
+    /// ([`settle`](Self::settle)). The recipes in `blocked_by` are the ones
+    /// whose heavy processes count (all recipes when it is empty), and what is
+    /// or is below a process of `own` is not counted. It is the one way the
+    /// use cases ask the question: a sweep asks it with its own recipes and the
+    /// holders of its holds, and the reactions of an alert with neither.
+    pub(super) async fn builds_now(
+        &self,
+        blocked_by: &[RecipeName],
+        own: &[ProcessIdentity],
+    ) -> BuildsAnywhere {
+        let first = self.builds_look(blocked_by, own).await;
+        self.settle(first, BuildsAnywhere::is_unknown, move || {
+            self.builds_look(blocked_by, own)
+        })
+        .await
+    }
+
+    /// One look: the listing, classified, asked whether a build of a recipe in
+    /// `blocked_by` runs anywhere. A table that cannot be listed is not known,
+    /// and so is not "no build".
+    async fn builds_look(
+        &self,
+        blocked_by: &[RecipeName],
+        own: &[ProcessIdentity],
+    ) -> BuildsAnywhere {
+        match self.classified().await {
+            Some(classified) => builds_anywhere(&classified, blocked_by, own),
+            None => BuildsAnywhere::unlisted(),
+        }
     }
 
     /// The one place a look that could not tell is made again: up to

@@ -24,6 +24,18 @@ and this project adheres to
 - The health check: a rule for the free space of a disk, the available memory
   or the swap in use alerts once after a holding time, repeats at an interval,
   recovers once, and can run commands or a cleaning when it alerts.
+- Terms for the reactions of an alert: an `on_alert` entry may carry `when =
+  "quiet"` (run only when no lease is active, no job waits, no cleaning holds a
+  workspace and no build runs anywhere; not knowing counts as not quiet) and
+  `min_interval` in seconds (not started again within that time, even after a
+  start that failed). An entry left out for either reason is recorded once for
+  as long as the reason stays of one kind (`reaction_skipped` has the new
+  reasons `too_soon` and `not_quiet`), and `status` lists the entries that
+  wait. Two entries with terms in one list that do the same are refused; entries
+  without terms may repeat, as before. A reaction whose terms could not be
+  checked is not run and is recorded as `unchecked`.
+- `[health.env]`: variables for the commands of every alert, laid over the
+  daemon's environment; a `PATH` there is also where the program is looked up.
 - `lanectl clean`: removes the build output of workspaces nobody uses, holding
   each workspace in the queue while it works. It only lists what it would
   remove until `cleanup.mode = "on"`.
