@@ -50,7 +50,7 @@ use crate::domain::cleanup::{PlaceDir, Standing, StopCause, ToolEnd, ToolStep, W
 use crate::domain::ids::WorkspaceKey;
 use crate::domain::job::{CommandLine, Signal};
 
-impl<S, C, I, P, R, G, W, H, L, K> App<S, C, I, P, R, G, W, H, L, K>
+impl<S, C, I, P, R, G, W, H, L, K, T> App<S, C, I, P, R, G, W, H, L, K, T>
 where
     C: Clock,
     L: CleanTools,

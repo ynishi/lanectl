@@ -51,16 +51,16 @@ use super::kind::GaugeKind;
 /// What is wrong with a name that is made of ASCII letters, digits, `-` and
 /// `_`. It names no kind: the type that asked says what the name is of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum NameFault {
+pub(in crate::domain) enum NameFault {
     /// The text was empty.
     Empty,
     /// The first character that is not allowed.
     BadChar(char),
 }
 
-/// The one check of the name of a disk or a group: not empty, and ASCII
-/// letters, digits, `-` and `_` only.
-fn check_name(raw: &str) -> Result<(), NameFault> {
+/// The one check of the name of a disk, a group or a worktree project: not
+/// empty, and ASCII letters, digits, `-` and `_` only.
+pub(in crate::domain) fn check_name(raw: &str) -> Result<(), NameFault> {
     if raw.is_empty() {
         return Err(NameFault::Empty);
     }

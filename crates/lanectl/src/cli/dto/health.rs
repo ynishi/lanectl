@@ -169,7 +169,7 @@ impl From<&WaitingReaction> for WaitingDto {
                 argv.extend(line.args().iter().cloned());
                 argv
             }
-            ReactionWhat::Clean => Vec::new(),
+            ReactionWhat::Clean | ReactionWhat::Worktrees(_) => Vec::new(),
         };
         Self {
             resource: waiting.alarm.name(),

@@ -127,7 +127,7 @@ use super::error::DaemonError;
 use super::own::Own;
 use super::ports::{
     CleanTools, Cleaner, Clock, OutputClockReader, Probe, ProcessStopper, ProcessTable, Runner,
-    Signals, Store, StoreError, WorkspaceFinder, WorkspaceInspector,
+    Signals, Store, StoreError, WorkspaceFinder, WorkspaceInspector, Worktrees,
 };
 use super::reclaim::Scope;
 use crate::domain::health::{Notice, ReactionOrder, RoundOrders, ScheduleRounds, SkipReason};
@@ -152,7 +152,7 @@ pub enum DaemonEnd {
     Abandoned,
 }
 
-impl<S, C, I, P, R, G, W, H, L, K> App<S, C, I, P, R, G, W, H, L, K>
+impl<S, C, I, P, R, G, W, H, L, K, T> App<S, C, I, P, R, G, W, H, L, K, T>
 where
     S: Store,
     C: Clock,
@@ -163,6 +163,7 @@ where
     H: Probe,
     L: Cleaner + OutputClockReader + CleanTools,
     K: ProcessStopper,
+    T: Worktrees,
 {
     /// Runs the daemon until the first signal: records that it started, frees
     /// the slots of holders that are gone once at the start and then at every

@@ -126,6 +126,7 @@ pub(crate) mod restore;
 pub mod time;
 pub mod watch;
 pub mod watched;
+pub mod worktree;
 
 pub use restore::RestoreError;
 

@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1795967814998,
+  "expires": null,
+  "frame": [],
+  "id": "01a22806-0dee-7373-98d7-3e2caca4e12e",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner approves the documents behind the removal of unused git worktrees on 2026-11-30: the design passed an independent review, was amended from measurements on the machine and reviewed again, the step is implemented, its tests pass, and the built command was run by hand on a repository made for it.",
+  "revision": "1394b40334e154122ad4bc32f7d5700a9c147f76",
+  "seen": "sha256:4c8ecfcd46406770bc2850406bc7ae94cf99d51c4510139a82aa359838d2254a",
+  "seen_address": "8b148610aeedb12868a023e91d8a820619710df9",
+  "subject": "01a22806-0cee-7789-bb7d-0d54e8a31a34",
+  "v": 1,
+  "verb": "approve"
+}

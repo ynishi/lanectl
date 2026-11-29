@@ -19,6 +19,7 @@
 //!            ──> Cleaner              the build output of a workspace: where it is, look, measure, remove
 //!            ──> CleanTools           starts the program a user named to remove build output (the same field as the Cleaner)
 //!            ──> WorkspaceFinder      the work trees under the directories the user named
+//!            ──> Worktrees            the git worktrees of a project: list, facts, remove (never forced)
 //!            ──> OutputClockReader    when the build output of a workspace was last written
 //!            ──> ServiceManager       registers the daemon with launchd or systemd, as a plan that can be printed
 //!            ··> later                traits for stages that come after the first
@@ -62,6 +63,7 @@ mod signals;
 mod stopper;
 mod store;
 mod workspace;
+mod worktrees;
 
 pub use clean_tools::CleanTools;
 pub use cleaner::{Cleaner, CleanerError};
@@ -85,6 +87,7 @@ pub use signals::Signals;
 pub use stopper::{ProcessStopper, StopError};
 pub use store::{Store, StoreError, StoreTx};
 pub use workspace::{Located, WorkspaceError, WorkspaceInspector, WorkspaceLocation};
+pub use worktrees::{Listing, RemoveError, Worktrees, WorktreesError};
 
 /// The cause an adapter keeps inside a port's error.
 ///

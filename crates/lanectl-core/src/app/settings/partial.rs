@@ -27,6 +27,7 @@ use crate::domain::ids::{EnvName, LaneName, RecipeName, ResourceClass, SweepName
 use crate::domain::job::{CommandLine, Priority};
 use crate::domain::lane::LaneKind;
 use crate::domain::time::Span;
+use crate::domain::worktree::{BranchName, ProjectName};
 
 /// What one layer wrote about one lane.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -313,6 +314,38 @@ pub struct PartialHealth {
     pub processes: BTreeMap<GroupName, PartialProcesses>,
 }
 
+/// What one layer wrote about one project (`[worktrees.projects.<name>]`). A
+/// field the layer did not write is `None`; whether the repo is there and
+/// absolute and whether the terms mean something are
+/// [`Settings::layered`](super::Settings::layered)'s checks.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PartialProject {
+    /// The repository, as written.
+    pub repo: Option<PathBuf>,
+    /// How far a run goes.
+    pub mode: Option<CleanMode>,
+    /// How long a worktree is left alone after it was made.
+    pub grace: Option<Span>,
+    /// Whether every commit must be on a remote.
+    pub pushed: Option<bool>,
+    /// Whether HEAD must be in the main branch.
+    pub merged: Option<bool>,
+    /// How long a worktree must have gone untouched.
+    pub idle: Option<Span>,
+    /// The branch `merged` compares with.
+    pub main_branch: Option<BranchName>,
+}
+
+/// What one layer wrote about the removal of worktrees. Written in a settings
+/// file only.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PartialWorktrees {
+    /// The git program, as written.
+    pub git: Option<PathBuf>,
+    /// The projects, by name.
+    pub projects: BTreeMap<ProjectName, PartialProject>,
+}
+
 /// What one layer wrote.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PartialSettings {
@@ -332,4 +365,6 @@ pub struct PartialSettings {
     pub health: PartialHealth,
     /// The cleanup.
     pub cleanup: PartialCleanup,
+    /// The removal of worktrees.
+    pub trees: PartialWorktrees,
 }

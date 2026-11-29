@@ -18,6 +18,7 @@ use super::signals::ScriptedSignals;
 use super::stopper::ScriptedStopper;
 use super::store::MemoryStore;
 use super::workspace::ScriptedWorkspaces;
+use super::worktrees::ScriptedWorktrees;
 
 /// The app a test runs, over the fakes.
 pub type TestApp = App<
@@ -31,6 +32,7 @@ pub type TestApp = App<
     ScriptedProbe,
     ScriptedCleaner,
     ScriptedStopper,
+    ScriptedWorktrees,
 >;
 
 /// When the fake clock starts.
@@ -95,6 +97,8 @@ pub struct Harness {
     pub cleaner: ScriptedCleaner,
     /// The stopper of this process.
     pub stopper: ScriptedStopper,
+    /// The worktrees port, shared with every process of the test.
+    pub trees: ScriptedWorktrees,
     settings: Settings,
 }
 
@@ -113,6 +117,7 @@ impl Harness {
             FixedIds::default(),
             ScriptedWorkspaces::default(),
             ScriptedCleaner::with_clock(clock),
+            ScriptedWorktrees::default(),
             100,
             settings,
         )
@@ -134,17 +139,23 @@ impl Harness {
             self.ids.clone(),
             self.workspaces.clone(),
             self.cleaner.clone(),
+            self.trees.clone(),
             pid,
             settings,
         )
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one fake of each port that is shared between processes, and the process itself"
+    )]
     fn build(
         store: MemoryStore,
         clock: ManualClock,
         ids: FixedIds,
         workspaces: ScriptedWorkspaces,
         cleaner: ScriptedCleaner,
+        worktrees: ScriptedWorktrees,
         pid: u32,
         settings: Settings,
     ) -> Self {
@@ -166,6 +177,7 @@ impl Harness {
             probe: probe.clone(),
             cleaner: cleaner.clone(),
             stopper: stopper.clone(),
+            trees: worktrees.clone(),
         };
         Self {
             app: App::new(ports, settings.clone()),
@@ -179,6 +191,7 @@ impl Harness {
             probe,
             cleaner,
             stopper,
+            trees: worktrees,
             settings,
         }
     }

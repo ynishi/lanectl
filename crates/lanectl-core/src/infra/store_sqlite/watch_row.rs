@@ -20,7 +20,7 @@
 //! | `reaction_ran` | whose order (the resource, or the schedule), the command and how it ended |
 //! | `reaction_skipped` | whose order and why (the name of [`SkipLabel`]: `busy`, `shutting_down`, `unchecked`, `too_soon` with `again_at`, or `not_quiet` with `busy`, the kind of reason, and its `count` when it has one) |
 //! | `reaction_abandoned` | whose order |
-//! | `reaction_timed_out` | whose order, and what was stopped (`do`: `command` with its `program` and `args`, or `clean`) |
+//! | `reaction_timed_out` | whose order, and what was stopped (`do`: `command` with its `program` and `args`, `clean`, or `worktrees` with its `project` when it was for one) |
 //! | `artifacts_purged` | the workspace, each directory removed with its recipe, its place (a path below the workspace, left out for the workspace itself) and bytes, and whether it was a dry run |
 //! | `artifact_kept` | the workspace and what was left alone: the workspace and why, a refused hold and why, one directory (with its place) and why, or one directory that failed; never a workspace kept for the mode being off, for a recent use, for a keep, for no clue to its use or for another volume, and never a directory kept for a boundary (a reason that has no tag is refused when it is written) |
 //! | `clean_tool_ran` | the workspace, the place the tool was run for (left out for the workspace itself), the program, and how it ended (`exited` with its code, `signaled`, `stopped` with its cause `budget` or `cancelled`, `not_started`, `end_unknown`); a dry run starts no tool and has no row. A cleaning cut short is an `artifact_kept` of kind `stopped` with the same cause names |
@@ -28,6 +28,7 @@
 //! | `sweep_skipped` | the sweep and why it did not run: the kind of reason (`SweepSkipKind`'s name), with what it carries (the `in_use` tag, the number of builds that run, or the `cause` of a stop); never a mode that is off (a reason that is not recorded is refused when it is written) |
 //! | `workspace_kept` | the place, who asked (`by`) and when it ends (`until`, empty when it does not) |
 //! | `workspace_unkept` | the place and whose declaration was taken back (`by`) |
+//! | `worktree_removed` | the project, the path git showed and the branch it had (left out when none) |
 //!
 //! Whose order a reaction event answers is one of two fields, never both and
 //! never neither: `resource` for a watched resource (as it always was), or
@@ -397,6 +398,21 @@ struct TimedOutDetail {
     program: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     args: Vec<String>,
+    /// The project a removal of worktrees was for; left out when it was for
+    /// every project, and for every other reaction, so their text is what it
+    /// was before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project: Option<String>,
+}
+
+/// What a `worktree_removed` row says.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorktreeRemovedDetail {
+    project: String,
+    path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    branch: Option<String>,
 }
 
 /// What a `reaction_skipped` row says.
@@ -1079,8 +1095,22 @@ impl WatchRow {
                         .command()
                         .map(|line| line.args().to_vec())
                         .unwrap_or_default(),
+                    project: what.project().map(|project| project.as_str().to_owned()),
                 };
                 ("reaction_timed_out", Some(to_json(&detail, "detail")?))
+            }
+            WatchEvent::WorktreeRemoved {
+                project,
+                path,
+                branch,
+                ..
+            } => {
+                let detail = WorktreeRemovedDetail {
+                    project: project.as_str().to_owned(),
+                    path: path.clone(),
+                    branch: branch.as_ref().map(|branch| branch.as_str().to_owned()),
+                };
+                ("worktree_removed", Some(to_json(&detail, "detail")?))
             }
             WatchEvent::ArtifactsPurged {
                 workspace,
@@ -1165,7 +1195,7 @@ pub(super) mod read {
         AbandonedDetail, AlertDetail, ClearedDetail, KeepDetail, KeptDetail, OriginDto, PlaceDto,
         ProbeDetail, PurgedDetail, RanDetail, RecoveredDetail, SeenDetail, SkippedDetail,
         StopDetail, StoppedDetail, SweepRanDetail, SweepSkippedDetail, TimedOutDetail,
-        ToolRanDetail, UnkeepDetail,
+        ToolRanDetail, UnkeepDetail, WorktreeRemovedDetail,
     };
     use crate::domain::cleanup::{ArtifactDir, KeepPath, PlaceDir, Removed, ToolProgram};
     use crate::domain::guard::{SightingEnd, StopKind};
@@ -1176,6 +1206,16 @@ pub(super) mod read {
     use crate::domain::job::CommandLine;
     use crate::domain::owner::ProcessIdentity;
     use crate::domain::watch::WatchEvent;
+    use crate::domain::worktree::{BranchName, ProjectName};
+
+    /// A stored project name; a text that is not one is a row that does not
+    /// have the shape of its kind.
+    fn project_of(raw: String) -> Result<ProjectName, RowError> {
+        ProjectName::new(raw.clone()).map_err(|_| RowError::Shape {
+            column: "detail",
+            state: raw,
+        })
+    }
 
     /// The event a stored row of one of the daemon's own kinds holds.
     pub(in crate::infra::store_sqlite) fn event(
@@ -1387,6 +1427,7 @@ pub(super) mod read {
                 let command = stopped
                     .program
                     .map(|program| CommandLine::new(program, stopped.args));
+                let project = stopped.project.map(project_of).transpose()?;
                 Ok(WatchEvent::ReactionTimedOut {
                     at: when,
                     owner: owner_of(
@@ -1394,12 +1435,28 @@ pub(super) mod read {
                         stopped.level.as_deref(),
                         stopped.schedule.as_deref(),
                     )?,
-                    what: ReactionWhat::from_stored(&stopped.action, command).ok_or_else(|| {
-                        RowError::Shape {
+                    what: ReactionWhat::from_stored_with(&stopped.action, command, project)
+                        .ok_or_else(|| RowError::Shape {
                             column: "detail",
                             state: stopped.action.clone(),
-                        }
-                    })?,
+                        })?,
+                })
+            }
+            "worktree_removed" => {
+                let removed: WorktreeRemovedDetail = from_json(document()?, "detail")?;
+                Ok(WatchEvent::WorktreeRemoved {
+                    at: when,
+                    project: project_of(removed.project)?,
+                    path: removed.path,
+                    branch: removed
+                        .branch
+                        .map(|raw| {
+                            BranchName::new(raw.clone()).map_err(|_| RowError::Shape {
+                                column: "detail",
+                                state: raw,
+                            })
+                        })
+                        .transpose()?,
                 })
             }
             "artifacts_purged" => {

@@ -97,6 +97,8 @@ pub enum ConfigValue {
     Sweeps(Vec<Sweep>),
     /// Whether the time of a recipe's output directories shows a build.
     OutputClock(OutputClock),
+    /// A switch, such as the `pushed` of a project of worktrees.
+    Bool(bool),
 }
 
 /// One effective setting with the layer it came from.

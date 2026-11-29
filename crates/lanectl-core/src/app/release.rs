@@ -24,7 +24,9 @@ use crate::domain::ids::LeaseId;
 use crate::domain::lease::Lease;
 use crate::domain::queue::ReleaseDecision;
 
-impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K> App<S, C, I, P, R, G, W, H, L, K> {
+impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
+    App<S, C, I, P, R, G, W, H, L, K, T>
+{
     /// Gives a manual lease back, saying `result` about the work if given.
     ///
     /// # Errors

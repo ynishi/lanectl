@@ -23,7 +23,9 @@ use crate::domain::ids::LeaseId;
 use crate::domain::lease::Lease;
 use crate::domain::queue::HeartbeatDecision;
 
-impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K> App<S, C, I, P, R, G, W, H, L, K> {
+impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
+    App<S, C, I, P, R, G, W, H, L, K, T>
+{
     /// Records that the holder of `lease` is still alive.
     ///
     /// # Errors

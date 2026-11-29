@@ -61,6 +61,10 @@
 //!              looked at too; then each sweep (a program for what belongs
 //!              to no workspace) that nothing stops: no build anywhere,
 //!              every known workspace held                                 ──> CleanReport
+//!   remove_worktrees  remove the git worktrees of the projects in the settings
+//!              that are no longer used, holding each while it is removed (or
+//!              say what would be removed); a worktree that holds another work
+//!              tree, has a change, a process, a keep or a lease is left alone ──> WorktreeReport
 //!   keep       say that the build output of a place stays, until a time or
 //!              until it is taken back                                       ──> Declaration
 //!   unkeep     take back the owner's own word, and say which keeps still
@@ -116,6 +120,7 @@ mod health;
 mod health_status;
 mod heartbeat;
 mod history;
+mod hold;
 mod keep;
 mod nested;
 mod own;
@@ -135,6 +140,7 @@ mod status;
 mod stop_child;
 mod waiting;
 mod watch;
+mod worktrees;
 
 pub use acquire::{AcquireHolder, AcquireRequest, WaitMode};
 pub use clean::{CleanEnd, CleanReport, CleanRequest, WorkspaceReport};
@@ -145,6 +151,7 @@ pub use daemon::DaemonEnd;
 pub use error::{
     AcquireError, CleanError, DaemonError, GuardError, HealthError, HeartbeatError, HistoryError,
     KeepError, LogError, ReleaseError, RunError, StatusError, UnkeepError, WatchError,
+    WorktreeError,
 };
 pub use guard::KEPT_CLEARED_SIGHTINGS;
 pub use health_status::{
@@ -165,3 +172,6 @@ pub use status::{
     StatusReport, WaitingEntry,
 };
 pub use watch::{WatchReport, WatchRequest};
+pub use worktrees::{
+    ProjectOutcome, ProjectReport, WorktreeEntry, WorktreeReport, WorktreeRequest, WorktreeVerdict,
+};

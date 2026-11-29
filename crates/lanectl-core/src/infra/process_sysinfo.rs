@@ -75,8 +75,11 @@
 //! process table `sysinfo` supports, or the blocking task failed. `locate`
 //! never fails: it answers `Unreadable` for what it could not read.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
+use std::time::Duration;
+
+use super::process_zombies::zombie_pids;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -102,6 +105,9 @@ pub struct SysinfoProcesses {
     warned: AtomicBool,
     /// Whether a read of the table with memory is still on its thread.
     reading_memory: Arc<AtomicBool>,
+    /// How long the question "which processes are zombies" may take; five
+    /// seconds unless set.
+    zombie_limit: Option<Duration>,
 }
 
 impl SysinfoProcesses {
@@ -109,7 +115,22 @@ impl SysinfoProcesses {
     pub fn new() -> Self {
         Self::default()
     }
+
+    /// The same table, asking the operating system which processes are
+    /// zombies for `limit` at most (`timing.probe_timeout`).
+    #[must_use]
+    pub fn with_zombie_limit(mut self, limit: crate::domain::time::Span) -> Self {
+        self.zombie_limit = Some(Duration::from_micros(limit.as_micros()));
+        self
+    }
+
+    fn limit(&self) -> Duration {
+        self.zombie_limit.unwrap_or(DEFAULT_ZOMBIE_LIMIT)
+    }
 }
+
+/// How long the zombie question may take when no limit was set.
+const DEFAULT_ZOMBIE_LIMIT: Duration = Duration::from_secs(5);
 
 /// What one read found for one pid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -205,10 +226,31 @@ fn program_name(first: &OsStr, fallback: &OsStr) -> String {
 }
 
 /// Whose process it is, by comparing its user with the user lanectl runs as.
-fn owner_of(process: &Process, me: Option<&Uid>) -> ProcessOwner {
-    match (process.user_id(), me) {
-        (Some(user), Some(me)) if user == me => ProcessOwner::Mine,
-        (Some(_), Some(_)) => ProcessOwner::Other,
+///
+/// The one place ownership is decided, from the real and the effective user
+/// of the process against lanectl's own ([`owner_by`]).
+fn owner_of(process: &Process, me: (Option<&Uid>, Option<&Uid>)) -> ProcessOwner {
+    owner_by((process.user_id(), process.effective_user_id()), me)
+}
+
+/// Four cases, from (real, effective) of the process against those of lanectl:
+/// both the same is `Mine`; the real user the same and the effective another is
+/// `Elevated`; a real user that differs is `Other`; any of the four unreadable
+/// is `Unreadable`.
+fn owner_by<T: PartialEq>(
+    process: (Option<&T>, Option<&T>),
+    me: (Option<&T>, Option<&T>),
+) -> ProcessOwner {
+    match (process, me) {
+        ((Some(real), Some(effective)), (Some(my_real), Some(my_effective))) => {
+            if real != my_real {
+                ProcessOwner::Other
+            } else if effective == my_effective {
+                ProcessOwner::Mine
+            } else {
+                ProcessOwner::Elevated
+            }
+        }
         _ => ProcessOwner::Unreadable,
     }
 }
@@ -242,7 +284,14 @@ enum Memory {
 ///
 /// A zombie runs nothing and is left out. So is a process with no start time:
 /// without one it cannot be told from a later process that has its id.
-fn collect_table(memory: Memory) -> Result<Vec<(ProcessSeen, u64)>, sysinfo::Error> {
+///
+/// `zombies` are the pids the operating system says are zombies, asked by the
+/// caller (`None` when that could not be told: then none is taken for one).
+/// The library's own status is not enough: it has none for a zombie.
+fn collect_table(
+    memory: Memory,
+    zombies: Option<&HashSet<u32>>,
+) -> Result<Vec<(ProcessSeen, u64)>, sysinfo::Error> {
     let mut system = System::new()?;
     let base = ProcessRefreshKind::nothing()
         .with_cmd(UpdateKind::Always)
@@ -253,11 +302,21 @@ fn collect_table(memory: Memory) -> Result<Vec<(ProcessSeen, u64)>, sysinfo::Err
         Memory::Read => base.with_memory(),
     };
     system.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
-    let me = system
-        .process(Pid::from_u32(std::process::id()))
-        .and_then(|process| process.user_id());
+    let itself = system.process(Pid::from_u32(std::process::id()));
+    let me = (
+        itself.and_then(Process::user_id),
+        itself.and_then(Process::effective_user_id),
+    );
     let mut listed = Vec::new();
     for (pid, process) in system.processes() {
+        // A pid the system names a zombie is left out only when its command
+        // could not be read either: a live process that was given a recycled
+        // pid has a command and stays listed.
+        if zombies.is_some_and(|zombies| zombies.contains(&pid.as_u32()))
+            && command_of(process) == Command::Unreadable
+        {
+            continue;
+        }
         let Seen::Running(started_at) = seen(&system, pid.as_u32()) else {
             continue;
         };
@@ -276,8 +335,9 @@ fn collect_table(memory: Memory) -> Result<Vec<(ProcessSeen, u64)>, sysinfo::Err
 }
 
 /// Every process of a fresh table. Blocks.
-fn list_table() -> Result<Vec<ProcessSeen>, sysinfo::Error> {
-    Ok(collect_table(Memory::Skip)?
+fn list_table(limit: Duration) -> Result<Vec<ProcessSeen>, sysinfo::Error> {
+    let zombies = zombie_pids(limit);
+    Ok(collect_table(Memory::Skip, zombies.as_ref())?
         .into_iter()
         .map(|(process, _)| process)
         .collect())
@@ -287,8 +347,9 @@ fn list_table() -> Result<Vec<ProcessSeen>, sysinfo::Error> {
 ///
 /// `sysinfo` reports 0 for a process whose memory it cannot read, and a
 /// process that is alive holds some memory, so a 0 is "could not read".
-fn usage_table() -> Result<Vec<ProcessUsage>, sysinfo::Error> {
-    Ok(collect_table(Memory::Read)?
+fn usage_table(limit: Duration) -> Result<Vec<ProcessUsage>, sysinfo::Error> {
+    let zombies = zombie_pids(limit);
+    Ok(collect_table(Memory::Read, zombies.as_ref())?
         .into_iter()
         .map(|(seen, memory)| ProcessUsage {
             seen,
@@ -302,8 +363,8 @@ fn usage_table() -> Result<Vec<ProcessUsage>, sysinfo::Error> {
 }
 
 /// Lists the table on the blocking pool.
-async fn list_all() -> Result<Vec<ProcessSeen>, ListError> {
-    match tokio::task::spawn_blocking(list_table).await {
+async fn list_all(limit: Duration) -> Result<Vec<ProcessSeen>, ListError> {
+    match tokio::task::spawn_blocking(move || list_table(limit)).await {
         Ok(Ok(processes)) => Ok(processes),
         Ok(Err(error)) => Err(ListError::Unreadable(Box::new(error))),
         Err(error) => Err(ListError::Unreadable(Box::new(error))),
@@ -329,14 +390,17 @@ impl Drop for Clear {
 /// read is still on its thread: then it is an error and no thread is started.
 /// The flag is set before the thread is asked for and cleared by the thread,
 /// so a caller that dropped the future leaves it set until the read is over.
-async fn usage_all(in_flight: &Arc<AtomicBool>) -> Result<Vec<ProcessUsage>, ListError> {
+async fn usage_all(
+    in_flight: &Arc<AtomicBool>,
+    limit: Duration,
+) -> Result<Vec<ProcessUsage>, ListError> {
     if in_flight.swap(true, Ordering::AcqRel) {
         return Err(ListError::Unreadable(Box::new(StillReading)));
     }
     let clear = Clear(Arc::clone(in_flight));
     let task = tokio::task::spawn_blocking(move || {
         let _clear = clear;
-        usage_table()
+        usage_table(limit)
     });
     match task.await {
         Ok(Ok(processes)) => Ok(processes),
@@ -410,9 +474,12 @@ fn place_of(
     else {
         return Whereabouts::Unknown(NoPlace::CwdUnreadable);
     };
+    // The path as given is tried first, whatever its text: a directory may
+    // really be named ` (deleted)`.
     // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in locate)"
-    let Ok(directory) = std::fs::canonicalize(cwd) else {
-        return Whereabouts::Unknown(NoPlace::NotResolved);
+    let directory = match std::fs::canonicalize(cwd) {
+        Ok(directory) => directory,
+        Err(error) => return lost_or_unresolved(cwd, &error, identity.pid(), places),
     };
     // A directory whose path is not text is still placed by its real path; only
     // the record of it is written lossily, so the judging does not change.
@@ -422,6 +489,123 @@ fn place_of(
     Whereabouts::At {
         cwd: text,
         workspace: innermost(places, &directory).cloned(),
+    }
+}
+
+/// The suffix Linux puts on the path of a directory that was removed.
+const DELETED_SUFFIX: &str = " (deleted)";
+
+/// The system the evidence of a vanished directory is fixed for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Os {
+    Macos,
+    Linux,
+    Other,
+}
+
+/// This system.
+const THIS_OS: Os = if cfg!(target_os = "macos") {
+    Os::Macos
+} else if cfg!(target_os = "linux") {
+    Os::Linux
+} else {
+    Os::Other
+};
+
+/// What the facts about a working directory say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CwdVerdict {
+    /// The path as given resolves.
+    Resolved,
+    /// The directory was read and is gone; `strip` says whether the path
+    /// the walk upward starts from is the text without the `(deleted)` suffix.
+    Lost { strip: bool },
+    /// It could not be resolved, and nothing says it is gone.
+    NotResolved,
+}
+
+/// The one decision, from the facts alone: how `canonicalize` of the path as
+/// given ended (`Ok(())` or the kind of its failure), whether the text ends with
+/// the kernel's suffix, and whether the root directory of the process is
+/// lanectl's own (false when either could not be read).
+///
+/// macOS: only a not-found is a vanished directory. Linux: only the suffix,
+/// with the same root. Every other failure stays not resolved.
+fn cwd_verdict(
+    os: Os,
+    canonicalized: Result<(), std::io::ErrorKind>,
+    has_suffix: bool,
+    same_root: bool,
+) -> CwdVerdict {
+    match (canonicalized, os) {
+        (Ok(()), _) => CwdVerdict::Resolved,
+        (Err(std::io::ErrorKind::NotFound), Os::Macos) => CwdVerdict::Lost { strip: false },
+        (Err(_), Os::Linux) if has_suffix && same_root => CwdVerdict::Lost { strip: true },
+        (Err(_), _) => CwdVerdict::NotResolved,
+    }
+}
+
+/// Whether the root directory of process `pid` is the one of this process:
+/// the same device and inode. Not the same when either cannot be read.
+fn same_root(pid: u32) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in locate)"
+    let theirs = std::fs::metadata(format!("/proc/{pid}/root"));
+    // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in locate)"
+    let ours = std::fs::metadata("/");
+    match (theirs, ours) {
+        (Ok(theirs), Ok(ours)) => theirs.dev() == ours.dev() && theirs.ino() == ours.ino(),
+        _ => false,
+    }
+}
+
+/// The nearest ancestor of `path` that exists, resolved; `None` when a
+/// failure other than not-found is met or none is found.
+fn nearest_existing(path: &Path) -> Option<PathBuf> {
+    let mut at = path.parent();
+    while let Some(dir) = at {
+        // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in locate)"
+        match std::fs::canonicalize(dir) {
+            Ok(real) => return Some(real),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => at = dir.parent(),
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+/// What a working directory that did not resolve is: lost, with the nearest
+/// directory that exists, or not resolved as before.
+fn lost_or_unresolved(
+    cwd: &Path,
+    error: &std::io::Error,
+    pid: u32,
+    places: &[(WorkspaceKey, PathBuf)],
+) -> Whereabouts {
+    let text = cwd.to_string_lossy();
+    let has_suffix = text.ends_with(DELETED_SUFFIX);
+    let rooted = THIS_OS == Os::Linux && has_suffix && same_root(pid);
+    match cwd_verdict(THIS_OS, Err(error.kind()), has_suffix, rooted) {
+        CwdVerdict::Lost { strip } => {
+            let vanished = if strip {
+                PathBuf::from(text.strip_suffix(DELETED_SUFFIX).unwrap_or(&text))
+            } else {
+                cwd.to_path_buf()
+            };
+            let Some(nearest) = nearest_existing(&vanished) else {
+                return Whereabouts::Unknown(NoPlace::NotResolved);
+            };
+            let Ok(shown) = Cwd::new(nearest.to_string_lossy().into_owned()) else {
+                return Whereabouts::Unknown(NoPlace::NotResolved);
+            };
+            Whereabouts::Lost {
+                nearest: shown,
+                workspace: innermost(places, &nearest).cloned(),
+            }
+        }
+        CwdVerdict::Resolved | CwdVerdict::NotResolved => {
+            Whereabouts::Unknown(NoPlace::NotResolved)
+        }
     }
 }
 
@@ -446,11 +630,11 @@ impl ProcessTable for SysinfoProcesses {
     }
 
     fn list(&self) -> impl Future<Output = Result<Vec<ProcessSeen>, ListError>> + Send {
-        list_all()
+        list_all(self.limit())
     }
 
     fn usage(&self) -> impl Future<Output = Result<Vec<ProcessUsage>, ListError>> + Send {
-        usage_all(&self.reading_memory)
+        usage_all(&self.reading_memory, self.limit())
     }
 
     fn locate(
@@ -519,6 +703,154 @@ mod tests {
 
     /// A pid no process has: above every platform's limit.
     const NO_SUCH_PID: u32 = 2_000_000_000;
+
+    #[test]
+    fn a_vanished_directory_is_told_by_the_evidence_fixed_for_each_system() {
+        use std::io::ErrorKind::{NotFound, PermissionDenied};
+        let lost = |strip| CwdVerdict::Lost { strip };
+        let cases = [
+            // (system, how canonicalize ended, suffix, same root, answer)
+            (Os::Macos, Err(NotFound), false, false, lost(false)),
+            (
+                Os::Macos,
+                Err(PermissionDenied),
+                false,
+                false,
+                CwdVerdict::NotResolved,
+            ),
+            (Os::Linux, Err(NotFound), true, true, lost(true)),
+            (
+                Os::Linux,
+                Err(NotFound),
+                true,
+                false,
+                CwdVerdict::NotResolved,
+            ),
+            (
+                Os::Linux,
+                Err(NotFound),
+                false,
+                true,
+                CwdVerdict::NotResolved,
+            ),
+            (Os::Linux, Err(PermissionDenied), true, true, lost(true)),
+            (
+                Os::Linux,
+                Err(PermissionDenied),
+                false,
+                true,
+                CwdVerdict::NotResolved,
+            ),
+            (
+                Os::Other,
+                Err(NotFound),
+                true,
+                true,
+                CwdVerdict::NotResolved,
+            ),
+            // A path that resolves is where it is, whatever its text ends with.
+            (Os::Linux, Ok(()), true, true, CwdVerdict::Resolved),
+            (Os::Macos, Ok(()), false, false, CwdVerdict::Resolved),
+        ];
+        for (os, canonicalized, suffix, root, expected) in cases {
+            assert_eq!(
+                cwd_verdict(os, canonicalized, suffix, root),
+                expected,
+                "{os:?} {canonicalized:?} suffix {suffix} root {root}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_process_in_a_directory_that_was_removed_is_lost_with_the_nearest_one_that_exists() {
+        let tmp = tempfile::tempdir().unwrap();
+        let parent = tokio::fs::canonicalize(tmp.path()).await.unwrap();
+        let sub = parent.join("gone");
+        tokio::fs::create_dir(&sub).await.unwrap();
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("30")
+            .current_dir(&sub)
+            .spawn()
+            .unwrap();
+        let table = SysinfoProcesses::new();
+        let identity = table.identify(child.id()).await.unwrap();
+        let key = WorkspaceKey::new(parent.to_str().unwrap()).unwrap();
+        tokio::fs::remove_dir(&sub).await.unwrap();
+        let found = table.locate(&[identity], std::slice::from_ref(&key)).await;
+        child.kill().unwrap();
+        child.wait().unwrap();
+        match found.get(&identity) {
+            Some(Whereabouts::Lost { nearest, workspace }) => {
+                assert_eq!(nearest.as_str(), parent.to_str().unwrap());
+                assert_eq!(workspace.as_ref(), Some(&key));
+            }
+            // Where the evidence of this system is not what the rule needs
+            // (Linux with another root, any other system), it is not resolved.
+            Some(Whereabouts::Unknown(NoPlace::NotResolved)) if THIS_OS != Os::Macos => {}
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn ownership_is_decided_from_the_real_and_the_effective_user_in_four_cases() {
+        let (a, b, root) = (501u32, 502u32, 0u32);
+        let me = (Some(&a), Some(&a));
+        let cases = [
+            ((Some(&a), Some(&a)), ProcessOwner::Mine),
+            ((Some(&a), Some(&root)), ProcessOwner::Elevated),
+            ((Some(&b), Some(&b)), ProcessOwner::Other),
+            ((Some(&b), Some(&a)), ProcessOwner::Other),
+            ((None, Some(&a)), ProcessOwner::Unreadable),
+            ((Some(&a), None), ProcessOwner::Unreadable),
+        ];
+        for (process, expected) in cases {
+            assert_eq!(owner_by(process, me), expected, "{process:?}");
+        }
+        assert_eq!(
+            owner_by((Some(&a), Some(&a)), (None, Some(&a))),
+            ProcessOwner::Unreadable,
+            "lanectl's own user cannot be read"
+        );
+    }
+
+    #[test]
+    fn a_pid_the_system_says_is_a_zombie_is_left_out_and_an_unanswered_question_leaves_all_listed()
+    {
+        let me = std::process::id();
+        let pids = |zombies: Option<&HashSet<u32>>| -> Vec<u32> {
+            collect_table(Memory::Skip, zombies)
+                .unwrap()
+                .into_iter()
+                .map(|(seen, _)| seen.identity.pid())
+                .collect()
+        };
+        // The question could not be answered: no process is taken for a zombie.
+        assert!(pids(None).contains(&me));
+        // Named, but it has a readable command (a live process that has a
+        // recycled pid looks like this): it stays listed.
+        let named = HashSet::from([me]);
+        assert!(pids(Some(&named)).contains(&me));
+        // Answered with none: all stay.
+        assert!(pids(Some(&HashSet::new())).contains(&me));
+        // A real zombie has no command to read: named, it is left out.
+        let mut child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+        let zombie = child.id();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let is_zombie = || {
+            let out = std::process::Command::new("/bin/ps")
+                .args(["-o", "stat=", "-p", &zombie.to_string()])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().starts_with('Z')
+        };
+        while !is_zombie() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let named = HashSet::from([zombie]);
+        let left_out = !pids(Some(&named)).contains(&zombie);
+        child.wait().unwrap();
+        assert!(left_out, "a named zombie with no command is left out");
+    }
 
     fn now_secs() -> i64 {
         let since = std::time::SystemTime::now()

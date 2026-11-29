@@ -285,6 +285,9 @@ struct RunDto {
     action: &'static str,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     argv: Vec<String>,
+    /// The project a removal of worktrees is for; every project when left out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project: Option<String>,
 }
 
 impl From<&Schedule> for ScheduleDto {
@@ -305,11 +308,18 @@ impl From<&Schedule> for ScheduleDto {
                         RunDto {
                             action: DoKind::Command.name(),
                             argv,
+                            project: None,
                         }
                     }
                     ScheduledReaction::CleanAll => RunDto {
                         action: DoKind::Clean.name(),
                         argv: Vec::new(),
+                        project: None,
+                    },
+                    ScheduledReaction::Worktrees(project) => RunDto {
+                        action: DoKind::Worktrees.name(),
+                        argv: Vec::new(),
+                        project: project.as_ref().map(ToString::to_string),
                     },
                 })
                 .collect(),
@@ -397,6 +407,7 @@ impl From<&Sweep> for SweepDto {
 #[serde(untagged)]
 enum ValueDto {
     Text(String),
+    Bool(bool),
     Integer(i64),
     Seconds(f64),
     List(Vec<String>),
@@ -419,6 +430,7 @@ impl From<&ConfigValue> for ValueDto {
             ConfigValue::Kind(kind) => Self::Text(lane_kind(*kind).to_owned()),
             ConfigValue::Patterns(patterns) => Self::List(patterns.clone()),
             ConfigValue::Text(text) => Self::Text(text.clone()),
+            ConfigValue::Bool(on) => Self::Bool(*on),
             ConfigValue::GuardMode(mode) => Self::Text(mode.name().to_owned()),
             ConfigValue::StopScope(scope) => Self::Text(scope.name().to_owned()),
             ConfigValue::OutputClock(clock) => Self::Text(clock.name().to_owned()),

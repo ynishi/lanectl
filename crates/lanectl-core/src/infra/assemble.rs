@@ -5,6 +5,7 @@
 //!   assemble(settings, locations)
 //!       state dir ──create if missing──> <state dir>/lanectl.db ──store_sqlite::open──> StoreHandle + StoreDriver
 //!       TokioClock  UuidIds  SysinfoProcesses  LocalRunner  TokioSignals::install()  FsWorkspaces  SysinfoProbe  FsCleaner  NixStopper
+//!       GitWorktrees (the `git` of worktrees.git, each read under timing.probe_timeout)
 //!       ──> Assembled { ports: LocalPorts, driver: StoreDriver }
 //!
 //!   the command:  App::new(assembled.ports, settings) ── use case ── assembled.driver.shutdown().await
@@ -62,6 +63,7 @@ use super::signals_tokio::{SignalsError, TokioSignals};
 use super::stopper_nix::NixStopper;
 use super::store_sqlite::{self, StoreDriver, StoreHandle};
 use super::workspace_fs::FsWorkspaces;
+use super::worktrees_git::GitWorktrees;
 use crate::app::Ports;
 use crate::app::ports::StoreError;
 use crate::app::settings::Settings;
@@ -90,6 +92,7 @@ pub type LocalPorts = Ports<
     SysinfoProbe,
     FsCleaner,
     NixStopper,
+    GitWorktrees,
 >;
 
 /// The service manager of this platform, for the user of this process: the
@@ -191,13 +194,17 @@ pub async fn assemble(
             store,
             clock: TokioClock,
             ids: UuidIds,
-            processes: SysinfoProcesses::new(),
+            processes: SysinfoProcesses::new().with_zombie_limit(settings.timing().probe_timeout()),
             runner: LocalRunner,
             signals,
             workspaces: FsWorkspaces,
             probe: SysinfoProbe::default(),
             cleaner: FsCleaner,
             stopper: NixStopper,
+            trees: GitWorktrees::new(
+                settings.trees().git().to_path_buf(),
+                settings.timing().probe_timeout(),
+            ),
         },
         driver,
     })

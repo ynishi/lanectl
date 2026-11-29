@@ -41,6 +41,7 @@ use crate::domain::health::{
 use crate::domain::ids::InvalidName;
 use crate::domain::lane::LaneKind;
 use crate::domain::time::Span;
+use crate::domain::worktree::{BranchName, InvalidBranchName, InvalidProjectName, ProjectName};
 
 /// Why one value has the wrong shape. Names the key, as `config show` does.
 #[derive(Debug, Error)]
@@ -119,8 +120,16 @@ pub(super) enum Problem {
     Amount { text: String, units: String },
     #[error("a schedule needs {0}")]
     ScheduleMissing(&'static str),
-    #[error("{0:?} is not something a schedule does; the ones are \"command\" and \"clean\"")]
-    ScheduledReaction(String),
+    #[error("{text:?} is not something a schedule does; the ones are {names}")]
+    ScheduledReaction { text: String, names: String },
+    #[error("not a valid project name")]
+    ProjectName(#[source] InvalidProjectName),
+    #[error("not a valid ref name for a branch")]
+    BranchName(#[source] InvalidBranchName),
+    #[error("a removal of worktrees takes no argv: write `{{ do = \"worktrees\" }}`")]
+    WorktreesWithArgv,
+    #[error("only a removal of worktrees names a project")]
+    ProjectWithoutWorktrees,
 }
 
 impl Problem {
@@ -271,6 +280,7 @@ pub(super) fn reaction_what(
             InvalidDo::CommandWithoutArgv => Problem::NoArgv,
             InvalidDo::CommandWithEmptyArgv => Problem::EmptyArgv,
             InvalidDo::CleanWithArgv => Problem::CleanWithArgv,
+            InvalidDo::WorktreesWithArgv => Problem::WorktreesWithArgv,
         };
         problem.at(format!("{key}.argv"))
     })
@@ -367,7 +377,27 @@ pub(super) fn schedule_missing(key: impl Into<String>, what: &'static str) -> Va
 /// The error for a `run` entry of a schedule whose `do` is not one a schedule
 /// has.
 pub(super) fn unknown_scheduled(key: &str, name: &str) -> ValueError {
-    Problem::ScheduledReaction(name.to_owned()).at(format!("{key}.do"))
+    Problem::ScheduledReaction {
+        text: name.to_owned(),
+        names: DoKind::names_text(),
+    }
+    .at(format!("{key}.do"))
+}
+
+/// A checked project name, or the error naming `key`.
+pub(super) fn project_name(key: impl Into<String>, raw: &str) -> Result<ProjectName, ValueError> {
+    ProjectName::new(raw).map_err(|error| Problem::ProjectName(error).at(key))
+}
+
+/// A checked branch name, or the error naming `key`.
+pub(super) fn branch_name(key: impl Into<String>, raw: &str) -> Result<BranchName, ValueError> {
+    BranchName::new(raw).map_err(|error| Problem::BranchName(error).at(key))
+}
+
+/// The error for a `project` written on a `run` entry that does not remove
+/// worktrees.
+pub(super) fn project_without_worktrees(key: &str) -> ValueError {
+    Problem::ProjectWithoutWorktrees.at(format!("{key}.project"))
 }
 
 /// A rule for the output of a build from the keys of its entry.

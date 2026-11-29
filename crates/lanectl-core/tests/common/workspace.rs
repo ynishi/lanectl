@@ -6,6 +6,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use lanectl_core::app::CleanCancel;
 use lanectl_core::app::ports::{
     Located, WorkspaceError, WorkspaceFinder, WorkspaceInspector, WorkspaceLocation,
 };
@@ -15,6 +16,8 @@ use lanectl_core::domain::cleanup::{
 };
 use lanectl_core::domain::ids::{RecipeName, WorkspaceKey};
 use lanectl_core::domain::recipe::Recipes;
+use lanectl_core::domain::time::Span;
+use lanectl_core::domain::worktree::Inner;
 
 #[derive(Default)]
 struct State {
@@ -30,6 +33,12 @@ struct State {
     resolve_questions: Vec<PathBuf>,
     discovery: Discovery,
     find_questions: Vec<(Vec<ScanDir>, Vec<ArtifactDir>)>,
+    inner_answers: BTreeMap<WorkspaceKey, Vec<Inner>>,
+    inner_questions: Vec<WorkspaceKey>,
+    inner_limits: Vec<Span>,
+    inner_hooks: Vec<(usize, Box<dyn FnOnce() + Send>)>,
+    inside_script: BTreeMap<WorkspaceKey, Vec<Vec<WorkspaceKey>>>,
+    inside_asked: BTreeMap<WorkspaceKey, usize>,
 }
 
 /// The workspace inspector the use cases run on in a test.
@@ -126,6 +135,56 @@ impl ScriptedWorkspaces {
     /// to skip, in order.
     pub fn find_questions(&self) -> Vec<(Vec<ScanDir>, Vec<ArtifactDir>)> {
         self.0.lock().unwrap().find_questions.clone()
+    }
+
+    /// What `holds_work_tree` answers for `root`, one answer for each call in
+    /// order, the last one for every call after them. A root nothing is
+    /// planted for has no other work tree inside.
+    pub fn plant_inner(&self, root: &str, answers: &[Inner]) {
+        self.0
+            .lock()
+            .unwrap()
+            .inner_answers
+            .insert(WorkspaceKey::new(root).unwrap(), answers.to_vec());
+    }
+
+    /// The roots `holds_work_tree` was asked about, in order.
+    pub fn inner_questions(&self) -> Vec<WorkspaceKey> {
+        self.0.lock().unwrap().inner_questions.clone()
+    }
+
+    /// What `inside` answers for `outer`, one answer for each call in order,
+    /// the last for every call after them (a workspace first used inside it
+    /// between two reads).
+    pub fn plant_inside(&self, outer: &str, answers: &[&[&str]]) {
+        let script = answers
+            .iter()
+            .map(|keys| {
+                keys.iter()
+                    .map(|raw| WorkspaceKey::new(*raw).unwrap())
+                    .collect()
+            })
+            .collect();
+        self.0
+            .lock()
+            .unwrap()
+            .inside_script
+            .insert(WorkspaceKey::new(outer).unwrap(), script);
+    }
+
+    /// The time limits `holds_work_tree` was given, in order.
+    pub fn inner_limits(&self) -> Vec<Span> {
+        self.0.lock().unwrap().inner_limits.clone()
+    }
+
+    /// Runs `hook` during the `nth` call of `holds_work_tree` (counting from 1,
+    /// over every root): what a walk that takes long does to the world.
+    pub fn during_walk(&self, nth: usize, hook: impl FnOnce() + Send + 'static) {
+        self.0
+            .lock()
+            .unwrap()
+            .inner_hooks
+            .push((nth, Box::new(hook)));
     }
 
     /// The workspaces that overlap `target`, as the adapter would find them
@@ -250,6 +309,70 @@ impl WorkspaceInspector for ScriptedWorkspaces {
             .filter(|rule| at.starts_with(rule.under.as_str()))
             .max_by_key(|rule| Path::new(rule.under.as_str()).components().count());
         std::future::ready(best.map_or(TargetMatch::None, |rule| TargetMatch::Rule(rule.clone())))
+    }
+
+    /// The keys among `candidates` strictly inside `outer`, by path
+    /// components, as the adapter answers it.
+    fn inside(
+        &self,
+        outer: &WorkspaceKey,
+        candidates: &[WorkspaceKey],
+    ) -> impl Future<Output = Vec<WorkspaceKey>> + Send {
+        let mut state = self.0.lock().unwrap();
+        // A script planted for `outer` answers instead, one answer for each
+        // call, the last for every call after them.
+        let asked = state.inside_asked.entry(outer.clone()).or_insert(0);
+        *asked += 1;
+        let nth = *asked;
+        if let Some(script) = state.inside_script.get(outer) {
+            let planted = script.get(nth - 1).or_else(|| script.last()).cloned();
+            if let Some(planted) = planted {
+                return std::future::ready(planted);
+            }
+        }
+        let at = Path::new(outer.as_str());
+        let found = candidates
+            .iter()
+            .filter(|key| {
+                let other = Path::new(key.as_str());
+                other != at && other.starts_with(at)
+            })
+            .cloned()
+            .collect();
+        std::future::ready(found)
+    }
+
+    fn holds_work_tree(
+        &self,
+        root: &WorkspaceKey,
+        limit: Span,
+        _cancel: &CleanCancel,
+    ) -> impl Future<Output = Inner> + Send {
+        let mut state = self.0.lock().unwrap();
+        state.inner_limits.push(limit);
+        state.inner_questions.push(root.clone());
+        let nth = state.inner_questions.len();
+        let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut state.inner_hooks)
+            .into_iter()
+            .partition(|(at, _)| *at == nth);
+        state.inner_hooks = later;
+        let asked = state
+            .inner_questions
+            .iter()
+            .filter(|asked| *asked == root)
+            .count();
+        let answer = state
+            .inner_answers
+            .get(root)
+            .and_then(|answers| answers.get(asked - 1).or_else(|| answers.last()))
+            .copied()
+            .unwrap_or(Inner::None);
+        drop(state);
+        // What the walk costs: the hook runs while it goes on.
+        for (_, hook) in due {
+            hook();
+        }
+        std::future::ready(answer)
     }
 
     /// A place is as written, except under a link planted by the test, which

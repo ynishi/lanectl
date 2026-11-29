@@ -52,7 +52,7 @@ use crate::domain::queue::{AllHold, Cleaning};
 use crate::domain::time::Timestamp;
 use crate::domain::watch::WatchEvent;
 
-impl<S, C, I, P, R, G, W, H, L, K> App<S, C, I, P, R, G, W, H, L, K>
+impl<S, C, I, P, R, G, W, H, L, K, T> App<S, C, I, P, R, G, W, H, L, K, T>
 where
     S: Store,
     C: Clock,

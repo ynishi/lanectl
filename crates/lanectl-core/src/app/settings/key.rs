@@ -491,6 +491,57 @@ pub fn health_rule(gauge: &GaugeId, level: Option<Level>, field: RuleField) -> S
     )
 }
 
+/// The key of the program of `worktrees.git`.
+pub const WORKTREES_GIT: &str = "worktrees.git";
+
+/// The key of the table that holds the projects, `worktrees.projects`.
+pub const WORKTREES_PROJECTS: &str = "worktrees.projects";
+
+/// The key of the table of a project by the name as it was written, such as
+/// `worktrees.projects.webapp`; also for a name that no project can have.
+pub fn worktrees_project(raw: impl Display) -> String {
+    format!("{WORKTREES_PROJECTS}.{raw}")
+}
+
+/// A field of `[worktrees.projects.<name>]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectField {
+    /// The repository.
+    Repo,
+    /// How far a run goes.
+    Mode,
+    /// How long a worktree is left alone after it was made.
+    Grace,
+    /// Whether every commit must be on a remote.
+    Pushed,
+    /// Whether HEAD must be in the main branch.
+    Merged,
+    /// How long a worktree must have gone untouched.
+    Idle,
+    /// The branch `merged` compares with.
+    MainBranch,
+}
+
+impl ProjectField {
+    /// The field's name in the file.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Repo => "repo",
+            Self::Mode => "mode",
+            Self::Grace => "grace",
+            Self::Pushed => "pushed",
+            Self::Merged => "merged",
+            Self::Idle => "idle",
+            Self::MainBranch => "main_branch",
+        }
+    }
+}
+
+/// The key of one field of a project, such as `worktrees.projects.webapp.repo`.
+pub fn worktrees_project_field(raw: impl Display, field: ProjectField) -> String {
+    format!("{}.{}", worktrees_project(raw), field.name())
+}
+
 /// A key under `defaults`: what a job gets when nothing else says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DefaultsKey {

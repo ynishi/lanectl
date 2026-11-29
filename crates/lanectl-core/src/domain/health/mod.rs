@@ -116,6 +116,7 @@ pub use gauge_id::{
     Alarm, AlarmFields, DiskName, DiskSlot, GaugeId, GroupName, InvalidAlarmFields,
     InvalidDiskName, InvalidGaugeName, InvalidGroupName, Level,
 };
+pub(in crate::domain) use gauge_id::{NameFault, check_name};
 pub use kind::{Direction, GaugeKind};
 pub use ladder::{LadderAssessed, LadderState};
 pub use order::{

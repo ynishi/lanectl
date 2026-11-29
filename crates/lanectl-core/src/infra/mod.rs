@@ -35,7 +35,8 @@
 //!   WorkspaceFinder      workspace_find          directories under the roots -> the git work tree roots (Discovery)
 //!   Cleaner              cleaner_fs              directory -> Places, ArtifactCandidate; measures and removes build output
 //!   CleanTools           clean_tools             ToolStep -> a child of this process in its own group (ToolChild); a dropped one signals its group once
-//!   OutputClockReader    output_clock_fs         output directories -> the newest time they were written (OutputSeen)
+//!   Worktrees            worktrees_git           the `git` of the settings, a few of its files -> Listed, WorktreeFacts; `worktree remove` without force
+//!   OutputClockReader    output_clock_fs        output directories -> the newest time they were written (OutputSeen)
 //!   ServiceManager       service_launchd        ServiceSpec -> a LaunchAgent plist, launchctl; the answer of `launchctl print` -> ServiceRun (macOS)
 //!                        service_systemd         ServiceSpec -> a `--user` unit, systemctl --user; the answer of `systemctl show` -> ServiceRun (Linux)
 //!                        service_unsupported     any other platform: every call is `ServiceError::Unsupported`
@@ -71,6 +72,7 @@ pub mod instance_lock;
 pub mod output_clock_fs;
 pub mod probe_sysinfo;
 pub mod process_sysinfo;
+mod process_zombies;
 pub mod runner_local;
 pub mod service_launchd;
 pub mod service_run;
@@ -82,6 +84,7 @@ pub mod store_sqlite;
 mod tree_names;
 pub mod workspace_find;
 pub mod workspace_fs;
+pub mod worktrees_git;
 
 pub use assemble::{AssembleError, Assembled, LocalPorts, LocalService, assemble, local_service};
 pub use config_toml::{

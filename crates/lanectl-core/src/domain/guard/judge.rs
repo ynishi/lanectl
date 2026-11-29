@@ -69,7 +69,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::classify::{Class, Classified, Exemption};
-use super::seen::{ProcessOwner, ProcessSeen};
+use super::seen::{ProcessSeen, Reach};
 use crate::domain::ids::{LeaseId, WorkspaceKey};
 use crate::domain::owner::{Evidence, ProcessIdentity};
 use crate::domain::queue::Queue;
@@ -341,10 +341,10 @@ fn judge_heavy(
     if exemption == Exemption::Unknown {
         return Verdict::Unknown(Why::ExemptionUnknown);
     }
-    match process.owner {
-        ProcessOwner::Other => return Verdict::Unknown(Why::OtherUser),
-        ProcessOwner::Unreadable => return Verdict::Unknown(Why::OwnerUnreadable),
-        ProcessOwner::Mine => {}
+    match process.owner.reach() {
+        Reach::Beyond => return Verdict::Unknown(Why::OtherUser),
+        Reach::Unreadable => return Verdict::Unknown(Why::OwnerUnreadable),
+        Reach::Within => {}
     }
     if !leases.by_directory.is_empty() && *location == Location::Unreadable {
         return Verdict::Unknown(Why::LocationUnreadable);
@@ -601,6 +601,19 @@ mod tests {
             by_directory[&id(11)],
             Verdict::Covered(Coverage::ByWorkspace(_))
         ));
+    }
+
+    #[test]
+    fn a_heavy_build_that_runs_with_another_users_rights_is_not_a_stray_to_act_on() {
+        let processes = [process(
+            52,
+            Some(1),
+            "cargo",
+            &["build"],
+            ProcessOwner::Elevated,
+        )];
+        let verdicts = judged(&processes, &roomy_queue(), &[(52, Location::Outside)]);
+        assert_eq!(verdicts[&id(52)], Verdict::Unknown(Why::OtherUser));
     }
 
     #[test]

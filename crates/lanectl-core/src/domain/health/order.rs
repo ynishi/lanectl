@@ -56,6 +56,7 @@ use super::terms::{Conditioned, Limit, ReactionKey, SkipKind};
 use crate::domain::cleanup::CleanScope;
 use crate::domain::job::CommandLine;
 use crate::domain::time::Timestamp;
+use crate::domain::worktree::ProjectName;
 
 /// One thing to do when the disk runs short.
 ///
@@ -79,6 +80,8 @@ pub enum Reaction<'a> {
     Command(&'a CommandLine),
     /// Clean the workspaces within this scope.
     Clean(CleanScope),
+    /// Remove the unused worktrees of this project, or of every project.
+    Worktrees(Option<&'a ProjectName>),
 }
 
 /// What one alert asks to be done.
@@ -149,23 +152,41 @@ pub enum DoKind {
     Command,
     /// Clean workspaces.
     Clean,
+    /// Remove the unused worktrees of a project (a schedule's only; an alert
+    /// of a resource cannot do it).
+    Worktrees,
 }
 
 impl DoKind {
     /// Every kind.
-    pub const ALL: [Self; 2] = [Self::Command, Self::Clean];
+    pub const ALL: [Self; 3] = [Self::Command, Self::Clean, Self::Worktrees];
 
     /// The name, as the settings write it and the store and output show it.
     pub const fn name(self) -> &'static str {
         match self {
             Self::Command => "command",
             Self::Clean => "clean",
+            Self::Worktrees => "worktrees",
         }
     }
 
     /// The kind a name says.
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|kind| kind.name() == name)
+    }
+
+    /// The names, quoted, for a message that lists them: `"command", "clean"
+    /// and "worktrees"`.
+    pub fn names_text() -> String {
+        let quoted: Vec<String> = Self::ALL
+            .iter()
+            .map(|kind| format!("\"{}\"", kind.name()))
+            .collect();
+        match quoted.split_last() {
+            Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+            Some((last, _)) => last.clone(),
+            None => String::new(),
+        }
     }
 }
 
@@ -177,6 +198,8 @@ pub enum ReactionWhat {
     Command(CommandLine),
     /// A cleaning.
     Clean,
+    /// The removal of unused worktrees: of this project, or of every one.
+    Worktrees(Option<ProjectName>),
 }
 
 impl ReactionWhat {
@@ -186,6 +209,7 @@ impl ReactionWhat {
         match reaction {
             Reaction::Command(line) => Self::Command((*line).clone()),
             Reaction::Clean(_) => Self::Clean,
+            Reaction::Worktrees(project) => Self::Worktrees((*project).cloned()),
         }
     }
 
@@ -194,6 +218,15 @@ impl ReactionWhat {
         match self {
             Self::Command(_) => DoKind::Command,
             Self::Clean => DoKind::Clean,
+            Self::Worktrees(_) => DoKind::Worktrees,
+        }
+    }
+
+    /// The project a removal of worktrees was for, when one was named.
+    pub const fn project(&self) -> Option<&ProjectName> {
+        match self {
+            Self::Worktrees(Some(project)) => Some(project),
+            Self::Command(_) | Self::Clean | Self::Worktrees(None) => None,
         }
     }
 
@@ -206,19 +239,34 @@ impl ReactionWhat {
     pub const fn command(&self) -> Option<&CommandLine> {
         match self {
             Self::Command(line) => Some(line),
-            Self::Clean => None,
+            Self::Clean | Self::Worktrees(_) => None,
         }
     }
 
     /// What a stored name and command line say: a command needs its line and
     /// a cleaning has none. `None` for any other name or any other pairing.
     pub fn from_stored(name: &str, command: Option<CommandLine>) -> Option<Self> {
+        Self::from_stored_with(name, command, None)
+    }
+
+    /// Like [`from_stored`](Self::from_stored), with the project a stored
+    /// removal of worktrees names. A project goes only with `worktrees`.
+    pub fn from_stored_with(
+        name: &str,
+        command: Option<CommandLine>,
+        project: Option<ProjectName>,
+    ) -> Option<Self> {
         let words = command.map(|line| {
             let mut words = vec![line.program().to_owned()];
             words.extend(line.args().iter().cloned());
             words
         });
-        Self::from_parts(DoKind::from_name(name)?, words).ok()
+        let what = Self::from_parts(DoKind::from_name(name)?, words).ok()?;
+        match (what, project) {
+            (Self::Worktrees(_), project) => Some(Self::Worktrees(project)),
+            (what, None) => Some(what),
+            (_, Some(_)) => None,
+        }
     }
 
     /// What a kind and the words of an `argv` say: a command needs words, the
@@ -238,6 +286,8 @@ impl ReactionWhat {
             (DoKind::Command, None) => Err(InvalidDo::CommandWithoutArgv),
             (DoKind::Clean, None) => Ok(Self::Clean),
             (DoKind::Clean, Some(_)) => Err(InvalidDo::CleanWithArgv),
+            (DoKind::Worktrees, None) => Ok(Self::Worktrees(None)),
+            (DoKind::Worktrees, Some(_)) => Err(InvalidDo::WorktreesWithArgv),
         }
     }
 }
@@ -254,6 +304,9 @@ pub enum InvalidDo {
     /// A cleaning with an `argv`.
     #[error("a cleaning takes no argv")]
     CleanWithArgv,
+    /// A removal of worktrees with an `argv`.
+    #[error("a removal of worktrees takes no argv")]
+    WorktreesWithArgv,
 }
 
 impl ReactionOrder {

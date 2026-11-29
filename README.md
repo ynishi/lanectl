@@ -91,6 +91,39 @@ program = "/opt/tools/bin/free-caches"
 frees = "/"   # the volume it frees space on, and where it starts
 ```
 
+### Remove git worktrees nobody uses
+
+`lanectl worktrees` removes the git worktrees of the projects you name in your
+settings file when nothing uses them any more. It removes nothing unless a
+project is written with `mode = "on"` (the default, `dry_run`, only says what it
+would remove), and it runs only by hand or from a schedule you write:
+
+```toml
+[worktrees.projects.webapp]
+repo = "/work/webapp"      # the repository whose worktrees it looks at
+mode = "on"
+grace = 900               # left alone this long after it was made
+pushed = true             # every commit is on a remote
+# merged = true           # HEAD is in main_branch (for a repository with no remote)
+# idle = 86400            # not touched for this long
+
+[[health.schedule]]       # optional: have the daemon run it every five minutes
+name = "worktrees"
+every = 300
+when = "quiet"
+timeout = 120
+run = [{ do = "worktrees" }]
+```
+
+A worktree is never removed when it is the main checkout, locked, holds another
+work tree (anywhere below it), has a change or an untracked file, a merge or
+rebase in progress, a submodule or a commit no branch, tag or remote reaches, is
+covered by a `lanectl keep`, has a process working inside it, has a lease, a
+waiting job or a hold, or when any of that could not be read. It is removed with
+`git worktree remove`, never forced: git's refusal is in the output, files git
+ignores go with the worktree and the branch stays. `lanectl worktrees --dry-run`
+says what would be removed and why each other worktree is kept.
+
 ### Run it always
 
 `lanectl daemon` frees the slots of holders that died, records builds that run

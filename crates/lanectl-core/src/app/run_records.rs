@@ -29,7 +29,7 @@ use crate::domain::lease::Lease;
 use crate::domain::owner::ProcessIdentity;
 use crate::domain::queue::{AttachDecision, FinishDecision, HeartbeatDecision};
 
-impl<S: Store, C: Clock, I, P, R, G, W, H, L, K> App<S, C, I, P, R, G, W, H, L, K> {
+impl<S: Store, C: Clock, I, P, R, G, W, H, L, K, T> App<S, C, I, P, R, G, W, H, L, K, T> {
     /// Adds the child to the evidence of the lease's holder. `None` when it
     /// was added; otherwise why the child cannot be recorded.
     pub(super) async fn attach_child(

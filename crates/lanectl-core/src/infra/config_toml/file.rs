@@ -34,13 +34,14 @@ use serde::Deserialize;
 use super::values::{self, ValueError};
 use super::{ConfigOrigin, ConfigReadError};
 use crate::app::settings::key::{
-    self, CleanupKey, DefaultsKey, GuardKey, HealthKey, RuleField, ScheduleField, SweepField,
-    TimingKey, health_rule,
+    self, CleanupKey, DefaultsKey, GuardKey, HealthKey, ProjectField, RuleField, ScheduleField,
+    SweepField, TimingKey, health_rule,
 };
 use crate::app::settings::{
     PartialCleanup, PartialDisk, PartialGuard, PartialHealth, PartialLane, PartialLevel,
-    PartialMemory, PartialProcesses, PartialRecipe, PartialSchedule, PartialSettings, PartialSwap,
-    PartialSweep, PartialTarget, PartialTiming, PartialTool,
+    PartialMemory, PartialProcesses, PartialProject, PartialRecipe, PartialSchedule,
+    PartialSettings, PartialSwap, PartialSweep, PartialTarget, PartialTiming, PartialTool,
+    PartialWorktrees,
 };
 use crate::domain::cleanup::ArtifactRule;
 use crate::domain::guard::ProcessPattern;
@@ -69,6 +70,9 @@ struct FileDto {
     health: HealthDto,
     #[serde(default)]
     cleanup: CleanupDto,
+    #[serde(default)]
+    #[serde(rename = "worktrees")]
+    trees: WorktreesDto,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -193,6 +197,30 @@ struct RunActionDto {
     #[serde(rename = "do")]
     action: String,
     argv: Option<Vec<String>>,
+    /// The project a `worktrees` entry is for; every project when left out.
+    project: Option<String>,
+}
+
+/// `[worktrees]`: the git to run, and the projects by name.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorktreesDto {
+    git: Option<String>,
+    #[serde(default)]
+    projects: BTreeMap<String, ProjectDto>,
+}
+
+/// `[worktrees.projects.<name>]`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectDto {
+    repo: Option<String>,
+    mode: Option<String>,
+    grace: Option<Seconds>,
+    pushed: Option<bool>,
+    merged: Option<bool>,
+    idle: Option<Seconds>,
+    main_branch: Option<String>,
 }
 
 /// The table of a disk: `[health.disk]`, and each `[health.disks.<name>]`. The
@@ -427,6 +455,41 @@ fn layer(dto: FileDto) -> Result<PartialSettings, ValueError> {
         guard: guard(dto.guard)?,
         health: health(dto.health)?,
         cleanup: cleanup(dto.cleanup)?,
+        trees: worktrees(dto.trees)?,
+    })
+}
+
+/// The tables of `[worktrees.projects]`, by name. A name that no project can
+/// have is refused naming its table. Whether the repo is there and absolute,
+/// and whether the terms mean something, are the layering's checks.
+fn worktrees(dto: WorktreesDto) -> Result<PartialWorktrees, ValueError> {
+    let projects = dto
+        .projects
+        .into_iter()
+        .map(|(raw, project_dto)| {
+            let name = values::project_name(key::worktrees_project(&raw), &raw)?;
+            let at = |field| key::worktrees_project_field(&raw, field);
+            let project = PartialProject {
+                repo: project_dto.repo.map(PathBuf::from),
+                mode: project_dto
+                    .mode
+                    .map(|text| values::clean_mode(at(ProjectField::Mode), &text))
+                    .transpose()?,
+                grace: span(&at(ProjectField::Grace), project_dto.grace)?,
+                pushed: project_dto.pushed,
+                merged: project_dto.merged,
+                idle: span(&at(ProjectField::Idle), project_dto.idle)?,
+                main_branch: project_dto
+                    .main_branch
+                    .map(|text| values::branch_name(at(ProjectField::MainBranch), &text))
+                    .transpose()?,
+            };
+            Ok((name, project))
+        })
+        .collect::<Result<_, ValueError>>()?;
+    Ok(PartialWorktrees {
+        git: dto.git.map(PathBuf::from),
+        projects,
     })
 }
 
@@ -599,7 +662,7 @@ fn commands(
                         ReactionWhat::Command(line) => Ok(Conditioned::limited(line, terms, limit)),
                         // Not reachable: the kind is a command. Refused as
                         // any `do` this list does not have is.
-                        ReactionWhat::Clean => {
+                        ReactionWhat::Clean | ReactionWhat::Worktrees(_) => {
                             Err(values::unknown_reaction(&entry_key, DoKind::Clean.name()))
                         }
                     }
@@ -628,9 +691,17 @@ fn reactions(
                     };
                     let terms = terms(&entry_key, entry.when.as_deref(), entry.min_interval)?;
                     let limit = limit(&entry_key, entry.timeout)?;
+                    // A removal of worktrees is a schedule's: an alert of a
+                    // resource cannot do it, and the entry is refused by its key.
+                    if action == DoKind::Worktrees {
+                        return Err(values::unknown_disk_reaction(&entry_key, &entry.action));
+                    }
                     let what = match values::reaction_what(&entry_key, action, entry.argv)? {
                         ReactionWhat::Command(line) => DiskReaction::Command(line),
                         ReactionWhat::Clean => DiskReaction::Clean,
+                        ReactionWhat::Worktrees(_) => {
+                            return Err(values::unknown_disk_reaction(&entry_key, &entry.action));
+                        }
                     };
                     Ok(Conditioned::limited(what, terms, limit))
                 })
@@ -714,10 +785,19 @@ fn schedule(index: usize, dto: ScheduleDto) -> Result<PartialSchedule, ValueErro
             let Some(action) = DoKind::from_name(&entry.action) else {
                 return Err(values::unknown_scheduled(&step_key, &entry.action));
             };
+            if entry.project.is_some() && action != DoKind::Worktrees {
+                return Err(values::project_without_worktrees(&step_key));
+            }
             Ok(
                 match values::reaction_what(&step_key, action, entry.argv)? {
                     ReactionWhat::Command(line) => ScheduledReaction::Command(line),
                     ReactionWhat::Clean => ScheduledReaction::CleanAll,
+                    ReactionWhat::Worktrees(_) => ScheduledReaction::Worktrees(
+                        entry
+                            .project
+                            .map(|raw| values::project_name(format!("{step_key}.project"), &raw))
+                            .transpose()?,
+                    ),
                 },
             )
         })

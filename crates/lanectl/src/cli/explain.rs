@@ -43,10 +43,15 @@ pub fn stderr_text(outcome: &CliOutcome) -> String {
             "cleaning stopped: received {}; what was being removed was finished or its tool asked to end, and every hold was released",
             signal_name(*signal)
         )),
+        CliOutcome::WorktreesCancelled { signal, .. } => Some(format!(
+            "removing worktrees stopped: received {}; the worktree being removed was finished, and every hold was released",
+            signal_name(*signal)
+        )),
         CliOutcome::Help(_)
         | CliOutcome::Status(_)
         | CliOutcome::History(_)
         | CliOutcome::Log(_)
+        | CliOutcome::Worktrees(_)
         | CliOutcome::Keep(_)
         | CliOutcome::Unkeep(_)
         | CliOutcome::ConfigShow(_)

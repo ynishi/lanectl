@@ -64,6 +64,7 @@ use super::terms::{Conditioned, Limit, Notice, ReactionKey, ReactionTerms, When}
 use crate::domain::cleanup::CleanScope;
 use crate::domain::job::CommandLine;
 use crate::domain::time::{Span, Timestamp};
+use crate::domain::worktree::ProjectName;
 
 /// Why a text is not the name of a schedule.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -130,6 +131,10 @@ pub enum ScheduledReaction {
     /// Clean the workspaces on every volume, as `lanectl clean` does, in the
     /// mode the settings give (`cleanup.mode`).
     CleanAll,
+    /// Remove the unused worktrees of this project, or of every project, as
+    /// `lanectl worktrees` does, in each project's own mode. A project that
+    /// the settings do not have is refused when the settings are read.
+    Worktrees(Option<ProjectName>),
 }
 
 /// Why a schedule cannot be made.
@@ -293,7 +298,7 @@ impl ScheduledOrder {
             .iter()
             .filter_map(|step| match step {
                 ScheduledReaction::Command(line) => Some(line),
-                ScheduledReaction::CleanAll => None,
+                ScheduledReaction::CleanAll | ScheduledReaction::Worktrees(_) => None,
             })
             .collect()
     }
@@ -307,6 +312,7 @@ impl ScheduledOrder {
                 let what = match step {
                     ScheduledReaction::Command(line) => Reaction::Command(line),
                     ScheduledReaction::CleanAll => Reaction::Clean(CleanScope::All),
+                    ScheduledReaction::Worktrees(project) => Reaction::Worktrees(project.as_ref()),
                 };
                 Conditioned::limited(what, ReactionTerms::ALWAYS, Limit::Within(self.timeout))
             })
