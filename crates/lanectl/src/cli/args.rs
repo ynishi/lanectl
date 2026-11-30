@@ -291,6 +291,10 @@ The settings file:
       argv = [\"/abs/path/to/notify\"]      # an absolute program and its arguments
       timeout = 30                        # seconds the command may run, longer than zero (30 unless written)
 
+  This example does not list every key. A key that is not here is in the output of
+  `config show` and in the crate documentation; so are the tables `[defaults]`,
+  `[[health.schedule]]`, `[worktrees.projects.NAME]` and `[[notify.push]]`.
+
   [health.memory] has `below` and `recover_above` like the disk, and
   [health.memory.critical], [health.swap.critical] and
   [health.processes.<name>.critical] are written as the disk's. A limit that
@@ -359,19 +363,25 @@ The settings file:
 
 The environment:
   A key under `defaults` or `timing`, and `guard.mode`, `guard.confirm_after`,
-  `guard.stop_grace`, `guard.stop_scope` and `health.repeat_after`, can also be set by a variable: LANECTL_ and the
+  `guard.stop_grace`, `guard.stop_scope`, `health.repeat_after`, `cleanup.mode`,
+  `cleanup.idle_after`, `cleanup.max_hold`, `cleanup.work_budget` and
+  `cleanup.sweep_budget`, can also be set by a variable: LANECTL_ and the
   key in capitals with `.` as `_`, so `timing.wait_timeout` is
   LANECTL_TIMING_WAIT_TIMEOUT. The command line wins over the environment, and
-  the environment over the file. The rules of `health` have structure and are
-  set in the file only.";
+  the environment over the file. The rules of `health`, the lists of `cleanup`
+  (`keep`, `roots`, `targets`, `sweeps`), `[worktrees]` and `[notify]` have
+  structure and are set in the file only.";
 
 /// Build/Test lane manager for local coding agents.
 ///
 /// A slot on a lane is taken before heavy work starts and given back when it
 /// ends, so builds and test runs of several agents wait their turn instead of
 /// competing. Exit codes: 0 success; 1 a lease could not be released or
-/// renewed; 2 `acquire` found no free slot; 3 no slot can come by waiting
-/// (no lane runs the class, or every lane that does is off); 124 the wait for a slot ran out; 125
+/// renewed, `wait` found no record of what it was asked to follow, or `log
+/// --watch-seq` found no event at that place; 2 `acquire` found no free slot,
+/// or `wait` found nothing to watch because the job had ended already; 3 no
+/// slot can come by waiting (no lane runs the class); 124 the wait for a slot
+/// (or for jobs, in `wait`) ran out; 125
 /// lanectl itself failed; 126 and 127 the command could not be started; 128+n
 /// ended by signal n; otherwise the code of the command run by `run`.
 #[derive(Debug, Parser)]
@@ -410,8 +420,8 @@ pub enum Command {
     /// command runs in the slot above it, and one line on stderr says so.
     ///
     /// Exit codes: the command's own; 124 the wait ran out; 3 no slot can come
-    /// by waiting, because no lane runs the class or every lane that does is
-    /// off (the command did not run, and a command of yours may also exit 3);
+    /// by waiting, because no lane runs the class (the command did not run, and a
+    /// command of yours may also exit 3);
     /// 125 lanectl itself failed or the place in the line was lost; 126 and 127
     /// the command could not be started; 128+n ended by signal n.
     Run(RunArgs),
@@ -429,7 +439,7 @@ pub enum Command {
     ///
     /// Exit codes: 0 a slot is held and its lease id is printed; 2 no slot is
     /// free now and `--wait` was not given; 3 no slot can come by waiting,
-    /// because no lane runs the class or every lane that does is off (with or
+    /// because no lane runs the class (with or
     /// without `--wait`); 124 the wait ran out; 125 lanectl itself failed or
     /// the place in the line was lost; 128+n ended by signal n.
     Acquire(AcquireArgs),
@@ -563,6 +573,13 @@ pub enum Command {
     /// alert that comes while another's commands still run is skipped and
     /// recorded as skipped. They come only from your own settings file, never
     /// from a repository.
+    ///
+    /// It runs the `[[health.schedule]]` entries of the settings, each every
+    /// `every` seconds: commands, `{ do = "clean" }` and `{ do = "worktrees" }`.
+    /// It also runs, for each event of the daemon that a `[[notify.push]]` rule
+    /// names, that rule's command (every `notify.every` seconds, one at a time;
+    /// the command reads the event with `lanectl log --watch-seq`); with no rule
+    /// written it does nothing of this.
     ///
     /// SIGINT, SIGTERM or SIGHUP ends the daemon with exit code 0, and
     /// `lanectl status` shows whether it runs. A command that is running then
@@ -706,8 +723,9 @@ pub enum Command {
     /// on Linux. It starts at once and at every login, is started again only
     /// after it failed (not after a clean stop, or when another daemon already
     /// runs), and writes its output to `daemon.log` in the state directory.
-    /// Nothing needs root, and nothing outside your home directory is
-    /// written.
+    /// Nothing needs root, and nothing outside your home directory and the
+    /// state directory is written (`daemon.log` goes in the state directory,
+    /// which is under your home unless `LANECTL_STATE_DIR` says otherwise).
     ///
     /// The service gets the places in effect when you install it
     /// (`LANECTL_STATE_DIR`, and `LANECTL_CONFIG` or `XDG_CONFIG_HOME`) and your

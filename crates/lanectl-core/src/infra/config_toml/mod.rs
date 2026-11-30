@@ -44,20 +44,20 @@
 //! priority = 0             # -128 to 127, higher goes first
 //!
 //! [timing]                 # lengths of time in seconds; a fraction is allowed
-//! heartbeat_interval = 10
-//! heartbeat_within = 60
-//! poll_interval = 2
-//! waiter_stale_after = 30
-//! wait_timeout = 3600
-//! signal_grace = 10
-//! store_busy_timeout = 5
+//! heartbeat_interval = 10  # how often a running `run` renews its lease
+//! heartbeat_within = 60    # how long a lease's heartbeat may stay silent before it can expire (default of a lease with no --ttl)
+//! poll_interval = 2        # how often a waiting job looks for a free slot
+//! waiter_stale_after = 30  # how long a wait may go unseen before it is dropped from the line
+//! wait_timeout = 3600      # how long `run`, `acquire --wait` and `wait` wait by default
+//! signal_grace = 10        # how long a child or command has to end after SIGTERM before it is killed
+//! store_busy_timeout = 5   # how long a command waits for another process's write to the store before it fails as busy
 //! daemon_tick = 60
 //! guard_tick = 5           # how often the daemon looks for builds outside a lease
 //! probe_timeout = 10       # how long the health check waits for one read of a resource
 //! wait_notice_every = 60   # how often a wait with nothing new to say says it still waits
 //!
 //! [lanes.local]
-//! kind = "local"           # local | ssh | ci_runner | managed_env
+//! kind = "local"           # only local is accepted; a lane of another kind is refused
 //! capacity = { build = 1, test = 4 }
 //!
 //! [recipes.cargo]

@@ -38,6 +38,26 @@ their result. Exit 2 means there was nothing to watch, because the job had
 ended already. A name that is used again may match an old job: prefer `--job`
 or `--lease`.
 
+The commands, one line each (`lanectl <command> --help` has the details):
+
+| command | what it does |
+|---|---|
+| `run` | take a slot, run a command in it, give the slot back |
+| `acquire` | take a slot for work you run yourself; prints the lease id |
+| `release` | give back the slot of a lease made by `acquire` |
+| `heartbeat` | say that the holder of a lease is still alive |
+| `status` | show who holds a slot, who waits and why, and the daemon |
+| `history` | list the jobs, with how long each waited and ran |
+| `log` | list the events of jobs and of the daemon |
+| `inbox` | read the notes about worktrees you worked in that were removed |
+| `wait` | wait until jobs that another session runs have ended |
+| `daemon` | run the daemon in the foreground |
+| `clean` | remove the build output of workspaces nobody uses |
+| `worktrees` | remove the git worktrees of your projects that nothing uses |
+| `keep`, `unkeep` | say that a directory's build output must stay, or take it back |
+| `service` | register the daemon as a service of your user (`install`, `uninstall`, `status`) |
+| `config show` | print the settings in effect and where each came from |
+
 `lanectl --help` is written to be enough for a coding agent by itself: how to
 wrap a command, what each exit code means, and what to do when a wait runs out.
 `lanectl config show --help` says where the settings file is and how to write
@@ -115,11 +135,12 @@ timeout = 120
 run = [{ do = "worktrees" }]
 ```
 
-A worktree is never removed when it is the main checkout, locked, holds another
-work tree (anywhere below it), has a change or an untracked file, a merge or
-rebase in progress, a submodule or a commit no branch, tag or remote reaches, is
-covered by a `lanectl keep`, has a process working inside it, has a lease, a
-waiting job or a hold, or when any of that could not be read. It is removed with
+A worktree is never removed when it is the main checkout, locked or prunable,
+holds another work tree (anywhere below it, in an ignored directory too), has a
+change or an untracked file, a merge, rebase, cherry-pick, revert or bisect in
+progress, a submodule or a commit no branch, tag or remote reaches, is covered
+by a `lanectl keep`, has a process working inside it, has a lease, a waiting job
+or a cleaning hold, or when any of that could not be read. It is removed with
 `git worktree remove`, never forced: git's refusal is in the output, files git
 ignores go with the worktree and the branch stays. `lanectl worktrees --dry-run`
 says what would be removed and why each other worktree is kept.
@@ -217,7 +238,7 @@ is a stray for the guard. The crate documentation lists the rest.
 
 | crate | role |
 |---|---|
-| `lanectl` | Umbrella: the name users depend on and the `lanectl` command (`cargo install lanectl`). Re-exports the core; the command and what only it needs are behind the default `cli` feature, so a library user writes `default-features = false`. |
+| `lanectl` | Umbrella: the name users depend on and the `lanectl` command (`cargo install --path crates/lanectl --locked`). Re-exports the core; the command and what only it needs are behind the default `cli` feature, so a library user writes `default-features = false`. |
 | `lanectl-core` | Core (SDK): `domain` (pure rules and types), `app` (use cases and their ports), `infra` (adapters with real I/O). |
 
 A server that someone hosts for others becomes a crate of its own,
