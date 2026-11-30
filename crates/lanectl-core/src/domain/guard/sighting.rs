@@ -135,57 +135,30 @@ use super::judge::Verdict;
 use super::place::{MisfitColumn, NoPlace, Place, Whereabouts};
 use super::stop::{StopKind, StopOutcome};
 use crate::domain::ids::RecipeName;
+use crate::domain::names::{listed, named};
 use crate::domain::owner::ProcessIdentity;
 use crate::domain::time::{Span, Timestamp};
 use crate::domain::watch::WatchEvent;
 
-/// What the guard does with what it sees.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GuardMode {
-    /// Nothing: the process table is not read.
-    Off,
-    /// Strays are recorded and shown, and nothing is stopped.
-    Shadow,
-    /// Strays are recorded and shown, and asked to stop.
-    Enforce,
+named! {
+    /// What the guard does with what it sees. The name of a mode is how it is
+    /// written in the settings.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum GuardMode {
+        /// Nothing: the process table is not read.
+        Off => "off",
+        /// Strays are recorded and shown, and nothing is stopped.
+        Shadow => "shadow",
+        /// Strays are recorded and shown, and asked to stop.
+        Enforce => "enforce",
+    }
 }
 
 impl GuardMode {
-    /// Every mode with its name, the one table the names are read from.
-    pub const NAMES: &'static [(Self, &'static str)] = &[
-        (Self::Off, "off"),
-        (Self::Shadow, "shadow"),
-        (Self::Enforce, "enforce"),
-    ];
-
-    /// The mode as it is written in the settings: `off`, `shadow` or `enforce`.
-    pub fn name(self) -> &'static str {
-        Self::NAMES
-            .iter()
-            .find(|(mode, _)| *mode == self)
-            .map_or("", |(_, name)| name)
-    }
-
-    /// The mode a settings value names, or `None` for any other text.
-    pub fn from_name(name: &str) -> Option<Self> {
-        Self::NAMES
-            .iter()
-            .find(|(_, known)| *known == name)
-            .map(|(mode, _)| *mode)
-    }
-
-    /// The names of the modes, in the order of the table, as a list for a
-    /// message: `"off", "shadow" and "enforce"`.
+    /// The names of the modes, in the order of the declaration, as a list for
+    /// a message: `"off", "shadow" and "enforce"`.
     pub fn names_text() -> String {
-        let quoted: Vec<String> = Self::NAMES
-            .iter()
-            .map(|(_, name)| format!("\"{name}\""))
-            .collect();
-        match quoted.split_last() {
-            Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
-            Some((last, _)) => last.clone(),
-            None => String::new(),
-        }
+        listed(&Self::NAMES)
     }
 
     /// The mode as one that follows processes, or `None` for `Off`, which
@@ -292,42 +265,76 @@ pub enum SightingEnd {
     GoneWhileStopping,
 }
 
-impl SightingEnd {
-    /// Every reason with its name, the one table the names are read from.
-    pub const NAMES: &'static [(Self, &'static str)] = &[
-        (Self::CoveredLater, "covered_later"),
-        (Self::NoLongerJudged, "no_longer_judged"),
-        (Self::ExitedItself, "exited_itself"),
-        (Self::GuardOff, "guard_off"),
-        (
-            Self::Stopped {
-                by: StopKind::Graceful,
-            },
-            "stopped_graceful",
-        ),
-        (
-            Self::Stopped {
-                by: StopKind::Forced,
-            },
-            "stopped_forced",
-        ),
-        (Self::GoneWhileStopping, "gone_while_stopping"),
-    ];
+named! {
+    lists()
+    /// Which of the reasons of a [`SightingEnd`] a reason is, without the kind
+    /// of stop. The name is the first part of the name of the reason
+    /// ([`SightingEnd::name`]).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum SightingEndKind {
+        /// [`SightingEnd::CoveredLater`].
+        CoveredLater => "covered_later",
+        /// [`SightingEnd::NoLongerJudged`].
+        NoLongerJudged => "no_longer_judged",
+        /// [`SightingEnd::ExitedItself`].
+        ExitedItself => "exited_itself",
+        /// [`SightingEnd::GuardOff`].
+        GuardOff => "guard_off",
+        /// [`SightingEnd::Stopped`], of whichever kind of stop.
+        Stopped => "stopped",
+        /// [`SightingEnd::GoneWhileStopping`].
+        GoneWhileStopping => "gone_while_stopping",
+    }
+}
 
-    /// The reason as it is written down.
-    pub fn name(self) -> &'static str {
-        Self::NAMES
-            .iter()
-            .find(|(end, _)| *end == self)
-            .map_or("", |(_, name)| name)
+impl SightingEnd {
+    /// Which of the reasons this is, without the kind of stop.
+    pub const fn kind(self) -> SightingEndKind {
+        match self {
+            Self::CoveredLater => SightingEndKind::CoveredLater,
+            Self::NoLongerJudged => SightingEndKind::NoLongerJudged,
+            Self::ExitedItself => SightingEndKind::ExitedItself,
+            Self::GuardOff => SightingEndKind::GuardOff,
+            Self::Stopped { .. } => SightingEndKind::Stopped,
+            Self::GoneWhileStopping => SightingEndKind::GoneWhileStopping,
+        }
+    }
+
+    /// The reason as it is written down: the name of its kind, and for a stop
+    /// the name of the kind of stop after an underscore (`stopped_graceful`).
+    pub fn name(self) -> String {
+        match self {
+            Self::Stopped { by } => format!("{}_{}", self.kind().name(), by.name()),
+            Self::CoveredLater
+            | Self::NoLongerJudged
+            | Self::ExitedItself
+            | Self::GuardOff
+            | Self::GoneWhileStopping => self.kind().name().to_owned(),
+        }
+    }
+
+    /// Every reason, in the order of [`SightingEndKind`], a stop once for each
+    /// kind of stop.
+    pub fn all() -> Vec<Self> {
+        SightingEndKind::ALL
+            .into_iter()
+            .flat_map(|kind| match kind {
+                SightingEndKind::CoveredLater => vec![Self::CoveredLater],
+                SightingEndKind::NoLongerJudged => vec![Self::NoLongerJudged],
+                SightingEndKind::ExitedItself => vec![Self::ExitedItself],
+                SightingEndKind::GuardOff => vec![Self::GuardOff],
+                SightingEndKind::Stopped => StopKind::ALL
+                    .into_iter()
+                    .map(|by| Self::Stopped { by })
+                    .collect(),
+                SightingEndKind::GoneWhileStopping => vec![Self::GoneWhileStopping],
+            })
+            .collect()
     }
 
     /// The reason a written name stands for, or `None` for any other text.
     pub fn from_name(name: &str) -> Option<Self> {
-        Self::NAMES
-            .iter()
-            .find(|(_, known)| *known == name)
-            .map(|(end, _)| *end)
+        Self::all().into_iter().find(|end| end.name() == name)
     }
 }
 
@@ -358,35 +365,15 @@ pub enum Origin {
     },
 }
 
-/// Which of the kinds of [`Origin`] an origin is, the one table of the names it
-/// is written under.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OriginKind {
-    /// A stray by its own judgement.
-    Itself,
-    /// Below a stray.
-    Below,
-}
-
-impl OriginKind {
-    /// Every kind with its name, the one table the names are read from.
-    pub const NAMES: &'static [(Self, &'static str)] =
-        &[(Self::Itself, "itself"), (Self::Below, "below")];
-
-    /// The name the kind is written under.
-    pub fn name(self) -> &'static str {
-        Self::NAMES
-            .iter()
-            .find(|(kind, _)| *kind == self)
-            .map_or("", |(_, name)| name)
-    }
-
-    /// The kind a written name stands for, or `None` for any other text.
-    pub fn from_name(name: &str) -> Option<Self> {
-        Self::NAMES
-            .iter()
-            .find(|(_, known)| *known == name)
-            .map(|(kind, _)| *kind)
+named! {
+    /// Which of the kinds of [`Origin`] an origin is. The name is the one the
+    /// kind is written under.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum OriginKind {
+        /// A stray by its own judgement.
+        Itself => "itself",
+        /// Below a stray.
+        Below => "below",
     }
 }
 
@@ -400,7 +387,7 @@ impl Origin {
     }
 
     /// The name the origin is written under: `itself` or `below`
-    /// ([`OriginKind::NAMES`]).
+    /// ([`OriginKind::name`]).
     pub fn name(&self) -> &'static str {
         self.kind().name()
     }

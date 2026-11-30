@@ -8,9 +8,10 @@
 //!
 //! # Invariants
 //!
-//! - Every tag of a set is listed once in that set's `Tag::ALL`, so encoding
-//!   and decoding cannot disagree: decoding looks the text up in the same
-//!   list encoding draws from.
+//! - Every value of a set has a tag, and decoding looks the text up in the
+//!   values `Tag::all` lists and the tags `Tag::tag` gives, so encoding and
+//!   decoding cannot disagree. A tag is never empty and no two values of a set
+//!   share one.
 //! - The JSON documents are DTOs of this module; the domain types carry no
 //!   serde. A document with a field it does not know is refused, so a row
 //!   written by a newer schema is reported instead of half read.
@@ -20,8 +21,7 @@ use thiserror::Error;
 
 use crate::domain::RestoreError;
 use crate::domain::event::JobWaiting;
-use crate::domain::guard::SightingEnd;
-use crate::domain::health::InvalidScheduleName;
+use crate::domain::health::{InvalidScheduleName, Level};
 use crate::domain::ids::InvalidName;
 use crate::domain::job::{
     CancelReason, ChildExit, CommandLine, InvalidSignalNumber, JobEnd, RunOutcome, Signal,
@@ -30,6 +30,7 @@ use crate::domain::job::{
 use crate::domain::lease::LeaseExpiry;
 use crate::domain::owner::{Evidence, ProcessIdentity};
 use crate::domain::queue::WaitKind;
+use crate::domain::restore::{JobStatus, LeaseStatus};
 use crate::domain::time::{Span, Timestamp};
 
 /// Why a stored row does not map to a domain value.
@@ -92,91 +93,111 @@ pub(super) enum RowError {
     NotRecorded { column: &'static str },
 }
 
-/// A closed set of values written as text. The values with a tag are the ones
-/// of [`ALL`](Self::ALL); a type with values that carry data (and so have no
-/// tag) lists only the ones without.
-pub(super) trait Tag: Sized + Clone + 'static {
-    /// Every value with its tag.
-    const ALL: &'static [(Self, &'static str)];
+/// A closed set of values written as text. Every value has a tag, and no two
+/// values of a set have the same one.
+///
+/// A type the domain gives names to gets its tags from those names
+/// (`named_tags!`); the others have a table in the store (`tags!`). Either
+/// way a value without a tag does not compile, and no tag is empty.
+pub(super) trait Tag: Sized + 'static {
+    /// The tag of this value.
+    fn tag(&self) -> &'static str;
 
-    /// Whether two values are the same; the domain types compare by `==`.
-    fn same(&self, other: &Self) -> bool;
+    /// The value a stored tag stands for.
+    ///
+    /// # Errors
+    ///
+    /// [`RowError::Tag`] when no value has that tag.
+    fn from_tag(column: &'static str, text: &str) -> Result<Self, RowError>;
 
-    /// The tag of this value, or `None` when it has none.
-    fn try_tag(&self) -> Option<&'static str> {
-        Self::ALL
-            .iter()
-            .find(|(value, _)| value.same(self))
-            .map(|(_, tag)| *tag)
-    }
-
-    fn tag(&self) -> &'static str {
-        self.try_tag().unwrap_or("")
-    }
-
-    fn from_tag(column: &'static str, text: &str) -> Result<Self, RowError> {
-        Self::ALL
-            .iter()
-            .find(|(_, tag)| *tag == text)
-            .map(|(value, _)| value.clone())
-            .ok_or_else(|| RowError::Tag {
-                column,
-                value: text.to_owned(),
-            })
-    }
+    /// Every value, in a fixed order.
+    fn all() -> Vec<Self>;
 }
 
-macro_rules! tags {
-    ($ty:ty { $($value:expr => $tag:expr),+ $(,)? }) => {
-        impl Tag for $ty {
-            const ALL: &'static [(Self, &'static str)] = &[$(($value, $tag)),+];
-            fn same(&self, other: &Self) -> bool {
-                self == other
+/// The value of `T` that has the tag `text`, from the list of all its values.
+pub(super) fn find_tag<T: Tag>(column: &'static str, text: &str) -> Result<T, RowError> {
+    T::all()
+        .into_iter()
+        .find(|value| value.tag() == text)
+        .ok_or_else(|| RowError::Tag {
+            column,
+            value: text.to_owned(),
+        })
+}
+
+/// Makes a type a [`Tag`] from the names the domain gives its values
+/// (`name` and `from_name`, with `ALL`), so the stored text and the shown text
+/// cannot differ.
+macro_rules! named_tags {
+    ($($ty:ty),+ $(,)?) => {
+        $(
+            impl Tag for $ty {
+                fn tag(&self) -> &'static str {
+                    self.name()
+                }
+
+                fn from_tag(column: &'static str, text: &str) -> Result<Self, RowError> {
+                    Self::from_name(text).ok_or_else(|| RowError::Tag {
+                        column,
+                        value: text.to_owned(),
+                    })
+                }
+
+                fn all() -> Vec<Self> {
+                    Self::ALL.to_vec()
+                }
             }
-        }
+        )+
     };
 }
 
-tags!(WorkKind {
-    WorkKind::Command => WorkKind::Command.name(),
-    WorkKind::Manual => WorkKind::Manual.name(),
-});
-tags!(CancelReason {
-    CancelReason::NoWait => "no_wait",
-    CancelReason::WaitTimeout => "wait_timeout",
-    CancelReason::Signal(Signal::Interrupt) => "signal_interrupt",
-    CancelReason::Signal(Signal::Terminate) => "signal_terminate",
-    CancelReason::Signal(Signal::Hangup) => "signal_hangup",
-    CancelReason::Unservable => "unservable",
-});
-// The names of the kinds of a wait are the domain's own table, which the
-// output reads too, so the stored text and the shown text cannot differ.
-impl Tag for WaitKind {
-    const ALL: &'static [(Self, &'static str)] = WaitKind::NAMES;
+/// Makes a type a [`Tag`] from one table of its values and their tags, for a
+/// type whose spelling the domain does not give. Each value is written once,
+/// in a form that is both a pattern and an expression. The match that is
+/// generated has no wildcard, so a variant added to the type has to be put in
+/// the table.
+macro_rules! tags {
+    ($ty:ty { $( ($($value:tt)+) => $tag:literal ),+ $(,)? }) => {
+        impl Tag for $ty {
+            fn tag(&self) -> &'static str {
+                match self {
+                    $( $($value)+ => $tag, )+
+                }
+            }
 
-    fn same(&self, other: &Self) -> bool {
-        self == other
-    }
+            fn from_tag(column: &'static str, text: &str) -> Result<Self, RowError> {
+                $crate::infra::store_sqlite::codes::find_tag(column, text)
+            }
+
+            fn all() -> Vec<Self> {
+                vec![$( $($value)+ ),+]
+            }
+        }
+
+        const _: () = assert!($crate::domain::names::distinct(&[$($tag),+]));
+    };
 }
+
+named_tags!(WorkKind, Level, WaitKind, JobStatus, LeaseStatus);
+
+tags!(CancelReason {
+    (CancelReason::NoWait) => "no_wait",
+    (CancelReason::WaitTimeout) => "wait_timeout",
+    (CancelReason::Signal(Signal::Interrupt)) => "signal_interrupt",
+    (CancelReason::Signal(Signal::Terminate)) => "signal_terminate",
+    (CancelReason::Signal(Signal::Hangup)) => "signal_hangup",
+    (CancelReason::Unservable) => "unservable",
+});
 tags!(WaiterExpiry {
-    WaiterExpiry::OwnerGone => "owner_gone",
-    WaiterExpiry::OwnerReplaced => "owner_replaced",
-    WaiterExpiry::SeenStale => "seen_stale",
+    (WaiterExpiry::OwnerGone) => "owner_gone",
+    (WaiterExpiry::OwnerReplaced) => "owner_replaced",
+    (WaiterExpiry::SeenStale) => "seen_stale",
 });
 tags!(LeaseExpiry {
-    LeaseExpiry::OwnerGone => "owner_gone",
-    LeaseExpiry::OwnerReplaced => "owner_replaced",
-    LeaseExpiry::HeartbeatOverdue => "heartbeat_overdue",
+    (LeaseExpiry::OwnerGone) => "owner_gone",
+    (LeaseExpiry::OwnerReplaced) => "owner_replaced",
+    (LeaseExpiry::HeartbeatOverdue) => "heartbeat_overdue",
 });
-// The names of the reasons a sighting ended are the domain's own table, which
-// the output reads too, so the stored text and the shown text cannot differ.
-impl Tag for SightingEnd {
-    const ALL: &'static [(Self, &'static str)] = SightingEnd::NAMES;
-
-    fn same(&self, other: &Self) -> bool {
-        self == other
-    }
-}
 
 /// A time as stored: microseconds since the Unix epoch.
 pub(super) fn time(at: Timestamp) -> i64 {
@@ -382,5 +403,64 @@ impl JobWaitingDto {
             kind: WaitKind::from_tag(column, &self.reason)?,
             ahead: usize::try_from(self.ahead).map_err(|_| RowError::Range { column })?,
         })
+    }
+}
+
+/// Checks the properties every [`Tag`] has: each value reads back from its tag,
+/// no tag is empty or shared, and a text that is no tag is refused naming the
+/// column.
+#[cfg(test)]
+pub(super) fn assert_tag_laws<T: Tag + std::fmt::Debug + PartialEq>() {
+    let values = T::all();
+    assert!(!values.is_empty());
+    for value in &values {
+        assert!(!value.tag().is_empty(), "{value:?}");
+        assert_eq!(T::from_tag("column", value.tag()).unwrap(), *value);
+    }
+    let mut tags: Vec<&str> = values.iter().map(Tag::tag).collect();
+    tags.sort_unstable();
+    tags.dedup();
+    assert_eq!(tags.len(), values.len(), "two values share a tag");
+    match T::from_tag("column", "no such tag") {
+        Err(RowError::Tag { column, value }) => {
+            assert_eq!((column, value.as_str()), ("column", "no such tag"));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[cfg(test)]
+mod tag_tests {
+    use super::*;
+    use crate::domain::cleanup::SkipReason;
+    use crate::domain::queue::InUse;
+    use crate::domain::watch::Withheld;
+
+    #[test]
+    fn every_set_with_tags_reads_each_value_back_and_refuses_any_other_text() {
+        assert_tag_laws::<WorkKind>();
+        assert_tag_laws::<Level>();
+        assert_tag_laws::<WaitKind>();
+        assert_tag_laws::<JobStatus>();
+        assert_tag_laws::<LeaseStatus>();
+        assert_tag_laws::<CancelReason>();
+        assert_tag_laws::<WaiterExpiry>();
+        assert_tag_laws::<LeaseExpiry>();
+        assert_tag_laws::<Withheld>();
+        assert_tag_laws::<InUse>();
+        assert_tag_laws::<SkipReason>();
+    }
+
+    #[test]
+    fn the_tags_of_a_type_the_domain_names_are_those_names() {
+        for kind in WorkKind::ALL {
+            assert_eq!(kind.tag(), kind.name());
+        }
+        for kind in WaitKind::ALL {
+            assert_eq!(kind.tag(), kind.name());
+        }
+        for level in Level::ALL {
+            assert_eq!(level.tag(), level.name());
+        }
     }
 }

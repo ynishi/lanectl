@@ -114,6 +114,52 @@ pub enum KeepReason {
     BusyUnknown,
 }
 
+/// Declares which reasons for keeping a workspace the daemon's record keeps,
+/// and makes [`KeepReason::recorded`] from that one table.
+///
+/// `recorded` lists the reasons that are recorded, by their variant names in
+/// [`KeepReason`] (each has no data); `not_recorded` is the pattern of all the
+/// others. The match that is generated has no wildcard, so a variant added to
+/// [`KeepReason`] has to be put in one of the two or this does not compile.
+/// The enum [`RecordedKeep`] has one variant for each reason in `recorded`.
+macro_rules! recorded_keeps {
+    (
+        recorded: [$($recorded:ident),+ $(,)?];
+        not_recorded: $not_recorded:pat $(,)?
+    ) => {
+        /// A reason for keeping a workspace that the daemon's record keeps.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub(crate) enum RecordedKeep {
+            $(
+                #[doc = concat!("[`KeepReason::", stringify!($recorded), "`].")]
+                $recorded
+            ),+
+        }
+
+        impl KeepReason {
+            /// The reason as the record keeps it, or `None` for a reason the
+            /// record does not keep. This is the one place that decides which
+            /// reasons are recorded.
+            pub(crate) fn recorded(&self) -> Option<RecordedKeep> {
+                match self {
+                    $( Self::$recorded => Some(RecordedKeep::$recorded), )+
+                    $not_recorded => None,
+                }
+            }
+        }
+    };
+}
+
+recorded_keeps! {
+    recorded: [ActivityUnknown, VolumeUnknown, Busy, BusyUnknown];
+    not_recorded: KeepReason::ModeOff
+        | KeepReason::Declared(_)
+        | KeepReason::KeepUnknown(_)
+        | KeepReason::NotTracked
+        | KeepReason::RecentlyUsed
+        | KeepReason::OtherVolume
+}
+
 /// What to do with one workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Plan {

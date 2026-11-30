@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796054733356,
+  "expires": null,
+  "frame": [],
+  "id": "01a22d34-52f3-70e1-9c30-7477ac290747",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner approves the documents behind one declaration for the values and names of a closed set on 2026-12-01: the design passed independent reviews, the owner decided how the store spells a value, the change is implemented, its tests pass and a code review was applied.",
+  "revision": "ee4b84ec8d6e34a87260252b193ba21af0f81926",
+  "seen": "sha256:fa47fb642eb834ca88167f0aa46408c5d4bdd08a34b67dc9450fdcc20521952b",
+  "seen_address": "d8e589fba9c58dbf378ee146cf2c4918c3fbf165",
+  "subject": "01a22d34-51cf-713e-9ab4-fee4807a73f2",
+  "v": 1,
+  "verb": "approve"
+}

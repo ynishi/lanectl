@@ -74,42 +74,26 @@ use thiserror::Error;
 use super::{ArtifactRule, OutputClock, PlaceDir, Places};
 use crate::domain::ids::{InvalidName, RecipeName, WorkspaceKey};
 use crate::domain::job::CommandLine;
+use crate::domain::names::{listed, named};
 
-/// What a run of a tool covers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ToolScope {
-    /// The tool runs once for the workspace, and its arguments hold
-    /// `{workspace}`.
-    Workspace,
-    /// The tool runs once for each place a recipe was found at, and its
-    /// arguments hold `{place}`.
-    Place,
+named! {
+    /// What a run of a tool covers. The names are the ones written in the
+    /// settings.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub enum ToolScope {
+        /// The tool runs once for the workspace, and its arguments hold
+        /// `{workspace}`.
+        Workspace => "workspace",
+        /// The tool runs once for each place a recipe was found at, and its
+        /// arguments hold `{place}`.
+        Place => "place",
+    }
 }
 
 impl ToolScope {
-    /// Every scope.
-    pub const ALL: [Self; 2] = [Self::Workspace, Self::Place];
-
-    /// The name as written in the settings.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Workspace => "workspace",
-            Self::Place => "place",
-        }
-    }
-
-    /// The scope a name gives.
-    pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|scope| scope.name() == name)
-    }
-
     /// The names, as a list, for a message.
     pub fn names_text() -> String {
-        Self::ALL
-            .into_iter()
-            .map(|scope| format!("\"{}\"", scope.name()))
-            .collect::<Vec<_>>()
-            .join(", ")
+        listed(&Self::NAMES)
     }
 
     /// The marker the arguments of a tool of this scope must hold, and which
@@ -589,7 +573,7 @@ mod tests {
         assert_eq!(ToolScope::from_name("both"), None);
         assert_eq!(ToolScope::Workspace.marker(), "{workspace}");
         assert_eq!(ToolScope::Place.marker(), "{place}");
-        assert_eq!(ToolScope::names_text(), "\"workspace\", \"place\"");
+        assert_eq!(ToolScope::names_text(), "\"workspace\" and \"place\"");
     }
 
     #[test]

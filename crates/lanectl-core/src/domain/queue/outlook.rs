@@ -22,6 +22,7 @@
 //!   positions of one kind differ only in what the kind carries.
 
 use super::place::{Placement, WaitReason};
+use crate::domain::names::named;
 
 /// How many jobs are ahead of a waiting job, and why it has no slot: what a
 /// caller keeps of one placement.
@@ -63,38 +64,21 @@ pub enum WaitOutlook {
     Never,
 }
 
-/// The kind of a [`WaitReason`], without what the kind carries.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WaitKind {
-    /// [`WaitReason::NoFreeSlot`].
-    NoFreeSlot,
-    /// [`WaitReason::BehindOthers`].
-    BehindOthers,
-    /// [`WaitReason::NoCapableLane`].
-    NoCapableLane,
-    /// [`WaitReason::LaneOff`].
-    LaneOff,
-    /// [`WaitReason::WorkspaceBeingCleaned`].
-    WorkspaceBeingCleaned,
-}
-
-impl WaitKind {
-    /// Every kind with its name, the one table the names are read from: the
-    /// record keeps a kind under it and the output writes it.
-    pub const NAMES: &'static [(Self, &'static str)] = &[
-        (Self::NoFreeSlot, "no_free_slot"),
-        (Self::BehindOthers, "behind_others"),
-        (Self::NoCapableLane, "no_capable_lane"),
-        (Self::LaneOff, "lane_off"),
-        (Self::WorkspaceBeingCleaned, "workspace_being_cleaned"),
-    ];
-
-    /// The name of this kind.
-    pub fn name(self) -> &'static str {
-        Self::NAMES
-            .iter()
-            .find(|(kind, _)| *kind == self)
-            .map_or("", |(_, name)| name)
+named! {
+    /// The kind of a [`WaitReason`], without what the kind carries. The record
+    /// keeps a kind under its name and the output writes it.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum WaitKind {
+        /// [`WaitReason::NoFreeSlot`].
+        NoFreeSlot => "no_free_slot",
+        /// [`WaitReason::BehindOthers`].
+        BehindOthers => "behind_others",
+        /// [`WaitReason::NoCapableLane`].
+        NoCapableLane => "no_capable_lane",
+        /// [`WaitReason::LaneOff`].
+        LaneOff => "lane_off",
+        /// [`WaitReason::WorkspaceBeingCleaned`].
+        WorkspaceBeingCleaned => "workspace_being_cleaned",
     }
 }
 
@@ -167,14 +151,13 @@ mod tests {
 
     #[test]
     fn every_kind_has_one_name_and_the_names_differ() {
-        for (kind, name) in WaitKind::NAMES {
-            assert_eq!(kind.name(), *name);
-        }
-        let mut names: Vec<_> = WaitKind::NAMES.iter().map(|(_, name)| *name).collect();
+        let mut names: Vec<_> = WaitKind::ALL.iter().map(|kind| kind.name()).collect();
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), WaitKind::NAMES.len());
-        assert_eq!(WaitKind::NAMES.len(), 5);
+        assert_eq!(names.len(), WaitKind::ALL.len());
+        for kind in WaitKind::ALL {
+            assert_eq!(WaitKind::from_name(kind.name()), Some(kind));
+        }
     }
 
     #[test]

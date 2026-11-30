@@ -79,52 +79,28 @@ use super::judge::{Covers, Verdict};
 use super::seen::ProcessOwner;
 use super::seen::{ProcessSeen, Reach};
 use super::sighting::{ActiveMode, AskedFate, GuardPolicy, Observation, Sighting};
+use crate::domain::names::{listed, named};
 use crate::domain::owner::ProcessIdentity;
 use crate::domain::time::Timestamp;
 
-/// How much of what runs below a stray the guard stops with it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StopScope {
-    /// Only the process that is a stray itself.
-    Process,
-    /// The stray and every process below it that may be entered, each as a
-    /// stray of its own that is asked in the same way.
-    Tree,
+named! {
+    /// How much of what runs below a stray the guard stops with it. The name
+    /// is how the scope is written in the settings.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum StopScope {
+        /// Only the process that is a stray itself.
+        Process => "process",
+        /// The stray and every process below it that may be entered, each as a
+        /// stray of its own that is asked in the same way.
+        Tree => "tree",
+    }
 }
 
 impl StopScope {
-    /// Every scope with its name, the one table the names are read from.
-    pub const NAMES: &'static [(Self, &'static str)] =
-        &[(Self::Process, "process"), (Self::Tree, "tree")];
-
-    /// The scope as it is written in the settings: `process` or `tree`.
-    pub fn name(self) -> &'static str {
-        Self::NAMES
-            .iter()
-            .find(|(scope, _)| *scope == self)
-            .map_or("", |(_, name)| name)
-    }
-
-    /// The scope a settings value names, or `None` for any other text.
-    pub fn from_name(name: &str) -> Option<Self> {
-        Self::NAMES
-            .iter()
-            .find(|(_, known)| *known == name)
-            .map(|(scope, _)| *scope)
-    }
-
-    /// The names of the scopes, in the order of the table, as a list for a
-    /// message: `"process" and "tree"`.
+    /// The names of the scopes, in the order of the declaration, as a list for
+    /// a message: `"process" and "tree"`.
     pub fn names_text() -> String {
-        let quoted: Vec<String> = Self::NAMES
-            .iter()
-            .map(|(_, name)| format!("\"{name}\""))
-            .collect();
-        match quoted.split_last() {
-            Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
-            Some((last, _)) => last.clone(),
-            None => String::new(),
-        }
+        listed(&Self::NAMES)
     }
 }
 
@@ -1246,9 +1222,8 @@ mod tests {
 
     #[test]
     fn the_scopes_are_one_table_and_a_name_that_is_not_in_it_is_no_scope() {
-        for (scope, name) in StopScope::NAMES {
-            assert_eq!(scope.name(), *name);
-            assert_eq!(StopScope::from_name(name), Some(*scope));
+        for scope in StopScope::ALL {
+            assert_eq!(StopScope::from_name(scope.name()), Some(scope));
         }
         assert_eq!(StopScope::Process.name(), "process");
         assert_eq!(StopScope::Tree.name(), "tree");

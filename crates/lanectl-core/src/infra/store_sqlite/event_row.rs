@@ -30,29 +30,23 @@ pub(super) struct EventRow {
 impl EventRow {
     /// The row an event is appended as.
     pub(super) fn from_event(event: &Event) -> Result<Self, RowError> {
-        let (kind, detail) = match event {
-            Event::JobQueued { .. } => ("job_queued", None),
-            Event::JobWaiting { waiting, .. } => (
-                "job_waiting",
-                Some(to_json(&JobWaitingDto::from_domain(waiting), "detail")?),
-            ),
-            Event::LeaseGranted { .. } => ("lease_granted", None),
-            Event::JobFinished { end, .. } => (
-                "job_finished",
-                Some(to_json(&JobEndDto::from_domain(end), "detail")?),
-            ),
-            Event::LeaseExpired { reason, .. } => ("lease_expired", Some(reason.tag().to_owned())),
-            Event::JobCancelled { reason, .. } => ("job_cancelled", Some(reason.tag().to_owned())),
-            Event::WaiterDropped { reason, .. } => {
-                ("waiter_dropped", Some(reason.tag().to_owned()))
+        let detail = match event {
+            Event::JobQueued { .. } | Event::LeaseGranted { .. } => None,
+            Event::JobWaiting { waiting, .. } => {
+                Some(to_json(&JobWaitingDto::from_domain(waiting), "detail")?)
             }
+            Event::JobFinished { end, .. } => {
+                Some(to_json(&JobEndDto::from_domain(end), "detail")?)
+            }
+            Event::LeaseExpired { reason, .. } => Some(reason.tag().to_owned()),
+            Event::JobCancelled { reason, .. } => Some(reason.tag().to_owned()),
+            Event::WaiterDropped { reason, .. } => Some(reason.tag().to_owned()),
         };
-        // The kinds `log` filters by are the domain's names for them.
-        debug_assert_eq!(kind, event.kind());
         Ok(Self {
             job_id: event.job().as_uuid().to_string(),
             at: time(event.at()),
-            kind,
+            // The kinds `log` filters by are the domain's names for them.
+            kind: event.kind().name(),
             detail,
         })
     }
@@ -63,7 +57,7 @@ pub(super) mod read {
     use super::super::codes::{
         self, JobEndDto, JobWaitingDto, RowError, Tag, from_json, timestamp,
     };
-    use crate::domain::event::Event;
+    use crate::domain::event::{Event, EventKind};
     use crate::domain::ids::JobId;
 
     /// The event a stored row holds.
@@ -81,40 +75,38 @@ pub(super) mod read {
                 value: String::new(),
             })
         };
+        let kind = EventKind::from_name(kind).ok_or_else(|| RowError::Tag {
+            column: "kind",
+            value: kind.to_owned(),
+        })?;
         Ok(match kind {
-            "job_queued" => Event::JobQueued { job, at },
-            "job_waiting" => Event::JobWaiting {
+            EventKind::JobQueued => Event::JobQueued { job, at },
+            EventKind::JobWaiting => Event::JobWaiting {
                 job,
                 at,
                 waiting: from_json::<JobWaitingDto>(detail()?, "detail")?.into_domain("detail")?,
             },
-            "lease_granted" => Event::LeaseGranted { job, at },
-            "job_finished" => Event::JobFinished {
+            EventKind::LeaseGranted => Event::LeaseGranted { job, at },
+            EventKind::JobFinished => Event::JobFinished {
                 job,
                 at,
                 end: from_json::<JobEndDto>(detail()?, "detail")?.into_domain("detail")?,
             },
-            "lease_expired" => Event::LeaseExpired {
+            EventKind::LeaseExpired => Event::LeaseExpired {
                 job,
                 at,
                 reason: Tag::from_tag("detail", detail()?)?,
             },
-            "job_cancelled" => Event::JobCancelled {
+            EventKind::JobCancelled => Event::JobCancelled {
                 job,
                 at,
                 reason: Tag::from_tag("detail", detail()?)?,
             },
-            "waiter_dropped" => Event::WaiterDropped {
+            EventKind::WaiterDropped => Event::WaiterDropped {
                 job,
                 at,
                 reason: Tag::from_tag("detail", detail()?)?,
             },
-            other => {
-                return Err(RowError::Tag {
-                    column: "kind",
-                    value: other.to_owned(),
-                });
-            }
         })
     }
 }

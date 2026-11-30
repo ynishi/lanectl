@@ -4,31 +4,21 @@ use super::{Ctx, RestoreError};
 use crate::domain::ids::{JobId, LeaseId};
 use crate::domain::job::{CancelReason, Job, JobEnd, JobSpec, JobState, WaiterExpiry, WorkKind};
 use crate::domain::lease::LeaseExpiry;
+use crate::domain::names::named;
 use crate::domain::time::Timestamp;
 
-/// The state a stored job claims.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum JobStatus {
-    Queued,
-    Running,
-    Finished,
-    Cancelled,
-    Dropped,
-    Expired,
-}
-
-impl JobStatus {
-    /// The name of the stage: in the errors of `restore`, and as the tag the
-    /// store keeps.
-    pub(crate) const fn name(self) -> &'static str {
-        match self {
-            Self::Queued => "queued",
-            Self::Running => "running",
-            Self::Finished => "finished",
-            Self::Cancelled => "cancelled",
-            Self::Dropped => "dropped",
-            Self::Expired => "expired",
-        }
+named! {
+    lists(pub(crate))
+    /// The state a stored job claims. The name of a state is its name in the
+    /// errors of `restore`, and the tag the store keeps.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum JobStatus {
+        Queued => "queued",
+        Running => "running",
+        Finished => "finished",
+        Cancelled => "cancelled",
+        Dropped => "dropped",
+        Expired => "expired",
     }
 }
 

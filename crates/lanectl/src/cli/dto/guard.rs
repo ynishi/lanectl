@@ -94,7 +94,7 @@ pub(super) struct SightingDto {
     ended_at_micros: Option<i64>,
     /// Why it ended: the name the domain gives the reason.
     #[serde(skip_serializing_if = "Option::is_none")]
-    end: Option<&'static str>,
+    end: Option<String>,
 }
 
 impl From<&Sighting> for SightingDto {

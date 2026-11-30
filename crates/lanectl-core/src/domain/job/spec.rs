@@ -4,6 +4,7 @@
 //! job's life; only the job's state moves.
 
 use super::super::ids::{ResourceClass, WorkspaceKey};
+use super::super::names::named;
 use super::super::owner::Owner;
 
 /// How urgent a job is. A higher value is granted a slot first; the default is
@@ -50,25 +51,18 @@ impl CommandLine {
     }
 }
 
-/// Which kind of work a job is, without the work itself.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WorkKind {
-    /// lanectl runs the command.
-    Command,
-    /// The requester runs the work itself and gives the slot back.
-    Manual,
-}
-
-impl WorkKind {
-    /// The name a kind of work is shown and stored by.
+named! {
+    lists(pub(crate))
+    /// Which kind of work a job is, without the work itself.
     ///
-    /// This is the only table of the names; output and the store both take
-    /// the name from here, so they cannot name a kind differently.
-    pub const fn name(&self) -> &'static str {
-        match self {
-            Self::Command => "command",
-            Self::Manual => "manual",
-        }
+    /// The name is what a kind of work is shown and stored by; output and the
+    /// store both take it from here, so they cannot name a kind differently.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum WorkKind {
+        /// lanectl runs the command.
+        Command => "command",
+        /// The requester runs the work itself and gives the slot back.
+        Manual => "manual",
     }
 }
 

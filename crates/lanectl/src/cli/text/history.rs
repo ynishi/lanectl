@@ -238,7 +238,7 @@ fn log_cells(line: &LogLine) -> [String; 4] {
         LogLine::Job(event) => [
             short_utc(event.at()),
             format!("job  {}", event.job()),
-            event.kind().to_owned(),
+            event.kind().name().to_owned(),
             job_event_detail(event),
         ],
         LogLine::Watch(line) => [

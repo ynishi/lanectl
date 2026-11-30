@@ -351,9 +351,8 @@ fn the_tracking_limit_is_twice_the_confirming_time_and_twice_the_grace() {
 
 #[test]
 fn an_origin_is_written_as_its_kind_and_the_root_columns_that_go_with_it() {
-    for (kind, name) in OriginKind::NAMES {
-        assert_eq!(kind.name(), *name);
-        assert_eq!(OriginKind::from_name(name), Some(*kind));
+    for kind in OriginKind::ALL {
+        assert_eq!(OriginKind::from_name(kind.name()), Some(kind));
     }
     assert_eq!(OriginKind::from_name("Below"), None);
     assert_eq!(OriginKind::from_name(""), None);

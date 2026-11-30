@@ -21,17 +21,6 @@ use crate::domain::job::{Job, JobSpec, JobState, Priority};
 use crate::domain::owner::Owner;
 use crate::domain::restore::{self, JobRecord, JobStatus};
 
-// The stored tag of a stage is the name the domain gives it, so the store and
-// the errors of `restore` cannot name a stage differently.
-tags!(JobStatus {
-    JobStatus::Queued => JobStatus::Queued.name(),
-    JobStatus::Running => JobStatus::Running.name(),
-    JobStatus::Finished => JobStatus::Finished.name(),
-    JobStatus::Cancelled => JobStatus::Cancelled.name(),
-    JobStatus::Dropped => JobStatus::Dropped.name(),
-    JobStatus::Expired => JobStatus::Expired.name(),
-});
-
 /// The columns of `jobs`, in the order of [`JobRow`]'s fields.
 pub(super) const COLUMNS: &str = "id, owner_name, owner_evidence, work, workspace, class, \
      priority, status, queued_at, seen_at, started_at, ended_at, lease_id, job_end, \

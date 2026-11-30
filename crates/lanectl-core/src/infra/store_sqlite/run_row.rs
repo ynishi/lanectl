@@ -41,8 +41,8 @@ const RECORDED: &str = "recorded";
 const WITHHELD: &str = "withheld";
 
 tags!(Withheld {
-    Withheld::NotOwner => "not_owner",
-    Withheld::CouldNotTighten => "could_not_tighten",
+    (Withheld::NotOwner) => "not_owner",
+    (Withheld::CouldNotTighten) => "could_not_tighten",
 });
 
 /// The row of `daemon_run`, as the columns hold it.

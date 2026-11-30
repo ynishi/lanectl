@@ -29,6 +29,7 @@
 
 use super::project::BranchName;
 use crate::domain::ids::WorkspaceKey;
+use crate::domain::names::named;
 use crate::domain::time::Timestamp;
 
 /// A fact the adapter read, or the fact that it could not.
@@ -69,34 +70,24 @@ pub enum Merged {
     No,
 }
 
-/// A git operation that was started and not finished in a worktree.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OperationKind {
-    /// A merge.
-    Merge,
-    /// A rebase.
-    Rebase,
-    /// A cherry-pick.
-    CherryPick,
-    /// A revert.
-    Revert,
-    /// A bisect.
-    Bisect,
-    /// A series of picks or reverts that is stopped (`sequencer`).
-    Sequencer,
-}
-
-impl OperationKind {
-    /// The name shown in a report.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Merge => "merge",
-            Self::Rebase => "rebase",
-            Self::CherryPick => "cherry-pick",
-            Self::Revert => "revert",
-            Self::Bisect => "bisect",
-            Self::Sequencer => "sequencer",
-        }
+named! {
+    lists()
+    /// A git operation that was started and not finished in a worktree. The
+    /// name is the one shown in a report.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum OperationKind {
+        /// A merge.
+        Merge => "merge",
+        /// A rebase.
+        Rebase => "rebase",
+        /// A cherry-pick.
+        CherryPick => "cherry-pick",
+        /// A revert.
+        Revert => "revert",
+        /// A bisect.
+        Bisect => "bisect",
+        /// A series of picks or reverts that is stopped (`sequencer`).
+        Sequencer => "sequencer",
     }
 }
 

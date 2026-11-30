@@ -20,37 +20,24 @@
 //!   for covers [`CleanScope::All`].
 
 use crate::domain::health::VolumeName;
+use crate::domain::names::named;
 
-/// How far a cleaning goes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum CleanMode {
-    /// Nothing is looked at or removed.
-    Off,
-    /// What would be removed is worked out and shown; nothing is held or
-    /// removed.
-    DryRun,
-    /// What is selected is removed.
-    On,
+named! {
+    /// How far a cleaning goes. The values run from the one that does least,
+    /// and the names are the ones written in the settings.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub enum CleanMode {
+        /// Nothing is looked at or removed.
+        Off => "off",
+        /// What would be removed is worked out and shown; nothing is held or
+        /// removed.
+        DryRun => "dry_run",
+        /// What is selected is removed.
+        On => "on",
+    }
 }
 
 impl CleanMode {
-    /// Every mode, from the one that does least.
-    pub const ALL: [Self; 3] = [Self::Off, Self::DryRun, Self::On];
-
-    /// The mode's name as written in the settings.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Off => "off",
-            Self::DryRun => "dry_run",
-            Self::On => "on",
-        }
-    }
-
-    /// The mode a name in the settings gives.
-    pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|mode| mode.name() == name)
-    }
-
     /// Whether a cleaning in this mode looks at anything: the process table and
     /// the volume of a workspace. False only for `Off`, which keeps every
     /// workspace before any answer is read (the first reason of `plan`), so

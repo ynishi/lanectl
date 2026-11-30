@@ -139,10 +139,10 @@ async fn a_sighting_in_each_state_a_finding_can_have_reads_back_as_written() {
 async fn an_ended_sighting_of_every_reason_reads_back_as_written() {
     let store = opened(BUSY).await;
     let all: Vec<Sighting> = (20..)
-        .zip(SightingEnd::NAMES.iter().map(|(end, _)| *end))
+        .zip(SightingEnd::all())
         .map(|(pid, end)| sighting(pid, 100, SightingState::Ended { at: at(130), end }))
         .collect();
-    assert_eq!(all.len(), SightingEnd::NAMES.len());
+    assert_eq!(all.len(), SightingEnd::all().len());
     put(&store, all.clone()).await;
     assert!(live(&store).await.is_empty());
     let mut read = store
@@ -159,12 +159,12 @@ async fn an_ended_sighting_of_every_reason_reads_back_as_written() {
 async fn the_stored_text_of_a_reason_is_the_one_the_domain_names() {
     let store = opened(BUSY).await;
     let all: Vec<Sighting> = (20..)
-        .zip(SightingEnd::NAMES.iter().map(|(end, _)| *end))
+        .zip(SightingEnd::all())
         .map(|(pid, end)| sighting(pid, 100, SightingState::Ended { at: at(130), end }))
         .collect();
     put(&store, all).await;
     let conn = raw(&store.db());
-    for (pid, (_, name)) in (20_i64..).zip(SightingEnd::NAMES) {
+    for (pid, name) in (20_i64..).zip(SightingEnd::all().iter().map(|end| end.name())) {
         let stored: String = conn
             .query_row(
                 "SELECT end_reason FROM sightings WHERE pid = ?1",
@@ -172,7 +172,7 @@ async fn the_stored_text_of_a_reason_is_the_one_the_domain_names() {
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(stored, *name);
+        assert_eq!(stored, name);
     }
     store.driver.shutdown().await.unwrap();
 }

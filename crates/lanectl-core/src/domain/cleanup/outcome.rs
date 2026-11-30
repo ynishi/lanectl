@@ -21,8 +21,9 @@
 //!   [`Kept::of_skip`] is the one place that turns a skip into a kept thing.
 //! - Every [`Kept`] is in the report of a run, but only the ones for which
 //!   [`Kept::is_recorded`] is true are written to the daemon's record. That
-//!   function is the one place that decides it; a use case filters by it and
-//!   does not look at the reasons.
+//!   function decides it, and for a workspace it asks
+//!   [`KeepReason::recorded`], the one table of the reasons the record keeps;
+//!   a use case filters by it and does not look at the reasons.
 //! - A reason that is true of a workspace at every run for as long as the
 //!   mode, the use, the keep, the volume or the shape of the workspace lasts is
 //!   in the report and not in the record: a disk alert repeats its cleaning, and
@@ -163,30 +164,17 @@ impl Kept {
 
     /// Whether the daemon's record keeps this, as an
     /// [`ArtifactKept`](crate::domain::watch::WatchEvent::ArtifactKept) event.
-    /// This is the one place that decides it; the module doc says which are
-    /// not and why.
+    /// A workspace is recorded when its reason is (`KeepReason::recorded`);
+    /// the module doc says which are not and why.
     pub fn is_recorded(&self) -> bool {
         match self {
-            Self::Workspace(
-                KeepReason::ModeOff
-                | KeepReason::RecentlyUsed
-                | KeepReason::Declared(_)
-                | KeepReason::KeepUnknown(_)
-                | KeepReason::NotTracked
-                | KeepReason::OtherVolume,
-            )
-            | Self::Directory {
+            Self::Workspace(reason) => reason.recorded().is_some(),
+            Self::Directory {
                 why: SkipReason::HoldsBoundary,
                 ..
             }
             | Self::ToolWouldReach { .. } => false,
-            Self::Workspace(
-                KeepReason::ActivityUnknown
-                | KeepReason::VolumeUnknown
-                | KeepReason::Busy
-                | KeepReason::BusyUnknown,
-            )
-            | Self::InUse(_)
+            Self::InUse(_)
             | Self::OwnProcessUnreadable
             | Self::Directory { .. }
             | Self::Failed { .. }

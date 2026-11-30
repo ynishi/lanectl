@@ -44,6 +44,7 @@ use thiserror::Error;
 
 use super::judge::Location;
 use crate::domain::ids::WorkspaceKey;
+use crate::domain::names::named;
 
 /// Why a text was refused as a working directory.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -180,49 +181,23 @@ pub enum Place {
     NotRecorded,
 }
 
-/// Which of the kinds of [`Place`] a place is, the one table of the names it is
-/// written under.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PlaceKind {
-    /// A directory was read.
-    At,
-    /// The directory could not be read.
-    CwdUnreadable,
-    /// The directory was read and no path came of it.
-    NotResolved,
-    /// The process was gone or replaced before it was read.
-    Gone,
-    /// The directory of a process below a stray is not read.
-    NotRead,
-    /// The record is older than the places.
-    NotRecorded,
-}
-
-impl PlaceKind {
-    /// Every kind with its name, the one table the names are read from.
-    pub const NAMES: &'static [(Self, &'static str)] = &[
-        (Self::At, "at"),
-        (Self::CwdUnreadable, "cwd_unreadable"),
-        (Self::NotResolved, "not_resolved"),
-        (Self::Gone, "gone"),
-        (Self::NotRead, "not_read"),
-        (Self::NotRecorded, "not_recorded"),
-    ];
-
-    /// The name the kind is written under.
-    pub fn name(self) -> &'static str {
-        Self::NAMES
-            .iter()
-            .find(|(kind, _)| *kind == self)
-            .map_or("", |(_, name)| name)
-    }
-
-    /// The kind a written name stands for, or `None` for any other text.
-    pub fn from_name(name: &str) -> Option<Self> {
-        Self::NAMES
-            .iter()
-            .find(|(_, known)| *known == name)
-            .map(|(kind, _)| *kind)
+named! {
+    /// Which of the kinds of [`Place`] a place is. The name is the one the kind
+    /// is written under.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum PlaceKind {
+        /// A directory was read.
+        At => "at",
+        /// The directory could not be read.
+        CwdUnreadable => "cwd_unreadable",
+        /// The directory was read and no path came of it.
+        NotResolved => "not_resolved",
+        /// The process was gone or replaced before it was read.
+        Gone => "gone",
+        /// The directory of a process below a stray is not read.
+        NotRead => "not_read",
+        /// The record is older than the places.
+        NotRecorded => "not_recorded",
     }
 }
 
@@ -251,7 +226,7 @@ impl Place {
     }
 
     /// The name the place is written under: `at`, `cwd_unreadable`,
-    /// `not_resolved`, `gone` or `not_recorded` ([`PlaceKind::NAMES`]).
+    /// `not_resolved`, `gone` or `not_recorded` ([`PlaceKind::name`]).
     pub fn name(&self) -> &'static str {
         self.kind().name()
     }
@@ -405,9 +380,8 @@ mod tests {
     #[test]
     fn the_names_are_one_table_and_a_name_that_is_not_in_it_is_no_kind() {
         assert_eq!(PlaceKind::from_name("elsewhere"), None);
-        for (kind, name) in PlaceKind::NAMES {
-            assert_eq!(PlaceKind::from_name(name), Some(*kind));
-            assert_eq!(kind.name(), *name);
+        for kind in PlaceKind::ALL {
+            assert_eq!(PlaceKind::from_name(kind.name()), Some(kind));
         }
     }
 

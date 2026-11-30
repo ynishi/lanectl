@@ -516,10 +516,10 @@ fn the_confirming_time_starts_again_after_a_reading_that_is_not_a_stray() {
 fn an_ended_sighting_is_never_stepped_again() {
     let mut inputs = not_stray();
     inputs.push(stray());
-    for (end, _) in SightingEnd::NAMES {
+    for end in SightingEnd::all() {
         for mode in [GuardMode::Shadow, GuardMode::Enforce, GuardMode::Off] {
             for observation in &inputs {
-                let before = sighting(0, ended(*end, 50));
+                let before = sighting(0, ended(end, 50));
                 let next = step(Some(before.clone()), *observation, 900, mode);
                 assert_eq!(next.next, Some(before), "{end:?} {mode:?} {observation:?}");
                 assert_eq!((next.stop, next.event), (None, None));
@@ -948,9 +948,8 @@ fn a_stop_ends_as_stopped_only_from_a_state_that_asked() {
 
 #[test]
 fn a_mode_is_written_as_its_name_and_no_other_text_is_a_mode() {
-    for (mode, name) in GuardMode::NAMES {
-        assert_eq!(mode.name(), *name);
-        assert_eq!(GuardMode::from_name(name), Some(*mode));
+    for mode in GuardMode::ALL {
+        assert_eq!(GuardMode::from_name(mode.name()), Some(mode));
     }
     assert_eq!(GuardMode::Off.name(), "off");
     assert_eq!(GuardMode::Shadow.name(), "shadow");
@@ -978,19 +977,26 @@ fn a_finding_can_be_made_under_shadow_and_enforce_and_never_under_off() {
 
 #[test]
 fn every_end_has_one_name_and_a_stop_is_named_after_its_kind() {
-    let mut names: Vec<&str> = SightingEnd::NAMES.iter().map(|(_, name)| *name).collect();
-    for (end, name) in SightingEnd::NAMES {
-        assert_eq!(end.name(), *name);
-        assert_eq!(SightingEnd::from_name(name), Some(*end));
+    let ends = SightingEnd::all();
+    let mut names: Vec<String> = ends.iter().map(|end| end.name()).collect();
+    for end in &ends {
+        assert_eq!(SightingEnd::from_name(&end.name()), Some(*end));
     }
-    for (kind, kind_name) in StopKind::NAMES {
-        let stopped = SightingEnd::Stopped { by: *kind };
-        assert_eq!(stopped.name(), format!("stopped_{kind_name}"));
+    for kind in StopKind::ALL {
+        let stopped = SightingEnd::Stopped { by: kind };
+        assert_eq!(stopped.name(), format!("stopped_{}", kind.name()));
     }
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), SightingEnd::NAMES.len());
+    assert_eq!(names.len(), ends.len());
     assert_eq!(SightingEnd::from_name("stopped"), None);
+}
+
+#[test]
+fn the_kinds_of_every_end_cover_every_kind_of_end() {
+    let mut kinds: Vec<SightingEndKind> = SightingEnd::all().iter().map(|end| end.kind()).collect();
+    kinds.dedup();
+    assert_eq!(kinds, SightingEndKind::ALL);
 }
 
 #[test]

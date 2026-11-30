@@ -1,0 +1,34 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796054733356,
+  "expires": null,
+  "frame": [
+    {
+      "address": "d8e589fba9c58dbf378ee146cf2c4918c3fbf165",
+      "hash": "sha256:fa47fb642eb834ca88167f0aa46408c5d4bdd08a34b67dc9450fdcc20521952b",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "24"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a22d34-51cf-713e-9ab4-fee4807a73f2"
+    }
+  ],
+  "id": "01a22d34-532d-714e-9537-631c6f858cc3",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner approves the documents behind one declaration for the values and names of a closed set on 2026-12-01: the design passed independent reviews, the owner decided how the store spells a value, the change is implemented, its tests pass and a code review was applied.",
+  "revision": "ee4b84ec8d6e34a87260252b193ba21af0f81926",
+  "seen": "sha256:886d1106162c6b4d9c2f7f435d67a8502e6e0d583df56d036fc6088b66ce8393",
+  "seen_address": "30bb53d1178b569c0f99ed30aa0b792a78ebeb90",
+  "subject": "01a22d34-51cf-713e-9ab4-fee5b14f6989",
+  "v": 1,
+  "verb": "approve"
+}

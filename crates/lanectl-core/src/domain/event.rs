@@ -27,6 +27,7 @@
 use super::ids::JobId;
 use super::job::{CancelReason, JobEnd, WaiterExpiry};
 use super::lease::LeaseExpiry;
+use super::names::named;
 use super::queue::WaitKind;
 use super::time::Timestamp;
 
@@ -104,28 +105,41 @@ pub enum Event {
     },
 }
 
-impl Event {
-    /// The name of every kind of event, as the record keeps it.
-    pub const KINDS: [&'static str; 7] = [
-        "job_queued",
-        "job_waiting",
-        "lease_granted",
-        "job_finished",
-        "lease_expired",
-        "job_cancelled",
-        "waiter_dropped",
-    ];
+named! {
+    /// The kind of an [`Event`], without what the event carries. The name of a
+    /// kind is what the record keeps and what `log --kind` takes, so it never
+    /// changes for a kind that exists. [`ALL`](Self::ALL) lists the kinds in
+    /// the order of the life of a job.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub enum EventKind {
+        /// [`Event::JobQueued`].
+        JobQueued => "job_queued",
+        /// [`Event::JobWaiting`].
+        JobWaiting => "job_waiting",
+        /// [`Event::LeaseGranted`].
+        LeaseGranted => "lease_granted",
+        /// [`Event::JobFinished`].
+        JobFinished => "job_finished",
+        /// [`Event::LeaseExpired`].
+        LeaseExpired => "lease_expired",
+        /// [`Event::JobCancelled`].
+        JobCancelled => "job_cancelled",
+        /// [`Event::WaiterDropped`].
+        WaiterDropped => "waiter_dropped",
+    }
+}
 
-    /// The name of this event's kind, one of [`Event::KINDS`].
-    pub fn kind(&self) -> &'static str {
+impl Event {
+    /// The kind of this event.
+    pub fn kind(&self) -> EventKind {
         match self {
-            Self::JobQueued { .. } => "job_queued",
-            Self::JobWaiting { .. } => "job_waiting",
-            Self::LeaseGranted { .. } => "lease_granted",
-            Self::JobFinished { .. } => "job_finished",
-            Self::LeaseExpired { .. } => "lease_expired",
-            Self::JobCancelled { .. } => "job_cancelled",
-            Self::WaiterDropped { .. } => "waiter_dropped",
+            Self::JobQueued { .. } => EventKind::JobQueued,
+            Self::JobWaiting { .. } => EventKind::JobWaiting,
+            Self::LeaseGranted { .. } => EventKind::LeaseGranted,
+            Self::JobFinished { .. } => EventKind::JobFinished,
+            Self::LeaseExpired { .. } => EventKind::LeaseExpired,
+            Self::JobCancelled { .. } => EventKind::JobCancelled,
+            Self::WaiterDropped { .. } => EventKind::WaiterDropped,
         }
     }
 
@@ -199,10 +213,13 @@ mod tests {
         let times: Vec<_> = events.iter().map(Event::at).collect();
         assert_eq!(times, (1..=7).map(at).collect::<Vec<_>>());
         assert!(events.iter().all(|e| e.job() == job));
-        let mut kinds: Vec<_> = events.iter().map(Event::kind).collect();
-        kinds.sort_unstable();
-        let mut named = Event::KINDS.to_vec();
-        named.sort_unstable();
-        assert_eq!(kinds, named, "every kind is named once");
+        let kinds: Vec<_> = events.iter().map(Event::kind).collect();
+        for kind in EventKind::ALL {
+            assert_eq!(
+                kinds.iter().filter(|seen| **seen == kind).count(),
+                1,
+                "{kind:?} is the kind of one event"
+            );
+        }
     }
 }
