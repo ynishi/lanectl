@@ -47,10 +47,10 @@ use lanectl::domain::job::{
 };
 use lanectl::domain::lease::LeaseExpiry;
 use lanectl::domain::time::Timestamp;
-use lanectl::domain::watch::{PushFailure, WatchEvent};
+use lanectl::domain::watch::{PushFailure, SkipRecord, WatchEvent};
 use lanectl::domain::watched::Watched;
 
-use super::{origin_text, place_text, utc};
+use super::{BUILDS_UNKNOWN_TEXT, origin_text, place_text, sweep_skip_text, utc};
 use crate::cli::notices::span_text;
 
 /// The text of `history`: the table, and the line that says how many jobs there
@@ -298,6 +298,16 @@ pub fn job_event_detail(event: &Event) -> String {
     }
 }
 
+/// Why a sweep did not run, as the record kept it: in the words of `clean`, or,
+/// for a record that kept no doubt, that it could not be told whether a build
+/// runs.
+fn skip_record_text(why: &SkipRecord) -> String {
+    match why {
+        SkipRecord::Known(skip) => sweep_skip_text(skip),
+        SkipRecord::BuildsUnknownUnrecorded => BUILDS_UNKNOWN_TEXT.to_owned(),
+    }
+}
+
 /// Why an order or one reaction of it was not run, as `log` words it: the
 /// name of the reason, and what it carries (when the interval is over, or what
 /// keeps the machine from being quiet and how many there are of it).
@@ -420,9 +430,8 @@ pub fn watch_event_detail(event: &WatchEvent) -> String {
         WatchEvent::CleanToolRan {
             workspace, program, ..
         } => format!("{workspace}: {}", program.as_str()),
-        WatchEvent::SweepRan { name, .. } | WatchEvent::SweepSkipped { name, .. } => {
-            name.to_string()
-        }
+        WatchEvent::SweepRan { name, .. } => name.to_string(),
+        WatchEvent::SweepSkipped { name, why, .. } => format!("{name}: {}", skip_record_text(why)),
         WatchEvent::WorkspaceKept { path, by, .. }
         | WatchEvent::WorkspaceUnkept { path, by, .. } => format!("{} by {by}", path.as_str()),
         WatchEvent::WorktreeRemoved {
@@ -682,6 +691,56 @@ mod tests {
         assert_eq!(
             said(PushFailure::EndUnknown),
             "tell-agents: event 7, end unknown"
+        );
+    }
+
+    #[test]
+    fn a_sweep_that_did_not_run_says_why_in_the_words_of_clean_and_the_json_has_the_same_detail() {
+        use crate::cli::dto::to_json;
+        use crate::cli::exit::CliOutcome;
+        use lanectl::domain::cleanup::SweepSkip;
+        use lanectl::domain::guard::{TableName, Unsure, Unsures};
+        use lanectl::domain::history::{LogLine, WatchLine};
+        use lanectl::domain::ids::SweepName;
+        use lanectl::domain::owner::ProcessIdentity;
+        use lanectl::domain::watch::Seq;
+        let skipped = |why| WatchEvent::SweepSkipped {
+            at: testkit::at(1),
+            name: SweepName::new("caches").unwrap(),
+            why,
+        };
+        let known = skipped(SkipRecord::Known(SweepSkip::BuildsUnknown(
+            Unsures::of(vec![Unsure::Command {
+                process: ProcessIdentity::new(9711, testkit::at(1)),
+                name: TableName::of("rustc"),
+            }])
+            .unwrap(),
+        )));
+        let earlier = skipped(SkipRecord::BuildsUnknownUnrecorded);
+        let ran_out = skipped(SkipRecord::Known(SweepSkip::BuildsRunning(2)));
+        assert_eq!(
+            watch_event_detail(&known),
+            "caches: whether a build runs on the machine could not be told: the command of pid 9711 (rustc) could not be read"
+        );
+        assert_eq!(
+            watch_event_detail(&earlier),
+            "caches: whether a build runs on the machine could not be told"
+        );
+        assert_eq!(
+            watch_event_detail(&ran_out),
+            "caches: 2 builds run on the machine"
+        );
+        let json = serde_json::from_str::<serde_json::Value>(
+            &to_json(&CliOutcome::Log(LogReport {
+                lines: vec![LogLine::Watch(WatchLine::new(Seq::new(1), known))],
+            }))
+            .unwrap()
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            json["lines"][0]["detail"],
+            "caches: whether a build runs on the machine could not be told: the command of pid 9711 (rustc) could not be read"
         );
     }
 

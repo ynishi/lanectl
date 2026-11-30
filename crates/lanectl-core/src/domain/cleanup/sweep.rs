@@ -27,7 +27,7 @@
 //!        builds anywhere (looked at after the hold):
 //!                               not looked at yet         Ask(Builds)
 //!                               some run                  Skip(BuildsRunning(n))
-//!                               not known                 Skip(BuildsUnknown)
+//!                               not known                 Skip(BuildsUnknown(why it is not known))
 //!                               none                      Run
 //!
 //!   the use case:  loop { match decide(facts) { Ask(a) => ask it, put the answer in the facts;
@@ -91,7 +91,7 @@ use thiserror::Error;
 use super::{
     CleanMode, CleanScope, Discovery, StopCause, ToolEnd, ToolProgram, ToolScope, VolumeAnswer,
 };
-use crate::domain::guard::BuildsAnywhere;
+use crate::domain::guard::{BuildsAnywhere, Unsures};
 use crate::domain::health::VolumeName;
 use crate::domain::ids::{InvalidName, RecipeName, SweepName};
 use crate::domain::job::CommandLine;
@@ -253,12 +253,14 @@ impl Sweep {
             }
             Fact::Known(AllHold::AllHeld(_)) => {}
         }
-        match facts.builds {
+        match &facts.builds {
             Fact::NotYet => SweepStep::Ask(SweepAsk::Builds),
             Fact::Known(BuildsAnywhere::Running(count)) => {
-                SweepStep::Skip(SweepSkip::BuildsRunning(count))
+                SweepStep::Skip(SweepSkip::BuildsRunning(*count))
             }
-            Fact::Known(BuildsAnywhere::Unknown) => SweepStep::Skip(SweepSkip::BuildsUnknown),
+            Fact::Known(BuildsAnywhere::Unknown(unsures)) => {
+                SweepStep::Skip(SweepSkip::BuildsUnknown(unsures.clone()))
+            }
             Fact::Known(BuildsAnywhere::None) => SweepStep::Run,
         }
     }
@@ -369,7 +371,7 @@ pub enum SweepStep {
 }
 
 /// Why a sweep did not run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SweepSkip {
     /// Cleaning is turned off.
     ModeOff,
@@ -389,8 +391,9 @@ pub enum SweepSkip {
     InUse(InUse),
     /// This many builds run on the machine.
     BuildsRunning(usize),
-    /// Whether a build runs could not be told (a process could not be read).
-    BuildsUnknown,
+    /// Whether a build runs could not be told, for these reasons (a process
+    /// could not be read, or the processes could not be listed).
+    BuildsUnknown(Unsures),
     /// The budget was over, or the cleaning was cancelled, before the program
     /// was started. Never a result of [`Sweep::decide`].
     Stopped(StopCause),
@@ -466,7 +469,7 @@ impl SweepSkip {
             Self::OwnProcessUnreadable => SweepSkipKind::OwnProcessUnreadable,
             Self::InUse(_) => SweepSkipKind::InUse,
             Self::BuildsRunning(_) => SweepSkipKind::BuildsRunning,
-            Self::BuildsUnknown => SweepSkipKind::BuildsUnknown,
+            Self::BuildsUnknown(_) => SweepSkipKind::BuildsUnknown,
             Self::Stopped(_) => SweepSkipKind::Stopped,
         }
     }
@@ -489,14 +492,14 @@ impl SweepSkip {
             | Self::OwnProcessUnreadable
             | Self::InUse(_)
             | Self::BuildsRunning(_)
-            | Self::BuildsUnknown
+            | Self::BuildsUnknown(_)
             | Self::Stopped(_) => true,
         }
     }
 }
 
 /// What came of one sweep.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SweepResult {
     /// It did not run, for this reason.
     Skipped(SweepSkip),
@@ -535,6 +538,7 @@ impl SweepRun {
 mod tests {
     use super::*;
     use crate::domain::cleanup::ScanDir;
+    use crate::domain::guard::Unsure;
     use crate::domain::health::{Conditioned, DiskReaction, Reaction, ReactionOrder};
     use crate::domain::ids::WorkspaceKey;
     use crate::domain::queue::Queue;
@@ -727,12 +731,14 @@ mod tests {
                 SweepStep::Skip(SweepSkip::BuildsRunning(2)),
             ),
             (
-                BuildsAnywhere::Unknown,
-                SweepStep::Skip(SweepSkip::BuildsUnknown),
+                BuildsAnywhere::unlisted(),
+                SweepStep::Skip(SweepSkip::BuildsUnknown(
+                    Unsures::of(vec![Unsure::Listing]).unwrap(),
+                )),
             ),
         ];
         for (builds, expected) in cases {
-            facts.builds = Fact::Known(builds);
+            facts.builds = Fact::Known(builds.clone());
             assert_eq!(sweep(&[]).decide(&facts), expected, "{builds:?}");
         }
     }
@@ -815,7 +821,10 @@ mod tests {
             (SweepSkip::OwnProcessUnreadable, true),
             (SweepSkip::InUse(InUse::Leased), true),
             (SweepSkip::BuildsRunning(1), true),
-            (SweepSkip::BuildsUnknown, true),
+            (
+                SweepSkip::BuildsUnknown(Unsures::of(vec![Unsure::Listing]).unwrap()),
+                true,
+            ),
             (SweepSkip::Stopped(StopCause::Budget), true),
         ];
         assert_eq!(skips.len(), SweepSkipKind::ALL.len());

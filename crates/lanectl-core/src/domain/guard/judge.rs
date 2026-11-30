@@ -345,7 +345,7 @@ fn judge_heavy(
     {
         return Verdict::Covered(Coverage::ByWorkspace(lease));
     }
-    if exemption == Exemption::Unknown {
+    if matches!(exemption, Exemption::Unknown { .. }) {
         return Verdict::Unknown(Why::ExemptionUnknown);
     }
     match process.owner.reach() {

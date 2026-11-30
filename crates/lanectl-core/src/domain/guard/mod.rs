@@ -100,7 +100,7 @@ mod stop;
 #[cfg(test)]
 mod fixtures;
 
-pub use anywhere::{BuildsAnywhere, builds_anywhere};
+pub use anywhere::{BuildsAnywhere, SHOWN, Unsure, Unsures, builds_anywhere};
 pub use busy::{Busy, Doubt, Unread, Writer, busy};
 pub use classify::{Class, Classified, ExemptStanding, Exemption, MAX_DEPTH, classify_all};
 pub use descent::{BelowTarget, Descent, Entry, Prior, Reason, StopScope};
@@ -109,7 +109,7 @@ pub use load::{LeaseLoad, lease_loads};
 pub use nesting::{Nesting, NestingUnknown};
 pub use pattern::{InvalidPattern, InvalidValueFlag, ProcessPattern, check_value_flags};
 pub use place::{Absence, Cwd, InvalidCwd, MisfitColumn, NoPlace, Place, PlaceKind, Whereabouts};
-pub use seen::{Command, ProcessOwner, ProcessSeen, ProcessUsage, Reach, Resident};
+pub use seen::{Command, ProcessOwner, ProcessSeen, ProcessUsage, Reach, Resident, TableName};
 pub use sighting::{
     ActiveMode, Answered, AskedFate, CommandSummary, GuardMode, GuardPolicy, Observation, Origin,
     OriginKind, Sighting, SightingEnd, SightingState, Standing, Step, Stopping, Subject,

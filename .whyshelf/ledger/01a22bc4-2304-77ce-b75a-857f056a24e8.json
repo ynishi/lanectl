@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "b527e063774a3484256f1d98c776a83a4bea85f9",
+      "hash": "sha256:34ccf32c1b9304e71e420e07679583c16a68ae37428920e0141dbe5079437787",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/guard/judge.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "aa1fc55b0435984d051b40e725ce433ec8a2abd4",
+      "hash": "sha256:5cf2f4adedaff2008353c144fa35a6db5397f4909778fdb3912fb02fc06f0399",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/process_listing.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "debbeada1cea7d920f510524e1bc6c89220f9225",
+      "hash": "sha256:192059e5a32f66c1db46d9a15c9e231a715f642c5b7e241628952f7871ecd237",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_guard.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "218a02d4e1853751a185a66624b7bfb29b7377b0",
+      "hash": "sha256:b374b5e508e9aff627a0dce92f6c1ff49aa57bc28ebbd57446551ea01fb601c5",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_guard.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796030603909,
+  "expires": null,
+  "frame": [
+    {
+      "address": "3ebed4809d02947caf1ec5bcb80747f9904664f4",
+      "hash": "sha256:ba8c3cf7b1fe54189913bb8f5a0e79ec7751a80c966feb9b195b0b8036c5923c",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "7"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a2203f-20ff-7225-8574-e30df22c0d26"
+    }
+  ],
+  "id": "01a22bc4-2304-77ce-b75a-857f056a24e8",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved again on 2026-11-30 after the change was checked: a command that could not be read carries the name the table gives the process, and an exemption that could not be told carries the ancestor; the tests build and match the new forms. What the tests assert is unchanged.",
+  "revision": "ff9cb696c08dec80a4969c0f0ccd4912528abded",
+  "seen": "sha256:977b91a0acdb0ba41a4b2c21a1633383510bebe46ebd2753dbb864f229b77f81",
+  "seen_address": "6978dca05f992d4d9b500290c98340997bde0c75",
+  "subject": "01a2203f-20ff-7225-8574-e312a75aeee5",
+  "v": 1,
+  "verb": "approve"
+}

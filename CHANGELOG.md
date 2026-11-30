@@ -318,6 +318,20 @@ and this project adheres to
   `log --watch-seq`, every JSON `outcome`, the `LANECTL_CLEANUP_*` variables and
   the `timing` keys are described. No behaviour changed.
 
+- When `clean` does not run a sweep because it could not be told whether a
+  build runs, it now says why. The text names the processes whose command could
+  not be read, with the name the process table gives each (`the command of pid
+  9711 (rustc) could not be read`), or says that the processes could not be
+  listed, and counts the ones it does not name (at most eight are named). In
+  JSON, `skipped` for `builds_unknown` has `unsure`, a list of `{"why":
+  "command", "pid", "started_at_micros", "name"}` and `{"why": "listing"}`, and
+  `more`. The same goes into the record of the daemon, and `log` says it: the
+  `detail` of a `sweep_skipped` event is now `<name>: <why it did not run>`
+  instead of the sweep's name alone, in `log --json` too, so a `[[notify.push]]`
+  command that reads the `detail` gets the new text. Whether a sweep runs is
+  decided as before. A record written by an earlier version is read as before and
+  says only that it could not be told.
+
 ### Fixed
 
 - `lanectl service install` on macOS, when the service is already registered,

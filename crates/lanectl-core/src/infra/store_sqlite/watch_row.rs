@@ -68,14 +68,17 @@ use super::codes::{RowError, SpawnFailureDto, Tag, name, time, timestamp, to_jso
 use crate::domain::cleanup::{
     KeepReason, Kept, Removed, SkipReason as DirSkip, SweepSkip, ToolEnd,
 };
-use crate::domain::guard::{MisfitColumn, Origin, OriginKind, Place, PlaceKind};
+use crate::domain::guard::{
+    MisfitColumn, Origin, OriginKind, Place, PlaceKind, TableName, Unsure, Unsures,
+};
 use crate::domain::health::{
     Alarm, BusyWhy, OwnerFields, ReactionOwner, ReadingNote, SkipKind, SkipLabel, SkipReason,
 };
 use crate::domain::ids::{SweepName, WorkspaceKey};
 use crate::domain::job::{ChildExit, RunOutcome, SpawnFailure};
+use crate::domain::owner::ProcessIdentity;
 use crate::domain::queue::InUse;
-use crate::domain::watch::{PushFailure, WatchEvent};
+use crate::domain::watch::{PushFailure, SkipRecord, WatchEvent};
 
 /// What a `stray_seen` row says: which process, and the recipe it matched.
 #[derive(Debug, Serialize, Deserialize)]
@@ -756,13 +759,82 @@ enum SweepSkippedWhy {
     OtherVolume,
     VolumeUnknown,
     OwnProcessUnreadable,
-    InUse { in_use: String },
-    BuildsRunning { builds: u64 },
-    BuildsUnknown,
-    Stopped { cause: String },
+    InUse {
+        in_use: String,
+    },
+    BuildsRunning {
+        builds: u64,
+    },
+    /// A row of an earlier version has neither field: no doubt was recorded.
+    BuildsUnknown {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unsure: Vec<UnsureRow>,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        more: usize,
+    },
+    Stopped {
+        cause: String,
+    },
+}
+
+fn is_zero(count: &usize) -> bool {
+    *count == 0
+}
+
+/// One doubt of a `builds_unknown` reason, as a document tagged by its kind.
+/// Its words are fixed here, as the words of the command line's JSON are
+/// fixed there; a test compares each with its text.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "why", rename_all = "snake_case", deny_unknown_fields)]
+enum UnsureRow {
+    Command {
+        pid: u32,
+        started_at_micros: i64,
+        name: Option<String>,
+    },
+    Listing {},
+}
+
+impl From<&Unsure> for UnsureRow {
+    fn from(unsure: &Unsure) -> Self {
+        match unsure {
+            Unsure::Command { process, name } => Self::Command {
+                pid: process.pid(),
+                started_at_micros: time(process.started_at()),
+                name: name.for_output(),
+            },
+            Unsure::Listing => Self::Listing {},
+        }
+    }
+}
+
+impl From<UnsureRow> for Unsure {
+    fn from(row: UnsureRow) -> Self {
+        match row {
+            UnsureRow::Command {
+                pid,
+                started_at_micros,
+                name,
+            } => Self::Command {
+                process: ProcessIdentity::new(pid, timestamp(started_at_micros)),
+                name: TableName::of(name.as_deref().unwrap_or("")),
+            },
+            UnsureRow::Listing {} => Self::Listing,
+        }
+    }
 }
 
 impl SweepSkippedWhy {
+    fn from_record(why: &SkipRecord) -> Result<Self, RowError> {
+        match why {
+            SkipRecord::Known(skip) => Self::from_domain(skip),
+            SkipRecord::BuildsUnknownUnrecorded => Ok(Self::BuildsUnknown {
+                unsure: Vec::new(),
+                more: 0,
+            }),
+        }
+    }
+
     fn from_domain(why: &SweepSkip) -> Result<Self, RowError> {
         Ok(match why {
             SweepSkip::ModeOff => Self::ModeOff,
@@ -776,16 +848,19 @@ impl SweepSkippedWhy {
             SweepSkip::BuildsRunning(count) => Self::BuildsRunning {
                 builds: u64::try_from(*count).map_err(|_| RowError::Range { column: "detail" })?,
             },
-            SweepSkip::BuildsUnknown => Self::BuildsUnknown,
+            SweepSkip::BuildsUnknown(unsures) => Self::BuildsUnknown {
+                unsure: unsures.shown().iter().map(UnsureRow::from).collect(),
+                more: unsures.more(),
+            },
             SweepSkip::Stopped(cause) => Self::Stopped {
                 cause: cause.name().to_owned(),
             },
         })
     }
 
-    fn into_domain(self) -> Result<SweepSkip, RowError> {
+    fn into_domain(self) -> Result<SkipRecord, RowError> {
         use crate::domain::cleanup::StopCause;
-        Ok(match self {
+        let skip = match self {
             Self::ModeOff => SweepSkip::ModeOff,
             Self::DiscoveryIncomplete => SweepSkip::DiscoveryIncomplete,
             Self::OtherVolume => SweepSkip::OtherVolume,
@@ -795,30 +870,55 @@ impl SweepSkippedWhy {
             Self::BuildsRunning { builds } => SweepSkip::BuildsRunning(
                 usize::try_from(builds).map_err(|_| RowError::Range { column: "detail" })?,
             ),
-            Self::BuildsUnknown => SweepSkip::BuildsUnknown,
+            Self::BuildsUnknown { unsure, more } => {
+                let listings = unsure
+                    .iter()
+                    .filter(|row| matches!(row, UnsureRow::Listing {}))
+                    .count();
+                // A listing stands alone, with nothing counted beside it; no
+                // row is written otherwise.
+                if listings > 0 && (listings > 1 || unsure.len() > 1 || more > 0) {
+                    return Err(RowError::Shape {
+                        column: "detail",
+                        state: "builds_unknown that mixes the listing with other doubts".to_owned(),
+                    });
+                }
+                let shown: Vec<Unsure> = unsure.into_iter().map(Unsure::from).collect();
+                if shown.is_empty() && more == 0 {
+                    return Ok(SkipRecord::BuildsUnknownUnrecorded);
+                }
+                let unsures = Unsures::recorded(shown, more).ok_or(RowError::Shape {
+                    column: "detail",
+                    state: "builds_unknown that counts doubts it does not name".to_owned(),
+                })?;
+                SweepSkip::BuildsUnknown(unsures)
+            }
             Self::Stopped { cause } => {
                 SweepSkip::Stopped(StopCause::from_name(&cause).ok_or(RowError::Tag {
                     column: "detail",
                     value: cause,
                 })?)
             }
-        })
+        };
+        Ok(SkipRecord::Known(skip))
     }
 }
 
 impl SweepSkippedDetail {
     /// The document of a skip that is recorded.
-    fn of(sweep: &SweepName, why: &SweepSkip) -> Result<Self, RowError> {
-        if !why.is_recorded() {
+    fn of(sweep: &SweepName, why: &SkipRecord) -> Result<Self, RowError> {
+        if let SkipRecord::Known(skip) = why
+            && !skip.is_recorded()
+        {
             return Err(RowError::NotRecorded { column: "detail" });
         }
         Ok(Self {
             sweep: sweep.as_str().to_owned(),
-            why: SweepSkippedWhy::from_domain(why)?,
+            why: SweepSkippedWhy::from_record(why)?,
         })
     }
 
-    fn into_domain(self) -> Result<SweepSkip, RowError> {
+    fn into_domain(self) -> Result<SkipRecord, RowError> {
         self.why.into_domain()
     }
 }
@@ -1659,7 +1759,9 @@ mod sweep_why_tests {
             SweepSkipKind::OwnProcessUnreadable => SweepSkip::OwnProcessUnreadable,
             SweepSkipKind::InUse => SweepSkip::InUse(InUse::Waiting),
             SweepSkipKind::BuildsRunning => SweepSkip::BuildsRunning(2),
-            SweepSkipKind::BuildsUnknown => SweepSkip::BuildsUnknown,
+            SweepSkipKind::BuildsUnknown => SweepSkip::BuildsUnknown(
+                Unsures::of(vec![Unsure::Listing]).expect("one doubt is not none"),
+            ),
             SweepSkipKind::Stopped => SweepSkip::Stopped(StopCause::Budget),
         }
     }
@@ -1673,7 +1775,11 @@ mod sweep_why_tests {
                 .unwrap_or_else(|error| panic!("{kind:?}: {error}"));
             assert_eq!(document["why"], kind.name(), "{kind:?}");
             let back: SweepSkippedWhy = serde_json::from_value(document).unwrap();
-            assert_eq!(back.into_domain().unwrap(), why, "{kind:?}");
+            assert_eq!(
+                back.into_domain().unwrap(),
+                SkipRecord::Known(why),
+                "{kind:?}"
+            );
         }
     }
 }

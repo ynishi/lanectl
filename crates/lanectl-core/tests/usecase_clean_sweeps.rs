@@ -25,7 +25,7 @@ mod common;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use common::listing::{mine, unreadable};
+use common::listing::{mine, unreadable, unreadable_named};
 use common::{
     ChildScript, EARLIER, Harness, StartFailure, acquire_request, killed, leave_waiting,
     run_request, secs, settings,
@@ -39,6 +39,7 @@ use lanectl_core::domain::cleanup::{
     CleanMode, CleanScope, KeepRelation, StopCause, SweepResult, SweepRun, SweepSkip, ToolEnd,
     ToolProgram, VolumeAnswer, WorkspaceGroup,
 };
+use lanectl_core::domain::guard::{TableName, Unsure, Unsures};
 use lanectl_core::domain::health::{
     Alarm, Bytes, Conditioned, DiskReaction, DiskSlot, GaugeId, Level, Reaction, ReactionOrder,
     VolumeName,
@@ -48,7 +49,7 @@ use lanectl_core::domain::job::SpawnFailure;
 use lanectl_core::domain::owner::ProcessIdentity;
 use lanectl_core::domain::queue::{Cleaning, HoldDecision, InUse, Queue, WaitReason};
 use lanectl_core::domain::time::{Span, Timestamp};
-use lanectl_core::domain::watch::WatchEvent;
+use lanectl_core::domain::watch::{SkipRecord, WatchEvent};
 
 const A: &str = "/work/a";
 const B: &str = "/work/b";
@@ -166,7 +167,7 @@ fn the_sweep(report: &CleanReport) -> &SweepRun {
 }
 
 fn result_of(report: &CleanReport) -> SweepResult {
-    the_sweep(report).result
+    the_sweep(report).result.clone()
 }
 
 fn skipped(why: SweepSkip) -> SweepResult {
@@ -196,10 +197,28 @@ fn caches() -> SweepName {
 }
 
 fn recorded_skip(h: &Harness, why: SweepSkip) -> bool {
+    let why = SkipRecord::Known(why);
     recorded(h).iter().any(|event| {
         matches!(event, WatchEvent::SweepSkipped { name, why: found, .. }
             if *name == caches() && *found == why)
     })
+}
+
+/// The skip for a build that could not be told, because the command of each
+/// process named could not be read.
+fn unknown_by(processes: &[(u32, &str)]) -> SweepSkip {
+    let doubts = processes
+        .iter()
+        .map(|(pid, name)| Unsure::Command {
+            process: common::listing::identity(*pid),
+            name: TableName::of(name),
+        })
+        .collect();
+    SweepSkip::BuildsUnknown(Unsures::of(doubts).unwrap())
+}
+
+fn unknown_by_listing() -> SweepSkip {
+    SweepSkip::BuildsUnknown(Unsures::of(vec![Unsure::Listing]).unwrap())
 }
 
 /// What `acquire` says to a request for `workspace` that does not wait.
@@ -446,7 +465,13 @@ async fn sweeps_run_one_at_a_time_in_order_and_a_failure_does_not_stop_the_next(
     let results: Vec<_> = report
         .sweeps
         .iter()
-        .map(|sweep| (sweep.name.to_string(), sweep.args.clone(), sweep.result))
+        .map(|sweep| {
+            (
+                sweep.name.to_string(),
+                sweep.args.clone(),
+                sweep.result.clone(),
+            )
+        })
         .collect();
     assert_eq!(
         results,
@@ -740,18 +765,42 @@ async fn what_runs_below_the_process_lanectl_runs_as_is_not_a_build_it_waits_for
 async fn a_process_that_cannot_be_read_stops_it_after_the_look_was_made_again_twice() {
     let h = harness();
     rested_on_a_clock_that_sleeps(&h, &[]).await;
-    h.processes.set_listing(vec![unreadable(10, None)]);
+    h.processes
+        .set_listing(vec![unreadable_named(10, None, "rustc")]);
     h.cleaner.script_tool(exits(901, 0));
     let (listed, slept) = (h.processes.list_calls(), h.clock.sleeps().len());
 
     let report = clean_all(&h).await;
 
-    assert_eq!(result_of(&report), skipped(SweepSkip::BuildsUnknown));
+    let why = unknown_by(&[(10, "rustc")]);
+    assert_eq!(result_of(&report), skipped(why.clone()));
     // The first look of the run, then the sweep's look and the two made again.
     assert_eq!(h.processes.list_calls() - listed, 4);
     assert_eq!(h.clock.sleeps().len() - slept, 2);
     assert!(h.cleaner.tools_started().is_empty());
-    assert!(recorded_skip(&h, SweepSkip::BuildsUnknown));
+    assert!(recorded_skip(&h, why));
+}
+
+#[tokio::test]
+async fn the_doubt_that_is_left_is_the_one_of_the_last_look() {
+    let h = harness();
+    rested_on_a_clock_that_sleeps(&h, &[]).await;
+    // The first look of the run, then the sweep's look and the two made again.
+    h.processes.script_listings(vec![
+        Vec::new(),
+        vec![unreadable(10, None)],
+        vec![unreadable(10, None)],
+        vec![unreadable(11, None)],
+    ]);
+    h.cleaner.script_tool(exits(901, 0));
+
+    let report = clean_all(&h).await;
+
+    assert_eq!(
+        result_of(&report),
+        skipped(unknown_by(&[(11, "")])),
+        "the last look, not the first"
+    );
 }
 
 #[tokio::test]
@@ -778,8 +827,9 @@ async fn a_table_that_cannot_be_listed_is_not_taken_for_no_build() {
 
     let report = clean_all(&h).await;
 
-    assert_eq!(result_of(&report), skipped(SweepSkip::BuildsUnknown));
+    assert_eq!(result_of(&report), skipped(unknown_by_listing()));
     assert!(h.cleaner.tools_started().is_empty());
+    assert!(recorded_skip(&h, unknown_by_listing()));
 }
 
 #[tokio::test]
@@ -1069,7 +1119,7 @@ async fn a_cancel_raised_while_the_builds_are_looked_at_means_the_program_is_not
         recorded(&h).iter().any(|event| matches!(
             event,
             WatchEvent::SweepSkipped {
-                why: SweepSkip::Stopped(StopCause::Cancelled),
+                why: SkipRecord::Known(SweepSkip::Stopped(StopCause::Cancelled)),
                 ..
             }
         )),

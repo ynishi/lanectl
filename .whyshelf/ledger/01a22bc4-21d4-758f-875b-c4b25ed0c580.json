@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796030603556,
+  "expires": null,
+  "frame": [],
+  "id": "01a22bc4-21d4-758f-875b-c4b25ed0c580",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner approves the documents behind a sweep naming the cause of what it could not tell on 2026-11-30: the design passed an independent review, the change is implemented, its tests pass and a code review was applied. The sentence with a real process was not seen in 300 runs of the probe, and V-24 says so.",
+  "revision": "ff9cb696c08dec80a4969c0f0ccd4912528abded",
+  "seen": "sha256:12ddbd25e6cf387eb52734be44ff3049a0991b895e3176e43821166529da78dc",
+  "seen_address": "f68a41b91e3a0036b7e381cdb84472a39eef03d4",
+  "subject": "01a22bc4-20d1-7566-988b-389c932e1367",
+  "v": 1,
+  "verb": "approve"
+}

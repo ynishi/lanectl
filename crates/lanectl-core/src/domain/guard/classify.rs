@@ -84,7 +84,10 @@ pub enum Exemption {
     NotExempt,
     /// An ancestor's command could not be read, so whether the process is
     /// exempt is not known.
-    Unknown,
+    Unknown {
+        /// The nearest ancestor whose command could not be read.
+        hidden_by: ProcessIdentity,
+    },
 }
 
 /// What a process is, by the recipes and the exemptions.
@@ -197,6 +200,8 @@ impl Classified {
         let Some(process) = self.processes.get(at) else {
             return Class::Unreadable;
         };
+        // Every unreadable command is `Class::Unreadable`, whatever name the
+        // table gave it (see `TableName`).
         let Some((program, args)) = process.read_command() else {
             return Class::Unreadable;
         };
@@ -224,10 +229,9 @@ impl Classified {
         if let Some(by) = self.exempting_ancestor(&ancestors) {
             return Class::Exempt { by };
         }
-        let exemption = if self.hides_an_ancestor(&ancestors) {
-            Exemption::Unknown
-        } else {
-            Exemption::NotExempt
+        let exemption = match self.hiding_ancestor(&ancestors) {
+            Some(hidden_by) => Exemption::Unknown { hidden_by },
+            None => Exemption::NotExempt,
         };
         Class::Heavy {
             recipe: recipe.name().clone(),
@@ -305,13 +309,13 @@ impl Classified {
             .then_some(parent)
     }
 
-    /// Whether some ancestor could be an exempting program that cannot be
+    /// The nearest ancestor that could be an exempting program that cannot be
     /// seen: its command is unreadable and it is not another user's.
-    fn hides_an_ancestor(&self, ancestors: &[usize]) -> bool {
-        ancestors.iter().any(|at| {
-            self.processes.get(*at).is_some_and(|ancestor| {
-                ancestor.command == Command::Unreadable && !ancestor.is_another_users()
-            })
+    fn hiding_ancestor(&self, ancestors: &[usize]) -> Option<ProcessIdentity> {
+        ancestors.iter().find_map(|at| {
+            let ancestor = self.processes.get(*at)?;
+            (matches!(ancestor.command, Command::Unreadable(_)) && !ancestor.is_another_users())
+                .then_some(ancestor.identity)
         })
     }
 
@@ -417,7 +421,7 @@ impl Classified {
 mod tests {
     use super::*;
     use crate::domain::guard::fixtures::{
-        heavy_recipe, id, names, process, recipes_with, unreadable,
+        heavy_recipe, id, names, process, recipes_with, unreadable, unreadable_named,
     };
     use crate::domain::guard::seen::ProcessOwner;
     use crate::domain::recipe::Recipes;
@@ -509,8 +513,37 @@ mod tests {
             ]);
             assert_eq!(
                 class_of(&classified, 11),
-                heavy("cargo", Exemption::Unknown),
+                heavy("cargo", Exemption::Unknown { hidden_by: id(10) }),
                 "{owner:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_nearest_unreadable_ancestor_is_the_one_that_hides_the_exemption() {
+        let classified = classify(&[
+            unreadable(10, None, ProcessOwner::Mine),
+            unreadable(11, Some(10), ProcessOwner::Mine),
+            process(12, Some(11), "cargo", &["test"], ProcessOwner::Mine),
+        ]);
+        assert_eq!(
+            class_of(&classified, 12),
+            heavy("cargo", Exemption::Unknown { hidden_by: id(11) })
+        );
+    }
+
+    #[test]
+    fn a_name_the_table_gave_does_not_change_the_class_of_an_unreadable_command() {
+        for name in ["", "cargo", "rustc", "rust-analyzer"] {
+            let classified = classify(&[
+                unreadable_named(10, None, ProcessOwner::Mine, name),
+                process(11, Some(10), "cargo", &["build"], ProcessOwner::Mine),
+            ]);
+            assert_eq!(class_of(&classified, 10), Class::Unreadable, "{name}");
+            assert_eq!(
+                class_of(&classified, 11),
+                heavy("cargo", Exemption::Unknown { hidden_by: id(10) }),
+                "{name}"
             );
         }
     }

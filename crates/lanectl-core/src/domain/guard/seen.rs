@@ -35,8 +35,36 @@ pub enum Command {
         /// The arguments after the program.
         args: Vec<String>,
     },
-    /// The command line could not be read, or it is empty.
-    Unreadable,
+    /// The command line could not be read, or it is empty. The table may still
+    /// have named the process.
+    Unreadable(TableName),
+}
+
+/// The name the process table gives a process whose command line could not be
+/// read, when it gives one.
+///
+/// It is carried to be shown, and for nothing else: it is not a command, and no
+/// rule decides from it. The two places where a name could change an answer are
+/// the arm of `builds_anywhere` that reads a process whose command is
+/// unreadable, and `class_at` in the classification, which reads the command as
+/// it is; both must go on treating every unreadable command alike, whatever
+/// name it carries. The one way out to text is [`for_output`](Self::for_output).
+///
+/// On Linux the table cuts a name at 15 characters, so it may be shorter than
+/// the name of the program.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableName(Option<String>);
+
+impl TableName {
+    /// The name as the table gave it; an empty one is no name.
+    pub fn of(name: &str) -> Self {
+        Self((!name.is_empty()).then(|| name.to_owned()))
+    }
+
+    /// The name, to show it. It is for showing only and never decides anything.
+    pub fn for_output(&self) -> Option<String> {
+        self.0.clone()
+    }
 }
 
 /// Whose process it is, compared with the user lanectl runs as.
@@ -116,7 +144,7 @@ pub struct ProcessUsage {
 impl ProcessSeen {
     /// Whether the real user of the process is another one: whether the
     /// classification and the cleanup's looks leave it out (`exempt_standing_of`,
-    /// `hides_an_ancestor`, `to_locate` and `builds_anywhere`). It is not the
+    /// `hiding_ancestor`, `to_locate` and `builds_anywhere`). It is not the
     /// question "may lanectl act on it", which is [`ProcessOwner::reach`]: an
     /// [`Elevated`](ProcessOwner::Elevated) process is not another user's here
     /// (a `sudo cargo build` in a workspace is still a build to wait for), and
@@ -129,7 +157,36 @@ impl ProcessSeen {
     pub fn read_command(&self) -> Option<(&str, &[String])> {
         match &self.command {
             Command::Read { program, args } => Some((program, args)),
-            Command::Unreadable => None,
+            Command::Unreadable(_) => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_name_is_no_name_and_any_other_is_shown_as_given() {
+        assert_eq!(TableName::of("").for_output(), None);
+        assert_eq!(
+            TableName::of("rustc").for_output(),
+            Some("rustc".to_owned())
+        );
+        assert_eq!(TableName::of(""), TableName::of(""));
+        assert_ne!(TableName::of("rustc"), TableName::of(""));
+    }
+
+    #[test]
+    fn an_unreadable_command_has_no_program_whatever_name_it_carries() {
+        for name in ["", "rustc", "cargo"] {
+            let process = ProcessSeen {
+                identity: ProcessIdentity::new(1, crate::domain::testkit::at(1)),
+                parent: None,
+                command: Command::Unreadable(TableName::of(name)),
+                owner: ProcessOwner::Mine,
+            };
+            assert_eq!(process.read_command(), None, "{name}");
         }
     }
 }

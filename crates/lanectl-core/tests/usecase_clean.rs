@@ -37,7 +37,7 @@ use lanectl_core::domain::cleanup::{
     PlaceDir, Removed, SkipReason, TagState, VolumeAnswer, WorkspaceGroup,
 };
 use lanectl_core::domain::guard::{
-    Command, GuardMode, Location, NoPlace, ProcessOwner, ProcessSeen, Whereabouts,
+    Command, GuardMode, Location, NoPlace, ProcessOwner, ProcessSeen, TableName, Whereabouts,
 };
 use lanectl_core::domain::health::{
     Alarm, Bytes, Conditioned, DiskReaction, DiskSlot, GaugeId, Level, Reaction, ReactionOrder,
@@ -1160,7 +1160,7 @@ fn unreadable_command(pid: u32) -> (ProcessSeen, ProcessIdentity) {
     let seen = ProcessSeen {
         identity,
         parent: None,
-        command: Command::Unreadable,
+        command: Command::Unreadable(TableName::of("")),
         owner: ProcessOwner::Mine,
     };
     (seen, identity)

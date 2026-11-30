@@ -405,7 +405,7 @@ async fn a_sweep_waits_for_a_light_command_of_a_recipe_it_names_or_of_any_recipe
 
         let report = h.app.clean(everywhere()).await.unwrap();
 
-        let result = report.sweeps[0].result;
+        let result = report.sweeps[0].result.clone();
         let expected = if runs {
             SweepResult::Ran(ToolEnd::Exited(0))
         } else {

@@ -234,7 +234,7 @@ impl ProcessGroup {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::guard::{Command, ProcessOwner, ProcessSeen};
+    use crate::domain::guard::{Command, ProcessOwner, ProcessSeen, TableName};
     use crate::domain::owner::ProcessIdentity;
 
     const MIB: u64 = 1024 * 1024;
@@ -369,7 +369,7 @@ mod tests {
     #[test]
     fn a_process_whose_command_could_not_be_read_is_not_in_the_group() {
         let mut unreadable = process(1, 0, "java", &[], mib(100));
-        unreadable.seen.command = Command::Unreadable;
+        unreadable.seen.command = Command::Unreadable(TableName::of(""));
         assert_eq!(
             group(java()).measure(&[unreadable], secs(1)),
             reading(0, 0, 0)
