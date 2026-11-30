@@ -84,6 +84,9 @@ pub enum Location {
     Outside,
     /// Its working directory could not be read.
     Unreadable,
+    /// The process had ended before its place was read, or another process
+    /// had its id. It is nowhere: it writes nothing, and it is not in doubt.
+    Gone,
 }
 
 /// How a process is covered.
@@ -294,6 +297,10 @@ impl<'a> Covers<'a> {
 /// give passes none. `locations` says where the processes of
 /// [`Classified::to_locate`](Classified::to_locate) work; a process missing
 /// from it counts as unreadable.
+///
+/// A process whose place is [`Location::Gone`] is judged as one whose place is
+/// [`Location::Unreadable`]: a process that ended is not in the listing of the
+/// next round, so telling the two apart would change nothing the guard records.
 pub fn judge(
     classified: &Classified,
     queue: &Queue,
@@ -346,7 +353,9 @@ fn judge_heavy(
         Reach::Unreadable => return Verdict::Unknown(Why::OwnerUnreadable),
         Reach::Within => {}
     }
-    if !leases.by_directory.is_empty() && *location == Location::Unreadable {
+    // `Gone` is judged as `Unreadable`; see `judge`.
+    if !leases.by_directory.is_empty() && matches!(location, Location::Unreadable | Location::Gone)
+    {
         return Verdict::Unknown(Why::LocationUnreadable);
     }
     Verdict::Stray
@@ -562,6 +571,19 @@ mod tests {
         assert_eq!(with_process[&id(50)], Verdict::Stray);
         let with_nothing = judged(&processes, &roomy_queue(), &[]);
         assert_eq!(with_nothing[&id(50)], Verdict::Stray);
+    }
+
+    #[test]
+    fn a_process_that_ended_before_it_was_placed_is_judged_as_an_unreadable_directory_is() {
+        let processes = [cargo(50, Some(1))];
+        let queues = [queue_heartbeat_in("/ws"), queue_held_by(10), roomy_queue()];
+        for queue in &queues {
+            let gone = judged(&processes, queue, &[(50, Location::Gone)]);
+            let unreadable = judged(&processes, queue, &[(50, Location::Unreadable)]);
+            assert_eq!(gone[&id(50)], unreadable[&id(50)]);
+        }
+        let gone = judged(&processes, &queues[0], &[(50, Location::Gone)]);
+        assert_eq!(gone[&id(50)], Verdict::Unknown(Why::LocationUnreadable));
     }
 
     #[test]

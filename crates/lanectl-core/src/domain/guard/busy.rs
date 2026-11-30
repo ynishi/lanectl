@@ -7,9 +7,10 @@
 //!   for each process of Classified::to_locate()  (mine or of an unreadable owner, and
 //!   heavy, light, a daemon, left alone by the guard, or with an unreadable command):
 //!
-//!     class                          location in the group   outside / in another   unreadable
-//!     Heavy | Light | Daemon | Exempt Busy                   not counted            Unknown
-//!     Unreadable (command)           Unknown                 not counted            Unknown
+//!     class                          location in the group   outside / in another   unreadable   gone
+//!                                                            workspace
+//!     Heavy | Light | Daemon | Exempt Busy                   not counted            Unknown      not counted
+//!     Unreadable (command)           Unknown                 not counted            Unknown      not counted
 //!     (NotHeavy is never looked at)
 //!
 //!   any Busy ──> Busy(writers)     else any Unknown ──> Unknown(doubts)     else Idle
@@ -27,7 +28,9 @@
 //!   as a writer: that it is not stopped says nothing about whether its output
 //!   may be removed.
 //! - A process whose place was not asked for, or could not be read, is
-//!   [`Unread::Location`], never "outside": not knowing is not an answer.
+//!   [`Unread::Location`], never "outside": not knowing is not an answer. A
+//!   process that ended before its place was read ([`Location::Gone`]) is not
+//!   one of those: it is known to be nowhere.
 //! - Processes of other users are not looked at.
 //! - A listing that could not be read at all is [`Busy::unlisted`]: nothing is
 //!   known, so nothing may be removed.
@@ -98,11 +101,43 @@ impl Busy {
     }
 }
 
+/// Where a process is, seen from the group: the one value the columns of the
+/// table in the module doc are read from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Seat {
+    /// Inside the group.
+    Inside,
+    /// Not known: the place could not be read.
+    NotKnown,
+    /// Not in the group: outside every workspace, in another one, or gone.
+    Elsewhere,
+}
+
+impl Seat {
+    fn of(location: &Location, group: &WorkspaceGroup) -> Self {
+        match location {
+            Location::Within(key) if group.contains(key) => Self::Inside,
+            Location::Unreadable => Self::NotKnown,
+            Location::Within(_) | Location::Outside | Location::Gone => Self::Elsewhere,
+        }
+    }
+}
+
 /// Decides whether `group` is busy, from one classified listing and where its
 /// processes work (rule R-C5).
 ///
 /// `locations` is what the process table said for [`Classified::to_locate`];
 /// a process missing from it counts as [`Location::Unreadable`].
+///
+/// A process whose place is [`Location::Gone`] is not counted, whatever it is.
+/// This changes which way an ended process errs: it was "not known" (nothing is
+/// removed) and is now "not there" (what it left is removable). That is
+/// right, because [`Location::Gone`] is told only when the pair of the id and
+/// the start time is not alive: when the id is used again, the process that was
+/// asked about has still ended, and the new one is absent from the listing as
+/// a process that started after the listing is. A process that ended writes
+/// nothing. The removal of a worktree treats it so already
+/// (`Absence::Ended` in `domain::worktree::protect`).
 pub fn busy(
     classified: &Classified,
     locations: &HashMap<ProcessIdentity, Location>,
@@ -115,45 +150,32 @@ pub fn busy(
             continue;
         };
         let location = locations.get(&process).unwrap_or(&Location::Unreadable);
-        let inside = matches!(location, Location::Within(key) if group.contains(key));
-        let unreadable_place = matches!(location, Location::Unreadable);
-        match class {
-            Class::Unreadable if inside => doubts.push(Doubt::Process {
+        match (Seat::of(location, group), class) {
+            (Seat::Inside, Class::Unreadable) => doubts.push(Doubt::Process {
                 process,
                 unread: Unread::Command,
             }),
-            Class::Unreadable if unreadable_place => doubts.push(Doubt::Process {
-                process,
-                unread: Unread::CommandAndLocation,
-            }),
-            Class::Heavy { .. }
-            | Class::Light { .. }
-            | Class::Daemon { .. }
-            | Class::Exempt { .. }
-                if inside =>
-            {
+            (Seat::Inside, Class::Heavy { .. })
+            | (Seat::Inside, Class::Light { .. })
+            | (Seat::Inside, Class::Daemon { .. })
+            | (Seat::Inside, Class::Exempt { .. }) => {
                 writers.push(Writer {
                     process,
                     class: class.clone(),
                 });
             }
-            Class::Heavy { .. }
-            | Class::Light { .. }
-            | Class::Daemon { .. }
-            | Class::Exempt { .. }
-                if unreadable_place =>
-            {
-                doubts.push(Doubt::Process {
-                    process,
-                    unread: Unread::Location,
-                });
-            }
-            Class::Heavy { .. }
-            | Class::Light { .. }
-            | Class::Daemon { .. }
-            | Class::Exempt { .. }
-            | Class::Unreadable
-            | Class::NotHeavy => {}
+            (Seat::NotKnown, Class::Unreadable) => doubts.push(Doubt::Process {
+                process,
+                unread: Unread::CommandAndLocation,
+            }),
+            (Seat::NotKnown, Class::Heavy { .. })
+            | (Seat::NotKnown, Class::Light { .. })
+            | (Seat::NotKnown, Class::Daemon { .. })
+            | (Seat::NotKnown, Class::Exempt { .. }) => doubts.push(Doubt::Process {
+                process,
+                unread: Unread::Location,
+            }),
+            (Seat::Elsewhere, _) | (_, Class::NotHeavy) => {}
         }
     }
     if !writers.is_empty() {
@@ -349,6 +371,30 @@ mod tests {
         let mut pids: Vec<u32> = doubt_of(&found).iter().map(|(pid, _)| *pid).collect();
         pids.sort_unstable();
         assert_eq!(pids, [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn a_process_that_ended_before_it_was_placed_is_not_counted_whatever_it_is() {
+        for pid in [1, 2, 3, 4, 5] {
+            assert_eq!(run_one(pid, Location::Gone), Busy::Idle, "{pid}");
+        }
+    }
+
+    #[test]
+    fn a_process_that_ended_does_not_hide_a_writer_and_is_not_a_doubt() {
+        let all = classified(&listing(ProcessOwner::Mine));
+        let rest: Vec<_> = [3, 4, 5, 9]
+            .into_iter()
+            .map(|pid| (pid, Location::Outside))
+            .collect();
+        let with_writer = [&[(1, Location::Gone), (2, within("/w/outer"))][..], &rest].concat();
+        assert_eq!(
+            writer_pids(&busy(&all, &places(&with_writer), &group())),
+            [2]
+        );
+        let with_doubt = [&[(1, Location::Gone), (2, Location::Unreadable)][..], &rest].concat();
+        let found = busy(&all, &places(&with_doubt), &group());
+        assert_eq!(doubt_of(&found), [(2, Unread::Location)]);
     }
 
     #[test]

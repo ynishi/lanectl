@@ -626,7 +626,8 @@
 //! command of a recipe (a `cargo check`), a build
 //! daemon, a build that the guard leaves alone (an editor's language server), or
 //! a process whose command or place could not be read, which keeps the
-//! workspace as well. It takes a hold on the workspace in the queue first, so
+//! workspace as well (a process that ended before its place was read does
+//! not: it writes nothing). It takes a hold on the workspace in the queue first, so
 //! that while its output is removed a job for it waits (`status` shows the
 //! reason), and a workspace with a lease, with a waiting job, or whose
 //! overlapping workspace has either, is kept. It looks at the processes, the
