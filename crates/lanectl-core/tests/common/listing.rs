@@ -4,7 +4,7 @@
 //! does in the scripted table, so a lease held by process `pid` and a process
 //! of a listing with that `pid` are the same process.
 
-use lanectl_core::domain::guard::{Command, ProcessOwner, ProcessSeen};
+use lanectl_core::domain::guard::{Command, ProcessOwner, ProcessSeen, TableName};
 use lanectl_core::domain::owner::ProcessIdentity;
 
 use super::harness::EARLIER;
@@ -35,10 +35,16 @@ pub fn owned_by(owner: ProcessOwner, mut process: ProcessSeen) -> ProcessSeen {
 
 /// A process of my user whose command could not be read.
 pub fn unreadable(pid: u32, parent: Option<u32>) -> ProcessSeen {
+    unreadable_named(pid, parent, "")
+}
+
+/// A process of my user whose command could not be read, and which the table
+/// names.
+pub fn unreadable_named(pid: u32, parent: Option<u32>, name: &str) -> ProcessSeen {
     ProcessSeen {
         identity: identity(pid),
         parent,
-        command: Command::Unreadable,
+        command: Command::Unreadable(TableName::of(name)),
         owner: ProcessOwner::Mine,
     }
 }

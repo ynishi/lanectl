@@ -71,7 +71,7 @@ use lanectl::domain::cleanup::{
     SweepRun, SweepSkip, ToolBy, ToolEnd, ToolResult, ToolRun,
 };
 use lanectl::domain::guard::{
-    NoPlace, Origin, Place, ProcessPattern, Sighting, SightingEnd, SightingState, Stopping,
+    NoPlace, Origin, Place, ProcessPattern, Sighting, SightingEnd, SightingState, Stopping, Unsure,
     Whereabouts,
 };
 use lanectl::domain::health::{
@@ -363,7 +363,7 @@ fn clean_text(report: &CleanReport) -> String {
 
 /// Why a sweep did not run, in words. The names of the settings are the key
 /// table's, not text written here.
-pub fn sweep_skip_text(why: SweepSkip) -> String {
+pub fn sweep_skip_text(why: &SweepSkip) -> String {
     match why {
         SweepSkip::ModeOff => "cleaning is off".to_owned(),
         SweepSkip::DiscoveryIncomplete => format!(
@@ -383,16 +383,79 @@ pub fn sweep_skip_text(why: SweepSkip) -> String {
         }
         SweepSkip::InUse(why) => format!(
             "not every known workspace could be held: {}",
-            in_use_text(why)
+            in_use_text(*why)
         ),
         SweepSkip::BuildsRunning(1) => "a build runs on the machine".to_owned(),
         SweepSkip::BuildsRunning(count) => format!("{count} builds run on the machine"),
-        SweepSkip::BuildsUnknown => {
-            "whether a build runs on the machine could not be told (a process could not be read)"
-                .to_owned()
-        }
-        SweepSkip::Stopped(cause) => format!("not started: {}", sweep_stop_text(cause)),
+        SweepSkip::BuildsUnknown(unsures) => format!(
+            "{BUILDS_UNKNOWN_TEXT}: {}",
+            unsures_text(unsures.shown(), unsures.more())
+        ),
+        SweepSkip::Stopped(cause) => format!("not started: {}", sweep_stop_text(*cause)),
     }
+}
+
+/// What a record of an earlier version says of a build that could not be told:
+/// no reason is recorded, so none is given.
+pub const BUILDS_UNKNOWN_TEXT: &str = "whether a build runs on the machine could not be told";
+
+/// The reasons it could not be told whether a build runs: the processes whose
+/// command could not be read, as `the command of pid 9711 (rustc) and of pid
+/// 9712 could not be read`, and that the processes could not be listed. The
+/// names are the process table's, shown as given but for their control
+/// characters ([`table_name_text`]).
+fn unsures_text(shown: &[Unsure], more: usize) -> String {
+    let commands: Vec<String> = shown
+        .iter()
+        .filter_map(|unsure| match unsure {
+            Unsure::Command { process, name } => Some(match name.for_output() {
+                Some(name) => format!("pid {} ({})", process.pid(), table_name_text(&name)),
+                None => format!("pid {}", process.pid()),
+            }),
+            Unsure::Listing => None,
+        })
+        .collect();
+    let mut reasons = Vec::new();
+    if let Some((last, rest)) = commands.split_last() {
+        let mut list = String::from("the command of ");
+        for (at, one) in rest.iter().enumerate() {
+            if at > 0 {
+                list.push_str(", of ");
+            }
+            list.push_str(one);
+        }
+        if !rest.is_empty() {
+            list.push_str(" and of ");
+        }
+        list.push_str(last);
+        list.push_str(" could not be read");
+        reasons.push(list);
+    }
+    let listing = shown.iter().any(|unsure| matches!(unsure, Unsure::Listing));
+    if listing {
+        reasons.push("the processes could not be listed".to_owned());
+    }
+    let mut text = reasons.join("; ");
+    if more > 0 && !listing {
+        text.push_str(&format!(", and {more} more"));
+    }
+    text
+}
+
+/// A name the process table gave, with each control character escaped (`\n`,
+/// `\u{1b}`): the name is whatever the process was started as, and a line
+/// break or a terminal escape in it must not split a line of `log` or drive
+/// the terminal.
+fn table_name_text(name: &str) -> String {
+    let mut text = String::with_capacity(name.len());
+    for one in name.chars() {
+        if one.is_control() {
+            text.extend(one.escape_default());
+        } else {
+            text.push(one);
+        }
+    }
+    text
 }
 
 /// Why a sweep was stopped or not started, in words: as for a workspace, but
@@ -415,10 +478,12 @@ fn sweep_text(run: &SweepRun) -> String {
         command.push(' ');
         command.push_str(arg);
     }
-    let result = match run.result {
+    let result = match &run.result {
         SweepResult::WouldRun => "would run".to_owned(),
-        SweepResult::Ran(ToolEnd::Stopped(cause)) => format!("stopped: {}", sweep_stop_text(cause)),
-        SweepResult::Ran(end) => tool_end_text(end),
+        SweepResult::Ran(ToolEnd::Stopped(cause)) => {
+            format!("stopped: {}", sweep_stop_text(*cause))
+        }
+        SweepResult::Ran(end) => tool_end_text(*end),
         SweepResult::Skipped(why) => format!("not run: {}", sweep_skip_text(why)),
     };
     format!("sweep {}  {command}: {result}", run.name)
@@ -1530,6 +1595,7 @@ mod tests {
 
     #[test]
     fn every_reason_a_sweep_did_not_run_has_words_that_name_the_setting_by_the_key_table() {
+        use lanectl::domain::guard::Unsures;
         use lanectl::domain::queue::InUse;
         let words = [
             (SweepSkip::ModeOff, "cleaning is off"),
@@ -1542,14 +1608,17 @@ mod tests {
             (SweepSkip::OwnProcessUnreadable, "could not be read"),
             (SweepSkip::InUse(InUse::Waiting), "a job waits for it"),
             (SweepSkip::BuildsRunning(1), "a build runs on the machine"),
-            (SweepSkip::BuildsUnknown, "whether a build runs"),
+            (
+                SweepSkip::BuildsUnknown(Unsures::of(vec![Unsure::Listing]).unwrap()),
+                "whether a build runs",
+            ),
             (
                 SweepSkip::Stopped(StopCause::Budget),
                 "not started: its time budget (cleanup.sweep_budget)",
             ),
         ];
         for (skip, said) in words {
-            let text = sweep_skip_text(skip);
+            let text = sweep_skip_text(&skip);
             assert!(text.contains(said), "{skip:?}: {text}");
         }
         let stopped = sweep_text(&sweep_run(
@@ -1559,6 +1628,59 @@ mod tests {
         assert!(
             stopped.contains("stopped: its time budget (cleanup.sweep_budget)"),
             "{stopped}"
+        );
+    }
+
+    #[test]
+    fn a_build_that_could_not_be_told_names_the_processes_and_what_is_left_out() {
+        use lanectl::domain::guard::{TableName, Unsures};
+        use lanectl::domain::owner::ProcessIdentity;
+        use lanectl::domain::time::Timestamp;
+        let command = |pid: u32, name: &str| Unsure::Command {
+            process: ProcessIdentity::new(pid, Timestamp::from_micros(1)),
+            name: TableName::of(name),
+        };
+        let said = |shown: Vec<Unsure>, more: usize| {
+            sweep_skip_text(&SweepSkip::BuildsUnknown(
+                Unsures::recorded(shown, more).unwrap(),
+            ))
+        };
+        let head = "whether a build runs on the machine could not be told: ";
+        assert_eq!(
+            said(vec![command(9711, "rustc")], 0),
+            format!("{head}the command of pid 9711 (rustc) could not be read")
+        );
+        assert_eq!(
+            said(vec![command(9711, "rustc"), command(9712, "rustc")], 0),
+            format!(
+                "{head}the command of pid 9711 (rustc) and of pid 9712 (rustc) could not be read"
+            )
+        );
+        assert_eq!(
+            said(
+                vec![command(9711, ""), command(9712, "cc"), command(9713, "ld")],
+                0
+            ),
+            format!(
+                "{head}the command of pid 9711, of pid 9712 (cc) and of pid 9713 (ld) could not be read"
+            )
+        );
+        let nine: Vec<Unsure> = (1..=9).map(|pid| command(pid, "")).collect();
+        let unsures = Unsures::of(nine).unwrap();
+        assert_eq!(
+            sweep_skip_text(&SweepSkip::BuildsUnknown(unsures)),
+            format!(
+                "{head}the command of pid 1, of pid 2, of pid 3, of pid 4, of pid 5, of pid 6, of pid 7 and of pid 8 could not be read, and 1 more"
+            )
+        );
+        assert_eq!(
+            said(vec![Unsure::Listing], 0),
+            format!("{head}the processes could not be listed")
+        );
+        assert_eq!(
+            said(vec![command(9711, "a\nb\u{1b}[2J")], 0),
+            format!(r"{head}the command of pid 9711 (a\nb\u{{1b}}[2J) could not be read"),
+            "a control character in a name is escaped"
         );
     }
 

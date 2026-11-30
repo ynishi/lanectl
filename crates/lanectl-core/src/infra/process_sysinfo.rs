@@ -42,7 +42,8 @@
 //!   process when that word has none), and the rest are its arguments, as
 //!   `sysinfo` reports them. A process whose command line is empty, which is
 //!   what the table gives for a process it may not read, is
-//!   [`Command::Unreadable`] and is kept in the listing. A zombie and a process
+//!   [`Command::Unreadable`], which carries the name the table gives the
+//!   process, and is kept in the listing. A zombie and a process
 //!   with no start time are left out, as `observe` counts the zombie as gone.
 //! - `usage` collects the table with the same function as `list` (the same
 //!   processes, the same commands, owners and start times; a zombie and a
@@ -95,7 +96,8 @@ use thiserror::Error;
 
 use crate::app::ports::{IdentifyError, ListError, ProcessTable, SourceError};
 use crate::domain::guard::{
-    Command, Cwd, NoPlace, ProcessOwner, ProcessSeen, ProcessUsage, Resident, Whereabouts,
+    Command, Cwd, NoPlace, ProcessOwner, ProcessSeen, ProcessUsage, Resident, TableName,
+    Whereabouts,
 };
 use crate::domain::health::Bytes;
 use crate::domain::ids::WorkspaceKey;
@@ -267,7 +269,7 @@ fn command_of(process: &Process) -> Command {
                 .map(|word| word.to_string_lossy().into_owned())
                 .collect(),
         },
-        None => Command::Unreadable,
+        None => Command::Unreadable(TableName::of(&process.name().to_string_lossy())),
     }
 }
 
@@ -316,7 +318,7 @@ fn collect_table(
         // could not be read either: a live process that was given a recycled
         // pid has a command and stays listed.
         if zombies.is_some_and(|zombies| zombies.contains(&pid.as_u32()))
-            && command_of(process) == Command::Unreadable
+            && matches!(command_of(process), Command::Unreadable(_))
         {
             continue;
         }

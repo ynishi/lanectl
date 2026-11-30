@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use super::pattern::ProcessPattern;
-use super::seen::{Command, ProcessOwner, ProcessSeen};
+use super::seen::{Command, ProcessOwner, ProcessSeen, TableName};
 use crate::domain::ids::WorkspaceKey;
 use crate::domain::job::{JobSpec, Priority};
 use crate::domain::lease::ActiveLease;
@@ -66,8 +66,21 @@ pub(in crate::domain) fn unreadable(
     ProcessSeen {
         identity: id(pid),
         parent,
-        command: Command::Unreadable,
+        command: Command::Unreadable(TableName::of("")),
         owner,
+    }
+}
+
+/// A process whose command could not be read and which the table names.
+pub(in crate::domain) fn unreadable_named(
+    pid: u32,
+    parent: Option<u32>,
+    owner: ProcessOwner,
+    name: &str,
+) -> ProcessSeen {
+    ProcessSeen {
+        command: Command::Unreadable(TableName::of(name)),
+        ..unreadable(pid, parent, owner)
     }
 }
 

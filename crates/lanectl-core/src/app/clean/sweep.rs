@@ -51,7 +51,7 @@ use crate::domain::inbox::Recorded;
 use crate::domain::owner::ProcessIdentity;
 use crate::domain::queue::{AllHold, Cleaning};
 use crate::domain::time::Timestamp;
-use crate::domain::watch::WatchEvent;
+use crate::domain::watch::{SkipRecord, WatchEvent};
 
 impl<S, C, I, P, R, G, W, H, L, K, T> App<S, C, I, P, R, G, W, H, L, K, T>
 where
@@ -173,16 +173,16 @@ where
 /// The record of one sweep: how its program ended, or why it did not run; none
 /// for a dry run that would run it, and for a skip that is not recorded.
 fn sweep_event(at: Timestamp, swept: &SweepRun) -> Option<WatchEvent> {
-    match swept.result {
+    match &swept.result {
         SweepResult::Ran(end) => Some(WatchEvent::SweepRan {
             at,
             name: swept.name.clone(),
-            end,
+            end: *end,
         }),
         SweepResult::Skipped(why) if why.is_recorded() => Some(WatchEvent::SweepSkipped {
             at,
             name: swept.name.clone(),
-            why,
+            why: SkipRecord::of(why),
         }),
         SweepResult::Skipped(_) | SweepResult::WouldRun => None,
     }

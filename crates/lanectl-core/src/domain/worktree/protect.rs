@@ -229,7 +229,7 @@ pub enum Protected {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::guard::{Command, Cwd, NoPlace};
+    use crate::domain::guard::{Command, Cwd, NoPlace, TableName};
 
     fn at(secs: i64) -> Timestamp {
         Timestamp::from_micros(secs * 1_000_000)
@@ -243,7 +243,7 @@ mod tests {
         ProcessSeen {
             identity: ProcessIdentity::new(pid, at(1)),
             parent: None,
-            command: Command::Unreadable,
+            command: Command::Unreadable(TableName::of("")),
             owner,
         }
     }

@@ -259,7 +259,7 @@ async fn what_this_machine_lets_a_user_read_of_the_processes_in_a_listing() {
         .collect();
     let mine_unreadable = mine
         .iter()
-        .filter(|process| process.command == Command::Unreadable)
+        .filter(|process| matches!(process.command, Command::Unreadable(_)))
         .count();
     let other = listing
         .iter()
@@ -268,7 +268,7 @@ async fn what_this_machine_lets_a_user_read_of_the_processes_in_a_listing() {
     let other_readable = listing
         .iter()
         .filter(|process| process.owner == ProcessOwner::Other)
-        .filter(|process| process.command != Command::Unreadable)
+        .filter(|process| !matches!(process.command, Command::Unreadable(_)))
         .count();
     let owner_unreadable = listing
         .iter()

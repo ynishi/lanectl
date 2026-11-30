@@ -33,7 +33,7 @@ use lanectl_core::app::{
     WorktreeRequest,
 };
 use lanectl_core::domain::cleanup::{CleanMode, CleanScope};
-use lanectl_core::domain::guard::{Command, GuardMode, ProcessOwner, ProcessSeen};
+use lanectl_core::domain::guard::{Command, GuardMode, ProcessOwner, ProcessSeen, TableName};
 use lanectl_core::domain::history::{LogFilter, LogLine, RecordLimit};
 use lanectl_core::domain::ids::{OwnerName, OwnerQuery, SweepName};
 use lanectl_core::domain::inbox::Read;
@@ -84,7 +84,7 @@ fn harness(lookback: Option<Span>) -> Harness {
     h.processes.set_listing(vec![ProcessSeen {
         identity: ProcessIdentity::new(100, EARLIER),
         parent: None,
-        command: Command::Unreadable,
+        command: Command::Unreadable(TableName::of("")),
         owner: ProcessOwner::Mine,
     }]);
     h

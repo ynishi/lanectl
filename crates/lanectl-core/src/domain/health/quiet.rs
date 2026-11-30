@@ -114,7 +114,7 @@ impl Quietness {
         }
         match builds {
             BuildsAnywhere::Running(n) => Self::Busy(BusyWhy::BuildsRunning(n)),
-            BuildsAnywhere::Unknown => Self::Busy(BusyWhy::BuildsUnknown),
+            BuildsAnywhere::Unknown(_) => Self::Busy(BusyWhy::BuildsUnknown),
             BuildsAnywhere::None => Self::Quiet,
         }
     }
@@ -176,7 +176,7 @@ mod tests {
             Quietness::Busy(BusyWhy::BuildsRunning(2))
         );
         assert_eq!(
-            Quietness::of(&empty(), BuildsAnywhere::Unknown),
+            Quietness::of(&empty(), BuildsAnywhere::unlisted()),
             Quietness::Busy(BusyWhy::BuildsUnknown)
         );
     }
@@ -189,7 +189,7 @@ mod tests {
             "a lease comes before the waiting job and the build"
         );
         assert_eq!(
-            Quietness::of(&waiting_only(), BuildsAnywhere::Unknown),
+            Quietness::of(&waiting_only(), BuildsAnywhere::unlisted()),
             Quietness::Busy(BusyWhy::Waiting(1))
         );
         assert_eq!(
@@ -198,7 +198,7 @@ mod tests {
             "a hold of a cleaning comes before a build"
         );
         assert_eq!(
-            Quietness::of(&cleaning_only(), BuildsAnywhere::Unknown),
+            Quietness::of(&cleaning_only(), BuildsAnywhere::unlisted()),
             Quietness::Busy(BusyWhy::Cleaning(1)),
             "and before a doubt about builds"
         );

@@ -590,7 +590,10 @@
 //! which a command can call so that it does not depend on a `PATH` that holds
 //! another lanectl; it is not given when the daemon could not name its own
 //! program file by an absolute path). It reads the event with `"$LANECTL_PUSH_EXE" log --watch-seq
-//! "$LANECTL_PUSH_SEQ" --json`. A command that could not be started, ended with
+//! "$LANECTL_PUSH_SEQ" --json`. The `detail` of a `sweep_skipped` event is
+//! `<name>: <why it did not run>`, the sweep's name and the reason in the words
+//! `clean` uses (for a build that could not be told, the processes whose command
+//! could not be read, or that the processes could not be listed). A command that could not be started, ended with
 //! a status other than 0, or ran past its `timeout` (30 seconds unless written;
 //! it is stopped as a reaction is, with SIGTERM and then a kill after
 //! `timing.signal_grace`) is recorded as `push_failed` (its `seq`, the rule and
@@ -1103,9 +1106,14 @@
 //! `already_held`, what in the queue uses a workspace), `builds_running` (with
 //! `builds`, how many builds run), `stopped` (with `cause`, `budget` or
 //! `cancelled`, for a budget that was over or a cancel raised before the
-//! program was started), or one of `mode_off`, `discovery_incomplete`,
-//! `other_volume`, `volume_unknown`, `own_process_unreadable` and
-//! `builds_unknown` (no other field). The object has `cancelled: true` when a
+//! program was started), `builds_unknown` (with `unsure`, the reasons it could
+//! not be told whether a build runs, at most eight, by process id, and `more`,
+//! how many more there were; each reason has a `why`: `command`, a process whose
+//! command could not be read, with its `pid`, its `started_at_micros` and
+//! `name`, the name the process table gives it, or `null`, which is shown and
+//! never decides anything, or `listing`, that the processes could not be
+//! listed), or one of `mode_off`, `discovery_incomplete`, `other_volume`,
+//! `volume_unknown` and `own_process_unreadable` (no other field). The object has `cancelled: true` when a
 //! signal cancelled the cleaning, and no such field otherwise. The `reason` of a
 //! `workspace` item is one of `mode_off`, `declared`, `keep_unknown`,
 //! `activity_unknown` (a directory, or the time of the output, could not be

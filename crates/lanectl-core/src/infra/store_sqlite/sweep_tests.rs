@@ -6,12 +6,13 @@ use super::test_fixtures::{at, opened, raw};
 use super::watch_row;
 use crate::app::ports::Store;
 use crate::domain::cleanup::{StopCause, SweepSkip, SweepSkipKind, ToolEnd};
+use crate::domain::guard::{TableName, Unsure, Unsures};
 use crate::domain::ids::{OwnerName, SweepName, WorkspaceKey};
 use crate::domain::job::SpawnFailure;
 use crate::domain::owner::ProcessIdentity;
 use crate::domain::queue::{AllHold, InUse, Queue};
 use crate::domain::time::Span;
-use crate::domain::watch::WatchEvent;
+use crate::domain::watch::{SkipRecord, WatchEvent};
 
 const BUSY: Span = Span::from_secs(5);
 
@@ -27,7 +28,7 @@ fn ran(at_secs: i64, end: ToolEnd) -> WatchEvent {
     }
 }
 
-fn skipped(at_secs: i64, why: SweepSkip) -> WatchEvent {
+fn skipped(at_secs: i64, why: SkipRecord) -> WatchEvent {
     WatchEvent::SweepSkipped {
         at: at(at_secs),
         name: sweep("caches"),
@@ -35,26 +36,42 @@ fn skipped(at_secs: i64, why: SweepSkip) -> WatchEvent {
     }
 }
 
+fn command(pid: u32, started_secs: i64, name: &str) -> Unsure {
+    Unsure::Command {
+        process: ProcessIdentity::new(pid, at(started_secs)),
+        name: TableName::of(name),
+    }
+}
+
+fn builds_unknown(shown: Vec<Unsure>, more: usize) -> SkipRecord {
+    SkipRecord::Known(SweepSkip::BuildsUnknown(
+        Unsures::recorded(shown, more).unwrap(),
+    ))
+}
+
 /// Every kind of reason that is recorded, with what each carries.
-fn recorded() -> Vec<SweepSkip> {
+fn recorded() -> Vec<SkipRecord> {
+    let known = SkipRecord::Known;
     vec![
-        SweepSkip::DiscoveryIncomplete,
-        SweepSkip::OtherVolume,
-        SweepSkip::VolumeUnknown,
-        SweepSkip::OwnProcessUnreadable,
-        SweepSkip::InUse(InUse::Leased),
-        SweepSkip::InUse(InUse::Waiting),
-        SweepSkip::InUse(InUse::AlreadyHeld),
-        SweepSkip::BuildsRunning(3),
-        SweepSkip::BuildsUnknown,
-        SweepSkip::Stopped(StopCause::Budget),
-        SweepSkip::Stopped(StopCause::Cancelled),
+        known(SweepSkip::DiscoveryIncomplete),
+        known(SweepSkip::OtherVolume),
+        known(SweepSkip::VolumeUnknown),
+        known(SweepSkip::OwnProcessUnreadable),
+        known(SweepSkip::InUse(InUse::Leased)),
+        known(SweepSkip::InUse(InUse::Waiting)),
+        known(SweepSkip::InUse(InUse::AlreadyHeld)),
+        known(SweepSkip::BuildsRunning(3)),
+        builds_unknown(vec![command(9711, 3, "rustc"), command(9712, 4, "")], 2),
+        builds_unknown(vec![Unsure::Listing], 0),
+        SkipRecord::BuildsUnknownUnrecorded,
+        known(SweepSkip::Stopped(StopCause::Budget)),
+        known(SweepSkip::Stopped(StopCause::Cancelled)),
     ]
 }
 
 #[test]
 fn every_reason_that_is_recorded_has_a_kind_the_events_below_cover() {
-    let kinds: Vec<_> = recorded().iter().map(SweepSkip::kind).collect();
+    let kinds: Vec<_> = recorded().iter().map(SkipRecord::kind).collect();
     for kind in SweepSkipKind::ALL {
         assert!(
             kind == SweepSkipKind::ModeOff || kinds.contains(&kind),
@@ -116,21 +133,45 @@ async fn how_a_sweep_ended_and_why_it_did_not_run_read_back_as_written() {
 #[test]
 fn a_skip_is_written_with_the_name_of_its_kind_and_only_what_it_carries() {
     let row = |why| watch_row::WatchRow::from_event(&skipped(1, why)).unwrap();
-    assert_eq!(row(SweepSkip::BuildsUnknown).kind, "sweep_skipped");
+    let known = SkipRecord::Known;
     assert_eq!(
-        row(SweepSkip::BuildsUnknown).detail.unwrap(),
-        r#"{"sweep":"caches","why":"builds_unknown"}"#
+        row(SkipRecord::BuildsUnknownUnrecorded).kind,
+        "sweep_skipped"
     );
     assert_eq!(
-        row(SweepSkip::BuildsRunning(2)).detail.unwrap(),
+        row(SkipRecord::BuildsUnknownUnrecorded).detail.unwrap(),
+        r#"{"sweep":"caches","why":"builds_unknown"}"#,
+        "the form an earlier version wrote"
+    );
+    assert_eq!(
+        row(builds_unknown(
+            vec![command(9711, 3, "rustc"), command(9712, 4, "")],
+            2
+        ))
+        .detail
+        .unwrap(),
+        format!(
+            r#"{{"sweep":"caches","why":"builds_unknown","unsure":[{{"why":"command","pid":9711,"started_at_micros":{},"name":"rustc"}},{{"why":"command","pid":9712,"started_at_micros":{},"name":null}}],"more":2}}"#,
+            at(3).as_micros(),
+            at(4).as_micros()
+        )
+    );
+    assert_eq!(
+        row(builds_unknown(vec![Unsure::Listing], 0))
+            .detail
+            .unwrap(),
+        r#"{"sweep":"caches","why":"builds_unknown","unsure":[{"why":"listing"}]}"#
+    );
+    assert_eq!(
+        row(known(SweepSkip::BuildsRunning(2))).detail.unwrap(),
         r#"{"sweep":"caches","why":"builds_running","builds":2}"#
     );
     assert_eq!(
-        row(SweepSkip::InUse(InUse::Waiting)).detail.unwrap(),
+        row(known(SweepSkip::InUse(InUse::Waiting))).detail.unwrap(),
         r#"{"sweep":"caches","why":"in_use","in_use":"waiting"}"#
     );
     assert_eq!(
-        row(SweepSkip::Stopped(StopCause::Cancelled))
+        row(known(SweepSkip::Stopped(StopCause::Cancelled)))
             .detail
             .unwrap(),
         r#"{"sweep":"caches","why":"stopped","cause":"cancelled"}"#
@@ -145,7 +186,85 @@ fn a_skip_is_written_with_the_name_of_its_kind_and_only_what_it_carries() {
 
 #[test]
 fn a_mode_that_is_off_has_no_row_because_it_is_not_recorded() {
-    assert!(watch_row::WatchRow::from_event(&skipped(1, SweepSkip::ModeOff)).is_err());
+    assert!(
+        watch_row::WatchRow::from_event(&skipped(1, SkipRecord::Known(SweepSkip::ModeOff)))
+            .is_err()
+    );
+}
+
+fn read_detail(detail: &str) -> Result<WatchEvent, impl std::fmt::Debug> {
+    watch_row::read::event_with_detail(at(1).as_micros(), "sweep_skipped", Some(detail))
+}
+
+#[test]
+fn a_row_of_an_earlier_version_with_no_doubt_reads_as_one_that_was_not_recorded() {
+    let event = read_detail(r#"{"sweep":"caches","why":"builds_unknown"}"#).unwrap();
+    assert_eq!(
+        event,
+        skipped(1, SkipRecord::BuildsUnknownUnrecorded),
+        "no field of the new form is needed"
+    );
+}
+
+#[test]
+fn a_row_that_counts_doubts_it_does_not_name_is_refused() {
+    assert!(read_detail(r#"{"sweep":"caches","why":"builds_unknown","more":2}"#).is_err());
+    assert!(
+        read_detail(r#"{"sweep":"caches","why":"builds_unknown","unsure":[],"more":1}"#).is_err()
+    );
+}
+
+#[test]
+fn a_doubt_with_a_field_it_does_not_know_is_refused_in_every_kind() {
+    let command = r#"{"sweep":"caches","why":"builds_unknown","unsure":[{"why":"command","pid":1,"started_at_micros":2,"name":null,"owner":"x"}]}"#;
+    assert!(read_detail(command).is_err(), "command");
+    let listing =
+        r#"{"sweep":"caches","why":"builds_unknown","unsure":[{"why":"listing","pid":1}]}"#;
+    assert!(read_detail(listing).is_err(), "listing");
+    let unknown_kind = r#"{"sweep":"caches","why":"builds_unknown","unsure":[{"why":"owner"}]}"#;
+    assert!(
+        read_detail(unknown_kind).is_err(),
+        "a kind of doubt it does not have"
+    );
+}
+
+#[test]
+fn the_words_of_a_doubt_are_fixed_by_the_store() {
+    let detail = format!(
+        r#"{{"sweep":"caches","why":"builds_unknown","unsure":[{{"why":"command","pid":7,"started_at_micros":{},"name":"rustc"}}],"more":4}}"#,
+        at(5).as_micros()
+    );
+    let event = read_detail(&detail).unwrap();
+    let expected = builds_unknown(
+        vec![Unsure::Command {
+            process: ProcessIdentity::new(7, at(5)),
+            name: TableName::of("rustc"),
+        }],
+        4,
+    );
+    assert_eq!(event, skipped(1, expected));
+}
+
+#[test]
+fn a_listing_that_is_mixed_with_other_doubts_or_counted_beside_is_a_broken_row() {
+    let command = r#"{"why":"command","pid":7,"started_at_micros":1,"name":null}"#;
+    let row = |unsure: &str, more: &str| {
+        format!(r#"{{"sweep":"caches","why":"builds_unknown","unsure":[{unsure}]{more}}}"#)
+    };
+    let listing = r#"{"why":"listing"}"#;
+    assert!(read_detail(&row(listing, "")).is_ok(), "alone");
+    assert!(
+        read_detail(&row(&format!("{command},{listing}"), "")).is_err(),
+        "mixed with a command"
+    );
+    assert!(
+        read_detail(&row(&format!("{listing},{listing}"), "")).is_err(),
+        "two listings"
+    );
+    assert!(
+        read_detail(&row(listing, r#","more":3"#)).is_err(),
+        "a listing with more"
+    );
 }
 
 #[tokio::test]

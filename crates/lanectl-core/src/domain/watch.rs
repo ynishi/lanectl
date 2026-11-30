@@ -85,7 +85,9 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use super::cleanup::{KeepPath, Kept, PlaceDir, Removed, SweepSkip, ToolEnd, ToolProgram};
+use super::cleanup::{
+    KeepPath, Kept, PlaceDir, Removed, SweepSkip, SweepSkipKind, ToolEnd, ToolProgram,
+};
 use super::guard::{Origin, Place, SightingEnd, StopKind};
 use super::health::{Alarm, GaugeId, ReactionOwner, ReactionWhat, ReadingNote, SkipReason};
 use super::ids::{OwnerName, PushName, RecipeName, SweepName, WorkspaceKey};
@@ -319,7 +321,7 @@ pub enum WatchEvent {
         /// The sweep.
         name: SweepName,
         /// Why it did not run.
-        why: SweepSkip,
+        why: SkipRecord,
     },
     /// Someone asked that the build output of a place stay (`lanectl keep`).
     /// A place declared again by the same owner is another event, with the new
@@ -370,6 +372,35 @@ pub enum WatchEvent {
         /// What went wrong.
         why: PushFailure,
     },
+}
+
+/// Why a sweep did not run, as the record keeps it.
+///
+/// A record written by an earlier version says that whether a build runs could
+/// not be told and nothing more; that is [`SkipRecord::BuildsUnknownUnrecorded`],
+/// a value of the record and not of the decision ([`SweepSkip`] always has a
+/// doubt to name).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SkipRecord {
+    /// The reason, as the decision gave it.
+    Known(SweepSkip),
+    /// Whether a build runs could not be told, and the record names no doubt.
+    BuildsUnknownUnrecorded,
+}
+
+impl SkipRecord {
+    /// The record of a skip.
+    pub fn of(skip: &SweepSkip) -> Self {
+        Self::Known(skip.clone())
+    }
+
+    /// The kind, without what it carries.
+    pub const fn kind(&self) -> SweepSkipKind {
+        match self {
+            Self::Known(skip) => skip.kind(),
+            Self::BuildsUnknownUnrecorded => SweepSkipKind::BuildsUnknown,
+        }
+    }
 }
 
 /// The place of a watch event in the order they were appended in. The store
@@ -1017,7 +1048,7 @@ mod tests {
             WatchEvent::SweepSkipped {
                 at: at(19),
                 name: SweepName::new("caches").unwrap(),
-                why: SweepSkip::BuildsUnknown,
+                why: SkipRecord::BuildsUnknownUnrecorded,
             },
         ];
         for (event, secs) in events.iter().zip(5..) {

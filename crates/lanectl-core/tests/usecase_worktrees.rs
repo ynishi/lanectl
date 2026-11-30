@@ -36,7 +36,7 @@ use lanectl_core::app::{
 };
 use lanectl_core::domain::cleanup::{CleanMode, DeclaredKeep, KeepPath, KeepRef, KeepRelation};
 use lanectl_core::domain::guard::{Command, GuardMode, NoPlace, ProcessOwner, ProcessSeen};
-use lanectl_core::domain::guard::{Cwd, Whereabouts};
+use lanectl_core::domain::guard::{Cwd, TableName, Whereabouts};
 use lanectl_core::domain::health::{ScheduleName, ScheduledReaction, When};
 use lanectl_core::domain::ids::{KeepId, WorkspaceKey};
 use lanectl_core::domain::job::Signal;
@@ -85,7 +85,7 @@ fn me(h: &Harness) {
     h.processes.set_listing(vec![ProcessSeen {
         identity: ProcessIdentity::new(100, EARLIER),
         parent: None,
-        command: Command::Unreadable,
+        command: Command::Unreadable(TableName::of("")),
         owner: ProcessOwner::Mine,
     }]);
 }
@@ -96,7 +96,7 @@ fn process(pid: u32, owner: ProcessOwner) -> (ProcessSeen, ProcessIdentity) {
     let seen = ProcessSeen {
         identity,
         parent: None,
-        command: Command::Unreadable,
+        command: Command::Unreadable(TableName::of("")),
         owner,
     };
     (seen, identity)
@@ -469,7 +469,7 @@ async fn a_process_inside_keeps_it_whoever_owns_it_and_a_process_that_cannot_be_
         ProcessSeen {
             identity: ProcessIdentity::new(100, EARLIER),
             parent: None,
-            command: Command::Unreadable,
+            command: Command::Unreadable(TableName::of("")),
             owner: ProcessOwner::Mine,
         },
         (),
@@ -531,7 +531,7 @@ async fn processes_that_cannot_be_told_keep_the_worktree() {
         ProcessSeen {
             identity: ProcessIdentity::new(100, EARLIER),
             parent: None,
-            command: Command::Unreadable,
+            command: Command::Unreadable(TableName::of("")),
             owner: ProcessOwner::Mine,
         },
         own,
@@ -956,7 +956,7 @@ fn me_seen() -> ProcessSeen {
     ProcessSeen {
         identity: ProcessIdentity::new(100, EARLIER),
         parent: None,
-        command: Command::Unreadable,
+        command: Command::Unreadable(TableName::of("")),
         owner: ProcessOwner::Mine,
     }
 }

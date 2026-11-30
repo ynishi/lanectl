@@ -1,0 +1,108 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "acec8d4a16d28deeae8e0285afc10dd9115a2ce6",
+      "hash": "sha256:75b6d535cb12b1884a8ae887778ca3d6eaa87a24eb9568a22bf8b4b7461ac11f",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/cleanup/sweep.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "6b9199621d697ad842198be501857e79a2426b4f",
+      "hash": "sha256:b7a3376620290f51014cda62f49236191b35ebacdd5594c0a6aa1970a6593c6a",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/guard/anywhere.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "3fc9241a71a3ae5252a91521e4e208644c1eb811",
+      "hash": "sha256:6a6dd80c80d5b1d5aabcb3f5c336af4e03f8b1a7b806019655dd02a4b047c134",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/guard/classify.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "33b40a094375cf0e646e3a97bcdc96800b3f15c7",
+      "hash": "sha256:7a1f63f240b098f58f5d2e3a1eed3c5468b1a0bab90f0266e2f45dbc4ec1e552",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/guard/seen.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "0ebf05990db1d7e649a262e280fe4b57b1e936e8",
+      "hash": "sha256:882d486a7a22fa4c4fbd60f3a696a2cc8ee375f70a5b3f430b112f6cfecfe02d",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/infra/store_sqlite/sweep_tests.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "6d2bbf2fa069aac23044114b23a5516b635a0897",
+      "hash": "sha256:045ab006fcefbe7a6d16665b80d96de3ade9ec6cc2ff10ae7d41e8c815b39ed4",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_clean_sweeps.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "d36a197cd145ad07dbb377a2b2d0c0bd19173a7f",
+      "hash": "sha256:de707830ec41473a3cf3e0962f761acbb9abcb366cd9aec4edc337c13fd54ce6",
+      "link": "tests",
+      "name": "crates/lanectl/src/cli/dto/clean.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "3980535ae1fe0f609804a841cdad862591b9d19e",
+      "hash": "sha256:2729dcb3e0c618b54d265031b55833d79340e276d84b7f7aa2199a3471719e62",
+      "link": "tests",
+      "name": "crates/lanectl/src/cli/text.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "f31c6cb22e7db9a2ff28e50599a97a043592d16e",
+      "hash": "sha256:38bbb405480fb09c84bdaa43f1fa385267e02feca3d62d66dec8bd6f67a7f06b",
+      "link": "tests",
+      "name": "crates/lanectl/src/cli/text/history.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796030603556,
+  "expires": null,
+  "frame": [
+    {
+      "address": "a34e2f568e6421ac2429c5f24567f2a44312bc1d",
+      "hash": "sha256:6b7a4312f29bd858bcb9b6acad6c00a894be0a13e2012ec1ec5cef62416df719",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "24"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a22bc4-20d1-7566-988b-389db3805e06"
+    }
+  ],
+  "id": "01a22bc4-2243-731a-a00f-10db6d5aa6e2",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner approves the documents behind a sweep naming the cause of what it could not tell on 2026-11-30: the design passed an independent review, the change is implemented, its tests pass and a code review was applied. The sentence with a real process was not seen in 300 runs of the probe, and V-24 says so.",
+  "revision": "ff9cb696c08dec80a4969c0f0ccd4912528abded",
+  "seen": "sha256:fee1c957268acca09e12ab9341481b2f161c2329104d48e9c1f95eddf352129a",
+  "seen_address": "ad6ad46247f4eb10306a896249b64179f0b4792e",
+  "subject": "01a22bc4-20d1-7566-988b-389e6f9ce4fe",
+  "v": 1,
+  "verb": "approve"
+}

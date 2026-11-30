@@ -1,0 +1,34 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796030603556,
+  "expires": null,
+  "frame": [
+    {
+      "address": "f68a41b91e3a0036b7e381cdb84472a39eef03d4",
+      "hash": "sha256:12ddbd25e6cf387eb52734be44ff3049a0991b895e3176e43821166529da78dc",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "23"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a22bc4-20d1-7566-988b-389c932e1367"
+    }
+  ],
+  "id": "01a22bc4-220d-7438-ae0e-928716478221",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner approves the documents behind a sweep naming the cause of what it could not tell on 2026-11-30: the design passed an independent review, the change is implemented, its tests pass and a code review was applied. The sentence with a real process was not seen in 300 runs of the probe, and V-24 says so.",
+  "revision": "ff9cb696c08dec80a4969c0f0ccd4912528abded",
+  "seen": "sha256:6b7a4312f29bd858bcb9b6acad6c00a894be0a13e2012ec1ec5cef62416df719",
+  "seen_address": "a34e2f568e6421ac2429c5f24567f2a44312bc1d",
+  "subject": "01a22bc4-20d1-7566-988b-389db3805e06",
+  "v": 1,
+  "verb": "approve"
+}

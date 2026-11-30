@@ -5,6 +5,7 @@ use lanectl::domain::cleanup::{
     KeepReason, Kept, PlaceDir, Removed, SkipReason, SweepResult, SweepRun, SweepSkip, ToolBy,
     ToolEnd, ToolResult, ToolRun,
 };
+use lanectl::domain::guard::Unsure;
 use lanectl::domain::job::SpawnFailure;
 use lanectl::domain::queue::{Cleaning, InUse};
 use serde::Serialize;
@@ -264,24 +265,55 @@ enum SweepSkipDto {
     OwnProcessUnreadable,
     InUse { in_use: InUseDto },
     BuildsRunning { builds: usize },
-    BuildsUnknown,
+    BuildsUnknown { unsure: Vec<UnsureDto>, more: usize },
     Stopped { cause: &'static str },
 }
 
-impl From<SweepSkip> for SweepSkipDto {
-    fn from(skip: SweepSkip) -> Self {
+impl From<&SweepSkip> for SweepSkipDto {
+    fn from(skip: &SweepSkip) -> Self {
         match skip {
             SweepSkip::ModeOff => Self::ModeOff,
             SweepSkip::DiscoveryIncomplete => Self::DiscoveryIncomplete,
             SweepSkip::OtherVolume => Self::OtherVolume,
             SweepSkip::VolumeUnknown => Self::VolumeUnknown,
             SweepSkip::OwnProcessUnreadable => Self::OwnProcessUnreadable,
-            SweepSkip::InUse(why) => Self::InUse { in_use: why.into() },
-            SweepSkip::BuildsRunning(count) => Self::BuildsRunning { builds: count },
-            SweepSkip::BuildsUnknown => Self::BuildsUnknown,
+            SweepSkip::InUse(why) => Self::InUse {
+                in_use: (*why).into(),
+            },
+            SweepSkip::BuildsRunning(count) => Self::BuildsRunning { builds: *count },
+            SweepSkip::BuildsUnknown(unsures) => Self::BuildsUnknown {
+                unsure: unsures.shown().iter().map(UnsureDto::from).collect(),
+                more: unsures.more(),
+            },
             SweepSkip::Stopped(cause) => Self::Stopped {
                 cause: cause.name(),
             },
+        }
+    }
+}
+
+/// One reason it could not be told whether a build runs, tagged by its kind.
+/// The words are this boundary's own, fixed by a test of the JSON.
+#[derive(Debug, Serialize)]
+#[serde(tag = "why", rename_all = "snake_case")]
+enum UnsureDto {
+    Command {
+        pid: u32,
+        started_at_micros: i64,
+        name: Option<String>,
+    },
+    Listing,
+}
+
+impl From<&Unsure> for UnsureDto {
+    fn from(unsure: &Unsure) -> Self {
+        match unsure {
+            Unsure::Command { process, name } => Self::Command {
+                pid: process.pid(),
+                started_at_micros: process.started_at().as_micros(),
+                name: name.for_output(),
+            },
+            Unsure::Listing => Self::Listing,
         }
     }
 }
@@ -312,9 +344,9 @@ impl From<&SweepRun> for SweepRunDto {
             name: run.name.to_string(),
             program: run.program.to_string(),
             args: run.args.clone(),
-            result: match run.result {
+            result: match &run.result {
                 SweepResult::WouldRun => SweepResultDto::WouldRun { would_run: true },
-                SweepResult::Ran(end) => SweepResultDto::Ran(end.into()),
+                SweepResult::Ran(end) => SweepResultDto::Ran((*end).into()),
                 SweepResult::Skipped(why) => SweepResultDto::Skipped {
                     skipped: why.into(),
                 },
@@ -737,6 +769,7 @@ mod tests {
     #[test]
     fn the_tag_of_every_sweep_reason_is_the_name_the_domain_gives_its_kind() {
         use lanectl::domain::cleanup::{StopCause, SweepSkip, SweepSkipKind};
+        use lanectl::domain::guard::Unsure;
         // A match on the kind: a kind added to the domain's table has to be
         // given here before this compiles.
         let of_kind = |kind| match kind {
@@ -747,23 +780,61 @@ mod tests {
             SweepSkipKind::OwnProcessUnreadable => SweepSkip::OwnProcessUnreadable,
             SweepSkipKind::InUse => SweepSkip::InUse(InUse::Leased),
             SweepSkipKind::BuildsRunning => SweepSkip::BuildsRunning(1),
-            SweepSkipKind::BuildsUnknown => SweepSkip::BuildsUnknown,
+            SweepSkipKind::BuildsUnknown => SweepSkip::BuildsUnknown(
+                lanectl::domain::guard::Unsures::of(vec![Unsure::Listing]).unwrap(),
+            ),
             SweepSkipKind::Stopped => SweepSkip::Stopped(StopCause::Budget),
         };
         for kind in SweepSkipKind::ALL {
             let skip = of_kind(kind);
             assert_eq!(skip.kind(), kind);
-            let dto = super::SweepSkipDto::from(skip);
+            let dto = super::SweepSkipDto::from(&skip);
             let json = serde_json::to_value(&dto).unwrap();
             assert_eq!(json["why"], kind.name(), "{kind:?}");
             // Only the fields of its own kind, and nothing for a kind with none.
             let extra = json.as_object().unwrap().len() - 1;
             let expected = match kind {
                 SweepSkipKind::InUse | SweepSkipKind::BuildsRunning | SweepSkipKind::Stopped => 1,
+                SweepSkipKind::BuildsUnknown => 2,
                 _ => 0,
             };
             assert_eq!(extra, expected, "{json}");
         }
+    }
+
+    #[test]
+    fn a_build_that_could_not_be_told_names_each_doubt_with_the_words_of_its_kind() {
+        use lanectl::domain::cleanup::SweepSkip;
+        use lanectl::domain::guard::{TableName, Unsure, Unsures};
+        use lanectl::domain::owner::ProcessIdentity;
+        use lanectl::domain::time::Timestamp;
+        let command = |pid, name: &str| Unsure::Command {
+            process: ProcessIdentity::new(pid, Timestamp::from_micros(1_700_000_000_000_000)),
+            name: TableName::of(name),
+        };
+        let skip = SweepSkip::BuildsUnknown(
+            Unsures::recorded(vec![command(9711, "rustc"), command(9712, "")], 4).unwrap(),
+        );
+        let listing = serde_json::to_value(super::SweepSkipDto::from(&SweepSkip::BuildsUnknown(
+            Unsures::of(vec![Unsure::Listing]).unwrap(),
+        )))
+        .unwrap();
+        assert_eq!(
+            listing,
+            json!({"why": "builds_unknown", "unsure": [{"why": "listing"}], "more": 0})
+        );
+        let json = serde_json::to_value(super::SweepSkipDto::from(&skip)).unwrap();
+        assert_eq!(
+            json,
+            json!({
+                "why": "builds_unknown",
+                "unsure": [
+                    {"why": "command", "pid": 9711, "started_at_micros": 1_700_000_000_000_000_i64, "name": "rustc"},
+                    {"why": "command", "pid": 9712, "started_at_micros": 1_700_000_000_000_000_i64, "name": null},
+                ],
+                "more": 4,
+            })
+        );
     }
 
     #[test]
