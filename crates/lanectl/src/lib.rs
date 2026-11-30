@@ -21,17 +21,24 @@
 //!
 //! - **Job**: one Build/Test request — a command, the workspace it runs in, the
 //!   resource class it needs and its priority.
-//! - **Resource class**: a kind of slot (`build`, `server`, or one a user
-//!   defines), with a capacity per lane.
-//! - **Lane**: a place a job runs — this machine, a remote host over ssh, a CI
-//!   runner, or a managed execution environment.
+//! - **Resource class**: a kind of slot (`build`, or one a user defines), with a
+//!   capacity per lane. Only `build` has a capacity by default (1, on the lane
+//!   `local`); a lane runs another class only when the settings give that class a
+//!   capacity.
+//! - **Lane**: a place a job runs. Only a local lane, this machine, runs jobs
+//!   now; the settings refuse a lane of another kind. A lane that runs a job on
+//!   another host (ssh), on a CI runner or in a managed environment does not
+//!   exist yet.
 //! - **Lease**: the fact that a job holds a slot on a lane: its holder, when it
 //!   started, its last heartbeat and its expiry.
 //! - **Owner**: the agent session that asked for a job, identified by name and
 //!   by what tells whether it is still alive.
-//! - **Workspace**: the directory a job runs in, usually a git worktree. It is
-//!   claimed by an owner or unclaimed, and it is managed by the agent's
-//!   harness, by lanectl, or by neither.
+//! - **Workspace**: the directory a job runs in, usually a git worktree. lanectl
+//!   knows the ones a job was run in, and, for `clean`, the git work trees under
+//!   `cleanup.roots`.
+//! - **Project**: a git repository named in `[worktrees.projects.NAME]` of the
+//!   settings, with the terms a worktree of it must meet before `lanectl
+//!   worktrees` removes it.
 //! - **Artifact**: output inside a workspace that a build can regenerate. A
 //!   recipe names the directories its build writes output to (`target` of
 //!   Cargo, `build` and `.gradle` of Gradle, `bin` and `obj` of .NET), each
@@ -99,7 +106,8 @@
 //! - [`domain`]: the model above and its rules.
 //! - [`app`]: the use cases and the ports they need.
 //! - [`infra`]: the adapters — storage, the process table, resource probes,
-//!   the service manager, lanes, and the harnesses that report workspaces.
+//!   the service manager, the local runner of commands, and git for the
+//!   worktrees of the projects.
 //!
 //! # Layers
 //!
@@ -112,7 +120,7 @@
 //! `lanectl` holds the command and nothing else of its own; everything the
 //! command does is a call into `lanectl-core`. Inside the core, `domain` is the
 //! model and is pure, `app` runs the use cases through ports, and `infra`
-//! implements the ports for each platform and each kind of lane.
+//! implements the ports for each platform (the only kind of lane is local).
 //!
 //! # Command line
 //!
@@ -143,7 +151,10 @@
 //! `lanectl --help` and `lanectl <command> --help` describe every option; the
 //! definition of the arguments is the only list of them. Names (owner, class,
 //! recipe) are 1 to 64 characters of ASCII letters, digits, `-`, `_` and `.`.
-//! A lease id is the UUID that `acquire` prints.
+//! The `--owner` of `run`, `acquire` and `keep`, which says who asks, refuses
+//! the form `run-<number>`, the name lanectl gives a `run` that names no owner;
+//! the `--owner` of `history`, `wait`, `unkeep` and `inbox`, which names an owner
+//! to look for, accepts any name. A lease id is the UUID that `acquire` prints.
 //!
 //! ## Commands
 //!
@@ -170,8 +181,9 @@
 //! comes (a slot that was free at once says nothing). The reason is the one
 //! `status` shows. A wait that ran
 //! out ends with `lanectl: gave up waiting for a slot: the wait timed out:`
-//! and where the job stood. A class that no lane runs, or whose lanes are all
-//! off, cannot get a slot by waiting, so it is not waited for: `run` and
+//! and where the job stood. A class that no lane runs (a class other than
+//! `build` has no capacity until the settings give it one) cannot get a slot by
+//! waiting, so it is not waited for: `run` and
 //! `acquire` (with or without `--wait`) say `no slot can be had by waiting` and
 //! exit 3.
 //!
@@ -182,6 +194,10 @@
 //! its command's own code. Which slot is above it is read from the chain of
 //! parent processes, the one the guard judges by; when the process list cannot
 //! be read it says so and waits for a slot of its own.
+//!
+//! The second example needs the class `test` to have a capacity in the settings
+//! (`capacity = { build = 1, test = 4 }` under `[lanes.local]`); without one the
+//! call exits 3.
 //!
 //! ```text
 //! lanectl run -- cargo test --workspace
@@ -546,8 +562,11 @@
 //! The same loop runs `[[health.schedule]]`: reactions that run every so many
 //! seconds, with or without a rule. A schedule has a `name`, an `every`, a
 //! `when` (`always` or `quiet`, asked once for the whole schedule), a required
-//! `timeout` for each of its reactions, and a `run` list of commands and
-//! `{ do = "clean" }`, which cleans every volume. It is due `every` seconds
+//! `timeout` for each of its reactions, and a `run` list of commands,
+//! `{ do = "clean" }`, which cleans every volume, `{ do = "worktrees" }`, which
+//! removes the unused worktrees of every project (as `lanectl worktrees` does),
+//! and `{ do = "worktrees", project = "NAME" }`, which does so for one project.
+//! It is due `every` seconds
 //! after a daemon first saw it and then after it was last started, so a restart
 //! does not move it, and a schedule that fell due while the daemon was down
 //! runs once. The events of a schedule are the ones of an alert's reactions,
@@ -803,6 +822,36 @@
 //! would remove 1 directories, 1.5 GiB
 //! ```
 //!
+//! **`worktrees`** removes the git worktrees of the projects written in the
+//! settings when nothing uses them any more. A project is a table
+//! `[worktrees.projects.NAME]` with the `repo` whose worktrees it looks at, a
+//! `mode` (`off`, `dry_run` or `on`; `dry_run` unless written) and the terms a
+//! worktree must meet: made at least `grace` seconds ago (900 unless written),
+//! `pushed` (every commit is on a remote; true unless written), `merged` (HEAD
+//! is in `main_branch`, or in the branch of the main checkout; false unless
+//! written) and `idle` (not touched for that many seconds; not looked at unless
+//! written). A project that asks for none of `pushed`, `merged` and `idle` is
+//! refused. `[worktrees] git` is the git program (`/usr/bin/git` unless
+//! written). Nothing is removed unless a project is written with `mode = "on"`;
+//! `--dry-run` narrows any mode to `dry_run`, and `--project NAME` looks at one
+//! project. Whatever the terms say, a worktree is never removed when it is the
+//! main checkout, locked or prunable, holds another work tree (a directory with
+//! a `.git`, however deep), has a change or a file git does not track, has a
+//! merge, rebase, cherry-pick, revert or bisect in progress, has a submodule or
+//! a commit that no branch, tag or remote reaches, is covered by a keep, has a
+//! process whose working directory is inside it, has a lease, a waiting job or
+//! a cleaning hold, or when anything that decides this could not be read. It is
+//! removed with `git worktree remove`, without force, so git's refusal is in the
+//! output; the branch is never removed, and files git ignores go with the
+//! worktree. The output has one line for each worktree, with the reason in
+//! words. The command runs by hand or from a `[[health.schedule]]` entry with
+//! `{ do = "worktrees" }`. When an owner had a job in a worktree that is
+//! removed, it gets a note (see `inbox`). The first SIGINT, SIGTERM or SIGHUP
+//! cancels the run: it finishes the worktree it is removing, releases every
+//! hold, starts no other and exits 128 plus the signal number. It exits 0 when
+//! it ran, also when nothing was removed or git refused a worktree, and 125 when
+//! lanectl itself failed.
+//!
 //! **`keep`** says that the build output of a directory must stay, so that
 //! `clean` never removes it, and **`unkeep`** takes the word back. `DIR` is made
 //! absolute against the current directory and need not exist. A keep is the word
@@ -925,7 +974,8 @@
 //! record that is the running daemon's, when the daemon did not record its input
 //! or when the record cannot be read, says that and why, shows no setting and
 //! exits 0. The settings file, its keys and the `LANECTL_*` variables are described in
-//! [`infra::config_toml`], and are not repeated here.
+//! [`infra::config_toml`], and are not repeated here; that includes the keys of
+//! `timing` with their defaults and units.
 //!
 //! ## Output
 //!
@@ -966,6 +1016,29 @@
 //! {"outcome":"service_installed","file":"/srv/u/Library/LaunchAgents/local.lanectl.daemon.plist","before":"nothing"}
 //! {"outcome":"service_status","state":"installed","file":"/srv/u/Library/LaunchAgents/local.lanectl.daemon.plist","run":{"state":"running","pid":4242},"definition":"current"}
 //! ```
+//!
+//! Every `outcome`, by command:
+//!
+//! - `run`: `ran` (with `child`), `not_started` (`failure`, `causes`),
+//!   `cancelled` (`reason`, `last`), `unservable` (`position`: no slot can come
+//!   by waiting), `waiter_gone` (the place in the line was lost) and
+//!   `child_untracked` (the child could not be recorded and was stopped).
+//! - `acquire`: `granted`, `busy`, `unservable`, `cancelled` and `waiter_gone`.
+//! - `release`: `released`, `already_released`, `already_expired`,
+//!   `not_releasable` and `not_found`.
+//! - `heartbeat`: `renewed`, `ended` and `not_found`.
+//! - `status`, `history`, `log` and `inbox`: the outcome of the same name;
+//!   `log --watch-seq` with no event at that place: `no_such_event`.
+//! - `wait`: `ended`, `nothing_to_wait_for`, `unknown`, and `stopped` (`reason`,
+//!   `live`: the wait ended by time or signal while jobs were still live).
+//! - `daemon`: `daemon_finished`, `daemon_abandoned` (a cleaning was given up)
+//!   and `daemon_already_running`.
+//! - `clean` and `worktrees`: the outcome of the same name.
+//! - `keep` and `unkeep`: `kept` and `unkept`.
+//! - `config show`: `config`, and with `--daemon` also `config_unavailable`.
+//! - `service`: `service_install_plan`, `service_installed`,
+//!   `service_uninstall_plan`, `service_uninstalled`, `service_not_installed` and
+//!   `service_status`.
 //!
 //! The `service` objects: `service install` gives `service_installed` with the
 //! `file` and what the file held `before` (`nothing`, `same` or `different`), or
@@ -1076,10 +1149,13 @@
 //! there. Its
 //! `health` object has `current` (`false` when the daemon is not running, so
 //! the states are from its last round) and `watched`, one entry for each
-//! resource with a rule: its `kind` (`disk`, `memory` or `swap`), the `path`
-//! for the disk, its `state` (`not_read` until a read of it has worked, `ok`,
+//! resource with a rule: its `kind` (`disk`, `memory`, `swap` or `processes`),
+//! its `name` for a disk that was added (`disk:data`) and for a group of
+//! processes (`processes:java`), left out otherwise, the `path` for a disk, its
+//! `state` (`not_read` until a read of it has worked, `ok`,
 //! `pending` for a shortage not yet reported, or `alerting`), `since_micros`
-//! for `pending` and `alerting` only, and a `probe` whose `state` is `readable`
+//! for `pending` and `alerting` only, `level` (`critical`) for those two when
+//! the shortage is at a level after the first, and a `probe` whose `state` is `readable`
 //! or `failing` (with `since_micros`). When a reaction of an alert waits,
 //! `health` also has `waiting`, one entry for each: its `resource`, what it
 //! does (`do` is `command` with its `argv`, or `clean`), the kind of reason that
@@ -1102,15 +1178,15 @@
 //!
 //! | code | meaning |
 //! |---|---|
-//! | 0 | `run`: the command exited 0. `acquire`: a slot was granted. `release`: released or already released. `heartbeat`: renewed. `daemon`: it ended on a signal (also when it gave up a cleaning), or another daemon already runs for the state directory. `clean`: it ran, whatever it removed or kept (a tool that failed included). `keep`: the keep was declared (also one that replaced the owner's own). `unkeep`: the owner's keep was removed, or there was none to remove. `service install`: installed and started, or the plan was printed. `service uninstall`: removed, nothing was installed, or the plan was printed. `service status`: it said whether the service is installed and running, whatever the answer. `status`, `history`, `log`, `inbox` (also with no note), `config show`, `--help`, `--version`. `wait`: it watched the jobs and every one has ended, whatever its own result |
+//! | 0 | `run`: the command exited 0. `acquire`: a slot was granted. `release`: released or already released. `heartbeat`: renewed. `daemon`: it ended on a signal (also when it gave up a cleaning), or another daemon already runs for the state directory. `clean`: it ran, whatever it removed or kept (a tool that failed included). `worktrees`: it ran, whatever it removed or kept (a worktree git refused included). `keep`: the keep was declared (also one that replaced the owner's own). `unkeep`: the owner's keep was removed, or there was none to remove. `service install`: installed and started, or the plan was printed. `service uninstall`: removed, nothing was installed, or the plan was printed. `service status`: it said whether the service is installed and running, whatever the answer. `status`, `history`, `log`, `inbox` (also with no note), `config show`, `--help`, `--version`. `wait`: it watched the jobs and every one has ended, whatever its own result |
 //! | 1 | `release`: the lease had expired, is a command's lease, or does not exist. `heartbeat`: the lease is over or does not exist. `wait`: no job was ever asked for under that name, or there is no such id. `log --watch-seq`: no event of the daemon is at that place |
 //! | 2 | `acquire` without `--wait`: no slot is free now. `wait`: there was nothing to watch, because the job had ended already (its line is printed) |
-//! | 3 | `run`, and `acquire` with or without `--wait`: no slot can come by waiting, because no lane runs the class or every lane that does is off; nothing was run or held. A command run by `run` may also exit 3 itself, as with 124 and 125; stderr tells them apart |
+//! | 3 | `run`, and `acquire` with or without `--wait`: no slot can come by waiting, because no lane runs the class; nothing was run or held. A command run by `run` may also exit 3 itself, as with 124 and 125; stderr tells them apart |
 //! | 124 | the wait for a slot, or for jobs to end, ran out of time (`--wait-timeout`) |
 //! | 125 | lanectl itself failed (settings, store, the place for its files, a usage error, the service manager that is not there or whose command failed), the wait was removed from the line, or a child that could not be recorded was stopped |
 //! | 126 | `run`: the command was found but cannot be executed |
 //! | 127 | `run`: the command was not found |
-//! | 128+n | ended by signal n: the command, or lanectl while it waited |
+//! | 128+n | ended by signal n: the command, or lanectl while it waited; `clean` and `worktrees`, cancelled by the signal (the directory or worktree being removed was finished first) |
 //! | other | `run`: the exit code of the command |
 //!
 //! The values follow `timeout(1)` and the shell. A usage error is 125 and not
@@ -1176,10 +1252,13 @@
 //! # Security
 //!
 //! lanectl runs as the user who installed it, and acts only on that user's
-//! processes and directories. What a harness hook sends (a session id, a
-//! working directory) is a claim, not a proof: it decides which workspace is
-//! kept, never what is run. A lane that sends work off the machine (a CI
-//! runner, a managed environment) is off until the user turns that lane on.
+//! processes and directories. Only a local lane runs jobs, so no work leaves
+//! the machine.
+//!
+//! `lanectl worktrees` removes a git worktree only of a project the user wrote
+//! in the settings, and only with `git worktree remove`, without force: git
+//! refuses a worktree that has changes or is locked, and the branch is never deleted. The
+//! command runs when the user runs it or a schedule the user wrote asks for it.
 //!
 //! `service install` registers a job of the user who runs it, never of the
 //! system, and asks for no right the user does not have: the definition is a
@@ -1309,11 +1388,13 @@
 //!
 //! # Limitations
 //!
-//! - lanectl does not create or remove the worktrees an agent's harness
-//!   manages. It takes reports of them and never deletes them; a workspace with
-//!   no report loses only its artifacts.
-//! - A harness that removes its own worktree by mistake is outside lanectl's
-//!   reach.
+//! - lanectl never creates a worktree. `lanectl worktrees` removes the git
+//!   worktrees of the projects written in the settings, when they meet the
+//!   project's terms and none of the conditions that keep a worktree; every other
+//!   worktree is left alone, and `clean` removes only build output.
+//! - A worktree that something else removes, or that an agent removes by
+//!   mistake, is outside lanectl's reach; an owner is told only of a removal
+//!   that `lanectl worktrees` made.
 //! - A note is written only for an owner that had a job (`run`, `acquire`) in the
 //!   removed place, under a name it gave itself, within `notify.lookback` of the
 //!   removal. An agent that only worked there without a job, a `run` that named
@@ -1657,9 +1738,9 @@
 //! - Among waiting jobs whose lanes only partly overlap, the order in which
 //!   slots are given is conservative: a job can be made to wait while a slot is
 //!   free. The capacity is never exceeded.
-//! - A request no lane can run (a class no lane has, or only lanes that are
-//!   turned off) waits until its wait timeout like any other. The reason is
-//!   in `status` and in what `run` and `acquire` print.
+//! - A request no lane can run (a class no lane has) is not waited for: `run`
+//!   and `acquire` end with 3 and say why. The way out is a capacity for the
+//!   class in the settings.
 #![warn(missing_docs)]
 
 pub use lanectl_core::*;

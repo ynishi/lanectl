@@ -131,8 +131,8 @@ and this project adheres to
   A lease of another class in between is passed over; a cleaning nearer than
   the lease it wants keeps it waiting for a slot of its own.
 - Exit code 3 from `run` and `acquire` (with or without `--wait`): no slot can
-  come by waiting, because no lane runs the class or every lane that does is
-  off. The job is cancelled at once with the reason `unservable`.
+  come by waiting, because no lane runs the class (a class other than `build`
+  has no capacity until the settings give it one). The job is cancelled at once with the reason `unservable`.
 - `lanectl history`: the jobs, with how long each waited and ran and how it
   stands or ended. Every job that has not ended is listed; of those that have,
   the newest `--limit` (50 by default) within `--since` (24 hours by default;
@@ -310,8 +310,13 @@ and this project adheres to
   `blocked_by` or when `blocked_by` names none, and a cleaning counts it as a
   writer, as before. A `cargo build` below `rust-analyzer` is as before.
 - `acquire` without `--wait` exits 3 instead of 2, and says `unservable` in
-  JSON instead of `busy`, when no lane runs the class or every such lane is off.
-  2 stays for a slot that is not free now.
+  JSON instead of `busy`, when no lane runs the class. 2 stays for a slot that
+  is not free now.
+- The documentation and `--help` now match what lanectl does: only a local lane
+  exists, only the class `build` has a capacity by default, and a class no lane
+  runs ends with 3 at once. `lanectl worktrees`, the exit codes of `wait` and
+  `log --watch-seq`, every JSON `outcome`, the `LANECTL_CLEANUP_*` variables and
+  the `timing` keys are described. No behaviour changed.
 
 ### Fixed
 

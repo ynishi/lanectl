@@ -42,8 +42,7 @@
 //!   a signal. The command's own failures use 125, so they do not mix with the
 //!   code of a child, and clap's usual 2 for a usage error is not used because
 //!   `acquire` uses 2 for "no slot free".
-//! - 3 says that waiting cannot give a slot (no lane runs the class, or every
-//!   lane that does is off), for `run` and for `acquire` with or without
+//! - 3 says that waiting cannot give a slot (no lane runs the class), for `run` and for `acquire` with or without
 //!   `--wait`. It mixes with neither 2 (a slot is not free now), 124 (the time
 //!   ran out) nor 125 (a failure of lanectl). A `run` can also end with 3 as the
 //!   child's own code, as it can with 124 and 125; the line on stderr tells
@@ -98,7 +97,7 @@ pub const EXIT_BUSY: u8 = 2;
 /// `wait` found nothing to watch: what it was told to follow had ended already.
 /// The same number as [`EXIT_BUSY`], for another command.
 pub const EXIT_NOTHING_TO_WATCH: u8 = 2;
-/// No slot can come by waiting: no lane runs the class, or all that do are off.
+/// No slot can come by waiting: no lane runs the class.
 pub const EXIT_UNSERVABLE: u8 = 3;
 /// The wait for a slot ran out of time.
 pub const EXIT_WAIT_TIMEOUT: u8 = 124;

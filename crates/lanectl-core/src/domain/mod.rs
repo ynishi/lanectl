@@ -24,19 +24,18 @@
 //!   seen so for a set time; nothing is stopped yet (guard).
 //! - Every change of a job's state is an event with its time: queued, started,
 //!   finished, expired (job).
-//! - Artifacts of a workspace with no lease may be removed; those of a
-//!   workspace with a lease are kept (workspace).
-//! - An unclaimed workspace loses only its artifacts (workspace).
-//! - A workspace itself is removed only when lanectl manages it, nobody claims
-//!   it, its grace period is over, it has no uncommitted change, and every
-//!   branch and stash is on a remote. A workspace the harness manages is never
-//!   removed (workspace).
+//! - The build output of a workspace with a lease is kept; only the output
+//!   directories a recipe names are ever removed from a workspace (cleanup).
+//! - A git worktree is removed only when its project's terms are met and none of
+//!   the conditions that keep it holds (a change, an unpushed commit, a lease,
+//!   another work tree inside it, anything that could not be read, and so on);
+//!   the main checkout is never removed (worktree).
 //! - A lane that sends work off the machine is used only after the user turns
-//!   it on (lane).
-//! - A provisioned host is released when it has been idle past its limit or
-//!   has reached its cost limit (host).
-//! - A job is placed only on a lane that meets its requirements; when none
-//!   does, it waits and says why (queue, using the lane's capabilities).
+//!   it on (lane). The settings now refuse a lane of any kind but local, so a
+//!   user does not reach this form.
+//! - A job is placed only on a lane that runs its class and has room; when none
+//!   does, it waits and says why, and when no lane runs the class it does not
+//!   wait (queue, using the lane's capacities).
 //! - What the daemon does is a watch event, not a job event, and whether it
 //!   runs is the owner's test of life applied to the process that wrote its
 //!   beat (watch).
@@ -103,6 +102,7 @@
 //!   inbox   Addressees::of ─────────────> BTreeSet<OwnerName> (whom a note about an event of a group is written for)
 //!           PushRules::for_event ───────> the rules to run for an event of the daemon
 //!           WatchKind::push_standing ───> PushStanding      (whether a rule may name a kind)
+//!   worktree plan ──────────────────────> WorktreePlan      (Candidate, or Keep with why; protection_of, Shield::of_inner, WorktreeGroup::of)
 //!   watched Watched::begin ─────────────> Begun             (whether there is anything to follow)
 //!           WatchSet::step ─────────────> WatchStep         (whether what is followed has ended)
 //!   restore the way back from stored fields (crate-private)

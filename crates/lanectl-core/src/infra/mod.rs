@@ -8,8 +8,8 @@
 //! The outside worlds lanectl meets are: the store (one SQLite database shared
 //! by the command and the daemon), the process table and the resource probes
 //! of each platform, the service manager that keeps the daemon running
-//! (launchd, systemd), the lanes (local, ssh, CI runner, managed environment),
-//! and the hooks through which a harness reports its sessions and workspaces.
+//! (launchd, systemd), the local runner of commands (the only kind of lane),
+//! the git program that lists and removes worktrees, and the file system.
 //!
 //! ```text
 //!   command ── Environment::from_process()
