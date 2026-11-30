@@ -36,7 +36,9 @@ use lanectl_core::domain::cleanup::{
     ArtifactDir, ArtifactRule, CleanMode, CleanScope, Form, KeepReason, Kept, MarkerState,
     PlaceDir, Removed, SkipReason, TagState, VolumeAnswer, WorkspaceGroup,
 };
-use lanectl_core::domain::guard::{Command, GuardMode, Location, ProcessOwner, ProcessSeen};
+use lanectl_core::domain::guard::{
+    Command, GuardMode, Location, NoPlace, ProcessOwner, ProcessSeen, Whereabouts,
+};
 use lanectl_core::domain::health::{
     Alarm, Bytes, Conditioned, DiskReaction, DiskSlot, GaugeId, Level, Reaction, ReactionOrder,
     ReactionOwner, VolumeName,
@@ -613,6 +615,39 @@ async fn a_build_somewhere_else_does_not_keep_the_workspace() {
     let report = h.app.clean(everywhere(false)).await.unwrap();
 
     assert_eq!(report_of(&report, A).removed, [removed_of(10)]);
+}
+
+#[tokio::test]
+async fn a_build_that_ended_before_its_place_was_read_does_not_keep_the_workspace() {
+    let h = harness(CleanMode::On, 0);
+    ran_in(&h, A, 4001).await;
+    rest(&h, 1);
+    build_in(&h, 5001, Location::Gone);
+    h.cleaner.plant_output(A, "cargo", "target", 10);
+
+    let report = h.app.clean(everywhere(false)).await.unwrap();
+
+    assert_eq!(report_of(&report, A).removed, [removed_of(10)]);
+}
+
+#[tokio::test]
+async fn a_build_whose_directory_cannot_be_read_keeps_the_workspace_unknown() {
+    let h = harness(CleanMode::On, 0);
+    ran_in(&h, A, 4001).await;
+    rest(&h, 1);
+    let (seen, identity) = building(5001);
+    h.processes.set_listing(vec![seen]);
+    h.processes
+        .set_whereabouts(identity, Whereabouts::Unknown(NoPlace::CwdUnreadable));
+    h.cleaner.plant_output(A, "cargo", "target", 10);
+
+    let report = h.app.clean(everywhere(false)).await.unwrap();
+
+    assert_eq!(
+        report_of(&report, A).kept,
+        [Kept::Workspace(KeepReason::BusyUnknown)]
+    );
+    assert!(h.cleaner.removal_calls().is_empty());
 }
 
 #[tokio::test]

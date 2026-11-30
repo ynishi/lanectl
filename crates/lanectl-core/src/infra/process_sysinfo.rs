@@ -60,7 +60,10 @@
 //!   components, so a workspace `/a/b` does not contain `/a/bc`. A workspace
 //!   key is the canonical path that `workspace_fs` made of a directory, so the
 //!   same spelling is compared. The three reasons it cannot place a process
-//!   are kept apart: the process is gone or replaced (`Gone`), its directory
+//!   are kept apart: the process is gone or replaced (`Gone`: the system
+//!   answers to signal 0 that no such process exists, the process is a
+//!   zombie, or another process has its pid; a pid that the table merely does
+//!   not hold is not `Gone` unless the system says so), its directory
 //!   cannot be read (`CwdUnreadable`, which is also the answer for every process
 //!   when the table cannot be read), or the directory read has no canonical
 //!   path (`NotResolved`). A canonical path that is not text is placed by the
@@ -457,12 +460,36 @@ fn locate_in(
         .collect())
 }
 
+/// Asks the system whether a process with this id exists, by signal 0, which
+/// delivers nothing. An id that does not fit the system's type is an error the
+/// system never answered, so it is `EINVAL`, which is not `ESRCH`.
+fn signal_zero(pid: u32) -> Result<(), nix::errno::Errno> {
+    let raw = i32::try_from(pid).map_err(|_| nix::errno::Errno::EINVAL)?;
+    nix::sys::signal::kill(nix::unistd::Pid::from_raw(raw), None)
+}
+
+/// Why a process is not placed when the table does not hold it, from what the
+/// system answered to signal 0: only "no such process" says it ended. Any other
+/// answer (it exists, it may not be signalled, or the question failed) leaves
+/// it not known.
+fn missing_from_table(asked: Result<(), nix::errno::Errno>) -> NoPlace {
+    match asked {
+        Err(nix::errno::Errno::ESRCH) => NoPlace::Gone,
+        Ok(()) | Err(_) => NoPlace::CwdUnreadable,
+    }
+}
+
 /// Where one process works, when it is still the process asked about.
 fn place_of(
     system: &System,
     identity: &ProcessIdentity,
     places: &[(WorkspaceKey, PathBuf)],
 ) -> Whereabouts {
+    // A pid the table does not hold is not proof that the process ended: the
+    // table drops a live process it could not read. The system is asked.
+    if system.process(Pid::from_u32(identity.pid())).is_none() {
+        return Whereabouts::Unknown(missing_from_table(signal_zero(identity.pid())));
+    }
     match seen(system, identity.pid()) {
         Seen::Running(started_at) if started_at == identity.started_at() => {}
         Seen::Running(_) | Seen::Gone => return Whereabouts::Unknown(NoPlace::Gone),
@@ -700,6 +727,21 @@ impl ProcessTable for SysinfoProcesses {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_process_missing_from_the_table_is_gone_only_when_the_system_says_no_such_process() {
+        use nix::errno::Errno;
+        assert_eq!(missing_from_table(Err(Errno::ESRCH)), NoPlace::Gone);
+        assert_eq!(missing_from_table(Ok(())), NoPlace::CwdUnreadable);
+        assert_eq!(
+            missing_from_table(Err(Errno::EPERM)),
+            NoPlace::CwdUnreadable
+        );
+        assert_eq!(
+            missing_from_table(Err(Errno::EINVAL)),
+            NoPlace::CwdUnreadable
+        );
+    }
 
     /// A pid no process has: above every platform's limit.
     const NO_SUCH_PID: u32 = 2_000_000_000;

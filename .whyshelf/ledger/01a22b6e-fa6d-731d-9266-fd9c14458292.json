@@ -1,0 +1,92 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "6235b8fb9e16d81404caa86e374c12aea796035a",
+      "hash": "sha256:00292a81672311b70af59af6be4ca02d733a3f9d0a28de5da84765ae9d63382f",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/guard/busy.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "7d013677738e46f39ec6f026db283eb42a9b8c40",
+      "hash": "sha256:1b6ff21577b31d86195ecb3f885734aa17367403987166586a431bc569eff07f",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/guard/judge.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "d63580eb6888d7a275291ba3a7c7210719440c4a",
+      "hash": "sha256:cb14227f6e645e15442aaaaff403c8cc4259d560fa3ba520e7f113b26719ce47",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/guard/place.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "ff128c381ab148d336044cbe3a4d9995569831f7",
+      "hash": "sha256:1fe1fa2a7e88bee291e159494a44f92217abb3d44d833a2e56860d2061a673db",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/worktree/protect.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "2ea89ae1b9888aac756e29c42d61af088bff7705",
+      "hash": "sha256:685b9c3c30861250a8dfe891c60265b93e26fa4771495b5cb9f70507ff799da4",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/infra/process_sysinfo.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "c782c1231e4c49b9eca11153a484101ea514aa4b",
+      "hash": "sha256:94d6f14446c704f4d3c5573a8da863f78ff795cda2036d10aceac3ff5d17acb7",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/process_listing.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "d811882d5fdd987abad8954b65055d5e0ae8ef33",
+      "hash": "sha256:0869f7b349c91267b36d80db74acd2ae2b66acc88d866bc9e2b541b588430271",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_clean.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796025022746,
+  "expires": null,
+  "frame": [
+    {
+      "address": "8dfed129e516b417e89e14b5cf614912e776a16c",
+      "hash": "sha256:4b4c1a6ff36870e51e2ff3cc3230d72be008a2867644bea7a975371bea3387b9",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "23"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a22b6e-f8c4-70ed-8e00-43625816395b"
+    }
+  ],
+  "id": "01a22b6e-fa6d-731d-9266-fd9c14458292",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner approves the documents behind a process that ended being no doubt on 2026-11-30: the design passed an independent review, the change is implemented, its tests pass, a code review was applied, and the tests of keep were measured beside twelve builds before and after.",
+  "revision": "c479b351a65648d50f43dbbf89f89f129b9d1c29",
+  "seen": "sha256:133adee6aec82fd528cd60d620418bcd040c20cc0e7f8fa109af18208869a2d6",
+  "seen_address": "360c3e32b901943493503257e6dfaed5ae3d93f9",
+  "subject": "01a22b6e-f8c4-70ed-8e00-43630f333e34",
+  "v": 1,
+  "verb": "approve"
+}

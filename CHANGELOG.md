@@ -326,3 +326,8 @@ and this project adheres to
   before it loads the new one, stops with an error that says what remains when
   the job does not go, and says that the old registration was taken out and the
   new definition was not loaded when the load itself fails.
+- `lanectl clean` no longer keeps a workspace as "could not be told" because a
+  build ended before its working directory was read. Such a process writes
+  nothing and is no longer counted as a doubt; one whose directory could not be
+  read still is. On a busy machine, where builds start and end all the time,
+  `clean` could remove nothing.

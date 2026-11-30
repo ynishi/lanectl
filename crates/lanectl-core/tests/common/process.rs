@@ -34,6 +34,7 @@ pub fn whereabouts_of(location: &Location) -> Whereabouts {
             workspace: None,
         },
         Location::Unreadable => Whereabouts::Unknown(NoPlace::CwdUnreadable),
+        Location::Gone => Whereabouts::Unknown(NoPlace::Gone),
     }
 }
 

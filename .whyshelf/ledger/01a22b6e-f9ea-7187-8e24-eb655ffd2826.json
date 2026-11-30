@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796025022746,
+  "expires": null,
+  "frame": [],
+  "id": "01a22b6e-f9ea-7187-8e24-eb655ffd2826",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner approves the documents behind a process that ended being no doubt on 2026-11-30: the design passed an independent review, the change is implemented, its tests pass, a code review was applied, and the tests of keep were measured beside twelve builds before and after.",
+  "revision": "c479b351a65648d50f43dbbf89f89f129b9d1c29",
+  "seen": "sha256:cf4c2635d4f26b1831a852d7eac9be69873d973dd5a48b613e349ff41d58859b",
+  "seen_address": "ba6413e0580ea53f6941ad5dfb8ff20c96f7ebbf",
+  "subject": "01a22b6e-f8c4-70ed-8e00-4361ef1d08ec",
+  "v": 1,
+  "verb": "approve"
+}

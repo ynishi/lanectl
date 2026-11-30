@@ -193,8 +193,7 @@ async fn a_process_is_found_in_the_workspace_when_its_directory_is_a_link_into_i
 }
 
 #[tokio::test]
-async fn a_process_that_is_gone_or_was_replaced_is_unreadable_and_every_process_asked_has_an_answer()
- {
+async fn a_process_that_is_gone_or_was_replaced_is_gone_and_every_process_asked_has_an_answer() {
     let table = SysinfoProcesses::new();
     let mut child = Sleeper::start(None);
     let identity = find(&table.list().await.unwrap(), child.pid())
@@ -212,13 +211,13 @@ async fn a_process_that_is_gone_or_was_replaced_is_unreadable_and_every_process_
     let found = table.locate(&[identity, replaced, never], &[]).await;
 
     assert_eq!(found.len(), 3);
-    assert_eq!(found[&identity].location(), Location::Unreadable, "gone");
+    assert_eq!(found[&identity].location(), Location::Gone, "gone");
     assert_eq!(
         found[&replaced].location(),
-        Location::Unreadable,
+        Location::Gone,
         "another process now"
     );
-    assert_eq!(found[&never].location(), Location::Unreadable, "never was");
+    assert_eq!(found[&never].location(), Location::Gone, "never was");
     assert!(table.locate(&[], &[]).await.is_empty());
 }
 

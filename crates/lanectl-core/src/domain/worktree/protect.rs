@@ -21,7 +21,7 @@
 //!   user's, or whose owner could not be read, and whose directory could not
 //!   be read, does not stop the decision; it is counted in `unplaced`, so the
 //!   report says that something could not be looked at. A process that ended
-//!   after the listing ([`NoPlace::Gone`]) is not inside and not unplaced.
+//!   after the listing ([`Absence::Ended`]) is not inside and not unplaced.
 //! - A process of the listing that the answer of the table says nothing of is
 //!   treated as one that could not be placed, never as one that is elsewhere.
 //! - Another work tree inside is a question of its own ([`Inner`]), because
@@ -38,7 +38,7 @@ use std::collections::HashMap;
 use super::facts::Read;
 use super::shield::Doubt;
 use crate::domain::cleanup::KeepAnswer;
-use crate::domain::guard::{NoPlace, ProcessOwner, ProcessSeen, Whereabouts};
+use crate::domain::guard::{Absence, ProcessOwner, ProcessSeen, Whereabouts};
 use crate::domain::ids::WorkspaceKey;
 use crate::domain::owner::ProcessIdentity;
 use crate::domain::time::Timestamp;
@@ -100,11 +100,13 @@ impl Inside {
         listing
             .iter()
             .filter(|process| process.owner == ProcessOwner::Mine)
-            .filter(|process| {
-                matches!(
-                    found.get(&process.identity),
-                    Some(Whereabouts::Unknown(why)) if *why != NoPlace::Gone
-                ) || found.get(&process.identity).is_none()
+            .filter(|process| match found.get(&process.identity) {
+                Some(Whereabouts::Unknown(why)) => match why.absence() {
+                    Absence::Ended => false,
+                    Absence::NotKnown => true,
+                },
+                Some(Whereabouts::At { .. } | Whereabouts::Lost { .. }) => false,
+                None => true,
             })
             .map(|process| process.identity)
             .collect()
@@ -152,7 +154,9 @@ impl Inside {
                     ..
                 }) if key == target => count = count.saturating_add(1),
                 Some(Whereabouts::Lost { .. }) => {}
-                Some(Whereabouts::At { .. } | Whereabouts::Unknown(NoPlace::Gone)) => {}
+                Some(Whereabouts::At { .. }) => {}
+                // A process that ended is nowhere: not inside, not unplaced.
+                Some(Whereabouts::Unknown(why)) if why.absence() == Absence::Ended => {}
                 Some(Whereabouts::Unknown(_)) | None => {
                     // Only `Mine` is watched (b). An elevated process (real
                     // user mine, effective another) falls here with the other
@@ -225,7 +229,7 @@ pub enum Protected {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::guard::{Command, Cwd};
+    use crate::domain::guard::{Command, Cwd, NoPlace};
 
     fn at(secs: i64) -> Timestamp {
         Timestamp::from_micros(secs * 1_000_000)
