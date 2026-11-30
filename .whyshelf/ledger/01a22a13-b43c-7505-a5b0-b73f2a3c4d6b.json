@@ -1,0 +1,60 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "ee4d1bde0132020d565aa3ef81180fc20ca7a630",
+      "hash": "sha256:9d760e029ae17fb0d9448483d1451edf731d101435be5236e6bc1809f6807604",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/settings_health_terms.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "05c0207a186cb75f21e6d030c927b2b2d1e7223f",
+      "hash": "sha256:6104f541ce0ad5b028bc7076862bb8b93bea052d1a692355a21f2d2a9b4e774f",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_health_terms.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "0fd6f647ef76790c392d1a83f00f9be33caea8ec",
+      "hash": "sha256:6bb7cebb9499c5961345df87bedc1fe22f6f5b5340a4e5e90e493942c152c6aa",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_health_terms.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796002263963,
+  "expires": null,
+  "frame": [
+    {
+      "address": "e2f50a1c2695f9b53da6177257521362b9e09a5a",
+      "hash": "sha256:4cfc98e3289f6801e35fc59fc5429d7f507c4f868e8af91e9c72887b7ab874bb",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "15"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a22528-702a-7420-8311-33701eecdd3a"
+    }
+  ],
+  "id": "01a22a13-b43c-7505-a5b0-b73f2a3c4d6b",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved again on 2026-11-30 after the change was checked: its test files call the daemon and status through the harness, which now supplies their arguments, and build settings of the type with origins; six comparisons of the daemon's state in usecase_daemon.rs compare the state's name and beat. What the tests assert is unchanged.",
+  "revision": "5003814a5a2df7136490498c26c65bece206bd90",
+  "seen": "sha256:a7a203d854a3577250c1823fa3b3d799336749477f3c0dc0dd98d2333a72d31a",
+  "seen_address": "d72879acf711f616b87d3106213088c1c4bf1ecf",
+  "subject": "01a22528-702a-7420-8311-33718833d987",
+  "v": 1,
+  "verb": "approve"
+}

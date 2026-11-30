@@ -103,7 +103,7 @@ async fn a_stray_records_where_it_was_found_when_it_was_first_seen() {
     let flagged = the_sighting(&h);
     assert!(matches!(flagged.state(), SightingState::Flagged { .. }));
     assert_eq!(flagged.place(), &Place::Recorded(in_workspace()));
-    let status = h.app.status().await.unwrap().guard;
+    let status = h.status().await.unwrap().guard;
     assert_eq!(status.strays[0].place(), &Place::Recorded(in_workspace()));
     match h.store.watch_events().as_slice() {
         [WatchEvent::StraySeen { place, .. }] => {
@@ -292,7 +292,7 @@ async fn a_sighting_from_before_places_stays_not_recorded_and_so_do_its_events()
         }
         other => panic!("not one stray_cleared: {other:?}"),
     }
-    let status = h.app.status().await.unwrap().guard;
+    let status = h.status().await.unwrap().guard;
     assert_eq!(status.recently_cleared[0].place().name(), "not_recorded");
 }
 

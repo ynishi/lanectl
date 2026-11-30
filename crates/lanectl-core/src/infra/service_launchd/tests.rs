@@ -6,7 +6,7 @@ use std::ffi::OsString;
 use std::fs;
 
 use super::*;
-use crate::app::ports::{Before, Definition};
+use crate::app::ports::{Before, Definition, Differs, PathNow, Registered};
 use crate::infra::service_run::fake::{FakeClock, FakeCommands};
 
 const UID: u32 = 501;
@@ -340,8 +340,21 @@ async fn installing_again_replaces_the_definition_and_loads_it_again() {
     let moved = spec_in(root.path(), "/opt/lanectl/bin/lanectl");
     let different = service.install(&moved).await.unwrap();
 
-    assert_eq!(same.before, Before::Same);
-    assert_eq!(different.before, Before::Different);
+    assert_eq!(
+        same.before,
+        Before::Same {
+            path: PathNow::Same
+        }
+    );
+    assert_eq!(
+        different.before,
+        Before::Different {
+            what: vec![Differs::Program {
+                installed: "/usr/local/bin/lanectl".to_owned(),
+                now: "/opt/lanectl/bin/lanectl".to_owned(),
+            }]
+        }
+    );
     assert_eq!(
         tokio::fs::read_to_string(plist(root.path())).await.unwrap(),
         render(&moved)
@@ -748,12 +761,13 @@ async fn status_says_whether_the_job_runs_and_whether_the_file_is_current() {
             file: plist(root.path()),
             run: ServiceRun::Running { pid: 4242 },
             definition: Definition::Current,
+            installed: read_back(&render(&spec)),
         }
     );
     assert!(matches!(
         after_upgrade,
         ServiceState::Installed {
-            definition: Definition::Differs,
+            definition: Definition::Differs { .. },
             ..
         }
     ));
@@ -926,4 +940,119 @@ fn the_directory_is_in_the_home_when_the_home_is_an_absolute_path() {
     assert_eq!(launch_agents_dir(&env(&[("HOME", "relative")])), None);
     assert_eq!(launch_agents_dir(&env(&[("HOME", "")])), None);
     assert_eq!(launch_agents_dir(&env(&[])), None);
+}
+
+/// The facts of a spec, as `read_back` of its rendering gives them back.
+fn facts_of(spec: &ServiceSpec) -> ServiceFacts {
+    ServiceFacts {
+        program: spec.program().to_owned(),
+        environment: spec.environment().clone(),
+    }
+}
+
+#[test]
+fn a_rendered_definition_reads_back_as_the_facts_of_its_spec() {
+    for spec in [
+        spec(),
+        spec_with(
+            "/opt/a & b/<lanectl>",
+            &[("LANECTL_CONFIG", "/etc/\"q\"'s&lt;.toml")],
+        ),
+        spec_with("/bin/lanectl", &[("EMPTY", "")]),
+    ] {
+        assert_eq!(read_back(&render(&spec)), Some(facts_of(&spec)));
+    }
+}
+
+#[test]
+fn a_definition_that_only_differs_in_its_path_is_the_same() {
+    let installed = render(&spec_with(
+        "/usr/local/bin/lanectl",
+        &[("PATH", "/shell/a:/bin")],
+    ));
+    let now = spec_with("/usr/local/bin/lanectl", &[("PATH", "/shell/b:/usr/bin")]);
+    assert_eq!(
+        Registered::compare(Some(&installed), &now, &FORMAT),
+        Registered::Same {
+            path: PathNow::Differs
+        },
+        "the same, and the PATH is said to differ for an install to say it"
+    );
+}
+
+#[test]
+fn a_definition_with_no_path_is_the_same_as_a_spec_that_has_one() {
+    let installed = render(&spec().with_variable("PATH", None));
+    assert_eq!(
+        Registered::compare(Some(&installed), &spec(), &FORMAT),
+        Registered::Same {
+            path: PathNow::Differs
+        }
+    );
+}
+
+#[test]
+fn a_definition_of_another_state_directory_differs_in_that_variable() {
+    let installed = render(&spec_at(
+        Path::new("/state/a"),
+        "/usr/local/bin/lanectl",
+        &[],
+    ));
+    let now = spec_at(Path::new("/state/b"), "/usr/local/bin/lanectl", &[]);
+    let Registered::Different { what } = Registered::compare(Some(&installed), &now, &FORMAT)
+    else {
+        panic!("the state directory differs");
+    };
+    assert!(
+        what.contains(&Differs::Environment {
+            name: "LANECTL_STATE_DIR".to_owned(),
+            installed: Some("/state/a".to_owned()),
+            now: Some("/state/b".to_owned()),
+        }),
+        "{what:?}"
+    );
+}
+
+#[test]
+fn a_definition_of_another_program_differs_in_the_program() {
+    let installed = render(&spec_with("/old/lanectl", &[]));
+    let now = spec_with("/new/lanectl", &[]);
+    assert_eq!(
+        Registered::compare(Some(&installed), &now, &FORMAT),
+        Registered::Different {
+            what: vec![Differs::Program {
+                installed: "/old/lanectl".to_owned(),
+                now: "/new/lanectl".to_owned(),
+            }]
+        }
+    );
+}
+
+#[test]
+fn a_definition_that_differs_only_in_its_template_differs_in_something_else() {
+    let installed = render(&spec()).replace("<integer>30</integer>", "<integer>99</integer>");
+    assert_eq!(
+        Registered::compare(Some(&installed), &spec(), &FORMAT),
+        Registered::Different {
+            what: vec![Differs::Other]
+        }
+    );
+}
+
+#[test]
+fn a_text_that_cannot_be_read_back_differs_in_something_else() {
+    for text in [
+        "",
+        "not a plist",
+        "\t<key>ProgramArguments</key>\n\t<array>\n",
+    ] {
+        assert_eq!(read_back(text), None, "{text:?}");
+        assert_eq!(
+            Registered::compare(Some(text), &spec(), &FORMAT),
+            Registered::Different {
+                what: vec![Differs::Other]
+            },
+            "{text:?}"
+        );
+    }
 }

@@ -46,7 +46,7 @@ fn guarded(mode: GuardMode, scope: StopScope) -> Harness {
     Harness::with_settings(configured(mode, scope))
 }
 
-fn configured(mode: GuardMode, scope: StopScope) -> lanectl_core::app::Settings {
+fn configured(mode: GuardMode, scope: StopScope) -> lanectl_core::app::SourcedSettings {
     settings(|args| {
         args.timing.guard_tick = Some(TICK);
         args.guard.mode = Some(mode);
@@ -214,7 +214,7 @@ async fn with_the_scope_tree_in_shadow_what_is_below_the_build_is_flagged_with_i
     assert_eq!(all[2].command().program, "rustc", "its own command");
     assert!(h.stopper.calls().is_empty());
 
-    let status = h.app.status().await.unwrap().guard;
+    let status = h.status().await.unwrap().guard;
     assert_eq!(status.strays.len(), 4, "status lists them");
     assert_eq!(
         kinds(&h),

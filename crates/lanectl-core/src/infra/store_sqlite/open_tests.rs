@@ -73,6 +73,49 @@ async fn eight_openers_of_a_new_store_all_succeed_and_all_can_read_and_write() {
     }
 }
 
+async fn mode_of(path: &std::path::Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt as _;
+    tokio::fs::metadata(path)
+        .await
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777
+}
+
+#[tokio::test]
+async fn a_database_file_that_is_made_is_private_and_so_are_the_files_of_its_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("lanectl.db");
+    let (handle, driver) = open(&db, Span::from_secs(5)).await.unwrap();
+    handle.read(|tx| tx.live_jobs()).await.unwrap();
+    assert_eq!(mode_of(&db).await, 0o600);
+    for suffix in ["-wal", "-shm"] {
+        let mut name = db.as_os_str().to_os_string();
+        name.push(suffix);
+        assert_eq!(
+            mode_of(std::path::Path::new(&name)).await,
+            0o600,
+            "{suffix}"
+        );
+    }
+    driver.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_database_file_that_was_there_keeps_its_mode() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("lanectl.db");
+    tokio::fs::write(&db, "").await.unwrap();
+    tokio::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o644))
+        .await
+        .unwrap();
+    let (_, driver) = open(&db, Span::from_secs(5)).await.unwrap();
+    driver.shutdown().await.unwrap();
+    assert_eq!(mode_of(&db).await, 0o644);
+}
+
 #[tokio::test]
 async fn open_is_busy_after_the_deadline_while_another_holds_the_open_lock() {
     let dir = tempfile::tempdir().unwrap();

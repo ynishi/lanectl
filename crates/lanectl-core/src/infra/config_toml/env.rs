@@ -5,7 +5,9 @@
 //!                          LANECTL_GUARD_STOP_SCOPE / LANECTL_GUARD_CONFIRM_AFTER /
 //!                          LANECTL_HEALTH_REPEAT_AFTER /
 //!                          LANECTL_CLEANUP_* ──values──> PartialSettings
-//!                └─ any other LANECTL_* ──> a warning, nothing set
+//!                └─ any other LANECTL_* ──> nothing set (`warn_unknown` warns of it, when the
+//!                                            process's own environment is read, and only then)
+//!   Environment::settings_part ──> the variables that start with LANECTL_, by name
 //! ```
 //!
 //! # Invariants
@@ -70,6 +72,23 @@ impl Environment {
         self.get(name).map(PathBuf::from)
     }
 
+    /// The variables that can matter for the settings: every one whose name
+    /// starts with `LANECTL_`, by name, as text. Which of them a setting is, or
+    /// a place, or none, is what the reading of the env layer and the locations
+    /// decide; this list is not a second table of them. A variable whose name or
+    /// value is not text is left out: it is a setting of no key (a name that is
+    /// not text cannot be `LANECTL_` and a key), and a value that is not text
+    /// makes the reading of the env layer fail for a variable that sets a key,
+    /// so a daemon that was started on one is not there to record it.
+    pub fn settings_part(&self) -> Vec<(String, String)> {
+        self.vars
+            .iter()
+            .filter_map(|(name, value)| Some((name.to_str()?, value.to_str()?)))
+            .filter(|(name, _)| name.starts_with(PREFIX))
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+            .collect()
+    }
+
     fn text(&self, name: &str) -> Result<Option<&str>, ConfigReadError> {
         self.get(name)
             .map(|value| {
@@ -124,7 +143,11 @@ fn is_known(name: &str) -> bool {
     PLACES.contains(&name) || keys.into_iter().any(|key| variable(key) == name)
 }
 
-fn warn_unknown(env: &Environment) {
+/// Warns of each variable that starts with `LANECTL_` and is not one lanectl
+/// reads. Reading the layer ([`layer`]) does not: it is read again, from a
+/// record, by a reader that has nothing to say about the variables the
+/// daemon had.
+pub(super) fn warn_unknown(env: &Environment) {
     for name in env.vars.keys().filter_map(|name| name.to_str()) {
         if name.starts_with(PREFIX) && !is_known(name) {
             tracing::warn!(
@@ -137,7 +160,6 @@ fn warn_unknown(env: &Environment) {
 
 /// What the `LANECTL_*` variables of `env` write.
 pub(super) fn layer(env: &Environment) -> Result<PartialSettings, ConfigReadError> {
-    warn_unknown(env);
     let mut layer = PartialSettings::default();
     let class_key = DefaultsKey::Class.key();
     let class_variable = variable(class_key);

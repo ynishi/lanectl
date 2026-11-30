@@ -181,7 +181,7 @@ async fn a_stray_is_suspected_then_flagged_after_the_confirming_time_and_status_
     tick(&h).await;
     assert_eq!(h.store.watch_events().len(), 1, "flagged once");
 
-    let status = h.app.status().await.unwrap().guard;
+    let status = h.status().await.unwrap().guard;
     assert_eq!(status.mode, GuardMode::Shadow);
     assert_eq!(status.strays.len(), 1);
     assert_eq!(status.strays[0].process(), identity(500));
@@ -279,7 +279,7 @@ async fn a_flagged_stray_that_exits_is_cleared_as_having_exited_itself() {
             },
         ]
     );
-    let status = h.app.status().await.unwrap().guard;
+    let status = h.status().await.unwrap().guard;
     assert!(status.strays.is_empty());
     assert_eq!(status.recently_cleared.len(), 1);
     assert_eq!(
@@ -518,7 +518,7 @@ async fn the_rounds_count_how_many_build_entries_run_below_a_lease() {
     assert_eq!(load.ticks_shared, 1);
     assert_eq!(load.max_entries, 2);
     assert!(h.store.sightings().is_empty(), "nothing here is a stray");
-    let status = h.app.status().await.unwrap().guard;
+    let status = h.status().await.unwrap().guard;
     assert_eq!(status.loads.len(), 1);
     assert_eq!(status.loads[0].lease, lease);
     assert_eq!(status.loads[0].owner.as_str(), "alpha");
@@ -538,7 +538,7 @@ async fn a_lease_that_has_ended_has_no_load_in_status() {
     assert!(h.store.lease_load(lease).is_some());
     h.app.release(lease, None).await.unwrap();
 
-    let status = h.app.status().await.unwrap().guard;
+    let status = h.status().await.unwrap().guard;
 
     assert!(status.loads.is_empty());
 }
@@ -578,7 +578,7 @@ async fn with_the_guard_off_status_lists_no_stray_but_still_the_recently_cleared
     ));
     plant_ended(&h, 502, at(30));
 
-    let status = h.app.status().await.unwrap().guard;
+    let status = h.status().await.unwrap().guard;
 
     assert_eq!(status.mode, GuardMode::Off);
     assert!(status.strays.is_empty(), "left over, not a finding");
@@ -593,15 +593,15 @@ async fn the_strays_are_current_only_while_the_daemon_runs() {
     h.processes.set_listing(a_stray());
     until_flagged(&h).await;
 
-    let never = h.app.status().await.unwrap().guard;
+    let never = h.status().await.unwrap().guard;
     put_beat(&h, 700).await;
     h.processes.set_present(700, EARLIER);
-    let running = h.app.status().await.unwrap().guard;
+    let running = h.status().await.unwrap().guard;
     h.processes.set_absent(700);
-    let stopped = h.app.status().await.unwrap().guard;
+    let stopped = h.status().await.unwrap().guard;
     let strays_stopped = stopped.strays.len();
     h.processes.set_unreadable(700);
-    let unknown = h.app.status().await.unwrap().guard;
+    let unknown = h.status().await.unwrap().guard;
 
     assert!(running.current);
     for (what, guard) in [
@@ -882,7 +882,7 @@ async fn the_daemon_runs_the_guard_beside_its_slow_loop() {
         h.signals.push(Signal::Terminate);
     };
 
-    let (end, ()) = tokio::join!(h.app.daemon(), driver);
+    let (end, ()) = tokio::join!(h.daemon(), driver);
 
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
     let sleeps = h.clock.sleeps();
@@ -909,7 +909,7 @@ async fn a_round_of_the_guard_that_fails_does_not_end_the_daemon_and_the_next_on
         h.signals.push(Signal::Terminate);
     };
 
-    let (end, ()) = tokio::join!(h.app.daemon(), driver);
+    let (end, ()) = tokio::join!(h.daemon(), driver);
 
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
     assert_eq!(
@@ -934,7 +934,7 @@ async fn a_suspected_stray_left_by_an_earlier_daemon_is_confirmed_again_and_not_
         h.signals.push(Signal::Terminate);
     };
 
-    let (end, ()) = tokio::join!(h.app.daemon(), driver);
+    let (end, ()) = tokio::join!(h.daemon(), driver);
 
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
     assert_eq!(
@@ -969,7 +969,7 @@ async fn a_daemon_with_the_guard_off_ends_what_was_followed_and_does_not_sleep_f
         h.signals.push(Signal::Terminate);
     };
 
-    let (end, ()) = tokio::join!(h.app.daemon(), driver);
+    let (end, ()) = tokio::join!(h.daemon(), driver);
 
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
     assert_eq!(

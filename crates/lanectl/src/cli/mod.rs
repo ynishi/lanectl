@@ -60,6 +60,8 @@ mod until;
 #[cfg(test)]
 mod daemon_tests;
 #[cfg(test)]
+mod daemon_view_tests;
+#[cfg(test)]
 mod guard_enforce_tests;
 #[cfg(test)]
 mod guard_tests;

@@ -3,6 +3,8 @@
 //! ```text
 //!   install    installed <file>                                  (a first install)
 //!              reinstalled <file> (replaced a different definition)
+//!                <one line for each way it differed: `program: <old> -> <new>`,
+//!                 `<VARIABLE>: <old> -> <new>` ("(not set)" for none), or that something else differs>
 //!              reinstalled <file> (the definition was the same)
 //!   uninstall  uninstalled <file>  |  not installed        (the same two lines whether or not
 //!              --print: with nothing installed the plan has no step and says so)
@@ -19,13 +21,17 @@
 //!              file: <path>
 //!              definition: current | differs from what this lanectl would write now; run
 //!                          `lanectl service install` again
+//!                <the same lines for how it differs>
 //! ```
+//!
+//! `PATH` is not compared: the definition's is the one of the shell that ran
+//! `install`, and only `--json` shows it (`installed_path`).
 
 use std::fmt::Write as _;
 
 use lanectl::app::ports::{
-    Absent, Before, Definition, Installed, ServicePlan, ServiceRun, ServiceState, ServiceStep,
-    UninstallPlan, Uninstalled,
+    Absent, Before, Definition, Differs, Installed, PathNow, ServicePlan, ServiceRun, ServiceState,
+    ServiceStep, UninstallPlan, Uninstalled,
 };
 use lanectl::app::{InstallReport, UninstallReport};
 use lanectl::domain::time::Span;
@@ -100,6 +106,39 @@ fn plan_text(plan: &ServicePlan) -> String {
     text
 }
 
+/// A value of a variable in a line about a difference: the value, or that it is
+/// not set.
+fn value_or_unset(value: &Option<String>) -> String {
+    value
+        .as_ref()
+        .map_or_else(|| "(not set)".to_owned(), Clone::clone)
+}
+
+/// One line for each way a definition differs, indented by two spaces.
+fn differs_text(what: &[Differs]) -> String {
+    let mut text = String::new();
+    for differs in what {
+        let line = match differs {
+            Differs::Program { installed, now } => format!("program: {installed} -> {now}"),
+            Differs::Environment {
+                name,
+                installed,
+                now,
+            } => format!(
+                "{name}: {} -> {}",
+                value_or_unset(installed),
+                value_or_unset(now)
+            ),
+            Differs::Other => {
+                "something else in the file differs (not the program or a variable), or it could not be read back"
+                    .to_owned()
+            }
+        };
+        let _ = writeln!(text, "  {line}");
+    }
+    text
+}
+
 /// The text of `service install`.
 pub(super) fn install_text(report: &InstallReport) -> String {
     match report {
@@ -108,10 +147,20 @@ pub(super) fn install_text(report: &InstallReport) -> String {
             let file = file.display();
             match before {
                 Before::Nothing => format!("installed {file}\n"),
-                Before::Different => {
-                    format!("reinstalled {file} (replaced a different definition)\n")
+                Before::Different { what } => {
+                    format!(
+                        "reinstalled {file} (replaced a different definition)\n{}",
+                        differs_text(what)
+                    )
                 }
-                Before::Same => format!("reinstalled {file} (the definition was the same)\n"),
+                Before::Same {
+                    path: PathNow::Same,
+                } => format!("reinstalled {file} (the definition was the same)\n"),
+                Before::Same {
+                    path: PathNow::Differs,
+                } => format!(
+                    "reinstalled {file} (the definition was the same apart from PATH, which is now the one of this shell)\n"
+                ),
             }
         }
     }
@@ -166,13 +215,17 @@ pub(super) fn status_text(state: &ServiceState) -> String {
             file,
             run,
             definition,
+            installed: _,
         } => {
-            let definition = match definition {
-                Definition::Current => "current".to_owned(),
-                Definition::Differs => "differs from what this lanectl would write now; run `lanectl service install` again".to_owned(),
+            let (definition, details) = match definition {
+                Definition::Current => ("current".to_owned(), String::new()),
+                Definition::Differs { what } => (
+                    "differs from what this lanectl would write now; run `lanectl service install` again".to_owned(),
+                    differs_text(what),
+                ),
             };
             format!(
-                "service: {}\nfile: {}\ndefinition: {definition}\n",
+                "service: {}\nfile: {}\ndefinition: {definition}\n{details}",
                 run_text(run),
                 file.display()
             )

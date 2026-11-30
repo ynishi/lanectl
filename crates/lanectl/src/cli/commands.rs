@@ -1,14 +1,19 @@
 //! Running one parsed command: read the settings, assemble, call one use case.
 //!
 //! ```text
-//!   Cli ── Environment::from_process ── Locations::resolve ── read_layers (file, env)
-//!       ── Settings::layered(file, env, the command line's layer)
-//!       ── config show? ──────────────────────────────────────> ConfigShow
+//!   Cli ── Environment::from_process ── Locations::resolve ── read_input (the settings file's text, the LANECTL_* variables)
+//!       ── settings_from(input, the command line's layer)       the one way settings are built
+//!             = layers_from_input ── Settings::layered(file, env, the command line's layer)
+//!       ── config show (without --daemon)? ───────────────────> ConfigShow
 //!       ── service? ── local_service(env) ── one service function ──> CliOutcome   (no store)
-//!       ── assemble ── App::new ── one use case ── driver.shutdown ──> CliOutcome
+//!       ── assemble(purpose) ── App::new ── one use case ── driver.shutdown ──> CliOutcome
 //!
-//!   daemon:  assemble ── instance lock of the state dir ──┬─ held by another ──> AlreadyRunning
-//!                                                         └─ taken ── App::daemon ── lock dropped ──> Ended
+//!   daemon:  assemble(Purpose::Daemon: the places of the store are made private) ── Boot { version, program, input }
+//!            ── instance lock of the state dir ──┬─ held by another ──> AlreadyRunning
+//!                                                └─ taken ── App::daemon(boot) ── lock dropped ──> Ended
+//!   status:  App::daemon_run ── settings_from(the recorded input, no layer of arguments) ──> Recorded
+//!            ── App::status(recorded, the settings of this call, the program files)
+//!   config show --daemon: the same Recorded ──> the daemon's settings as lines, or why there are none
 //!   clean:   App::clean over every workspace (CleanScope::All); `--dry-run` only narrows the mode;
 //!            the first signal raises the cleaning's cancel (it closes by itself) and the command
 //!            ends with the code of a signalled run
@@ -35,8 +40,20 @@
 //!   case and keeps it until the use case has returned. The lock alone decides
 //!   whether this daemon may run; a daemon that finds it held says so and
 //!   exits 0.
-//! - `config show` reads only the layers, so it neither creates the state
-//!   directory nor opens the store.
+//! - `config show` without `--daemon` reads only the layers, so it neither
+//!   creates the state directory nor opens the store. With `--daemon` it is
+//!   assembled like any command that reads the store (the same `assemble`, which
+//!   migrates the store as it does for them), because the record it shows is in
+//!   the store.
+//! - Settings are built in one function, [`settings_from`], for the settings of
+//!   this call and for the settings of a daemon, built again from the input it
+//!   recorded: the daemon's layer of the command line is empty because `lanectl
+//!   daemon` takes no argument that is a setting (a test holds this), so it is
+//!   not recorded and the record is rebuilt with an empty one. A record that
+//!   cannot be built into settings keeps the error of the step that failed
+//!   (`Unreadable`), and is never replaced by the settings of this call.
+//! - Whether a command is the daemon, which makes the places of the store
+//!   private before it records anything, is decided in one place ([`purpose`]).
 //! - The store's thread is shut down after the use case, whatever its result.
 //!   A failure to close the store is a warning: the result was already
 //!   recorded, and it must not hide what became of the work.
@@ -49,24 +66,27 @@ use std::path::Path;
 
 use lanectl::app::ports::{
     CleanTools, Cleaner, Clock, IdSource, OutputClockReader, Probe, ProcessStopper, ProcessTable,
-    Runner, Signals, Store, WorkspaceFinder, WorkspaceInspector, Worktrees,
+    ProgramFiles, Runner, Signals, Store, WorkspaceFinder, WorkspaceInspector, Worktrees,
 };
-use lanectl::app::settings::{Settings, SourcedSettings};
+use lanectl::app::settings::{PartialSettings, Settings, SettingsError, SourcedSettings};
 use lanectl::app::{
-    App, CleanCancel, CleanEnd, CleanRequest, ServiceMode, ServiceRequest, WorktreeRequest,
-    config_show, service_install, service_status, service_uninstall,
+    App, Boot, CleanCancel, CleanEnd, CleanRequest, Input, Recorded, RunInput, RunRecord,
+    ServiceMode, ServiceRequest, Unreadable, WorktreeRequest, config_show, service_install,
+    service_status, service_uninstall,
 };
 use lanectl::domain::cleanup::CleanScope;
 use lanectl::domain::job::Signal;
+use lanectl::domain::watch::{Mark, ProgramSeen, Withheld};
 use lanectl::domain::worktree::ProjectName;
 use lanectl::infra::instance_lock;
 use lanectl::infra::{
-    Assembled, Environment, InstanceLockError, Locations, assemble, local_service, read_layers,
+    Assembled, ConfigReadError, Environment, InstanceLockError, Locations, Placed, Purpose,
+    assemble, layers_from_input, local_service, read_input,
 };
 
 use super::args::{Cli, Command, ConfigCommand, ServiceCommand};
 use super::error::CliError;
-use super::exit::{CliOutcome, DaemonOutcome};
+use super::exit::{CliOutcome, DaemonConfig, DaemonOutcome};
 use super::notices::StderrNotices;
 
 /// Runs the command `cli` asks for.
@@ -76,17 +96,36 @@ use super::notices::StderrNotices;
 /// [`CliError`] when the settings, the adapters or the use case fail.
 pub async fn execute(cli: Cli, env: Environment) -> Result<CliOutcome, CliError> {
     let locations = Locations::resolve(&env)?;
-    let layers = read_layers(&env, &locations).await?;
-    let sourced = Settings::layered(layers.file, layers.env, cli.settings_layer())?;
-    if let Command::Config { action } = cli.command {
-        return Ok(show_config(&sourced, action));
+    let input = read_input(&env, &locations).await?;
+    let sourced = settings_from(&input, cli.settings_layer())?;
+    if let Command::Config {
+        action: ConfigCommand::Show {
+            origin,
+            daemon: false,
+        },
+    } = &cli.command
+    {
+        return Ok(CliOutcome::ConfigShow(config_show(&sourced, *origin)));
     }
     if let Command::Service { action } = cli.command {
         return service(&locations, &env, action).await;
     }
-    let Assembled { ports, driver } = assemble(sourced.settings(), &locations).await?;
-    let app = App::new(ports, sourced.settings().clone());
-    let result = dispatch(&app, &sourced, &locations, &env, cli.command).await;
+    let Assembled {
+        ports,
+        driver,
+        files,
+        placed,
+    } = assemble(sourced.settings(), &locations, purpose(&cli.command)).await?;
+    let app = App::new(ports, sourced.clone());
+    let called = Called {
+        sourced: &sourced,
+        input: &input,
+        placed,
+        files: &files,
+        locations: &locations,
+        env: &env,
+    };
+    let result = dispatch(&app, &called, cli.command).await;
     drop(app);
     if let Err(error) = driver.shutdown().await {
         tracing::warn!("the store could not be closed cleanly: {error}");
@@ -94,10 +133,136 @@ pub async fn execute(cli: Cli, env: Environment) -> Result<CliOutcome, CliError>
     result
 }
 
-fn show_config(sourced: &SourcedSettings, action: ConfigCommand) -> CliOutcome {
-    match action {
-        ConfigCommand::Show { origin } => CliOutcome::ConfigShow(config_show(sourced, origin)),
+/// What the places of the store are looked at for: the one decision of whether
+/// a command is a daemon (which records what its settings were built from, and so
+/// makes its places private first).
+fn purpose(command: &Command) -> Purpose {
+    match command {
+        Command::Daemon => Purpose::Daemon,
+        _ => Purpose::Other,
     }
+}
+
+/// Why settings could not be put together from an input: the step that failed,
+/// as the error of that step.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum BuildError {
+    /// The settings file or the variables could not be read as layers.
+    #[error(transparent)]
+    Layers(#[from] ConfigReadError),
+    /// The layers were refused.
+    #[error(transparent)]
+    Settings(#[from] SettingsError),
+}
+
+impl From<BuildError> for CliError {
+    fn from(error: BuildError) -> Self {
+        match error {
+            BuildError::Layers(error) => Self::ConfigRead(error),
+            BuildError::Settings(error) => Self::Settings(error),
+        }
+    }
+}
+
+impl From<BuildError> for Unreadable {
+    fn from(error: BuildError) -> Self {
+        match error {
+            BuildError::Layers(error) => Self::Input(Box::new(error)),
+            BuildError::Settings(error) => Self::Settings(error),
+        }
+    }
+}
+
+/// The settings that `input` and the command line's layer `args` make: the one
+/// way settings are built, for the settings of this call and, from what the
+/// daemon recorded, for the settings of the daemon.
+///
+/// The daemon has no argument that is a setting (`lanectl daemon` takes none, so
+/// its [`Cli::settings_layer`] is empty), so what it recorded has no layer of
+/// arguments and its settings are built with an empty one.
+fn settings_from(input: &RunInput, args: PartialSettings) -> Result<SourcedSettings, BuildError> {
+    let layers = layers_from_input(input)?;
+    Ok(Settings::layered(layers.file, layers.env, args)?)
+}
+
+/// What the daemon recorded of itself (`run`, from [`App::daemon_run`] or
+/// [`App::running_daemon_run`]), with its settings built again from the input
+/// it recorded; `Recorded::None` when there is no record.
+fn recorded(record: Option<RunRecord>) -> Recorded {
+    let Some(RunRecord { run, input }) = record else {
+        return Recorded::None;
+    };
+    let run = Box::new(run);
+    match &input {
+        Input::Withheld(reason) => {
+            let reason = *reason;
+            Recorded::Withheld { run, reason }
+        }
+        // The daemon's layer of the command line is empty (see `settings_from`).
+        Input::Recorded(input) => match settings_from(input, PartialSettings::default()) {
+            Ok(sourced) => Recorded::Read {
+                run,
+                sourced: Box::new(sourced),
+            },
+            Err(error) => Recorded::Unreadable {
+                run,
+                why: error.into(),
+            },
+        },
+    }
+}
+
+/// What `daemon` starts with: this program and its version, and what the
+/// settings were built from, or why that is not recorded.
+///
+/// A daemon does not depend on being able to say what it runs: when its own
+/// file cannot be named, a line in the log says so and it starts all the same,
+/// recording the path as far as it is known (the first word of its command line)
+/// with a mark that says the file could not be looked at.
+pub(super) async fn boot<F: ProgramFiles>(input: &RunInput, placed: Placed, files: &F) -> Boot {
+    let program = match files.here().await {
+        Ok(program) => program,
+        Err(error) => {
+            tracing::warn!(%error, "the daemon could not name its own program file");
+            ProgramSeen {
+                shown: std::env::args().next().unwrap_or_default(),
+                mark: Mark::Unread,
+            }
+        }
+    };
+    let input = match placed {
+        Placed::Private => Input::Recorded(input.clone()),
+        Placed::Withheld(reason) => Input::Withheld(reason),
+        // Not a result a daemon's `assemble` gives. A place that was not looked
+        // at is not known to be private, so nothing is recorded into it.
+        Placed::NotChecked => Input::Withheld(Withheld::CouldNotTighten),
+    };
+    Boot {
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        program,
+        input,
+    }
+}
+
+/// `config show --daemon`: the settings the running daemon was started with,
+/// or why they are not shown. A daemon that has stopped has no record to show
+/// (as in `status`).
+async fn show_daemon_config<S, C, I, P, R, G, W, H, L, K, T>(
+    app: &App<S, C, I, P, R, G, W, H, L, K, T>,
+    origin: bool,
+) -> Result<CliOutcome, CliError>
+where
+    S: Store,
+    C: Clock,
+    P: ProcessTable,
+{
+    let shown = match recorded(app.running_daemon_run().await?) {
+        Recorded::None => DaemonConfig::NoRecord,
+        Recorded::Withheld { reason, .. } => DaemonConfig::Withheld(reason),
+        Recorded::Unreadable { why, .. } => DaemonConfig::Unreadable(why),
+        Recorded::Read { sourced, .. } => DaemonConfig::Lines(config_show(&sourced, origin)),
+    };
+    Ok(CliOutcome::ConfigShowDaemon(shown))
 }
 
 /// Runs the daemon while holding the lock of the state directory. A lock that
@@ -105,6 +270,7 @@ fn show_config(sourced: &SourcedSettings, action: ConfigCommand) -> CliOutcome {
 async fn run_daemon<S, C, I, P, R, G, W, H, L, K, T>(
     app: &App<S, C, I, P, R, G, W, H, L, K, T>,
     state_dir: &Path,
+    boot: Boot,
 ) -> Result<DaemonOutcome, CliError>
 where
     S: Store,
@@ -127,7 +293,7 @@ where
         }
         Err(error) => return Err(error.into()),
     };
-    let ended = app.daemon().await;
+    let ended = app.daemon(boot).await;
     drop(lock);
     Ok(DaemonOutcome::Ended(ended?))
 }
@@ -287,14 +453,29 @@ where
     })
 }
 
-async fn dispatch<S, C, I, P, R, G, W, H, L, K, T>(
+/// What the entry read and made before the use case, which a command may need.
+struct Called<'a, F> {
+    /// The settings of this call, with their layers.
+    sourced: &'a SourcedSettings,
+    /// What the settings were built from.
+    input: &'a RunInput,
+    /// Whether the places of the store are private (for a daemon).
+    placed: Placed,
+    /// The program files.
+    files: &'a F,
+    /// The places of the settings file and of the state directory.
+    locations: &'a Locations,
+    /// The environment of this process.
+    env: &'a Environment,
+}
+
+async fn dispatch<S, C, I, P, R, G, W, H, L, K, T, F>(
     app: &App<S, C, I, P, R, G, W, H, L, K, T>,
-    sourced: &SourcedSettings,
-    locations: &Locations,
-    env: &Environment,
+    called: &Called<'_, F>,
     command: Command,
 ) -> Result<CliOutcome, CliError>
 where
+    F: ProgramFiles,
     S: Store,
     C: Clock,
     I: IdSource,
@@ -318,7 +499,10 @@ where
         }
         Command::Release(args) => CliOutcome::Release(app.release(args.lease, args.result).await?),
         Command::Heartbeat(args) => CliOutcome::Heartbeat(app.heartbeat(args.lease).await?),
-        Command::Status => CliOutcome::Status(app.status().await?),
+        Command::Status => {
+            let recorded = recorded(app.daemon_run().await?);
+            CliOutcome::Status(app.status(recorded, called.files).await?)
+        }
         Command::History(args) => {
             CliOutcome::History(app.history(args.into_request(made_absolute)).await?)
         }
@@ -329,7 +513,10 @@ where
             let report = app.wait(request, &StderrNotices).await?;
             CliOutcome::Wait { watched, report }
         }
-        Command::Daemon => CliOutcome::Daemon(run_daemon(app, &locations.state_dir).await?),
+        Command::Daemon => {
+            let boot = boot(called.input, called.placed, called.files).await;
+            CliOutcome::Daemon(run_daemon(app, &called.locations.state_dir, boot).await?)
+        }
         Command::Clean(args) => clean_until_signalled(app, args.dry_run).await?,
         Command::Worktrees(args) => {
             worktrees_until_signalled(app, args.project, args.dry_run).await?
@@ -342,7 +529,15 @@ where
             let request = args.into_request(made_absolute)?;
             CliOutcome::Unkeep(app.unkeep(request).await?)
         }
-        Command::Service { action } => service(locations, env, action).await?,
-        Command::Config { action } => show_config(sourced, action),
+        Command::Service { action } => service(called.locations, called.env, action).await?,
+        Command::Config {
+            action: ConfigCommand::Show { origin, daemon },
+        } => {
+            if daemon {
+                show_daemon_config(app, origin).await?
+            } else {
+                CliOutcome::ConfigShow(config_show(called.sourced, origin))
+            }
+        }
     })
 }

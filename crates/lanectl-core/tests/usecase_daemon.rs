@@ -99,7 +99,7 @@ async fn it_records_that_it_started_with_a_beat_naming_its_own_process() {
         h.signals.push(Signal::Terminate);
     };
 
-    let (end, ()) = tokio::join!(h.app.daemon(), driver);
+    let (end, ()) = tokio::join!(h.daemon(), driver);
 
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
 }
@@ -114,7 +114,7 @@ async fn it_sleeps_for_the_daemon_tick_of_the_settings() {
         h.signals.push(Signal::Hangup);
     };
 
-    let (end, ()) = tokio::join!(h.app.daemon(), driver);
+    let (end, ()) = tokio::join!(h.daemon(), driver);
 
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
     assert_eq!(h.clock.sleeps(), vec![TICK, TICK]);
@@ -134,7 +134,7 @@ async fn at_a_tick_it_frees_the_slot_of_a_holder_that_is_gone_and_moves_the_beat
         h.signals.push(Signal::Terminate);
     };
 
-    let (end, ()) = tokio::join!(h.app.daemon(), driver);
+    let (end, ()) = tokio::join!(h.daemon(), driver);
 
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
     assert!(expired_by_owner_gone(&h, "holder"));
@@ -159,7 +159,7 @@ async fn a_holder_that_was_already_gone_when_the_daemon_started_loses_its_slot_a
         h.signals.push(Signal::Terminate);
     };
 
-    let (end, ()) = tokio::join!(h.app.daemon(), driver);
+    let (end, ()) = tokio::join!(h.daemon(), driver);
 
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
 }
@@ -175,7 +175,7 @@ async fn a_holder_that_is_alive_keeps_its_slot_through_a_tick() {
         h.signals.push(Signal::Terminate);
     };
 
-    let (end, ()) = tokio::join!(h.app.daemon(), driver);
+    let (end, ()) = tokio::join!(h.daemon(), driver);
 
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
     active(&h.store.lease(lease).unwrap());
@@ -203,7 +203,7 @@ async fn a_round_whose_write_fails_does_not_end_the_daemon_and_the_next_one_work
         h.signals.push(Signal::Terminate);
     };
 
-    let (end, ()) = tokio::join!(h.app.daemon(), driver);
+    let (end, ()) = tokio::join!(h.daemon(), driver);
 
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
     assert!(expired_by_owner_gone(&h, "holder"));
@@ -232,7 +232,7 @@ async fn a_round_whose_read_fails_does_not_end_the_daemon_either() {
         h.signals.push(Signal::Terminate);
     };
 
-    let (end, ()) = tokio::join!(h.app.daemon(), driver);
+    let (end, ()) = tokio::join!(h.daemon(), driver);
 
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
     assert_eq!(
@@ -250,7 +250,7 @@ async fn one_signal_ends_it_with_the_stop_recorded() {
         h.signals.push(Signal::Interrupt);
     };
 
-    let (end, ()) = tokio::join!(h.app.daemon(), driver);
+    let (end, ()) = tokio::join!(h.daemon(), driver);
 
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
     let stopped_at = START.saturating_add(Span::from_secs(2));
@@ -291,7 +291,7 @@ async fn a_signal_that_comes_during_a_round_lets_the_round_finish_first() {
         gate.open();
     };
 
-    let (end, ()) = tokio::join!(h.app.daemon(), driver);
+    let (end, ()) = tokio::join!(h.daemon(), driver);
 
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
     assert!(
@@ -308,7 +308,7 @@ async fn a_signal_that_came_before_it_looked_for_one_still_ends_it() {
     let h = manual_daemon();
     h.signals.push(Signal::Terminate);
 
-    let end = h.app.daemon().await;
+    let end = h.daemon().await;
 
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
     assert_eq!(h.store.watch_events().len(), 2);
@@ -319,7 +319,7 @@ async fn when_it_cannot_read_its_own_process_it_returns_the_error_and_records_no
     let h = manual_daemon();
     h.processes.clear_current();
 
-    let end = h.app.daemon().await;
+    let end = h.daemon().await;
 
     assert!(
         matches!(end, Err(DaemonError::OwnProcessUnreadable)),
@@ -343,13 +343,24 @@ async fn put_beat(h: &Harness, pid: u32) -> DaemonBeat {
     beat
 }
 
+/// What `status` says of the daemon, as the name of the state and the beat it
+/// names. The record of a running daemon is looked at by its own tests.
+fn state_of(status: &DaemonStatus) -> (&'static str, Option<DaemonBeat>) {
+    match status {
+        DaemonStatus::NeverRan => ("never_ran", None),
+        DaemonStatus::Running { beat, .. } => ("running", Some(beat.clone())),
+        DaemonStatus::NotRunning { beat } => ("not_running", Some(beat.clone())),
+        DaemonStatus::Unknown { beat } => ("unknown", Some(beat.clone())),
+    }
+}
+
 #[tokio::test]
 async fn status_says_the_daemon_never_ran_when_no_beat_was_ever_written() {
     let h = Harness::new();
 
-    let status = h.app.status().await.unwrap();
+    let status = h.status().await.unwrap();
 
-    assert_eq!(status.daemon, DaemonStatus::NeverRan);
+    assert_eq!(state_of(&status.daemon), ("never_ran", None));
 }
 
 #[tokio::test]
@@ -358,9 +369,9 @@ async fn status_says_running_when_the_process_of_the_beat_is_there() {
     let beat = put_beat(&h, 700).await;
     h.processes.set_present(700, EARLIER);
 
-    let status = h.app.status().await.unwrap();
+    let status = h.status().await.unwrap();
 
-    assert_eq!(status.daemon, DaemonStatus::Running { beat });
+    assert_eq!(state_of(&status.daemon), ("running", Some(beat)));
 }
 
 #[tokio::test]
@@ -368,12 +379,12 @@ async fn status_says_not_running_when_the_process_is_gone_or_its_id_is_another_p
     let h = Harness::new();
     let beat = put_beat(&h, 700).await;
     h.processes.set_absent(700);
-    let gone = h.app.status().await.unwrap();
+    let gone = h.status().await.unwrap();
     h.processes.set_present(700, START);
-    let reused = h.app.status().await.unwrap();
+    let reused = h.status().await.unwrap();
 
-    assert_eq!(gone.daemon, DaemonStatus::NotRunning { beat: beat.clone() });
-    assert_eq!(reused.daemon, DaemonStatus::NotRunning { beat });
+    assert_eq!(state_of(&gone.daemon), ("not_running", Some(beat.clone())));
+    assert_eq!(state_of(&reused.daemon), ("not_running", Some(beat)));
 }
 
 #[tokio::test]
@@ -382,9 +393,9 @@ async fn status_says_unknown_when_the_process_of_the_beat_cannot_be_read() {
     let beat = put_beat(&h, 700).await;
     h.processes.set_unreadable(700);
 
-    let status = h.app.status().await.unwrap();
+    let status = h.status().await.unwrap();
 
-    assert_eq!(status.daemon, DaemonStatus::Unknown { beat });
+    assert_eq!(state_of(&status.daemon), ("unknown", Some(beat)));
 }
 
 #[tokio::test]
@@ -399,7 +410,7 @@ async fn status_reads_the_beat_and_writes_nothing() {
         h.store.watch_events(),
     );
 
-    h.app.status().await.unwrap();
+    h.status().await.unwrap();
 
     assert_eq!(h.store.writes(), writes);
     assert_eq!(
@@ -419,12 +430,12 @@ async fn a_daemon_that_stopped_is_not_running_for_status_once_its_process_is_gon
         until_sleeps(&h, 1).await;
         h.signals.push(Signal::Terminate);
     };
-    let (end, ()) = tokio::join!(h.app.daemon(), driver);
+    let (end, ()) = tokio::join!(h.daemon(), driver);
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
     let beat = h.store.daemon_beat().unwrap();
 
     h.processes.set_absent(100);
-    let status = h.app.status().await.unwrap();
+    let status = h.status().await.unwrap();
 
-    assert_eq!(status.daemon, DaemonStatus::NotRunning { beat });
+    assert_eq!(state_of(&status.daemon), ("not_running", Some(beat)));
 }

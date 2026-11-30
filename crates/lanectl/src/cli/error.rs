@@ -32,7 +32,9 @@
 //!   (`launchctl`, `systemctl`) could not be started or failed; the message
 //!   carries the command, its exit status and what it said.
 //!   [`CliError::Program`]: the path of the running `lanectl`, which the
-//!   service is to run, could not be read.
+//!   service is to run, could not be read. The daemon and `status` do not fail
+//!   for a program they cannot name: they say so (a warning, a mark that says the
+//!   file could not be looked at, a caller that is not known).
 //! - [`CliError::Lock`]: the daemon's lock file in the state directory could not
 //!   be made or locked. A lock that another daemon holds is not an error: it is
 //!   an outcome that exits 0.

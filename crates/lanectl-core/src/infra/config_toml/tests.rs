@@ -322,3 +322,134 @@ fn without_home_a_place_nothing_names_is_an_error_listing_the_variables() {
             .contains("LANECTL_STATE_DIR, XDG_STATE_HOME, HOME")
     );
 }
+
+#[test]
+fn the_settings_part_of_an_environment_is_the_variables_that_start_with_lanectl_and_no_other() {
+    let env = env_of(&[
+        ("LANECTL_GUARD_MODE", "enforce"),
+        ("LANECTL_STATE_DIR", "/abs/path/state"),
+        ("LANECTL_SOMETHING_ELSE", "not a setting"),
+        ("LANECTL", "no underscore"),
+        ("lanectl_guard_mode", "lower case"),
+        ("MY_LANECTL_GUARD_MODE", "not at the start"),
+        ("PATH", "/bin"),
+        ("HOME", "/abs/path/home"),
+    ]);
+    assert_eq!(
+        env.settings_part(),
+        [
+            ("LANECTL_GUARD_MODE".to_owned(), "enforce".to_owned()),
+            (
+                "LANECTL_SOMETHING_ELSE".to_owned(),
+                "not a setting".to_owned()
+            ),
+            ("LANECTL_STATE_DIR".to_owned(), "/abs/path/state".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn a_variable_that_is_not_text_is_left_out_of_the_settings_part() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt as _;
+    let env = Environment::from_pairs([
+        (
+            OsString::from("LANECTL_STATE_DIR"),
+            OsString::from_vec(vec![b'/', 0xff]),
+        ),
+        (OsString::from("LANECTL_GUARD_MODE"), OsString::from("off")),
+    ]);
+    assert_eq!(
+        env.settings_part(),
+        [("LANECTL_GUARD_MODE".to_owned(), "off".to_owned())]
+    );
+}
+
+#[tokio::test]
+async fn the_layers_built_from_a_recorded_input_are_the_layers_read_from_the_file_and_the_environment()
+ {
+    let env = env_of(&[
+        ("LANECTL_DEFAULTS_CLASS", "server"),
+        ("LANECTL_TIMING_POLL_INTERVAL", "0.5"),
+        ("LANECTL_SOMETHING_ELSE", "ignored"),
+        ("PATH", "/bin"),
+    ]);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    tokio::fs::write(&path, FULL).await.unwrap();
+    let locations = file_at(&path, false);
+
+    let read = read_layers(&env, &locations).await.unwrap();
+    let input = read_input(&env, &locations).await.unwrap();
+    let rebuilt = layers_from_input(&input).unwrap();
+
+    assert_eq!(rebuilt, read);
+    assert_eq!(input.file.as_ref().unwrap().text, FULL, "byte for byte");
+    assert_eq!(
+        input.file.as_ref().unwrap().shown,
+        path.display().to_string()
+    );
+}
+
+#[tokio::test]
+async fn an_input_without_a_file_builds_the_layers_of_the_environment_alone() {
+    let env = env_of(&[("LANECTL_DEFAULTS_PRIORITY", "7")]);
+    let dir = tempfile::tempdir().unwrap();
+    let locations = no_file(&dir);
+    let input = read_input(&env, &locations).await.unwrap();
+    assert_eq!(input.file, None);
+    assert_eq!(
+        layers_from_input(&input).unwrap(),
+        read_layers(&env, &locations).await.unwrap()
+    );
+}
+
+#[tokio::test]
+async fn a_recorded_input_that_cannot_be_parsed_is_the_same_error_as_reading_it_would_be() {
+    let text = "[timing]\npoll_interval = \"soon\"\n";
+    let (dir, read) = read_text(text).await;
+    let read = read.unwrap_err();
+    let input = RunInput {
+        file: Some(FileInput {
+            shown: dir.path().join("config.toml").display().to_string(),
+            text: text.to_owned(),
+        }),
+        env: Vec::new(),
+    };
+    let rebuilt = layers_from_input(&input).unwrap_err();
+    assert!(
+        matches!(rebuilt, ConfigReadError::Parse { .. }),
+        "{rebuilt:?}"
+    );
+    assert_eq!(rebuilt.to_string(), read.to_string());
+    let input = RunInput {
+        file: None,
+        env: vec![("LANECTL_DEFAULTS_PRIORITY".to_owned(), "high".to_owned())],
+    };
+    assert!(matches!(
+        layers_from_input(&input).unwrap_err(),
+        ConfigReadError::Parse {
+            origin: ConfigOrigin::Env(_),
+            ..
+        }
+    ));
+}
+
+#[tokio::test]
+async fn reading_a_recorded_input_warns_of_nothing_and_reads_no_file() {
+    // The path names a file that is not there: the text in the input is what
+    // is read, whatever is at the path now.
+    let input = RunInput {
+        file: Some(FileInput {
+            shown: "/abs/path/none/config.toml".to_owned(),
+            text: "[defaults]\nclass = \"test\"\n".to_owned(),
+        }),
+        env: vec![("LANECTL_UNKNOWN_THING".to_owned(), "x".to_owned())],
+    };
+    let layers = layers_from_input(&input).unwrap();
+    assert_eq!(
+        layers.file.default_class,
+        Some(ResourceClass::new("test").unwrap())
+    );
+    assert_eq!(layers.env, PartialSettings::default());
+}

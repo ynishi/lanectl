@@ -24,7 +24,7 @@
 //!   lanectl [--json] service install [--print]
 //!   lanectl [--json] service uninstall [--print]
 //!   lanectl [--json] service status
-//!   lanectl [--json] config show [--origin]
+//!   lanectl [--json] config show [--origin] [--daemon]
 //! ```
 //!
 //! # Invariants
@@ -382,6 +382,15 @@ pub enum Command {
     /// waits for what, whether the daemon runs, the builds the daemon has
     /// seen outside a lease, and the resources it watches that are running
     /// short.
+    ///
+    /// While the daemon runs it also says which program the daemon started as
+    /// (and whether the file has been replaced since: a daemon that runs an old
+    /// program needs to be started again) and which settings its guard and
+    /// health parts are built with. A daemon reads its settings once, when it
+    /// starts, so those are the settings it recorded then, not the ones this
+    /// call reads; the lines say which settings differ. A daemon that left no
+    /// record (one of an older lanectl, or one that could not keep its record
+    /// private) is shown with the settings of this call, and the line says so.
     Status,
     /// List the jobs, with how long each waited and ran, oldest queued first.
     ///
@@ -445,6 +454,15 @@ pub enum Command {
     /// and exits 0, so a service manager that restarts on failure does not loop.
     /// Once at start and then at every `timing.daemon_tick` it frees the slots
     /// of holders that are gone, so they do not wait for the next command.
+    ///
+    /// It reads its settings once, when it starts, and records in the store what
+    /// they were built from (the text of the settings file and the `LANECTL_*`
+    /// variables) and which program it runs, so that `lanectl status` and
+    /// `lanectl config show --daemon` can say what it runs with. That record may
+    /// hold a token, so the state directory and the store are made readable by
+    /// their owner only first: a daemon started in a state directory that others
+    /// can read makes it private (and says so in its log); one that cannot, or
+    /// whose directory belongs to another user, still runs and records nothing.
     ///
     /// It also watches for builds that run outside a lease: at every
     /// `timing.guard_tick` it reads the process table and records each heavy
@@ -673,8 +691,12 @@ pub enum ServiceCommand {
     /// Say whether the service is installed and running, and whether its
     /// definition is the one this lanectl would write now.
     ///
-    /// Changes nothing. A definition that is out of date is reported with the
-    /// hint to run `service install` again.
+    /// Changes nothing. A definition that is out of date is reported with how
+    /// it differs (the program, a variable, or something else in the file) and
+    /// the hint to run `service install` again. The `PATH` the definition gives
+    /// is the one of the shell that ran `install`, for the commands the daemon
+    /// starts, and is not compared with the `PATH` of the shell that asks; `--json`
+    /// shows it.
     Status,
 }
 
@@ -695,12 +717,26 @@ pub enum ConfigCommand {
     /// One line per setting, `key = value`, in key order. The value is the one
     /// that applies after the settings file, the environment and the command
     /// line are laid over the built-in defaults.
+    ///
+    /// With `--daemon`, the settings the running daemon was started with, built
+    /// again from what it recorded when it started (the text of the settings
+    /// file and the `LANECTL_*` variables it had), in the same form. A daemon
+    /// reads its settings once, so these are not the settings of this call when
+    /// the file or the environment changed since. Like every command, it needs
+    /// the settings of this call to be readable (a settings file that is refused
+    /// fails it, even though they are not what it shows). It opens the store, and says
+    /// so when there is no record (no daemon of this version recorded one, or
+    /// it did not record its input) or the record cannot be read.
     #[command(after_long_help = SETTINGS_HELP)]
     Show {
         /// Also show which layer each value came from: the built-in default, the
         /// settings file, the environment, or the command line.
         #[arg(long)]
         origin: bool,
+        /// Show the settings the running daemon was started with, not the ones
+        /// this call reads.
+        #[arg(long)]
+        daemon: bool,
     },
 }
 
@@ -1337,6 +1373,40 @@ mod tests {
         assert!(parse(&["run", "--priority", "128", "--", "x"]).is_err());
         assert!(parse(&["run", "--wait-timeout", "0", "--", "x"]).is_err());
         assert!(parse(&["acquire", "--owner", "a", "--pid", "0", "w"]).is_err());
+    }
+
+    #[test]
+    fn the_layer_of_the_command_line_of_the_daemon_is_empty() {
+        // The daemon records what its settings were built from without a layer
+        // of arguments, and a reader builds them again with an empty one: this
+        // is what keeps the two the same. A setting that `lanectl daemon` could
+        // take as an argument would have to be recorded first.
+        let daemon = parse(&["daemon"]).unwrap();
+        assert_eq!(daemon.settings_layer(), PartialSettings::default());
+        let with_json = parse(&["--json", "daemon"]).unwrap();
+        assert_eq!(with_json.settings_layer(), PartialSettings::default());
+    }
+
+    #[test]
+    fn config_show_takes_daemon_and_origin_alone_or_together() {
+        let show = |args: &[&str]| match parse(args).unwrap().command {
+            Command::Config {
+                action: ConfigCommand::Show { origin, daemon },
+            } => (origin, daemon),
+            other => panic!("not config show: {other:?}"),
+        };
+        assert_eq!(show(&["config", "show"]), (false, false));
+        assert_eq!(show(&["config", "show", "--origin"]), (true, false));
+        assert_eq!(show(&["config", "show", "--daemon"]), (false, true));
+        assert_eq!(
+            show(&["config", "show", "--daemon", "--origin"]),
+            (true, true)
+        );
+        assert!(
+            parse(&["config", "show", "--daemon", "--json"])
+                .unwrap()
+                .json
+        );
     }
 
     #[test]

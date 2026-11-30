@@ -29,7 +29,7 @@ use common::{
 use lanectl_core::app::ports::Clock;
 use lanectl_core::app::settings::{PartialDisk, PartialRecipe, PartialSettings};
 use lanectl_core::app::{
-    AcquireHolder, AcquireReport, CleanReport, CleanRequest, DaemonEnd, Settings, WaitMode,
+    AcquireHolder, AcquireReport, CleanReport, CleanRequest, DaemonEnd, SourcedSettings, WaitMode,
     WorkspaceReport,
 };
 use lanectl_core::domain::cleanup::{
@@ -68,7 +68,7 @@ fn target_dir() -> ArtifactDir {
 
 /// What the settings of a test say about the cleanup: the mode, and how long
 /// a workspace must have been idle.
-fn cleaning_settings(mode: CleanMode, idle_after: u64) -> Settings {
+fn cleaning_settings(mode: CleanMode, idle_after: u64) -> SourcedSettings {
     settings(|args| {
         args.cleanup.mode = Some(mode);
         args.cleanup.idle_after = Some(secs(idle_after));
@@ -818,7 +818,7 @@ async fn while_a_workspace_is_held_a_job_for_it_waits_with_the_reason_and_anothe
             "{elsewhere:?}"
         );
 
-        let status = h.app.status().await.unwrap();
+        let status = h.status().await.unwrap();
         assert_eq!(status.cleanings.len(), 1);
         assert_eq!(status.cleanings[0].target(), &key(A));
         gate.open();
@@ -907,11 +907,11 @@ async fn status_does_not_show_a_hold_that_is_over() {
     h.store
         .plant_cleaning(a_hold(B, holder, now, now.saturating_add(secs(10))));
     h.processes.set_present(777, EARLIER);
-    assert_eq!(h.app.status().await.unwrap().cleanings.len(), 1);
+    assert_eq!(h.status().await.unwrap().cleanings.len(), 1);
 
     rest(&h, 10);
 
-    assert!(h.app.status().await.unwrap().cleanings.is_empty());
+    assert!(h.status().await.unwrap().cleanings.is_empty());
     assert_eq!(h.store.cleanings().len(), 1, "status writes nothing");
 }
 
@@ -1008,7 +1008,7 @@ async fn the_cleaning_of_a_disk_alert_is_run_over_the_volume_of_the_alert() {
         h.signals.push(Signal::Terminate);
     };
 
-    let (end, ()) = tokio::join!(h.app.daemon(), driver);
+    let (end, ()) = tokio::join!(h.daemon(), driver);
 
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
     let asked = h.probe.volume_questions();
@@ -1032,7 +1032,7 @@ async fn the_cleaning_of_a_disk_alert_only_says_what_it_would_remove_with_the_de
         h.signals.push(Signal::Terminate);
     };
 
-    let (end, ()) = tokio::join!(h.app.daemon(), driver);
+    let (end, ()) = tokio::join!(h.daemon(), driver);
 
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
     assert_eq!(purged(&h), [(key(A), vec![removed_of(4242)], true)]);
@@ -1055,7 +1055,7 @@ async fn a_stop_while_a_cleaning_runs_gives_it_up_after_the_grace_and_leaves_its
         h.clock.advance(GRACE);
     };
 
-    let (end, ()) = tokio::join!(h.app.daemon(), driver);
+    let (end, ()) = tokio::join!(h.daemon(), driver);
 
     assert_eq!(end.unwrap(), DaemonEnd::Abandoned);
     assert_eq!(h.store.cleanings().len(), 1, "the last step did not run");
@@ -1085,7 +1085,7 @@ async fn the_hold_a_given_up_cleaning_left_ends_when_its_holder_is_gone() {
         until("the grace period", || h.clock.sleeps().contains(&GRACE)).await;
         h.clock.advance(GRACE);
     };
-    let (end, ()) = tokio::join!(h.app.daemon(), driver);
+    let (end, ()) = tokio::join!(h.daemon(), driver);
     assert_eq!(end.unwrap(), DaemonEnd::Abandoned);
 
     // The daemon's process ended with it; the next command finds the hold over.
@@ -1107,7 +1107,7 @@ async fn a_cleaning_that_ends_before_the_stop_does_not_make_the_daemon_abandoned
         until("the cleaning", || !purged(&h).is_empty()).await;
         h.signals.push(Signal::Terminate);
     };
-    let (end, ()) = tokio::join!(h.app.daemon(), driver);
+    let (end, ()) = tokio::join!(h.daemon(), driver);
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
     assert!(
         !watch(&h)

@@ -16,7 +16,7 @@
 //!   StoreDriver::shutdown(): Shutdown message ──> thread closes the connection ──> join
 //!
 //!   SQLite: jobs (current state)  leases (current state)  events (append only)
-//!           watch_events (append only)  daemon_beat (one row)
+//!           watch_events (append only)  daemon_beat (one row)  daemon_run (one row)
 //!           sightings (one row per sighting, kept when it ends)  lease_loads (one row per lease)
 //!           gauge_states (one row per watched resource)
 //!           cleanings (one row per workspace held for a cleaning)
@@ -66,7 +66,13 @@
 //! The ninth migration gives `sightings` the place its process was first seen
 //! at: `cwd` and `workspace` (NULL when there is none) and `place`, the name of
 //! the domain's `Place`, which a row written before it reads as `not_recorded`.
-//! The workspaces lanectl knows are the
+//! The fourteenth migration adds `daemon_run`, one row written in the same
+//! transaction as the beat when a daemon starts: the program the daemon runs
+//! (the path it is shown by, and a mark of what the file looked like) and what
+//! its settings were built from (the text of the settings file and the
+//! `LANECTL_*` variables), or why that was not recorded. The row names the daemon
+//! that wrote it by the same holder and start time as its beat. The workspaces
+//! lanectl knows are the
 //! distinct `workspace` values of `jobs`, and when each was last used is the
 //! newest time any of its jobs records.
 //!
@@ -127,6 +133,7 @@ mod lease_row;
 mod load_row;
 mod open_lock;
 mod reaction_row;
+mod run_row;
 mod schedule_row;
 mod sighting_row;
 mod thread;
@@ -155,6 +162,8 @@ mod origin_tests;
 mod place_tests;
 #[cfg(test)]
 mod reaction_tests;
+#[cfg(test)]
+mod run_tests;
 #[cfg(test)]
 mod schedule_tests;
 #[cfg(test)]

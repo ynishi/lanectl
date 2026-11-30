@@ -188,8 +188,53 @@ and this project adheres to
   after. `status` lists such a process under its build as `below pid N` (`--json`
   has `origin` and `root_pid`, and the place is `not_read`). Nothing changes
   until `guard.stop_scope` is written.
+- What a running daemon was started with, in `status` and `config show
+  --daemon`. A daemon reads its settings once, so a settings file changed since
+  was invisible and `status` showed the settings of whoever asked. When it
+  starts, the daemon now records the text of its settings file and the
+  `LANECTL_*` variables it had, and the program it runs (path, version, and
+  what the file looked like), in the write of its start (a new table
+  `daemon_run`; a store written by this version cannot be opened by an older
+  lanectl). Under `daemon: running` come two lines: `program:` says whether the
+  file has been replaced (`replaced since the daemon started; it still runs the
+  old one`), is gone, or cannot be told, and whether the lanectl that asks is the
+  daemon's file; `settings:` says the daemon's are the same as this call reads,
+  or that N differ and which, ten at most (`--json` all of them, as `config
+  show --json` writes values). The guard and health blocks of `status` are now
+  built with the daemon's settings, not the settings of the call; when the
+  daemon left no record (one of an older lanectl), did not record (see below)
+  or its record cannot be read, the line says so and the settings of the call
+  are used, never silently. `lanectl config show --daemon` (also `--origin` and
+  `--json`) prints the settings the daemon started with, or says why there are
+  none and exits 0; it opens the store, and a plain `config show` still does
+  not.
+- `service status` and `service install` say how a definition differs: the
+  program, a variable such as `LANECTL_STATE_DIR` (`LANECTL_STATE_DIR: /a ->
+  /b`), or something else in the file. `--json` has `differs`, and
+  `installed_path`, the `PATH` the service was installed with. An `install`
+  over a definition that was the same but for its `PATH` says so (`the
+  definition was the same apart from PATH, which is now the one of this
+  shell`; `--json` has `"changed":"path"`).
+- A daemon that cannot name its own program file starts all the same (a
+  warning in its log), and `status` says nothing is known of whether the
+  lanectl that asks is the daemon's file instead of failing.
 
 ### Changed
+
+- `service status` no longer says `differs` because the `PATH` of the shell
+  that asks is not the one the service was installed with. The `PATH` of a
+  definition is the installing shell's, for the commands the daemon starts, and
+  is not compared; every other difference counts as before.
+- The state directory lanectl makes, and any parent of it that was not there,
+  is made with the mode 0700, and the database file with 0600 (with its `-wal`
+  and `-shm`), by every command. A state directory or store that was already
+  there is left as it is by every command but `lanectl daemon`, which makes the
+  ones that are the user's, and that others can read, private before it records
+  its settings (the text of a settings file and the `LANECTL_*` variables can
+  hold a token), and says so in its log: other users can no longer read a store
+  a daemon has started in. A daemon whose state directory or store is another
+  user's, or could not be made private, still runs and records nothing of its
+  settings; `status` says so.
 
 - `cargo check` and `cargo clippy` are no longer judged by the guard: they are
   light commands. A cleaning still sees the workspaces they run in as in use,

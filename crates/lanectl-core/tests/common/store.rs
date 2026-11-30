@@ -1,5 +1,5 @@
 //! A store that keeps domain values in memory, with failures a test can plant.
-//! Besides jobs, leases and events it keeps the daemon's watch events and beat,
+//! Besides jobs, leases and events it keeps the daemon's watch events, beat and run,
 //! what the guard follows (sightings and the load of each lease), what the
 //! health check follows (one record per watched resource) and what the
 //! reactions of an alert keep (one record per reaction run under terms).
@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use lanectl_core::app::RunRecord;
 use lanectl_core::app::ports::{Store, StoreError, StoreTx};
 use lanectl_core::domain::cleanup::{DeclaredKeep, WorkspaceUse};
 use lanectl_core::domain::event::Event;
@@ -38,6 +39,7 @@ struct Data {
     events: Vec<Event>,
     watch_events: Vec<WatchEvent>,
     beat: Option<DaemonBeat>,
+    run: Option<RunRecord>,
     sightings: Vec<Sighting>,
     loads: BTreeMap<LeaseId, LeaseLoad>,
     gauges: BTreeMap<GaugeId, GaugeRecord>,
@@ -247,6 +249,15 @@ impl StoreTx for Tx {
 
     fn daemon_beat(&self) -> Result<Option<DaemonBeat>, StoreError> {
         Ok(self.data.beat.clone())
+    }
+
+    fn put_daemon_run(&mut self, run: &RunRecord) -> Result<(), StoreError> {
+        self.data.run = Some(run.clone());
+        Ok(())
+    }
+
+    fn daemon_run(&self) -> Result<Option<RunRecord>, StoreError> {
+        Ok(self.data.run.clone())
     }
 
     fn known_workspaces(&self) -> Result<Vec<WorkspaceKey>, StoreError> {
@@ -655,6 +666,11 @@ impl MemoryStore {
     /// The daemon's beat, or `None` when no daemon wrote one.
     pub fn daemon_beat(&self) -> Option<DaemonBeat> {
         self.state().data.beat.clone()
+    }
+
+    /// What the daemon recorded when it started, or `None` when no daemon did.
+    pub fn daemon_run(&self) -> Option<RunRecord> {
+        self.state().data.run.clone()
     }
 
     /// The job with this id.

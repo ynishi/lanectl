@@ -244,7 +244,7 @@ async fn drive(
 async fn rounds_every(h: &Harness, tick: Span, rounds: usize, between: impl FnMut(usize)) {
     // The sleeps asked for before this daemon starts are not its rounds.
     let base = h.clock.sleeps().len();
-    let (end, ()) = tokio::join!(h.app.daemon(), drive(h, base, tick, rounds, between));
+    let (end, ()) = tokio::join!(h.daemon(), drive(h, base, tick, rounds, between));
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
 }
 
@@ -445,7 +445,7 @@ async fn a_schedule_with_a_cleaning_among_its_reactions_cleans_every_volume() {
         .await;
         h.signals.push(Signal::Terminate);
     };
-    let (end, ()) = tokio::join!(h.app.daemon(), driver);
+    let (end, ()) = tokio::join!(h.daemon(), driver);
 
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
     assert_eq!(
@@ -774,7 +774,7 @@ async fn a_command_of_an_alert_that_outlasts_its_limit_is_stopped_and_the_next_o
         h.signals.push(Signal::Terminate);
     };
 
-    let (end, ()) = tokio::join!(h.app.daemon(), driver);
+    let (end, ()) = tokio::join!(h.daemon(), driver);
 
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
     let child = &h.runner.children()[0];
@@ -837,7 +837,7 @@ async fn a_command_that_ignores_the_signal_of_its_limit_is_killed_when_the_grace
         h.signals.push(Signal::Terminate);
     };
 
-    let (end, ()) = tokio::join!(h.app.daemon(), driver);
+    let (end, ()) = tokio::join!(h.daemon(), driver);
 
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
     let child = &h.runner.children()[0];
@@ -882,7 +882,7 @@ async fn the_limit_of_a_schedule_is_given_to_each_of_its_commands_from_its_own_s
         h.signals.push(Signal::Terminate);
     };
 
-    let (end, ()) = tokio::join!(h.app.daemon(), driver);
+    let (end, ()) = tokio::join!(h.daemon(), driver);
 
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
     let children = h.runner.children();
@@ -931,7 +931,7 @@ async fn a_reaction_of_an_alert_without_a_limit_has_none_and_reads_no_fact() {
         h.signals.push(Signal::Terminate);
     };
 
-    let (end, ()) = tokio::join!(h.app.daemon(), driver);
+    let (end, ()) = tokio::join!(h.daemon(), driver);
 
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
     assert!(timed_out(&h).is_empty());
@@ -990,7 +990,7 @@ async fn a_cleaning_whose_limit_comes_is_cancelled_and_waited_for_never_dropped(
         h.signals.push(Signal::Terminate);
     };
 
-    let (end, ()) = tokio::join!(h.app.daemon(), driver);
+    let (end, ()) = tokio::join!(h.daemon(), driver);
 
     assert_eq!(end.unwrap(), DaemonEnd::Finished, "nothing was given up");
     assert_eq!(timed_out(&h), [(owner("everything"), ReactionWhat::Clean)]);
@@ -1021,7 +1021,7 @@ async fn status_says_for_each_schedule_when_it_is_due_next_or_that_no_daemon_has
     // A schedule the settings no longer write is not shown.
     h.store.plant_schedule(name("removed"), at(0));
 
-    let status = h.app.status().await.unwrap();
+    let status = h.status().await.unwrap();
 
     let shown: Vec<(&str, ScheduleView)> = status
         .health
@@ -1064,7 +1064,7 @@ async fn status_says_since_when_a_schedule_is_due_and_what_it_waits_for_and_writ
     );
     let writes = h.store.writes();
 
-    let status = h.app.status().await.unwrap();
+    let status = h.status().await.unwrap();
 
     let due_since = EARLIER.saturating_add(secs(100));
     let shown: Vec<ScheduleView> = status.health.schedules.iter().map(|s| s.view).collect();
@@ -1096,7 +1096,7 @@ async fn status_of_only_schedules_with_no_daemon_running_is_stale_once_a_daemon_
         plain("unseen", 100, &["b"]),
     ]);
 
-    let nothing_seen = h.app.status().await.unwrap().health;
+    let nothing_seen = h.status().await.unwrap().health;
     assert!(!nothing_seen.current);
     assert!(
         !nothing_seen.is_stale(),
@@ -1104,7 +1104,7 @@ async fn status_of_only_schedules_with_no_daemon_running_is_stale_once_a_daemon_
     );
 
     h.store.plant_schedule(name("seen"), at(0));
-    let seen = h.app.status().await.unwrap().health;
+    let seen = h.status().await.unwrap().health;
     assert!(!seen.current, "no daemon runs");
     assert!(seen.is_stale(), "nothing will start the schedule");
 }
@@ -1125,7 +1125,7 @@ async fn a_waiting_said_for_an_earlier_due_moment_is_not_shown_for_this_one() {
         },
     );
 
-    let status = h.app.status().await.unwrap();
+    let status = h.status().await.unwrap();
 
     assert_eq!(
         status.health.schedules[0].view,

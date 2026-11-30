@@ -125,7 +125,7 @@
 //! lanectl [--json] service install [--print]
 //! lanectl [--json] service uninstall [--print]
 //! lanectl [--json] service status
-//! lanectl [--json] config show [--origin]
+//! lanectl [--json] config show [--origin] [--daemon]
 //! ```
 //!
 //! `lanectl --help` and `lanectl <command> --help` describe every option; the
@@ -263,7 +263,32 @@
 //! `from the settings (cleanup.keep)`), and ends with one line saying whether the daemon runs
 //! (`daemon: running (pid 123), last round ..`, `daemon: not running (..)`,
 //! `daemon: unknown (..)` when its process could not be read, or
-//! `daemon: never started`), and then the guard's block (`guard: shadow, nothing
+//! `daemon: never started`). Under the line of a running daemon come up to
+//! two lines about what it started with, because a daemon reads its settings
+//! once, when it starts, and runs the program it was started as: `  program:
+//! 0.1.0, /path/lanectl, unchanged since the daemon started` (or `replaced
+//! since the daemon started; it still runs the old one`, `gone since ..`, or
+//! `whether it changed since the daemon started is not known`, and `(this
+//! lanectl is another file)` when the lanectl that asks is not the daemon's
+//! file, or `(whether this lanectl is the same file is not known)` when it
+//! cannot name its own file, which does not stop `status`), and `  settings: the daemon's, the same as this call reads` or `the
+//! daemon's; 2 differ from what this call reads (start the daemon again to
+//! apply)` followed by a line for each that differs, `    guard.mode = shadow
+//! (this call: enforce)`, ten at most and `and N more` for the rest (`--json`
+//! lists them all, in the form `config show --json` gives its values). The guard's and the
+//! health check's blocks are built with the daemon's settings when `status` can
+//! know them, and then `settings` says so; when it cannot, they are built with
+//! the settings of this call, and the line says why: `settings: this call's; the
+//! running daemon left no record of its own` (a daemon of an older lanectl), `..;
+//! the daemon did not record its settings: ..` (see Security), or `..; the
+//! daemon's record could not be read: ..`, never the settings of this call
+//! given as the daemon's. The settings are the daemon's own, built again from
+//! what it recorded when it started (the text of its settings file and its
+//! `LANECTL_*` variables) by the code that builds the settings of this call; a
+//! settings file or variable changed since is the difference the line shows.
+//! The lanes, the waiting jobs and the keeps are always the settings of this
+//! call, which are the ones the command that asks runs with. After
+//! the daemon's lines comes the guard's block (`guard: shadow, nothing
 //! outside a lease`, or `guard: shadow, 1 build outside a lease` with one line
 //! per build (in the mode `enforce` the word is `enforce`, and a build that is
 //! being stopped says how far that has got: `to be asked to stop (graceful)`,
@@ -273,8 +298,8 @@
 //! stopped: it may not be asked (graceful), as of ..; it is not asked
 //! again`), a `recently cleared` list, and a `lease loads` list that says, for
 //! each lease, in how many rounds builds ran below it, in how many two or more
-//! ran at once, and the most at once). With the guard off in the settings of the
-//! call it says `guard: off` and lists no build outside a lease, since what is
+//! ran at once, and the most at once). With the guard off in the settings it is
+//! built with it says `guard: off` and lists no build outside a lease, since what is
 //! stored then is left over from before. When the daemon is not running, the
 //! builds listed are from its last round, and the line says so (`guard: shadow,
 //! 1 build outside a lease as of the daemon's last round (the daemon is not
@@ -286,7 +311,7 @@
 //! its reads fail: `  disk /: not read yet (cannot be read since ..)`); with
 //! the daemon not running, the header says the lines are as of its last round
 //! (unless the daemon has read nothing yet). After them comes a line for each
-//! reaction of an alert that waits, as the settings still write it (`  disk:
+//! reaction of an alert that waits, as the settings it is built with still write it (`  disk:
 //! command free-disk waits: a lease is active (since ..)`, `  disk: clean waits:
 //! its minimum interval is not over (since ..)`), and a line for each schedule
 //! the settings write (`  schedule "free-disk": next due ..`, `due since ..,
@@ -303,7 +328,16 @@
 //! slots of holders that are gone, with the same reclaim a command runs, so a dead holder's slot is free
 //! without waiting for a command. It records when it started, when it stopped
 //! and when it last finished a round; `status` reads that record and the
-//! process table to say whether it runs.
+//! process table to say whether it runs. When it starts it also records, in the
+//! same write (and starts all the same, with a warning in its log and a mark that
+//! says the file could not be looked at, when it cannot name its own file),
+//! which program it runs (the path, the version and what the file
+//! looked like: its size and the time it was changed) and what its settings were
+//! built from (the text of the settings file, and the `LANECTL_*` variables it
+//! had); `status` and `config show --daemon` use that record only while the beat
+//! says it is the running daemon's. Before it records, the daemon makes the state
+//! directory and the store readable by their owner only, if they are not (see
+//! Security).
 //!
 //! In a second loop, at every `timing.guard_tick`, the daemon reads the process
 //! table and looks for heavy builds outside a lease: the commands that each
@@ -766,7 +800,16 @@
 //! exit and what it said when `launchctl` or `systemctl` itself failed), and
 //! whether the definition on disk is the one this lanectl would write now
 //! (`definition: current`, or `differs ..; run `lanectl service install`
-//! again`). `service uninstall` stops the service and removes the definition,
+//! again`, followed by a line for each way it differs: `program: <old> ->
+//! <new>`, `LANECTL_STATE_DIR: <old> -> <new>` or another variable, or that
+//! something else in the file differs, which is also what a file that cannot be
+//! read back says; `install` says the same of the definition it replaced, and
+//! says so when it was the same apart from the `PATH`, which it writes again as
+//! the one of its shell: `--json` `"changed":"path"`). The
+//! `PATH` in the definition is the one of the shell that ran `install`, for the
+//! commands the daemon starts, and is not compared with the `PATH` of the shell
+//! that asks, so it makes no difference of its own; `--json` gives it as
+//! `installed_path`. `service uninstall` stops the service and removes the definition,
 //! and says `not installed` and succeeds when there is none. The manager's
 //! `launchctl bootout` or `systemctl disable --now` may be passed over only
 //! when it says the job is not loaded; any other failure of it stops the
@@ -799,7 +842,14 @@
 //!
 //! **`config show`** shows the settings that apply; with `--origin`, each value
 //! is followed by the layer it came from (`default`, `file`, `env` or `args`).
-//! The settings file, its keys and the `LANECTL_*` variables are described in
+//! With `--daemon` it shows the settings the running daemon was started with, in
+//! the same form, built again from what the daemon recorded when it started; it
+//! needs the settings of this call to be readable, as every command does (a
+//! settings file that is refused fails it); it opens the store (an ordinary
+//! `config show` does not) and, when there is no
+//! record that is the running daemon's, when the daemon did not record its input
+//! or when the record cannot be read, says that and why, shows no setting and
+//! exits 0. The settings file, its keys and the `LANECTL_*` variables are described in
 //! [`infra::config_toml`], and are not repeated here.
 //!
 //! ## Output
@@ -859,7 +909,23 @@
 //! or `{"kind":"signal","signal":..}`), `unknown` (the answer was not
 //! understood) or `manager_failed` (the manager's command ran and failed, with
 //! its `program`, `arguments`, `exit` and `stderr`), and `definition`,
-//! `current` or `differs`.
+//! `current` or `differs`, with `differs` (the same word, a list of `{"kind":
+//! "program", "installed", "now"}`, `{"kind":"environment", "name",
+//! "installed", "now"}` (null for a variable that one side does not give) and
+//! `{"kind":"other"}`, left out unless it differs) and `installed_path` (the
+//! `PATH` of the definition, left out when it gives none or could not be read
+//! back); `service_installed` has the same `differs` for the definition it
+//! replaced. The `daemon` object of `status`, while the daemon runs, has
+//! `program` (`version`, `path`, `match`: `same`, `replaced`, `gone` or
+//! `unknown`, and `caller`: `same_file` or `another`; left out when the daemon
+//! left no record) and `settings`: `from` is `daemon` (with `rebuilt_by`,
+//! `defaults_may_differ` and `differs`, a list of `{"key", "daemon", "here"}`
+//! with the values as `config show --json` gives them, null for a side that has
+//! none) or `this_call` (with `why`: `no_record`, `withheld` with `reason`
+//! `not_owner` or `could_not_tighten`, or `unreadable` with `error`, the error
+//! and its causes). `config show --daemon --json` gives the same `config`
+//! object, or `{"outcome":"config_unavailable","why":..}` with the same
+//! `reason` or `error`.
 //!
 //! The `clean` object has the `mode` the run went by (`off`, `dry_run` or `on`;
 //! with `dry_run`, `removed` lists what would be removed), one entry in
@@ -1026,7 +1092,9 @@
 //! ```
 //!
 //! After lanectl is moved or upgraded, `lanectl service status` says `definition:
-//! differs ..`; run `lanectl service install` again. `lanectl service uninstall`
+//! differs ..` and how (the program that moved, the variable that changed); run
+//! `lanectl service install` again. A `PATH` that differs from the one of the
+//! shell that installed it is not a difference. `lanectl service uninstall`
 //! removes it. See `service` above for what the service is given and when it
 //! is started again.
 //!
@@ -1047,6 +1115,21 @@
 //! definition can run a program as the user; that is the user's own
 //! permission and no wider. The definition holds no secret unless a variable
 //! the user passes (`PATH`) does.
+//!
+//! The daemon records the text of the settings file and the `LANECTL_*`
+//! variables it started with in the store, which may hold a token written in a
+//! command of a rule or in a variable, so the store is for its owner alone. The
+//! state directory lanectl makes (and any parent of it that was not there) is
+//! made with the mode 0700 and the database with 0600, by every command, and
+//! SQLite makes the files of its log with the mode of the database. A state
+//! directory or store that was there is not changed by `status`, `run` or any
+//! other command; `lanectl daemon` makes the ones that are the user's, and that
+//! others can read, private before it records anything, and says so in its log. A
+//! daemon whose directory or store belongs to another user, or could not be made
+//! private, still runs, records nothing of its settings (`status` says so and
+//! shows the settings of its own call), and writes nothing of them into a place
+//! others can read. A user who relied on others reading the store can no longer
+//! do so once a daemon has started in it.
 //!
 //! The commands a rule lists in `on_alert` run as the user the daemon runs as.
 //! They come only from the user's own settings file, which lanectl finds by

@@ -12,7 +12,8 @@
 //!                                         (passed over only when it says the job is not loaded;
 //!                                          any other failure stops here and the plist stays),
 //!                                         then the plist is removed
-//!   status     the plist ── read ──> Registered::compare ──> Current | Differs
+//!   status     the plist ── read ──> Registered::compare (the plist is read back by `read_back`;
+//!                                    the `PATH` it gives is not compared) ──> Current | Differs { what }
 //!              launchctl print gui/<uid>/local.lanectl.daemon ──> parse_print ──> ServiceRun
 //!                  (exit 113: not loaded; any other failure: ServiceRun::ManagerFailed)
 //! ```
@@ -40,7 +41,11 @@
 //!   the home directory and the state directory.
 //! - launchd does not promise one instance. The job does not daemonize, and the
 //!   lock of the state directory is what keeps a second daemon from running.
-//! - [`render`] and [`parse_print`] are pure and the same on every platform; only
+//! - [`read_back`] reads only a property list that [`render`] could have
+//!   written (the program of the job and the variables it is given, in the
+//!   shape `render` writes them), and gives `None` for any other text, so a
+//!   file edited by hand is never read as facts it does not state.
+//! - [`render`], [`read_back`] and [`parse_print`] are pure and the same on every platform; only
 //!   the choice of this adapter for the machine is made per platform, in
 //!   [`assemble`](super::assemble()). The directory of the definition, the user
 //!   id and the command runner are given to [`LaunchdService::new`], so a test
@@ -79,14 +84,15 @@
 //! what it said (usually: run it from the user's desktop session) and run
 //! `uninstall` again.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use super::config_toml::Environment;
 use super::service_run::{self, CommandRunner, StateProbe, write_definition};
 use crate::app::ports::{
-    Absent, Clock, FailureNote, Installed, Invocation, ProgramExit, ServiceError, ServiceManager,
-    ServicePlan, ServiceRun, ServiceSpec, ServiceState, ServiceStep, SpecError, StateReader,
-    UninstallPlan, Uninstalled,
+    Absent, Clock, DefinitionFormat, FailureNote, Installed, Invocation, ProgramExit, ServiceError,
+    ServiceFacts, ServiceManager, ServicePlan, ServiceRun, ServiceSpec, ServiceState, ServiceStep,
+    SpecError, StateReader, UninstallPlan, Uninstalled,
 };
 use crate::domain::time::Span;
 
@@ -275,6 +281,70 @@ pub fn render(spec: &ServiceSpec) -> String {
     plist
 }
 
+/// `text` as it was before [`escape`]. `&amp;` goes last so that the text of an
+/// entity that was itself escaped is not read twice.
+fn unescape(text: &str) -> String {
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+/// The text of `<tag>text</tag>` at `tabs` tabs, as it was before [`escape`];
+/// `None` for any other line.
+fn element(line: &str, tabs: usize, tag: &str) -> Option<String> {
+    let indent = "\t".repeat(tabs);
+    line.strip_prefix(indent.as_str())?
+        .strip_prefix(format!("<{tag}>").as_str())?
+        .strip_suffix(format!("</{tag}>").as_str())
+        .map(unescape)
+}
+
+/// What a property list that [`render`] wrote says: the program of the job and
+/// the variables it is given. `None` for a text that is not one `render` could
+/// have written (the lines of those two properties are not in its shape, or the
+/// program is not there).
+pub fn read_back(text: &str) -> Option<ServiceFacts> {
+    let mut lines = text.lines();
+    let mut program = None;
+    let mut environment = None;
+    while let Some(line) = lines.next() {
+        match line {
+            "\t<key>ProgramArguments</key>" => {
+                if lines.next()? != "\t<array>" {
+                    return None;
+                }
+                program = Some(element(lines.next()?, 2, "string")?);
+            }
+            "\t<key>EnvironmentVariables</key>" => {
+                if lines.next()? != "\t<dict>" {
+                    return None;
+                }
+                let mut variables = BTreeMap::new();
+                loop {
+                    let line = lines.next()?;
+                    if line == "\t</dict>" {
+                        break;
+                    }
+                    let name = element(line, 2, "key")?;
+                    let value = element(lines.next()?, 2, "string")?;
+                    variables.insert(name, value);
+                }
+                environment = Some(variables);
+            }
+            _ => {}
+        }
+    }
+    Some(ServiceFacts {
+        program: program?,
+        environment: environment.unwrap_or_default(),
+    })
+}
+
+/// How this adapter writes its definition and reads one back.
+const FORMAT: DefinitionFormat = DefinitionFormat { render, read_back };
+
 /// The properties at the top level of an answer of `launchctl print`: its
 /// `key = value` lines that are indented least, apart from the lines that open
 /// a block.
@@ -391,7 +461,8 @@ impl<R: CommandRunner, C: Clock> ServiceManager for LaunchdService<R, C> {
         let plan = self.plan_install(spec)?;
         service_run::install(
             self.file()?,
-            &render(spec),
+            spec,
+            &FORMAT,
             &plan,
             &self.runner,
             &self.clock,
@@ -409,7 +480,7 @@ impl<R: CommandRunner, C: Clock> ServiceManager for LaunchdService<R, C> {
             absent: PRINT_ABSENT,
             reader: PRINT_READER,
         };
-        service_run::status(self.file()?, &render(spec), &probe, &self.runner).await
+        service_run::status(self.file()?, spec, &FORMAT, &probe, &self.runner).await
     }
 }
 

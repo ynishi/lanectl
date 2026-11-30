@@ -287,6 +287,16 @@ pub struct SourcedSettings {
     entries: Vec<SettingEntry>,
 }
 
+/// The settings' own methods are those of the sourced settings, so a holder
+/// of one value reads both the settings and where each came from.
+impl std::ops::Deref for SourcedSettings {
+    type Target = Settings;
+
+    fn deref(&self) -> &Settings {
+        &self.settings
+    }
+}
+
 impl SourcedSettings {
     /// The settings.
     pub fn settings(&self) -> &Settings {

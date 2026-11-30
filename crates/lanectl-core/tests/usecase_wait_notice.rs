@@ -342,7 +342,7 @@ async fn a_slot_that_waiting_cannot_give_is_unservable_for_a_run_and_it_does_not
     };
     assert_eq!(reason, CancelReason::Unservable);
     assert_eq!(event_kinds(&h.store), ["queued", "cancelled"]);
-    assert!(h.app.status().await.unwrap().waiting.is_empty());
+    assert!(h.status().await.unwrap().waiting.is_empty());
 }
 
 #[tokio::test]

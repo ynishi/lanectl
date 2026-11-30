@@ -33,7 +33,7 @@ fn lane(name: &str) -> LaneName {
     LaneName::new(name).unwrap()
 }
 
-fn two_more_lanes() -> lanectl_core::app::Settings {
+fn two_more_lanes() -> lanectl_core::app::SourcedSettings {
     settings(|args: &mut PartialSettings| {
         for name in ["alpha", "beta"] {
             args.lanes.insert(
@@ -64,7 +64,7 @@ async fn it_shows_each_lane_with_its_leases_and_the_line_with_its_reasons() {
     let before = h.store.snapshot();
     let writes = h.store.writes();
 
-    let status = h.app.status().await.unwrap();
+    let status = h.status().await.unwrap();
 
     assert_eq!(status.lanes.len(), 1);
     assert_eq!(status.lanes[0].name, lane("local"));
@@ -95,7 +95,7 @@ async fn a_lease_about_to_be_reclaimed_is_shown_with_its_reason_and_the_slot_it_
     h.processes.set_absent(300);
     let before = h.store.snapshot();
 
-    let status = h.app.status().await.unwrap();
+    let status = h.status().await.unwrap();
 
     assert_eq!(status.expiring.len(), 1);
     assert_eq!(status.expiring[0].lease.id(), dead);
@@ -132,7 +132,7 @@ async fn the_lane_status_promises_a_waiting_job_is_the_lane_its_next_poll_takes(
     let driver = async {
         h.clock.until_sleeping().await;
         h.processes.set_absent(301);
-        let status = h.app.status().await.unwrap();
+        let status = h.status().await.unwrap();
         // Let the waiting run poll.
         h.clock.set_auto(true);
         status

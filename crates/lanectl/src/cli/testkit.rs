@@ -1,7 +1,10 @@
 //! Values for the unit tests of the command, made through the domain's public
 //! transitions so that no test builds a decision by hand.
 
-use lanectl::app::{DaemonStatus, GuardStatus, HealthStatus, LaneStatus, LoadStatus, StatusReport};
+use lanectl::app::{
+    DaemonStatus, GuardStatus, HealthStatus, LaneStatus, LoadStatus, SettingsFrom, StatusReport,
+    Why,
+};
 use lanectl::domain::cleanup::WorkspaceGroup;
 use lanectl::domain::guard::{
     ActiveMode, CommandSummary, Cwd, GuardMode, LeaseLoad, NoPlace, Origin, Place, Sighting,
@@ -144,6 +147,7 @@ pub fn status_holding(lease: ActiveLease) -> StatusReport {
         cleanings: Vec::new(),
         keeps: Vec::new(),
         daemon: DaemonStatus::NeverRan,
+        from: SettingsFrom::ThisCall(Why::NotRunning),
         guard: quiet_guard(),
         health: nothing_watched(),
     }
@@ -158,6 +162,7 @@ pub fn empty_status() -> StatusReport {
         cleanings: Vec::new(),
         keeps: Vec::new(),
         daemon: DaemonStatus::NeverRan,
+        from: SettingsFrom::ThisCall(Why::NotRunning),
         guard: quiet_guard(),
         health: nothing_watched(),
     }

@@ -37,6 +37,16 @@
 //!   DaemonBeat { holder, started_at, beat_at }
 //!        │
 //!        └─ state(observations) ──> Owner::assess(holder) ──> DaemonState { Running | NotRunning | Unknown }
+//!
+//!   DaemonRun { of: RunOf { holder, started_at }, version, program: ProgramSeen }
+//!        │         written with DaemonStarted, in the same write, beside what the settings
+//!        │         were built from (a value of `app`, not of this module); replaced at every start
+//!        ├─ belongs_to(beat) ──> whether this record was written by the daemon the beat names
+//!        └─ program: ProgramSeen { shown, mark: Read(text) | Missing | Unread }
+//!              ProgramMatch::of(recorded, mark now) ──> Same | Replaced | Gone | Unknown
+//!              Caller::of(recorded, here)           ──> SameFile | Another | Unknown
+//!                    (here: Named(program) | Unnamed)
+//!   Withheld { NotOwner | CouldNotTighten }   why a daemon did not record what its settings were built from
 //! ```
 //!
 //! # Invariants
@@ -44,6 +54,18 @@
 //! - A [`DaemonBeat`] always names a process: it is made from a
 //!   [`ProcessIdentity`], so whether the daemon is running is asked of the same
 //!   evidence as whether a lease holder is alive.
+//! - A [`DaemonRun`] holds the daemon's program and version and which daemon
+//!   wrote it, and nothing about its settings: what they were built from is a
+//!   value of `app`, kept beside it. [`DaemonRun::belongs_to`] is the one
+//!   place that says whether a stored record is the running daemon's (a daemon
+//!   of an older lanectl writes a beat and no record, so the record of the
+//!   daemon before it can stand beside a newer beat).
+//! - A [`Mark`] says only whether two files are the same or not: how it is made
+//!   (size and time, or anything else) is the adapter's, and this module
+//!   compares. A file that is not there ([`Mark::Missing`]) and a file that
+//!   could not be read ([`Mark::Unread`]) are different marks.
+//!   [`ProgramMatch::of`] and [`Caller::of`] are the one place each of the two
+//!   questions about a program is decided.
 //! - [`DaemonBeat::state`] has no liveness rule of its own. It calls
 //!   [`Owner::assess`] on the holder and renames the answer, so a process that
 //!   could not be read is [`DaemonState::Unknown`] here exactly as it is
@@ -529,6 +551,142 @@ impl DaemonBeat {
     }
 }
 
+/// What a file looked like when it was looked at, as an adapter makes it. Two
+/// marks are equal when the adapter takes the files to be the same.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mark {
+    /// The file was read; this is what it looked like.
+    Read(String),
+    /// There was no such file.
+    Missing,
+    /// The file could not be looked at (the reason is the adapter's to log).
+    Unread,
+}
+
+/// The program a daemon runs as: the path it is shown by, and what the file
+/// looked like when the daemon started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProgramSeen {
+    /// The path of the executable, as text.
+    pub shown: String,
+    /// What the file looked like.
+    pub mark: Mark,
+}
+
+/// Whether the program a daemon started as is the file there is now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProgramMatch {
+    /// The file looks as it did when the daemon started.
+    Same,
+    /// The file looks different: it was replaced after the daemon started, and
+    /// the daemon still runs the old program.
+    Replaced,
+    /// There is no file there now: the daemon runs a program that is gone.
+    Gone,
+    /// Nothing can be said: one of the two could not be looked at, or the file
+    /// was not there when the daemon started.
+    Unknown,
+}
+
+impl ProgramMatch {
+    /// Compares what the daemon recorded of its program with the `now` mark of
+    /// the same path. A file that was missing at the start, or either mark that
+    /// could not be read, is [`ProgramMatch::Unknown`]; the file missing now is
+    /// [`ProgramMatch::Gone`].
+    pub fn of(recorded: &ProgramSeen, now: &Mark) -> Self {
+        match (&recorded.mark, now) {
+            (Mark::Unread | Mark::Missing, _) | (_, Mark::Unread) => Self::Unknown,
+            (Mark::Read(_), Mark::Missing) => Self::Gone,
+            (Mark::Read(then), Mark::Read(now)) if then == now => Self::Same,
+            (Mark::Read(_), Mark::Read(_)) => Self::Replaced,
+        }
+    }
+}
+
+/// Whether the lanectl that asks is the same file as the daemon's program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Caller {
+    /// It is run from the path the daemon was started from.
+    SameFile,
+    /// It is run from another path.
+    Another,
+    /// The program that asks could not be named, so nothing can be said.
+    Unknown,
+}
+
+/// The program that asks, as far as it could be named.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Here {
+    /// The program that asks, by its path and what the file looks like.
+    Named(ProgramSeen),
+    /// It could not be named.
+    Unnamed,
+}
+
+impl Caller {
+    /// Compares the program the daemon recorded with `here`, the program that
+    /// asks, by the path each is shown by. A program that could not be named is
+    /// [`Caller::Unknown`], never [`Caller::Another`].
+    pub fn of(recorded: &ProgramSeen, here: &Here) -> Self {
+        match here {
+            Here::Unnamed => Self::Unknown,
+            Here::Named(here) if recorded.shown == here.shown => Self::SameFile,
+            Here::Named(_) => Self::Another,
+        }
+    }
+}
+
+/// Why a daemon did not record what its settings were built from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Withheld {
+    /// The state directory or the store belongs to another user.
+    NotOwner,
+    /// The state directory or the store could be read by others, and could not
+    /// be made private.
+    CouldNotTighten,
+}
+
+/// Which daemon a [`DaemonRun`] was written by: the same two values the beat
+/// of that daemon starts with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunOf {
+    /// The daemon's name and process.
+    pub holder: Owner,
+    /// When it started.
+    pub started_at: Timestamp,
+}
+
+/// What a daemon recorded about itself when it started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DaemonRun {
+    /// The daemon that wrote it.
+    pub of: RunOf,
+    /// The version of the program.
+    pub version: String,
+    /// The program, and what it looked like.
+    pub program: ProgramSeen,
+}
+
+impl DaemonRun {
+    /// The record of the daemon whose beat is `beat`.
+    pub fn of_beat(beat: &DaemonBeat, version: String, program: ProgramSeen) -> Self {
+        Self {
+            of: RunOf {
+                holder: beat.holder().clone(),
+                started_at: beat.started_at(),
+            },
+            version,
+            program,
+        }
+    }
+
+    /// Whether the daemon that `beat` names is the one that wrote this record
+    /// (the same holder, the same start).
+    pub fn belongs_to(&self, beat: &DaemonBeat) -> bool {
+        self.of.holder == *beat.holder() && self.of.started_at == beat.started_at()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -748,6 +906,120 @@ mod tests {
             DaemonState::Unknown
         );
         assert_eq!(beat().state(&HashMap::new()), DaemonState::Unknown);
+    }
+
+    fn seen_program(mark: Mark) -> ProgramSeen {
+        ProgramSeen {
+            shown: "/abs/path/bin/lanectl".to_owned(),
+            mark,
+        }
+    }
+
+    fn run_of(beat: &DaemonBeat) -> DaemonRun {
+        DaemonRun::of_beat(
+            beat,
+            "0.1.0".to_owned(),
+            seen_program(Mark::Read("1:2".to_owned())),
+        )
+    }
+
+    #[test]
+    fn a_record_belongs_to_the_beat_of_the_daemon_that_wrote_it() {
+        assert!(run_of(&beat()).belongs_to(&beat()));
+        assert!(run_of(&beat()).belongs_to(&beat().round(at(160))));
+    }
+
+    #[test]
+    fn a_record_does_not_belong_to_the_beat_of_another_process() {
+        let other = DaemonBeat::start(name("lanectl-daemon"), pid(8, 10), at(100));
+        assert!(!run_of(&beat()).belongs_to(&other));
+    }
+
+    #[test]
+    fn a_record_does_not_belong_to_the_beat_of_another_start() {
+        let later = DaemonBeat::start(name("lanectl-daemon"), pid(7, 10), at(200));
+        assert!(!run_of(&beat()).belongs_to(&later));
+    }
+
+    #[test]
+    fn a_program_whose_file_looks_the_same_is_the_same() {
+        let recorded = seen_program(Mark::Read("1:2".to_owned()));
+        assert_eq!(
+            ProgramMatch::of(&recorded, &Mark::Read("1:2".to_owned())),
+            ProgramMatch::Same
+        );
+    }
+
+    #[test]
+    fn a_program_whose_file_looks_different_was_replaced() {
+        let recorded = seen_program(Mark::Read("1:2".to_owned()));
+        assert_eq!(
+            ProgramMatch::of(&recorded, &Mark::Read("1:3".to_owned())),
+            ProgramMatch::Replaced
+        );
+    }
+
+    #[test]
+    fn a_program_whose_file_is_not_there_now_is_gone() {
+        let recorded = seen_program(Mark::Read("1:2".to_owned()));
+        assert_eq!(
+            ProgramMatch::of(&recorded, &Mark::Missing),
+            ProgramMatch::Gone
+        );
+    }
+
+    #[test]
+    fn a_program_is_unknown_when_either_mark_could_not_be_read() {
+        let read = seen_program(Mark::Read("1:2".to_owned()));
+        let unread = seen_program(Mark::Unread);
+        assert_eq!(
+            ProgramMatch::of(&read, &Mark::Unread),
+            ProgramMatch::Unknown
+        );
+        assert_eq!(
+            ProgramMatch::of(&unread, &Mark::Read("1:2".to_owned())),
+            ProgramMatch::Unknown
+        );
+        assert_eq!(
+            ProgramMatch::of(&unread, &Mark::Missing),
+            ProgramMatch::Unknown
+        );
+    }
+
+    #[test]
+    fn a_program_that_was_missing_at_the_start_is_unknown_and_not_gone() {
+        let missing = seen_program(Mark::Missing);
+        assert_eq!(
+            ProgramMatch::of(&missing, &Mark::Missing),
+            ProgramMatch::Unknown
+        );
+        assert_eq!(
+            ProgramMatch::of(&missing, &Mark::Read("1:2".to_owned())),
+            ProgramMatch::Unknown
+        );
+    }
+
+    #[test]
+    fn the_caller_is_the_same_file_when_it_is_shown_by_the_same_path() {
+        let recorded = seen_program(Mark::Read("1:2".to_owned()));
+        let here = seen_program(Mark::Read("9:9".to_owned()));
+        assert_eq!(Caller::of(&recorded, &Here::Named(here)), Caller::SameFile);
+    }
+
+    #[test]
+    fn a_caller_that_could_not_be_named_is_unknown_and_not_another() {
+        let recorded = seen_program(Mark::Read("1:2".to_owned()));
+        assert_eq!(Caller::of(&recorded, &Here::Unnamed), Caller::Unknown);
+    }
+
+    #[test]
+    fn the_caller_is_another_when_it_is_shown_by_another_path() {
+        let recorded = seen_program(Mark::Read("1:2".to_owned()));
+        let here = ProgramSeen {
+            shown: "/abs/path/other/lanectl".to_owned(),
+            mark: Mark::Read("1:2".to_owned()),
+        };
+        assert_eq!(Caller::of(&recorded, &Here::Named(here)), Caller::Another);
     }
 
     #[test]

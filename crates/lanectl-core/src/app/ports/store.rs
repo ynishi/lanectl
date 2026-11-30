@@ -17,7 +17,9 @@
 //! how a state is composed, are the domain's decisions.
 //!
 //! The daemon's life is kept beside the jobs: watch events (appended, never
-//! changed) and one beat, the record of the daemon that last started. What the
+//! changed), one beat, the record of the daemon that last started, and one
+//! run, what that daemon started with (the program, and what its settings were
+//! built from), written in the same write as the start. What the
 //! guard follows is kept there too: the sightings of builds outside a lease,
 //! live and ended, and how many builds were seen below each lease. What the
 //! health check follows is kept there too: one record per watched resource, of
@@ -67,6 +69,7 @@ use std::future::Future;
 use thiserror::Error;
 
 use super::SourceError;
+use crate::app::RunRecord;
 use crate::domain::cleanup::{DeclaredKeep, WorkspaceUse};
 use crate::domain::event::Event;
 use crate::domain::guard::{LeaseLoad, Sighting};
@@ -244,6 +247,25 @@ pub trait StoreTx {
     ///
     /// A [`StoreError`] when the read fails.
     fn daemon_beat(&self) -> Result<Option<DaemonBeat>, StoreError>;
+
+    /// Stores `run` as the one record of what the daemon started with,
+    /// replacing the one that was there.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the write fails.
+    fn put_daemon_run(&mut self, run: &RunRecord) -> Result<(), StoreError>;
+
+    /// What the daemon that last started recorded of itself, or `None` when no
+    /// daemon of this version ever did. It may be the record of an earlier
+    /// daemon than the one the beat names:
+    /// [`DaemonRun::belongs_to`](crate::domain::watch::DaemonRun::belongs_to)
+    /// says.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the read fails.
+    fn daemon_run(&self) -> Result<Option<RunRecord>, StoreError>;
 
     /// The distinct workspaces of every job ever recorded, in no set order.
     /// These are the workspaces lanectl knows, from which the guard picks the

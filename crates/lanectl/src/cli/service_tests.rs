@@ -1,13 +1,15 @@
 //! `service install | uninstall | status`: the arguments, the help, what is
 //! printed in text and in JSON, and the exit codes.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use clap::CommandFactory as _;
 use clap::Parser as _;
 use lanectl::app::ports::{
-    Absent, Before, Definition, FailureNote, Installed, Invocation, ProgramExit, ServiceError,
-    ServicePlan, ServiceRun, ServiceState, ServiceStep, StateReader, UninstallPlan, Uninstalled,
+    Absent, Before, Definition, Differs, FailureNote, Installed, Invocation, PathNow, ProgramExit,
+    ServiceError, ServiceFacts, ServicePlan, ServiceRun, ServiceState, ServiceStep, StateReader,
+    UninstallPlan, Uninstalled,
 };
 use lanectl::app::{InstallReport, UninstallReport};
 use lanectl::domain::time::Span;
@@ -98,7 +100,19 @@ fn state(run: ServiceRun, definition: Definition) -> CliOutcome {
         file: PathBuf::from("/agents/job.plist"),
         run,
         definition,
+        installed: None,
     })
+}
+
+/// A definition that differs, with no way of differing said: the text and the
+/// JSON of that are the ones from before the way was said.
+fn differs() -> Definition {
+    Definition::Differs { what: Vec::new() }
+}
+
+/// A definition that was replaced and differed, with no way of differing said.
+fn different() -> Before {
+    Before::Different { what: Vec::new() }
 }
 
 #[test]
@@ -193,12 +207,20 @@ fn an_install_says_whether_it_replaced_a_definition() {
         "installed /agents/job.plist\n"
     );
     assert_eq!(
-        stdout_text(&installed(Before::Different)),
+        stdout_text(&installed(different())),
         "reinstalled /agents/job.plist (replaced a different definition)\n"
     );
     assert_eq!(
-        stdout_text(&installed(Before::Same)),
+        stdout_text(&installed(Before::Same {
+            path: PathNow::Same
+        })),
         "reinstalled /agents/job.plist (the definition was the same)\n"
+    );
+    assert_eq!(
+        stdout_text(&installed(Before::Same {
+            path: PathNow::Differs
+        })),
+        "reinstalled /agents/job.plist (the definition was the same apart from PATH, which is now the one of this shell)\n"
     );
 }
 
@@ -289,7 +311,7 @@ fn status_says_what_runs_where_and_whether_the_definition_is_current() {
             "service: not running\nfile: /agents/job.plist\ndefinition: current\n",
         ),
         (
-            state(ServiceRun::Running { pid: 5 }, Definition::Differs),
+            state(ServiceRun::Running { pid: 5 }, differs()),
             "service: running (pid 5)\nfile: /agents/job.plist\ndefinition: differs from what this lanectl would write now; run `lanectl service install` again\n",
         ),
     ];
@@ -320,7 +342,7 @@ fn status_says_what_runs_where_and_whether_the_definition_is_current() {
             exit: ProgramExit::Signal(9),
             stderr: String::new(),
         },
-        Definition::Differs,
+        differs(),
     ));
     assert!(
         silent.starts_with(
@@ -333,10 +355,138 @@ fn status_says_what_runs_where_and_whether_the_definition_is_current() {
     assert!(none.contains("lanectl service install"), "{none}");
 }
 
+fn program_differs() -> Differs {
+    Differs::Program {
+        installed: "/old/lanectl".to_owned(),
+        now: "/new/lanectl".to_owned(),
+    }
+}
+
+fn state_dir_differs() -> Differs {
+    Differs::Environment {
+        name: "LANECTL_STATE_DIR".to_owned(),
+        installed: Some("/state/a".to_owned()),
+        now: Some("/state/b".to_owned()),
+    }
+}
+
+fn variable_not_set_before() -> Differs {
+    Differs::Environment {
+        name: "LANECTL_CONFIG".to_owned(),
+        installed: None,
+        now: Some("/abs/path/config.toml".to_owned()),
+    }
+}
+
+#[test]
+fn an_install_says_how_the_definition_it_replaced_differed() {
+    let what = vec![
+        program_differs(),
+        state_dir_differs(),
+        variable_not_set_before(),
+        Differs::Other,
+    ];
+    assert_eq!(
+        stdout_text(&installed(Before::Different { what })),
+        "reinstalled /agents/job.plist (replaced a different definition)\n\
+         \x20 program: /old/lanectl -> /new/lanectl\n\
+         \x20 LANECTL_STATE_DIR: /state/a -> /state/b\n\
+         \x20 LANECTL_CONFIG: (not set) -> /abs/path/config.toml\n\
+         \x20 something else in the file differs (not the program or a variable), or it could not be read back\n"
+    );
+}
+
+#[test]
+fn status_says_how_the_definition_differs_under_its_line() {
+    let outcome = state(
+        ServiceRun::Running { pid: 5 },
+        Definition::Differs {
+            what: vec![state_dir_differs()],
+        },
+    );
+    assert_eq!(
+        stdout_text(&outcome),
+        "service: running (pid 5)\nfile: /agents/job.plist\n\
+         definition: differs from what this lanectl would write now; run `lanectl service install` again\n\
+         \x20 LANECTL_STATE_DIR: /state/a -> /state/b\n"
+    );
+}
+
+#[test]
+fn the_json_says_how_a_definition_differs_and_gives_the_path_it_was_installed_with() {
+    assert_eq!(
+        json_of(&installed(Before::Different {
+            what: vec![program_differs(), Differs::Other]
+        })),
+        json!({"outcome": "service_installed", "file": "/agents/job.plist",
+        "before": "different",
+        "differs": [
+            {"kind": "program", "installed": "/old/lanectl", "now": "/new/lanectl"},
+            {"kind": "other"}
+        ]})
+    );
+    assert_eq!(
+        json_of(&installed(Before::Same {
+            path: PathNow::Same
+        })),
+        json!({"outcome": "service_installed", "file": "/agents/job.plist", "before": "same"}),
+        "nothing differed, so there is no list"
+    );
+    assert_eq!(
+        json_of(&installed(Before::Same {
+            path: PathNow::Differs
+        })),
+        json!({"outcome": "service_installed", "file": "/agents/job.plist", "before": "same",
+               "changed": "path"}),
+        "the PATH was written again"
+    );
+    let outcome = CliOutcome::ServiceStatus(ServiceState::Installed {
+        file: PathBuf::from("/agents/job.plist"),
+        run: ServiceRun::Running { pid: 9 },
+        definition: Definition::Differs {
+            what: vec![state_dir_differs(), variable_not_set_before()],
+        },
+        installed: Some(ServiceFacts {
+            program: "/old/lanectl".to_owned(),
+            environment: BTreeMap::from([("PATH".to_owned(), "/shell/a:/bin".to_owned())]),
+        }),
+    });
+    assert_eq!(
+        json_of(&outcome),
+        json!({"outcome": "service_status", "state": "installed", "file": "/agents/job.plist",
+               "run": {"state": "running", "pid": 9}, "definition": "differs",
+               "differs": [
+                   {"kind": "environment", "name": "LANECTL_STATE_DIR",
+                    "installed": "/state/a", "now": "/state/b"},
+                   {"kind": "environment", "name": "LANECTL_CONFIG",
+                    "installed": null, "now": "/abs/path/config.toml"}
+               ],
+               "installed_path": "/shell/a:/bin"})
+    );
+}
+
+#[test]
+fn the_path_is_given_in_json_and_never_in_the_text() {
+    let outcome = CliOutcome::ServiceStatus(ServiceState::Installed {
+        file: PathBuf::from("/agents/job.plist"),
+        run: ServiceRun::Running { pid: 9 },
+        definition: Definition::Current,
+        installed: Some(ServiceFacts {
+            program: "/old/lanectl".to_owned(),
+            environment: BTreeMap::from([("PATH".to_owned(), "/shell/a:/bin".to_owned())]),
+        }),
+    });
+    assert_eq!(
+        stdout_text(&outcome),
+        "service: running (pid 9)\nfile: /agents/job.plist\ndefinition: current\n"
+    );
+    assert_eq!(json_of(&outcome)["installed_path"], "/shell/a:/bin");
+}
+
 #[test]
 fn the_json_of_an_install_is_the_result_or_the_plan() {
     assert_eq!(
-        json_of(&installed(Before::Different)),
+        json_of(&installed(different())),
         json!({"outcome": "service_installed", "file": "/agents/job.plist", "before": "different"})
     );
     let printed = json_of(&CliOutcome::ServiceInstall(InstallReport::Planned(plan())));
@@ -398,7 +548,7 @@ fn the_json_of_status_has_the_outcome_first_and_a_state_for_every_answer() {
             ServiceRun::NotRunning {
                 last_exit: Some(ProgramExit::Code(78))
             },
-            Definition::Differs
+            differs()
         )),
         json!({"outcome": "service_status", "state": "installed", "file": "/agents/job.plist",
                "run": {"state": "not_running", "last_exit": {"kind": "code", "code": 78}},
@@ -455,10 +605,7 @@ fn nothing_the_service_commands_do_is_explained_on_stderr_and_every_result_exits
         CliOutcome::ServiceUninstall(UninstallReport::Planned(UninstallPlan::NotInstalled)),
         CliOutcome::ServiceUninstall(UninstallReport::Uninstalled(Uninstalled::NotInstalled)),
         CliOutcome::ServiceStatus(ServiceState::NotInstalled),
-        state(
-            ServiceRun::NotRunning { last_exit: None },
-            Definition::Differs,
-        ),
+        state(ServiceRun::NotRunning { last_exit: None }, differs()),
         state(ServiceRun::Unknown, Definition::Current),
         state(
             ServiceRun::ManagerFailed {

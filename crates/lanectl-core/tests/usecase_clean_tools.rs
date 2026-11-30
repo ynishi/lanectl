@@ -774,7 +774,7 @@ async fn a_stop_of_the_daemon_cancels_the_cleaning_and_the_tool_ends_and_nothing
         h.signals.push(Signal::Terminate);
     };
 
-    let (end, ()) = tokio::join!(h.app.daemon(), driver);
+    let (end, ()) = tokio::join!(h.daemon(), driver);
 
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
     assert_eq!(

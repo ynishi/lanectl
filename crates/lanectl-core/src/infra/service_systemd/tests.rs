@@ -8,7 +8,7 @@ use std::ffi::OsString;
 use std::fs;
 
 use super::*;
-use crate::app::ports::{Before, Definition};
+use crate::app::ports::{Before, Definition, Differs, PathNow, Registered};
 use crate::infra::service_run::fake::FakeCommands;
 
 fn spec_at(state: &Path, program: &str, extra: &[(&str, &str)]) -> ServiceSpec {
@@ -327,8 +327,21 @@ async fn installing_again_replaces_the_unit_and_restarts_the_service() {
     let moved = spec_in(root.path(), "/opt/lanectl/bin/lanectl");
     let different = service.install(&moved).await.unwrap();
 
-    assert_eq!(same.before, Before::Same);
-    assert_eq!(different.before, Before::Different);
+    assert_eq!(
+        same.before,
+        Before::Same {
+            path: PathNow::Same
+        }
+    );
+    assert_eq!(
+        different.before,
+        Before::Different {
+            what: vec![Differs::Program {
+                installed: "/usr/local/bin/lanectl".to_owned(),
+                now: "/opt/lanectl/bin/lanectl".to_owned(),
+            }]
+        }
+    );
     assert_eq!(
         tokio::fs::read_to_string(unit(root.path())).await.unwrap(),
         render(&moved)
@@ -515,12 +528,13 @@ async fn status_says_whether_the_service_runs_and_whether_the_unit_is_current() 
             file: unit(root.path()),
             run: ServiceRun::Running { pid: 777 },
             definition: Definition::Current,
+            installed: read_back(&render(&spec)),
         }
     );
     assert!(matches!(
         upgraded,
         ServiceState::Installed {
-            definition: Definition::Differs,
+            definition: Definition::Differs { .. },
             ..
         }
     ));
@@ -566,6 +580,7 @@ async fn a_systemctl_that_fails_is_its_own_answer_garbage_is_unknown_and_one_tha
                 stderr: "Failed to connect to bus: No medium found\n".to_owned(),
             },
             definition: Definition::Current,
+            installed: read_back(&render(&spec)),
         }
     );
     commands.answer(
@@ -731,4 +746,103 @@ fn the_directory_follows_xdg_config_home_and_then_the_home() {
     );
     assert_eq!(user_unit_dir(&env(&[("HOME", "relative")])), None);
     assert_eq!(user_unit_dir(&env(&[])), None);
+}
+
+/// The facts of a spec, as `read_back` of its rendering gives them back.
+fn facts_of(spec: &ServiceSpec) -> ServiceFacts {
+    ServiceFacts {
+        program: spec.program().to_owned(),
+        environment: spec.environment().clone(),
+    }
+}
+
+#[test]
+fn a_rendered_unit_reads_back_as_the_facts_of_its_spec() {
+    for spec in [
+        spec(),
+        spec_with(
+            "/opt/my app/$lanectl%",
+            &[("LANECTL_CONFIG", "/etc/\"q\" $x %y\\z.toml")],
+        ),
+        spec_with("/bin/lanectl", &[("EMPTY", ""), ("WITH_EQUALS", "a=b c")]),
+    ] {
+        assert_eq!(read_back(&render(&spec)), Some(facts_of(&spec)));
+    }
+}
+
+#[test]
+fn a_unit_that_only_differs_in_its_path_is_the_same() {
+    let installed = render(&spec_with(
+        "/usr/local/bin/lanectl",
+        &[("PATH", "/shell/a:/bin")],
+    ));
+    let now = spec_with("/usr/local/bin/lanectl", &[("PATH", "/shell/b:/usr/bin")]);
+    assert_eq!(
+        Registered::compare(Some(&installed), &now, &FORMAT),
+        Registered::Same {
+            path: PathNow::Differs
+        }
+    );
+}
+
+#[test]
+fn a_unit_of_another_state_directory_differs_in_that_variable() {
+    let installed = render(&spec_at(
+        Path::new("/state/a"),
+        "/usr/local/bin/lanectl",
+        &[],
+    ));
+    let now = spec_at(Path::new("/state/b"), "/usr/local/bin/lanectl", &[]);
+    let Registered::Different { what } = Registered::compare(Some(&installed), &now, &FORMAT)
+    else {
+        panic!("the state directory differs");
+    };
+    assert!(
+        what.contains(&Differs::Environment {
+            name: "LANECTL_STATE_DIR".to_owned(),
+            installed: Some("/state/a".to_owned()),
+            now: Some("/state/b".to_owned()),
+        }),
+        "{what:?}"
+    );
+}
+
+#[test]
+fn a_unit_of_another_program_differs_in_the_program() {
+    let installed = render(&spec_with("/old/lanectl", &[]));
+    let now = spec_with("/new/lanectl", &[]);
+    assert_eq!(
+        Registered::compare(Some(&installed), &now, &FORMAT),
+        Registered::Different {
+            what: vec![Differs::Program {
+                installed: "/old/lanectl".to_owned(),
+                now: "/new/lanectl".to_owned(),
+            }]
+        }
+    );
+}
+
+#[test]
+fn a_unit_that_differs_only_in_its_template_differs_in_something_else() {
+    let installed = render(&spec()).replace("Restart=on-failure", "Restart=always");
+    assert_eq!(
+        Registered::compare(Some(&installed), &spec(), &FORMAT),
+        Registered::Different {
+            what: vec![Differs::Other]
+        }
+    );
+}
+
+#[test]
+fn a_text_that_cannot_be_read_back_differs_in_something_else() {
+    for text in ["", "[Service]\nRestart=always\n", "ExecStart=\"unclosed\n"] {
+        assert_eq!(read_back(text), None, "{text:?}");
+        assert_eq!(
+            Registered::compare(Some(text), &spec(), &FORMAT),
+            Registered::Different {
+                what: vec![Differs::Other]
+            },
+            "{text:?}"
+        );
+    }
 }

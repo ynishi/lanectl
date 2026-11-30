@@ -177,7 +177,7 @@ async fn an_acquire_that_does_not_wait_and_finds_no_slot_leaves_queued_and_cance
         event_kinds(&h.store),
         ["queued", "granted", "queued", "cancelled"]
     );
-    assert!(h.app.status().await.unwrap().waiting.is_empty());
+    assert!(h.status().await.unwrap().waiting.is_empty());
 }
 
 #[tokio::test]

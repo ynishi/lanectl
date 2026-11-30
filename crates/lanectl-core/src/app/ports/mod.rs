@@ -11,6 +11,7 @@
 //!            ──> IdSource             fresh job and lease ids
 //!            ──> ProcessTable         who is alive, what runs, where (outside any transaction)
 //!            ──> ProcessStopper       asks one process to stop (outside any transaction; the mode enforce)
+//!            ──> ProgramFiles         what an executable looks like, and which one this process runs (an argument of `status`, not a part of the `App`)
 //!            ──> Probe                disk, memory and swap readings (outside any transaction)
 //!            ──> Runner / RunningChild   the command a `run` starts
 //!            ──> Signals              signals lanectl receives
@@ -57,6 +58,7 @@ mod notices;
 mod output_clock;
 mod probe;
 mod process;
+mod program;
 mod runner;
 mod service;
 mod signals;
@@ -75,13 +77,14 @@ pub use notices::{Silent, WaitNote, WaitNotices};
 pub use output_clock::OutputClockReader;
 pub use probe::{Probe, ProbeError};
 pub use process::{IdentifyError, ListError, ProcessTable};
+pub use program::{ProgramError, ProgramFiles};
 pub use runner::{Runner, RunnerError, RunningChild};
 pub use service::{
-    Absent, Before, CONFIG_HOME_VARIABLE, DAEMON_ARGUMENT, Definition, FailureNote, FileAction,
-    Installed, Invocation, LOG_FILE, Next, Presence, ProgramExit, Registered,
-    SETTINGS_FILE_VARIABLE, STATE_DIR_VARIABLE, ServiceError, ServiceManager, ServicePlan,
-    ServiceRun, ServiceSpec, ServiceState, ServiceStep, SpecError, StateReader, UninstallPlan,
-    Uninstalled,
+    Absent, Before, CONFIG_HOME_VARIABLE, DAEMON_ARGUMENT, Definition, DefinitionFormat, Differs,
+    FailureNote, FileAction, Installed, Invocation, LOG_FILE, Next, PathNow, Presence, ProgramExit,
+    Registered, SETTINGS_FILE_VARIABLE, STATE_DIR_VARIABLE, ServiceError, ServiceFacts,
+    ServiceManager, ServicePlan, ServiceRun, ServiceSpec, ServiceState, ServiceStep, SpecError,
+    StateReader, UninstallPlan, Uninstalled,
 };
 pub use signals::Signals;
 pub use stopper::{ProcessStopper, StopError};

@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "73b6064a7b343ce126651db2dca755daeefeba72",
+      "hash": "sha256:fd4866ce7f9e5ec19a7df942b4de071ce7eb38fb49f1bcaf2b78ca76fc7fd9a6",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/guard/sighting/tests.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "4fa1b486118551f8483ec732dc9307abbba73b38",
+      "hash": "sha256:a9c0152b91839c5179d343e1e82fa69a2de9d9bfad64de81538d11c4f96f07f8",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/stopper_nix.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "510a5e7d911aa847d9f70a624d84b1e65500c582",
+      "hash": "sha256:e998ce4f957160fbc12383566f3d2f9c4d3b59d0ea2053a02a0c964663bfa44c",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_guard_enforce.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "177587ea286347ea4e0b6bf8d855cc87f3b993a6",
+      "hash": "sha256:25d96f577bca61ffd176c5c57395aa4f59c6c3bfe5cbe00ba30dfc225108462d",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_guard_enforce.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796002262059,
+  "expires": null,
+  "frame": [
+    {
+      "address": "57a437dd5c96eb5a45e7654ac66198656772b343",
+      "hash": "sha256:dc3b34c90a0d62819bf402c20b58931c77d08e7f42a1a8380388a188008b3438",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "8"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a2203f-20ff-7225-8574-e30e5dd5ffaa"
+    }
+  ],
+  "id": "01a22a13-acba-7290-8419-58fc6bff2e12",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved again on 2026-11-30 after the change was checked: its test files call the daemon and status through the harness, which now supplies their arguments, and build settings of the type with origins; six comparisons of the daemon's state in usecase_daemon.rs compare the state's name and beat. What the tests assert is unchanged.",
+  "revision": "5003814a5a2df7136490498c26c65bece206bd90",
+  "seen": "sha256:b46651bb07a13580c7901826cf374e935de4739d22c788dcbdb8e1f754b07232",
+  "seen_address": "edeb3ede078899fb56ff1594cbe413ce21186b24",
+  "subject": "01a2203f-20ff-7225-8574-e3138f681ca3",
+  "v": 1,
+  "verb": "approve"
+}

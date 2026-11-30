@@ -1,12 +1,65 @@
 //! The steps of a plan, carried out in a temporary directory with a runner
 //! that runs nothing.
 
+use std::collections::BTreeMap;
+
 use super::fake::{FakeClock, FakeCommands};
 use super::*;
-use crate::app::ports::{Before, Definition, FailureNote};
+use crate::app::ports::{Before, Definition, Differs, FailureNote, PathNow, ServiceFacts};
 
 /// The exits that mean "it was not there" for the steps of these tests.
 const NOT_THERE: &[Absent] = &[Absent::code(113), Absent::code_saying(3, "No such process")];
+
+/// The program of the spec of these tests.
+const PROGRAM: &str = "/abs/path/bin/lanectl";
+
+fn spec() -> ServiceSpec {
+    ServiceSpec::new(
+        Path::new(PROGRAM),
+        Path::new("/abs/path/state"),
+        &BTreeMap::new(),
+    )
+    .unwrap()
+}
+
+/// A text that reads back as the program of the spec and no variable, whatever
+/// it says.
+fn read_back(_: &str) -> Option<ServiceFacts> {
+    Some(ServiceFacts {
+        program: PROGRAM.to_owned(),
+        environment: BTreeMap::new(),
+    })
+}
+
+fn render_text(_: &ServiceSpec) -> String {
+    "text".to_owned()
+}
+
+fn render_other(_: &ServiceSpec) -> String {
+    "other".to_owned()
+}
+
+fn render_newer(_: &ServiceSpec) -> String {
+    "newer".to_owned()
+}
+
+/// A format that writes "text".
+const TEXT: DefinitionFormat = DefinitionFormat {
+    render: render_text,
+    read_back,
+};
+
+/// A format that writes "other".
+const OTHER: DefinitionFormat = DefinitionFormat {
+    render: render_other,
+    read_back,
+};
+
+/// A format that writes "newer".
+const NEWER: DefinitionFormat = DefinitionFormat {
+    render: render_newer,
+    read_back,
+};
 
 fn run_step(command: &str, absent: &'static [Absent]) -> ServiceStep {
     ServiceStep::run(Invocation::new(command, ["arg"]), absent, None)
@@ -325,7 +378,8 @@ async fn an_install_says_what_the_file_held_by_the_one_comparison_and_then_carri
 
     let first = install(
         file.clone(),
-        "text",
+        &spec(),
+        &TEXT,
         &plan,
         &commands,
         &FakeClock::default(),
@@ -335,7 +389,8 @@ async fn an_install_says_what_the_file_held_by_the_one_comparison_and_then_carri
     tokio::fs::write(&file, "text").await.unwrap();
     let same = install(
         file.clone(),
-        "text",
+        &spec(),
+        &TEXT,
         &plan,
         &commands,
         &FakeClock::default(),
@@ -344,7 +399,8 @@ async fn an_install_says_what_the_file_held_by_the_one_comparison_and_then_carri
     .unwrap();
     let different = install(
         file.clone(),
-        "other",
+        &spec(),
+        &OTHER,
         &plan,
         &commands,
         &FakeClock::default(),
@@ -353,8 +409,18 @@ async fn an_install_says_what_the_file_held_by_the_one_comparison_and_then_carri
     .unwrap();
 
     assert_eq!(first.before, Before::Nothing);
-    assert_eq!(same.before, Before::Same);
-    assert_eq!(different.before, Before::Different);
+    assert_eq!(
+        same.before,
+        Before::Same {
+            path: PathNow::Same
+        }
+    );
+    assert_eq!(
+        different.before,
+        Before::Different {
+            what: vec![Differs::Other]
+        }
+    );
     assert_eq!(commands.calls().len(), 3);
 }
 
@@ -432,17 +498,17 @@ async fn status_reads_the_definition_first_and_asks_the_manager_only_when_there_
     let commands = FakeCommands::default();
     commands.answer("manager print", ProgramExit::Code(0), "up\n", "");
 
-    let none = status(file.clone(), "text", &probe(&[]), &commands)
+    let none = status(file.clone(), &spec(), &TEXT, &probe(&[]), &commands)
         .await
         .unwrap();
     assert_eq!(none, ServiceState::NotInstalled);
     assert!(commands.calls().is_empty());
 
     tokio::fs::write(&file, "text").await.unwrap();
-    let current = status(file.clone(), "text", &probe(&[]), &commands)
+    let current = status(file.clone(), &spec(), &TEXT, &probe(&[]), &commands)
         .await
         .unwrap();
-    let differs = status(file.clone(), "newer", &probe(&[]), &commands)
+    let differs = status(file.clone(), &spec(), &NEWER, &probe(&[]), &commands)
         .await
         .unwrap();
 
@@ -451,13 +517,14 @@ async fn status_reads_the_definition_first_and_asks_the_manager_only_when_there_
         ServiceState::Installed {
             file: file.clone(),
             run: ServiceRun::Running { pid: 7 },
-            definition: Definition::Current
+            definition: Definition::Current,
+            installed: read_back("text"),
         }
     );
     assert!(matches!(
         differs,
         ServiceState::Installed {
-            definition: Definition::Differs,
+            definition: Definition::Differs { .. },
             ..
         }
     ));
@@ -476,18 +543,19 @@ async fn a_probe_that_fails_is_told_apart_from_one_that_says_not_loaded_and_from
     };
 
     commands.answer("manager print", ProgramExit::Code(113), "", "gone");
-    let not_loaded = status(file.clone(), "text", &probe(NOT_THERE), &commands)
+    let not_loaded = status(file.clone(), &spec(), &TEXT, &probe(NOT_THERE), &commands)
         .await
         .unwrap();
-    let failed_where_nothing_is_absent = status(file.clone(), "text", &probe(&[]), &commands)
-        .await
-        .unwrap();
+    let failed_where_nothing_is_absent =
+        status(file.clone(), &spec(), &TEXT, &probe(&[]), &commands)
+            .await
+            .unwrap();
     commands.answer("manager print", ProgramExit::Code(2), "", "no session\n");
-    let failed = status(file.clone(), "text", &probe(NOT_THERE), &commands)
+    let failed = status(file.clone(), &spec(), &TEXT, &probe(NOT_THERE), &commands)
         .await
         .unwrap();
     commands.answer("manager print", ProgramExit::Code(0), "gibberish\n", "");
-    let garbled = status(file.clone(), "text", &probe(NOT_THERE), &commands)
+    let garbled = status(file.clone(), &spec(), &TEXT, &probe(NOT_THERE), &commands)
         .await
         .unwrap();
 

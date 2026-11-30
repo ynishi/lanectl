@@ -13,7 +13,10 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use lanectl_core::app::ports::{Before, Definition, Registered, ServiceSpec, SpecError};
+use lanectl_core::app::ports::{
+    Before, Definition, DefinitionFormat, Differs, PathNow, Registered, ServiceFacts, ServiceSpec,
+    SpecError,
+};
 use lanectl_core::infra::{Environment, Locations};
 
 fn variables(pairs: &[(&str, &str)]) -> BTreeMap<String, OsString> {
@@ -229,24 +232,172 @@ fn what_locations_give_a_service_always_passes_the_spec() {
     );
 }
 
+/// The program of the spec of the comparison tests.
+const PROGRAM: &str = "/bin/lanectl";
+
+fn spec_for_comparison() -> ServiceSpec {
+    ServiceSpec::new(
+        Path::new(PROGRAM),
+        Path::new("/chosen/state"),
+        &variables(&[("PATH", "/usr/bin")]),
+    )
+    .unwrap()
+}
+
+/// A format that writes "text" for any spec and reads any text back as the
+/// program of the spec and the variables of it, so that only the text differs.
+fn writes_text(_: &ServiceSpec) -> String {
+    "text".to_owned()
+}
+
+fn reads_the_spec(_: &str) -> Option<ServiceFacts> {
+    Some(ServiceFacts {
+        program: PROGRAM.to_owned(),
+        environment: BTreeMap::from([("PATH".to_owned(), "/usr/bin".to_owned())]),
+    })
+}
+
+const FORMAT: DefinitionFormat = DefinitionFormat {
+    render: writes_text,
+    read_back: reads_the_spec,
+};
+
 #[test]
 fn a_definition_is_compared_with_what_would_be_written_in_one_place() {
-    assert_eq!(Registered::compare(None, "text"), Registered::Nothing);
-    assert_eq!(Registered::compare(Some("text"), "text"), Registered::Same);
+    let spec = spec_for_comparison();
+    let other = Registered::Different {
+        what: vec![Differs::Other],
+    };
     assert_eq!(
-        Registered::compare(Some("text\n"), "text"),
-        Registered::Different
+        Registered::compare(None, &spec, &FORMAT),
+        Registered::Nothing
     );
-    assert_eq!(Registered::compare(Some(""), "text"), Registered::Different);
+    assert_eq!(
+        Registered::compare(Some("text"), &spec, &FORMAT),
+        Registered::Same {
+            path: PathNow::Same
+        }
+    );
+    assert_eq!(
+        Registered::compare(Some("text\n"), &spec, &FORMAT),
+        other.clone()
+    );
+    assert_eq!(Registered::compare(Some(""), &spec, &FORMAT), other.clone());
 
     assert_eq!(Before::from(Registered::Nothing), Before::Nothing);
-    assert_eq!(Before::from(Registered::Same), Before::Same);
-    assert_eq!(Before::from(Registered::Different), Before::Different);
-    assert_eq!(Registered::Nothing.definition(), None);
-    assert_eq!(Registered::Same.definition(), Some(Definition::Current));
+    let same = Registered::Same {
+        path: PathNow::Differs,
+    };
     assert_eq!(
-        Registered::Different.definition(),
-        Some(Definition::Differs)
+        Before::from(same.clone()),
+        Before::Same {
+            path: PathNow::Differs
+        }
+    );
+    assert_eq!(
+        Before::from(other.clone()),
+        Before::Different {
+            what: vec![Differs::Other]
+        }
+    );
+    assert_eq!(Registered::Nothing.definition(), None);
+    assert_eq!(
+        same.definition(),
+        Some(Definition::Current),
+        "status says current whether or not the PATH differs"
+    );
+    assert_eq!(
+        other.definition(),
+        Some(Definition::Differs {
+            what: vec![Differs::Other]
+        })
+    );
+}
+
+#[test]
+fn a_definition_whose_text_cannot_be_read_back_is_never_the_same() {
+    fn reads_nothing(_: &str) -> Option<ServiceFacts> {
+        None
+    }
+    let format = DefinitionFormat {
+        render: writes_text,
+        read_back: reads_nothing,
+    };
+    assert_eq!(
+        Registered::compare(Some("text"), &spec_for_comparison(), &format),
+        Registered::Different {
+            what: vec![Differs::Other]
+        },
+        "the same bytes are not the same definition when they were not written by this adapter"
+    );
+}
+
+#[test]
+fn the_path_is_not_compared_but_the_other_variables_and_the_program_are() {
+    fn render_without_path(spec: &ServiceSpec) -> String {
+        format!("{}|{:?}", spec.program(), spec.environment())
+    }
+    fn read_variables(text: &str) -> Option<ServiceFacts> {
+        let (program, variables) = text.split_once('|')?;
+        let environment = variables
+            .strip_prefix('{')?
+            .strip_suffix('}')?
+            .split(", ")
+            .filter(|pair| !pair.is_empty())
+            .map(|pair| {
+                let (name, value) = pair.split_once(": ")?;
+                Some((
+                    name.trim_matches('"').to_owned(),
+                    value.trim_matches('"').to_owned(),
+                ))
+            })
+            .collect::<Option<BTreeMap<_, _>>>()?;
+        Some(ServiceFacts {
+            program: program.to_owned(),
+            environment,
+        })
+    }
+    let format = DefinitionFormat {
+        render: render_without_path,
+        read_back: read_variables,
+    };
+    let spec = |program: &str, state: &str, path: &str| {
+        ServiceSpec::new(
+            Path::new(program),
+            Path::new(state),
+            &variables(&[("LANECTL_STATE_DIR", state), ("PATH", path)]),
+        )
+        .unwrap()
+    };
+    let installed = render_without_path(&spec("/bin/old", "/state/old", "/shell/a"));
+    let now = spec("/bin/lanectl", "/state/new", "/shell/b");
+
+    let Registered::Different { what } = Registered::compare(Some(&installed), &now, &format)
+    else {
+        panic!("the program and the state directory differ");
+    };
+
+    assert_eq!(
+        what,
+        [
+            Differs::Program {
+                installed: "/bin/old".to_owned(),
+                now: "/bin/lanectl".to_owned(),
+            },
+            Differs::Environment {
+                name: "LANECTL_STATE_DIR".to_owned(),
+                installed: Some("/state/old".to_owned()),
+                now: Some("/state/new".to_owned()),
+            },
+        ],
+        "a PATH that differs is not one of the differences"
+    );
+    let same_but_the_path = render_without_path(&spec("/bin/lanectl", "/state/new", "/shell/a"));
+    assert_eq!(
+        Registered::compare(Some(&same_but_the_path), &now, &format),
+        Registered::Same {
+            path: PathNow::Differs
+        }
     );
 }
 

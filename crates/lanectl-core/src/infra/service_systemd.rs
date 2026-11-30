@@ -12,7 +12,8 @@
 //!                                             any other failure stops here and the unit file stays)
 //!                                            the unit file is removed
 //!                                            systemctl --user daemon-reload
-//!   status     the unit file ── read ──> Registered::compare ──> Current | Differs
+//!   status     the unit file ── read ──> Registered::compare (the unit is read back by `read_back`;
+//!                                         the `PATH` it gives is not compared) ──> Current | Differs { what }
 //!              systemctl --user show lanectl.service --property=.. ──> parse_show ──> ServiceRun
 //!                  (a `show` that fails: ServiceRun::ManagerFailed)
 //! ```
@@ -44,7 +45,11 @@
 //! - systemd does not promise one instance of a program that something else
 //!   also starts; the daemon takes the lock of the state directory, and a second
 //!   one exits 0.
-//! - [`render`] and [`parse_show`] are pure and the same on every platform, and
+//! - [`read_back`] reads only a unit that [`render`] could have written (the
+//!   program of `ExecStart=` and the `Environment=` lines, with the quoting
+//!   `render` writes), and gives `None` for any other text, so a unit edited by
+//!   hand is never read as facts it does not state.
+//! - [`render`], [`read_back`] and [`parse_show`] are pure and the same on every platform, and
 //!   are tested on all of them; only the choice of this adapter for the machine
 //!   is made per platform, in [`assemble`](super::assemble()). The directory of
 //!   the unit and the command runner are given to [`SystemdService::new`].
@@ -82,15 +87,16 @@
 //! `disable --now` fails leaves the unit file where it is; fix what `systemctl`
 //! said and run it again.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use super::clock_tokio::TokioClock;
 use super::config_toml::Environment;
 use super::service_run::{self, CommandRunner, StateProbe, write_definition};
 use crate::app::ports::{
-    Absent, CONFIG_HOME_VARIABLE, FailureNote, Installed, Invocation, ProgramExit, ServiceError,
-    ServiceManager, ServicePlan, ServiceRun, ServiceSpec, ServiceState, ServiceStep, StateReader,
-    UninstallPlan, Uninstalled,
+    Absent, CONFIG_HOME_VARIABLE, DefinitionFormat, FailureNote, Installed, Invocation,
+    ProgramExit, ServiceError, ServiceFacts, ServiceManager, ServicePlan, ServiceRun, ServiceSpec,
+    ServiceState, ServiceStep, StateReader, UninstallPlan, Uninstalled,
 };
 
 /// The name of the unit.
@@ -193,6 +199,79 @@ pub fn render(spec: &ServiceSpec) -> String {
     unit
 }
 
+/// The words of `text` as [`quoted`] wrote them, separated by spaces, or
+/// `None` when `text` is not made of words that `quoted` could have written
+/// (an unclosed quote, an escape it does not write).
+fn unquoted_words(text: &str, expands_dollar: bool) -> Option<Vec<String>> {
+    let mut words = Vec::new();
+    let mut chars = text.chars().peekable();
+    loop {
+        while chars.next_if_eq(&' ').is_some() {}
+        let Some(first) = chars.peek().copied() else {
+            return Some(words);
+        };
+        let mut word = String::new();
+        if first == '"' {
+            chars.next();
+            loop {
+                match chars.next()? {
+                    '"' => break,
+                    '\\' => match chars.next()? {
+                        escaped @ ('\\' | '"') => word.push(escaped),
+                        _ => return None,
+                    },
+                    '%' => {
+                        if chars.next()? != '%' {
+                            return None;
+                        }
+                        word.push('%');
+                    }
+                    '$' if expands_dollar => {
+                        if chars.next()? != '$' {
+                            return None;
+                        }
+                        word.push('$');
+                    }
+                    other => word.push(other),
+                }
+            }
+        } else {
+            while let Some(c) = chars.next_if(|c| *c != ' ') {
+                word.push(c);
+            }
+        }
+        words.push(word);
+    }
+}
+
+/// What a unit file that [`render`] wrote says: the program of the service and
+/// the variables it is given. `None` for a text that is not one `render` could
+/// have written (no `ExecStart=` line, or a line of those two kinds that is not
+/// in the shape `render` writes).
+pub fn read_back(text: &str) -> Option<ServiceFacts> {
+    let mut program = None;
+    let mut environment = BTreeMap::new();
+    for line in text.lines() {
+        if let Some(exec) = line.strip_prefix("ExecStart=") {
+            program = Some(unquoted_words(exec, true)?.into_iter().next()?);
+        } else if let Some(assignment) = line.strip_prefix("Environment=") {
+            let words = unquoted_words(assignment, false)?;
+            let [word] = words.as_slice() else {
+                return None;
+            };
+            let (name, value) = word.split_once('=')?;
+            environment.insert(name.to_owned(), value.to_owned());
+        }
+    }
+    Some(ServiceFacts {
+        program: program?,
+        environment,
+    })
+}
+
+/// How this adapter writes its definition and reads one back.
+const FORMAT: DefinitionFormat = DefinitionFormat { render, read_back };
+
 /// The `key=value` lines of an answer of `systemctl show`.
 fn properties(output: &str) -> Vec<(&str, &str)> {
     output
@@ -294,7 +373,8 @@ impl<R: CommandRunner> ServiceManager for SystemdService<R> {
         let plan = self.plan_install(spec)?;
         service_run::install(
             self.file()?,
-            &render(spec),
+            spec,
+            &FORMAT,
             &plan,
             &self.runner,
             &TokioClock,
@@ -312,7 +392,7 @@ impl<R: CommandRunner> ServiceManager for SystemdService<R> {
             absent: &[],
             reader: StateReader::new("systemctl show", parse_show),
         };
-        service_run::status(self.file()?, &render(spec), &probe, &self.runner).await
+        service_run::status(self.file()?, spec, &FORMAT, &probe, &self.runner).await
     }
 }
 

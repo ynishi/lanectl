@@ -1134,7 +1134,7 @@ async fn a_disk_alerts_cleaning_runs_the_sweep_over_the_volume_that_ran_short() 
         h.signals.push(Signal::Terminate);
     };
 
-    let (end, ()) = tokio::join!(h.app.daemon(), driver);
+    let (end, ()) = tokio::join!(h.daemon(), driver);
 
     assert_eq!(end.unwrap(), lanectl_core::app::DaemonEnd::Finished);
     assert_eq!(

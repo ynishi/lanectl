@@ -1,18 +1,21 @@
 //! The fake ports put together into an `App`, and the requests tests make.
 
-use lanectl_core::app::settings::{PartialLane, PartialSettings};
+use lanectl_core::app::settings::{PartialLane, PartialSettings, SourcedSettings};
 use lanectl_core::app::{
-    AcquireHolder, AcquireReport, AcquireRequest, App, Ports, RunRequest, Settings, WaitMode,
+    AcquireHolder, AcquireReport, AcquireRequest, App, Boot, DaemonEnd, DaemonError, Input, Ports,
+    Recorded, RunInput, RunRequest, Settings, StatusError, StatusReport, WaitMode,
 };
 use lanectl_core::domain::ids::{LaneName, LeaseId, OwnerName, ResourceClass};
 use lanectl_core::domain::job::CommandLine;
 use lanectl_core::domain::time::{Span, Timestamp};
+use lanectl_core::domain::watch::{Mark, ProgramSeen};
 
 use super::cleaner::ScriptedCleaner;
 use super::clock::ManualClock;
 use super::ids::FixedIds;
 use super::probe::ScriptedProbe;
 use super::process::ScriptedProcessTable;
+use super::program::{HERE, HERE_MARK, ScriptedPrograms};
 use super::runner::ScriptedRunner;
 use super::signals::ScriptedSignals;
 use super::stopper::ScriptedStopper;
@@ -51,17 +54,27 @@ pub fn owner(name: &str) -> OwnerName {
     OwnerName::new(name).unwrap()
 }
 
-/// The settings with one edit made in the command-line layer.
-pub fn settings(edit: impl FnOnce(&mut PartialSettings)) -> Settings {
+/// The settings with one edit made in the command-line layer, with the layer
+/// each value came from: what a process of the tests runs with.
+pub fn settings(edit: impl FnOnce(&mut PartialSettings)) -> SourcedSettings {
+    sourced(edit)
+}
+
+/// The settings with one edit made in the command-line layer, with the layer
+/// each value came from.
+pub fn sourced(edit: impl FnOnce(&mut PartialSettings)) -> SourcedSettings {
     let mut args = PartialSettings::default();
     edit(&mut args);
-    Settings::layered(PartialSettings::default(), PartialSettings::default(), args)
-        .unwrap()
-        .into_settings()
+    Settings::layered(PartialSettings::default(), PartialSettings::default(), args).unwrap()
+}
+
+/// The built-in defaults, with their layers.
+pub fn defaults() -> SourcedSettings {
+    sourced(|_| {})
 }
 
 /// The settings with the capacity of the `build` class on the `local` lane set.
-pub fn settings_with_capacity(slots: u32) -> Settings {
+pub fn settings_with_capacity(slots: u32) -> SourcedSettings {
     settings(|args| {
         args.lanes.insert(
             LaneName::new("local").unwrap(),
@@ -99,7 +112,10 @@ pub struct Harness {
     pub stopper: ScriptedStopper,
     /// The worktrees port, shared with every process of the test.
     pub trees: ScriptedWorktrees,
-    settings: Settings,
+    /// The program files `status` asks about, shared with every process of the
+    /// test; the program that asks is the one at [`HERE`].
+    pub programs: ScriptedPrograms,
+    settings: SourcedSettings,
 }
 
 impl Harness {
@@ -109,7 +125,7 @@ impl Harness {
     }
 
     /// A process with these settings; lanectl itself is process 100.
-    pub fn with_settings(settings: Settings) -> Self {
+    pub fn with_settings(settings: SourcedSettings) -> Self {
         let clock = ManualClock::new(START);
         Self::build(
             MemoryStore::default(),
@@ -132,7 +148,7 @@ impl Harness {
     /// Another lanectl process, as [`Self::another_process`], that runs with
     /// these settings instead: a setting changed between two runs of the
     /// daemon.
-    pub fn another_process_with(&self, pid: u32, settings: Settings) -> Self {
+    pub fn another_process_with(&self, pid: u32, settings: SourcedSettings) -> Self {
         Self::build(
             self.store.clone(),
             self.clock.clone(),
@@ -157,7 +173,7 @@ impl Harness {
         cleaner: ScriptedCleaner,
         worktrees: ScriptedWorktrees,
         pid: u32,
-        settings: Settings,
+        settings: SourcedSettings,
     ) -> Self {
         let processes = ScriptedProcessTable::default();
         processes.set_current(pid, EARLIER);
@@ -192,8 +208,44 @@ impl Harness {
             cleaner,
             stopper,
             trees: worktrees,
+            programs: ScriptedPrograms::default(),
             settings,
         }
+    }
+
+    /// What a daemon of the tests starts with: this program, and no setting
+    /// file and no variable.
+    pub fn boot(&self) -> Boot {
+        Boot {
+            version: "0.1.0".to_owned(),
+            program: ProgramSeen {
+                shown: HERE.to_owned(),
+                mark: Mark::Read(HERE_MARK.to_owned()),
+            },
+            input: Input::Recorded(RunInput::default()),
+        }
+    }
+
+    /// Runs the daemon, started with [`Self::boot`].
+    pub async fn daemon(&self) -> Result<DaemonEnd, DaemonError> {
+        self.app.daemon(self.boot()).await
+    }
+
+    /// Runs the daemon started with `boot`.
+    pub async fn daemon_with(&self, boot: Boot) -> Result<DaemonEnd, DaemonError> {
+        self.app.daemon(boot).await
+    }
+
+    /// `status` for a daemon that left no record, with the settings of this
+    /// process.
+    pub async fn status(&self) -> Result<StatusReport, StatusError> {
+        self.status_with(Recorded::None).await
+    }
+
+    /// `status` with what the caller made of the record of the daemon. The
+    /// settings of this call are the ones this process runs with.
+    pub async fn status_with(&self, recorded: Recorded) -> Result<StatusReport, StatusError> {
+        self.app.status(recorded, &self.programs).await
     }
 
     /// Takes a slot for `name` held by heartbeats within `ttl` seconds, without

@@ -12,10 +12,19 @@
 //!                                │                     > $HOME/.local/state/lanectl
 //!                                │        none set ──> LocationError
 //!                                ▼
-//!   read_layers(env, locations) ──> Layers { file, env }  ──> Settings::layered(file, env, args)
+//!   read_input(env, locations) ──> RunInput { file: Option<text>, env: [LANECTL_* pairs] }
+//!                                       │  (the one place that reads the file, and warns of a variable it does not know)
+//!   layers_from_input(&input)  ──> Layers { file, env }  ──> Settings::layered(file, env, args)
 //!        file: TOML ──serde DTO──> PartialSettings          (a missing file is an empty layer)
 //!        env:  LANECTL_* strings ──> PartialSettings
+//!   read_layers(env, locations) = read_input, then layers_from_input
 //! ```
+//!
+//! What the layers are made from is a value, [`RunInput`], so a daemon can record
+//! it when it starts and a reader can build the same layers again from the record
+//! with the same function, [`layers_from_input`]: the text of the file, byte for
+//! byte, and the variables that start with `LANECTL_`, which are the ones that
+//! can matter (see [`Environment::settings_part`]).
 //!
 //! Only the shape is read here: a value that parses but is out of range (a
 //! zero length, a capacity of 0, a lane kind that is not local) is passed on,
@@ -425,8 +434,15 @@
 //!   layer, never filled with a default.
 //! - The places are decided by [`Locations::resolve`], a pure function of the
 //!   environment, so a test passes one in.
-//!   [`read_layers`] reads the environment only through the [`Environment`]
+//!   [`read_input`] reads the environment only through the [`Environment`]
 //!   it is given.
+//! - [`layers_from_input`] is a pure function of its input: it reads no file and
+//!   no process variable, and warns of nothing. The layers read from a file and
+//!   an environment are equal to the layers built from the same text and the
+//!   same variables given as a [`RunInput`].
+//! - A variable counts for the layers only if its name starts with `LANECTL_`:
+//!   [`Environment::settings_part`] keeps exactly those, so what is recorded and
+//!   what is built from the record are the same variables.
 //! - A settings file at the place found by default may be missing; that is an
 //!   empty layer. A file named by `LANECTL_CONFIG` must exist.
 //!
@@ -466,12 +482,13 @@ mod watch_tests;
 
 use std::fmt;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
 use crate::app::ports::SourceError;
 use crate::app::settings::PartialSettings;
+use crate::app::{FileInput, RunInput};
 
 pub use env::Environment;
 pub use locations::{ConfigFile, LocationError, Locations};
@@ -526,6 +543,48 @@ pub struct Layers {
     pub env: PartialSettings,
 }
 
+/// Reads what the layers of the settings are made from: the text of the
+/// settings file `locations` names (`None` when a file that need not be there is
+/// not), and the variables of `env` that start with `LANECTL_`. A variable that
+/// starts so and is not one lanectl reads is warned about here, once, and
+/// nowhere else.
+///
+/// # Errors
+///
+/// [`ConfigReadError::Read`] when the file cannot be read.
+pub async fn read_input(
+    env: &Environment,
+    locations: &Locations,
+) -> Result<RunInput, ConfigReadError> {
+    let file = read_file(&locations.config_file).await?;
+    env::warn_unknown(env);
+    Ok(RunInput {
+        file,
+        env: env.settings_part(),
+    })
+}
+
+/// The layers `input` holds: the file parsed, and the variables read. It reads
+/// nothing and warns of nothing, so the same input gives the same layers
+/// whenever and wherever it is read, which is what lets the settings of a
+/// daemon be built again from what it recorded.
+///
+/// # Errors
+///
+/// [`ConfigReadError::Parse`] when the file or a variable holds a value of the
+/// wrong shape.
+pub fn layers_from_input(input: &RunInput) -> Result<Layers, ConfigReadError> {
+    let file = match &input.file {
+        Some(file) => file::parse(&file.text, Path::new(&file.shown))?,
+        None => PartialSettings::default(),
+    };
+    let env = Environment::from_pairs(input.env.iter().cloned());
+    Ok(Layers {
+        file,
+        env: env::layer(&env)?,
+    })
+}
+
 /// Reads the settings file `locations` names and the settings in `env`.
 ///
 /// # Errors
@@ -536,11 +595,7 @@ pub async fn read_layers(
     env: &Environment,
     locations: &Locations,
 ) -> Result<Layers, ConfigReadError> {
-    let file = read_file(&locations.config_file).await?;
-    Ok(Layers {
-        file,
-        env: env::layer(env)?,
-    })
+    layers_from_input(&read_input(env, locations).await?)
 }
 
 /// Reads the file on the blocking pool.
@@ -553,12 +608,15 @@ async fn read_text(path: PathBuf) -> io::Result<String> {
     .map_err(io::Error::other)?
 }
 
-async fn read_file(config: &ConfigFile) -> Result<PartialSettings, ConfigReadError> {
+/// The text of the settings file, by the path it is shown by, or `None` when
+/// there is no file and none is required.
+async fn read_file(config: &ConfigFile) -> Result<Option<FileInput>, ConfigReadError> {
     match read_text(config.path.clone()).await {
-        Ok(text) => file::parse(&text, &config.path),
-        Err(error) if error.kind() == io::ErrorKind::NotFound && !config.required => {
-            Ok(PartialSettings::default())
-        }
+        Ok(text) => Ok(Some(FileInput {
+            shown: config.path.display().to_string(),
+            text,
+        })),
+        Err(error) if error.kind() == io::ErrorKind::NotFound && !config.required => Ok(None),
         Err(source) => Err(ConfigReadError::Read {
             path: config.path.clone(),
             source,

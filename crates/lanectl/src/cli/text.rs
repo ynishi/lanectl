@@ -7,7 +7,11 @@
 //!   heartbeat   "renewed <id>"
 //!   status      each lane with its leases, the leases the next command reclaims,
 //!               and the line of waiting jobs with where each stands; then one
-//!               line saying whether the daemon runs, and the guard's block:
+//!               line saying whether the daemon runs (a running daemon has up to
+//!               two indented lines under it: its program, and whether the file
+//!               was replaced since it started, and which settings its guard and
+//!               health blocks are built with, with the settings that differ
+//!               from this call's, ten at most and the rest counted), and the guard's block:
 //!               the builds outside a lease, what was cleared lately and how
 //!               many builds ran below each lease; then the health block: one
 //!               line when nothing is watched, otherwise one line for each
@@ -38,7 +42,9 @@
 //!               for each keep that still names the path
 //!   service     install, uninstall and status: see [`service`]; `--print` shows each step
 //!               of the plan in order
-//!   config show one `key = value` per line, with `(origin)` after it if asked
+//!   config show one `key = value` per line, with `(origin)` after it if asked;
+//!               with `--daemon`, the same lines for the daemon's settings, or one
+//!               line saying why there are none
 //! ```
 //!
 //! # Invariants
@@ -57,8 +63,8 @@ use lanectl::app::settings::ConfigValue;
 use lanectl::app::settings::key::CleanupKey;
 use lanectl::app::{
     AcquireReport, CleanReport, ConfigLine, DaemonStatus, ExpiringLease, GuardStatus, HealthStatus,
-    LaneStatus, LoadStatus, ScheduleStatus, ScheduleView, StatusReport, WaitingEntry,
-    WaitingReaction, WatchReport, WatchedStatus, WorkspaceReport,
+    LaneStatus, LoadStatus, Record, RecordedSettings, ScheduleStatus, ScheduleView, SettingsFrom,
+    StatusReport, WaitingEntry, WaitingReaction, WatchReport, WatchedStatus, Why, WorkspaceReport,
 };
 use lanectl::domain::cleanup::{
     ArtifactRule, CleanMode, CleanTool, Kept, ScanDir, SkipReason, StopCause, Sweep, SweepResult,
@@ -79,8 +85,10 @@ use lanectl::domain::queue::{
     Cleaning, HeartbeatDecision, InUse, Placement, ReleaseDecision, WaitReason,
 };
 use lanectl::domain::time::{Span, Timestamp};
+use lanectl::domain::watch::{Caller, ProgramMatch, Withheld};
 
-use super::exit::CliOutcome;
+use super::error::causes;
+use super::exit::{CliOutcome, DaemonConfig};
 
 mod history;
 mod keep;
@@ -131,6 +139,7 @@ pub fn stdout_text(outcome: &CliOutcome) -> String {
         CliOutcome::ServiceUninstall(report) => service::uninstall_text(report),
         CliOutcome::ServiceStatus(state) => service::status_text(state),
         CliOutcome::ConfigShow(lines) => config_text(lines),
+        CliOutcome::ConfigShowDaemon(shown) => daemon_config_text(shown),
     }
 }
 
@@ -482,6 +491,7 @@ fn status_text(report: &StatusReport) -> String {
         }
     }
     let _ = writeln!(text, "{}", daemon_text(&report.daemon));
+    record_text(&mut text, report);
     guard_text(&mut text, &report.guard);
     health_text(&mut text, &report.health);
     text
@@ -812,11 +822,123 @@ fn guard_text(text: &mut String, guard: &GuardStatus) {
     }
 }
 
+/// How many of the settings that differ are listed in the text of `status`; the
+/// rest are counted.
+const DRIFT_LISTED: usize = 10;
+
+/// What the daemon started with, under its line: which program it runs (and
+/// whether that file has been replaced since) and which settings its guard and
+/// health lines are built with. Nothing for a daemon that is not running. Which
+/// settings are used and whether they differ was decided in the use case; this
+/// only words it.
+fn record_text(text: &mut String, report: &StatusReport) {
+    let DaemonStatus::Running { record, .. } = &report.daemon else {
+        return;
+    };
+    let mut defaults_may_differ = false;
+    if let Record::Found { run, program, .. } = record {
+        defaults_may_differ = program.defaults_may_differ();
+        let state = match program.matched {
+            ProgramMatch::Same => "unchanged since the daemon started",
+            ProgramMatch::Replaced => {
+                "replaced since the daemon started; it still runs the old one"
+            }
+            ProgramMatch::Gone => "gone since the daemon started; it still runs the old one",
+            ProgramMatch::Unknown => "whether it changed since the daemon started is not known",
+        };
+        let another = match program.caller {
+            Caller::SameFile => "",
+            Caller::Another => " (this lanectl is another file)",
+            Caller::Unknown => " (whether this lanectl is the same file is not known)",
+        };
+        let _ = writeln!(
+            text,
+            "  program: {}, {}, {state}{another}",
+            run.version, run.program.shown
+        );
+    }
+    match &report.from {
+        SettingsFrom::ThisCall(Why::NotRunning) => {}
+        SettingsFrom::ThisCall(Why::NoRecord) => {
+            text.push_str(
+                "  settings: this call's; the running daemon left no record of its own\n",
+            );
+        }
+        SettingsFrom::ThisCall(Why::Withheld(reason)) => {
+            let _ = writeln!(
+                text,
+                "  settings: this call's; the daemon did not record its settings: {}",
+                withheld_text(*reason)
+            );
+        }
+        SettingsFrom::ThisCall(Why::Unreadable(why)) => {
+            let _ = writeln!(
+                text,
+                "  settings: this call's; the daemon's record could not be read: {}",
+                causes(why.as_ref()).join(": ")
+            );
+        }
+        SettingsFrom::Daemon { .. } => {
+            let rebuilt = if defaults_may_differ {
+                "; rebuilt with the defaults of this lanectl, which can differ from the daemon's"
+            } else {
+                ""
+            };
+            let changes = match record {
+                Record::Found {
+                    settings: RecordedSettings::Read { drift, .. },
+                    ..
+                } => drift.changes.as_slice(),
+                _ => &[],
+            };
+            if changes.is_empty() {
+                let _ = writeln!(
+                    text,
+                    "  settings: the daemon's, the same as this call reads{rebuilt}"
+                );
+                return;
+            }
+            let _ = writeln!(
+                text,
+                "  settings: the daemon's; {} differ from what this call reads (start the daemon again to apply){rebuilt}",
+                changes.len()
+            );
+            for change in changes.iter().take(DRIFT_LISTED) {
+                let _ = writeln!(
+                    text,
+                    "    {} = {}  (this call: {})",
+                    change.key,
+                    change.daemon.as_ref().map_or_else(not_set, value_text),
+                    change.here.as_ref().map_or_else(not_set, value_text),
+                );
+            }
+            if changes.len() > DRIFT_LISTED {
+                let _ = writeln!(text, "    and {} more", changes.len() - DRIFT_LISTED);
+            }
+        }
+    }
+}
+
+/// Why a daemon did not record its settings, in words.
+fn withheld_text(reason: Withheld) -> &'static str {
+    match reason {
+        Withheld::NotOwner => "the state directory or the store belongs to another user",
+        Withheld::CouldNotTighten => {
+            "the state directory or the store could be read by others, and could not be made private"
+        }
+    }
+}
+
+/// What a setting that one side does not have is shown as.
+fn not_set() -> String {
+    "(not set)".to_owned()
+}
+
 /// The one line about the daemon that ends the text of `status`.
 fn daemon_text(daemon: &DaemonStatus) -> String {
     match daemon {
         DaemonStatus::NeverRan => "daemon: never started".to_owned(),
-        DaemonStatus::Running { beat } => {
+        DaemonStatus::Running { beat, .. } => {
             let pid = beat
                 .process()
                 .map_or_else(String::new, |process| format!(" (pid {})", process.pid()));
@@ -915,6 +1037,25 @@ fn config_text(lines: &[ConfigLine]) -> String {
         text.push('\n');
     }
     text
+}
+
+/// The text of `config show --daemon`: the settings as `config show` writes
+/// them, or one line that says why there are none.
+fn daemon_config_text(shown: &DaemonConfig) -> String {
+    match shown {
+        DaemonConfig::Lines(lines) => config_text(lines),
+        DaemonConfig::NoRecord => {
+            "no record: the running daemon has not recorded what its settings were built from (it was started by an older lanectl, or no daemon runs here)\n".to_owned()
+        }
+        DaemonConfig::Withheld(reason) => format!(
+            "no record: the daemon did not record its settings: {}\n",
+            withheld_text(*reason)
+        ),
+        DaemonConfig::Unreadable(why) => format!(
+            "the daemon's record could not be read: {}\n",
+            causes(why).join(": ")
+        ),
+    }
 }
 
 fn value_text(value: &ConfigValue) -> String {

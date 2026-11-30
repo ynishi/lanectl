@@ -9,6 +9,7 @@
 //!   append_event ──mapper──> row ──INSERT──> events
 //!   append_watch_event ──mapper──> row ──INSERT──> watch_events
 //!   put_daemon_beat / daemon_beat ──mapper──> the one row of daemon_beat (id 1)
+//!   put_daemon_run / daemon_run ──mapper──> the one row of daemon_run (id 1)
 //!   known_workspaces ──SELECT DISTINCT workspace──> jobs
 //!   workspace_uses ──SELECT workspace, the newest time of any job──> jobs
 //!   put_cleaning / cleanings / delete_cleaning ──mapper──> cleanings (one row per target)
@@ -47,9 +48,11 @@ use super::keep_row::{self, KeepRow};
 use super::lease_row::{self, LeaseRow};
 use super::load_row::{self, LoadRow};
 use super::reaction_row::{self, ReactionRow};
+use super::run_row::{self, RunRow, StoredRunRow};
 use super::schedule_row::{self, ScheduleRow};
 use super::sighting_row::{self, SightingRow};
 use super::watch_row::{self, WatchRow};
+use crate::app::RunRecord;
 use crate::app::ports::{SourceError, StoreError, StoreTx};
 use crate::domain::cleanup::{DeclaredKeep, WorkspaceUse};
 use crate::domain::event::Event;
@@ -408,6 +411,43 @@ impl StoreTx for SqliteTx<'_> {
             .optional()
             .map_err(query)?;
         row.map(|row| row.into_beat().map_err(corrupt)).transpose()
+    }
+
+    fn put_daemon_run(&mut self, run: &RunRecord) -> Result<(), StoreError> {
+        let r = RunRow::from_run(run).map_err(unstorable)?;
+        let sql = format!(
+            "INSERT OR REPLACE INTO daemon_run (id, {}) \
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            run_row::COLUMNS
+        );
+        let mut statement = self.conn.prepare(&sql).map_err(query)?;
+        statement
+            .execute(rusqlite::params![
+                r.holder_name,
+                r.holder_evidence,
+                r.started_at,
+                r.version,
+                r.program_shown,
+                r.program_mark,
+                r.program_mark_text,
+                r.input,
+                r.withheld,
+                r.file_shown,
+                r.file_text,
+                r.env,
+            ])
+            .map_err(query)?;
+        Ok(())
+    }
+
+    fn daemon_run(&self) -> Result<Option<RunRecord>, StoreError> {
+        let sql = format!("SELECT {} FROM daemon_run WHERE id = 1", run_row::COLUMNS);
+        let mut statement = self.conn.prepare(&sql).map_err(query)?;
+        let row = statement
+            .query_row([], StoredRunRow::from_row)
+            .optional()
+            .map_err(query)?;
+        row.map(|row| row.into_run().map_err(corrupt)).transpose()
     }
 
     fn known_workspaces(&self) -> Result<Vec<WorkspaceKey>, StoreError> {
