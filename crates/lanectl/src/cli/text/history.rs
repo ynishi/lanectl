@@ -238,7 +238,7 @@ fn log_cells(line: &LogLine) -> [String; 4] {
         LogLine::Watch(event) => [
             short_utc(event.at()),
             "watch".to_owned(),
-            event.kind().to_owned(),
+            event.kind().name().to_owned(),
             watch_event_detail(event),
         ],
     }
@@ -543,7 +543,7 @@ mod tests {
 
     #[test]
     fn what_wait_followed_is_said_by_the_name_it_was_given() {
-        let owner = lanectl::domain::ids::OwnerName::new("beta").unwrap();
+        let owner = lanectl::domain::ids::OwnerQuery::new("beta").unwrap();
         assert_eq!(
             followed_text(&Watched::Owner(owner)),
             "the jobs asked for under the name beta"

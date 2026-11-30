@@ -357,7 +357,7 @@ mod tests {
 
     fn wait_of(report: WatchReport) -> CliOutcome {
         CliOutcome::Wait {
-            watched: Watched::Owner(lanectl::domain::ids::OwnerName::new("beta").unwrap()),
+            watched: Watched::Owner(lanectl::domain::ids::OwnerQuery::new("beta").unwrap()),
             report,
         }
     }

@@ -32,7 +32,7 @@ use lanectl_core::domain::cleanup::{
     KeepRelation, Kept,
 };
 use lanectl_core::domain::guard::Location;
-use lanectl_core::domain::ids::WorkspaceKey;
+use lanectl_core::domain::ids::{OwnerName, OwnerQuery, WorkspaceKey};
 use lanectl_core::domain::time::Timestamp;
 use lanectl_core::domain::watch::WatchEvent;
 
@@ -92,7 +92,7 @@ fn keep_of(raw: &str, by: &str, until: Option<Timestamp>) -> KeepRequest {
 fn unkeep_of(raw: &str, by: &str) -> UnkeepRequest {
     UnkeepRequest {
         path: PathBuf::from(raw),
-        owner: owner(by),
+        owner: OwnerQuery::new(by).unwrap(),
     }
 }
 
@@ -241,6 +241,32 @@ async fn a_path_that_is_not_absolute_is_refused_naming_why_and_nothing_is_writte
 // ── unkeep ─────────────────────────────────────────────────────────────────
 
 #[tokio::test]
+async fn a_keep_declared_under_the_default_form_of_a_name_is_taken_back_by_that_name_only() {
+    let h = harness_with_lines(CleanMode::DryRun, &[]);
+    let old = DeclaredKeep {
+        id: lanectl_core::domain::ids::KeepId::new(uuid::Uuid::from_u128(910)),
+        path: path(A),
+        owner: OwnerName::unnamed_run(123),
+        at: START,
+        until: None,
+    };
+    h.store.plant_keep(&old);
+
+    let other = h.app.unkeep(unkeep_of(A, "run-124")).await.unwrap();
+    assert_eq!(other.removed, None);
+    assert_eq!(h.store.keeps().len(), 1);
+
+    let done = h.app.unkeep(unkeep_of(A, "run-123")).await.unwrap();
+    assert_eq!(done.removed, Some(old.clone()));
+    assert!(h.store.keeps().is_empty());
+    // The event names the owner of the declaration that was removed.
+    assert!(h.store.watch_events().iter().any(|event| matches!(
+        event,
+        WatchEvent::WorkspaceUnkept { by, .. } if by == &old.owner
+    )));
+}
+
+#[tokio::test]
 async fn unkeep_removes_only_the_owners_keep_and_says_which_others_still_stand() {
     let h = harness_with_lines(CleanMode::DryRun, &[A]);
     let alpha = declare(&h, A, "alpha").await;
@@ -250,7 +276,7 @@ async fn unkeep_removes_only_the_owners_keep_and_says_which_others_still_stand()
     let report = h.app.unkeep(unkeep_of(A, "alpha")).await.unwrap();
 
     assert_eq!(report.path, path(A));
-    assert_eq!(report.owner, owner("alpha"));
+    assert_eq!(report.owner, OwnerQuery::new("alpha").unwrap());
     assert_eq!(report.removed, Some(alpha));
     assert_eq!(
         report.standing,

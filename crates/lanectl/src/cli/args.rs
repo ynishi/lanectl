@@ -63,7 +63,9 @@ use lanectl::app::{
     UnkeepRequest, WaitMode, WatchRequest,
 };
 use lanectl::domain::history::{DEFAULT_BACK, LogFilter, LogKind, RecordLimit};
-use lanectl::domain::ids::{InvalidName, JobId, LeaseId, OwnerName, RecipeName, ResourceClass};
+use lanectl::domain::ids::{
+    InvalidName, JobId, LeaseId, OwnerName, OwnerQuery, RecipeName, ResourceClass,
+};
 use lanectl::domain::job::{CommandLine, Priority};
 use lanectl::domain::queue::WaitLimit;
 use lanectl::domain::time::{Span, Timestamp};
@@ -765,7 +767,8 @@ pub struct RunArgs {
     /// What the request is about.
     #[command(flatten)]
     pub request: RequestArgs,
-    /// The name the run is asked for under. The default is `run-<pid>`.
+    /// The name the run is asked for under. The default is `run-<pid>`, so a
+    /// name of the form `run-<number>` is refused: it is the one lanectl gives.
     #[arg(long, value_name = "NAME", value_parser = name::<OwnerName>)]
     pub owner: Option<OwnerName>,
     /// Give up waiting for a slot after this many seconds, or never with
@@ -792,7 +795,8 @@ pub struct HolderArgs {
 /// The arguments of `acquire`.
 #[derive(Debug, Args)]
 pub struct AcquireArgs {
-    /// The name the slot is asked for under.
+    /// The name the slot is asked for under. A name of the form
+    /// `run-<number>` is refused: it is the one lanectl gives.
     #[arg(long, value_name = "NAME", value_parser = name::<OwnerName>)]
     pub owner: OwnerName,
     /// What the request is about.
@@ -862,7 +866,8 @@ pub struct KeepArgs {
     /// has no end when left out.
     #[arg(long, value_name = "TIME", value_parser = until::parse)]
     pub until: Option<Timestamp>,
-    /// Who asks. The default is `user`; `unkeep` needs the same name.
+    /// Who asks. The default is `user`; `unkeep` needs the same name. A name
+    /// of the form `run-<number>` is refused: it is the one lanectl gives.
     #[arg(long, value_name = "NAME", value_parser = name::<OwnerName>)]
     pub owner: Option<OwnerName>,
 }
@@ -876,8 +881,8 @@ pub struct UnkeepArgs {
     pub dir: PathBuf,
     /// Whose keep to take back. The default is `user`, as for `keep`; to take
     /// back a keep another owner declared, name that owner.
-    #[arg(long, value_name = "NAME", value_parser = name::<OwnerName>)]
-    pub owner: Option<OwnerName>,
+    #[arg(long, value_name = "NAME", value_parser = name::<OwnerQuery>)]
+    pub owner: Option<OwnerQuery>,
 }
 
 /// The arguments of `heartbeat`.
@@ -896,8 +901,8 @@ pub struct HistoryArgs {
     #[arg(long, value_name = "LENGTH", value_parser = lookback)]
     pub since: Option<Span>,
     /// Only the jobs asked for under this name.
-    #[arg(long, value_name = "NAME", value_parser = name::<OwnerName>)]
-    pub owner: Option<OwnerName>,
+    #[arg(long, value_name = "NAME", value_parser = name::<OwnerQuery>)]
+    pub owner: Option<OwnerQuery>,
     /// Only the jobs of this workspace directory.
     #[arg(long, value_name = "DIR")]
     pub workspace: Option<PathBuf>,
@@ -936,8 +941,8 @@ pub struct WatchedArgs {
     #[arg(long, value_name = "ID", value_parser = lease_id)]
     pub lease: Option<LeaseId>,
     /// Follow the jobs asked for under this name.
-    #[arg(long, value_name = "NAME", value_parser = name::<OwnerName>)]
-    pub owner: Option<OwnerName>,
+    #[arg(long, value_name = "NAME", value_parser = name::<OwnerQuery>)]
+    pub owner: Option<OwnerQuery>,
 }
 
 /// The arguments of `wait`.
@@ -1084,8 +1089,7 @@ impl RunArgs {
     ///
     /// # Errors
     ///
-    /// [`CliError`] when the command is empty or the default owner name is
-    /// refused.
+    /// [`CliError`] when the command is empty.
     pub fn into_request(self, pid: u32) -> Result<RunRequest, CliError> {
         let Some((program, args)) = self.command.split_first() else {
             return Err(usage(
@@ -1095,7 +1099,7 @@ impl RunArgs {
         };
         let owner = match self.owner {
             Some(owner) => owner,
-            None => OwnerName::new(format!("run-{pid}"))?,
+            None => OwnerName::unnamed_run(pid),
         };
         Ok(RunRequest {
             command: CommandLine::new(program.clone(), args.to_vec()),
@@ -1195,9 +1199,13 @@ impl UnkeepArgs {
     ///
     /// [`CliError::Name`] when the default owner name is refused.
     pub fn into_request(self, absolute: fn(PathBuf) -> PathBuf) -> Result<UnkeepRequest, CliError> {
+        let owner = match self.owner {
+            Some(owner) => owner,
+            None => OwnerQuery::new(DEFAULT_KEEP_OWNER)?,
+        };
         Ok(UnkeepRequest {
             path: absolute(self.dir),
-            owner: keep_owner(self.owner)?,
+            owner,
         })
     }
 }
@@ -1662,7 +1670,7 @@ mod tests {
         let request = args.into_request().unwrap();
         assert_eq!(
             request.watched,
-            Watched::Owner(OwnerName::new("a").unwrap())
+            Watched::Owner(OwnerQuery::new("a").unwrap())
         );
         assert_eq!(request.wait_timeout, None);
     }
@@ -1716,7 +1724,7 @@ mod tests {
             panic!("not history");
         };
         let request = args.into_request(|path| PathBuf::from("/srv/u").join(path));
-        assert_eq!(request.owner, Some(OwnerName::new("a").unwrap()));
+        assert_eq!(request.owner, Some(OwnerQuery::new("a").unwrap()));
         assert_eq!(request.workspace, Some(PathBuf::from("/srv/u/w")));
     }
 
@@ -1773,6 +1781,44 @@ mod tests {
         let request = args.into_request(4242).unwrap();
         assert_eq!(request.owner.as_str(), "run-4242");
         assert_eq!(request.command.program(), "true");
+    }
+
+    #[test]
+    fn a_name_that_claims_the_default_form_of_a_run_is_refused_where_names_are_claimed() {
+        for argv in [
+            &["run", "--owner", "run-123", "--", "true"][..],
+            &["acquire", "--owner", "run-123", "--pid", "5", "w"][..],
+            &["keep", "/work/a", "--owner", "run-123"][..],
+        ] {
+            let err = parse(argv).unwrap_err().to_string();
+            assert!(
+                err.contains("run-<number>") && err.contains("lanectl gives"),
+                "{argv:?} gave {err}"
+            );
+        }
+        assert!(parse(&["run", "--owner", "run-x", "--", "true"]).is_ok());
+        // `unkeep` names a declaration that is there, so it takes the form.
+        let Command::Unkeep(args) = parse(&["unkeep", "/work/a", "--owner", "run-123"])
+            .unwrap()
+            .command
+        else {
+            panic!("not unkeep");
+        };
+        let request = args.into_request(std::convert::identity).unwrap();
+        assert_eq!(request.owner.as_str(), "run-123");
+    }
+
+    #[test]
+    fn a_name_of_the_default_form_of_a_run_can_still_be_asked_about() {
+        let Command::Wait(args) = parse(&["wait", "--owner", "run-4242"]).unwrap().command else {
+            panic!("not wait");
+        };
+        let request = args.into_request().unwrap();
+        assert_eq!(
+            request.watched,
+            Watched::Owner(OwnerQuery::new("run-4242").unwrap())
+        );
+        assert!(parse(&["history", "--owner", "run-4242"]).is_ok());
     }
 
     #[test]

@@ -310,7 +310,7 @@ impl From<&LogLine> for LogLineDto {
             },
             LogLine::Watch(event) => Self::Watch {
                 at_micros: event.at().as_micros(),
-                kind: event.kind(),
+                kind: event.kind().name(),
                 detail: watch_event_detail(event),
                 place: event.place().map(PlaceDto::from),
                 origin: event
@@ -375,7 +375,7 @@ mod tests {
     use crate::cli::testkit;
     use lanectl::app::WaitEnd;
     use lanectl::domain::event::JobWaiting;
-    use lanectl::domain::ids::{JobId, OwnerName};
+    use lanectl::domain::ids::{JobId, OwnerQuery};
     use lanectl::domain::job::{CancelReason, JobCourse, Signal};
     use lanectl::domain::watch::WatchEvent;
     use lanectl::domain::watched::Watched;
@@ -391,7 +391,7 @@ mod tests {
 
     fn wait(report: WatchReport) -> CliOutcome {
         CliOutcome::Wait {
-            watched: Watched::Owner(OwnerName::new("beta").unwrap()),
+            watched: Watched::Owner(OwnerQuery::new("beta").unwrap()),
             report,
         }
     }

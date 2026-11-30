@@ -246,7 +246,7 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G: Signals, W, H, L, K, T>
                     let mut jobs: Vec<Job> = tx
                         .live_jobs()?
                         .into_iter()
-                        .filter(|job| job.owner().name() == name)
+                        .filter(|job| name.matches(job.owner().name()))
                         .collect();
                     jobs.extend(tx.last_job_of_owner(name)?);
                     Ok(jobs)

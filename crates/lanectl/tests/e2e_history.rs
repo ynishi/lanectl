@@ -312,3 +312,37 @@ fn history_and_log_write_nothing_and_do_not_need_a_daemon() {
 
     assert_eq!(sandbox.lanectl(&["log"]).stdout, before);
 }
+
+#[test]
+fn history_of_an_owner_returns_that_owners_jobs_up_to_the_limit_whoever_ran_between() {
+    let sandbox = Sandbox::new();
+    for owner in ["a", "b", "a", "b", "a", "b"] {
+        ran(&sandbox, owner);
+    }
+
+    let value = json(
+        &sandbox,
+        &["--json", "history", "--owner", "a", "--limit", "2"],
+    );
+
+    let jobs = value["jobs"].as_array().unwrap();
+    assert_eq!(jobs.len(), 2, "{value}");
+    assert!(jobs.iter().all(|job| job["owner"] == "a"), "{value}");
+}
+
+#[test]
+fn a_run_cannot_claim_the_default_name_that_lanectl_gives_but_history_can_ask_for_it() {
+    let sandbox = Sandbox::new();
+
+    let refused = sandbox.lanectl(&["run", "--owner", "run-123", "--", "true"]);
+
+    assert_eq!(refused.code, 125, "{refused:?}");
+    assert!(
+        refused
+            .stderr
+            .contains("lanectl gives a run that names no owner"),
+        "{refused:?}"
+    );
+    let history = sandbox.lanectl(&["history", "--owner", "run-123"]);
+    assert_eq!(history.code, 0, "{history:?}");
+}

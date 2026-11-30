@@ -3,6 +3,7 @@
 
 use std::path::Path;
 
+use super::codes::RowError;
 use super::test_fixtures::{at, opened, raw};
 use super::watch_row;
 use crate::app::ports::{Store, StoreError};
@@ -10,6 +11,7 @@ use crate::domain::ids::OwnerName;
 use crate::domain::owner::{Evidence, ProcessIdentity};
 use crate::domain::time::Span;
 use crate::domain::watch::{DaemonBeat, WatchEvent};
+use crate::domain::worktree::ProjectName;
 
 const BUSY: Span = Span::from_secs(5);
 
@@ -34,7 +36,7 @@ fn stored_watch_events(db: &Path) -> Vec<WatchEvent> {
         .unwrap()
         .map(|row| {
             let (at, kind) = row.unwrap();
-            watch_row::read::event(at, &kind).unwrap()
+            watch_row::read::event_with_detail(at, &kind, None).unwrap()
         })
         .collect()
 }
@@ -65,6 +67,52 @@ async fn both_watch_events_read_back_as_written_in_order() {
     }
     assert_eq!(stored_watch_events(&store.db()), events);
     store.driver.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_kind_column_of_a_written_row_is_the_name_of_the_kind_of_the_event() {
+    let store = opened(BUSY).await;
+    let removed = WatchEvent::WorktreeRemoved {
+        at: at(30),
+        project: ProjectName::new("webapp").unwrap(),
+        path: "/abs/path/trees/a".to_owned(),
+        branch: None,
+    };
+    let events = [
+        WatchEvent::DaemonStarted { at: at(10) },
+        WatchEvent::DaemonStopped { at: at(20) },
+        removed,
+    ];
+    let to_write = events.to_vec();
+    store
+        .handle
+        .write(move |tx| to_write.iter().try_for_each(|e| tx.append_watch_event(e)))
+        .await
+        .unwrap();
+    let kinds: Vec<String> = raw(&store.db())
+        .prepare("SELECT kind FROM watch_events ORDER BY seq")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let named: Vec<&str> = events.iter().map(|e| e.kind().name()).collect();
+    assert_eq!(kinds, named);
+    assert_eq!(
+        kinds,
+        ["daemon_started", "daemon_stopped", "worktree_removed"]
+    );
+    store.driver.shutdown().await.unwrap();
+}
+
+#[test]
+fn a_row_of_a_kind_no_event_has_is_a_broken_row() {
+    match watch_row::read::event_with_detail(1, "no_such_kind", None) {
+        Err(RowError::Tag { column, value }) => {
+            assert_eq!((column, value.as_str()), ("kind", "no_such_kind"));
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
 #[tokio::test]

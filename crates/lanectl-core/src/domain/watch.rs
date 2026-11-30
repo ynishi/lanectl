@@ -352,60 +352,151 @@ pub enum WatchEvent {
     },
 }
 
-impl WatchEvent {
-    /// The name of every kind of watch event, as the record keeps it.
-    pub const KINDS: [&'static str; 23] = [
-        "daemon_started",
-        "daemon_stopped",
-        "stray_seen",
-        "stray_cleared",
-        "stop_asked",
-        "stop_denied",
-        "process_stopped",
-        "gauge_alert",
-        "gauge_recovered",
-        "probe_failing",
-        "probe_back",
-        "reaction_ran",
-        "reaction_skipped",
-        "reaction_abandoned",
-        "reaction_timed_out",
-        "artifacts_purged",
-        "artifact_kept",
-        "clean_tool_ran",
-        "sweep_ran",
-        "sweep_skipped",
-        "workspace_kept",
-        "workspace_unkept",
-        "worktree_removed",
+/// The kind of a [`WatchEvent`], without what the event carries.
+///
+/// This is the one place the names of the kinds are spelt. The name of a kind
+/// is what the store keeps in the `kind` column and what `log --kind` takes,
+/// so [`name`](Self::name) never changes for a kind that exists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum WatchKind {
+    /// [`WatchEvent::DaemonStarted`].
+    DaemonStarted,
+    /// [`WatchEvent::DaemonStopped`].
+    DaemonStopped,
+    /// [`WatchEvent::StraySeen`].
+    StraySeen,
+    /// [`WatchEvent::StrayCleared`].
+    StrayCleared,
+    /// [`WatchEvent::StopAsked`].
+    StopAsked,
+    /// [`WatchEvent::StopDenied`].
+    StopDenied,
+    /// [`WatchEvent::ProcessStopped`].
+    ProcessStopped,
+    /// [`WatchEvent::GaugeAlert`].
+    GaugeAlert,
+    /// [`WatchEvent::GaugeRecovered`].
+    GaugeRecovered,
+    /// [`WatchEvent::ProbeFailing`].
+    ProbeFailing,
+    /// [`WatchEvent::ProbeBack`].
+    ProbeBack,
+    /// [`WatchEvent::ReactionRan`].
+    ReactionRan,
+    /// [`WatchEvent::ReactionSkipped`].
+    ReactionSkipped,
+    /// [`WatchEvent::ReactionAbandoned`].
+    ReactionAbandoned,
+    /// [`WatchEvent::ReactionTimedOut`].
+    ReactionTimedOut,
+    /// [`WatchEvent::ArtifactsPurged`].
+    ArtifactsPurged,
+    /// [`WatchEvent::ArtifactKept`].
+    ArtifactKept,
+    /// [`WatchEvent::CleanToolRan`].
+    CleanToolRan,
+    /// [`WatchEvent::SweepRan`].
+    SweepRan,
+    /// [`WatchEvent::SweepSkipped`].
+    SweepSkipped,
+    /// [`WatchEvent::WorkspaceKept`].
+    WorkspaceKept,
+    /// [`WatchEvent::WorkspaceUnkept`].
+    WorkspaceUnkept,
+    /// [`WatchEvent::WorktreeRemoved`].
+    WorktreeRemoved,
+}
+
+impl WatchKind {
+    /// Every kind, in the order the record lists them.
+    pub const ALL: [Self; 23] = [
+        Self::DaemonStarted,
+        Self::DaemonStopped,
+        Self::StraySeen,
+        Self::StrayCleared,
+        Self::StopAsked,
+        Self::StopDenied,
+        Self::ProcessStopped,
+        Self::GaugeAlert,
+        Self::GaugeRecovered,
+        Self::ProbeFailing,
+        Self::ProbeBack,
+        Self::ReactionRan,
+        Self::ReactionSkipped,
+        Self::ReactionAbandoned,
+        Self::ReactionTimedOut,
+        Self::ArtifactsPurged,
+        Self::ArtifactKept,
+        Self::CleanToolRan,
+        Self::SweepRan,
+        Self::SweepSkipped,
+        Self::WorkspaceKept,
+        Self::WorkspaceUnkept,
+        Self::WorktreeRemoved,
     ];
 
-    /// The name of this event's kind, one of [`WatchEvent::KINDS`].
-    pub fn kind(&self) -> &'static str {
+    /// The name of this kind, as the record keeps it.
+    pub const fn name(self) -> &'static str {
         match self {
-            Self::DaemonStarted { .. } => "daemon_started",
-            Self::DaemonStopped { .. } => "daemon_stopped",
-            Self::StraySeen { .. } => "stray_seen",
-            Self::StrayCleared { .. } => "stray_cleared",
-            Self::StopAsked { .. } => "stop_asked",
-            Self::StopDenied { .. } => "stop_denied",
-            Self::ProcessStopped { .. } => "process_stopped",
-            Self::GaugeAlert { .. } => "gauge_alert",
-            Self::GaugeRecovered { .. } => "gauge_recovered",
-            Self::ProbeFailing { .. } => "probe_failing",
-            Self::ProbeBack { .. } => "probe_back",
-            Self::ReactionRan { .. } => "reaction_ran",
-            Self::ReactionSkipped { .. } => "reaction_skipped",
-            Self::ReactionAbandoned { .. } => "reaction_abandoned",
-            Self::ReactionTimedOut { .. } => "reaction_timed_out",
-            Self::ArtifactsPurged { .. } => "artifacts_purged",
-            Self::ArtifactKept { .. } => "artifact_kept",
-            Self::CleanToolRan { .. } => "clean_tool_ran",
-            Self::SweepRan { .. } => "sweep_ran",
-            Self::SweepSkipped { .. } => "sweep_skipped",
-            Self::WorkspaceKept { .. } => "workspace_kept",
-            Self::WorkspaceUnkept { .. } => "workspace_unkept",
-            Self::WorktreeRemoved { .. } => "worktree_removed",
+            Self::DaemonStarted => "daemon_started",
+            Self::DaemonStopped => "daemon_stopped",
+            Self::StraySeen => "stray_seen",
+            Self::StrayCleared => "stray_cleared",
+            Self::StopAsked => "stop_asked",
+            Self::StopDenied => "stop_denied",
+            Self::ProcessStopped => "process_stopped",
+            Self::GaugeAlert => "gauge_alert",
+            Self::GaugeRecovered => "gauge_recovered",
+            Self::ProbeFailing => "probe_failing",
+            Self::ProbeBack => "probe_back",
+            Self::ReactionRan => "reaction_ran",
+            Self::ReactionSkipped => "reaction_skipped",
+            Self::ReactionAbandoned => "reaction_abandoned",
+            Self::ReactionTimedOut => "reaction_timed_out",
+            Self::ArtifactsPurged => "artifacts_purged",
+            Self::ArtifactKept => "artifact_kept",
+            Self::CleanToolRan => "clean_tool_ran",
+            Self::SweepRan => "sweep_ran",
+            Self::SweepSkipped => "sweep_skipped",
+            Self::WorkspaceKept => "workspace_kept",
+            Self::WorkspaceUnkept => "workspace_unkept",
+            Self::WorktreeRemoved => "worktree_removed",
+        }
+    }
+
+    /// The kind called `name`, or `None` when no watch event has that name.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.name() == name)
+    }
+}
+
+impl WatchEvent {
+    /// The kind of this event.
+    pub fn kind(&self) -> WatchKind {
+        match self {
+            Self::DaemonStarted { .. } => WatchKind::DaemonStarted,
+            Self::DaemonStopped { .. } => WatchKind::DaemonStopped,
+            Self::StraySeen { .. } => WatchKind::StraySeen,
+            Self::StrayCleared { .. } => WatchKind::StrayCleared,
+            Self::StopAsked { .. } => WatchKind::StopAsked,
+            Self::StopDenied { .. } => WatchKind::StopDenied,
+            Self::ProcessStopped { .. } => WatchKind::ProcessStopped,
+            Self::GaugeAlert { .. } => WatchKind::GaugeAlert,
+            Self::GaugeRecovered { .. } => WatchKind::GaugeRecovered,
+            Self::ProbeFailing { .. } => WatchKind::ProbeFailing,
+            Self::ProbeBack { .. } => WatchKind::ProbeBack,
+            Self::ReactionRan { .. } => WatchKind::ReactionRan,
+            Self::ReactionSkipped { .. } => WatchKind::ReactionSkipped,
+            Self::ReactionAbandoned { .. } => WatchKind::ReactionAbandoned,
+            Self::ReactionTimedOut { .. } => WatchKind::ReactionTimedOut,
+            Self::ArtifactsPurged { .. } => WatchKind::ArtifactsPurged,
+            Self::ArtifactKept { .. } => WatchKind::ArtifactKept,
+            Self::CleanToolRan { .. } => WatchKind::CleanToolRan,
+            Self::SweepRan { .. } => WatchKind::SweepRan,
+            Self::SweepSkipped { .. } => WatchKind::SweepSkipped,
+            Self::WorkspaceKept { .. } => WatchKind::WorkspaceKept,
+            Self::WorkspaceUnkept { .. } => WatchKind::WorkspaceUnkept,
+            Self::WorktreeRemoved { .. } => WatchKind::WorktreeRemoved,
         }
     }
 
@@ -848,17 +939,101 @@ mod tests {
             branch: None,
         };
         assert_eq!(removed.at(), at(23));
-        let mut kinds: Vec<&str> = events
+        let mut every: Vec<&WatchEvent> = events
             .iter()
             .chain([
                 &started, &stopped, &seen, &cleared, &kept, &unkept, &timed_out, &removed,
             ])
-            .map(WatchEvent::kind)
             .collect();
-        kinds.sort_unstable();
-        let mut named = WatchEvent::KINDS.to_vec();
-        named.sort_unstable();
-        assert_eq!(kinds, named, "every kind is named once");
+        every.sort_by_key(|event| event.at());
+        let kinds: Vec<WatchKind> = every.into_iter().map(WatchEvent::kind).collect();
+        // The events above are one of each variant, by their times 1 to 23.
+        assert_eq!(
+            kinds,
+            [
+                WatchKind::DaemonStarted,
+                WatchKind::DaemonStopped,
+                WatchKind::StraySeen,
+                WatchKind::StrayCleared,
+                WatchKind::GaugeAlert,
+                WatchKind::GaugeRecovered,
+                WatchKind::ProbeFailing,
+                WatchKind::ProbeBack,
+                WatchKind::ReactionRan,
+                WatchKind::ReactionSkipped,
+                WatchKind::ReactionAbandoned,
+                WatchKind::ArtifactsPurged,
+                WatchKind::ArtifactKept,
+                WatchKind::StopAsked,
+                WatchKind::StopDenied,
+                WatchKind::ProcessStopped,
+                WatchKind::CleanToolRan,
+                WatchKind::SweepRan,
+                WatchKind::SweepSkipped,
+                WatchKind::WorkspaceKept,
+                WatchKind::WorkspaceUnkept,
+                WatchKind::ReactionTimedOut,
+                WatchKind::WorktreeRemoved,
+            ]
+        );
+        let mut sorted = kinds;
+        sorted.sort_unstable();
+        let mut all = WatchKind::ALL.to_vec();
+        all.sort_unstable();
+        assert_eq!(sorted, all, "the sample has every kind once");
+    }
+
+    /// The names the store keeps and `log --kind` takes. They are written out
+    /// here on purpose: this list is what fixes the stored names, so a change
+    /// to `WatchKind::name` has to change it too.
+    const STORED_NAMES: [&str; 23] = [
+        "daemon_started",
+        "daemon_stopped",
+        "stray_seen",
+        "stray_cleared",
+        "stop_asked",
+        "stop_denied",
+        "process_stopped",
+        "gauge_alert",
+        "gauge_recovered",
+        "probe_failing",
+        "probe_back",
+        "reaction_ran",
+        "reaction_skipped",
+        "reaction_abandoned",
+        "reaction_timed_out",
+        "artifacts_purged",
+        "artifact_kept",
+        "clean_tool_ran",
+        "sweep_ran",
+        "sweep_skipped",
+        "workspace_kept",
+        "workspace_unkept",
+        "worktree_removed",
+    ];
+
+    #[test]
+    fn there_are_23_kinds_and_their_names_do_not_repeat() {
+        assert_eq!(WatchKind::ALL.len(), 23);
+        let names: std::collections::BTreeSet<&str> =
+            WatchKind::ALL.iter().map(|kind| kind.name()).collect();
+        assert_eq!(names.len(), 23);
+    }
+
+    #[test]
+    fn the_names_of_the_kinds_are_the_names_the_store_keeps() {
+        let names: Vec<&str> = WatchKind::ALL.iter().map(|kind| kind.name()).collect();
+        assert_eq!(names, STORED_NAMES);
+    }
+
+    #[test]
+    fn a_kind_is_read_back_from_its_name_and_an_unknown_name_is_no_kind() {
+        for kind in WatchKind::ALL {
+            assert_eq!(WatchKind::from_name(kind.name()), Some(kind));
+        }
+        assert_eq!(WatchKind::from_name("job_queued"), None);
+        assert_eq!(WatchKind::from_name(""), None);
+        assert_eq!(WatchKind::from_name("Daemon_Started"), None);
     }
 
     #[test]

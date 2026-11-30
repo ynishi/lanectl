@@ -168,7 +168,7 @@ mod tests {
     fn unkeep_gives_what_was_removed_and_what_still_stands() {
         let report = UnkeepReport {
             path: KeepPath::new("/w/a").unwrap(),
-            owner: OwnerName::new("alpha").unwrap(),
+            owner: lanectl::domain::ids::OwnerQuery::new("alpha").unwrap(),
             removed: Some(declared(1, "/w/a", "alpha", None)),
             standing: vec![
                 Keep::Declared(declared(2, "/w/a", "beta", None)),
@@ -193,7 +193,7 @@ mod tests {
     fn unkeep_of_nothing_removed_nothing() {
         let report = UnkeepReport {
             path: KeepPath::new("/w/a").unwrap(),
-            owner: OwnerName::new("alpha").unwrap(),
+            owner: lanectl::domain::ids::OwnerQuery::new("alpha").unwrap(),
             removed: None,
             standing: Vec::new(),
         };

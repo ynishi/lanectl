@@ -31,7 +31,7 @@ use lanectl_core::app::{
     RunRequest, WaitMode,
 };
 use lanectl_core::domain::history::{LogFilter, LogKind, LogLine, RecordLimit};
-use lanectl_core::domain::ids::LeaseId;
+use lanectl_core::domain::ids::{LeaseId, OwnerQuery};
 use lanectl_core::domain::job::{JobEnd, JobOutcome, JobState, RunSpan, WaitSpan, WaiterExpiry};
 use lanectl_core::domain::lease::LeaseExpiry;
 use lanectl_core::domain::time::Timestamp;
@@ -129,7 +129,7 @@ fn kinds(lines: &[LogLine]) -> Vec<&'static str> {
         .iter()
         .map(|line| match line {
             LogLine::Job(event) => event.kind(),
-            LogLine::Watch(event) => event.kind(),
+            LogLine::Watch(event) => event.kind().name(),
         })
         .collect()
 }
@@ -239,7 +239,7 @@ async fn the_owner_and_the_workspace_narrow_the_live_jobs_and_the_ended_ones() {
     hold(&h, "a", Some("/work/one")).await;
 
     let by_owner = HistoryRequest {
-        owner: Some(owner("a")),
+        owner: Some(OwnerQuery::new("a").unwrap()),
         ..history(HOUR, 50)
     };
     let report = h.app.history(by_owner).await.unwrap();
@@ -253,7 +253,7 @@ async fn the_owner_and_the_workspace_narrow_the_live_jobs_and_the_ended_ones() {
     assert_eq!(owners(&report), ["b", "a"]);
 
     let both = HistoryRequest {
-        owner: Some(owner("a")),
+        owner: Some(OwnerQuery::new("a").unwrap()),
         workspace: Some(PathBuf::from("/work/one")),
         ..history(HOUR, 50)
     };
@@ -336,11 +336,11 @@ async fn a_job_the_reaping_ended_is_in_the_window_and_the_filter_applies_to_it()
     hold_by_process(&h, "mortal", 300).await;
     h.processes.set_absent(300);
     let by_other = HistoryRequest {
-        owner: Some(owner("someone")),
+        owner: Some(OwnerQuery::new("someone").unwrap()),
         ..history(HOUR, 50)
     };
     let by_it = HistoryRequest {
-        owner: Some(owner("mortal")),
+        owner: Some(OwnerQuery::new("mortal").unwrap()),
         ..history(HOUR, 50)
     };
 

@@ -30,7 +30,7 @@
 //! - A job that has not ended is shown whatever the limit and the window say
 //!   (the filter on its owner and workspace still applies): the limit counts
 //!   jobs that ended.
-//! - A kind of event is named once, by [`Event::KINDS`] or [`WatchEvent::KINDS`];
+//! - A kind of event is named once, by [`Event::KINDS`] or [`WatchKind::name`];
 //!   [`LogKind`] is only a name that is one of them.
 
 use std::collections::BTreeSet;
@@ -38,10 +38,10 @@ use std::collections::BTreeSet;
 use thiserror::Error;
 
 use super::event::Event;
-use super::ids::{JobId, OwnerName, WorkspaceKey};
+use super::ids::{JobId, OwnerQuery, WorkspaceKey};
 use super::job::Job;
 use super::time::{Span, Timestamp};
-use super::watch::WatchEvent;
+use super::watch::{WatchEvent, WatchKind};
 
 /// How far back `history` and `log` look when asked nothing: 24 hours.
 pub const DEFAULT_BACK: Span = Span::from_secs(24 * 60 * 60);
@@ -94,7 +94,7 @@ impl Default for RecordLimit {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct JobFilter {
     /// Only the jobs asked for under this name.
-    pub owner: Option<OwnerName>,
+    pub owner: Option<OwnerQuery>,
     /// Only the jobs that ran, or were to run, in this workspace.
     pub workspace: Option<WorkspaceKey>,
 }
@@ -104,7 +104,7 @@ impl JobFilter {
     pub fn admits(&self, job: &Job) -> bool {
         self.owner
             .as_ref()
-            .is_none_or(|owner| job.owner().name() == owner)
+            .is_none_or(|owner| owner.matches(job.owner().name()))
             && self
                 .workspace
                 .as_ref()
@@ -112,8 +112,8 @@ impl JobFilter {
     }
 }
 
-/// The name of a kind of event, one of [`Event::KINDS`] or
-/// [`WatchEvent::KINDS`].
+/// The name of a kind of event, one of [`Event::KINDS`] or the names of
+/// [`WatchKind::ALL`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LogKind(&'static str);
 
@@ -129,11 +129,8 @@ impl LogKind {
     ///
     /// [`UnknownLogKind`] when no event has that kind.
     pub fn parse(name: &str) -> Result<Self, UnknownLogKind> {
-        Event::KINDS
-            .iter()
-            .chain(WatchEvent::KINDS.iter())
-            .find(|kind| **kind == name)
-            .map(|kind| Self(kind))
+        Self::all()
+            .find(|kind| kind.name() == name)
             .ok_or_else(|| UnknownLogKind(name.to_owned()))
     }
 
@@ -146,8 +143,9 @@ impl LogKind {
     pub fn all() -> impl Iterator<Item = Self> {
         Event::KINDS
             .iter()
-            .chain(WatchEvent::KINDS.iter())
-            .map(|kind| Self(kind))
+            .copied()
+            .chain(WatchKind::ALL.into_iter().map(WatchKind::name))
+            .map(Self)
     }
 }
 
@@ -179,7 +177,7 @@ impl LogFilter {
 
     /// Whether `event`, an event of the daemon, is asked for.
     pub fn admits_watch_event(&self, event: &WatchEvent) -> bool {
-        self.includes_watch() && self.admits_kind(event.kind())
+        self.includes_watch() && self.admits_kind(event.kind().name())
     }
 }
 
@@ -236,7 +234,7 @@ impl Log {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::testkit::{at, job_id, name, waiting_job};
+    use crate::domain::testkit::{at, job_id, owner_query, waiting_job};
 
     fn queued(job: u8, secs: i64) -> Event {
         Event::JobQueued {
@@ -389,8 +387,15 @@ mod tests {
         );
         assert_eq!(
             LogKind::all().count(),
-            Event::KINDS.len() + WatchEvent::KINDS.len()
+            Event::KINDS.len() + WatchKind::ALL.len()
         );
+    }
+
+    #[test]
+    fn every_name_of_a_watch_kind_is_a_log_kind() {
+        for kind in WatchKind::ALL {
+            assert_eq!(LogKind::parse(kind.name()).unwrap().name(), kind.name());
+        }
     }
 
     #[test]
@@ -399,7 +404,7 @@ mod tests {
         let job = waiting_job(1, at(0));
         assert!(JobFilter::default().admits(&job));
         let by_owner = |owner: &str| JobFilter {
-            owner: Some(name(owner)),
+            owner: Some(owner_query(owner)),
             workspace: None,
         };
         assert!(by_owner("agent").admits(&job));

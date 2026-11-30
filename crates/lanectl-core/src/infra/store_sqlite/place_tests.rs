@@ -477,7 +477,12 @@ async fn a_database_from_before_places_keeps_its_rows_and_reads_them_as_not_reco
         "the events of the old database are all there"
     );
     for event in &events {
-        assert_eq!(event.place(), Some(&Place::NotRecorded), "{}", event.kind());
+        assert_eq!(
+            event.place(),
+            Some(&Place::NotRecorded),
+            "{}",
+            event.kind().name()
+        );
     }
 }
 

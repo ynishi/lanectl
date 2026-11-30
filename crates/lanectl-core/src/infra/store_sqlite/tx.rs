@@ -59,7 +59,7 @@ use crate::domain::event::Event;
 use crate::domain::guard::{LeaseLoad, Sighting, Standing};
 use crate::domain::health::{GaugeId, GaugeRecord, ReactionKey, ReactionRecord, ScheduleName};
 use crate::domain::history::{JobFilter, LogFilter, RecordLimit};
-use crate::domain::ids::{JobId, KeepId, LeaseId, OwnerName, WorkspaceKey};
+use crate::domain::ids::{JobId, KeepId, LeaseId, OwnerQuery, WorkspaceKey};
 use crate::domain::job::Job;
 use crate::domain::lease::Lease;
 use crate::domain::owner::ProcessIdentity;
@@ -217,7 +217,7 @@ impl StoreTx for SqliteTx<'_> {
         )
     }
 
-    fn last_job_of_owner(&self, name: &OwnerName) -> Result<Option<Job>, StoreError> {
+    fn last_job_of_owner(&self, name: &OwnerQuery) -> Result<Option<Job>, StoreError> {
         let mut jobs = self.jobs(
             "WHERE owner_name = ?1 ORDER BY queued_at DESC, id DESC LIMIT 1",
             [name.as_str()],

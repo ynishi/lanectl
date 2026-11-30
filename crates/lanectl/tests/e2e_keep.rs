@@ -232,6 +232,25 @@ fn the_default_owner_is_the_same_for_keep_and_unkeep_and_unkeep_of_nothing_says_
 }
 
 #[test]
+fn keep_refuses_the_default_form_of_a_name_and_unkeep_still_accepts_it() {
+    let sandbox = sandbox_with("");
+    let project = project_with_a_job(&sandbox);
+    let dir = project.to_str().unwrap();
+
+    let kept = sandbox.lanectl(&["keep", dir, "--owner", "run-123"]);
+    assert_eq!(kept.code, 125, "{kept:?}");
+
+    let unkept = sandbox.lanectl(&["unkeep", dir, "--owner", "run-123"]);
+    assert_eq!(unkept.code, 0, "{unkept:?}");
+    assert!(
+        unkept
+            .stdout
+            .contains("nothing to unkeep: run-123 has no keep"),
+        "{unkept:?}"
+    );
+}
+
+#[test]
 fn another_owners_keep_still_stands_after_one_is_taken_back_and_unkeep_says_so() {
     let sandbox = sandbox_with("");
     let project = project_with_a_job(&sandbox);

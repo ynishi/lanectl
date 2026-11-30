@@ -19,13 +19,13 @@
 mod common;
 
 use common::{
-    EARLIER, Failure, Harness, Recorder, START, acquire_request, owner, secs, the_job, the_lease,
+    EARLIER, Failure, Harness, Recorder, START, acquire_request, secs, the_job, the_lease,
 };
 use lanectl_core::app::ports::{Clock, Store, StoreError, WaitNote};
 use lanectl_core::app::{
     AcquireHolder, AcquireReport, WaitEnd, WaitMode, WatchError, WatchReport, WatchRequest,
 };
-use lanectl_core::domain::ids::{JobId, LeaseId};
+use lanectl_core::domain::ids::{JobId, LeaseId, OwnerQuery};
 use lanectl_core::domain::job::{JobEnd, JobOutcome, JobState, RunSpan, Signal, WaitSpan};
 use lanectl_core::domain::lease::LeaseExpiry;
 use lanectl_core::domain::queue::WaitLimit;
@@ -42,7 +42,7 @@ fn request(watched: Watched) -> WatchRequest {
 }
 
 fn owned_by(name: &str) -> Watched {
-    Watched::Owner(owner(name))
+    Watched::Owner(OwnerQuery::new(name).unwrap())
 }
 
 fn limited(watched: Watched, limit: WaitLimit) -> WatchRequest {

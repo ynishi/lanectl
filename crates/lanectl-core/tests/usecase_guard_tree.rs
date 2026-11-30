@@ -117,7 +117,7 @@ fn kinds(h: &Harness) -> Vec<&'static str> {
     h.store
         .watch_events()
         .iter()
-        .map(lanectl_core::domain::watch::WatchEvent::kind)
+        .map(|event| event.kind().name())
         .collect()
 }
 
@@ -299,7 +299,12 @@ async fn the_events_of_a_process_below_the_build_carry_the_build_it_is_below() {
         } else {
             below_the_root()
         };
-        assert_eq!(event.origin(), Some(want), "{} of {pid}", event.kind());
+        assert_eq!(
+            event.origin(),
+            Some(want),
+            "{} of {pid}",
+            event.kind().name()
+        );
     }
     assert_eq!(
         events

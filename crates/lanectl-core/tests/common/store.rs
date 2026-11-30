@@ -23,7 +23,7 @@ use lanectl_core::domain::health::{
     GaugeId, GaugeRecord, ReactionKey, ReactionRecord, ScheduleName,
 };
 use lanectl_core::domain::history::{JobFilter, LogFilter, RecordLimit};
-use lanectl_core::domain::ids::{JobId, KeepId, LeaseId, OwnerName, WorkspaceKey};
+use lanectl_core::domain::ids::{JobId, KeepId, LeaseId, OwnerQuery, WorkspaceKey};
 use lanectl_core::domain::job::{Job, JobState};
 use lanectl_core::domain::lane::Lane;
 use lanectl_core::domain::lease::Lease;
@@ -166,12 +166,12 @@ impl StoreTx for Tx {
         Ok(jobs)
     }
 
-    fn last_job_of_owner(&self, name: &OwnerName) -> Result<Option<Job>, StoreError> {
+    fn last_job_of_owner(&self, name: &OwnerQuery) -> Result<Option<Job>, StoreError> {
         Ok(self
             .data
             .jobs
             .values()
-            .filter(|job| job.owner().name() == name)
+            .filter(|job| name.matches(job.owner().name()))
             .max_by_key(|job| (job.queued_at(), job.id()))
             .cloned())
     }

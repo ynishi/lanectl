@@ -11,7 +11,8 @@ use uuid::Uuid;
 
 use super::event::Event;
 use super::ids::{
-    EnvName, JobId, LaneName, LeaseId, OwnerName, RecipeName, ResourceClass, WorkspaceKey,
+    EnvName, JobId, LaneName, LeaseId, OwnerName, OwnerQuery, RecipeName, ResourceClass,
+    WorkspaceKey,
 };
 use super::job::{
     ChildExit, CommandLine, Job, JobSpec, Priority, QueuedJob, RunOutcome, WaiterExpiry, Work,
@@ -58,6 +59,10 @@ pub(in crate::domain) fn lease_id(n: u8) -> LeaseId {
 
 pub(in crate::domain) fn name(s: &str) -> OwnerName {
     must(OwnerName::new(s))
+}
+
+pub(in crate::domain) fn owner_query(s: &str) -> OwnerQuery {
+    must(OwnerQuery::new(s))
 }
 
 pub(in crate::domain) fn class(s: &str) -> ResourceClass {

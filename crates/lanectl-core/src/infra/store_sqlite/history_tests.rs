@@ -9,7 +9,9 @@ use crate::app::ports::{Store, StoreError};
 use crate::domain::event::Event;
 use crate::domain::guard::Place;
 use crate::domain::history::{JobFilter, LogFilter, LogKind, RecordLimit};
-use crate::domain::ids::{OwnerName, RecipeName, ResourceClass, WorkspaceKey};
+use crate::domain::ids::{
+    OwnerName, OwnerQuery, OwnerStanding, RecipeName, ResourceClass, WorkspaceKey,
+};
 use crate::domain::job::{CancelReason, Job, JobEnd, JobSpec, Priority, Work};
 use crate::domain::owner::{Evidence, Owner, ProcessIdentity};
 use crate::domain::restore::{self, JobRecord, JobStatus};
@@ -24,7 +26,7 @@ fn limit(count: usize) -> RecordLimit {
 
 fn spec(owner: &str, workspace: &str) -> JobSpec {
     JobSpec::new(
-        Owner::new(OwnerName::new(owner).unwrap(), Evidence::HeartbeatOnly),
+        Owner::new(OwnerName::restore(owner).unwrap(), Evidence::HeartbeatOnly),
         Work::Manual {
             what: "work".into(),
         },
@@ -111,7 +113,7 @@ async fn ended_since(
 
 fn by_owner(name: &str) -> JobFilter {
     JobFilter {
-        owner: Some(OwnerName::new(name).unwrap()),
+        owner: Some(OwnerQuery::new(name).unwrap()),
         workspace: None,
     }
 }
@@ -202,7 +204,7 @@ async fn the_owner_and_the_workspace_narrow_the_jobs_read() {
         [2, 1]
     );
     let both = JobFilter {
-        owner: Some(OwnerName::new("a").unwrap()),
+        owner: Some(OwnerQuery::new("a").unwrap()),
         workspace: Some(WorkspaceKey::new("/work/one").unwrap()),
     };
     assert_eq!(ended_since(&store, at(0), both, 50).await, [1]);
@@ -223,13 +225,55 @@ async fn the_last_job_of_an_owner_is_the_one_queued_last_in_whatever_state() {
     )
     .await;
     let last = |name: &'static str| {
-        let name = OwnerName::new(name).unwrap();
+        let name = OwnerQuery::new(name).unwrap();
         store.handle.read(move |tx| tx.last_job_of_owner(&name))
     };
 
     let of_a = last("a").await.unwrap().unwrap();
     assert_eq!(of_a.id(), job_id(2));
     assert!(last("nobody").await.unwrap().is_none());
+    store.driver.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_last_job_of_an_owner_is_found_under_the_default_name_of_a_run() {
+    let store = opened(BUSY).await;
+    put_jobs(
+        &store,
+        vec![
+            finished(1, "run-4242", "/work/space", 10, 11),
+            finished(2, "a", "/work/space", 20, 21),
+        ],
+    )
+    .await;
+    let name = OwnerQuery::new("run-4242").unwrap();
+    let found = store
+        .handle
+        .read(move |tx| tx.last_job_of_owner(&name))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.id(), job_id(1));
+    assert_eq!(found.owner().name().standing(), OwnerStanding::Unnamed);
+    store.driver.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_limit_counts_only_the_jobs_of_the_owner_asked_about() {
+    let store = opened(BUSY).await;
+    put_jobs(
+        &store,
+        vec![
+            finished(1, "a", "/work/space", 1, 10),
+            finished(2, "b", "/work/space", 2, 20),
+            finished(3, "a", "/work/space", 3, 30),
+            finished(4, "b", "/work/space", 4, 40),
+            finished(5, "a", "/work/space", 5, 50),
+            finished(6, "b", "/work/space", 6, 60),
+        ],
+    )
+    .await;
+    assert_eq!(ended_since(&store, at(0), by_owner("a"), 2).await, [5, 3]);
     store.driver.shutdown().await.unwrap();
 }
 

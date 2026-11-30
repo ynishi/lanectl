@@ -75,7 +75,7 @@ use crate::domain::event::Event;
 use crate::domain::guard::{LeaseLoad, Sighting};
 use crate::domain::health::{GaugeId, GaugeRecord, ReactionKey, ReactionRecord, ScheduleName};
 use crate::domain::history::{JobFilter, LogFilter, RecordLimit};
-use crate::domain::ids::{JobId, KeepId, LeaseId, OwnerName, WorkspaceKey};
+use crate::domain::ids::{JobId, KeepId, LeaseId, OwnerQuery, WorkspaceKey};
 use crate::domain::job::Job;
 use crate::domain::lease::Lease;
 use crate::domain::owner::ProcessIdentity;
@@ -171,7 +171,7 @@ pub trait StoreTx {
     ///
     /// A [`StoreError`] when the read fails, or [`StoreError::Corrupt`] when a
     /// row is not a job.
-    fn last_job_of_owner(&self, name: &OwnerName) -> Result<Option<Job>, StoreError>;
+    fn last_job_of_owner(&self, name: &OwnerQuery) -> Result<Option<Job>, StoreError>;
 
     /// The events of jobs that happened at or after `since`, the one appended
     /// last first, at most `limit` of them, among those `filter` admits.

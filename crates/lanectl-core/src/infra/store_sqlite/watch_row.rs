@@ -922,9 +922,9 @@ pub(super) struct WatchRow {
 impl WatchRow {
     /// The row an event is appended as.
     pub(super) fn from_event(event: &WatchEvent) -> Result<Self, RowError> {
-        let (kind, detail) = match event {
-            WatchEvent::DaemonStarted { .. } => ("daemon_started", None),
-            WatchEvent::DaemonStopped { .. } => ("daemon_stopped", None),
+        let detail = match event {
+            WatchEvent::DaemonStarted { .. } => None,
+            WatchEvent::DaemonStopped { .. } => None,
             WatchEvent::StraySeen {
                 process,
                 recipe,
@@ -939,7 +939,7 @@ impl WatchRow {
                     place: PlaceDto::from_domain(place),
                     origin: OriginDto::from_domain(*origin),
                 };
-                ("stray_seen", Some(to_json(&detail, "detail")?))
+                Some(to_json(&detail, "detail")?)
             }
             WatchEvent::StrayCleared {
                 process,
@@ -955,7 +955,7 @@ impl WatchRow {
                     place: PlaceDto::from_domain(place),
                     origin: OriginDto::from_domain(*origin),
                 };
-                ("stray_cleared", Some(to_json(&detail, "detail")?))
+                Some(to_json(&detail, "detail")?)
             }
             WatchEvent::StopAsked {
                 process,
@@ -971,7 +971,7 @@ impl WatchRow {
                     place: PlaceDto::from_domain(place),
                     origin: OriginDto::from_domain(*origin),
                 };
-                ("stop_asked", Some(to_json(&detail, "detail")?))
+                Some(to_json(&detail, "detail")?)
             }
             WatchEvent::StopDenied {
                 process,
@@ -987,7 +987,7 @@ impl WatchRow {
                     place: PlaceDto::from_domain(place),
                     origin: OriginDto::from_domain(*origin),
                 };
-                ("stop_denied", Some(to_json(&detail, "detail")?))
+                Some(to_json(&detail, "detail")?)
             }
             WatchEvent::ProcessStopped {
                 process,
@@ -1003,7 +1003,7 @@ impl WatchRow {
                     place: PlaceDto::from_domain(place),
                     origin: OriginDto::from_domain(*origin),
                 };
-                ("process_stopped", Some(to_json(&detail, "detail")?))
+                Some(to_json(&detail, "detail")?)
             }
             WatchEvent::GaugeAlert {
                 alarm,
@@ -1018,7 +1018,7 @@ impl WatchRow {
                     reading: ReadingDto::from_domain(reading),
                     repeat: *repeat,
                 };
-                ("gauge_alert", Some(to_json(&detail, "detail")?))
+                Some(to_json(&detail, "detail")?)
             }
             WatchEvent::GaugeRecovered { alarm, reading, .. } => {
                 let (resource, level) = alarm_fields(alarm);
@@ -1027,19 +1027,19 @@ impl WatchRow {
                     level,
                     reading: ReadingDto::from_domain(reading),
                 };
-                ("gauge_recovered", Some(to_json(&detail, "detail")?))
+                Some(to_json(&detail, "detail")?)
             }
             WatchEvent::ProbeFailing { gauge, .. } => {
                 let detail = ProbeDetail {
                     resource: gauge.name(),
                 };
-                ("probe_failing", Some(to_json(&detail, "detail")?))
+                Some(to_json(&detail, "detail")?)
             }
             WatchEvent::ProbeBack { gauge, .. } => {
                 let detail = ProbeDetail {
                     resource: gauge.name(),
                 };
-                ("probe_back", Some(to_json(&detail, "detail")?))
+                Some(to_json(&detail, "detail")?)
             }
             WatchEvent::ReactionRan {
                 owner,
@@ -1060,11 +1060,11 @@ impl WatchRow {
                     args: command.args().to_vec(),
                     outcome: OutcomeDto::from_domain(outcome),
                 };
-                ("reaction_ran", Some(to_json(&detail, "detail")?))
+                Some(to_json(&detail, "detail")?)
             }
             WatchEvent::ReactionSkipped { owner, reason, .. } => {
                 let detail = SkippedDetail::of(owner, reason)?;
-                ("reaction_skipped", Some(to_json(&detail, "detail")?))
+                Some(to_json(&detail, "detail")?)
             }
             WatchEvent::ReactionAbandoned { owner, .. } => {
                 let OwnerFields {
@@ -1077,7 +1077,7 @@ impl WatchRow {
                     level,
                     schedule,
                 };
-                ("reaction_abandoned", Some(to_json(&detail, "detail")?))
+                Some(to_json(&detail, "detail")?)
             }
             WatchEvent::ReactionTimedOut { owner, what, .. } => {
                 let OwnerFields {
@@ -1097,7 +1097,7 @@ impl WatchRow {
                         .unwrap_or_default(),
                     project: what.project().map(|project| project.as_str().to_owned()),
                 };
-                ("reaction_timed_out", Some(to_json(&detail, "detail")?))
+                Some(to_json(&detail, "detail")?)
             }
             WatchEvent::WorktreeRemoved {
                 project,
@@ -1110,7 +1110,7 @@ impl WatchRow {
                     path: path.clone(),
                     branch: branch.as_ref().map(|branch| branch.as_str().to_owned()),
                 };
-                ("worktree_removed", Some(to_json(&detail, "detail")?))
+                Some(to_json(&detail, "detail")?)
             }
             WatchEvent::ArtifactsPurged {
                 workspace,
@@ -1123,7 +1123,7 @@ impl WatchRow {
                     removed: removed.iter().map(removed_dto).collect(),
                     dry_run: *dry_run,
                 };
-                ("artifacts_purged", Some(to_json(&detail, "detail")?))
+                Some(to_json(&detail, "detail")?)
             }
             WatchEvent::ArtifactKept {
                 workspace, reason, ..
@@ -1132,7 +1132,7 @@ impl WatchRow {
                     workspace: workspace.as_str().to_owned(),
                     because: KeptDto::from_domain(reason)?,
                 };
-                ("artifact_kept", Some(to_json(&detail, "detail")?))
+                Some(to_json(&detail, "detail")?)
             }
             WatchEvent::CleanToolRan {
                 workspace,
@@ -1147,18 +1147,18 @@ impl WatchRow {
                     program: program.as_str().to_owned(),
                     end: ToolEndDto::from_domain(end),
                 };
-                ("clean_tool_ran", Some(to_json(&detail, "detail")?))
+                Some(to_json(&detail, "detail")?)
             }
             WatchEvent::SweepRan { name, end, .. } => {
                 let detail = SweepRanDetail {
                     sweep: name.as_str().to_owned(),
                     end: ToolEndDto::from_domain(end),
                 };
-                ("sweep_ran", Some(to_json(&detail, "detail")?))
+                Some(to_json(&detail, "detail")?)
             }
             WatchEvent::SweepSkipped { name, why, .. } => {
                 let detail = SweepSkippedDetail::of(name, why)?;
-                ("sweep_skipped", Some(to_json(&detail, "detail")?))
+                Some(to_json(&detail, "detail")?)
             }
             WatchEvent::WorkspaceKept {
                 path, by, until, ..
@@ -1168,21 +1168,19 @@ impl WatchRow {
                     by: by.as_str().to_owned(),
                     until: until.map(time),
                 };
-                ("workspace_kept", Some(to_json(&detail, "detail")?))
+                Some(to_json(&detail, "detail")?)
             }
             WatchEvent::WorkspaceUnkept { path, by, .. } => {
                 let detail = UnkeepDetail {
                     path: path.as_str().to_owned(),
                     by: by.as_str().to_owned(),
                 };
-                ("workspace_unkept", Some(to_json(&detail, "detail")?))
+                Some(to_json(&detail, "detail")?)
             }
         };
-        // The kinds `log` filters by are the domain's names for them.
-        debug_assert_eq!(kind, event.kind());
         Ok(Self {
             at: time(event.at()),
-            kind,
+            kind: event.kind().name(),
             detail,
         })
     }
@@ -1205,7 +1203,7 @@ pub(super) mod read {
     use crate::domain::ids::{OwnerName, RecipeName, SweepName, WorkspaceKey};
     use crate::domain::job::CommandLine;
     use crate::domain::owner::ProcessIdentity;
-    use crate::domain::watch::WatchEvent;
+    use crate::domain::watch::{WatchEvent, WatchKind};
     use crate::domain::worktree::{BranchName, ProjectName};
 
     /// A stored project name; a text that is not one is a row that does not
@@ -1215,22 +1213,6 @@ pub(super) mod read {
             column: "detail",
             state: raw,
         })
-    }
-
-    /// The event a stored row of one of the daemon's own kinds holds.
-    pub(in crate::infra::store_sqlite) fn event(
-        at: i64,
-        kind: &str,
-    ) -> Result<WatchEvent, RowError> {
-        let at = timestamp(at);
-        match kind {
-            "daemon_started" => Ok(WatchEvent::DaemonStarted { at }),
-            "daemon_stopped" => Ok(WatchEvent::DaemonStopped { at }),
-            other => Err(RowError::Tag {
-                column: "kind",
-                value: other.to_owned(),
-            }),
-        }
     }
 
     /// The resource a document names.
@@ -1304,8 +1286,16 @@ pub(super) mod read {
             })
         };
         let when = timestamp(at);
+        let Some(kind) = WatchKind::from_name(kind) else {
+            return Err(RowError::Tag {
+                column: "kind",
+                value: kind.to_owned(),
+            });
+        };
         match kind {
-            "stray_seen" => {
+            WatchKind::DaemonStarted => Ok(WatchEvent::DaemonStarted { at: when }),
+            WatchKind::DaemonStopped => Ok(WatchEvent::DaemonStopped { at: when }),
+            WatchKind::StraySeen => {
                 let seen: SeenDetail = from_json(document()?, "detail")?;
                 Ok(WatchEvent::StraySeen {
                     at: when,
@@ -1315,7 +1305,7 @@ pub(super) mod read {
                     origin: OriginDto::into_domain(seen.origin)?,
                 })
             }
-            "stray_cleared" => {
+            WatchKind::StrayCleared => {
                 let cleared: ClearedDetail = from_json(document()?, "detail")?;
                 Ok(WatchEvent::StrayCleared {
                     at: when,
@@ -1325,7 +1315,7 @@ pub(super) mod read {
                     origin: OriginDto::into_domain(cleared.origin)?,
                 })
             }
-            "stop_asked" => {
+            WatchKind::StopAsked => {
                 let stop: StopDetail = from_json(document()?, "detail")?;
                 Ok(WatchEvent::StopAsked {
                     at: when,
@@ -1335,7 +1325,7 @@ pub(super) mod read {
                     origin: OriginDto::into_domain(stop.origin)?,
                 })
             }
-            "stop_denied" => {
+            WatchKind::StopDenied => {
                 let stop: StopDetail = from_json(document()?, "detail")?;
                 Ok(WatchEvent::StopDenied {
                     at: when,
@@ -1345,7 +1335,7 @@ pub(super) mod read {
                     origin: OriginDto::into_domain(stop.origin)?,
                 })
             }
-            "process_stopped" => {
+            WatchKind::ProcessStopped => {
                 let stopped: StoppedDetail = from_json(document()?, "detail")?;
                 Ok(WatchEvent::ProcessStopped {
                     at: when,
@@ -1355,7 +1345,7 @@ pub(super) mod read {
                     origin: OriginDto::into_domain(stopped.origin)?,
                 })
             }
-            "gauge_alert" => {
+            WatchKind::GaugeAlert => {
                 let alert: AlertDetail = from_json(document()?, "detail")?;
                 Ok(WatchEvent::GaugeAlert {
                     at: when,
@@ -1364,7 +1354,7 @@ pub(super) mod read {
                     repeat: alert.repeat,
                 })
             }
-            "gauge_recovered" => {
+            WatchKind::GaugeRecovered => {
                 let recovered: RecoveredDetail = from_json(document()?, "detail")?;
                 Ok(WatchEvent::GaugeRecovered {
                     at: when,
@@ -1372,21 +1362,21 @@ pub(super) mod read {
                     reading: recovered.reading.into_domain()?,
                 })
             }
-            "probe_failing" => {
+            WatchKind::ProbeFailing => {
                 let probe: ProbeDetail = from_json(document()?, "detail")?;
                 Ok(WatchEvent::ProbeFailing {
                     at: when,
                     gauge: gauge(&probe.resource)?,
                 })
             }
-            "probe_back" => {
+            WatchKind::ProbeBack => {
                 let probe: ProbeDetail = from_json(document()?, "detail")?;
                 Ok(WatchEvent::ProbeBack {
                     at: when,
                     gauge: gauge(&probe.resource)?,
                 })
             }
-            "reaction_ran" => {
+            WatchKind::ReactionRan => {
                 let ran: RanDetail = from_json(document()?, "detail")?;
                 Ok(WatchEvent::ReactionRan {
                     at: when,
@@ -1399,7 +1389,7 @@ pub(super) mod read {
                     outcome: ran.outcome.into_domain()?,
                 })
             }
-            "reaction_skipped" => {
+            WatchKind::ReactionSkipped => {
                 let skipped: SkippedDetail = from_json(document()?, "detail")?;
                 Ok(WatchEvent::ReactionSkipped {
                     at: when,
@@ -1411,7 +1401,7 @@ pub(super) mod read {
                     reason: skipped.into_reason()?,
                 })
             }
-            "reaction_abandoned" => {
+            WatchKind::ReactionAbandoned => {
                 let abandoned: AbandonedDetail = from_json(document()?, "detail")?;
                 Ok(WatchEvent::ReactionAbandoned {
                     at: when,
@@ -1422,7 +1412,7 @@ pub(super) mod read {
                     )?,
                 })
             }
-            "reaction_timed_out" => {
+            WatchKind::ReactionTimedOut => {
                 let stopped: TimedOutDetail = from_json(document()?, "detail")?;
                 let command = stopped
                     .program
@@ -1442,7 +1432,7 @@ pub(super) mod read {
                         })?,
                 })
             }
-            "worktree_removed" => {
+            WatchKind::WorktreeRemoved => {
                 let removed: WorktreeRemovedDetail = from_json(document()?, "detail")?;
                 Ok(WatchEvent::WorktreeRemoved {
                     at: when,
@@ -1459,7 +1449,7 @@ pub(super) mod read {
                         .transpose()?,
                 })
             }
-            "artifacts_purged" => {
+            WatchKind::ArtifactsPurged => {
                 let purged: PurgedDetail = from_json(document()?, "detail")?;
                 let removed = purged
                     .removed
@@ -1486,7 +1476,7 @@ pub(super) mod read {
                     dry_run: purged.dry_run,
                 })
             }
-            "artifact_kept" => {
+            WatchKind::ArtifactKept => {
                 let kept: KeptDetail = from_json(document()?, "detail")?;
                 Ok(WatchEvent::ArtifactKept {
                     at: when,
@@ -1494,7 +1484,7 @@ pub(super) mod read {
                     reason: kept.because.into_domain()?,
                 })
             }
-            "clean_tool_ran" => {
+            WatchKind::CleanToolRan => {
                 let ran: ToolRanDetail = from_json(document()?, "detail")?;
                 Ok(WatchEvent::CleanToolRan {
                     at: when,
@@ -1510,7 +1500,7 @@ pub(super) mod read {
                     end: ran.end.into_domain()?,
                 })
             }
-            "sweep_ran" => {
+            WatchKind::SweepRan => {
                 let ran: SweepRanDetail = from_json(document()?, "detail")?;
                 Ok(WatchEvent::SweepRan {
                     at: when,
@@ -1518,7 +1508,7 @@ pub(super) mod read {
                     end: ran.end.into_domain()?,
                 })
             }
-            "sweep_skipped" => {
+            WatchKind::SweepSkipped => {
                 let skipped: SweepSkippedDetail = from_json(document()?, "detail")?;
                 let sweep = name(skipped.sweep.clone(), "detail", SweepName::new)?;
                 Ok(WatchEvent::SweepSkipped {
@@ -1527,24 +1517,23 @@ pub(super) mod read {
                     why: skipped.into_domain()?,
                 })
             }
-            "workspace_kept" => {
+            WatchKind::WorkspaceKept => {
                 let kept: KeepDetail = from_json(document()?, "detail")?;
                 Ok(WatchEvent::WorkspaceKept {
                     at: when,
                     path: name(kept.path, "detail", KeepPath::new)?,
-                    by: name(kept.by, "detail", OwnerName::new)?,
+                    by: name(kept.by, "detail", OwnerName::restore)?,
                     until: kept.until.map(timestamp),
                 })
             }
-            "workspace_unkept" => {
+            WatchKind::WorkspaceUnkept => {
                 let unkept: UnkeepDetail = from_json(document()?, "detail")?;
                 Ok(WatchEvent::WorkspaceUnkept {
                     at: when,
                     path: name(unkept.path, "detail", KeepPath::new)?,
-                    by: name(unkept.by, "detail", OwnerName::new)?,
+                    by: name(unkept.by, "detail", OwnerName::restore)?,
                 })
             }
-            _ => event(at, kind),
         }
     }
 }

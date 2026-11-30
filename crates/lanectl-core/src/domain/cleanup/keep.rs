@@ -62,7 +62,7 @@
 
 use core::fmt;
 
-use super::super::ids::{InvalidName, KeepId, OwnerName};
+use super::super::ids::{InvalidName, KeepId, OwnerName, OwnerQuery};
 use super::super::time::Timestamp;
 
 /// The path a keep names, as text. It is not empty.
@@ -385,8 +385,10 @@ impl Keeps {
 
     /// What `owner` removing their declaration of `path` at `now` does, and
     /// which keeps still name the path. This is the one place that decides it.
-    pub fn unkeep(&self, path: &KeepPath, owner: &OwnerName, now: Timestamp) -> Unkept {
-        let removed = self.declared_by(path, owner).cloned();
+    pub fn unkeep(&self, path: &KeepPath, owner: &OwnerQuery, now: Timestamp) -> Unkept {
+        let removed = self
+            .declared_where(path, |declared| owner.matches(declared))
+            .cloned();
         let standing = self
             .0
             .iter()
@@ -401,8 +403,16 @@ impl Keeps {
     }
 
     fn declared_by(&self, path: &KeepPath, owner: &OwnerName) -> Option<&DeclaredKeep> {
+        self.declared_where(path, |declared| declared == owner)
+    }
+
+    fn declared_where(
+        &self,
+        path: &KeepPath,
+        owner_is: impl Fn(&OwnerName) -> bool,
+    ) -> Option<&DeclaredKeep> {
         self.0.iter().find_map(|keep| match keep {
-            Keep::Declared(declared) if declared.path == *path && declared.owner == *owner => {
+            Keep::Declared(declared) if declared.path == *path && owner_is(&declared.owner) => {
                 Some(declared)
             }
             Keep::Declared(_) | Keep::Settings { .. } => None,
@@ -413,7 +423,7 @@ impl Keeps {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::testkit::{at, name};
+    use crate::domain::testkit::{at, name, owner_query};
     use uuid::Uuid;
 
     fn path(raw: &str) -> KeepPath {
@@ -565,7 +575,7 @@ mod tests {
             ],
             [path("/w/a")],
         );
-        let done = keeps.unkeep(&path("/w/a"), &name("alpha"), at(10));
+        let done = keeps.unkeep(&path("/w/a"), &owner_query("alpha"), at(10));
         assert_eq!(done.removed, Some(declared(1, "/w/a", "alpha", None)));
         // beta's still counts; gamma's ended at 5; the settings line stands.
         assert_eq!(
@@ -578,15 +588,28 @@ mod tests {
     }
 
     #[test]
+    fn a_declaration_under_the_default_form_of_a_name_is_taken_back_by_that_name_only() {
+        let old = DeclaredKeep {
+            owner: OwnerName::restore("run-123").unwrap(),
+            ..declared(1, "/w/a", "alpha", None)
+        };
+        let keeps = Keeps::new([old.clone()], []);
+        let done = keeps.unkeep(&path("/w/a"), &owner_query("run-123"), at(10));
+        assert_eq!(done.removed, Some(old));
+        let other = keeps.unkeep(&path("/w/a"), &owner_query("run-124"), at(10));
+        assert_eq!(other.removed, None);
+    }
+
+    #[test]
     fn unkeep_of_nothing_removes_nothing_and_still_says_what_stands() {
         let keeps = Keeps::new([declared(2, "/w/a", "beta", None)], []);
-        let done = keeps.unkeep(&path("/w/a"), &name("alpha"), at(10));
+        let done = keeps.unkeep(&path("/w/a"), &owner_query("alpha"), at(10));
         assert_eq!(done.removed, None);
         assert_eq!(
             done.standing,
             [Keep::Declared(declared(2, "/w/a", "beta", None))]
         );
-        let elsewhere = keeps.unkeep(&path("/w/zz"), &name("alpha"), at(10));
+        let elsewhere = keeps.unkeep(&path("/w/zz"), &owner_query("alpha"), at(10));
         assert_eq!(elsewhere.removed, None);
         assert!(elsewhere.standing.is_empty());
     }
@@ -594,7 +617,7 @@ mod tests {
     #[test]
     fn a_declaration_that_has_ended_is_still_removed_but_does_not_stand() {
         let keeps = Keeps::new([declared(1, "/w/a", "alpha", Some(5))], []);
-        let done = keeps.unkeep(&path("/w/a"), &name("alpha"), at(10));
+        let done = keeps.unkeep(&path("/w/a"), &owner_query("alpha"), at(10));
         assert_eq!(done.removed, Some(declared(1, "/w/a", "alpha", Some(5))));
         assert!(done.standing.is_empty());
     }

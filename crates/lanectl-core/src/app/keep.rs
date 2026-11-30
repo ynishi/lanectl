@@ -53,7 +53,7 @@ use super::context::App;
 use super::error::{KeepError, UnkeepError};
 use super::ports::{Clock, IdSource, Store, WorkspaceError, WorkspaceInspector};
 use crate::domain::cleanup::{Declaration, DeclaredKeep, Keep, KeepPath, Keeps, NotDeclared};
-use crate::domain::ids::{InvalidName, OwnerName};
+use crate::domain::ids::{InvalidName, OwnerName, OwnerQuery};
 use crate::domain::time::Timestamp;
 use crate::domain::watch::WatchEvent;
 
@@ -128,8 +128,10 @@ pub struct UnkeepRequest {
     /// The place, spelled in any way that names it as `keep` was given (a link
     /// to it, or the place itself, for instance).
     pub path: PathBuf,
-    /// Whose declaration to take back.
-    pub owner: OwnerName,
+    /// Whose declaration to take back. It names a declaration that is there,
+    /// so a name of the form `run-<number>` is accepted: a declaration made
+    /// under it before that form was refused can still be taken back.
+    pub owner: OwnerQuery,
 }
 
 /// What `unkeep` did.
@@ -138,7 +140,7 @@ pub struct UnkeepReport {
     /// The place.
     pub path: KeepPath,
     /// Whose declaration was asked to be taken back.
-    pub owner: OwnerName,
+    pub owner: OwnerQuery,
     /// The declaration that was removed; `None` when the owner had none on the
     /// path, which is a success.
     pub removed: Option<DeclaredKeep>,
@@ -225,7 +227,7 @@ where
                     tx.append_watch_event(&WatchEvent::WorkspaceUnkept {
                         at: now,
                         path: path.clone(),
-                        by: owner.clone(),
+                        by: removed.owner.clone(),
                     })?;
                 }
                 Ok(UnkeepReport {
