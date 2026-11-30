@@ -75,7 +75,7 @@ impl KeepRow {
         Ok(DeclaredKeep {
             id: KeepId::new(uuid(&self.id, "id")?),
             path,
-            owner: name(self.owner, "owner", OwnerName::new)?,
+            owner: name(self.owner, "owner", OwnerName::restore)?,
             at: timestamp(self.declared_at),
             until: self.until.map(timestamp),
         })

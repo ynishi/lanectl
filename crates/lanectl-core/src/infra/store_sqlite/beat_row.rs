@@ -62,7 +62,7 @@ impl BeatRow {
         let evidence = from_json::<EvidenceDto>(&self.holder_evidence, "holder_evidence")?
             .into_domain("holder_evidence")?;
         let holder = Owner::new(
-            codes::name(self.holder_name, "holder_name", OwnerName::new)?,
+            codes::name(self.holder_name, "holder_name", OwnerName::restore)?,
             evidence,
         );
         restore::beat(BeatRecord {

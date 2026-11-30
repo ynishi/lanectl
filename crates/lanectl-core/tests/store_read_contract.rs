@@ -28,7 +28,7 @@ use lanectl_core::domain::event::{Event, JobWaiting};
 use lanectl_core::domain::guard::{Origin, Place};
 use lanectl_core::domain::history::{JobFilter, LogFilter, LogKind, RecordLimit};
 use lanectl_core::domain::ids::{
-    JobId, LaneName, LeaseId, OwnerName, RecipeName, ResourceClass, WorkspaceKey,
+    JobId, LaneName, LeaseId, OwnerName, OwnerQuery, RecipeName, ResourceClass, WorkspaceKey,
 };
 use lanectl_core::domain::job::{CancelReason, Job, JobSpec, Priority, Work};
 use lanectl_core::domain::lane::{Capacity, Lane, LaneKind};
@@ -224,7 +224,7 @@ fn kinds(names: &[&str]) -> BTreeSet<LogKind> {
 /// The filters to try, each with a name for the failure message.
 fn filters() -> Vec<(&'static str, JobFilter, LogFilter)> {
     let by_owner = JobFilter {
-        owner: Some(owner("a")),
+        owner: Some(OwnerQuery::new("a").unwrap()),
         workspace: None,
     };
     let by_workspace = JobFilter {
@@ -232,7 +232,7 @@ fn filters() -> Vec<(&'static str, JobFilter, LogFilter)> {
         workspace: Some(workspace("/w1")),
     };
     let both = JobFilter {
-        owner: Some(owner("b")),
+        owner: Some(OwnerQuery::new("b").unwrap()),
         workspace: Some(workspace("/w2")),
     };
     let of = |job: Option<u128>, names: &[&str]| LogFilter {
@@ -323,7 +323,7 @@ async fn the_answers_are_not_empty_where_the_filters_are_meant_to_pick_something
 
     let owner_a = all(
         JobFilter {
-            owner: Some(owner("a")),
+            owner: Some(OwnerQuery::new("a").unwrap()),
             workspace: None,
         },
         LogFilter::default(),

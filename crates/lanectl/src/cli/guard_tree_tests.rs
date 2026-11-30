@@ -193,12 +193,16 @@ fn every_guard_event_of_a_process_below_a_stray_says_below_pid_n_as_status_does(
         assert!(
             detail.ends_with(&format!(", below pid 123, {NOT_READ}")),
             "{}: {detail}",
-            event.kind()
+            event.kind().name()
         );
     }
     for event in events_of(Origin::Itself) {
         let detail = watch_event_detail(&event);
-        assert!(!detail.contains("below pid"), "{}: {detail}", event.kind());
+        assert!(
+            !detail.contains("below pid"),
+            "{}: {detail}",
+            event.kind().name()
+        );
     }
 }
 

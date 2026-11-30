@@ -10,11 +10,17 @@
 //!   module never generates one: a random or time-based id would make the
 //!   domain impure, so the application obtains ids from a port and passes them
 //!   in.
-//! - [`OwnerName`], [`ResourceClass`], [`LaneName`], [`RecipeName`],
+//! - [`OwnerName`], [`OwnerQuery`], [`ResourceClass`], [`LaneName`], [`RecipeName`],
 //!   [`EnvName`] and [`SweepName`] are 1 to 64 characters of ASCII letters, digits, `-`, `_` and
 //!   `.`. The set is closed on purpose: these names appear in file names,
 //!   command lines and environment variables, and a name that needs quoting
 //!   somewhere is a name that breaks somewhere.
+//! - An [`OwnerName`] someone claims is never `run-<digits>`: that form is the
+//!   default name of a `run` that names no owner, and only
+//!   [`OwnerName::unnamed_run`] and the store's reader make it.
+//!   [`OwnerName::standing`] reads the difference. An [`OwnerQuery`] accepts
+//!   both forms, matches an owner by its text, and never becomes an
+//!   [`OwnerName`].
 //! - [`WorkspaceKey`] is non-empty. It is the normalized name of a workspace,
 //!   usually a path, so it has no length limit and no character set: the
 //!   domain only asks whether two keys are equal. Producing the key from a
@@ -59,6 +65,16 @@ pub enum InvalidName {
         kind: &'static str,
         /// The first character that is not allowed.
         found: char,
+    },
+    /// The text has a form lanectl keeps for itself.
+    #[error(
+        "{kind} {name:?} is the form lanectl gives a run that names no owner (run-<number>); choose another name"
+    )]
+    Reserved {
+        /// Which kind of value was being built, for the message.
+        kind: &'static str,
+        /// The rejected text.
+        name: String,
     },
 }
 
@@ -177,10 +193,169 @@ uuid_id! {
     KeepId
 }
 
-name_type! {
-    /// The name an agent session gives itself. Several jobs and leases may
-    /// carry the same owner name; it says who asked, not which request.
-    OwnerName, "owner name"
+/// The name an agent session gives itself. Several jobs and leases may
+/// carry the same owner name; it says who asked, not which request.
+///
+/// A name has one of two standings. A name somebody chose is
+/// [`Named`](OwnerStanding::Named). The name lanectl gives a `run` that names
+/// no owner, `run-<pid>`, is [`Unnamed`](OwnerStanding::Unnamed): nobody
+/// claimed it. The three ways to build one keep the two apart:
+///
+/// - [`new`](Self::new) (and the `TryFrom` impls) builds a claimed name and
+///   refuses the `run-<digits>` form;
+/// - [`unnamed_run`](Self::unnamed_run) builds that form and nothing else;
+/// - `restore` (with the `infra` feature) accepts both, for reading a stored
+///   row back.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct OwnerName(String);
+
+/// Whether an [`OwnerName`] was claimed or given by lanectl.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwnerStanding {
+    /// A name somebody chose.
+    Named,
+    /// The `run-<pid>` name lanectl gives a `run` that names no owner.
+    Unnamed,
+}
+
+const OWNER_KIND: &str = "owner name";
+const UNNAMED_RUN_PREFIX: &str = "run-";
+
+/// Whether `raw` is `run-` followed by one or more ASCII digits.
+fn is_unnamed_run_form(raw: &str) -> bool {
+    raw.strip_prefix(UNNAMED_RUN_PREFIX)
+        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+}
+
+impl OwnerName {
+    /// Checks a name somebody chose and wraps it.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidName`] when `raw` is empty, longer than 64 characters, holds a
+    /// character outside ASCII letters, digits, `-`, `_` and `.`, or has the
+    /// form `run-<digits>` ([`InvalidName::Reserved`]).
+    pub fn new(raw: impl Into<String>) -> Result<Self, InvalidName> {
+        let raw = raw.into();
+        check_name(OWNER_KIND, &raw)?;
+        if is_unnamed_run_form(&raw) {
+            return Err(InvalidName::Reserved {
+                kind: OWNER_KIND,
+                name: raw,
+            });
+        }
+        Ok(Self(raw))
+    }
+
+    /// The name lanectl gives a `run` that names no owner: `run-<pid>`.
+    pub fn unnamed_run(pid: u32) -> Self {
+        Self(format!("{UNNAMED_RUN_PREFIX}{pid}"))
+    }
+
+    /// Reads a stored name back. It accepts both the claimed names and the
+    /// `run-<digits>` form, because a row may hold either. Only the store's
+    /// row readers call it.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidName`] when `raw` is empty, longer than 64 characters, or
+    /// holds a character outside ASCII letters, digits, `-`, `_` and `.`.
+    #[cfg(any(feature = "infra", test))]
+    pub(crate) fn restore(raw: impl Into<String>) -> Result<Self, InvalidName> {
+        let raw = raw.into();
+        check_name(OWNER_KIND, &raw)?;
+        Ok(Self(raw))
+    }
+
+    /// Whether the name was claimed or is the one lanectl gives.
+    pub fn standing(&self) -> OwnerStanding {
+        if is_unnamed_run_form(&self.0) {
+            OwnerStanding::Unnamed
+        } else {
+            OwnerStanding::Named
+        }
+    }
+
+    /// The name as text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for OwnerName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl TryFrom<String> for OwnerName {
+    type Error = InvalidName;
+
+    fn try_from(raw: String) -> Result<Self, InvalidName> {
+        Self::new(raw)
+    }
+}
+
+impl TryFrom<&str> for OwnerName {
+    type Error = InvalidName;
+
+    fn try_from(raw: &str) -> Result<Self, InvalidName> {
+        Self::new(raw)
+    }
+}
+
+/// An owner name used to look jobs up. It is checked against the character
+/// rules of [`OwnerName`] and nothing else, so it may have the `run-<digits>`
+/// form: a person asking about a `run` that named no owner has to be able to
+/// say `run-<pid>`. It cannot become an [`OwnerName`], so a query never turns
+/// into a claim.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct OwnerQuery(String);
+
+impl OwnerQuery {
+    /// Checks the characters of `raw` and wraps it.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidName`] when `raw` is empty, longer than 64 characters, or
+    /// holds a character outside ASCII letters, digits, `-`, `_` and `.`.
+    pub fn new(raw: impl Into<String>) -> Result<Self, InvalidName> {
+        let raw = raw.into();
+        check_name(OWNER_KIND, &raw)?;
+        Ok(Self(raw))
+    }
+
+    /// Whether `owner` is spelt as this query is.
+    pub fn matches(&self, owner: &OwnerName) -> bool {
+        self.0 == owner.0
+    }
+
+    /// The query as text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for OwnerQuery {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl TryFrom<String> for OwnerQuery {
+    type Error = InvalidName;
+
+    fn try_from(raw: String) -> Result<Self, InvalidName> {
+        Self::new(raw)
+    }
+}
+
+impl TryFrom<&str> for OwnerQuery {
+    type Error = InvalidName;
+
+    fn try_from(raw: &str) -> Result<Self, InvalidName> {
+        Self::new(raw)
+    }
 }
 
 name_type! {
@@ -321,6 +496,84 @@ mod tests {
     fn try_from_applies_the_same_rules_as_new() {
         assert!(OwnerName::try_from("ok").is_ok());
         assert!(OwnerName::try_from(String::from("not ok")).is_err());
+    }
+
+    #[test]
+    fn a_claimed_owner_name_refuses_the_default_form_of_a_run() {
+        let refused = InvalidName::Reserved {
+            kind: "owner name",
+            name: "run-123".to_owned(),
+        };
+        assert_eq!(OwnerName::new("run-123").unwrap_err(), refused);
+        assert_eq!(OwnerName::try_from("run-123").unwrap_err(), refused);
+        assert_eq!(
+            OwnerName::try_from(String::from("run-123")).unwrap_err(),
+            refused
+        );
+        let message = refused.to_string();
+        assert!(message.contains("lanectl gives"), "{message}");
+    }
+
+    #[test]
+    fn a_claimed_owner_name_passes_near_misses_of_the_default_form() {
+        for raw in [
+            "run-x", "run-", "runner-1", "run-1a", "Run-1", "run1", "xrun-1",
+        ] {
+            let name = OwnerName::new(raw).unwrap();
+            assert_eq!(name.standing(), OwnerStanding::Named, "{raw}");
+            assert!(OwnerName::try_from(raw).is_ok(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn the_default_name_of_a_run_is_unnamed_and_a_claimed_one_is_named() {
+        let unnamed = OwnerName::unnamed_run(4242);
+        assert_eq!(unnamed.as_str(), "run-4242");
+        assert_eq!(unnamed.standing(), OwnerStanding::Unnamed);
+        assert_eq!(
+            OwnerName::new("agent-a").unwrap().standing(),
+            OwnerStanding::Named
+        );
+    }
+
+    #[test]
+    fn restore_accepts_both_forms_and_still_checks_the_characters() {
+        let unnamed = OwnerName::restore("run-123").unwrap();
+        assert_eq!(unnamed.standing(), OwnerStanding::Unnamed);
+        assert_eq!(unnamed, OwnerName::unnamed_run(123));
+        assert_eq!(
+            OwnerName::restore("agent-a").unwrap().standing(),
+            OwnerStanding::Named
+        );
+        assert!(OwnerName::restore("has space").is_err());
+        assert!(OwnerName::restore("").is_err());
+    }
+
+    #[test]
+    fn an_owner_query_accepts_both_forms_and_refuses_bad_characters() {
+        assert_eq!(OwnerQuery::new("run-123").unwrap().as_str(), "run-123");
+        assert_eq!(OwnerQuery::new("agent-a").unwrap().to_string(), "agent-a");
+        assert!(OwnerQuery::try_from("run-123").is_ok());
+        assert!(matches!(
+            OwnerQuery::new("has space").unwrap_err(),
+            InvalidName::BadChar { .. }
+        ));
+        assert!(matches!(
+            OwnerQuery::new("").unwrap_err(),
+            InvalidName::Empty { .. }
+        ));
+        assert!(OwnerQuery::new("a".repeat(65)).is_err());
+    }
+
+    #[test]
+    fn an_owner_query_matches_the_owner_of_the_same_text_only() {
+        let query = OwnerQuery::new("agent-a").unwrap();
+        assert!(query.matches(&OwnerName::new("agent-a").unwrap()));
+        assert!(!query.matches(&OwnerName::new("agent-b").unwrap()));
+        assert!(!query.matches(&OwnerName::new("agent-a2").unwrap()));
+        let default = OwnerQuery::new("run-77").unwrap();
+        assert!(default.matches(&OwnerName::unnamed_run(77)));
+        assert!(!default.matches(&OwnerName::unnamed_run(78)));
     }
 
     #[test]

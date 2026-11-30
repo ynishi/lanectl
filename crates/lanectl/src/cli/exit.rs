@@ -480,7 +480,7 @@ mod tests {
         for removed in [Some(keep), None] {
             let report = UnkeepReport {
                 path: KeepPath::new("/w/a").unwrap(),
-                owner: OwnerName::new("alpha").unwrap(),
+                owner: lanectl::domain::ids::OwnerQuery::new("alpha").unwrap(),
                 removed,
                 standing: Vec::new(),
             };
@@ -497,7 +497,7 @@ mod tests {
             course: JobCourse::of(&job, testkit::at(100)),
             job,
         };
-        let watched = Watched::Owner(lanectl::domain::ids::OwnerName::new("beta").unwrap());
+        let watched = Watched::Owner(lanectl::domain::ids::OwnerQuery::new("beta").unwrap());
         let wait = |report| {
             exit_code(&Ok(CliOutcome::Wait {
                 watched: watched.clone(),
@@ -516,7 +516,7 @@ mod tests {
 
     #[test]
     fn wait_gives_1_for_a_name_with_no_record_and_124_or_128_plus_the_signal_when_it_stopped() {
-        let watched = Watched::Owner(lanectl::domain::ids::OwnerName::new("beta").unwrap());
+        let watched = Watched::Owner(lanectl::domain::ids::OwnerQuery::new("beta").unwrap());
         let wait = |report| {
             exit_code(&Ok(CliOutcome::Wait {
                 watched: watched.clone(),

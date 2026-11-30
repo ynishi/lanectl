@@ -211,7 +211,7 @@ async fn a_sighting_keeps_the_first_place_when_the_process_works_somewhere_else_
             event.place(),
             Some(&Place::Recorded(in_workspace())),
             "{}: copied from the sighting",
-            event.kind()
+            event.kind().name()
         );
     }
 }
@@ -227,7 +227,7 @@ async fn every_event_of_a_stop_carries_the_place_of_its_sighting() {
     tick(&h).await;
 
     let events = h.store.watch_events();
-    let kinds: Vec<&str> = events.iter().map(WatchEvent::kind).collect();
+    let kinds: Vec<&str> = events.iter().map(|event| event.kind().name()).collect();
     assert_eq!(kinds, ["stray_seen", "stop_asked", "process_stopped"]);
     assert!(
         events

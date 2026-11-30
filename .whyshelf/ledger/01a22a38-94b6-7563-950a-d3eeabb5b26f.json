@@ -1,0 +1,60 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "8c8dff7c2c4b0070df9c5b36f03ae72e314bb0ae",
+      "hash": "sha256:ad73c12071795416561b5f828f651a98f25345e235b4d89e59b045b1156c65ff",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/settings_guard_scope.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "484cba1c05a5b44c7f4aa81b476a607ca331f78d",
+      "hash": "sha256:b67d6bc4b4bf4fd2edb7419edf44602c26cebe0a3c730eb099bb73a034a6bdb2",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_guard_tree.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "778fc4cf247b5bbed93679baff0882b1ea4ecbbd",
+      "hash": "sha256:4a27f3d065a3c74eb06ff722b36449d8b59f4c6eec4a8e867c02c9a0372b9c5a",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_guard_tree.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796004680761,
+  "expires": null,
+  "frame": [
+    {
+      "address": "5891f51d0e21c3e85fa006057d4c217130a33e76",
+      "hash": "sha256:bd511969f8cbd85bfed05d693f827440c900eba6e54c3aec6c8fa957c2668d45",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "16"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a225bb-7210-7179-9e5e-43ca17773ef2"
+    }
+  ],
+  "id": "01a22a38-94b6-7563-950a-d3eeabb5b26f",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved again on 2026-11-30 after the change was checked: an owner a test asks about is built as the query type, the kind of an event is compared by its name, and tests were added for a keep declared under the default form of a name. What the earlier tests assert is unchanged.",
+  "revision": "24a097a2cf87806aa1dd01ece4e87868aff1ac99",
+  "seen": "sha256:b1408a1735781f425febd2bb454186db9bf3d62cef8878d848d39e406a77cce3",
+  "seen_address": "35ce89b5281309f533f26c184a8ac657bd9711dd",
+  "subject": "01a225bb-7210-7179-9e5e-43cb57200013",
+  "v": 1,
+  "verb": "approve"
+}

@@ -166,6 +166,25 @@ fn a_wait_for_a_job_that_had_ended_already_says_so_prints_its_line_and_exits_2()
 }
 
 #[test]
+fn a_wait_finds_the_job_of_a_run_that_named_no_owner_by_its_default_name() {
+    let sandbox = Sandbox::new();
+    let first = sandbox.lanectl(&["run", "--", "true"]);
+    assert_eq!(first.code, 0, "{first:?}");
+    let history = sandbox.lanectl(&["history", "--json"]);
+    let owner = json(&history)["jobs"][0]["owner"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let digits = owner.strip_prefix("run-").unwrap();
+    assert!(digits.bytes().all(|b| b.is_ascii_digit()), "{owner}");
+
+    let ran = sandbox.lanectl(&["wait", "--owner", &owner]);
+
+    assert_eq!(ran.code, 2, "{ran:?}");
+    assert!(ran.stdout.contains("exit 0"), "{ran:?}");
+}
+
+#[test]
 fn a_wait_for_a_job_or_a_lease_that_had_ended_already_exits_2_with_the_line_of_the_job() {
     let sandbox = Sandbox::new();
     let lease = sandbox.hold("alpha");

@@ -183,7 +183,7 @@ impl JobRow {
         let evidence = from_json::<EvidenceDto>(&self.owner_evidence, "owner_evidence")?
             .into_domain("owner_evidence")?;
         let owner = Owner::new(
-            codes::name(self.owner_name, "owner_name", OwnerName::new)?,
+            codes::name(self.owner_name, "owner_name", OwnerName::restore)?,
             evidence,
         );
         let work = from_json::<WorkDto>(&self.work, "work")?.into_domain();

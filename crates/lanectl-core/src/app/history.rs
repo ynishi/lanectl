@@ -37,7 +37,7 @@ use super::context::App;
 use super::error::{HistoryError, LogError};
 use super::ports::{Clock, ProcessTable, Store, WorkspaceInspector};
 use crate::domain::history::{JobFilter, Log, LogFilter, LogLine, RecordLimit};
-use crate::domain::ids::{OwnerName, WorkspaceKey};
+use crate::domain::ids::{OwnerQuery, WorkspaceKey};
 use crate::domain::job::{Job, JobCourse};
 use crate::domain::time::{Span, Timestamp};
 
@@ -49,7 +49,7 @@ pub struct HistoryRequest {
     /// How many jobs that ended to show, the newest first.
     pub limit: RecordLimit,
     /// Only the jobs asked for under this name.
-    pub owner: Option<OwnerName>,
+    pub owner: Option<OwnerQuery>,
     /// Only the jobs of this workspace. An absolute path; it is spelled as the
     /// keys of workspaces are.
     pub workspace: Option<PathBuf>,

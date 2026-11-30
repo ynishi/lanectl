@@ -240,7 +240,7 @@ fn every_event_of_a_process_below_a_stray_carries_its_origin_and_one_of_its_own_
             stopped.event.unwrap(),
             cleared.event.unwrap(),
         ];
-        let kinds: Vec<&str> = events.iter().map(WatchEvent::kind).collect();
+        let kinds: Vec<&str> = events.iter().map(|event| event.kind().name()).collect();
         assert_eq!(
             kinds,
             [
@@ -252,7 +252,7 @@ fn every_event_of_a_process_below_a_stray_carries_its_origin_and_one_of_its_own_
             ]
         );
         for event in &events {
-            assert_eq!(event.origin(), Some(origin), "{}", event.kind());
+            assert_eq!(event.origin(), Some(origin), "{}", event.kind().name());
         }
     }
 }

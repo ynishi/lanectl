@@ -245,7 +245,7 @@ mod tests {
     fn unkeep_says_what_it_removed_what_it_did_not_and_what_still_stands() {
         let removed = UnkeepReport {
             path: KeepPath::new("/w/a").unwrap(),
-            owner: OwnerName::new("alpha").unwrap(),
+            owner: lanectl::domain::ids::OwnerQuery::new("alpha").unwrap(),
             removed: Some(declared(1, "/w/a", "alpha", None)),
             standing: vec![
                 Keep::Declared(declared(2, "/w/a", "beta", None)),

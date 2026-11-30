@@ -221,6 +221,9 @@ and this project adheres to
 
 ### Changed
 
+- The `--owner` of `run`, `acquire` and `keep` no longer accepts a name of the
+  form `run-<number>`: that is the name lanectl gives a `run` that names no
+  owner. The `--owner` of `history`, `wait` and `unkeep` still accepts it.
 - `service status` no longer says `differs` because the `PATH` of the shell
   that asks is not the one the service was installed with. The `PATH` of a
   definition is the installing shell's, for the commands the daemon starts, and

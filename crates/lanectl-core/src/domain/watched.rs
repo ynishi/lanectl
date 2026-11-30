@@ -33,7 +33,7 @@
 
 use std::collections::BTreeSet;
 
-use super::ids::{JobId, LeaseId, OwnerName};
+use super::ids::{JobId, LeaseId, OwnerQuery};
 use super::job::Job;
 
 /// What `wait` follows: exactly one of a job, a lease, an owner.
@@ -44,7 +44,7 @@ pub enum Watched {
     /// The job this lease was granted to.
     Lease(LeaseId),
     /// The jobs that were asked for under this name.
-    Owner(OwnerName),
+    Owner(OwnerQuery),
 }
 
 /// How a watch begins.
@@ -93,7 +93,7 @@ impl Watched {
             .filter(|job| match self {
                 Self::Job(id) => job.id() == *id,
                 Self::Lease(_) => true,
-                Self::Owner(name) => job.owner().name() == name,
+                Self::Owner(query) => query.matches(job.owner().name()),
             })
             .collect();
         found.sort_by_key(|job| job.id());
@@ -156,7 +156,7 @@ mod tests {
     use super::*;
     use crate::domain::job::{CancelReason, JobEnd, RunOutcome};
     use crate::domain::testkit::{
-        at, dropped_job, job_id, lease_id, name, queued_job, waiting_job,
+        at, dropped_job, job_id, lease_id, owner_query, queued_job, waiting_job,
     };
 
     fn running(n: u8, queued: i64) -> Job {
@@ -199,7 +199,10 @@ mod tests {
     fn a_name_with_no_record_is_unknown() {
         assert_eq!(Watched::Job(job_id(1)).begin(&[]), Begun::Unknown);
         assert_eq!(Watched::Lease(lease_id(1)).begin(&[]), Begun::Unknown);
-        assert_eq!(Watched::Owner(name("agent")).begin(&[]), Begun::Unknown);
+        assert_eq!(
+            Watched::Owner(owner_query("agent")).begin(&[]),
+            Begun::Unknown
+        );
     }
 
     #[test]
@@ -240,7 +243,7 @@ mod tests {
             );
             queue.enqueue(spec, job_id(3), at(1)).job
         };
-        let set = watching(Watched::Owner(name("agent")).begin(&[live, ended, other]));
+        let set = watching(Watched::Owner(owner_query("agent")).begin(&[live, ended, other]));
         assert_eq!(set.ids().collect::<Vec<_>>(), vec![job_id(1)]);
     }
 
@@ -249,7 +252,7 @@ mod tests {
         let early = finished(1, 5);
         let late = cancelled(2, 20);
         assert_eq!(
-            Watched::Owner(name("agent")).begin(&[early, late.clone()]),
+            Watched::Owner(owner_query("agent")).begin(&[early, late.clone()]),
             Begun::NothingLive(late)
         );
     }
@@ -257,21 +260,21 @@ mod tests {
     #[test]
     fn a_job_found_twice_is_followed_once() {
         let job = running(1, 10);
-        let set = watching(Watched::Owner(name("agent")).begin(&[job.clone(), job]));
+        let set = watching(Watched::Owner(owner_query("agent")).begin(&[job.clone(), job]));
         assert_eq!(set.len(), 1);
     }
 
     #[test]
     fn a_set_is_live_while_any_job_of_it_has_not_ended() {
         let (a, b) = (running(1, 10), running(2, 11));
-        let set = watching(Watched::Owner(name("agent")).begin(&[a.clone(), b]));
+        let set = watching(Watched::Owner(owner_query("agent")).begin(&[a.clone(), b]));
         assert_eq!(set.step(&[a, finished(2, 11)]), WatchStep::Live(1));
     }
 
     #[test]
     fn a_set_has_ended_when_every_job_of_it_has_and_they_come_back_oldest_queued_first() {
         let (a, b) = (running(1, 20), running(2, 10));
-        let set = watching(Watched::Owner(name("agent")).begin(&[a, b]));
+        let set = watching(Watched::Owner(owner_query("agent")).begin(&[a, b]));
         let (a_end, b_end) = (finished(1, 20), cancelled(2, 10));
         assert_eq!(
             set.step(&[a_end.clone(), b_end.clone()]),
@@ -282,7 +285,8 @@ mod tests {
     #[test]
     fn a_job_queued_after_the_start_is_not_followed() {
         let first = running(1, 10);
-        let set = watching(Watched::Owner(name("agent")).begin(std::slice::from_ref(&first)));
+        let set =
+            watching(Watched::Owner(owner_query("agent")).begin(std::slice::from_ref(&first)));
         let later = waiting_job(2, at(300));
         assert_eq!(
             set.step(&[finished(1, 10), later]),
@@ -293,7 +297,7 @@ mod tests {
     #[test]
     fn a_job_of_the_set_that_was_not_given_has_not_been_seen_to_end() {
         let (a, b) = (running(1, 10), running(2, 11));
-        let set = watching(Watched::Owner(name("agent")).begin(&[a, b]));
+        let set = watching(Watched::Owner(owner_query("agent")).begin(&[a, b]));
         assert_eq!(set.step(&[finished(1, 10)]), WatchStep::Live(1));
     }
 
