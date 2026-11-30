@@ -138,9 +138,16 @@ lanectl service status            # running? is the definition current?
 ```
 
 After lanectl is moved or upgraded, `service status` says the definition
-differs: run `lanectl service install` again. `lanectl service uninstall`
-removes it. The crate documentation says what the service is given and when it
-is started again.
+differs, and how: run `lanectl service install` again. The `PATH` of the shell
+that asks is not compared with the one the service was installed with.
+`lanectl service uninstall` removes it. The crate documentation says what the
+service is given and when it is started again.
+
+A daemon reads its settings once, when it starts. While it runs, `lanectl
+status` says which program it runs, whether that file has been replaced since,
+and which of its settings differ from the ones you would run with now
+(`lanectl config show --daemon` prints the ones it started with); start it again
+(`lanectl service install`) to apply a change.
 
 ### Telling an agent to use it
 

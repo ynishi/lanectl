@@ -2,7 +2,8 @@
 //! at a time.
 //!
 //! ```text
-//!   spawn ──> take <db>.open-lock ──> open (busy_timeout, WAL, synchronous=NORMAL, migrate)
+//!   spawn ──> take <db>.open-lock ──> open (the file, mode 0600, when it is not there;
+//!                                          busy_timeout, WAL, synchronous=NORMAL, migrate)
 //!               (wait ≤ busy_timeout,      ──> release the lock ──> ready ──> caller
 //!                then Busy)
 //!         └─> loop: blocking_recv
@@ -17,6 +18,9 @@
 //! # Invariants
 //!
 //! - The connection never leaves this thread; requests bring closures to it.
+//! - A database file that this opening makes is made with the mode 0600, from
+//!   the first byte: the store holds what the daemon recorded of its settings,
+//!   which may include a token. A file that was there is not changed here.
 //! - A request whose caller gave up before it was taken is discarded. One
 //!   that was taken runs to its commit or rollback, whatever the caller does.
 //! - The opening steps run in one process at a time. Two processes opening a
@@ -61,6 +65,7 @@ fn migrations() -> Migrations<'static> {
         M::up(include_str!("migrations/0011_sighting_origin.sql")),
         M::up(include_str!("migrations/0012_schedules.sql")),
         M::up(include_str!("migrations/0013_gauge_ladder.sql")),
+        M::up(include_str!("migrations/0014_daemon_run.sql")),
     ])
 }
 
@@ -126,8 +131,31 @@ fn open(path: &std::path::Path, busy_timeout: Duration) -> Result<Connection, St
     opened
 }
 
-/// The opening steps: busy timeout, WAL, `synchronous`, migration.
+/// The mode of a database file that this store makes: its owner reads and
+/// writes it, nobody else does. SQLite makes the `-wal` and `-shm` files with
+/// the mode of the database file, so they are private too.
+const NEW_FILE_MODE: u32 = 0o600;
+
+/// Makes the database file, private to its owner, when it is not there. A file
+/// that is there is left as it is, whatever its mode: tightening what exists is
+/// not this thread's to do.
+fn create_private(path: &std::path::Path) -> Result<(), StoreError> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(NEW_FILE_MODE)
+        .open(path)
+    {
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(StoreError::Open(Box::new(error))),
+    }
+}
+
+/// The opening steps: the file, busy timeout, WAL, `synchronous`, migration.
 fn open_steps(path: &std::path::Path, busy_timeout: Duration) -> Result<Connection, StoreError> {
+    create_private(path)?;
     let open_error = |error| classify(error, StoreError::Open);
     let mut conn = Connection::open(path).map_err(open_error)?;
     conn.busy_timeout(busy_timeout.min(MAX_BUSY))

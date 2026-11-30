@@ -60,7 +60,14 @@
 //!   [`ServiceError::StillRegistered`] and the new one is not loaded.
 //! - Whether the definition on disk is what would be written now is decided in
 //!   one place, [`Registered::compare`]; [`Before`] and [`Definition`] come from
-//!   it.
+//!   it. [`Registered::Same`] still means that `install` would write the same
+//!   bytes, except for the `PATH`, which is the one of the shell that ran
+//!   `install` and is not compared (it is part of what the daemon's commands
+//!   are given, and need not be the `PATH` of the shell that asks). A
+//!   difference says which way it differs ([`Differs`]) as far as the facts an
+//!   adapter reads back from its own text ([`DefinitionFormat::read_back`]) can
+//!   say, and is [`Differs::Other`] when they say nothing or the text cannot be
+//!   read back.
 //! - [`ServiceManager::status`] never guesses: a state the platform's answer
 //!   does not say is [`ServiceRun::Unknown`], and a manager's command that ran
 //!   and failed is [`ServiceRun::ManagerFailed`], which is not the same thing.
@@ -90,7 +97,7 @@
 //! the removed job did not go in time. Fix what the tool said and run
 //! the command again; both `install` and `uninstall` can be run again.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::future::Future;
@@ -262,6 +269,27 @@ impl ServiceSpec {
     /// The directory of the log file.
     pub fn log_dir(&self) -> Option<&Path> {
         Path::new(&self.log).parent()
+    }
+
+    /// This spec with the variable `name` set to `value`, or left out when
+    /// `value` is `None`. Nothing else changes. It is for comparing a spec with
+    /// a definition that was written with another value of that variable; the
+    /// result is not written anywhere.
+    #[must_use]
+    pub fn with_variable(&self, name: &str, value: Option<&str>) -> Self {
+        let mut environment = self.environment.clone();
+        match value {
+            Some(value) => {
+                environment.insert(name.to_owned(), value.to_owned());
+            }
+            None => {
+                environment.remove(name);
+            }
+        }
+        Self {
+            environment,
+            ..self.clone()
+        }
     }
 }
 
@@ -582,59 +610,185 @@ pub enum UninstallPlan {
     },
 }
 
+/// What a definition file says it runs: the facts of a spec that an adapter can
+/// read back from the text it wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceFacts {
+    /// The program the definition runs.
+    pub program: String,
+    /// The variables the definition gives it, by name.
+    pub environment: BTreeMap<String, String>,
+}
+
+/// How an adapter writes a definition, and reads back what it wrote.
+#[derive(Debug, Clone, Copy)]
+pub struct DefinitionFormat {
+    /// The text of the definition for a spec.
+    pub render: fn(&ServiceSpec) -> String,
+    /// What a text this adapter wrote says; `None` for a text that is not one
+    /// it could have written (a file edited by hand, or of another tool).
+    pub read_back: fn(&str) -> Option<ServiceFacts>,
+}
+
+/// One way a definition file differs from what would be written now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Differs {
+    /// It runs another program.
+    Program {
+        /// The program the definition runs.
+        installed: String,
+        /// The program that would be written now.
+        now: String,
+    },
+    /// A variable it gives the program has another value, or is there on one
+    /// side only.
+    Environment {
+        /// The variable.
+        name: String,
+        /// Its value in the definition, `None` when the definition does not
+        /// give it.
+        installed: Option<String>,
+        /// Its value now, `None` when it would not be given now.
+        now: Option<String>,
+    },
+    /// The text differs in a way the facts do not explain (the arguments, the
+    /// log, the rest of the template, a hand edit), or could not be read back.
+    Other,
+}
+
 /// What the definition file on disk is, next to what would be written now.
 ///
 /// This is the one place that decides it: [`Before`] (what an install replaced)
 /// and [`Definition`] (what status found) are read off it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Registered {
     /// There is no definition file.
     Nothing,
-    /// There is one, and it is the same as what would be written now, byte for
-    /// byte.
-    Same,
+    /// There is one, and it is what would be written now, byte for byte, when
+    /// the `PATH` it gives is the one it has.
+    Same {
+        /// Whether the `PATH` it gives is the one of now. Not a difference for
+        /// `status`; an `install` that writes the definition again says that it
+        /// changed.
+        path: PathNow,
+    },
     /// There is one, and it differs.
-    Different,
+    Different {
+        /// What the facts of the file explain; [`Differs::Other`] alone when
+        /// they explain nothing, or the file could not be read back.
+        what: Vec<Differs>,
+    },
 }
+
+/// Whether the `PATH` a definition gives is the `PATH` of now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathNow {
+    /// The same (or neither gives one).
+    Same,
+    /// Another, or only one of them gives one.
+    Differs,
+}
+
+/// The variable whose value `compare` does not hold against the one of now.
+const PATH_VARIABLE: &str = "PATH";
 
 impl Registered {
     /// Compares the `existing` text of the definition file, `None` when there
-    /// is no file, with the `rendered` text that would be written now.
-    pub fn compare(existing: Option<&str>, rendered: &str) -> Self {
-        match existing {
-            None => Self::Nothing,
-            Some(text) if text == rendered => Self::Same,
-            Some(_) => Self::Different,
+    /// is no file, with what `format` would write for `spec` now.
+    ///
+    /// `PATH` is not compared. It is the `PATH` of the shell that ran `install`,
+    /// for the commands the daemon starts, and need not be the `PATH` of the
+    /// shell that asks; so the text that would be written now is made with the
+    /// `PATH` the file has (or none, when it has none), and is then compared
+    /// byte for byte. The differences listed are the ones the file's facts
+    /// explain (the program, the other variables); when they explain none, the
+    /// difference is [`Differs::Other`].
+    pub fn compare(existing: Option<&str>, spec: &ServiceSpec, format: &DefinitionFormat) -> Self {
+        let Some(text) = existing else {
+            return Self::Nothing;
+        };
+        let Some(facts) = (format.read_back)(text) else {
+            return Self::Different {
+                what: vec![Differs::Other],
+            };
+        };
+        let aligned = spec.with_variable(
+            PATH_VARIABLE,
+            facts.environment.get(PATH_VARIABLE).map(String::as_str),
+        );
+        if (format.render)(&aligned) == text {
+            let path =
+                if facts.environment.get(PATH_VARIABLE) == spec.environment().get(PATH_VARIABLE) {
+                    PathNow::Same
+                } else {
+                    PathNow::Differs
+                };
+            return Self::Same { path };
         }
+        let mut what = Vec::new();
+        if facts.program != spec.program() {
+            what.push(Differs::Program {
+                installed: facts.program.clone(),
+                now: spec.program().to_owned(),
+            });
+        }
+        let names: BTreeSet<&String> = facts
+            .environment
+            .keys()
+            .chain(spec.environment().keys())
+            .filter(|name| name.as_str() != PATH_VARIABLE)
+            .collect();
+        for name in names {
+            let installed = facts.environment.get(name);
+            let now = spec.environment().get(name);
+            if installed != now {
+                what.push(Differs::Environment {
+                    name: name.clone(),
+                    installed: installed.cloned(),
+                    now: now.cloned(),
+                });
+            }
+        }
+        if what.is_empty() {
+            what.push(Differs::Other);
+        }
+        Self::Different { what }
     }
 
     /// How the definition reads for `status`; `None` when there is none.
     pub fn definition(self) -> Option<Definition> {
         match self {
             Self::Nothing => None,
-            Self::Same => Some(Definition::Current),
-            Self::Different => Some(Definition::Differs),
+            Self::Same { .. } => Some(Definition::Current),
+            Self::Different { what } => Some(Definition::Differs { what }),
         }
     }
 }
 
 /// What the definition file held before `install` replaced it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Before {
     /// There was none: the service was not installed.
     Nothing,
-    /// The same as what was written now.
-    Same,
+    /// The same as what was written now, apart from the `PATH` when that
+    /// differed (and `install` has written the `PATH` of this shell).
+    Same {
+        /// Whether the `PATH` it gave was the one written now.
+        path: PathNow,
+    },
     /// Something else, for instance the definition of an earlier lanectl.
-    Different,
+    Different {
+        /// How it differed.
+        what: Vec<Differs>,
+    },
 }
 
 impl From<Registered> for Before {
     fn from(registered: Registered) -> Self {
         match registered {
             Registered::Nothing => Self::Nothing,
-            Registered::Same => Self::Same,
-            Registered::Different => Self::Different,
+            Registered::Same { path } => Self::Same { path },
+            Registered::Different { what } => Self::Different { what },
         }
     }
 }
@@ -690,14 +844,17 @@ pub enum ServiceRun {
 }
 
 /// Whether the definition on disk is what this lanectl would write now.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Definition {
-    /// It is the same, byte for byte.
+    /// It is the same, byte for byte, apart from the `PATH` it gives.
     Current,
     /// It differs: another lanectl wrote it (an upgrade moved the program), or
     /// the environment of the installing shell has changed. `install` again
     /// writes the current one.
-    Differs,
+    Differs {
+        /// How it differs.
+        what: Vec<Differs>,
+    },
 }
 
 /// What `status` found.
@@ -713,6 +870,9 @@ pub enum ServiceState {
         run: ServiceRun,
         /// Whether the file is what this lanectl would write now.
         definition: Definition,
+        /// What the file says it runs, including the `PATH` it gives (which is
+        /// not compared); `None` when it could not be read back.
+        installed: Option<ServiceFacts>,
     },
 }
 

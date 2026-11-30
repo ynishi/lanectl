@@ -216,7 +216,7 @@ async fn daemon_rounds(h: &Harness, rounds: usize) {
 async fn daemon_rounds_with(h: &Harness, rounds: usize, between: impl FnMut(usize)) {
     // The sleeps asked for before this daemon starts are not its rounds.
     let base = h.clock.sleeps().len();
-    let (end, ()) = tokio::join!(h.app.daemon(), drive(h, base, rounds, between));
+    let (end, ()) = tokio::join!(h.daemon(), drive(h, base, rounds, between));
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
 }
 
@@ -382,7 +382,7 @@ async fn a_reaction_is_not_run_when_it_cannot_be_told_whether_a_build_runs() {
         h.signals.push(Signal::Terminate);
     };
 
-    let (end, ()) = tokio::join!(h.app.daemon(), driver);
+    let (end, ()) = tokio::join!(h.daemon(), driver);
 
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
     assert!(spawned(&h).is_empty(), "not knowing is not quiet");
@@ -425,7 +425,7 @@ async fn a_reaction_within_its_interval_is_left_out_until_the_interval_is_over()
         h.signals.push(Signal::Terminate);
     };
 
-    let (end, ()) = tokio::join!(h.app.daemon(), driver);
+    let (end, ()) = tokio::join!(h.daemon(), driver);
 
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
     assert_eq!(
@@ -485,7 +485,7 @@ async fn the_interval_comes_before_quietness_in_the_reason() {
         h.signals.push(Signal::Terminate);
     };
 
-    let (end, ()) = tokio::join!(h.app.daemon(), driver);
+    let (end, ()) = tokio::join!(h.daemon(), driver);
 
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
     assert_eq!(
@@ -817,7 +817,7 @@ async fn status_lists_the_reactions_that_wait_and_only_the_ones_the_settings_sti
     );
     plant_disk_short_since(&h, at(5));
 
-    let status = h.app.status().await.unwrap();
+    let status = h.status().await.unwrap();
 
     let shown: Vec<(GaugeKind, Option<String>, SkipKind, Timestamp)> = status
         .health
@@ -883,11 +883,11 @@ async fn status_lists_no_waiting_of_a_shortage_that_is_over_or_of_a_reaction_wit
         .plant_reaction_run(key("notify"), waiting(SkipKind::Leases, at(30)));
 
     // Nothing was read: no shortage, so nothing waits.
-    assert!(h.app.status().await.unwrap().health.waiting.is_empty());
+    assert!(h.status().await.unwrap().health.waiting.is_empty());
 
     // A new shortage began after the waiting was said: it is of the one before.
     plant_disk_short_since(&h, at(20));
-    assert!(h.app.status().await.unwrap().health.waiting.is_empty());
+    assert!(h.status().await.unwrap().health.waiting.is_empty());
 }
 
 #[tokio::test]
@@ -901,7 +901,7 @@ async fn status_of_a_reaction_that_never_waited_lists_nothing() {
         },
     );
 
-    let status = h.app.status().await.unwrap();
+    let status = h.status().await.unwrap();
 
     assert!(status.health.waiting.is_empty());
 }

@@ -683,14 +683,14 @@ async fn a_record_of_a_resource_whose_rule_is_gone_is_deleted_and_the_others_are
 #[tokio::test]
 async fn status_lists_only_the_resources_with_a_rule_and_says_not_read_before_a_round() {
     let none = watching(|_| {});
-    let status = none.app.status().await.unwrap();
+    let status = none.status().await.unwrap();
     assert!(status.health.watched.is_empty());
 
     let h = watching(|health| {
         health.disk = Some(disk(0, vec![]));
         health.swap = Some(swap(0, vec![]));
     });
-    let before = h.app.status().await.unwrap().health;
+    let before = h.status().await.unwrap().health;
     let subjects: Vec<&Subject> = before.watched.iter().map(|w| &w.subject).collect();
     assert_eq!(subjects, [&data(), &Subject::Swap]);
     assert!(before.watched.iter().all(|w| w.gauge == GaugeView::NotRead));
@@ -712,7 +712,7 @@ async fn status_shows_where_each_resource_stands_and_that_a_stopped_daemon_is_no
     h.app.health_tick().await.unwrap();
     let writes = h.store.writes();
 
-    let health = h.app.status().await.unwrap().health;
+    let health = h.status().await.unwrap().health;
 
     assert!(!health.current, "no daemon runs");
     assert!(health.is_stale(), "and the states are from its last round");
@@ -755,9 +755,9 @@ async fn status_is_current_while_the_daemon_runs() {
         .unwrap();
     h.processes.set_present(700, EARLIER);
 
-    assert!(h.app.status().await.unwrap().health.current);
+    assert!(h.status().await.unwrap().health.current);
     h.processes.set_absent(700);
-    assert!(!h.app.status().await.unwrap().health.current);
+    assert!(!h.status().await.unwrap().health.current);
 }
 
 #[tokio::test]
@@ -776,7 +776,7 @@ async fn status_does_not_show_the_state_of_another_path_as_the_rules() {
         read_at: Some(at(0)),
     });
 
-    let health = h.app.status().await.unwrap().health;
+    let health = h.status().await.unwrap().health;
 
     assert_eq!(health.watched.len(), 1);
     assert_eq!(health.watched[0].subject, data());
@@ -793,7 +793,7 @@ async fn a_record_of_a_resource_nobody_watches_any_more_is_not_listed() {
         ..GaugeRecord::new(data())
     });
 
-    assert!(h.app.status().await.unwrap().health.watched.is_empty());
+    assert!(h.status().await.unwrap().health.watched.is_empty());
 }
 
 // ── the daemon ─────────────────────────────────────────────────────────────
@@ -808,7 +808,7 @@ async fn a_daemon_with_no_rule_never_reads_a_resource() {
         h.signals.push(Signal::Terminate);
     };
 
-    let (end, ()) = tokio::join!(h.app.daemon(), driver);
+    let (end, ()) = tokio::join!(h.daemon(), driver);
 
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
     assert!(h.probe.calls().is_empty());
@@ -833,7 +833,7 @@ async fn a_daemon_that_starts_with_no_rule_deletes_the_records_an_earlier_rule_l
         h.signals.push(Signal::Terminate);
     };
 
-    let (end, ()) = tokio::join!(h.app.daemon(), driver);
+    let (end, ()) = tokio::join!(h.daemon(), driver);
 
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
     assert!(h.store.gauge_states().is_empty());
@@ -861,7 +861,7 @@ async fn a_daemon_that_starts_under_another_path_starts_that_resource_again() {
         h.signals.push(Signal::Terminate);
     };
 
-    let (end, ()) = tokio::join!(h.app.daemon(), driver);
+    let (end, ()) = tokio::join!(h.daemon(), driver);
 
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
     assert_eq!(
@@ -921,7 +921,7 @@ async fn a_read_that_never_returns_does_not_stop_the_rounds_or_the_end_of_the_da
         h.clock.advance(PROBE_TIMEOUT);
     };
 
-    let (end, ()) = tokio::join!(h.app.daemon(), driver);
+    let (end, ()) = tokio::join!(h.daemon(), driver);
 
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
     assert_eq!(h.probe.calls(), [GaugeKind::DiskFree, GaugeKind::DiskFree]);
@@ -955,7 +955,7 @@ async fn an_alert_runs_its_command_once_and_records_how_it_ended() {
         h.signals.push(Signal::Terminate);
     };
 
-    let (end, ()) = tokio::join!(h.app.daemon(), driver);
+    let (end, ()) = tokio::join!(h.daemon(), driver);
 
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
     assert_eq!(
@@ -1004,7 +1004,7 @@ async fn the_commands_of_an_order_run_in_turn_and_a_failure_does_not_stop_the_ne
         h.signals.push(Signal::Terminate);
     };
 
-    let (end, ()) = tokio::join!(h.app.daemon(), driver);
+    let (end, ()) = tokio::join!(h.daemon(), driver);
 
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
     let outcomes: Vec<(String, RunOutcome)> = h
@@ -1063,7 +1063,7 @@ async fn an_alert_that_is_repeated_runs_the_command_again() {
         h.signals.push(Signal::Terminate);
     };
 
-    let (end, ()) = tokio::join!(h.app.daemon(), driver);
+    let (end, ()) = tokio::join!(h.daemon(), driver);
 
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
     assert_eq!(h.runner.spawned().len(), 2);
@@ -1109,7 +1109,7 @@ async fn an_order_made_while_a_command_still_runs_is_skipped_as_busy_and_not_run
         h.signals.push(Signal::Terminate);
     };
 
-    let (end, ()) = tokio::join!(h.app.daemon(), driver);
+    let (end, ()) = tokio::join!(h.daemon(), driver);
 
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
     assert_eq!(
@@ -1154,7 +1154,7 @@ async fn of_two_orders_made_in_one_round_the_second_is_skipped_as_busy() {
         h.signals.push(Signal::Terminate);
     };
 
-    let (end, ()) = tokio::join!(h.app.daemon(), driver);
+    let (end, ()) = tokio::join!(h.daemon(), driver);
 
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
     assert_eq!(h.runner.spawned().len(), 1);
@@ -1185,7 +1185,7 @@ async fn an_order_that_is_taken_after_the_stop_is_skipped_as_shutting_down_and_n
         gate.open();
     };
 
-    let (end, ()) = tokio::join!(h.app.daemon(), driver);
+    let (end, ()) = tokio::join!(h.daemon(), driver);
 
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
     assert!(
@@ -1212,7 +1212,7 @@ async fn a_stop_while_a_command_runs_passes_a_signal_on_and_waits_for_it() {
         h.signals.push(Signal::Hangup);
     };
 
-    let (end, ()) = tokio::join!(h.app.daemon(), driver);
+    let (end, ()) = tokio::join!(h.daemon(), driver);
 
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
     let child = &h.runner.children()[0];
@@ -1258,7 +1258,7 @@ async fn a_command_that_ignores_the_signal_is_killed_when_the_grace_period_is_ov
         h.clock.advance(GRACE);
     };
 
-    let (end, ()) = tokio::join!(h.app.daemon(), driver);
+    let (end, ()) = tokio::join!(h.daemon(), driver);
 
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
     let child = &h.runner.children()[0];
@@ -1293,7 +1293,7 @@ async fn the_commands_of_an_order_that_have_not_started_when_the_daemon_stops_ar
         h.signals.push(Signal::Terminate);
     };
 
-    let (end, ()) = tokio::join!(h.app.daemon(), driver);
+    let (end, ()) = tokio::join!(h.daemon(), driver);
 
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
     assert_eq!(h.runner.spawned().len(), 1);
@@ -1334,7 +1334,7 @@ async fn the_guard_goes_on_at_its_own_tick_while_a_command_runs() {
         h.signals.push(Signal::Terminate);
     };
 
-    let (end, ()) = tokio::join!(h.app.daemon(), driver);
+    let (end, ()) = tokio::join!(h.daemon(), driver);
 
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
     assert!(h.processes.list_calls() >= 4);

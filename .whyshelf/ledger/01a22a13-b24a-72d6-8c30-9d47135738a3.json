@@ -1,0 +1,108 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "e417bc99e247468c3aa7acc3044201914f4d62f2",
+      "hash": "sha256:b6942870d7df56b7b697c6adaa41640d6633b823bd5b6de29a7c2389ff856d95",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/store_read_contract.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "fd1ca964934860166b4bc447bbda4c8596c2d72e",
+      "hash": "sha256:24c9e6ef4e7f9d8dd6dc162eabafa4ca782109857da059f279b9c018587a8cb9",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_history.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "2bcee6e2434177ea19cf96d96f8de9e1ac491c1e",
+      "hash": "sha256:644bdaf144c78fda0dd143cc4c64443805904c5d6caecad087e283afd82e85bb",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_nested_run.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "475a82ee68a43b387440620c858c59ee1110436c",
+      "hash": "sha256:c0d65dc9608f19430e4873368f6d5795c52b5a9343e40cd9b1f7e477b8e11de7",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_wait_notice.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "ab634beece5581d48586add54c04e30a11a803f1",
+      "hash": "sha256:7d2740dfaf052351437aa9bdb6c0c1cb916a18693dace5a327eb188ed1f4163c",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_wait_unlimited.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "30b26a9dbc3602678865208bc4c271662404e732",
+      "hash": "sha256:e4a4a5f37b71cf0e968b158a6b01c7df7166a0518a1d9175bf17c376cb9445bb",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_watch.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "f39424ecd47f694be655ed8923190f3f94892e2e",
+      "hash": "sha256:35e69470726f2f347d3bef5adf7458168bd35eb8e17a0eb3274e1ebdf53dfc89",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_history.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "8047b000717447a28ef29cf3de3a8d5b117e939a",
+      "hash": "sha256:0723882e1b930113d8aa280c8fe6b30afcf84f3f73995ff266505f3cb6b7cc6c",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_wait_notice.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "b6191a4175fba3ac90bd425aea251e2ec440e6d0",
+      "hash": "sha256:ff91a95f579f08e93efbe5e2e2493167e610d874dd7201af824f3c74ac2da87b",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_watch.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796002263434,
+  "expires": null,
+  "frame": [
+    {
+      "address": "c3f284d3f570bd9da2e8306775f78c63c12ab703",
+      "hash": "sha256:1fd5670d9e1af5099017277a9e8df6f153d4af5d89edd2c5fc1946d6960d2570",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "13"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a2248d-6e64-7568-8ae0-f81149ae4963"
+    }
+  ],
+  "id": "01a22a13-b24a-72d6-8c30-9d47135738a3",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved again on 2026-11-30 after the change was checked: its test files call the daemon and status through the harness, which now supplies their arguments, and build settings of the type with origins; six comparisons of the daemon's state in usecase_daemon.rs compare the state's name and beat. What the tests assert is unchanged.",
+  "revision": "5003814a5a2df7136490498c26c65bece206bd90",
+  "seen": "sha256:eb06420dad6772c615f9d7f6cdd6c4248005adbc797c72d07c397d8293190a1e",
+  "seen_address": "6b5d1e0bab7d1c0dcf8893cddef84fe53a86e2e0",
+  "subject": "01a2248d-6e64-7568-8ae0-f812a8c56467",
+  "v": 1,
+  "verb": "approve"
+}

@@ -78,7 +78,7 @@ use self::clean::CleanDto;
 use self::daemon::DaemonDto;
 use self::history::{HistoryDto, LogDto, WaitDto};
 use self::keep::{KeptDto, UnkeptDto};
-use self::report::{ConfigDto, StatusDto};
+use self::report::{ConfigDto, DaemonConfigDto, StatusDto};
 use self::results::{AcquireDto, HeartbeatDto, ReleaseDto, RunDto};
 use self::service::{ServiceInstallDto, ServiceStatusDto, ServiceUninstallDto};
 use self::worktrees::WorktreesDto;
@@ -118,6 +118,7 @@ pub fn to_json(outcome: &CliOutcome) -> Result<Option<String>, serde_json::Error
         }
         CliOutcome::ServiceStatus(state) => serde_json::to_string(&ServiceStatusDto::from(state)),
         CliOutcome::ConfigShow(lines) => serde_json::to_string(&ConfigDto::from(lines.as_slice())),
+        CliOutcome::ConfigShowDaemon(shown) => serde_json::to_string(&DaemonConfigDto::from(shown)),
     };
     json.map(Some)
 }

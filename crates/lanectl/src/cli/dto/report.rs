@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use lanectl::app::settings::ConfigValue;
-use lanectl::app::{ConfigLine, ExpiringLease, LaneStatus, StatusReport, WaitingEntry};
+use lanectl::app::{Change, ConfigLine, ExpiringLease, LaneStatus, StatusReport, WaitingEntry};
 use lanectl::domain::cleanup::{ArtifactRule, CleanTool, Sweep, TargetRule};
 use lanectl::domain::guard::ProcessPattern;
 use lanectl::domain::health::{
@@ -17,11 +17,13 @@ use lanectl::domain::time::Span;
 use serde::Serialize;
 
 use super::clean::CleaningDto;
-use super::daemon::DaemonStateDto;
+use super::daemon::{DaemonStateDto, WhyDto};
 use super::guard::GuardDto;
 use super::health::HealthDto;
 use super::keep::KeepDto;
 use super::{LeaseExpiryDto, WaitReasonDto};
+use crate::cli::error::causes;
+use crate::cli::exit::DaemonConfig;
 use crate::cli::text::lane_kind;
 
 #[derive(Debug, Serialize)]
@@ -218,7 +220,7 @@ impl From<&StatusReport> for StatusDto {
             waiting: report.waiting.iter().map(WaitingDto::from).collect(),
             cleaning: report.cleanings.iter().map(CleaningDto::from).collect(),
             keeps: report.keeps.iter().map(KeepDto::from).collect(),
-            daemon: (&report.daemon).into(),
+            daemon: DaemonStateDto::of(&report.daemon, &report.from),
             guard: (&report.guard).into(),
             health: (&report.health).into(),
         }
@@ -534,6 +536,65 @@ impl From<&[ConfigLine]> for ConfigDto {
                     origin: line.layer.map(|layer| layer.as_str()),
                 })
                 .collect(),
+        }
+    }
+}
+
+/// A setting that differs between the daemon and this call, with its value on
+/// each side in the form `config show --json` gives (`null` when that side has
+/// none).
+#[derive(Debug, Serialize)]
+pub(super) struct ChangeDto {
+    key: String,
+    daemon: Option<ValueDto>,
+    here: Option<ValueDto>,
+}
+
+impl From<&Change> for ChangeDto {
+    fn from(change: &Change) -> Self {
+        Self {
+            key: change.key.clone(),
+            daemon: change.daemon.as_ref().map(ValueDto::from),
+            here: change.here.as_ref().map(ValueDto::from),
+        }
+    }
+}
+
+/// The JSON of `config show --daemon`: the settings in the form of `config show
+/// --json`, or, when there are none, why (`no_record`, `withheld` with its
+/// `reason`, or `unreadable` with the `error` and its causes).
+#[derive(Debug, Serialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub(super) enum DaemonConfigDto {
+    Config {
+        settings: Vec<SettingDto>,
+    },
+    #[serde(rename = "config_unavailable")]
+    Unavailable {
+        #[serde(flatten)]
+        why: WhyDto,
+    },
+}
+
+impl From<&DaemonConfig> for DaemonConfigDto {
+    fn from(shown: &DaemonConfig) -> Self {
+        match shown {
+            DaemonConfig::Lines(lines) => match ConfigDto::from(lines.as_slice()) {
+                ConfigDto::Config { settings } => Self::Config { settings },
+            },
+            DaemonConfig::NoRecord => Self::Unavailable {
+                why: WhyDto::NoRecord,
+            },
+            DaemonConfig::Withheld(reason) => Self::Unavailable {
+                why: WhyDto::Withheld {
+                    reason: (*reason).into(),
+                },
+            },
+            DaemonConfig::Unreadable(error) => Self::Unavailable {
+                why: WhyDto::Unreadable {
+                    error: causes(error),
+                },
+            },
         }
     }
 }

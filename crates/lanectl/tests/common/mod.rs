@@ -88,7 +88,13 @@ impl Sandbox {
 
     /// A lanectl command line with this sandbox's environment, not started.
     pub fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_lanectl"));
+        self.command_of(Path::new(env!("CARGO_BIN_EXE_lanectl")), args)
+    }
+
+    /// The command line of the lanectl program at `program`, with this
+    /// sandbox's environment, not started.
+    pub fn command_of(&self, program: &Path, args: &[&str]) -> Command {
+        let mut command = Command::new(program);
         for (name, _) in std::env::vars_os() {
             if name.to_string_lossy().starts_with("LANECTL_") {
                 command.env_remove(name);
@@ -116,7 +122,14 @@ impl Sandbox {
     /// Starts lanectl and returns at once; the process is killed when the
     /// guard is dropped.
     pub fn start(&self, args: &[&str]) -> Guard {
-        Guard(Some(self.command(args).spawn().unwrap()))
+        self.spawn(self.command(args))
+    }
+
+    /// Starts `command`, which a test made with [`Self::command`] or
+    /// [`Self::command_of`] and changed, and returns at once; the process is
+    /// killed when the guard is dropped.
+    pub fn spawn(&self, mut command: Command) -> Guard {
+        Guard(Some(command.spawn().unwrap()))
     }
 
     /// Takes a manual slot held for 10 minutes and returns the lease id.

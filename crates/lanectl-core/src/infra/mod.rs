@@ -14,8 +14,8 @@
 //! ```text
 //!   command ── Environment::from_process()
 //!           ── Locations::resolve(env)
-//!           ── read_layers(env, locations) ──> Layers { file, env } ──> Settings::layered(.., args)
-//!           ── assemble(settings, locations) ──> Assembled { ports, driver }
+//!           ── read_input(env, locations) ──> RunInput ── layers_from_input ──> Layers { file, env } ──> Settings::layered(.., args)
+//!           ── assemble(settings, locations, purpose) ──> Assembled { ports, driver, files, placed }
 //!           ── App::new(ports, settings).<use case>
 //!           ── driver.shutdown()
 //!
@@ -37,6 +37,8 @@
 //!   CleanTools           clean_tools             ToolStep -> a child of this process in its own group (ToolChild); a dropped one signals its group once
 //!   Worktrees            worktrees_git           the `git` of the settings, a few of its files -> Listed, WorktreeFacts; `worktree remove` without force
 //!   OutputClockReader    output_clock_fs        output directories -> the newest time they were written (OutputSeen)
+//!   ProgramFiles         program_fs              an executable's size and time -> Mark (Read | Missing | Unread); the running program -> ProgramSeen
+//!   (the state places)   placement               owner, user and mode -> Placement (Private | Loose | NotOwner); tightening the loose ones for a daemon
 //!   ServiceManager       service_launchd        ServiceSpec -> a LaunchAgent plist, launchctl; the answer of `launchctl print` -> ServiceRun (macOS)
 //!                        service_systemd         ServiceSpec -> a `--user` unit, systemctl --user; the answer of `systemctl show` -> ServiceRun (Linux)
 //!                        service_unsupported     any other platform: every call is `ServiceError::Unsupported`
@@ -70,9 +72,11 @@ pub mod config_toml;
 pub mod id_uuid;
 pub mod instance_lock;
 pub mod output_clock_fs;
+pub mod placement;
 pub mod probe_sysinfo;
 pub mod process_sysinfo;
 mod process_zombies;
+pub mod program_fs;
 pub mod runner_local;
 pub mod service_launchd;
 pub mod service_run;
@@ -86,9 +90,13 @@ pub mod workspace_find;
 pub mod workspace_fs;
 pub mod worktrees_git;
 
-pub use assemble::{AssembleError, Assembled, LocalPorts, LocalService, assemble, local_service};
+pub use assemble::{
+    AssembleError, Assembled, LocalPorts, LocalService, Purpose, assemble, local_service,
+};
 pub use config_toml::{
     ConfigFile, ConfigOrigin, ConfigReadError, Environment, Layers, LocationError, Locations,
-    read_layers,
+    layers_from_input, read_input, read_layers,
 };
 pub use instance_lock::{InstanceLock, InstanceLockError};
+pub use placement::{Placed, Placement, Tightened};
+pub use program_fs::FsPrograms;

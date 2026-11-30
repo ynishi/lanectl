@@ -811,7 +811,7 @@ async fn the_lines_of_the_settings_stay_as_they_are_written() {
         [PathBuf::from("/link/a"), PathBuf::from("/link/a")],
         "only the places given to the commands are spelled"
     );
-    let status = h.app.status().await.unwrap();
+    let status = h.status().await.unwrap();
     assert_eq!(
         status.keeps,
         [Keep::Settings {
@@ -834,7 +834,7 @@ async fn status_lists_the_keeps_in_force_with_who_asked_and_the_lines_of_the_set
         .unwrap()
         .keep;
 
-    let status = h.app.status().await.unwrap();
+    let status = h.status().await.unwrap();
 
     assert_eq!(
         status.keeps,
@@ -848,7 +848,7 @@ async fn status_lists_the_keeps_in_force_with_who_asked_and_the_lines_of_the_set
     );
 
     rest(&h, 60);
-    let later = h.app.status().await.unwrap();
+    let later = h.status().await.unwrap();
     assert_eq!(
         later.keeps,
         [
@@ -864,5 +864,5 @@ async fn status_lists_the_keeps_in_force_with_who_asked_and_the_lines_of_the_set
 #[tokio::test]
 async fn status_of_a_store_with_no_keeps_lists_none() {
     let h = Harness::new();
-    assert!(h.app.status().await.unwrap().keeps.is_empty());
+    assert!(h.status().await.unwrap().keeps.is_empty());
 }

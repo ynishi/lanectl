@@ -55,6 +55,7 @@ pub fn stderr_text(outcome: &CliOutcome) -> String {
         | CliOutcome::Keep(_)
         | CliOutcome::Unkeep(_)
         | CliOutcome::ConfigShow(_)
+        | CliOutcome::ConfigShowDaemon(_)
         | CliOutcome::ServiceInstall(_)
         | CliOutcome::ServiceUninstall(_)
         | CliOutcome::ServiceStatus(_) => None,

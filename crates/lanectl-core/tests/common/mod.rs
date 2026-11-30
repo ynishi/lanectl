@@ -12,6 +12,9 @@
 //!   Recorder            the notes a call says while it waits, kept for the test to read
 //!   ScriptedProbe       readings of disk, memory and swap set by the test, failures, and a count of
 //!                         what was read
+//!   ScriptedPrograms    what the files of executables look like, as the test says, and the one program
+//!                         that asks; an argument of `status`, so a part of the Harness only through
+//!                         its `status` and `status_with`
 //!   ScriptedRunner      children that end as scripted; records signals and kills
 //!   ScriptedSignals     signals delivered now or at a time on the clock
 //!   ScriptedWorkspaces  one fixed workspace, or the directory asked for, the overlaps and the
@@ -37,6 +40,7 @@ pub mod listing;
 pub mod notices;
 pub mod probe;
 pub mod process;
+pub mod program;
 pub mod runner;
 pub mod service;
 pub mod signals;
@@ -48,8 +52,8 @@ pub mod worktrees;
 
 pub use clock::ManualClock;
 pub use harness::{
-    EARLIER, Harness, START, acquire_request, leave_waiting, owner, run_request, secs, settings,
-    settings_with_capacity,
+    EARLIER, Harness, START, acquire_request, defaults, leave_waiting, owner, run_request, secs,
+    settings, settings_with_capacity, sourced,
 };
 pub use notices::Recorder;
 pub use runner::{ChildScript, StartFailure, killed, signaled};

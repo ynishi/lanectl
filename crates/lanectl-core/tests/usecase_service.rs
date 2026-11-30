@@ -24,8 +24,8 @@ use std::path::PathBuf;
 
 use common::service::{Call, ScriptedService};
 use lanectl_core::app::ports::{
-    Before, Definition, Installed, Invocation, ProgramExit, ServiceError, ServicePlan, ServiceRun,
-    ServiceSpec, ServiceState, ServiceStep, SpecError, UninstallPlan, Uninstalled,
+    Before, Definition, Differs, Installed, Invocation, ProgramExit, ServiceError, ServicePlan,
+    ServiceRun, ServiceSpec, ServiceState, ServiceStep, SpecError, UninstallPlan, Uninstalled,
 };
 use lanectl_core::app::{
     InstallReport, ServiceMode, ServiceRequest, UninstallReport, service_install, service_status,
@@ -125,7 +125,9 @@ async fn an_install_hands_the_spec_to_the_port_and_returns_what_it_did() {
     let manager = ScriptedService::default();
     let installed = Installed {
         file: PathBuf::from("/agents/job.plist"),
-        before: Before::Different,
+        before: Before::Different {
+            what: vec![Differs::Other],
+        },
     };
     manager.installs(installed.clone());
 
@@ -230,18 +232,23 @@ async fn status_gives_the_spec_to_the_port_and_returns_every_state_it_can_answer
             file: file.clone(),
             run: ServiceRun::Running { pid: 42 },
             definition: Definition::Current,
+            installed: None,
         },
         ServiceState::Installed {
             file: file.clone(),
             run: ServiceRun::NotRunning {
                 last_exit: Some(ProgramExit::Code(1)),
             },
-            definition: Definition::Differs,
+            definition: Definition::Differs {
+                what: vec![Differs::Other],
+            },
+            installed: None,
         },
         ServiceState::Installed {
             file: file.clone(),
             run: ServiceRun::Unknown,
             definition: Definition::Current,
+            installed: None,
         },
         ServiceState::Installed {
             file,
@@ -251,6 +258,7 @@ async fn status_gives_the_spec_to_the_port_and_returns_every_state_it_can_answer
                 stderr: "denied".to_owned(),
             },
             definition: Definition::Current,
+            installed: None,
         },
     ];
 

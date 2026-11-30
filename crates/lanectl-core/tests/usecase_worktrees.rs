@@ -30,8 +30,9 @@ use common::{
 };
 use lanectl_core::app::settings::{PartialProject, PartialSchedule};
 use lanectl_core::app::{
-    AcquireHolder, AcquireReport, CleanCancel, CleanEnd, DaemonEnd, ProjectOutcome, Settings,
-    WaitMode, WorktreeEntry, WorktreeError, WorktreeReport, WorktreeRequest, WorktreeVerdict,
+    AcquireHolder, AcquireReport, CleanCancel, CleanEnd, DaemonEnd, ProjectOutcome,
+    SourcedSettings, WaitMode, WorktreeEntry, WorktreeError, WorktreeReport, WorktreeRequest,
+    WorktreeVerdict,
 };
 use lanectl_core::domain::cleanup::{CleanMode, DeclaredKeep, KeepPath, KeepRef, KeepRelation};
 use lanectl_core::domain::guard::{Command, GuardMode, NoPlace, ProcessOwner, ProcessSeen};
@@ -63,7 +64,7 @@ fn key(raw: &str) -> WorkspaceKey {
 
 /// Projects `(name, repo)` that all run in `mode`, with the defaults of the
 /// terms: 900 seconds of grace, `pushed`.
-fn trees_settings(mode: CleanMode, projects: &[(&str, &str)]) -> Settings {
+fn trees_settings(mode: CleanMode, projects: &[(&str, &str)]) -> SourcedSettings {
     settings(|args| {
         args.guard.mode = Some(GuardMode::Off);
         for (project, repo) in projects {
@@ -875,7 +876,7 @@ async fn a_schedule_runs_the_removal_of_worktrees_in_the_mode_of_each_project() 
             until("the removal", || !removed_events(&h).is_empty()).await;
             h.signals.push(Signal::Terminate);
         };
-        let (end, ()) = tokio::join!(h.app.daemon(), driver);
+        let (end, ()) = tokio::join!(h.daemon(), driver);
 
         assert_eq!(end.unwrap(), DaemonEnd::Finished);
         assert_eq!(h.trees.removed(), [key(A)], "{project:?}");
@@ -926,7 +927,7 @@ async fn a_removal_whose_limit_comes_is_cancelled_and_waited_for_never_dropped()
         .await;
         h.signals.push(Signal::Terminate);
     };
-    let (end, ()) = tokio::join!(h.app.daemon(), driver);
+    let (end, ()) = tokio::join!(h.daemon(), driver);
 
     assert_eq!(end.unwrap(), DaemonEnd::Finished, "nothing was given up");
     assert_eq!(

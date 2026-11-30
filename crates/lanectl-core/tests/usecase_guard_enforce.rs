@@ -158,7 +158,7 @@ async fn in_the_mode_shadow_a_stop_pending_that_was_left_is_not_sent_from_the_st
             [(STRAY, flagged_under(ActiveMode::Shadow, 20))],
             "{pending:?}: confirmed again as a finding, and nothing more"
         );
-        let status = h.app.status().await.unwrap().guard;
+        let status = h.status().await.unwrap().guard;
         assert!(
             status.strays.iter().all(|stray| stray.stopping().is_none()),
             "{pending:?}: status no longer says it is to be asked"
@@ -194,7 +194,7 @@ async fn a_switch_from_enforce_to_shadow_and_back_never_sends_on_what_was_decide
         states(&shadow),
         [(STRAY, SightingState::Suspected { since: at(25) })]
     );
-    let status = shadow.app.status().await.unwrap().guard;
+    let status = shadow.status().await.unwrap().guard;
     assert!(status.strays.is_empty(), "suspected is not yet a finding");
     assert!(shadow.stopper.calls().is_empty());
 
@@ -313,7 +313,7 @@ async fn a_stray_is_flagged_first_asked_gently_after_that_and_forced_after_the_g
     );
     // No round has seen it since the kill was sent: `status` does not say yet
     // that it does not stop.
-    let status = h.app.status().await.unwrap().guard;
+    let status = h.status().await.unwrap().guard;
     assert_eq!(status.strays.len(), 1);
     assert!(!status.strays[0].not_stopping());
 
@@ -354,7 +354,7 @@ async fn a_stray_is_flagged_first_asked_gently_after_that_and_forced_after_the_g
 
     // Rounds saw it there after the kill: `status` says the process does not
     // stop.
-    let status = h.app.status().await.unwrap().guard;
+    let status = h.status().await.unwrap().guard;
     assert_eq!(status.strays.len(), 1);
     assert!(status.strays[0].not_stopping());
     assert_eq!(status.mode, GuardMode::Enforce);
@@ -496,7 +496,7 @@ async fn a_process_the_stopper_refuses_is_recorded_once_and_never_asked_again() 
     assert_eq!(h.store.watch_events(), events);
 
     // `status` shows a finding that could not be stopped.
-    let status = h.app.status().await.unwrap().guard;
+    let status = h.status().await.unwrap().guard;
     assert_eq!(status.strays.len(), 1);
     assert_eq!(
         status.strays[0].stopping(),

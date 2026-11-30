@@ -18,11 +18,11 @@
 //!
 //!   the flows, each adapter gives only what is its own (the file, the rendered text, the steps, the
 //!   command that asks for the state and how its answer is read):
-//!       install(file, rendered, plan)      read the file ── Registered::compare ──> Before ── carry_out
+//!       install(file, spec, format, plan)  read the file ── Registered::compare ──> Before ── carry_out
 //!       plan_uninstall(file, steps)        read the file ── there? ── no ──> NotInstalled
 //!                                                                  └─ yes ─> Remove { file, steps }
 //!       uninstall(plan)                    NotInstalled ──> nothing run | Remove ──> carry_out ──> Removed
-//!       status(file, rendered, probe)      read the file ── Registered::compare ──> Definition
+//!       status(file, spec, format, probe)  read the file ── Registered::compare ──> Definition (+ what it reads back)
 //!                                          probe command ── exit 0: parse | absent: not running | else: ManagerFailed
 //!
 //!   CommandRunner   ProcessCommands (the real one: tokio::process, stdin closed)
@@ -42,7 +42,8 @@
 //!   there"); any other exit, and any signal, is a failure. A command that could
 //!   not be started is a failure too, whatever the step carries.
 //! - Whether the definition on disk is the same as what would be written is
-//!   decided by [`Registered::compare`] and nowhere here.
+//!   decided by [`Registered::compare`] and nowhere here. The adapter gives it
+//!   how it writes a definition and reads one back ([`DefinitionFormat`]).
 //! - Blocking file work runs on the blocking pool, never on the async runtime.
 //! - What the manager says about a job is read in one place, `read_presence`,
 //!   into a [`Presence`]; `status` and the wait for a removed job both use it,
@@ -64,9 +65,9 @@ use std::process::Stdio;
 use tokio::process::Command;
 
 use crate::app::ports::{
-    Absent, Clock, FailureNote, FileAction, Installed, Invocation, Next, Presence, ProgramExit,
-    Registered, ServiceError, ServicePlan, ServiceRun, ServiceSpec, ServiceState, ServiceStep,
-    SourceError, StateReader, UninstallPlan, Uninstalled,
+    Absent, Clock, DefinitionFormat, FailureNote, FileAction, Installed, Invocation, Next,
+    Presence, ProgramExit, Registered, ServiceError, ServicePlan, ServiceRun, ServiceSpec,
+    ServiceState, ServiceStep, SourceError, StateReader, UninstallPlan, Uninstalled,
 };
 use crate::domain::time::Span;
 
@@ -263,12 +264,13 @@ pub(super) fn write_definition(
 /// [`ServiceError`] from the read or from a step of the plan.
 pub(super) async fn install(
     file: PathBuf,
-    rendered: &str,
+    spec: &ServiceSpec,
+    format: &DefinitionFormat,
     plan: &ServicePlan,
     runner: &impl CommandRunner,
     clock: &impl Clock,
 ) -> Result<Installed, ServiceError> {
-    let before = Registered::compare(read_if_present(&file).await?.as_deref(), rendered).into();
+    let before = Registered::compare(read_if_present(&file).await?.as_deref(), spec, format).into();
     carry_out(plan, runner, clock).await?;
     Ok(Installed { file, before })
 }
@@ -407,7 +409,8 @@ async fn await_gone(
     }
 }
 
-/// Whether the definition at `file` is there and is `rendered`, and what the
+/// Whether the definition at `file` is there and is what `format` writes for
+/// `spec` (apart from the `PATH`), what the file says it runs, and what the
 /// manager says about the job. The manager is not asked when there is no
 /// definition.
 ///
@@ -416,18 +419,22 @@ async fn await_gone(
 /// [`ServiceError`] when the file cannot be read or the tool cannot be started.
 pub(super) async fn status(
     file: PathBuf,
-    rendered: &str,
+    spec: &ServiceSpec,
+    format: &DefinitionFormat,
     probe: &StateProbe,
     runner: &impl CommandRunner,
 ) -> Result<ServiceState, ServiceError> {
     let existing = read_if_present(&file).await?;
-    let Some(definition) = Registered::compare(existing.as_deref(), rendered).definition() else {
+    let Some(definition) = Registered::compare(existing.as_deref(), spec, format).definition()
+    else {
         return Ok(ServiceState::NotInstalled);
     };
+    let installed = existing.as_deref().and_then(format.read_back);
     Ok(ServiceState::Installed {
         file,
         run: run_state(probe, runner).await?,
         definition,
+        installed,
     })
 }
 

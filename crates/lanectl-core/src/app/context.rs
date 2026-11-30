@@ -22,7 +22,7 @@
 //! - The service manager is not one of the ports: it needs no store, so a
 //!   command that registers the daemon must not have to open one.
 
-use super::settings::Settings;
+use super::settings::{Settings, SourcedSettings};
 
 /// One value of each port a use case may need.
 #[derive(Debug)]
@@ -55,12 +55,14 @@ pub struct Ports<S, C, I, P, R, G, W, H, L, K, T> {
 #[derive(Debug)]
 pub struct App<S, C, I, P, R, G, W, H, L, K, T> {
     pub(super) ports: Ports<S, C, I, P, R, G, W, H, L, K, T>,
-    pub(super) settings: Settings,
+    pub(super) settings: SourcedSettings,
 }
 
 impl<S, C, I, P, R, G, W, H, L, K, T> App<S, C, I, P, R, G, W, H, L, K, T> {
-    /// An `App` that runs on `ports` with `settings`.
-    pub fn new(ports: Ports<S, C, I, P, R, G, W, H, L, K, T>, settings: Settings) -> Self {
+    /// An `App` that runs on `ports` with `settings`. The settings are held with
+    /// the layers they came from, so that the one value is what the use cases
+    /// run with and what `status` compares a daemon's settings with.
+    pub fn new(ports: Ports<S, C, I, P, R, G, W, H, L, K, T>, settings: SourcedSettings) -> Self {
         Self { ports, settings }
     }
 
@@ -71,6 +73,11 @@ impl<S, C, I, P, R, G, W, H, L, K, T> App<S, C, I, P, R, G, W, H, L, K, T> {
 
     /// The settings.
     pub fn settings(&self) -> &Settings {
+        self.settings.settings()
+    }
+
+    /// The settings with the layers they came from.
+    pub fn sourced(&self) -> &SourcedSettings {
         &self.settings
     }
 }

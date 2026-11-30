@@ -173,7 +173,7 @@ async fn the_cover_is_in_no_lease_load_and_status_shows_nothing_for_it() {
     assert_eq!(load.max_entries, 1);
     assert_eq!(load.ticks_with_entries, 4);
 
-    let status = h.app.status().await.unwrap().guard;
+    let status = h.status().await.unwrap().guard;
     assert!(status.strays.is_empty() && status.recently_cleared.is_empty());
     assert_eq!(status.loads.len(), 1);
     assert_eq!(status.loads[0].lease, lease);

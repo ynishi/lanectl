@@ -18,7 +18,8 @@
 //!   or could not be read; nothing was written, because a process the caller
 //!   named and lanectl cannot check is refused.
 //! - [`ReleaseError`], [`HeartbeatError`] and [`StatusError`] carry the store's
-//!   failure.
+//!   failure. A program that cannot be named does not fail `status`: the report
+//!   says that it is not known whether the asker is the daemon's file.
 //! - [`HistoryError`], [`LogError`] and [`WatchError`] carry the store's failure
 //!   as well. [`HistoryError`] also says that the workspace asked for could not
 //!   be read or is no valid key. A [`WatchError::Store`] is also what a lease

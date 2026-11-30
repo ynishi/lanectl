@@ -4,7 +4,7 @@
 //! resources of the machine.
 //!
 //! ```text
-//!   start   own process ──> write: DaemonStarted, DaemonBeat::start
+//!   start   own process ──> write: DaemonStarted, DaemonRun (from the Boot), DaemonBeat::start
 //!                │ cannot be read ──> DaemonError::OwnProcessUnreadable, nothing written
 //!
 //!   run     select! ┬─ signal watcher: Signals::next() ──> stop flag (tokio::sync::watch) ──> never completes
@@ -101,6 +101,13 @@
 //! - The beat moves only when a round finished: its reclaim and the new beat
 //!   are one write, so a round that failed leaves the beat of the round
 //!   before.
+//! - What the daemon started with is recorded once, in the write of the start
+//!   (the event, the record and the first beat are one write), and never again
+//!   while it runs: the settings are read once and the program does not change
+//!   in the daemon's memory. The record names the daemon by the same holder and
+//!   start time as the beat ([`DaemonRun::belongs_to`]). A [`Boot`] whose input
+//!   is [`Input::Withheld`] starts the daemon all the same: the daemon does not
+//!   depend on being able to say what it runs with.
 //! - Whether a daemon may start is not decided here. The caller holds the
 //!   instance lock of the state directory
 //!   ([`infra::instance_lock`](crate::infra::instance_lock)) while this runs;
@@ -130,12 +137,33 @@ use super::ports::{
     Signals, Store, StoreError, WorkspaceFinder, WorkspaceInspector, Worktrees,
 };
 use super::reclaim::Scope;
+use super::run_input::{Input, RunRecord};
 use crate::domain::health::{Notice, ReactionOrder, RoundOrders, ScheduleRounds, SkipReason};
 use crate::domain::ids::OwnerName;
-use crate::domain::watch::{DaemonBeat, WatchEvent};
+use crate::domain::watch::{DaemonBeat, DaemonRun, ProgramSeen, WatchEvent};
 
 /// The name the daemon records itself under.
 const DAEMON_NAME: &str = "lanectl-daemon";
+
+/// What the daemon records about itself when it starts, which the caller read
+/// once from the process and hands over as values: the version of the program,
+/// the program and what its file looks like, and what the settings were built
+/// from (or why that is not recorded).
+///
+/// The input is that of the layers the daemon's settings were built from: the
+/// settings file, the `LANECTL_*` variables and an empty layer for the command
+/// line, because `lanectl daemon` takes no argument that is a setting. A reader
+/// builds the settings again from it with the same steps, so what it builds is
+/// what the daemon runs with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Boot {
+    /// The version of the program.
+    pub version: String,
+    /// The program, and what its file looked like.
+    pub program: ProgramSeen,
+    /// What the settings were built from, or why it is not recorded.
+    pub input: Input,
+}
 
 /// How `daemon` ended when lanectl itself did not fail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -176,15 +204,15 @@ where
     ///
     /// [`DaemonError`] when the process cannot be read, or the store fails
     /// when the start or the stop is recorded.
-    pub async fn daemon(&self) -> Result<DaemonEnd, DaemonError> {
-        let beat = self.start_daemon().await?;
+    pub async fn daemon(&self, boot: Boot) -> Result<DaemonEnd, DaemonError> {
+        let beat = self.start_daemon(boot).await?;
         let (beat, end) = self.run_daemon(beat).await;
         self.stop_daemon(&beat).await?;
         Ok(end)
     }
 
     /// Records the start and returns the beat it wrote.
-    async fn start_daemon(&self) -> Result<DaemonBeat, DaemonError> {
+    async fn start_daemon(&self, boot: Boot) -> Result<DaemonBeat, DaemonError> {
         let Own::Read(process) = self.own_process().await else {
             return Err(DaemonError::OwnProcessUnreadable);
         };
@@ -192,10 +220,15 @@ where
         let now = self.ports.clock.now();
         let beat = DaemonBeat::start(name, process, now);
         let written = beat.clone();
+        let run = RunRecord {
+            run: DaemonRun::of_beat(&beat, boot.version, boot.program),
+            input: boot.input,
+        };
         self.ports
             .store
             .write(move |tx| {
                 tx.append_watch_event(&WatchEvent::DaemonStarted { at: now })?;
+                tx.put_daemon_run(&run)?;
                 tx.put_daemon_beat(&written)
             })
             .await?;

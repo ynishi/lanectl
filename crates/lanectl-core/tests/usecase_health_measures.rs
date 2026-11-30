@@ -837,7 +837,7 @@ async fn status_lists_a_group_after_the_disks_memory_and_swap_by_its_name() {
     )]);
     h.app.health_tick().await.unwrap();
 
-    let health = h.app.status().await.unwrap().health;
+    let health = h.status().await.unwrap().health;
 
     let names: Vec<String> = health
         .watched

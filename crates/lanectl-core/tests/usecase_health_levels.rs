@@ -477,7 +477,7 @@ async fn a_daemon_that_starts_takes_over_each_level_apart_and_a_level_the_rule_l
         h.signals.push(Signal::Terminate);
     };
 
-    let (end, ()) = tokio::join!(h.app.daemon(), driver);
+    let (end, ()) = tokio::join!(h.daemon(), driver);
 
     end.unwrap();
     assert_eq!(
@@ -517,7 +517,7 @@ async fn a_daemon_that_starts_keeps_an_alert_of_either_level() {
         h.signals.push(Signal::Terminate);
     };
 
-    let (end, ()) = tokio::join!(h.app.daemon(), driver);
+    let (end, ()) = tokio::join!(h.daemon(), driver);
 
     end.unwrap();
     assert_eq!(stored(&h, "disk").ladder, kept);
@@ -688,7 +688,7 @@ async fn status_shows_one_state_for_a_thing_with_two_levels_the_most_serious_tha
     h.probe.set_disk_free(5 * GIB);
     h.app.health_tick().await.unwrap();
 
-    let health = h.app.status().await.unwrap().health;
+    let health = h.status().await.unwrap().health;
 
     assert_eq!(health.watched.len(), 1);
     assert_eq!(
@@ -703,7 +703,7 @@ async fn status_shows_one_state_for_a_thing_with_two_levels_the_most_serious_tha
     // The critical level recovers: the first level is what is shown.
     h.probe.set_disk_free(20 * GIB);
     tick_after(&h, 10).await;
-    let health = h.app.status().await.unwrap().health;
+    let health = h.status().await.unwrap().health;
     assert_eq!(
         health.watched[0].gauge,
         GaugeView::Short {
@@ -719,7 +719,7 @@ async fn status_shows_one_state_for_a_thing_with_two_levels_the_most_serious_tha
 async fn status_lists_the_added_disks_with_their_names_and_paths_in_the_order_of_the_names() {
     let h = two_disks();
 
-    let health = h.app.status().await.unwrap().health;
+    let health = h.status().await.unwrap().health;
 
     let names: Vec<String> = health
         .watched
@@ -782,7 +782,7 @@ async fn a_waiting_reaction_of_the_first_level_is_judged_by_that_levels_shortage
     h.store
         .plant_reaction_run(clean(Level::Critical), waiting(SkipKind::BuildsRunning, 51));
 
-    let health = h.app.status().await.unwrap().health;
+    let health = h.status().await.unwrap().health;
 
     assert_eq!(
         health.watched[0].gauge,
@@ -837,7 +837,7 @@ async fn a_waiting_reaction_said_before_its_levels_shortage_or_while_that_level_
     h.store
         .plant_reaction_run(clean(Level::Critical), waiting(SkipKind::Leases, 49));
 
-    let health = h.app.status().await.unwrap().health;
+    let health = h.status().await.unwrap().health;
 
     assert!(health.waiting.is_empty(), "{:?}", health.waiting);
 }
@@ -860,7 +860,7 @@ async fn the_record_of_a_level_the_rule_dropped_is_not_shown_by_status() {
         read_at: Some(at(50)),
     });
 
-    let health = h.app.status().await.unwrap().health;
+    let health = h.status().await.unwrap().health;
 
     assert_eq!(health.watched[0].gauge, GaugeView::Ok);
 }

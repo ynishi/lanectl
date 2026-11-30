@@ -1,8 +1,8 @@
 //! The JSON of `service install`, `service uninstall` and `service status`.
 
 use lanectl::app::ports::{
-    Absent, Before, Definition, Installed, ProgramExit, ServicePlan, ServiceRun, ServiceState,
-    ServiceStep, UninstallPlan, Uninstalled,
+    Absent, Before, Definition, Differs, Installed, PathNow, ProgramExit, ServicePlan, ServiceRun,
+    ServiceState, ServiceStep, UninstallPlan, Uninstalled,
 };
 use lanectl::app::{InstallReport, UninstallReport};
 use serde::Serialize;
@@ -105,14 +105,64 @@ pub(super) enum BeforeDto {
     Different,
 }
 
-impl From<Before> for BeforeDto {
-    fn from(before: Before) -> Self {
+impl From<&Before> for BeforeDto {
+    fn from(before: &Before) -> Self {
         match before {
             Before::Nothing => Self::Nothing,
-            Before::Same => Self::Same,
-            Before::Different => Self::Different,
+            Before::Same { .. } => Self::Same,
+            Before::Different { .. } => Self::Different,
         }
     }
+}
+
+/// What an `install` changed in a definition that was otherwise the same.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum ChangedDto {
+    /// The `PATH` of the definition is now the one of the shell that installed.
+    Path,
+}
+
+/// One way a definition differs from what would be written now.
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(super) enum DiffersDto {
+    Program {
+        installed: String,
+        now: String,
+    },
+    Environment {
+        name: String,
+        installed: Option<String>,
+        now: Option<String>,
+    },
+    Other,
+}
+
+impl From<&Differs> for DiffersDto {
+    fn from(differs: &Differs) -> Self {
+        match differs {
+            Differs::Program { installed, now } => Self::Program {
+                installed: installed.clone(),
+                now: now.clone(),
+            },
+            Differs::Environment {
+                name,
+                installed,
+                now,
+            } => Self::Environment {
+                name: name.clone(),
+                installed: installed.clone(),
+                now: now.clone(),
+            },
+            Differs::Other => Self::Other,
+        }
+    }
+}
+
+/// How a definition differs, as a list that is left out when it does not.
+fn differs_of(what: &[Differs]) -> Vec<DiffersDto> {
+    what.iter().map(DiffersDto::from).collect()
 }
 
 /// The JSON of `service install`.
@@ -122,7 +172,17 @@ pub(super) enum ServiceInstallDto {
     #[serde(rename = "service_install_plan")]
     Plan { steps: Vec<StepDto> },
     #[serde(rename = "service_installed")]
-    Installed { file: String, before: BeforeDto },
+    Installed {
+        file: String,
+        before: BeforeDto,
+        /// How the definition that was replaced differed; left out unless it did.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        differs: Vec<DiffersDto>,
+        /// `path` when the definition was the same but for its `PATH`, which
+        /// the install wrote again; left out otherwise.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        changed: Option<ChangedDto>,
+    },
 }
 
 impl From<&InstallReport> for ServiceInstallDto {
@@ -131,7 +191,17 @@ impl From<&InstallReport> for ServiceInstallDto {
             InstallReport::Planned(plan) => Self::Plan { steps: steps(plan) },
             InstallReport::Installed(Installed { file, before }) => Self::Installed {
                 file: file.display().to_string(),
-                before: (*before).into(),
+                before: before.into(),
+                differs: match before {
+                    Before::Different { what } => differs_of(what),
+                    Before::Nothing | Before::Same { .. } => Vec::new(),
+                },
+                changed: match before {
+                    Before::Same {
+                        path: PathNow::Differs,
+                    } => Some(ChangedDto::Path),
+                    _ => None,
+                },
             },
         }
     }
@@ -229,11 +299,11 @@ pub(super) enum DefinitionDto {
     Differs,
 }
 
-impl From<Definition> for DefinitionDto {
-    fn from(definition: Definition) -> Self {
+impl From<&Definition> for DefinitionDto {
+    fn from(definition: &Definition) -> Self {
         match definition {
             Definition::Current => Self::Current,
-            Definition::Differs => Self::Differs,
+            Definition::Differs { .. } => Self::Differs,
         }
     }
 }
@@ -247,6 +317,13 @@ pub(super) enum ServiceStateDto {
         file: String,
         run: RunDto,
         definition: DefinitionDto,
+        /// How the definition differs; left out unless it does.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        differs: Vec<DiffersDto>,
+        /// The `PATH` the definition gives, which is not compared; left out
+        /// when the definition could not be read back or gives none.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        installed_path: Option<String>,
     },
 }
 
@@ -266,10 +343,18 @@ impl From<&ServiceState> for ServiceStatusDto {
                 file,
                 run,
                 definition,
+                installed,
             } => ServiceStateDto::Installed {
                 file: file.display().to_string(),
                 run: run.into(),
-                definition: (*definition).into(),
+                definition: definition.into(),
+                differs: match definition {
+                    Definition::Differs { what } => differs_of(what),
+                    Definition::Current => Vec::new(),
+                },
+                installed_path: installed
+                    .as_ref()
+                    .and_then(|facts| facts.environment.get("PATH").cloned()),
             },
         };
         Self {
