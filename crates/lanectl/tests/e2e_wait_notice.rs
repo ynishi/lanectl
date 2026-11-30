@@ -15,6 +15,7 @@
 )]
 mod common;
 
+use common::reading::Reading;
 use common::{Sandbox, finish};
 use serde_json::Value;
 
@@ -62,11 +63,13 @@ fn a_wait_with_nothing_new_says_that_it_goes_on_at_the_interval_of_the_setting()
 #[test]
 fn a_slot_that_comes_after_a_wait_says_so_and_one_that_was_free_says_nothing() {
     let sandbox = Sandbox::new();
-    // A slot held for one second with no heartbeat comes free by itself.
-    let held = sandbox.lanectl(&["acquire", "--owner", "alpha", "--ttl", "1", "short"]);
-    assert_eq!(held.code, 0, "{held:?}");
+    let lease = sandbox.hold("alpha");
+    let mut run = Reading::start(&sandbox, &["run", "--wait-timeout", "10", "--", "true"]);
+    run.until_it_says("waiting for a slot");
 
-    let waited = sandbox.lanectl(&["run", "--wait-timeout", "10", "--", "true"]);
+    let released = sandbox.lanectl(&["release", "--lease", &lease]);
+    assert_eq!(released.code, 0, "{released:?}");
+    let waited = run.finish();
 
     assert_eq!(waited.code, 0, "{waited:?}");
     assert!(

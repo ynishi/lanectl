@@ -27,6 +27,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
+use common::marker::marker;
 use common::{Sandbox, wait_until};
 use serde_json::Value;
 
@@ -155,14 +156,15 @@ fn make_known(sandbox: &Sandbox, workspace: &Path) {
 
 #[test]
 fn a_stray_in_a_known_workspace_is_shown_with_the_workspace_in_status_and_in_log() {
-    let sandbox = sandbox("34");
+    let marker = marker(1);
+    let sandbox = sandbox(&marker);
     let workspace = directory(&sandbox, "project");
     let below = directory(&sandbox, "project/crates");
     make_known(&sandbox, &workspace);
     let _daemon = sandbox.start(&["daemon"]);
     wait_until_the_daemon_runs(&sandbox);
 
-    let stray = Stray::start("34", &below);
+    let stray = Stray::start(&marker, &below);
 
     wait_until("the build to be shown outside a lease", || {
         the_stray(&sandbox, stray.pid()).is_some()
@@ -174,7 +176,7 @@ fn a_stray_in_a_known_workspace_is_shown_with_the_workspace_in_status_and_in_log
     let text = status_text(&sandbox);
     assert!(
         text.contains(&format!(
-            "  pid {} sleep 34 (recipe sleeper), outside since ",
+            "  pid {} sleep {marker} (recipe sleeper), outside since ",
             stray.pid()
         )),
         "{text}"
@@ -207,12 +209,13 @@ fn a_stray_in_a_known_workspace_is_shown_with_the_workspace_in_status_and_in_log
 
 #[test]
 fn a_stray_outside_every_known_workspace_is_shown_with_its_directory() {
-    let sandbox = sandbox("35");
+    let marker = marker(2);
+    let sandbox = sandbox(&marker);
     let elsewhere = directory(&sandbox, "elsewhere");
     let _daemon = sandbox.start(&["daemon"]);
     wait_until_the_daemon_runs(&sandbox);
 
-    let stray = Stray::start("35", &elsewhere);
+    let stray = Stray::start(&marker, &elsewhere);
 
     wait_until("the build to be shown outside a lease", || {
         the_stray(&sandbox, stray.pid()).is_some()
@@ -237,7 +240,7 @@ fn a_stray_outside_every_known_workspace_is_shown_with_its_directory() {
 
 #[test]
 fn an_event_that_is_not_the_guards_has_no_place_in_the_json_of_log() {
-    let sandbox = sandbox("36");
+    let sandbox = sandbox(&marker(3));
     let _daemon = sandbox.start(&["daemon"]);
     wait_until_the_daemon_runs(&sandbox);
 

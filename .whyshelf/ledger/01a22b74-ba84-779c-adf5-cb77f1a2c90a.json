@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "7d013677738e46f39ec6f026db283eb42a9b8c40",
+      "hash": "sha256:1b6ff21577b31d86195ecb3f885734aa17367403987166586a431bc569eff07f",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/guard/judge.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "c782c1231e4c49b9eca11153a484101ea514aa4b",
+      "hash": "sha256:94d6f14446c704f4d3c5573a8da863f78ff795cda2036d10aceac3ff5d17acb7",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/process_listing.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "debbeada1cea7d920f510524e1bc6c89220f9225",
+      "hash": "sha256:192059e5a32f66c1db46d9a15c9e231a715f642c5b7e241628952f7871ecd237",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_guard.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "218a02d4e1853751a185a66624b7bfb29b7377b0",
+      "hash": "sha256:b374b5e508e9aff627a0dce92f6c1ff49aa57bc28ebbd57446551ea01fb601c5",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_guard.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796025399791,
+  "expires": null,
+  "frame": [
+    {
+      "address": "3ebed4809d02947caf1ec5bcb80747f9904664f4",
+      "hash": "sha256:ba8c3cf7b1fe54189913bb8f5a0e79ec7751a80c966feb9b195b0b8036c5923c",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "7"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a2203f-20ff-7225-8574-e30df22c0d26"
+    }
+  ],
+  "id": "01a22b74-ba84-779c-adf5-cb77f1a2c90a",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved again on 2026-11-30 after the change to its end-to-end tests was checked: the settings that turn the built-in recipes off, their check and the marker of a test's own process come from the shared test support, fixed markers are made per test, and tests that made an order with one second wait for what the command says. No assertion about what lanectl does was removed or weakened.",
+  "revision": "8d8d6c0e66ed0d3d68c7a17878cad242eca65175",
+  "seen": "sha256:977b91a0acdb0ba41a4b2c21a1633383510bebe46ebd2753dbb864f229b77f81",
+  "seen_address": "6978dca05f992d4d9b500290c98340997bde0c75",
+  "subject": "01a2203f-20ff-7225-8574-e312a75aeee5",
+  "v": 1,
+  "verb": "approve"
+}

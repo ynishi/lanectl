@@ -1,17 +1,15 @@
 //! A cleaning tool below a hold, under an enforcing guard: the guard covers
 //! what the tool starts for as long as the hold lasts, and still stops a build
 //! that nothing holds. The real daemon, the real process table and the real
-//! stopper, fenced exactly as `e2e_guard_enforce.rs` fences them.
+//! stopper, fenced as `e2e_guard_enforce.rs` fences them.
 //!
 //! These tests must not be able to touch any process but the ones they start.
 //! The machine they run on runs real builds of other sessions, and an
 //! enforcing guard stops every build it finds outside a lease. So the settings
-//! of every test here turn the heavy commands of the built-in recipes off
-//! (`heavy = []`), and the one recipe left names `sleep` with a marker no other
-//! process has: the number is made from the id of the test process and the
-//! time, so only the `sleep`s these tests start carry it. The test checks that
-//! with `config show` before it starts a daemon, and stops if any recipe but
-//! the test's own still has a heavy command. The tool is a script the test
+//! of every test here turn the process patterns of the built-in recipes off,
+//! and the one recipe left names `sleep` with a marker no other process has, so
+//! only the `sleep`s these tests start carry it. `common::fence` does that and
+//! checks it with `config show` before the test starts a daemon. The tool is a script the test
 //! writes into its temporary directory, run by `/bin/sh`; it starts the marker
 //! `sleep` and waits for it, and a watchdog of its own ends that `sleep` after
 //! forty seconds, so a test that fails leaves nothing behind. The only
@@ -36,17 +34,19 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
+use common::fence::{self, OwnRecipe};
+use common::marker::marker;
 use common::{Sandbox, wait_until};
 use serde_json::Value;
 
 const SIGTERM: i32 = 15;
 
-/// The settings of the test: short intervals, the guard enforcing, the heavy
-/// commands of the built-in recipes turned off, a recipe whose heavy command is
-/// `sleep` with the marker of the test, a cleaning that removes for real, and
-/// the recipe `cargo` cleaned by the tool the test writes.
+/// The settings of the test before the fence: short intervals, the guard
+/// enforcing, a recipe whose heavy command is `sleep` with the marker of the
+/// test, a cleaning that removes for real, and the built-in recipe of Rust
+/// projects cleaned by the tool the test writes.
 const CONFIG: &str = r#"
 [timing]
 heartbeat_interval = 0.2
@@ -68,73 +68,36 @@ stop_grace = 2
 mode = "on"
 idle_after = 0
 
-[recipes.cargo]
-heavy = []
-
+# The tool is given to the built-in cargo recipe, which is what this test is
+# about; the fence does not name it.
 [recipes.cargo.clean]
 tool = { program = "/bin/sh", args = ["@TOOL@", "{workspace}"], scope = "workspace" }
-
-[recipes.dotnet]
-heavy = []
-
-[recipes.gradle]
-heavy = []
-
-[recipes.node]
-heavy = []
-
-[recipes.sleeper]
-class = "build"
-heavy = [{ program = ["sleep"], any_arg = ["@MARKER@"] }]
 "#;
 
 /// The recipe that is the test's own.
 const OWN_RECIPE: &str = "sleeper";
 
-/// A number that only this test gives to `sleep`: made from the id of this
-/// process and the time, so that no other process on the machine has it.
-fn marker() -> String {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .subsec_nanos();
-    format!("86{:03}.{nanos}7", std::process::id() % 1000)
-}
+/// The table of the recipe that is the test's own: its heavy command is `sleep`
+/// with the marker.
+const OWN_TABLE: &str =
+    "class = \"build\"\nheavy = [{ program = [\"sleep\"], any_arg = [\"@MARKER@\"] }]";
 
-/// A sandbox whose settings fence the guard to `marker` and give the recipe
-/// `cargo` the tool `tool`. It is checked before it is returned: a recipe with
-/// a heavy command that is not the test's own would make the guard able to
-/// stop a build that is not the test's.
+/// A sandbox whose settings fence the guard to `marker` (see `common::fence`)
+/// and give the recipe `cargo` the tool `tool`.
 fn fenced_sandbox(marker: &str, tool: &Path) -> Sandbox {
-    let sandbox = Sandbox::new();
-    let config = CONFIG
+    let body = CONFIG
         .replace("@MARKER@", marker)
         .replace("@TOOL@", tool.to_str().unwrap());
-    fs::write(sandbox.path().join("config.toml"), config).unwrap();
-
+    let sandbox = fence::sandbox(
+        &body,
+        &OwnRecipe {
+            name: OWN_RECIPE,
+            marker,
+            table: &OWN_TABLE.replace("@MARKER@", marker),
+        },
+    );
     let ran = sandbox.lanectl(&["config", "show"]);
     assert_eq!(ran.code, 0, "{ran:?}");
-    let mut own_seen = false;
-    for line in ran.stdout.lines() {
-        let Some(rest) = line.strip_prefix("recipes.") else {
-            continue;
-        };
-        let Some((recipe, value)) = rest.split_once(".heavy = ") else {
-            continue;
-        };
-        if recipe == OWN_RECIPE {
-            assert!(value.contains(marker), "{line}");
-            assert_eq!(value.matches("program").count(), 1, "{line}");
-            own_seen = true;
-        } else {
-            assert!(
-                value.starts_with("[]"),
-                "the recipe {recipe} still has a heavy command, and an enforcing guard \
-                 could stop a real build: {line}"
-            );
-        }
-    }
-    assert!(own_seen, "the test's own recipe is not in the settings");
     assert!(
         ran.stdout.contains("guard.mode = enforce"),
         "{}",
@@ -217,7 +180,7 @@ fn alive(pid: u64) -> bool {
 
 #[test]
 fn what_a_tool_starts_under_a_hold_is_covered_while_a_build_nothing_holds_is_stopped() {
-    let marker = marker();
+    let marker = marker(1);
     let scratch = tempfile::tempdir().unwrap();
     let started = scratch.path().join("started.txt");
     let pid_file = scratch.path().join("sleeper.pid");

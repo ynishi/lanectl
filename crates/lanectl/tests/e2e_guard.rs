@@ -29,6 +29,7 @@ use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
 use std::time::Duration;
 
+use common::marker::marker;
 use common::{Sandbox, wait_until};
 use serde_json::Value;
 
@@ -139,12 +140,13 @@ fn terminate(pid: u32) {
 
 #[test]
 fn a_build_started_without_run_is_shown_as_outside_a_lease_and_cleared_when_it_ends() {
-    let sandbox = sandbox("31", "shadow");
+    let marker = marker(1);
+    let sandbox = sandbox(&marker, "shadow");
     let _daemon = sandbox.start(&["daemon"]);
     wait_until_the_daemon_runs(&sandbox);
     assert!(sleeps(&guard_json(&sandbox)["strays"]).is_empty());
 
-    let mut stray = Stray::start("31");
+    let mut stray = Stray::start(&marker);
 
     wait_until("the build to be shown outside a lease", || {
         sleeps(&guard_json(&sandbox)["strays"]).contains(&stray.pid())
@@ -154,7 +156,7 @@ fn a_build_started_without_run_is_shown_as_outside_a_lease_and_cleared_when_it_e
     assert!(text.contains(" outside a lease\n"), "{text}");
     assert!(
         text.contains(&format!(
-            "  pid {} sleep 31 (recipe sleeper), outside since ",
+            "  pid {} sleep {marker} (recipe sleeper), outside since ",
             stray.pid()
         )),
         "{text}"
@@ -170,7 +172,10 @@ fn a_build_started_without_run_is_shown_as_outside_a_lease_and_cleared_when_it_e
     let text = status_text(&sandbox);
     assert!(text.contains("recently cleared\n"), "{text}");
     assert!(
-        text.contains(&format!("  pid {} sleep 31 (recipe sleeper)", stray.pid())),
+        text.contains(&format!(
+            "  pid {} sleep {marker} (recipe sleeper)",
+            stray.pid()
+        )),
         "{text}"
     );
     assert!(text.contains("(it ended)"), "{text}");
@@ -186,11 +191,12 @@ fn a_build_started_without_run_is_shown_as_outside_a_lease_and_cleared_when_it_e
 
 #[test]
 fn a_build_below_run_is_not_shown_and_is_counted_below_its_lease() {
-    let sandbox = sandbox("32", "shadow");
+    let marker = marker(2);
+    let sandbox = sandbox(&marker, "shadow");
     let _daemon = sandbox.start(&["daemon"]);
     wait_until_the_daemon_runs(&sandbox);
 
-    let run = sandbox.start(&["run", "--", "sleep", "32"]);
+    let run = sandbox.start(&["run", "--", "sleep", &marker]);
     wait_until(
         "the run to hold a lease and the guard to count its build",
         || {
@@ -211,7 +217,7 @@ fn a_build_below_run_is_not_shown_and_is_counted_below_its_lease() {
     assert_eq!(loads[0]["work"], "command", "{guard}");
     assert_eq!(loads[0]["ticks_shared"], 0, "{guard}");
     let text = status_text(&sandbox);
-    assert!(!text.contains("sleep 32"), "{text}");
+    assert!(!text.contains(&format!("sleep {marker}")), "{text}");
 
     terminate(run.id());
     run.finish();
@@ -219,10 +225,11 @@ fn a_build_below_run_is_not_shown_and_is_counted_below_its_lease() {
 
 #[test]
 fn with_the_guard_off_nothing_is_recorded() {
-    let sandbox = sandbox("33", "off");
+    let marker = marker(3);
+    let sandbox = sandbox(&marker, "off");
     let _daemon = sandbox.start(&["daemon"]);
     wait_until_the_daemon_runs(&sandbox);
-    let _stray = Stray::start("33");
+    let _stray = Stray::start(&marker);
     sleep(Duration::from_millis(1500));
 
     let text = status_text(&sandbox);
