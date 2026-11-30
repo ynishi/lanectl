@@ -1,0 +1,34 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796025022746,
+  "expires": null,
+  "frame": [
+    {
+      "address": "ba6413e0580ea53f6941ad5dfb8ff20c96f7ebbf",
+      "hash": "sha256:cf4c2635d4f26b1831a852d7eac9be69873d973dd5a48b613e349ff41d58859b",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "22"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a22b6e-f8c4-70ed-8e00-4361ef1d08ec"
+    }
+  ],
+  "id": "01a22b6e-fa33-7449-9efc-e0162acfe967",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner approves the documents behind a process that ended being no doubt on 2026-11-30: the design passed an independent review, the change is implemented, its tests pass, a code review was applied, and the tests of keep were measured beside twelve builds before and after.",
+  "revision": "c479b351a65648d50f43dbbf89f89f129b9d1c29",
+  "seen": "sha256:4b4c1a6ff36870e51e2ff3cc3230d72be008a2867644bea7a975371bea3387b9",
+  "seen_address": "8dfed129e516b417e89e14b5cf614912e776a16c",
+  "subject": "01a22b6e-f8c4-70ed-8e00-43625816395b",
+  "v": 1,
+  "verb": "approve"
+}

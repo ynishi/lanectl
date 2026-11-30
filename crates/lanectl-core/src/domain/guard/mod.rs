@@ -108,7 +108,7 @@ pub use judge::{Above, Coverage, Covers, Location, NotJudged, Verdict, Why, judg
 pub use load::{LeaseLoad, lease_loads};
 pub use nesting::{Nesting, NestingUnknown};
 pub use pattern::{InvalidPattern, InvalidValueFlag, ProcessPattern, check_value_flags};
-pub use place::{Cwd, InvalidCwd, MisfitColumn, NoPlace, Place, PlaceKind, Whereabouts};
+pub use place::{Absence, Cwd, InvalidCwd, MisfitColumn, NoPlace, Place, PlaceKind, Whereabouts};
 pub use seen::{Command, ProcessOwner, ProcessSeen, ProcessUsage, Reach, Resident};
 pub use sighting::{
     ActiveMode, Answered, AskedFate, CommandSummary, GuardMode, GuardPolicy, Observation, Origin,

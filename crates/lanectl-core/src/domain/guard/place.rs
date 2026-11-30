@@ -6,7 +6,7 @@
 //!                     Unknown(CwdUnreadable | NotResolved | Gone | NotRead)
 //!                       │ location()                    the one derivation of the
 //!                       ▼                               judging value
-//!                   Location  Within(key) | Outside | Unreadable
+//!                   Location  Within(key) | Outside | Unreadable | Gone
 //!
 //!   a sighting, and the events it makes ──> Place
 //!                     Recorded(Whereabouts)   as found when the process was first seen
@@ -18,8 +18,9 @@
 //! - [`Whereabouts::location`] is the only place a [`Location`] is derived from
 //!   what was found, so the working directory is read once and the judging and
 //!   the record cannot disagree: `At` with a workspace is
-//!   [`Location::Within`], `At` without one is [`Location::Outside`], and every
-//!   [`NoPlace`] is [`Location::Unreadable`].
+//!   [`Location::Within`], `At` without one is [`Location::Outside`],
+//!   [`NoPlace::Gone`] is [`Location::Gone`], and every other [`NoPlace`] and a
+//!   [`Whereabouts::Lost`] are [`Location::Unreadable`].
 //! - The reasons a place is unknown are kept apart, because they are
 //!   fixed differently: the directory could not be read ([`NoPlace::CwdUnreadable`]),
 //!   it was read but no path came of it ([`NoPlace::NotResolved`]), the
@@ -97,6 +98,29 @@ pub enum NoPlace {
     NotRead,
 }
 
+/// Whether a process that could not be placed is known to be nowhere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Absence {
+    /// The process had ended before its place was read, so it is nowhere. A
+    /// process that ended writes nothing.
+    Ended,
+    /// The process may still be there: where it is could not be told.
+    NotKnown,
+}
+
+impl NoPlace {
+    /// Whether the process is known to be nowhere, the one place that decides
+    /// it. Only [`NoPlace::Gone`] is [`Absence::Ended`]: the pair of the
+    /// process id and the start time is not alive, so the process that was
+    /// asked about has ended, also when another process has taken its id.
+    pub fn absence(self) -> Absence {
+        match self {
+            Self::Gone => Absence::Ended,
+            Self::CwdUnreadable | Self::NotResolved | Self::NotRead => Absence::NotKnown,
+        }
+    }
+}
+
 /// Where a process was found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Whereabouts {
@@ -136,9 +160,13 @@ impl Whereabouts {
             Self::At {
                 workspace: None, ..
             } => Location::Outside,
+            Self::Unknown(why) => match why.absence() {
+                Absence::Ended => Location::Gone,
+                Absence::NotKnown => Location::Unreadable,
+            },
             // As `Unknown(NotResolved)` gave: the guard and the cleanup do not
             // learn that the directory is gone.
-            Self::Lost { .. } | Self::Unknown(_) => Location::Unreadable,
+            Self::Lost { .. } => Location::Unreadable,
         }
     }
 }
@@ -320,14 +348,35 @@ mod tests {
             Location::Within(key("/opt/u/ws"))
         );
         assert_eq!(at("/srv/u", None).location(), Location::Outside);
-        for why in [
-            NoPlace::CwdUnreadable,
-            NoPlace::NotResolved,
-            NoPlace::Gone,
-            NoPlace::NotRead,
+    }
+
+    #[test]
+    fn only_a_process_that_was_gone_before_it_was_placed_has_ended() {
+        for (why, absence) in [
+            (NoPlace::CwdUnreadable, Absence::NotKnown),
+            (NoPlace::NotResolved, Absence::NotKnown),
+            (NoPlace::Gone, Absence::Ended),
+            (NoPlace::NotRead, Absence::NotKnown),
         ] {
-            assert_eq!(Whereabouts::Unknown(why).location(), Location::Unreadable);
+            assert_eq!(why.absence(), absence, "{why:?}");
         }
+    }
+
+    #[test]
+    fn a_process_that_ended_is_gone_and_every_other_reason_is_unreadable() {
+        for (why, location) in [
+            (NoPlace::CwdUnreadable, Location::Unreadable),
+            (NoPlace::NotResolved, Location::Unreadable),
+            (NoPlace::Gone, Location::Gone),
+            (NoPlace::NotRead, Location::Unreadable),
+        ] {
+            assert_eq!(Whereabouts::Unknown(why).location(), location, "{why:?}");
+        }
+        let lost = Whereabouts::Lost {
+            nearest: Cwd::new("/opt/u").unwrap(),
+            workspace: None,
+        };
+        assert_eq!(lost.location(), Location::Unreadable);
     }
 
     #[test]
