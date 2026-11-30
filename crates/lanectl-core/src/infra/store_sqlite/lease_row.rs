@@ -22,15 +22,6 @@ use crate::domain::lease::{Lease, LeaseEnd};
 use crate::domain::owner::Owner;
 use crate::domain::restore::{self, LeaseRecord, LeaseStatus};
 
-// The stored tag of a stage is the name the domain gives it, so the store and
-// the errors of `restore` cannot name a stage differently.
-tags!(LeaseStatus {
-    LeaseStatus::Active => LeaseStatus::Active.name(),
-    LeaseStatus::Finished => LeaseStatus::Finished.name(),
-    LeaseStatus::Released => LeaseStatus::Released.name(),
-    LeaseStatus::Expired => LeaseStatus::Expired.name(),
-});
-
 /// The columns of `leases`, in the order of [`LeaseRow`]'s fields.
 pub(super) const COLUMNS: &str = "id, job_id, lane, class, holder_name, holder_evidence, \
      work_kind, granted_at, status, heartbeat_at, heartbeat_within, ended_at, expiry";

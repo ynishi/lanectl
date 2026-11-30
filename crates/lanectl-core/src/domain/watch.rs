@@ -92,6 +92,7 @@ use super::guard::{Origin, Place, SightingEnd, StopKind};
 use super::health::{Alarm, GaugeId, ReactionOwner, ReactionWhat, ReadingNote, SkipReason};
 use super::ids::{OwnerName, PushName, RecipeName, SweepName, WorkspaceKey};
 use super::job::{ChildExit, CommandLine, RunOutcome, SpawnFailure};
+use super::names::named;
 use super::owner::{Evidence, Owner, OwnerObservation, OwnerState, ProcessIdentity};
 use super::time::Timestamp;
 use super::worktree::{BranchName, ProjectName};
@@ -455,122 +456,68 @@ pub enum PushStanding {
     PushResult,
 }
 
-/// The kind of a [`WatchEvent`], without what the event carries.
-///
-/// This is the one place the names of the kinds are spelt. The name of a kind
-/// is what the store keeps in the `kind` column and what `log --kind` takes,
-/// so [`name`](Self::name) never changes for a kind that exists.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum WatchKind {
-    /// [`WatchEvent::DaemonStarted`].
-    DaemonStarted,
-    /// [`WatchEvent::DaemonStopped`].
-    DaemonStopped,
-    /// [`WatchEvent::StraySeen`].
-    StraySeen,
-    /// [`WatchEvent::StrayCleared`].
-    StrayCleared,
-    /// [`WatchEvent::StopAsked`].
-    StopAsked,
-    /// [`WatchEvent::StopDenied`].
-    StopDenied,
-    /// [`WatchEvent::ProcessStopped`].
-    ProcessStopped,
-    /// [`WatchEvent::GaugeAlert`].
-    GaugeAlert,
-    /// [`WatchEvent::GaugeRecovered`].
-    GaugeRecovered,
-    /// [`WatchEvent::ProbeFailing`].
-    ProbeFailing,
-    /// [`WatchEvent::ProbeBack`].
-    ProbeBack,
-    /// [`WatchEvent::ReactionRan`].
-    ReactionRan,
-    /// [`WatchEvent::ReactionSkipped`].
-    ReactionSkipped,
-    /// [`WatchEvent::ReactionAbandoned`].
-    ReactionAbandoned,
-    /// [`WatchEvent::ReactionTimedOut`].
-    ReactionTimedOut,
-    /// [`WatchEvent::ArtifactsPurged`].
-    ArtifactsPurged,
-    /// [`WatchEvent::ArtifactKept`].
-    ArtifactKept,
-    /// [`WatchEvent::CleanToolRan`].
-    CleanToolRan,
-    /// [`WatchEvent::SweepRan`].
-    SweepRan,
-    /// [`WatchEvent::SweepSkipped`].
-    SweepSkipped,
-    /// [`WatchEvent::WorkspaceKept`].
-    WorkspaceKept,
-    /// [`WatchEvent::WorkspaceUnkept`].
-    WorkspaceUnkept,
-    /// [`WatchEvent::WorktreeRemoved`].
-    WorktreeRemoved,
-    /// [`WatchEvent::PushFailed`].
-    PushFailed,
+named! {
+    /// The kind of a [`WatchEvent`], without what the event carries.
+    ///
+    /// This is the one place the names of the kinds are spelt. The name of a
+    /// kind is what the store keeps in the `kind` column and what
+    /// `log --kind` takes, so [`name`](Self::name) never changes for a kind
+    /// that exists. [`ALL`](Self::ALL) lists the kinds in the order the record
+    /// lists them.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+    pub enum WatchKind {
+        /// [`WatchEvent::DaemonStarted`].
+        DaemonStarted => "daemon_started",
+        /// [`WatchEvent::DaemonStopped`].
+        DaemonStopped => "daemon_stopped",
+        /// [`WatchEvent::StraySeen`].
+        StraySeen => "stray_seen",
+        /// [`WatchEvent::StrayCleared`].
+        StrayCleared => "stray_cleared",
+        /// [`WatchEvent::StopAsked`].
+        StopAsked => "stop_asked",
+        /// [`WatchEvent::StopDenied`].
+        StopDenied => "stop_denied",
+        /// [`WatchEvent::ProcessStopped`].
+        ProcessStopped => "process_stopped",
+        /// [`WatchEvent::GaugeAlert`].
+        GaugeAlert => "gauge_alert",
+        /// [`WatchEvent::GaugeRecovered`].
+        GaugeRecovered => "gauge_recovered",
+        /// [`WatchEvent::ProbeFailing`].
+        ProbeFailing => "probe_failing",
+        /// [`WatchEvent::ProbeBack`].
+        ProbeBack => "probe_back",
+        /// [`WatchEvent::ReactionRan`].
+        ReactionRan => "reaction_ran",
+        /// [`WatchEvent::ReactionSkipped`].
+        ReactionSkipped => "reaction_skipped",
+        /// [`WatchEvent::ReactionAbandoned`].
+        ReactionAbandoned => "reaction_abandoned",
+        /// [`WatchEvent::ReactionTimedOut`].
+        ReactionTimedOut => "reaction_timed_out",
+        /// [`WatchEvent::ArtifactsPurged`].
+        ArtifactsPurged => "artifacts_purged",
+        /// [`WatchEvent::ArtifactKept`].
+        ArtifactKept => "artifact_kept",
+        /// [`WatchEvent::CleanToolRan`].
+        CleanToolRan => "clean_tool_ran",
+        /// [`WatchEvent::SweepRan`].
+        SweepRan => "sweep_ran",
+        /// [`WatchEvent::SweepSkipped`].
+        SweepSkipped => "sweep_skipped",
+        /// [`WatchEvent::WorkspaceKept`].
+        WorkspaceKept => "workspace_kept",
+        /// [`WatchEvent::WorkspaceUnkept`].
+        WorkspaceUnkept => "workspace_unkept",
+        /// [`WatchEvent::WorktreeRemoved`].
+        WorktreeRemoved => "worktree_removed",
+        /// [`WatchEvent::PushFailed`].
+        PushFailed => "push_failed",
+    }
 }
 
 impl WatchKind {
-    /// Every kind, in the order the record lists them.
-    pub const ALL: [Self; 24] = [
-        Self::DaemonStarted,
-        Self::DaemonStopped,
-        Self::StraySeen,
-        Self::StrayCleared,
-        Self::StopAsked,
-        Self::StopDenied,
-        Self::ProcessStopped,
-        Self::GaugeAlert,
-        Self::GaugeRecovered,
-        Self::ProbeFailing,
-        Self::ProbeBack,
-        Self::ReactionRan,
-        Self::ReactionSkipped,
-        Self::ReactionAbandoned,
-        Self::ReactionTimedOut,
-        Self::ArtifactsPurged,
-        Self::ArtifactKept,
-        Self::CleanToolRan,
-        Self::SweepRan,
-        Self::SweepSkipped,
-        Self::WorkspaceKept,
-        Self::WorkspaceUnkept,
-        Self::WorktreeRemoved,
-        Self::PushFailed,
-    ];
-
-    /// The name of this kind, as the record keeps it.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::DaemonStarted => "daemon_started",
-            Self::DaemonStopped => "daemon_stopped",
-            Self::StraySeen => "stray_seen",
-            Self::StrayCleared => "stray_cleared",
-            Self::StopAsked => "stop_asked",
-            Self::StopDenied => "stop_denied",
-            Self::ProcessStopped => "process_stopped",
-            Self::GaugeAlert => "gauge_alert",
-            Self::GaugeRecovered => "gauge_recovered",
-            Self::ProbeFailing => "probe_failing",
-            Self::ProbeBack => "probe_back",
-            Self::ReactionRan => "reaction_ran",
-            Self::ReactionSkipped => "reaction_skipped",
-            Self::ReactionAbandoned => "reaction_abandoned",
-            Self::ReactionTimedOut => "reaction_timed_out",
-            Self::ArtifactsPurged => "artifacts_purged",
-            Self::ArtifactKept => "artifact_kept",
-            Self::CleanToolRan => "clean_tool_ran",
-            Self::SweepRan => "sweep_ran",
-            Self::SweepSkipped => "sweep_skipped",
-            Self::WorkspaceKept => "workspace_kept",
-            Self::WorkspaceUnkept => "workspace_unkept",
-            Self::WorktreeRemoved => "worktree_removed",
-            Self::PushFailed => "push_failed",
-        }
-    }
-
     /// Whether a push rule may name this kind. The one place that says so:
     /// the rules that match an event and the check of a rule's kinds both
     /// ask it, and a kind added to the enum has to be put in one of the three
@@ -601,11 +548,6 @@ impl WatchKind {
             | Self::WorkspaceUnkept
             | Self::WorktreeRemoved => PushStanding::Pushable,
         }
-    }
-
-    /// The kind called `name`, or `None` when no watch event has that name.
-    pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|kind| kind.name() == name)
     }
 }
 
@@ -1168,14 +1110,6 @@ mod tests {
         "workspace_unkept",
         "worktree_removed",
     ];
-
-    #[test]
-    fn there_are_24_kinds_and_their_names_do_not_repeat() {
-        assert_eq!(WatchKind::ALL.len(), 24);
-        let names: std::collections::BTreeSet<&str> =
-            WatchKind::ALL.iter().map(|kind| kind.name()).collect();
-        assert_eq!(names.len(), 24);
-    }
 
     #[test]
     fn the_names_of_the_23_kinds_that_were_there_are_the_names_the_store_keeps() {

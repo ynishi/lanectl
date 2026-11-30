@@ -128,7 +128,7 @@ fn kinds(lines: &[LogLine]) -> Vec<&'static str> {
     lines
         .iter()
         .map(|line| match line {
-            LogLine::Job(event) => event.kind(),
+            LogLine::Job(event) => event.kind().name(),
             LogLine::Watch(line) => line.event.kind().name(),
         })
         .collect()

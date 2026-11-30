@@ -56,7 +56,7 @@
 
 use rusqlite::Row;
 
-use super::codes::{RowError, Tag, from_json, name, time, timestamp, to_json};
+use super::codes::{RowError, from_json, name, time, timestamp, to_json};
 use crate::domain::guard::{
     ActiveMode, CommandSummary, MisfitColumn, Origin, OriginKind, Place, PlaceKind, Sighting,
     SightingEnd, SightingState, Standing, StopKind, Subject,
@@ -198,13 +198,9 @@ impl SightingRow {
                 Some(kind.name().to_owned()),
                 None,
             ),
-            SightingState::Ended { at, end } => (
-                Some(time(at)),
-                Some(end.name().to_owned()),
-                None,
-                None,
-                None,
-            ),
+            SightingState::Ended { at, end } => {
+                (Some(time(at)), Some(end.name()), None, None, None)
+            }
         };
         let process = sighting.process();
         Ok(Self {
@@ -343,7 +339,10 @@ impl SightingRow {
                     .end_reason
                     .as_deref()
                     .ok_or_else(|| self.shape("end_reason"))?;
-                let end = SightingEnd::from_tag("end_reason", reason)?;
+                let end = SightingEnd::from_name(reason).ok_or_else(|| RowError::Tag {
+                    column: "end_reason",
+                    value: reason.to_owned(),
+                })?;
                 Ok(SightingState::Ended {
                     at: self.time()?,
                     end,

@@ -47,6 +47,7 @@
 use thiserror::Error;
 
 use super::kind::GaugeKind;
+use crate::domain::names::named;
 
 /// What is wrong with a name that is made of ASCII letters, digits, `-` and
 /// `_`. It names no kind: the type that asked says what the name is of.
@@ -272,34 +273,21 @@ impl GaugeId {
     }
 }
 
-/// How short a resource is: the levels of a rule, in order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Level {
-    /// The first level: the resource is getting short.
-    Warning,
-    /// The second level, past the first: it is very short.
-    Critical,
+named! {
+    /// How short a resource is: the levels of a rule, in order. The name is how
+    /// the settings, the store and the output spell a level.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum Level {
+        /// The first level: the resource is getting short.
+        Warning => "warning",
+        /// The second level, past the first: it is very short.
+        Critical => "critical",
+    }
 }
 
 impl Level {
     /// The first level, the one that is not spelt in a name.
     pub const FIRST: Self = Self::Warning;
-
-    /// Every level, in order. The one table of their names.
-    pub const ALL: [Self; 2] = [Self::Warning, Self::Critical];
-
-    /// The name, as the settings, the store and the output spell it.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Warning => "warning",
-            Self::Critical => "critical",
-        }
-    }
-
-    /// The level a name says, or `None` for any other text.
-    pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|level| level.name() == name)
-    }
 
     /// Whether this is the first level, the one that is not spelt when a name
     /// is made of a gauge and a level.

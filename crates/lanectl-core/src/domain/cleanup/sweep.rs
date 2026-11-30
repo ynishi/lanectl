@@ -95,6 +95,7 @@ use crate::domain::guard::{BuildsAnywhere, Unsures};
 use crate::domain::health::VolumeName;
 use crate::domain::ids::{InvalidName, RecipeName, SweepName};
 use crate::domain::job::CommandLine;
+use crate::domain::names::named;
 use crate::domain::owner::ProcessIdentity;
 use crate::domain::queue::{AllHold, Cleaning, InUse};
 
@@ -399,62 +400,29 @@ pub enum SweepSkip {
     Stopped(StopCause),
 }
 
-/// The kinds of [`SweepSkip`], without what they carry: the names that the
-/// report, the record and the output give a reason.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SweepSkipKind {
-    /// [`SweepSkip::ModeOff`].
-    ModeOff,
-    /// [`SweepSkip::DiscoveryIncomplete`].
-    DiscoveryIncomplete,
-    /// [`SweepSkip::OtherVolume`].
-    OtherVolume,
-    /// [`SweepSkip::VolumeUnknown`].
-    VolumeUnknown,
-    /// [`SweepSkip::OwnProcessUnreadable`].
-    OwnProcessUnreadable,
-    /// [`SweepSkip::InUse`].
-    InUse,
-    /// [`SweepSkip::BuildsRunning`].
-    BuildsRunning,
-    /// [`SweepSkip::BuildsUnknown`].
-    BuildsUnknown,
-    /// [`SweepSkip::Stopped`].
-    Stopped,
-}
-
-impl SweepSkipKind {
-    /// Every kind.
-    pub const ALL: [Self; 9] = [
-        Self::ModeOff,
-        Self::DiscoveryIncomplete,
-        Self::OtherVolume,
-        Self::VolumeUnknown,
-        Self::OwnProcessUnreadable,
-        Self::InUse,
-        Self::BuildsRunning,
-        Self::BuildsUnknown,
-        Self::Stopped,
-    ];
-
-    /// The name, as the record and the JSON write it.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::ModeOff => "mode_off",
-            Self::DiscoveryIncomplete => "discovery_incomplete",
-            Self::OtherVolume => "other_volume",
-            Self::VolumeUnknown => "volume_unknown",
-            Self::OwnProcessUnreadable => "own_process_unreadable",
-            Self::InUse => "in_use",
-            Self::BuildsRunning => "builds_running",
-            Self::BuildsUnknown => "builds_unknown",
-            Self::Stopped => "stopped",
-        }
-    }
-
-    /// The kind a name gives.
-    pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|kind| kind.name() == name)
+named! {
+    /// The kinds of [`SweepSkip`], without what they carry. The name is the
+    /// one the report, the record and the output give a reason.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub enum SweepSkipKind {
+        /// [`SweepSkip::ModeOff`].
+        ModeOff => "mode_off",
+        /// [`SweepSkip::DiscoveryIncomplete`].
+        DiscoveryIncomplete => "discovery_incomplete",
+        /// [`SweepSkip::OtherVolume`].
+        OtherVolume => "other_volume",
+        /// [`SweepSkip::VolumeUnknown`].
+        VolumeUnknown => "volume_unknown",
+        /// [`SweepSkip::OwnProcessUnreadable`].
+        OwnProcessUnreadable => "own_process_unreadable",
+        /// [`SweepSkip::InUse`].
+        InUse => "in_use",
+        /// [`SweepSkip::BuildsRunning`].
+        BuildsRunning => "builds_running",
+        /// [`SweepSkip::BuildsUnknown`].
+        BuildsUnknown => "builds_unknown",
+        /// [`SweepSkip::Stopped`].
+        Stopped => "stopped",
     }
 }
 

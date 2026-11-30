@@ -2,6 +2,7 @@
 //! made through `domain::restore` as the store itself makes them, and raw
 //! access to the database file for what the port cannot see.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use tempfile::TempDir;
@@ -83,6 +84,22 @@ pub(super) async fn another(db: &Path, busy: Span) -> (StoreHandle, StoreDriver)
 /// A connection to the file outside the store, for what the port hides.
 pub(super) fn raw(db: &Path) -> rusqlite::Connection {
     rusqlite::Connection::open(db).unwrap()
+}
+
+/// The words a `CHECK (<column> IN (...))` of the table `table` lists.
+pub(super) fn check_words(db: &Path, table: &str, column: &str) -> BTreeSet<String> {
+    let sql: String = raw(db)
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE name = ?1",
+            [table],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let after = sql.split(&format!("{column} IN (")).nth(1).unwrap();
+    let list = after.split(')').next().unwrap();
+    list.split(',')
+        .map(|word| word.trim().trim_matches('\'').to_owned())
+        .collect()
 }
 
 /// The events in the file, in the order they were appended.

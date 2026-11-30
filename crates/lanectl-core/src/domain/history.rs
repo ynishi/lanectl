@@ -30,16 +30,19 @@
 //! - A job that has not ended is shown whatever the limit and the window say
 //!   (the filter on its owner and workspace still applies): the limit counts
 //!   jobs that ended.
-//! - A kind of event is named once, by [`Event::KINDS`] or [`WatchKind::name`];
-//!   [`LogKind`] is only a name that is one of them.
+//! - A kind of event is named once, by [`EventKind::name`] or
+//!   [`WatchKind::name`]; [`LogKind`] is one of the two kinds, and no name is
+//!   both (a check that fails to compile when two are the same).
 
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
 use thiserror::Error;
 
-use super::event::Event;
+use super::event::{Event, EventKind};
 use super::ids::{JobId, OwnerName, OwnerQuery, WorkspaceKey};
 use super::job::Job;
+use super::names::disjoint;
 use super::time::{Span, Timestamp};
 use super::watch::{Seq, WatchEvent, WatchKind};
 
@@ -112,10 +115,32 @@ impl JobFilter {
     }
 }
 
-/// The name of a kind of event, one of [`Event::KINDS`] or the names of
-/// [`WatchKind::ALL`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct LogKind(&'static str);
+/// The kind of an event `log` shows: one of a job ([`EventKind`]) or one of the
+/// daemon ([`WatchKind`]). The names of the two sets are never the same, so a
+/// name says which it is.
+///
+/// Kinds are ordered by their names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogKind {
+    /// The kind of an event of a job.
+    Job(EventKind),
+    /// The kind of an event of the daemon.
+    Daemon(WatchKind),
+}
+
+const _: () = assert!(disjoint(&EventKind::NAMES, &WatchKind::NAMES));
+
+impl PartialOrd for LogKind {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for LogKind {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.name().cmp(other.name())
+    }
+}
 
 /// A name that is no kind of event.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -129,29 +154,38 @@ impl LogKind {
     ///
     /// [`UnknownLogKind`] when no event has that kind.
     pub fn parse(name: &str) -> Result<Self, UnknownLogKind> {
-        Self::all()
-            .find(|kind| kind.name() == name)
-            .ok_or_else(|| UnknownLogKind(name.to_owned()))
+        if let Some(kind) = EventKind::from_name(name) {
+            Ok(Self::Job(kind))
+        } else if let Some(kind) = WatchKind::from_name(name) {
+            Ok(Self::Daemon(kind))
+        } else {
+            Err(UnknownLogKind(name.to_owned()))
+        }
     }
 
     /// The name, as the record keeps it.
     pub const fn name(self) -> &'static str {
-        self.0
+        match self {
+            Self::Job(kind) => kind.name(),
+            Self::Daemon(kind) => kind.name(),
+        }
     }
 
     /// The kind of event of the daemon this is, or `None` for the kind of an
     /// event of a job.
-    pub fn watch(self) -> Option<WatchKind> {
-        WatchKind::from_name(self.0)
+    pub const fn watch(self) -> Option<WatchKind> {
+        match self {
+            Self::Job(_) => None,
+            Self::Daemon(kind) => Some(kind),
+        }
     }
 
     /// Every kind there is, the events of jobs first.
     pub fn all() -> impl Iterator<Item = Self> {
-        Event::KINDS
-            .iter()
-            .copied()
-            .chain(WatchKind::ALL.into_iter().map(WatchKind::name))
-            .map(Self)
+        EventKind::ALL
+            .into_iter()
+            .map(Self::Job)
+            .chain(WatchKind::ALL.into_iter().map(Self::Daemon))
     }
 }
 
@@ -172,18 +206,19 @@ impl LogFilter {
         self.job.is_none()
     }
 
-    fn admits_kind(&self, kind: &'static str) -> bool {
-        self.kinds.is_empty() || self.kinds.iter().any(|asked| asked.name() == kind)
+    fn admits_kind(&self, kind: LogKind) -> bool {
+        self.kinds.is_empty() || self.kinds.contains(&kind)
     }
 
     /// Whether `event`, an event of a job, is asked for.
     pub fn admits_job_event(&self, event: &Event) -> bool {
-        self.job.is_none_or(|job| event.job() == job) && self.admits_kind(event.kind())
+        self.job.is_none_or(|job| event.job() == job)
+            && self.admits_kind(LogKind::Job(event.kind()))
     }
 
     /// Whether `event`, an event of the daemon, is asked for.
     pub fn admits_watch_event(&self, event: &WatchEvent) -> bool {
-        self.includes_watch() && self.admits_kind(event.kind().name())
+        self.includes_watch() && self.admits_kind(LogKind::Daemon(event.kind()))
     }
 }
 
@@ -429,10 +464,42 @@ mod tests {
             LogKind::parse("queued"),
             Err(UnknownLogKind("queued".to_owned()))
         );
+    }
+
+    #[test]
+    fn every_kind_reads_back_from_its_name() {
+        for kind in LogKind::all() {
+            assert_eq!(LogKind::parse(kind.name()), Ok(kind));
+        }
         assert_eq!(
-            LogKind::all().count(),
-            Event::KINDS.len() + WatchKind::ALL.len()
+            LogKind::parse("job_queued"),
+            Ok(LogKind::Job(EventKind::JobQueued))
         );
+        assert_eq!(
+            LogKind::parse("daemon_started"),
+            Ok(LogKind::Daemon(WatchKind::DaemonStarted))
+        );
+    }
+
+    #[test]
+    fn kinds_are_ordered_by_name() {
+        let ordered: BTreeSet<LogKind> = LogKind::all().collect();
+        let names: Vec<&str> = ordered.iter().map(|kind| kind.name()).collect();
+        let mut sorted = names.clone();
+        sorted.sort_unstable();
+        assert_eq!(names, sorted);
+        assert_eq!(names.len(), EventKind::ALL.len() + WatchKind::ALL.len());
+    }
+
+    #[test]
+    fn a_filter_compares_the_kind_of_an_event_with_the_kinds_asked_for() {
+        let filter = LogFilter {
+            job: None,
+            kinds: BTreeSet::from([LogKind::Job(EventKind::LeaseGranted)]),
+        };
+        assert!(filter.admits_job_event(&granted(1, 10)));
+        assert!(!filter.admits_job_event(&queued(1, 10)));
+        assert!(!filter.admits_watch_event(&started(10)));
     }
 
     #[test]

@@ -24,6 +24,7 @@ use thiserror::Error;
 
 use super::ids::{LaneName, ResourceClass};
 use super::lease::ActiveLease;
+use super::names::named;
 
 /// A capacity of zero was given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
@@ -50,17 +51,23 @@ impl Capacity {
     }
 }
 
-/// What kind of place a lane is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LaneKind {
-    /// This machine.
-    Local,
-    /// Another machine reached over ssh.
-    Ssh,
-    /// A CI runner.
-    CiRunner,
-    /// An execution environment that is provisioned on demand.
-    ManagedEnv,
+named! {
+    lists()
+    /// What kind of place a lane is.
+    ///
+    /// The name of a kind is how it is written in settings and shown in
+    /// output.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum LaneKind {
+        /// This machine.
+        Local => "local",
+        /// Another machine reached over ssh.
+        Ssh => "ssh",
+        /// A CI runner.
+        CiRunner => "ci_runner",
+        /// An execution environment that is provisioned on demand.
+        ManagedEnv => "managed_env",
+    }
 }
 
 impl LaneKind {
@@ -70,28 +77,6 @@ impl LaneKind {
             Self::Local => false,
             Self::Ssh | Self::CiRunner | Self::ManagedEnv => true,
         }
-    }
-
-    /// Every kind, for looking one up by its name.
-    const ALL: [Self; 4] = [Self::Local, Self::Ssh, Self::CiRunner, Self::ManagedEnv];
-
-    /// The name a kind is written by, in settings and in output.
-    ///
-    /// This is the only table of the names: reading a name goes through
-    /// [`LaneKind::from_name`], which is derived from it, so the name a user
-    /// writes and the name lanectl shows cannot drift apart.
-    pub const fn name(&self) -> &'static str {
-        match self {
-            Self::Local => "local",
-            Self::Ssh => "ssh",
-            Self::CiRunner => "ci_runner",
-            Self::ManagedEnv => "managed_env",
-        }
-    }
-
-    /// The kind written by `name`, or `None` when no kind has that name.
-    pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|kind| kind.name() == name)
     }
 }
 

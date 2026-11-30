@@ -6,28 +6,20 @@ use crate::domain::job::WorkKind;
 use crate::domain::lease::{
     ActiveLease, EndedLease, Lease, LeaseCore, LeaseEnd, LeaseExpiry, LeaseTerms,
 };
+use crate::domain::names::named;
 use crate::domain::owner::Owner;
 use crate::domain::time::{Span, Timestamp};
 
-/// The state a stored lease claims.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LeaseStatus {
-    Active,
-    Finished,
-    Released,
-    Expired,
-}
-
-impl LeaseStatus {
-    /// The name of the stage: in the errors of `restore`, and as the tag the
-    /// store keeps.
-    pub(crate) const fn name(self) -> &'static str {
-        match self {
-            Self::Active => "active",
-            Self::Finished => "finished",
-            Self::Released => "released",
-            Self::Expired => "expired",
-        }
+named! {
+    lists(pub(crate))
+    /// The state a stored lease claims. The name of a state is its name in the
+    /// errors of `restore`, and the tag the store keeps.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum LeaseStatus {
+        Active => "active",
+        Finished => "finished",
+        Released => "released",
+        Expired => "expired",
     }
 }
 

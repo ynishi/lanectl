@@ -57,11 +57,6 @@ const READABLE: &str = "readable";
 const FAILING: &str = "failing";
 const FAILING_REPORTED: &str = "failing_reported";
 
-tags!(Level {
-    Level::Warning => Level::Warning.name(),
-    Level::Critical => Level::Critical.name(),
-});
-
 /// Every tag the row writers can produce, in the three tag columns that have a
 /// `CHECK`: the level, the state of a level and the probe state.
 #[cfg(test)]

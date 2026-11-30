@@ -32,6 +32,7 @@
 //! - The budget is shorter than `cleanup.max_hold`, which the settings check,
 //!   so the work ends before its hold would.
 
+use crate::domain::names::named;
 use crate::domain::time::{Span, Timestamp};
 
 /// Whether the caller of a cleaning has cancelled it.
@@ -43,30 +44,15 @@ pub enum CancelState {
     Raised,
 }
 
-/// Why the work was stopped.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum StopCause {
-    /// The time budget of the workspace was over.
-    Budget,
-    /// The caller cancelled the cleaning.
-    Cancelled,
-}
-
-impl StopCause {
-    /// Every cause.
-    pub const ALL: [Self; 2] = [Self::Budget, Self::Cancelled];
-
-    /// The name of the cause, as the report and the record write it.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Budget => "budget",
-            Self::Cancelled => "cancelled",
-        }
-    }
-
-    /// The cause a name gives.
-    pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|cause| cause.name() == name)
+named! {
+    /// Why the work was stopped. The name is how the report and the record
+    /// write the cause.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub enum StopCause {
+        /// The time budget of the workspace was over.
+        Budget => "budget",
+        /// The caller cancelled the cleaning.
+        Cancelled => "cancelled",
     }
 }
 

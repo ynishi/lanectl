@@ -55,6 +55,7 @@ use super::schedule::ScheduledOrder;
 use super::terms::{Conditioned, Limit, ReactionKey, SkipKind};
 use crate::domain::cleanup::CleanScope;
 use crate::domain::job::CommandLine;
+use crate::domain::names::{listed, named};
 use crate::domain::time::Timestamp;
 use crate::domain::worktree::ProjectName;
 
@@ -143,50 +144,27 @@ pub struct Step<'a> {
     pub asks: Option<Conditioned<ReactionKey>>,
 }
 
-/// The kinds of thing a reaction does. Their names (`command`, `clean`) are
-/// spelt here and nowhere else: the settings, the store, the keys of the
-/// records and the output all take them from [`DoKind::name`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DoKind {
-    /// Run a command.
-    Command,
-    /// Clean workspaces.
-    Clean,
-    /// Remove the unused worktrees of a project (a schedule's only; an alert
-    /// of a resource cannot do it).
-    Worktrees,
+named! {
+    /// The kinds of thing a reaction does. Their names (`command`, `clean`)
+    /// are spelt here and nowhere else: the settings, the store, the keys of
+    /// the records and the output all take them from [`DoKind::name`].
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum DoKind {
+        /// Run a command.
+        Command => "command",
+        /// Clean workspaces.
+        Clean => "clean",
+        /// Remove the unused worktrees of a project (a schedule's only; an
+        /// alert of a resource cannot do it).
+        Worktrees => "worktrees",
+    }
 }
 
 impl DoKind {
-    /// Every kind.
-    pub const ALL: [Self; 3] = [Self::Command, Self::Clean, Self::Worktrees];
-
-    /// The name, as the settings write it and the store and output show it.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Command => "command",
-            Self::Clean => "clean",
-            Self::Worktrees => "worktrees",
-        }
-    }
-
-    /// The kind a name says.
-    pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|kind| kind.name() == name)
-    }
-
     /// The names, quoted, for a message that lists them: `"command", "clean"
     /// and "worktrees"`.
     pub fn names_text() -> String {
-        let quoted: Vec<String> = Self::ALL
-            .iter()
-            .map(|kind| format!("\"{}\"", kind.name()))
-            .collect();
-        match quoted.split_last() {
-            Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
-            Some((last, _)) => last.clone(),
-            None => String::new(),
-        }
+        listed(&Self::NAMES)
     }
 }
 
@@ -423,47 +401,22 @@ pub enum SkipReason {
     Unchecked,
 }
 
-/// Which sort of [`SkipReason`] it is, without what it carries. The one place
-/// the names of the reasons are spelt: the record, the output and the log all
-/// take them from here.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SkipLabel {
-    /// [`SkipReason::Busy`].
-    Busy,
-    /// [`SkipReason::ShuttingDown`].
-    ShuttingDown,
-    /// [`SkipReason::TooSoon`].
-    TooSoon,
-    /// [`SkipReason::NotQuiet`].
-    NotQuiet,
-    /// [`SkipReason::Unchecked`].
-    Unchecked,
-}
-
-impl SkipLabel {
-    /// Every label.
-    pub const ALL: [Self; 5] = [
-        Self::Busy,
-        Self::ShuttingDown,
-        Self::TooSoon,
-        Self::NotQuiet,
-        Self::Unchecked,
-    ];
-
-    /// The name, as it is stored and shown.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Busy => "busy",
-            Self::ShuttingDown => "shutting_down",
-            Self::TooSoon => "too_soon",
-            Self::NotQuiet => "not_quiet",
-            Self::Unchecked => "unchecked",
-        }
-    }
-
-    /// The label a name says.
-    pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|label| label.name() == name)
+named! {
+    /// Which sort of [`SkipReason`] it is, without what it carries. The one
+    /// place the names of the reasons are spelt: the record, the output and
+    /// the log all take them from here.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum SkipLabel {
+        /// [`SkipReason::Busy`].
+        Busy => "busy",
+        /// [`SkipReason::ShuttingDown`].
+        ShuttingDown => "shutting_down",
+        /// [`SkipReason::TooSoon`].
+        TooSoon => "too_soon",
+        /// [`SkipReason::NotQuiet`].
+        NotQuiet => "not_quiet",
+        /// [`SkipReason::Unchecked`].
+        Unchecked => "unchecked",
     }
 }
 

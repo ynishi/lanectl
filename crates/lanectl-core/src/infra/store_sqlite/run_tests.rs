@@ -1,7 +1,10 @@
 //! What the daemon started with, in the store: the one row of `daemon_run`, the
 //! fourteenth migration that makes it, and what it holds byte for byte.
 
-use super::test_fixtures::{at, opened, raw};
+use std::collections::BTreeSet;
+
+use super::codes::Tag;
+use super::test_fixtures::{at, check_words, opened, raw};
 use crate::app::ports::{Store, StoreError};
 use crate::app::{FileInput, Input, RunInput, RunRecord};
 use crate::domain::ids::OwnerName;
@@ -223,6 +226,17 @@ async fn a_row_that_does_not_fit_its_tags_is_a_corrupt_row_and_is_never_read_as_
         );
         store.driver.shutdown().await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn the_words_the_table_allows_for_a_withheld_input_are_the_tags_of_withheld() {
+    let store = opened(BUSY).await;
+    let tags: BTreeSet<String> = Withheld::all()
+        .iter()
+        .map(|reason| reason.tag().to_owned())
+        .collect();
+    assert_eq!(check_words(&store.db(), "daemon_run", "withheld"), tags);
+    store.driver.shutdown().await.unwrap();
 }
 
 #[tokio::test]

@@ -355,7 +355,7 @@ impl From<&LogLine> for LogLineDto {
             LogLine::Job(event) => Self::Job {
                 at_micros: event.at().as_micros(),
                 job: event.job().to_string(),
-                kind: event.kind(),
+                kind: event.kind().name(),
                 detail: event.into(),
             },
             LogLine::Watch(line) => Self::Watch(line.into()),
@@ -528,10 +528,10 @@ mod tests {
 
     #[test]
     fn the_json_name_of_a_kind_of_wait_is_the_name_the_domain_gives_it() {
-        for (kind, name) in WaitKind::NAMES {
+        for kind in WaitKind::ALL {
             assert_eq!(
-                serde_json::to_value(WaitKindDto::from(*kind)).unwrap(),
-                json!(name)
+                serde_json::to_value(WaitKindDto::from(kind)).unwrap(),
+                json!(kind.name())
             );
         }
     }

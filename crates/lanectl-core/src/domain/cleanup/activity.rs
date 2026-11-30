@@ -49,6 +49,7 @@
 use thiserror::Error;
 
 use super::Places;
+use crate::domain::names::{listed, named};
 use crate::domain::time::Timestamp;
 
 /// Why a text is not an output clock.
@@ -61,41 +62,23 @@ pub struct UnknownOutputClock {
     pub names: String,
 }
 
-/// Whether the time at which a recipe's output was last written is taken to
-/// show that a build ran.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum OutputClock {
-    /// It is: a build changes the time of the output, as measured.
-    Trusted,
-    /// It is not known to be, so it is not read.
-    #[default]
-    Untrusted,
+named! {
+    /// Whether the time at which a recipe's output was last written is taken to
+    /// show that a build ran. The names are the ones written in the settings.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+    pub enum OutputClock {
+        /// It is: a build changes the time of the output, as measured.
+        Trusted => "trusted",
+        /// It is not known to be, so it is not read.
+        #[default]
+        Untrusted => "untrusted",
+    }
 }
 
 impl OutputClock {
-    /// Every output clock.
-    pub const ALL: [Self; 2] = [Self::Trusted, Self::Untrusted];
-
-    /// The name as written in the settings.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Trusted => "trusted",
-            Self::Untrusted => "untrusted",
-        }
-    }
-
-    /// The clock a name gives.
-    pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|clock| clock.name() == name)
-    }
-
     /// The names, as a list, for a message.
     pub fn names_text() -> String {
-        Self::ALL
-            .into_iter()
-            .map(|clock| format!("\"{}\"", clock.name()))
-            .collect::<Vec<_>>()
-            .join(", ")
+        listed(&Self::NAMES)
     }
 
     /// The clock a name in the settings gives.
@@ -267,7 +250,7 @@ mod tests {
         }
         assert_eq!(OutputClock::from_name("sometimes"), None);
         let refused = OutputClock::parse("sometimes").unwrap_err();
-        assert_eq!(refused.names, "\"trusted\", \"untrusted\"");
+        assert_eq!(refused.names, "\"trusted\" and \"untrusted\"");
         assert!(refused.to_string().contains("\"sometimes\""));
     }
 

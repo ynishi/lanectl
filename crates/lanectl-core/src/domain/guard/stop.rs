@@ -15,37 +15,20 @@
 //! - Which signal a [`StopKind`] is lives in the adapter that sends it. The
 //!   domain only knows that there is a gentle request and one that cannot be
 //!   refused, and what each is called when it is written down.
-//! - Each value has one name, in one table ([`StopKind::NAMES`]); the names
-//!   the settings, the store and the output use are read from it.
+//! - Each value has one name, declared with the value ([`StopKind::name`]); the
+//!   names the settings, the store and the output use are read from it.
 
-/// How hard a process is asked to stop.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum StopKind {
-    /// A request the process can handle, and so end in order.
-    Graceful,
-    /// A stop the process cannot refuse.
-    Forced,
-}
+use crate::domain::names::named;
 
-impl StopKind {
-    /// Every kind with its name, the one table the names are read from.
-    pub const NAMES: &'static [(Self, &'static str)] =
-        &[(Self::Graceful, "graceful"), (Self::Forced, "forced")];
-
-    /// The kind as it is written down: `graceful` or `forced`.
-    pub fn name(self) -> &'static str {
-        Self::NAMES
-            .iter()
-            .find(|(kind, _)| *kind == self)
-            .map_or("", |(_, name)| name)
-    }
-
-    /// The kind a written name stands for, or `None` for any other text.
-    pub fn from_name(name: &str) -> Option<Self> {
-        Self::NAMES
-            .iter()
-            .find(|(_, known)| *known == name)
-            .map(|(kind, _)| *kind)
+named! {
+    /// How hard a process is asked to stop. The name is how the kind is written
+    /// down: `graceful` or `forced`.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum StopKind {
+        /// A request the process can handle, and so end in order.
+        Graceful => "graceful",
+        /// A stop the process cannot refuse.
+        Forced => "forced",
     }
 }
 
@@ -69,9 +52,8 @@ mod tests {
 
     #[test]
     fn a_kind_is_written_as_its_name_and_no_other_text_is_a_kind() {
-        for (kind, name) in StopKind::NAMES {
-            assert_eq!(kind.name(), *name);
-            assert_eq!(StopKind::from_name(name), Some(*kind));
+        for kind in StopKind::ALL {
+            assert_eq!(StopKind::from_name(kind.name()), Some(kind));
         }
         assert_eq!(StopKind::Graceful.name(), "graceful");
         assert_eq!(StopKind::Forced.name(), "forced");
@@ -81,7 +63,6 @@ mod tests {
 
     #[test]
     fn the_table_lists_each_kind_once() {
-        let kinds: Vec<StopKind> = StopKind::NAMES.iter().map(|(kind, _)| *kind).collect();
-        assert_eq!(kinds, [StopKind::Graceful, StopKind::Forced]);
+        assert_eq!(StopKind::ALL, [StopKind::Graceful, StopKind::Forced]);
     }
 }

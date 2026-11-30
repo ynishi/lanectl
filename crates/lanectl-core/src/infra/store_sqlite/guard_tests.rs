@@ -296,7 +296,7 @@ fn a_row_that_names_a_state_no_sighting_has_is_a_row_error_and_not_a_sighting() 
 async fn every_state_tag_the_row_writer_produces_is_stored_and_read_back() {
     let store = opened(BUSY).await;
     let mut every = vec![suspected(10, 100), flagged(11, 100, 115)];
-    for (pid, end) in (12..).zip(SightingEnd::NAMES.iter().map(|(end, _)| *end)) {
+    for (pid, end) in (12..).zip(SightingEnd::all()) {
         every.push(ended(pid, 100, 130, end));
     }
     for (pid, state) in (40..).zip([

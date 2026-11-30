@@ -333,9 +333,13 @@ async fn the_events_of_declaring_and_taking_back_read_back_as_written() {
 }
 
 #[tokio::test]
-async fn a_workspace_kept_for_a_keep_is_never_written_to_the_record() {
+async fn a_workspace_kept_for_a_reason_the_record_does_not_keep_is_never_written() {
     let store = opened(BUSY).await;
     let reasons = [
+        KeepReason::ModeOff,
+        KeepReason::RecentlyUsed,
+        KeepReason::NotTracked,
+        KeepReason::OtherVolume,
         KeepReason::Declared(KeepRef::Declared(id(1))),
         KeepReason::Declared(KeepRef::Settings(KeepPath::new("/w").unwrap())),
         KeepReason::KeepUnknown(KeepRef::Settings(KeepPath::new("/w/u").unwrap())),

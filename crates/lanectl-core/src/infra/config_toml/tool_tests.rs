@@ -103,7 +103,7 @@ tool = { program = "/opt/tools/bin/cleaner", args = ["{workspace}"], scope = "ev
 "#,
     );
     assert!(said.contains("recipes.node.clean.tool.scope"), "{said}");
-    assert!(said.contains("\"workspace\", \"place\""), "{said}");
+    assert!(said.contains("\"workspace\" and \"place\""), "{said}");
 
     let said = refusal(
         r#"

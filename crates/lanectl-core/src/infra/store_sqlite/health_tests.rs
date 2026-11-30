@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use super::test_fixtures::{Opened, at, first, main_disk, opened, owner_of, raw};
+use super::test_fixtures::{Opened, at, check_words, first, main_disk, opened, owner_of, raw};
 use super::{gauge_row, watch_row};
 use crate::app::ports::{Store, StoreError};
 use crate::domain::health::{
@@ -380,22 +380,6 @@ async fn the_records_come_back_in_the_order_of_the_kinds_and_then_the_names_what
     let names: Vec<String> = stored(&store).await.iter().map(|r| r.id().name()).collect();
     assert_eq!(names, ["disk", "disk:a", "disk:b", "memory", "swap"]);
     store.driver.shutdown().await.unwrap();
-}
-
-/// The words a `CHECK (<column> IN (...))` of the table `table` lists.
-fn check_words(db: &Path, table: &str, column: &str) -> BTreeSet<String> {
-    let sql: String = raw(db)
-        .query_row(
-            "SELECT sql FROM sqlite_master WHERE name = ?1",
-            [table],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let after = sql.split(&format!("{column} IN (")).nth(1).unwrap();
-    let list = after.split(')').next().unwrap();
-    list.split(',')
-        .map(|word| word.trim().trim_matches('\'').to_owned())
-        .collect()
 }
 
 #[tokio::test]

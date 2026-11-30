@@ -112,6 +112,7 @@ pub use place::{Absence, Cwd, InvalidCwd, MisfitColumn, NoPlace, Place, PlaceKin
 pub use seen::{Command, ProcessOwner, ProcessSeen, ProcessUsage, Reach, Resident, TableName};
 pub use sighting::{
     ActiveMode, Answered, AskedFate, CommandSummary, GuardMode, GuardPolicy, Observation, Origin,
-    OriginKind, Sighting, SightingEnd, SightingState, Standing, Step, Stopping, Subject,
+    OriginKind, Sighting, SightingEnd, SightingEndKind, SightingState, Standing, Step, Stopping,
+    Subject,
 };
 pub use stop::{StopKind, StopOutcome};

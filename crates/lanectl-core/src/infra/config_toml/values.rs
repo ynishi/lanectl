@@ -41,6 +41,7 @@ use crate::domain::health::{
 use crate::domain::history::LogKind;
 use crate::domain::ids::{InvalidName, PushName};
 use crate::domain::lane::LaneKind;
+use crate::domain::names::listed;
 use crate::domain::time::Span;
 use crate::domain::worktree::{BranchName, InvalidBranchName, InvalidProjectName, ProjectName};
 
@@ -91,8 +92,8 @@ pub(super) enum Problem {
     EmptyArgv,
     #[error("the command is missing its argv")]
     NoArgv,
-    #[error("{0:?} is not a cleanup mode; the modes are \"off\", \"dry_run\" and \"on\"")]
-    CleanMode(String),
+    #[error("{text:?} is not a cleanup mode; the modes are {modes}")]
+    CleanMode { text: String, modes: String },
     #[error("not a valid rule for build output")]
     Artifact(#[source] InvalidArtifactRule),
     #[error("not a valid output clock")]
@@ -315,7 +316,13 @@ pub(super) fn when(key: &str, raw: &str) -> Result<When, ValueError> {
 
 /// The cleanup mode a setting names.
 pub(super) fn clean_mode(key: impl Into<String>, raw: &str) -> Result<CleanMode, ValueError> {
-    CleanMode::from_name(raw).ok_or_else(|| Problem::CleanMode(raw.to_owned()).at(key))
+    CleanMode::from_name(raw).ok_or_else(|| {
+        Problem::CleanMode {
+            text: raw.to_owned(),
+            modes: listed(&CleanMode::NAMES),
+        }
+        .at(key)
+    })
 }
 
 /// The output clock a setting names. The refusal lists the clocks from the

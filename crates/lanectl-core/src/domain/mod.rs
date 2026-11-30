@@ -123,6 +123,7 @@ pub mod inbox;
 pub mod job;
 pub mod lane;
 pub mod lease;
+pub(crate) mod names;
 pub mod owner;
 pub mod queue;
 pub mod recipe;

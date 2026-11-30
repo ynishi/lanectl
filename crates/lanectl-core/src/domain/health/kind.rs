@@ -17,17 +17,23 @@
 //! - Which way is short is a property of the kind ([`GaugeKind::direction`]),
 //!   not of a rule, so no rule can call a full disk healthy.
 
-/// A resource lanectl watches.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum GaugeKind {
-    /// The free space on one volume.
-    DiskFree,
-    /// The memory available to programs.
-    MemoryAvailable,
-    /// The swap in use.
-    SwapUsed,
-    /// The resident memory of a group of processes.
-    ProcessMemory,
+use crate::domain::names::named;
+
+named! {
+    /// A resource lanectl watches. [`ALL`](Self::ALL) lists the kinds in the
+    /// order status lists them, and the name of a kind is how the settings and
+    /// the output spell it.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum GaugeKind {
+        /// The free space on one volume.
+        DiskFree => "disk",
+        /// The memory available to programs.
+        MemoryAvailable => "memory",
+        /// The swap in use.
+        SwapUsed => "swap",
+        /// The resident memory of a group of processes.
+        ProcessMemory => "processes",
+    }
 }
 
 /// Which side of its entering limit a reading is short on.
@@ -42,29 +48,6 @@ pub enum Direction {
 }
 
 impl GaugeKind {
-    /// Every kind, in the order status lists them.
-    pub const ALL: [Self; 4] = [
-        Self::DiskFree,
-        Self::MemoryAvailable,
-        Self::SwapUsed,
-        Self::ProcessMemory,
-    ];
-
-    /// The name of the kind as the settings and the output spell it.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::DiskFree => "disk",
-            Self::MemoryAvailable => "memory",
-            Self::SwapUsed => "swap",
-            Self::ProcessMemory => "processes",
-        }
-    }
-
-    /// The kind a name stands for, or `None` for any other text.
-    pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|kind| kind.name() == name)
-    }
-
     /// Which side of its entering limit this resource is short on.
     pub const fn direction(self) -> Direction {
         match self {

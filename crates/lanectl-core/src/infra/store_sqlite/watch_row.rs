@@ -22,7 +22,7 @@
 //! | `reaction_abandoned` | whose order |
 //! | `reaction_timed_out` | whose order, and what was stopped (`do`: `command` with its `program` and `args`, `clean`, or `worktrees` with its `project` when it was for one) |
 //! | `artifacts_purged` | the workspace, each directory removed with its recipe, its place (a path below the workspace, left out for the workspace itself) and bytes, and whether it was a dry run |
-//! | `artifact_kept` | the workspace and what was left alone: the workspace and why, a refused hold and why, one directory (with its place) and why, or one directory that failed; never a workspace kept for the mode being off, for a recent use, for a keep, for no clue to its use or for another volume, and never a directory kept for a boundary (a reason that has no tag is refused when it is written) |
+//! | `artifact_kept` | the workspace and what was left alone: the workspace and why, a refused hold and why, one directory (with its place) and why, or one directory that failed; never a workspace kept for the mode being off, for a recent use, for a keep, for no clue to its use or for another volume, and never a directory kept for a boundary (a reason the record does not keep, [`KeepReason::recorded`], is refused when it is written; a row of `other_volume`, which an earlier version wrote, is still read) |
 //! | `clean_tool_ran` | the workspace, the place the tool was run for (left out for the workspace itself), the program, and how it ended (`exited` with its code, `signaled`, `stopped` with its cause `budget` or `cancelled`, `not_started`, `end_unknown`); a dry run starts no tool and has no row. A cleaning cut short is an `artifact_kept` of kind `stopped` with the same cause names |
 //! | `sweep_ran` | the sweep and how its program ended (the same document as a tool's `end`); a dry run starts nothing and has no row |
 //! | `sweep_skipped` | the sweep and why it did not run: the kind of reason (`SweepSkipKind`'s name), with what it carries (the `in_use` tag, the number of builds that run, or the `cause` of a stop); never a mode that is off (a reason that is not recorded is refused when it is written) |
@@ -66,7 +66,7 @@ use serde::{Deserialize, Serialize};
 
 use super::codes::{RowError, SpawnFailureDto, Tag, name, time, timestamp, to_json};
 use crate::domain::cleanup::{
-    KeepReason, Kept, Removed, SkipReason as DirSkip, SweepSkip, ToolEnd,
+    KeepReason, Kept, RecordedKeep, Removed, SkipReason as DirSkip, SweepSkip, ToolEnd,
 };
 use crate::domain::guard::{
     MisfitColumn, Origin, OriginKind, Place, PlaceKind, TableName, Unsure, Unsures,
@@ -601,30 +601,99 @@ impl SkippedDetail {
     }
 }
 
-tags!(KeepReason {
-    KeepReason::ModeOff => "mode_off",
-    KeepReason::ActivityUnknown => "activity_unknown",
-    KeepReason::RecentlyUsed => "recently_used",
-    KeepReason::OtherVolume => "other_volume",
-    KeepReason::VolumeUnknown => "volume_unknown",
-    KeepReason::Busy => "busy",
-    KeepReason::BusyUnknown => "busy_unknown",
-});
+/// Declares the reasons for keeping a workspace that the store has spelt, and
+/// makes [`StoredKeep`] from that one table: the enum, `of` (from the reason
+/// the domain records) and `reason` (back to the domain's reason), and its
+/// [`Tag`].
+///
+/// `recorded` lists the reasons the domain records ([`RecordedKeep`]), each
+/// with its spelling. `written_before` lists a reason a version wrote that is
+/// not recorded now: its rows are still read. A reason is never taken out of
+/// this table once a version has written its spelling: when the domain stops
+/// recording a reason, its line moves from `recorded` to `written_before`,
+/// and a line left in `recorded` that `RecordedKeep` no longer has does not
+/// compile.
+macro_rules! stored_keeps {
+    (
+        recorded: [$($recorded:ident => $recorded_tag:literal),+ $(,)?];
+        written_before: [$($before:ident => $before_tag:literal),+ $(,)?]
+    ) => {
+        /// A reason for keeping a workspace that a version of the store has
+        /// written, and so one a row may hold.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        enum StoredKeep {
+            $($recorded,)+
+            $($before,)+
+        }
+
+        impl StoredKeep {
+            /// The spelling of a reason the domain records.
+            fn of(kept: RecordedKeep) -> Self {
+                match kept {
+                    $( RecordedKeep::$recorded => Self::$recorded, )+
+                }
+            }
+
+            /// The domain's reason this spelling stands for.
+            fn reason(self) -> KeepReason {
+                match self {
+                    $( Self::$recorded => KeepReason::$recorded, )+
+                    $( Self::$before => KeepReason::$before, )+
+                }
+            }
+        }
+
+        impl Tag for StoredKeep {
+            fn tag(&self) -> &'static str {
+                match self {
+                    $( Self::$recorded => $recorded_tag, )+
+                    $( Self::$before => $before_tag, )+
+                }
+            }
+
+            fn from_tag(column: &'static str, text: &str) -> Result<Self, RowError> {
+                super::codes::find_tag(column, text)
+            }
+
+            fn all() -> Vec<Self> {
+                vec![$( Self::$recorded, )+ $( Self::$before, )+]
+            }
+        }
+
+        const _: () = assert!($crate::domain::names::distinct(
+            &[$($recorded_tag,)+ $($before_tag,)+]
+        ));
+    };
+}
+
+// A spelling a version has written is never taken out: move its line to
+// `written_before` when the domain stops recording the reason.
+stored_keeps! {
+    recorded: [
+        ActivityUnknown => "activity_unknown",
+        VolumeUnknown => "volume_unknown",
+        Busy => "busy",
+        BusyUnknown => "busy_unknown",
+    ];
+    written_before: [
+        OtherVolume => "other_volume",
+    ]
+}
 
 tags!(InUse {
-    InUse::Leased => "leased",
-    InUse::Waiting => "waiting",
-    InUse::AlreadyHeld => "already_held",
+    (InUse::Leased) => "leased",
+    (InUse::Waiting) => "waiting",
+    (InUse::AlreadyHeld) => "already_held",
 });
 
 tags!(DirSkip {
-    DirSkip::Absent => "absent",
-    DirSkip::Unreadable => "unreadable",
-    DirSkip::Redirected => "redirected",
-    DirSkip::Elsewhere => "elsewhere",
-    DirSkip::MarkerMissing => "marker_missing",
-    DirSkip::TagMissing => "tag_missing",
-    DirSkip::HoldsBoundary => "holds_boundary",
+    (DirSkip::Absent) => "absent",
+    (DirSkip::Unreadable) => "unreadable",
+    (DirSkip::Redirected) => "redirected",
+    (DirSkip::Elsewhere) => "elsewhere",
+    (DirSkip::MarkerMissing) => "marker_missing",
+    (DirSkip::TagMissing) => "tag_missing",
+    (DirSkip::HoldsBoundary) => "holds_boundary",
 });
 
 /// What a `reaction_abandoned` row says.
@@ -963,16 +1032,18 @@ enum KeptDto {
 }
 
 impl KeptDto {
-    /// The document of `kept`. A workspace kept for a reason that has no tag
-    /// (a keep, named by its id or by a line of the settings) is one the record
-    /// does not keep ([`Kept::is_recorded`]), so it has no document.
+    /// The document of `kept`. A workspace kept for a reason the record does
+    /// not keep ([`KeepReason::recorded`]) has no document.
     fn from_domain(kept: &Kept) -> Result<Self, RowError> {
         Ok(match kept {
             Kept::Workspace(reason) => Self::Workspace {
-                reason: reason
-                    .try_tag()
-                    .ok_or(RowError::NotRecorded { column: "detail" })?
-                    .to_owned(),
+                reason: StoredKeep::of(
+                    reason
+                        .recorded()
+                        .ok_or(RowError::NotRecorded { column: "detail" })?,
+                )
+                .tag()
+                .to_owned(),
             },
             Kept::InUse(why) => Self::InUse {
                 why: why.tag().to_owned(),
@@ -1023,7 +1094,9 @@ impl KeptDto {
             })
         };
         Ok(match self {
-            Self::Workspace { reason } => Kept::Workspace(KeepReason::from_tag("detail", &reason)?),
+            Self::Workspace { reason } => {
+                Kept::Workspace(StoredKeep::from_tag("detail", &reason)?.reason())
+            }
             Self::InUse { why } => Kept::InUse(InUse::from_tag("detail", &why)?),
             Self::OwnProcessUnreadable => Kept::OwnProcessUnreadable,
             Self::Directory {
@@ -1139,7 +1212,7 @@ impl WatchRow {
                 let detail = ClearedDetail {
                     pid: process.pid(),
                     started_at: time(process.started_at()),
-                    reason: reason.tag().to_owned(),
+                    reason: reason.name(),
                     place: PlaceDto::from_domain(place),
                     origin: OriginDto::from_domain(*origin),
                 };
@@ -1384,7 +1457,7 @@ impl WatchRow {
 
 /// Reading events back, for `log` and for the tests.
 pub(super) mod read {
-    use super::super::codes::{RowError, Tag, from_json, name, timestamp};
+    use super::super::codes::{RowError, from_json, name, timestamp};
     use super::{
         AbandonedDetail, AlertDetail, ClearedDetail, KeepDetail, KeptDetail, OriginDto, PlaceDto,
         ProbeDetail, PurgedDetail, PushFailedDetail, RanDetail, RecoveredDetail, SeenDetail,
@@ -1506,7 +1579,12 @@ pub(super) mod read {
                 Ok(WatchEvent::StrayCleared {
                     at: when,
                     process: ProcessIdentity::new(cleared.pid, timestamp(cleared.started_at)),
-                    reason: SightingEnd::from_tag("detail", &cleared.reason)?,
+                    reason: SightingEnd::from_name(&cleared.reason).ok_or_else(|| {
+                        RowError::Tag {
+                            column: "detail",
+                            value: cleared.reason.clone(),
+                        }
+                    })?,
                     place: PlaceDto::into_domain(cleared.place)?,
                     origin: OriginDto::into_domain(cleared.origin)?,
                 })
@@ -1740,6 +1818,58 @@ pub(super) mod read {
                 })
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod stored_keep_tests {
+    use super::*;
+    use crate::infra::store_sqlite::codes::assert_tag_laws;
+
+    #[test]
+    fn the_stored_reasons_have_the_laws_of_every_tag() {
+        assert_tag_laws::<StoredKeep>();
+    }
+
+    #[test]
+    fn a_row_of_every_stored_reason_reads_including_one_the_record_no_longer_keeps() {
+        for stored in StoredKeep::all() {
+            let document = KeptDto::Workspace {
+                reason: stored.tag().to_owned(),
+            };
+            assert_eq!(
+                document.into_domain().unwrap(),
+                Kept::Workspace(stored.reason()),
+                "{stored:?}"
+            );
+        }
+        let old = KeptDto::Workspace {
+            reason: "other_volume".to_owned(),
+        };
+        assert_eq!(
+            old.into_domain().unwrap(),
+            Kept::Workspace(KeepReason::OtherVolume)
+        );
+    }
+
+    #[test]
+    fn a_reason_the_record_keeps_is_written_and_read_back_as_it_was() {
+        let mut kept = 0;
+        for stored in StoredKeep::all() {
+            let reason = stored.reason();
+            let Some(recorded) = reason.recorded() else {
+                continue;
+            };
+            kept += 1;
+            assert_eq!(StoredKeep::of(recorded), stored);
+            let written = KeptDto::from_domain(&Kept::Workspace(reason.clone())).unwrap();
+            assert_eq!(
+                written.into_domain().unwrap(),
+                Kept::Workspace(reason),
+                "{stored:?}"
+            );
+        }
+        assert!(kept > 0);
     }
 }
 

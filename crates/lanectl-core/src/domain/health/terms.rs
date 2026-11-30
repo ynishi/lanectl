@@ -59,42 +59,26 @@ use super::owner::ReactionOwner;
 use super::quiet::Quietness;
 use super::schedule::{ScheduleName, ScheduledReaction};
 use crate::domain::job::CommandLine;
+use crate::domain::names::{listed, named};
 use crate::domain::queue::Deadline;
 use crate::domain::time::{Span, Timestamp};
 
-/// When a reaction may run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum When {
-    /// Whenever an order asks for it.
-    Always,
-    /// Only when the machine is quiet ([`Quietness::Quiet`]).
-    Quiet,
+named! {
+    /// When a reaction may run. The names are the ones the settings write and
+    /// `config show` shows.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum When {
+        /// Whenever an order asks for it.
+        Always => "always",
+        /// Only when the machine is quiet ([`Quietness::Quiet`]).
+        Quiet => "quiet",
+    }
 }
 
 impl When {
-    /// Every condition.
-    pub const ALL: [Self; 2] = [Self::Always, Self::Quiet];
-
-    /// The name, as the settings write it and `config show` shows it.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Always => "always",
-            Self::Quiet => "quiet",
-        }
-    }
-
-    /// The condition a name says.
-    pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|when| when.name() == name)
-    }
-
     /// The names, quoted, for a message that lists them.
     pub fn names_text() -> String {
-        let quoted: Vec<String> = Self::ALL
-            .iter()
-            .map(|w| format!("\"{}\"", w.name()))
-            .collect();
-        quoted.join(" and ")
+        listed(&Self::NAMES)
     }
 }
 
@@ -272,51 +256,26 @@ impl ReactionKey {
     }
 }
 
-/// What sort of reason kept a reaction from running. The saying of a skip is
-/// once for each kind ([`SkipReason::kind`],
-/// [`BusyWhy::kind`](super::BusyWhy::kind)).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SkipKind {
-    /// The interval since the last attempt is not over.
-    TooSoon,
-    /// Leases are active.
-    Leases,
-    /// Jobs are waiting.
-    Waiting,
-    /// A cleaning holds a workspace.
-    Cleaning,
-    /// A build runs.
-    BuildsRunning,
-    /// Whether a build runs could not be told.
-    BuildsUnknown,
-}
-
-impl SkipKind {
-    /// Every kind, in the order of the reasons.
-    pub const ALL: [Self; 6] = [
-        Self::TooSoon,
-        Self::Leases,
-        Self::Waiting,
-        Self::Cleaning,
-        Self::BuildsRunning,
-        Self::BuildsUnknown,
-    ];
-
-    /// The kind a name says.
-    pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|kind| kind.name() == name)
-    }
-
-    /// The kind's name, as it is stored and shown.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::TooSoon => "too_soon",
-            Self::Leases => "leases",
-            Self::Waiting => "waiting",
-            Self::Cleaning => "cleaning",
-            Self::BuildsRunning => "builds_running",
-            Self::BuildsUnknown => "builds_unknown",
-        }
+named! {
+    /// What sort of reason kept a reaction from running. The saying of a skip
+    /// is once for each kind ([`SkipReason::kind`],
+    /// [`BusyWhy::kind`](super::BusyWhy::kind)). [`ALL`](Self::ALL) lists the
+    /// kinds in the order of the reasons, and the name of a kind is how it is
+    /// stored and shown.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum SkipKind {
+        /// The interval since the last attempt is not over.
+        TooSoon => "too_soon",
+        /// Leases are active.
+        Leases => "leases",
+        /// Jobs are waiting.
+        Waiting => "waiting",
+        /// A cleaning holds a workspace.
+        Cleaning => "cleaning",
+        /// A build runs.
+        BuildsRunning => "builds_running",
+        /// Whether a build runs could not be told.
+        BuildsUnknown => "builds_unknown",
     }
 }
 
