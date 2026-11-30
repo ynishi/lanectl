@@ -13,6 +13,22 @@ use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
 
+#[allow(
+    dead_code,
+    reason = "each test crate uses a different part of the shared support"
+)]
+pub mod fence;
+#[allow(
+    dead_code,
+    reason = "each test crate uses a different part of the shared support"
+)]
+pub mod marker;
+#[allow(
+    dead_code,
+    reason = "each test crate uses a different part of the shared support"
+)]
+pub mod reading;
+
 /// The settings file of a sandbox: short intervals, one `build` slot.
 const CONFIG: &str = "\
 [timing]

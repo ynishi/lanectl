@@ -4,12 +4,11 @@
 //! These tests must not be able to touch any process but the ones they start.
 //! The machine they run on runs real builds of other sessions, and an
 //! enforcing guard stops every build it finds outside a lease. So the settings
-//! of every test here turn the heavy commands of the built-in recipes off
-//! (`heavy = []`), and the one recipe left names `sleep` with a marker no other
-//! process has: the number is made from the id of the test process and the
-//! time, so only the `sleep`s these tests start carry it. A test checks that
-//! with `config show` before it starts a daemon, and stops if any recipe but
-//! the test's own still has a heavy command.
+//! of every test here turn the process patterns of the built-in recipes off,
+//! and the one recipe left names `sleep` with a marker no other process has, so
+//! only the `sleep`s these tests start carry it. `common::fence` empties every
+//! process pattern of the built-in recipes and checks that with `config show`
+//! before a test starts a daemon.
 //!
 //! The settings give the guard a tick of 0.2 s, a confirming time of 0.5 s and
 //! a grace of 2 s, so that no test waits more than a few seconds.
@@ -28,12 +27,13 @@
 )]
 mod common;
 
-use std::fs;
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
+use common::fence::{self, OwnRecipe};
+use common::marker::marker;
 use common::{Sandbox, wait_until};
 use serde_json::Value;
 
@@ -59,69 +59,31 @@ guard_tick = 0.2
 mode = "@MODE@"
 confirm_after = 0.5
 stop_grace = 2
-
-[recipes.cargo]
-heavy = []
-
-[recipes.dotnet]
-heavy = []
-
-[recipes.gradle]
-heavy = []
-
-[recipes.node]
-heavy = []
-
-[recipes.sleeper]
-class = "build"
-heavy = [{ program = ["sleep"], any_arg = ["@MARKER@"] }]
 "#;
 
 /// The recipe that is the test's own.
 const OWN_RECIPE: &str = "sleeper";
 
-/// A number that only these tests give to `sleep`: made from the id of this
-/// process, the time and `n`, so that no other process on the machine has it.
-fn marker(n: u32) -> String {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .subsec_nanos();
-    format!("86{:03}.{nanos}{n}", std::process::id() % 1000)
-}
+/// The table of the recipe that is the test's own: its heavy command is `sleep`
+/// with the marker.
+const OWN_TABLE: &str =
+    "class = \"build\"\nheavy = [{ program = [\"sleep\"], any_arg = [\"@MARKER@\"] }]";
 
 /// A sandbox whose settings name `marker` as the heavy `sleep`, set the guard's
-/// `mode`, and turn off the heavy commands of everything else. It is checked
-/// before it is returned: a recipe with a heavy command that is not the test's
-/// own would make the guard able to stop a build that is not the test's.
+/// `mode`, and are fenced (see `common::fence`): a build of another session
+/// cannot make the guard stop it.
 fn fenced_sandbox(marker: &str, mode: &str) -> Sandbox {
-    let sandbox = Sandbox::new();
-    let config = CONFIG.replace("@MARKER@", marker).replace("@MODE@", mode);
-    fs::write(sandbox.path().join("config.toml"), config).unwrap();
-
+    let body = CONFIG.replace("@MARKER@", marker).replace("@MODE@", mode);
+    let sandbox = fence::sandbox(
+        &body,
+        &OwnRecipe {
+            name: OWN_RECIPE,
+            marker,
+            table: &OWN_TABLE.replace("@MARKER@", marker),
+        },
+    );
     let ran = sandbox.lanectl(&["config", "show"]);
     assert_eq!(ran.code, 0, "{ran:?}");
-    let mut own_seen = false;
-    for line in ran.stdout.lines() {
-        let Some(rest) = line.strip_prefix("recipes.") else {
-            continue;
-        };
-        let Some((recipe, value)) = rest.split_once(".heavy = ") else {
-            continue;
-        };
-        if recipe == OWN_RECIPE {
-            assert!(value.contains(marker), "{line}");
-            assert_eq!(value.matches("program").count(), 1, "{line}");
-            own_seen = true;
-        } else {
-            assert!(
-                value.starts_with("[]"),
-                "the recipe {recipe} still has a heavy command, and an enforcing guard \
-                 could stop a real build: {line}"
-            );
-        }
-    }
-    assert!(own_seen, "the test's own recipe is not in the settings");
     let mode_line = format!("guard.mode = {mode}");
     assert!(ran.stdout.contains(&mode_line), "{}", ran.stdout);
     sandbox

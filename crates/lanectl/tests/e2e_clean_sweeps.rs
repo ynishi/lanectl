@@ -5,18 +5,17 @@
 //! A sweep runs only when no build runs anywhere on the machine, and the machine
 //! these tests run on runs real builds of other sessions. So no test here depends
 //! on there being no build with the built-in recipes: the settings of every test
-//! turn the heavy commands of every built-in recipe off (`heavy = []`), and the
-//! one recipe left names `sleep` with a marker no other process has (made from
-//! the id of the test process and the time), exactly as `e2e_guard_enforce.rs`
-//! and `e2e_clean_tools_guard.rs` fence the guard. The test checks that with
-//! `config show` before it runs anything, and stops if any recipe but its own
-//! still has a heavy command. Only the `sleep` the test starts can then be a
-//! build to the sweep, so the sweep runs when the marker process is absent and
-//! is not run while it is there.
+//! are fenced by `common::fence`, which turns every process pattern of every
+//! built-in recipe off and checks that with `config show`, and the one recipe
+//! left names `sleep` with a marker no other process has, as
+//! `e2e_guard_enforce.rs` and `e2e_clean_tools_guard.rs` fence the guard. Only
+//! the `sleep` the test starts can then be a build to the sweep, so the sweep
+//! runs when the marker process is absent and is not run while it is there.
 //!
 //! The sweep is started as `/bin/sh <script> ..`, so a script that was just
-//! written is never executed itself. Everything is made inside the sandbox's
-//! temporary directory, and lanectl is pointed at no other. No signal is sent
+//! written is never executed itself. Everything is made inside temporary
+//! directories: the sandbox's, and one of the test's own for the script, its
+//! log and the directory it frees. No signal is sent
 //! to any process but the `sleep` the test itself started, which is killed and
 //! reaped when its handle is dropped.
 
@@ -37,34 +36,17 @@ mod common;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::thread::sleep;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use common::Sandbox;
+use common::fence::{self, OwnRecipe};
+use common::marker::marker;
+use common::{Sandbox, wait_until};
 use serde_json::Value;
+use tempfile::TempDir;
 
-/// The settings of the test: the heavy commands of the built-in recipes off, a
-/// recipe whose heavy command is `sleep` with the marker of the test, a cleaning
-/// that runs for real with every workspace idle at once, and a sweep that is the
-/// script of the test.
+/// The settings of the test before the fence: a recipe whose heavy command is
+/// `sleep` with the marker of the test, a cleaning that runs for real with
+/// every workspace idle at once, and a sweep that is the script of the test.
 const CONFIG: &str = r#"
-[recipes.cargo]
-heavy = []
-
-[recipes.dotnet]
-heavy = []
-
-[recipes.gradle]
-heavy = []
-
-[recipes.node]
-heavy = []
-
-[recipes.sleeper]
-class = "build"
-heavy = [{ program = ["sleep"], any_arg = ["@MARKER@"] }]
-
 [cleanup]
 mode = "on"
 idle_after = 0
@@ -79,71 +61,68 @@ frees = "@FREES@"
 /// The recipe that is the test's own.
 const OWN_RECIPE: &str = "sleeper";
 
-/// A number that only one test gives to `sleep`: made from the id of this
-/// process, the time and a count of the numbers this process has given, so that
-/// no other process on the machine has it and no other test of this file does.
-/// The time alone is not enough: the clock ticks coarsely, so five threads
-/// that draw together often draw the same number (half of the rounds, when
-/// measured), and the `sleep` of one test would be a build to the sweep of
-/// another.
-fn marker() -> String {
-    static GIVEN: AtomicU32 = AtomicU32::new(0);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .subsec_nanos();
-    let given = GIVEN.fetch_add(1, Ordering::Relaxed);
-    format!("87{:03}.{nanos}9{given}", std::process::id() % 1000)
+/// The table of the recipe that is the test's own: its heavy command is `sleep`
+/// with the marker.
+const OWN_TABLE: &str =
+    "class = \"build\"\nheavy = [{ program = [\"sleep\"], any_arg = [\"@MARKER@\"] }]";
+
+/// What the sweep of the test is made of, in a directory of its own: the script,
+/// the log it appends to, and the directory it frees space on.
+struct Scratch {
+    _dir: TempDir,
+    script: PathBuf,
+    log: PathBuf,
+    frees: PathBuf,
 }
 
-/// A sandbox whose settings fence the sweep to `marker` and give it the script
-/// `script`, which gets `log` as its argument. Checked before it is returned: a
-/// recipe with a heavy command that is not the test's own would make a build of
-/// another session stop the sweep.
+impl Scratch {
+    fn new(script_body: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(dir.path()).unwrap();
+        let script = base.join("sweep.sh");
+        fs::write(&script, script_body).unwrap();
+        let frees = base.join("frees");
+        fs::create_dir(&frees).unwrap();
+        Self {
+            log: base.join("sweep.log"),
+            _dir: dir,
+            script,
+            frees,
+        }
+    }
+
+    /// The settings of the test, without the recipe of its own.
+    fn settings(&self) -> String {
+        CONFIG
+            .replace("@SCRIPT@", self.script.to_str().unwrap())
+            .replace("@LOG@", self.log.to_str().unwrap())
+            .replace("@FREES@", self.frees.to_str().unwrap())
+    }
+}
+
+/// A sandbox whose settings fence the sweep to `marker` (see `common::fence`)
+/// and give it the script of `scratch`, which gets `log` as its argument.
 struct Fenced {
     sandbox: Sandbox,
     marker: String,
     log: PathBuf,
     frees: PathBuf,
+    _scratch: Scratch,
 }
 
 fn fenced(script_body: &str) -> Fenced {
-    let marker = marker();
-    let sandbox = Sandbox::new();
-    let frees = fs::canonicalize(sandbox.work_dir()).unwrap();
-    let script = sandbox.path().join("sweep.sh");
-    fs::write(&script, script_body).unwrap();
-    let log = sandbox.path().join("sweep.log");
-    let config = CONFIG
-        .replace("@MARKER@", &marker)
-        .replace("@SCRIPT@", script.to_str().unwrap())
-        .replace("@LOG@", log.to_str().unwrap())
-        .replace("@FREES@", frees.to_str().unwrap());
-    fs::write(sandbox.path().join("config.toml"), config).unwrap();
-
+    let marker = marker(1);
+    let scratch = Scratch::new(script_body);
+    let sandbox = fence::sandbox(
+        &scratch.settings(),
+        &OwnRecipe {
+            name: OWN_RECIPE,
+            marker: &marker,
+            table: &OWN_TABLE.replace("@MARKER@", &marker),
+        },
+    );
     let ran = sandbox.lanectl(&["config", "show"]);
     assert_eq!(ran.code, 0, "{ran:?}");
-    let mut own_seen = false;
-    for line in ran.stdout.lines() {
-        let Some(rest) = line.strip_prefix("recipes.") else {
-            continue;
-        };
-        let Some((recipe, value)) = rest.split_once(".heavy = ") else {
-            continue;
-        };
-        if recipe == OWN_RECIPE {
-            assert!(value.contains(&marker), "{line}");
-            assert_eq!(value.matches("program").count(), 1, "{line}");
-            own_seen = true;
-        } else {
-            assert!(
-                value.starts_with("[]"),
-                "the recipe {recipe} still has a heavy command, and a build of another \
-                 session could stop the sweep: {line}"
-            );
-        }
-    }
-    assert!(own_seen, "the test's own recipe is not in the settings");
     assert!(ran.stdout.contains("cleanup.mode = on"), "{}", ran.stdout);
     assert!(
         ran.stdout.contains("cleanup.sweeps = [{ name = \"caches\""),
@@ -153,9 +132,20 @@ fn fenced(script_body: &str) -> Fenced {
     Fenced {
         sandbox,
         marker,
-        log,
-        frees,
+        log: scratch.log.clone(),
+        frees: scratch.frees.clone(),
+        _scratch: scratch,
     }
+}
+
+/// Waits until the build with the marker is in the process list as `clean`
+/// reads it: a dry run, which starts nothing, says the sweep is skipped for one
+/// build.
+fn wait_until_the_build_is_seen(sandbox: &Sandbox) {
+    wait_until("the build to be in the process list", || {
+        let (_, json) = clean_json(sandbox, &["--dry-run"]);
+        json["sweeps"][0]["skipped"]["builds"] == 1
+    });
 }
 
 /// A script that records that it ran and the directory it ran in, and ends with
@@ -291,8 +281,7 @@ fn a_sweep_is_not_run_while_a_build_runs_and_is_run_when_it_ends() {
     let test = fenced(&recording(0));
     project_with_a_job(&test.sandbox);
     let mut build = Build::start(&test.marker);
-    // The process has been started: it is in the table once it has an image.
-    sleep(Duration::from_millis(300));
+    wait_until_the_build_is_seen(&test.sandbox);
 
     let (_, json) = clean_json(&test.sandbox, &[]);
 
@@ -346,7 +335,7 @@ fn a_dry_run_says_it_would_run_the_sweep_and_starts_nothing() {
 
     // With a build running, a dry run decides as a real run does.
     let _build = Build::start(&test.marker);
-    sleep(Duration::from_millis(300));
+    wait_until_the_build_is_seen(&test.sandbox);
     let (_, json) = clean_json(&test.sandbox, &["--dry-run"]);
     assert_eq!(
         json["sweeps"][0]["skipped"]["why"], "builds_running",
@@ -381,8 +370,13 @@ fn a_sweep_that_fails_is_told_and_does_not_make_the_command_fail() {
 
 #[test]
 fn a_sweep_is_shown_by_config_and_a_wrong_one_is_refused_naming_its_key() {
-    let test = fenced(&recording(0));
-    let shown = test.sandbox.lanectl(&["config", "show", "--origin"]);
+    // Outside the fence: nothing here runs a sweep, and the settings are
+    // read and refused, not acted on.
+    let scratch = Scratch::new(&recording(0));
+    let sandbox = Sandbox::new();
+    let config = sandbox.path().join("config.toml");
+    fs::write(&config, scratch.settings()).unwrap();
+    let shown = sandbox.lanectl(&["config", "show", "--origin"]);
     assert_eq!(shown.code, 0, "{shown:?}");
     assert!(
         shown
@@ -392,18 +386,18 @@ fn a_sweep_is_shown_by_config_and_a_wrong_one_is_refused_naming_its_key() {
         shown.stdout
     );
     assert!(
-        shown
-            .stdout
-            .contains(&format!("frees = {:?}", test.frees.display().to_string())),
+        shown.stdout.contains(&format!(
+            "frees = {:?}",
+            scratch.frees.display().to_string()
+        )),
         "{}",
         shown.stdout
     );
 
-    let config = test.sandbox.path().join("config.toml");
     let base = fs::read_to_string(&config).unwrap();
     let refused = |extra: &str, key: &str| {
         fs::write(&config, format!("{base}\n{extra}\n")).unwrap();
-        let ran = test.sandbox.lanectl(&["config", "show"]);
+        let ran = sandbox.lanectl(&["config", "show"]);
         assert_eq!(ran.code, 125, "{extra}: {ran:?}");
         assert!(ran.stderr.contains(key), "{extra}: {}", ran.stderr);
     };

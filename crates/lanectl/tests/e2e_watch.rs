@@ -16,70 +16,12 @@
 )]
 mod common;
 
-use std::io::{BufRead, BufReader, Read};
-use std::process::{Child, Command};
+use std::fs;
+use std::process::Command;
 
+use common::reading::Reading;
 use common::{Ran, Sandbox, wait_until};
 use serde_json::Value;
-
-/// A lanectl process whose stderr is read as it is written, so a test can wait
-/// for what it says before it acts.
-struct Reading {
-    child: Child,
-    stderr: BufReader<std::process::ChildStderr>,
-    said: String,
-}
-
-impl Reading {
-    fn start(sandbox: &Sandbox, args: &[&str]) -> Self {
-        let mut child = sandbox.command(args).spawn().unwrap();
-        let stderr = BufReader::new(child.stderr.take().unwrap());
-        Self {
-            child,
-            stderr,
-            said: String::new(),
-        }
-    }
-
-    /// Reads stderr until a line has `part`, which the process says before it
-    /// does anything else.
-    fn until_it_says(&mut self, part: &str) {
-        while !self.said.contains(part) {
-            let mut line = String::new();
-            let read = self.stderr.read_line(&mut line).unwrap();
-            assert!(read > 0, "it ended before saying {part:?}: {}", self.said);
-            self.said.push_str(&line);
-        }
-    }
-
-    fn signal(&self, name: &str) {
-        let sent = Command::new("kill")
-            .args([&format!("-{name}"), &self.child.id().to_string()])
-            .status()
-            .unwrap();
-        assert!(sent.success());
-    }
-
-    /// Waits for the end, and returns what it printed in all.
-    fn finish(mut self) -> Ran {
-        let mut stdout = String::new();
-        self.child
-            .stdout
-            .take()
-            .unwrap()
-            .read_to_string(&mut stdout)
-            .unwrap();
-        let mut rest = String::new();
-        self.stderr.read_to_string(&mut rest).unwrap();
-        let status = self.child.wait().unwrap();
-        self.said.push_str(&rest);
-        Ran {
-            code: status.code().unwrap(),
-            stdout,
-            stderr: self.said,
-        }
-    }
-}
 
 fn json(ran: &Ran) -> Value {
     assert_eq!(ran.stdout.lines().count(), 1, "{ran:?}");
@@ -131,15 +73,25 @@ fn a_wait_as_json_says_ended_with_each_job_followed() {
 #[test]
 fn a_wait_ends_with_0_also_when_the_job_it_followed_failed() {
     let sandbox = Sandbox::new();
-    let run = sandbox.start(&["run", "--owner", "bg", "--", "sh", "-c", "sleep 1; exit 7"]);
+    let go = sandbox.path().join("go");
+    // The loop gives up after a minute, so a test that fails before it writes
+    // `go` leaves no shell behind once the killed `run` has orphaned it.
+    let job = format!(
+        "i=0; while [ ! -e '{}' ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done; exit 7",
+        go.display()
+    );
+    let run = sandbox.start(&["run", "--owner", "bg", "--", "sh", "-c", &job]);
     wait_until("the job to be recorded", || {
         sandbox
             .lanectl(&["history", "--owner", "bg"])
             .stdout
             .contains("bg")
     });
+    let mut wait = Reading::start(&sandbox, &["wait", "--owner", "bg", "--wait-timeout", "30"]);
+    wait.until_it_says("waiting for 1 job to end");
 
-    let ran = sandbox.lanectl(&["wait", "--owner", "bg", "--wait-timeout", "30"]);
+    fs::write(&go, "").unwrap();
+    let ran = wait.finish();
 
     assert_eq!(ran.code, 0, "{ran:?}");
     assert!(ran.stdout.contains("exit 7"), "{ran:?}");
@@ -300,11 +252,13 @@ fn a_job_whose_process_died_counts_as_ended_and_nothing_is_written() {
 #[test]
 fn a_run_with_no_limit_on_its_wait_waits_for_the_slot_and_runs() {
     let sandbox = Sandbox::new();
-    // A slot held for one second with no heartbeat comes free by itself.
-    let held = sandbox.lanectl(&["acquire", "--owner", "alpha", "--ttl", "1", "short"]);
-    assert_eq!(held.code, 0, "{held:?}");
+    let lease = sandbox.hold("alpha");
+    let mut run = Reading::start(&sandbox, &["run", "--wait-timeout", "none", "--", "true"]);
+    run.until_it_says("waiting for a slot");
 
-    let ran = sandbox.lanectl(&["run", "--wait-timeout", "none", "--", "true"]);
+    let released = sandbox.lanectl(&["release", "--lease", &lease]);
+    assert_eq!(released.code, 0, "{released:?}");
+    let ran = run.finish();
 
     assert_eq!(ran.code, 0, "{ran:?}");
     assert!(
@@ -312,6 +266,22 @@ fn a_run_with_no_limit_on_its_wait_waits_for_the_slot_and_runs() {
         "{ran:?}"
     );
     assert!(ran.stderr.contains("lanectl: got a slot after "), "{ran:?}");
+}
+
+/// The lease is never released: its holder does nothing, and the slot comes to
+/// the `run` when the lease runs out. Usually the `run` waits first and goes on
+/// when the lease expires; on a slow machine the lease may have run out before
+/// the `run` starts, so it does not wait. Both ways end with 0, so the test does
+/// not look at what the `run` said.
+#[test]
+fn a_run_that_waits_gets_the_slot_when_the_lease_ahead_of_it_runs_out() {
+    let sandbox = Sandbox::new();
+    let held = sandbox.lanectl(&["acquire", "--owner", "alpha", "--ttl", "2", "short"]);
+    assert_eq!(held.code, 0, "{held:?}");
+
+    let ran = sandbox.lanectl(&["run", "--wait-timeout", "30", "--", "true"]);
+
+    assert_eq!(ran.code, 0, "{ran:?}");
 }
 
 #[test]
@@ -331,20 +301,26 @@ fn a_run_with_no_limit_on_its_wait_ends_on_a_signal_with_128_plus_the_signal() {
 #[test]
 fn an_acquire_with_no_limit_on_its_wait_gets_the_slot_when_it_comes() {
     let sandbox = Sandbox::new();
-    let held = sandbox.lanectl(&["acquire", "--owner", "alpha", "--ttl", "1", "short"]);
-    assert_eq!(held.code, 0, "{held:?}");
+    let lease = sandbox.hold("alpha");
+    let mut acquire = Reading::start(
+        &sandbox,
+        &[
+            "acquire",
+            "--owner",
+            "beta",
+            "--ttl",
+            "60",
+            "--wait",
+            "--wait-timeout",
+            "none",
+            "work",
+        ],
+    );
+    acquire.until_it_says("waiting for a slot");
 
-    let ran = sandbox.lanectl(&[
-        "acquire",
-        "--owner",
-        "beta",
-        "--ttl",
-        "60",
-        "--wait",
-        "--wait-timeout",
-        "none",
-        "work",
-    ]);
+    let released = sandbox.lanectl(&["release", "--lease", &lease]);
+    assert_eq!(released.code, 0, "{released:?}");
+    let ran = acquire.finish();
 
     assert_eq!(ran.code, 0, "{ran:?}");
     assert_eq!(ran.stdout.trim().len(), 36, "{ran:?}");
