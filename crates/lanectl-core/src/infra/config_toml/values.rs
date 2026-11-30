@@ -38,7 +38,8 @@ use crate::domain::health::{
     Amount, Bytes, DiskName, DoKind, GroupName, InvalidDiskName, InvalidDo, InvalidGroupName,
     InvalidScheduleName, Percent, ReactionWhat, ScheduleName, When,
 };
-use crate::domain::ids::InvalidName;
+use crate::domain::history::LogKind;
+use crate::domain::ids::{InvalidName, PushName};
 use crate::domain::lane::LaneKind;
 use crate::domain::time::Span;
 use crate::domain::worktree::{BranchName, InvalidBranchName, InvalidProjectName, ProjectName};
@@ -130,6 +131,10 @@ pub(super) enum Problem {
     WorktreesWithArgv,
     #[error("only a removal of worktrees names a project")]
     ProjectWithoutWorktrees,
+    #[error("a push rule needs {0}")]
+    PushMissing(&'static str),
+    #[error("{0:?} is not a kind of event")]
+    PushKind(String),
 }
 
 impl Problem {
@@ -382,6 +387,22 @@ pub(super) fn unknown_scheduled(key: &str, name: &str) -> ValueError {
         names: DoKind::names_text(),
     }
     .at(format!("{key}.do"))
+}
+
+/// A checked push rule name, or the error naming `key`.
+pub(super) fn push_name(key: impl Into<String>, raw: &str) -> Result<PushName, ValueError> {
+    name(key, raw, PushName::new)
+}
+
+/// The error for a field an entry of `[[notify.push]]` needs and does not have.
+pub(super) fn push_missing(key: impl Into<String>, what: &'static str) -> ValueError {
+    Problem::PushMissing(what).at(key)
+}
+
+/// The kind of event a push rule names, or the error naming `key`. Whether the
+/// kind may be pushed is the layering's check.
+pub(super) fn push_kind(key: impl Into<String>, raw: &str) -> Result<LogKind, ValueError> {
+    LogKind::parse(raw).map_err(|_| Problem::PushKind(raw.to_owned()).at(key))
 }
 
 /// A checked project name, or the error naming `key`.

@@ -36,7 +36,7 @@ use lanectl_core::domain::lease::LeaseTerms;
 use lanectl_core::domain::owner::{Evidence, Owner, ProcessIdentity};
 use lanectl_core::domain::queue::{GrantDecision, Queue, ReleaseDecision, WaitKind};
 use lanectl_core::domain::time::{Span, Timestamp};
-use lanectl_core::domain::watch::WatchEvent;
+use lanectl_core::domain::watch::{Seq, WatchEvent};
 use lanectl_core::infra::store_sqlite;
 use uuid::Uuid;
 
@@ -168,7 +168,7 @@ fn record() -> Record {
 struct Answers {
     jobs: Vec<Job>,
     job_events: Vec<Event>,
-    watch_events: Vec<WatchEvent>,
+    watch_events: Vec<(Seq, WatchEvent)>,
 }
 
 async fn fill(store: &impl Store, record: &Record) {

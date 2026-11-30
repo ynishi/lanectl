@@ -19,7 +19,8 @@
 //! The daemon reads the same store on two cadences: a short one for the guard
 //! (process table against leases), and a long one for lease liveness, resource
 //! probes and artifact cleanup. [`App::daemon`] runs both as loops of one
-//! process, with a third that runs what an alert asks for. At every
+//! process, with a third that runs what an alert asks for and a fourth that
+//! runs the commands of the push rules for the events it records. At every
 //! `timing.daemon_tick` it frees the slots of holders that are gone, with the
 //! same reclaim a command runs, and then checks the resources the settings
 //! name ([`App::health_tick`]); at every `timing.guard_tick` the guard
@@ -48,6 +49,10 @@
 //!   history    the jobs that have not ended and the newest that did, with how
 //!              long each waited and ran                                   ──> HistoryReport
 //!   log        the newest events of jobs and of the daemon, as one list    ──> LogReport
+//!   log_watch_event  the one event of the daemon at a `seq`, whatever its time ──> Option<WatchLine>
+//!   inbox      the notes written for an owner about places it worked in
+//!              that were removed (and mark them read, unless asked not to) ──> InboxReport
+//!   unread     how many notes an owner has not read                         ──> u64
 //!   wait       follow other jobs (one, a lease's, an owner's) until they
 //!              end, taking no slot and writing nothing                     ──> WatchReport
 //!   daemon     run until a signal; free the slots of holders that are gone,
@@ -103,7 +108,7 @@
 //!
 //! One enum per use case ([`RunError`], [`AcquireError`], [`ReleaseError`],
 //! [`HeartbeatError`], [`StatusError`], [`DaemonError`], [`GuardError`],
-//! [`HealthError`], [`CleanError`], [`KeepError`], [`UnkeepError`]), keeping the failure of the port or the
+//! [`HealthError`], [`CleanError`], [`KeepError`], [`UnkeepError`], [`InboxError`]), keeping the failure of the port or the
 //! domain value that caused it as its source. The service use cases have nothing
 //! to fail with but the port, so they return its [`ports::ServiceError`]. A
 //! warning that a store failure did not stop a command is logged through
@@ -123,10 +128,12 @@ mod health_status;
 mod heartbeat;
 mod history;
 mod hold;
+mod inbox;
 mod keep;
 mod nested;
 mod own;
 pub mod ports;
+mod push;
 mod reaction;
 mod reclaim;
 mod release;
@@ -153,7 +160,7 @@ pub use context::{App, Ports};
 pub use daemon::{Boot, DaemonEnd};
 pub use error::{
     AcquireError, CleanError, DaemonError, GuardError, HealthError, HeartbeatError, HistoryError,
-    KeepError, LogError, ReleaseError, RunError, StatusError, UnkeepError, WatchError,
+    InboxError, KeepError, LogError, ReleaseError, RunError, StatusError, UnkeepError, WatchError,
     WorktreeError,
 };
 pub use guard::KEPT_CLEARED_SIGHTINGS;
@@ -161,6 +168,7 @@ pub use health_status::{
     HealthStatus, ScheduleStatus, ScheduleView, WaitingReaction, WatchedStatus,
 };
 pub use history::{HistoryReport, HistoryRequest, HistoryRow, LogReport, LogRequest};
+pub use inbox::{ALL_LIMIT, InboxMode, InboxReport, InboxRequest};
 pub use keep::{KeepPathError, KeepRequest, UnkeepReport, UnkeepRequest};
 pub use report::{AcquireReport, RunReport, Untracked, WaitEnd, WaiterGone};
 pub use run::RunRequest;

@@ -13,7 +13,7 @@
 //!   log:      LogFilter ──admits_job_event / admits_watch_event──> what is read
 //!             job events (newest first) ┐
 //!                                       ├─ Log::merge(limit) ──> Vec<LogLine>, oldest first
-//!             watch events (newest first) ┘
+//!             watch events (newest first; a WatchLine: the event, its Seq, and the owners a note was written for) ┘
 //!                 same time: a job's event before the daemon's, then in the order they were appended
 //! ```
 //!
@@ -38,10 +38,10 @@ use std::collections::BTreeSet;
 use thiserror::Error;
 
 use super::event::Event;
-use super::ids::{JobId, OwnerQuery, WorkspaceKey};
+use super::ids::{JobId, OwnerName, OwnerQuery, WorkspaceKey};
 use super::job::Job;
 use super::time::{Span, Timestamp};
-use super::watch::{WatchEvent, WatchKind};
+use super::watch::{Seq, WatchEvent, WatchKind};
 
 /// How far back `history` and `log` look when asked nothing: 24 hours.
 pub const DEFAULT_BACK: Span = Span::from_secs(24 * 60 * 60);
@@ -139,6 +139,12 @@ impl LogKind {
         self.0
     }
 
+    /// The kind of event of the daemon this is, or `None` for the kind of an
+    /// event of a job.
+    pub fn watch(self) -> Option<WatchKind> {
+        WatchKind::from_name(self.0)
+    }
+
     /// Every kind there is, the events of jobs first.
     pub fn all() -> impl Iterator<Item = Self> {
         Event::KINDS
@@ -181,13 +187,37 @@ impl LogFilter {
     }
 }
 
+/// An event of the daemon as the log shows it: the event, its place in the
+/// record, and the owners a note about it was written for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WatchLine {
+    /// Where the event is in the record of the daemon.
+    pub seq: Seq,
+    /// The event.
+    pub event: WatchEvent,
+    /// The owners whose inbox holds a note about it; none for an event that
+    /// had no addressee.
+    pub to: BTreeSet<OwnerName>,
+}
+
+impl WatchLine {
+    /// An event with no note written for anybody.
+    pub fn new(seq: Seq, event: WatchEvent) -> Self {
+        Self {
+            seq,
+            event,
+            to: BTreeSet::new(),
+        }
+    }
+}
+
 /// One line of the log: an event of a job, or one of the daemon.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LogLine {
     /// Something that happened to a job.
     Job(Event),
     /// Something the daemon did or saw.
-    Watch(WatchEvent),
+    Watch(WatchLine),
 }
 
 impl LogLine {
@@ -195,7 +225,7 @@ impl LogLine {
     pub fn at(&self) -> Timestamp {
         match self {
             Self::Job(event) => event.at(),
-            Self::Watch(event) => event.at(),
+            Self::Watch(line) => line.event.at(),
         }
     }
 }
@@ -213,7 +243,7 @@ impl Log {
     /// they were appended within each.
     pub fn merge(
         job_events: Vec<Event>,
-        watch_events: Vec<WatchEvent>,
+        watch_events: Vec<WatchLine>,
         limit: RecordLimit,
     ) -> Vec<LogLine> {
         let mut lines: Vec<LogLine> = job_events
@@ -258,6 +288,12 @@ mod tests {
         WatchEvent::DaemonStopped { at: at(secs) }
     }
 
+    /// The event as the log lists it; its place is its time, which is enough
+    /// to tell the lines of these tests apart.
+    fn line(event: WatchEvent) -> WatchLine {
+        WatchLine::new(Seq::new(event.at().as_micros()), event)
+    }
+
     fn limit(count: usize) -> RecordLimit {
         RecordLimit::new(count).unwrap()
     }
@@ -276,15 +312,15 @@ mod tests {
         // Each list is newest first, as a store gives it.
         let lines = Log::merge(
             vec![granted(1, 30), queued(1, 10)],
-            vec![stopped(20), started(5)],
+            vec![line(stopped(20)), line(started(5))],
             limit(10),
         );
         assert_eq!(
             lines,
             vec![
-                LogLine::Watch(started(5)),
+                LogLine::Watch(line(started(5))),
                 LogLine::Job(queued(1, 10)),
-                LogLine::Watch(stopped(20)),
+                LogLine::Watch(line(stopped(20))),
                 LogLine::Job(granted(1, 30)),
             ]
         );
@@ -296,7 +332,7 @@ mod tests {
         // stopped (both at 10). A store gives each list the last one first.
         let lines = Log::merge(
             vec![queued(2, 10), queued(1, 10)],
-            vec![stopped(10), started(10)],
+            vec![line(stopped(10)), line(started(10))],
             limit(10),
         );
         assert_eq!(
@@ -304,8 +340,8 @@ mod tests {
             vec![
                 LogLine::Job(queued(1, 10)),
                 LogLine::Job(queued(2, 10)),
-                LogLine::Watch(started(10)),
-                LogLine::Watch(stopped(10)),
+                LogLine::Watch(line(started(10))),
+                LogLine::Watch(line(stopped(10))),
             ]
         );
     }
@@ -314,19 +350,27 @@ mod tests {
     fn the_newest_of_all_are_kept_when_there_are_more_than_the_limit() {
         let lines = Log::merge(
             vec![granted(1, 30), queued(1, 10)],
-            vec![stopped(20), started(5)],
+            vec![line(stopped(20)), line(started(5))],
             limit(2),
         );
         assert_eq!(
             lines,
-            vec![LogLine::Watch(stopped(20)), LogLine::Job(granted(1, 30))]
+            vec![
+                LogLine::Watch(line(stopped(20))),
+                LogLine::Job(granted(1, 30))
+            ]
         );
     }
 
     #[test]
     fn reading_the_newest_limit_of_each_kind_gives_the_newest_limit_of_the_whole() {
         let jobs = vec![granted(1, 50), granted(2, 40), queued(1, 30), queued(2, 10)];
-        let watch = vec![stopped(45), started(35), started(20), started(5)];
+        let watch = vec![
+            line(stopped(45)),
+            line(started(35)),
+            line(started(20)),
+            line(started(5)),
+        ];
         let whole = Log::merge(jobs.clone(), watch.clone(), limit(3));
         let cut = Log::merge(
             jobs.into_iter().take(3).collect(),
@@ -339,7 +383,7 @@ mod tests {
 
     #[test]
     fn a_limit_larger_than_the_record_keeps_it_all() {
-        let lines = Log::merge(vec![queued(1, 10)], vec![started(5)], limit(50));
+        let lines = Log::merge(vec![queued(1, 10)], vec![line(started(5))], limit(50));
         assert_eq!(lines.len(), 2);
     }
 
@@ -396,6 +440,15 @@ mod tests {
         for kind in WatchKind::ALL {
             assert_eq!(LogKind::parse(kind.name()).unwrap().name(), kind.name());
         }
+    }
+
+    #[test]
+    fn a_log_kind_of_the_daemon_is_a_watch_kind_and_one_of_a_job_is_not() {
+        assert_eq!(
+            LogKind::parse("worktree_removed").unwrap().watch(),
+            Some(WatchKind::WorktreeRemoved)
+        );
+        assert_eq!(LogKind::parse("job_queued").unwrap().watch(), None);
     }
 
     #[test]

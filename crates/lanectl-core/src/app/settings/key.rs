@@ -391,6 +391,50 @@ pub fn health_schedule_step(index: usize, step: usize) -> String {
     )
 }
 
+/// The key of how far back an owner's use of a place makes it an addressee.
+pub const NOTIFY_LOOKBACK: &str = "notify.lookback";
+
+/// The key of how long the push loop sleeps between two rounds.
+pub const NOTIFY_EVERY: &str = "notify.every";
+
+/// The key of the list of push rules.
+pub const NOTIFY_PUSH: &str = "notify.push";
+
+/// A field of one entry of `notify.push`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PushField {
+    /// The rule's name.
+    Name,
+    /// The kinds of event it runs for.
+    Kinds,
+    /// The command it runs.
+    Argv,
+    /// How long the command may run.
+    Timeout,
+}
+
+impl PushField {
+    /// The field's name in the settings file.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Name => "name",
+            Self::Kinds => "kinds",
+            Self::Argv => "argv",
+            Self::Timeout => "timeout",
+        }
+    }
+}
+
+/// The key of one entry of `notify.push`, by its position.
+pub fn notify_push(index: usize) -> String {
+    format!("{NOTIFY_PUSH}[{index}]")
+}
+
+/// The key of one field of one entry of `notify.push`.
+pub fn notify_push_field(index: usize, field: PushField) -> String {
+    format!("{}.{}", notify_push(index), field.name())
+}
+
 /// A field of the rule of one resource, under `health.<disk|memory|swap>` or
 /// `health.processes.<name>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

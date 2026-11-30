@@ -4,11 +4,12 @@
 //! what only the `lanectl` command needs.
 //!
 //! ```text
-//!   argv ──try_parse──> Cli ──commands::execute──> Result<CliOutcome, CliError>
+//!   argv ──try_parse──> Cli ──commands::execute──> Result<(CliOutcome, Trailer), CliError>
 //!    │                                                   │
 //!    │ usage error / --help                              ├─ output::emit ──> stdout (result), stderr (why)
-//!    └──────────────────────────────────────────────────>├─ error::report ─> stderr (a failure, with its causes)
-//!                                                        └─ exit::exit_code ─> the process's exit code
+//!    └──────────────────────────────────────────────────>├─ trailer::Trailer::line ─> stderr, one line, after the result
+//!                                                        ├─ error::report ─> stderr (a failure, with its causes)
+//!                                                        └─ exit::exit_code ─> the process's exit code (of the outcome alone)
 //!
 //!   args     the clap definition: the one description of the commands
 //!   commands settings layers, `assemble`, one use case, shutdown (`daemon` also takes the instance lock)
@@ -19,6 +20,7 @@
 //!   output   writes both
 //!   error    CliError and its report
 //!   until    the time of `keep --until`, as RFC 3339
+//!   trailer  the last line about the unread notes of the owner a command named
 //! ```
 //!
 //! # Invariants
@@ -55,6 +57,7 @@ mod explain;
 mod notices;
 mod output;
 mod text;
+mod trailer;
 mod until;
 
 #[cfg(test)]
@@ -74,11 +77,13 @@ mod health_terms_tests;
 #[cfg(test)]
 mod health_tests;
 #[cfg(test)]
+mod notify_tests;
+#[cfg(test)]
 mod service_tests;
 #[cfg(test)]
 mod testkit;
 
-use std::io;
+use std::io::{self, Write as _};
 use std::time::Duration;
 
 use clap::Parser as _;
@@ -88,6 +93,7 @@ use self::args::{Cli, Command};
 use self::error::CliError;
 use self::exit::{CliOutcome, exit_code};
 use self::output::{Format, emit};
+use self::trailer::Trailer;
 
 /// How long the `daemon` command waits for the threads of the blocking pool
 /// when it ends, before it leaves them. The plain end of a runtime waits for
@@ -100,6 +106,12 @@ const DAEMON_SHUTDOWN_WAIT: Duration = Duration::from_secs(1);
 pub fn main_code() -> u8 {
     init_logging();
     let (format, result) = start();
+    // The trailer is kept apart from the outcome from here on: the exit code and
+    // the output are made from the outcome, and the trailer is written last.
+    let (result, trailer) = match result {
+        Ok((outcome, trailer)) => (Ok(outcome), trailer),
+        Err(error) => (Err(error), Trailer::Nothing),
+    };
     let result = result.and_then(|outcome| {
         let (mut stdout, mut stderr) = (io::stdout().lock(), io::stderr().lock());
         emit(format, &outcome, &mut stdout, &mut stderr)
@@ -107,22 +119,32 @@ pub fn main_code() -> u8 {
             .map_err(CliError::Output)
     });
     let code = exit_code(&result);
-    if let Err(error) = result {
-        eprintln!("{}", error::report(error));
+    match result {
+        Ok(_) => {
+            if let Some(line) = trailer.line() {
+                // A line that cannot be written to stderr cannot be reported
+                // there either, and it changes no result.
+                let _ = writeln!(io::stderr(), "{line}");
+            }
+        }
+        Err(error) => eprintln!("{}", error::report(error)),
     }
     code
 }
 
 /// Parses the arguments and runs the command they ask for.
-fn start() -> (Format, Result<CliOutcome, CliError>) {
+fn start() -> (Format, Result<(CliOutcome, Trailer), CliError>) {
     match Cli::try_parse() {
         Ok(cli) => (Format::from_flag(cli.json), run_blocking(cli)),
         Err(error) if error.use_stderr() => (Format::Text, Err(CliError::Usage(error))),
-        Err(help) => (Format::Text, Ok(CliOutcome::Help(help.to_string()))),
+        Err(help) => (
+            Format::Text,
+            Ok((CliOutcome::Help(help.to_string()), Trailer::Nothing)),
+        ),
     }
 }
 
-fn run_blocking(cli: Cli) -> Result<CliOutcome, CliError> {
+fn run_blocking(cli: Cli) -> Result<(CliOutcome, Trailer), CliError> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

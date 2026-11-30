@@ -78,6 +78,7 @@ use lanectl::domain::health::{
     Bytes, Doing, GaugeView, Level, Limit, ProbeView, ReactionTerms, ReactionWhat, Schedule,
     SkipKind, Subject, When,
 };
+use lanectl::domain::inbox::PushRule;
 use lanectl::domain::job::{JobState, SpawnFailure, Work, WorkKind};
 use lanectl::domain::lane::LaneKind;
 use lanectl::domain::lease::{ActiveLease, LeaseExpiry};
@@ -127,6 +128,8 @@ pub fn stdout_text(outcome: &CliOutcome) -> String {
         CliOutcome::Status(report) => status_text(report),
         CliOutcome::History(report) => history::history_text(report),
         CliOutcome::Log(report) => history::log_text(report),
+        CliOutcome::NoSuchWatchEvent(_) => String::new(),
+        CliOutcome::Inbox(report) => history::inbox_text(report),
         CliOutcome::Wait { report, .. } => wait_text(report),
         CliOutcome::Daemon(_) => String::new(),
         CliOutcome::Clean(report) | CliOutcome::CleanCancelled { report, .. } => clean_text(report),
@@ -1105,6 +1108,10 @@ fn value_text(value: &ConfigValue) -> String {
             let shown: Vec<String> = schedules.iter().map(schedule_setting_text).collect();
             format!("[{}]", shown.join(", "))
         }
+        ConfigValue::Pushes(rules) => {
+            let shown: Vec<String> = rules.iter().map(push_setting_text).collect();
+            format!("[{}]", shown.join(", "))
+        }
         ConfigValue::CleanMode(mode) => mode.name().to_owned(),
         ConfigValue::OutputClock(clock) => clock.name().to_owned(),
         ConfigValue::Artifacts(rules) => {
@@ -1242,6 +1249,24 @@ fn schedule_setting_text(schedule: &Schedule) -> String {
         seconds(schedule.every()),
         seconds(schedule.timeout()),
         run.join(", ")
+    )
+}
+
+/// One push rule as the settings file writes it.
+fn push_setting_text(rule: &PushRule) -> String {
+    let kinds: Vec<String> = rule
+        .kinds()
+        .iter()
+        .map(|kind| format!("{:?}", kind.log_kind().name()))
+        .collect();
+    let mut argv = vec![format!("{:?}", rule.argv().program())];
+    argv.extend(rule.argv().args().iter().map(|arg| format!("{arg:?}")));
+    format!(
+        "{{ name = {:?}, kinds = [{}], argv = [{}], timeout = {} }}",
+        rule.name().as_str(),
+        kinds.join(", "),
+        argv.join(", "),
+        rule.timeout().as_micros() as f64 / 1_000_000.0
     )
 }
 

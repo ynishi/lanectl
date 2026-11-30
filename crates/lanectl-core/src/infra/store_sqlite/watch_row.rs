@@ -29,6 +29,7 @@
 //! | `workspace_kept` | the place, who asked (`by`) and when it ends (`until`, empty when it does not) |
 //! | `workspace_unkept` | the place and whose declaration was taken back (`by`) |
 //! | `worktree_removed` | the project, the path git showed and the branch it had (left out when none) |
+//! | `push_failed` | the `seq` of the event the command was run for, the rule's name, and why: `not_started` with its `failure`, `failed` or `timed_out` with the `end` (`exited` with its code, or `signaled`), or `end_unknown` |
 //!
 //! Whose order a reaction event answers is one of two fields, never both and
 //! never neither: `resource` for a watched resource (as it always was), or
@@ -74,7 +75,7 @@ use crate::domain::health::{
 use crate::domain::ids::{SweepName, WorkspaceKey};
 use crate::domain::job::{ChildExit, RunOutcome, SpawnFailure};
 use crate::domain::queue::InUse;
-use crate::domain::watch::WatchEvent;
+use crate::domain::watch::{PushFailure, WatchEvent};
 
 /// What a `stray_seen` row says: which process, and the recipe it matched.
 #[derive(Debug, Serialize, Deserialize)]
@@ -413,6 +414,93 @@ struct WorktreeRemovedDetail {
     path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     branch: Option<String>,
+}
+
+/// How a child that a push rule started ended, as a document.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum ExitDto {
+    Exited { code: i32 },
+    Signaled { signal: u8 },
+}
+
+impl ExitDto {
+    fn from_domain(exit: ChildExit) -> Self {
+        match exit {
+            ChildExit::Exited(code) => Self::Exited { code },
+            ChildExit::Signaled(signal) => Self::Signaled {
+                signal: signal.get(),
+            },
+        }
+    }
+
+    fn into_domain(self) -> Result<ChildExit, RowError> {
+        use crate::domain::job::TerminationSignal;
+        Ok(match self {
+            Self::Exited { code } => ChildExit::Exited(code),
+            Self::Signaled { signal } => {
+                ChildExit::Signaled(TerminationSignal::new(signal).map_err(|source| {
+                    RowError::Signal {
+                        column: "detail",
+                        source,
+                    }
+                })?)
+            }
+        })
+    }
+}
+
+/// Why a push did not deliver, as a document.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum PushWhyDto {
+    NotStarted { failure: SpawnFailureDto },
+    Failed { end: ExitDto },
+    TimedOut { end: ExitDto },
+    EndUnknown,
+}
+
+impl PushWhyDto {
+    fn from_domain(why: PushFailure) -> Self {
+        match why {
+            PushFailure::NotStarted(failure) => Self::NotStarted {
+                failure: match failure {
+                    SpawnFailure::NotFound => SpawnFailureDto::NotFound,
+                    SpawnFailure::NotExecutable => SpawnFailureDto::NotExecutable,
+                    SpawnFailure::Other => SpawnFailureDto::Other,
+                },
+            },
+            PushFailure::Failed(exit) => Self::Failed {
+                end: ExitDto::from_domain(exit),
+            },
+            PushFailure::TimedOut(exit) => Self::TimedOut {
+                end: ExitDto::from_domain(exit),
+            },
+            PushFailure::EndUnknown => Self::EndUnknown,
+        }
+    }
+
+    fn into_domain(self) -> Result<PushFailure, RowError> {
+        Ok(match self {
+            Self::NotStarted { failure } => PushFailure::NotStarted(match failure {
+                SpawnFailureDto::NotFound => SpawnFailure::NotFound,
+                SpawnFailureDto::NotExecutable => SpawnFailure::NotExecutable,
+                SpawnFailureDto::Other => SpawnFailure::Other,
+            }),
+            Self::Failed { end } => PushFailure::Failed(end.into_domain()?),
+            Self::TimedOut { end } => PushFailure::TimedOut(end.into_domain()?),
+            Self::EndUnknown => PushFailure::EndUnknown,
+        })
+    }
+}
+
+/// What a `push_failed` row says.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PushFailedDetail {
+    seq: i64,
+    rule: String,
+    why: PushWhyDto,
 }
 
 /// What a `reaction_skipped` row says.
@@ -1112,6 +1200,14 @@ impl WatchRow {
                 };
                 Some(to_json(&detail, "detail")?)
             }
+            WatchEvent::PushFailed { seq, rule, why, .. } => {
+                let detail = PushFailedDetail {
+                    seq: seq.get(),
+                    rule: rule.as_str().to_owned(),
+                    why: PushWhyDto::from_domain(*why),
+                };
+                Some(to_json(&detail, "detail")?)
+            }
             WatchEvent::ArtifactsPurged {
                 workspace,
                 removed,
@@ -1191,19 +1287,19 @@ pub(super) mod read {
     use super::super::codes::{RowError, Tag, from_json, name, timestamp};
     use super::{
         AbandonedDetail, AlertDetail, ClearedDetail, KeepDetail, KeptDetail, OriginDto, PlaceDto,
-        ProbeDetail, PurgedDetail, RanDetail, RecoveredDetail, SeenDetail, SkippedDetail,
-        StopDetail, StoppedDetail, SweepRanDetail, SweepSkippedDetail, TimedOutDetail,
-        ToolRanDetail, UnkeepDetail, WorktreeRemovedDetail,
+        ProbeDetail, PurgedDetail, PushFailedDetail, RanDetail, RecoveredDetail, SeenDetail,
+        SkippedDetail, StopDetail, StoppedDetail, SweepRanDetail, SweepSkippedDetail,
+        TimedOutDetail, ToolRanDetail, UnkeepDetail, WorktreeRemovedDetail,
     };
     use crate::domain::cleanup::{ArtifactDir, KeepPath, PlaceDir, Removed, ToolProgram};
     use crate::domain::guard::{SightingEnd, StopKind};
     use crate::domain::health::{
         Alarm, Bytes, GaugeId, InvalidAlarmFields, InvalidOwnerFields, ReactionOwner, ReactionWhat,
     };
-    use crate::domain::ids::{OwnerName, RecipeName, SweepName, WorkspaceKey};
+    use crate::domain::ids::{OwnerName, PushName, RecipeName, SweepName, WorkspaceKey};
     use crate::domain::job::CommandLine;
     use crate::domain::owner::ProcessIdentity;
-    use crate::domain::watch::{WatchEvent, WatchKind};
+    use crate::domain::watch::{Seq, WatchEvent, WatchKind};
     use crate::domain::worktree::{BranchName, ProjectName};
 
     /// A stored project name; a text that is not one is a row that does not
@@ -1447,6 +1543,15 @@ pub(super) mod read {
                             })
                         })
                         .transpose()?,
+                })
+            }
+            WatchKind::PushFailed => {
+                let failed: PushFailedDetail = from_json(document()?, "detail")?;
+                Ok(WatchEvent::PushFailed {
+                    at: when,
+                    seq: Seq::new(failed.seq),
+                    rule: name(failed.rule, "detail", PushName::new)?,
+                    why: failed.why.into_domain()?,
                 })
             }
             WatchKind::ArtifactsPurged => {

@@ -10,7 +10,13 @@
 //!   log      11-29 07:03:40  job    <job id>  job_queued
 //!            11-29 07:03:40  job    <job id>  job_waiting  no_free_slot ahead=0
 //!            11-29 07:04:02  watch            stray_seen   cargo pid 4411, in /opt/u/ws
+//!   inbox    11-29 07:05:10Z  worktree_removed  webapp: /abs/path/trees/a (branch wt-a)
+//!            no notes for agent-a                                   (when there is none)
 //! ```
+//!
+//! A line of `inbox` is made of the parts of a line of `log`: the time of the
+//! event, its kind, and [`watch_event_detail`], the one function that words an
+//! event of the daemon.
 //!
 //! A guard event says where its process was found, in the words of
 //! [`place_text`](super::place_text): the workspace, or the directory outside
@@ -32,7 +38,7 @@
 
 use std::fmt::Write as _;
 
-use lanectl::app::{HistoryReport, HistoryRow, LogReport, signal_name};
+use lanectl::app::{HistoryReport, HistoryRow, InboxReport, LogReport, signal_name};
 use lanectl::domain::event::Event;
 use lanectl::domain::health::SkipReason;
 use lanectl::domain::history::LogLine;
@@ -41,7 +47,7 @@ use lanectl::domain::job::{
 };
 use lanectl::domain::lease::LeaseExpiry;
 use lanectl::domain::time::Timestamp;
-use lanectl::domain::watch::WatchEvent;
+use lanectl::domain::watch::{PushFailure, WatchEvent};
 use lanectl::domain::watched::Watched;
 
 use super::{origin_text, place_text, utc};
@@ -235,13 +241,47 @@ fn log_cells(line: &LogLine) -> [String; 4] {
             event.kind().to_owned(),
             job_event_detail(event),
         ],
-        LogLine::Watch(event) => [
-            short_utc(event.at()),
+        LogLine::Watch(line) => [
+            short_utc(line.event.at()),
             "watch".to_owned(),
-            event.kind().name().to_owned(),
-            watch_event_detail(event),
+            line.event.kind().name().to_owned(),
+            watch_event_detail(&line.event),
         ],
     }
+}
+
+/// The text of `inbox`: one line for each note, oldest first, made of the same
+/// parts as a line of `log` (the time of the event, its kind and what it says;
+/// `watch_event_detail` is the one place that words it), or that there is none.
+pub fn inbox_text(report: &InboxReport) -> String {
+    if report.letters.is_empty() {
+        return format!("no notes for {}\n", report.owner);
+    }
+    let lines: Vec<[String; 3]> = report
+        .letters
+        .iter()
+        .map(|letter| {
+            let event = &letter.about.1;
+            [
+                short_utc(event.at()),
+                event.kind().name().to_owned(),
+                watch_event_detail(event),
+            ]
+        })
+        .collect();
+    let mut widths = [0; 2];
+    for line in &lines {
+        for (width, cell) in widths.iter_mut().zip(line) {
+            *width = (*width).max(cell.chars().count());
+        }
+    }
+    let mut text = String::new();
+    for [at, kind, detail] in &lines {
+        let [w_at, w_kind] = widths;
+        let line = format!("{at:<w_at$}  {kind:<w_kind$}  {detail}");
+        let _ = writeln!(text, "{}", line.trim_end());
+    }
+    text
 }
 
 /// What an event of a job says beyond its kind and its time.
@@ -394,6 +434,23 @@ pub fn watch_event_detail(event: &WatchEvent) -> String {
             Some(branch) => format!("{project}: {path} (branch {branch})"),
             None => format!("{project}: {path}"),
         },
+        WatchEvent::PushFailed { seq, rule, why, .. } => {
+            format!("{rule}: event {seq}, {}", push_failure_text(*why))
+        }
+    }
+}
+
+/// Why a push did not deliver, in a few words.
+fn push_failure_text(why: PushFailure) -> String {
+    let exit_text = |exit: ChildExit| match exit {
+        ChildExit::Exited(code) => format!("exit {code}"),
+        ChildExit::Signaled(signal) => format!("signal {}", signal.get()),
+    };
+    match why {
+        PushFailure::NotStarted(_) => "not started".to_owned(),
+        PushFailure::Failed(exit) => exit_text(exit),
+        PushFailure::TimedOut(exit) => format!("timed out, {}", exit_text(exit)),
+        PushFailure::EndUnknown => "end unknown".to_owned(),
     }
 }
 
@@ -503,9 +560,12 @@ mod tests {
                         ahead: 0,
                     },
                 }),
-                LogLine::Watch(WatchEvent::DaemonStarted {
-                    at: testkit::at(12),
-                }),
+                LogLine::Watch(lanectl::domain::history::WatchLine::new(
+                    lanectl::domain::watch::Seq::new(3),
+                    WatchEvent::DaemonStarted {
+                        at: testkit::at(12),
+                    },
+                )),
             ],
         };
 
@@ -539,6 +599,90 @@ mod tests {
             .map(|(line, kind)| line.find(kind).unwrap())
             .collect();
         assert!(columns.windows(2).all(|pair| pair[0] == pair[1]), "{text}");
+    }
+
+    fn note(id: i64, seq: i64, path: &str, branch: Option<&str>) -> lanectl::domain::inbox::Letter {
+        use lanectl::domain::ids::OwnerName;
+        use lanectl::domain::inbox::{Letter, LetterId, Read};
+        use lanectl::domain::watch::Seq;
+        use lanectl::domain::worktree::{BranchName, ProjectName};
+        Letter {
+            id: LetterId::new(id),
+            to: OwnerName::new("agent-a").unwrap(),
+            about: (
+                Seq::new(seq),
+                WatchEvent::WorktreeRemoved {
+                    at: testkit::at(5),
+                    project: ProjectName::new("webapp").unwrap(),
+                    path: path.to_owned(),
+                    branch: branch.map(|branch| BranchName::new(branch).unwrap()),
+                },
+            ),
+            at: testkit::at(6),
+            read: Read::Unread,
+        }
+    }
+
+    #[test]
+    fn an_inbox_has_a_line_for_each_note_made_of_the_parts_of_a_line_of_log() {
+        let report = InboxReport {
+            owner: lanectl::domain::ids::OwnerQuery::new("agent-a").unwrap(),
+            letters: vec![
+                note(1, 3, "/abs/path/trees/a", Some("wt-a")),
+                note(2, 4, "/abs/path/trees/b", None),
+            ],
+        };
+
+        let text = inbox_text(&report);
+
+        assert_eq!(
+            text,
+            "01-01 00:00:05Z  worktree_removed  webapp: /abs/path/trees/a (branch wt-a)\n\
+             01-01 00:00:05Z  worktree_removed  webapp: /abs/path/trees/b\n"
+        );
+        // The words after the kind are what `log` says of the event.
+        let event = &report.letters[0].about.1;
+        assert!(text.contains(&watch_event_detail(event)));
+    }
+
+    #[test]
+    fn an_inbox_with_no_note_says_so_with_the_owner() {
+        let report = InboxReport {
+            owner: lanectl::domain::ids::OwnerQuery::new("agent-a").unwrap(),
+            letters: Vec::new(),
+        };
+        assert_eq!(inbox_text(&report), "no notes for agent-a\n");
+    }
+
+    #[test]
+    fn a_push_that_failed_says_the_rule_the_event_and_why() {
+        use lanectl::domain::ids::PushName;
+        use lanectl::domain::job::{ChildExit, SpawnFailure};
+        use lanectl::domain::watch::Seq;
+        let said = |why| {
+            watch_event_detail(&WatchEvent::PushFailed {
+                at: testkit::at(1),
+                seq: Seq::new(7),
+                rule: PushName::new("tell-agents").unwrap(),
+                why,
+            })
+        };
+        assert_eq!(
+            said(PushFailure::Failed(ChildExit::Exited(3))),
+            "tell-agents: event 7, exit 3"
+        );
+        assert_eq!(
+            said(PushFailure::TimedOut(ChildExit::Exited(0))),
+            "tell-agents: event 7, timed out, exit 0"
+        );
+        assert_eq!(
+            said(PushFailure::NotStarted(SpawnFailure::NotFound)),
+            "tell-agents: event 7, not started"
+        );
+        assert_eq!(
+            said(PushFailure::EndUnknown),
+            "tell-agents: event 7, end unknown"
+        );
     }
 
     #[test]

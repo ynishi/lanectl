@@ -38,7 +38,7 @@
 //!   dto.rs          to_json, and the reasons several results share
 //!   dto/results     run, acquire, release, heartbeat
 //!   dto/report      status, config show
-//!   dto/history     history, log, wait
+//!   dto/history     history, log, inbox, wait
 //!   dto/clean       clean, and the holds of status
 //!   dto/keep        keep, unkeep, and a keep wherever it is shown
 //!   dto/daemon      daemon, and the daemon's part of status
@@ -76,7 +76,7 @@ use serde::Serialize;
 
 use self::clean::CleanDto;
 use self::daemon::DaemonDto;
-use self::history::{HistoryDto, LogDto, WaitDto};
+use self::history::{HistoryDto, InboxDto, LogDto, NoSuchEventDto, WaitDto};
 use self::keep::{KeptDto, UnkeptDto};
 use self::report::{ConfigDto, DaemonConfigDto, StatusDto};
 use self::results::{AcquireDto, HeartbeatDto, ReleaseDto, RunDto};
@@ -100,6 +100,8 @@ pub fn to_json(outcome: &CliOutcome) -> Result<Option<String>, serde_json::Error
         CliOutcome::Status(report) => serde_json::to_string(&StatusDto::from(report)),
         CliOutcome::History(report) => serde_json::to_string(&HistoryDto::from(report)),
         CliOutcome::Log(report) => serde_json::to_string(&LogDto::from(report)),
+        CliOutcome::NoSuchWatchEvent(seq) => serde_json::to_string(&NoSuchEventDto::from(*seq)),
+        CliOutcome::Inbox(report) => serde_json::to_string(&InboxDto::from(report)),
         CliOutcome::Wait { report, .. } => serde_json::to_string(&WaitDto::from(report)),
         CliOutcome::Daemon(outcome) => serde_json::to_string(&DaemonDto::from(outcome)),
         CliOutcome::Clean(report) | CliOutcome::CleanCancelled { report, .. } => {

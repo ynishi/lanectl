@@ -14,6 +14,9 @@
 //!              | 1 no record of what was named | 2 nothing to watch: the last job had ended
 //!              already (its line is printed, stderr says so) | 124 wait timeout
 //!              | 128+n a signal n stopped it
+//!   log --watch-seq   1 no event of the daemon is at that place (stderr says so), the code `wait --job` has for
+//!                     a job that is not there; 0 otherwise
+//!   inbox      0 it listed (also when there is no note)
 //!   status, history, log, config show, --help, --version    0
 //!   clean      0 it ran, whatever it removed or kept (also nothing, and also a tool that failed)
 //!              | 128+n a signal n cancelled it: it closed by itself first (see `lanectl::app::CleanCancel`)
@@ -75,13 +78,13 @@ use lanectl::app::{
     AcquireReport, DaemonEnd, RunReport, StatusReport, Unreadable, WaitEnd, signal_number,
 };
 use lanectl::app::{
-    CleanReport, ConfigLine, HistoryReport, InstallReport, LogReport, UninstallReport,
+    CleanReport, ConfigLine, HistoryReport, InboxReport, InstallReport, LogReport, UninstallReport,
     UnkeepReport, WatchReport, WorktreeReport,
 };
 use lanectl::domain::cleanup::Declaration;
 use lanectl::domain::job::{ChildExit, Signal, SpawnFailure};
 use lanectl::domain::queue::{HeartbeatDecision, ReleaseDecision};
-use lanectl::domain::watch::Withheld;
+use lanectl::domain::watch::{Seq, Withheld};
 use lanectl::domain::watched::Watched;
 
 use super::error::CliError;
@@ -140,6 +143,10 @@ pub enum CliOutcome {
     History(HistoryReport),
     /// The events `log` listed.
     Log(LogReport),
+    /// `log --watch-seq` found no event of the daemon at that place.
+    NoSuchWatchEvent(Seq),
+    /// The notes `inbox` listed.
+    Inbox(InboxReport),
     /// How `wait` ended, and what it followed.
     Wait {
         /// What was named.
@@ -209,6 +216,7 @@ pub fn exit_code(result: &Result<CliOutcome, CliError>) -> u8 {
         Ok(CliOutcome::Release(decision)) => release_code(decision),
         Ok(CliOutcome::Heartbeat(decision)) => heartbeat_code(decision),
         Ok(CliOutcome::Wait { report, .. }) => watch_code(report),
+        Ok(CliOutcome::NoSuchWatchEvent(_)) => EXIT_REFUSED,
         Ok(CliOutcome::CleanCancelled { signal, .. }) => {
             EXIT_SIGNAL_BASE.saturating_add(signal_number(*signal))
         }
@@ -220,6 +228,7 @@ pub fn exit_code(result: &Result<CliOutcome, CliError>) -> u8 {
             | CliOutcome::Status(_)
             | CliOutcome::History(_)
             | CliOutcome::Log(_)
+            | CliOutcome::Inbox(_)
             | CliOutcome::Daemon(_)
             | CliOutcome::Clean(_)
             | CliOutcome::Worktrees(_)
@@ -486,6 +495,24 @@ mod tests {
             };
             assert_eq!(exit_code(&Ok(CliOutcome::Unkeep(report))), 0);
         }
+    }
+
+    #[test]
+    fn a_place_with_no_event_is_the_code_wait_has_for_a_job_that_is_not_there_and_an_inbox_is_0() {
+        use lanectl::app::InboxReport;
+        use lanectl::domain::watch::Seq;
+        let none = exit_code(&Ok(CliOutcome::NoSuchWatchEvent(Seq::new(7))));
+        let unknown = exit_code(&Ok(CliOutcome::Wait {
+            watched: Watched::Owner(lanectl::domain::ids::OwnerQuery::new("beta").unwrap()),
+            report: WatchReport::Unknown,
+        }));
+        assert_eq!(none, unknown);
+        assert_eq!(none, 1);
+        let inbox = CliOutcome::Inbox(InboxReport {
+            owner: lanectl::domain::ids::OwnerQuery::new("beta").unwrap(),
+            letters: Vec::new(),
+        });
+        assert_eq!(exit_code(&Ok(inbox)), 0);
     }
 
     #[test]

@@ -47,6 +47,7 @@ use crate::domain::cleanup::{
     SweepSkip, SweepStep, WorkBudget,
 };
 use crate::domain::ids::WorkspaceKey;
+use crate::domain::inbox::Recorded;
 use crate::domain::owner::ProcessIdentity;
 use crate::domain::queue::{AllHold, Cleaning};
 use crate::domain::time::Timestamp;
@@ -163,6 +164,7 @@ where
         let release = if run.mode.removes() { held } else { Vec::new() };
         let events = sweep_event(self.ports.clock.now(), swept)
             .into_iter()
+            .map(Recorded::nobody)
             .collect();
         self.release_and_record(release, events, &swept.name).await;
     }

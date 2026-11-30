@@ -172,7 +172,11 @@ async fn the_new_reasons_of_a_skipped_reaction_read_back_as_written() {
     let to_write = events.clone();
     store
         .handle
-        .write(move |tx| to_write.iter().try_for_each(|e| tx.append_watch_event(e)))
+        .write(move |tx| {
+            to_write
+                .iter()
+                .try_for_each(|e| tx.append_watch_event(e).map(drop))
+        })
         .await
         .unwrap();
     let conn = raw(&store.db());

@@ -9,10 +9,10 @@ use lanectl::app::settings::ConfigValue;
 use lanectl::domain::guard::{
     NoPlace, Origin, Place, SightingEnd, StopKind, StopScope, Whereabouts,
 };
-use lanectl::domain::history::LogLine;
+use lanectl::domain::history::{LogLine, WatchLine};
 use lanectl::domain::ids::RecipeName;
 use lanectl::domain::owner::ProcessIdentity;
-use lanectl::domain::watch::WatchEvent;
+use lanectl::domain::watch::{Seq, WatchEvent};
 use serde_json::json;
 
 use super::dto::to_json;
@@ -209,7 +209,11 @@ fn every_guard_event_of_a_process_below_a_stray_says_below_pid_n_as_status_does(
 #[test]
 fn the_json_of_log_has_origin_and_root_pid_for_a_process_below_a_stray_only() {
     let report = |origin| LogReport {
-        lines: events_of(origin).into_iter().map(LogLine::Watch).collect(),
+        lines: events_of(origin)
+            .into_iter()
+            .zip(1..)
+            .map(|(event, seq)| LogLine::Watch(WatchLine::new(Seq::new(seq), event)))
+            .collect(),
     };
 
     let below = json_of(&CliOutcome::Log(report(below_123())));
@@ -224,9 +228,10 @@ fn the_json_of_log_has_origin_and_root_pid_for_a_process_below_a_stray_only() {
         assert_eq!(line.get("root_pid"), None, "{line}");
     }
     let daemon = json_of(&CliOutcome::Log(LogReport {
-        lines: vec![LogLine::Watch(WatchEvent::DaemonStarted {
-            at: testkit::at(1),
-        })],
+        lines: vec![LogLine::Watch(WatchLine::new(
+            Seq::new(1),
+            WatchEvent::DaemonStarted { at: testkit::at(1) },
+        ))],
     }));
     assert_eq!(daemon["lines"][0].get("origin"), None);
 }

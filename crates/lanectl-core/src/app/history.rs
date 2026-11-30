@@ -10,7 +10,10 @@
 //!
 //!   log     ─ back ──(Clock)──> since
 //!           ─ one read:  job_events_since / watch_events_since (the newest `limit` of each)
+//!                        addressees_of (the owners whose inbox holds a note about each event of the daemon)
 //!           ─ Log::merge ──> the newest `limit` of both, oldest first ──> LogReport
+//!
+//!   log_watch_event(seq) ─ one read: watch_event(seq) (no window, no limit) + addressees_of ──> Option<WatchLine>
 //! ```
 //!
 //! # Invariants
@@ -35,11 +38,31 @@ use std::path::{Path, PathBuf};
 
 use super::context::App;
 use super::error::{HistoryError, LogError};
-use super::ports::{Clock, ProcessTable, Store, WorkspaceInspector};
-use crate::domain::history::{JobFilter, Log, LogFilter, LogLine, RecordLimit};
+use super::ports::{Clock, ProcessTable, Store, StoreError, StoreTx, WorkspaceInspector};
+use crate::domain::history::{JobFilter, Log, LogFilter, LogLine, RecordLimit, WatchLine};
 use crate::domain::ids::{OwnerQuery, WorkspaceKey};
 use crate::domain::job::{Job, JobCourse};
 use crate::domain::time::{Span, Timestamp};
+use crate::domain::watch::{Seq, WatchEvent};
+
+/// The events of the daemon as the log lists them: each with its place and the
+/// owners whose inbox holds a note about it, read in the transaction that read
+/// the events.
+fn watch_lines(
+    tx: &dyn StoreTx,
+    events: Vec<(Seq, WatchEvent)>,
+) -> Result<Vec<WatchLine>, StoreError> {
+    let seqs: Vec<Seq> = events.iter().map(|(seq, _)| *seq).collect();
+    let mut to = tx.addressees_of(&seqs)?;
+    Ok(events
+        .into_iter()
+        .map(|(seq, event)| WatchLine {
+            to: to.remove(&seq).unwrap_or_default(),
+            seq,
+            event,
+        })
+        .collect())
+}
 
 /// What `history` is asked for.
 #[derive(Debug, Clone)]
@@ -157,15 +180,35 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W: WorkspaceInspector, H, L, 
             .ports
             .store
             .read(move |tx| {
-                Ok((
-                    tx.job_events_since(since, &filter, limit)?,
-                    tx.watch_events_since(since, &filter, limit)?,
-                ))
+                let jobs = tx.job_events_since(since, &filter, limit)?;
+                let watch = tx.watch_events_since(since, &filter, limit)?;
+                Ok((jobs, watch_lines(tx, watch)?))
             })
             .await?;
         Ok(LogReport {
             lines: Log::merge(job_events, watch_events, limit),
         })
+    }
+
+    /// The one event of the daemon at `seq`, whatever its time: it is not cut
+    /// by a window or a limit. `None` when the record has no event there.
+    /// Writes nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`LogError`] when the store fails.
+    pub async fn log_watch_event(&self, seq: Seq) -> Result<Option<WatchLine>, LogError> {
+        let line = self
+            .ports
+            .store
+            .read(move |tx| {
+                let Some(found) = tx.watch_event(seq)? else {
+                    return Ok(None);
+                };
+                Ok(watch_lines(tx, vec![found])?.pop())
+            })
+            .await?;
+        Ok(line)
     }
 
     /// The key a workspace is known by.

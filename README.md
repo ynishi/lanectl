@@ -124,6 +124,53 @@ waiting job or a hold, or when any of that could not be read. It is removed with
 ignores go with the worktree and the branch stays. `lanectl worktrees --dry-run`
 says what would be removed and why each other worktree is kept.
 
+### Tell agents that their worktree was removed
+
+An agent that worked in a worktree that is then removed does not notice by
+itself. Name the agent with `--owner` on its commands (`run --owner agent-a`,
+`acquire --owner agent-a`), the same name every time, and lanectl writes a note
+for it when a worktree it had a job in is removed:
+
+```sh
+lanectl run --owner agent-a -- cargo test --workspace
+# ... later, `lanectl worktrees` removes the worktree ...
+lanectl run --owner agent-a -- cargo test --workspace
+# lanectl: 1 unread note for agent-a; read them with: lanectl inbox --owner agent-a
+lanectl inbox --owner agent-a
+# 11-30 01:02:03Z  worktree_removed  webapp: /abs/path/trees/a (branch wt-a)
+```
+
+The line on stderr ends every command that names its owner (`run`, `acquire`,
+`wait --owner`, `keep`, `unkeep`) and changes neither its output nor its exit
+code. `inbox` marks the notes read (`--peek` does not, `--all` lists the read ones
+too). An owner is told when its last job in the removed worktree is no longer
+ago than `notify.lookback` (7 days); the name lanectl gives a `run` that names no
+owner is never told.
+
+The daemon can also run a command of yours for each event, to tell an agent by
+other means. The command reads the event from lanectl, through the program the
+daemon was started as, so it does not depend on the `PATH` the daemon has
+(`LANECTL_PUSH_EXE` is not given when the daemon could not name its own program
+file by an absolute path):
+
+```toml
+[[notify.push]]
+name = "tell-agents"
+kinds = ["worktree_removed"]
+argv = ["/abs/path/to/notify-agent"]
+timeout = 30
+```
+
+```sh
+#!/bin/sh
+# /abs/path/to/notify-agent: keep one line of JSON for each event; `to` lists the
+# owners that have a note about it
+"$LANECTL_PUSH_EXE" log --watch-seq "$LANECTL_PUSH_SEQ" --json >> /abs/path/to/pushed.jsonl
+```
+
+A command that fails or runs out of time is recorded (`lanectl log --kind
+push_failed`) and not run again for that event.
+
 ### Run it always
 
 `lanectl daemon` frees the slots of holders that died, records builds that run

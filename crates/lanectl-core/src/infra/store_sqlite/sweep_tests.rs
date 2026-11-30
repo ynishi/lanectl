@@ -87,7 +87,7 @@ async fn how_a_sweep_ended_and_why_it_did_not_run_read_back_as_written() {
         .write(move |tx| {
             to_write
                 .iter()
-                .try_for_each(|event| tx.append_watch_event(event))
+                .try_for_each(|event| tx.append_watch_event(event).map(drop))
         })
         .await
         .unwrap();

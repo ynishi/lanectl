@@ -47,10 +47,14 @@ pub fn stderr_text(outcome: &CliOutcome) -> String {
             "removing worktrees stopped: received {}; the worktree being removed was finished, and every hold was released",
             signal_name(*signal)
         )),
+        CliOutcome::NoSuchWatchEvent(seq) => {
+            Some(format!("no event of the daemon is recorded at seq {seq}"))
+        }
         CliOutcome::Help(_)
         | CliOutcome::Status(_)
         | CliOutcome::History(_)
         | CliOutcome::Log(_)
+        | CliOutcome::Inbox(_)
         | CliOutcome::Worktrees(_)
         | CliOutcome::Keep(_)
         | CliOutcome::Unkeep(_)
@@ -353,6 +357,21 @@ mod tests {
             text.contains("every slot is held (by agent-b); 1 ahead"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn a_place_with_no_event_is_said_on_stderr_and_an_inbox_says_nothing_there() {
+        use lanectl::app::InboxReport;
+        use lanectl::domain::watch::Seq;
+        assert_eq!(
+            stderr_text(&CliOutcome::NoSuchWatchEvent(Seq::new(7))),
+            "lanectl: no event of the daemon is recorded at seq 7\n"
+        );
+        let inbox = CliOutcome::Inbox(InboxReport {
+            owner: lanectl::domain::ids::OwnerQuery::new("agent-a").unwrap(),
+            letters: Vec::new(),
+        });
+        assert_eq!(stderr_text(&inbox), "");
     }
 
     fn wait_of(report: WatchReport) -> CliOutcome {

@@ -11,10 +11,10 @@ use lanectl::domain::health::{
     Alarm, BusyWhy, Conditioned, DiskReaction, DiskSlot, GaugeId, Level, ReactionOwner,
     ReactionTerms, ReactionWhat, SkipKind, SkipReason, When,
 };
-use lanectl::domain::history::LogLine;
+use lanectl::domain::history::{LogLine, WatchLine};
 use lanectl::domain::job::CommandLine;
 use lanectl::domain::time::{Span, Timestamp};
-use lanectl::domain::watch::WatchEvent;
+use lanectl::domain::watch::{Seq, WatchEvent};
 use serde_json::json;
 
 use super::dto::to_json;
@@ -120,11 +120,14 @@ fn the_json_lists_the_reactions_that_wait_and_leaves_the_list_out_when_none_does
 }
 
 fn skipped(reason: SkipReason) -> LogLine {
-    LogLine::Watch(WatchEvent::ReactionSkipped {
-        at: at(5),
-        owner: ReactionOwner::Gauge(disk_alarm()),
-        reason,
-    })
+    LogLine::Watch(WatchLine::new(
+        Seq::new(1),
+        WatchEvent::ReactionSkipped {
+            at: at(5),
+            owner: ReactionOwner::Gauge(disk_alarm()),
+            reason,
+        },
+    ))
 }
 
 #[test]

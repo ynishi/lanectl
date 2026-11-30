@@ -100,6 +100,9 @@
 //!           Reminder::due ──────────────> Option<Span>      (whether a wait that goes on says so)
 //!           Reaped::settle ─────────────> the jobs as the reap leaves them
 //!   history Log::merge ─────────────────> Vec<LogLine>      (the events of jobs and of the daemon as one list)
+//!   inbox   Addressees::of ─────────────> BTreeSet<OwnerName> (whom a note about an event of a group is written for)
+//!           PushRules::for_event ───────> the rules to run for an event of the daemon
+//!           WatchKind::push_standing ───> PushStanding      (whether a rule may name a kind)
 //!   watched Watched::begin ─────────────> Begun             (whether there is anything to follow)
 //!           WatchSet::step ─────────────> WatchStep         (whether what is followed has ended)
 //!   restore the way back from stored fields (crate-private)
@@ -116,6 +119,7 @@ pub mod guard;
 pub mod health;
 pub mod history;
 pub mod ids;
+pub mod inbox;
 pub mod job;
 pub mod lane;
 pub mod lease;

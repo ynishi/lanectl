@@ -7,7 +7,11 @@
 //!   job_events_since / watch_events_since ──SELECT ... ORDER BY at DESC, seq DESC LIMIT──> events, watch_events ──mapper──> event
 //!   put_job / put_lease ──mapper──> row ──INSERT OR REPLACE──>
 //!   append_event ──mapper──> row ──INSERT──> events
-//!   append_watch_event ──mapper──> row ──INSERT──> watch_events
+//!   watch_event / watch_events_after / newest_watch_seq ──SELECT ... WHERE seq ...──> watch_events (with their `seq`)
+//!   append_watch_event ──mapper──> row ──INSERT──> watch_events ──last_insert_rowid──> the Seq
+//!   owners_who_used ──SELECT owner_name, MAX(LAST_USE) ... GROUP BY owner_name──> jobs (LAST_USE is the one the workspace_uses reads)
+//!   put_letters / letters / mark_read / unread / addressees_of ──inbox_row──> inbox (a note has no words; its event is joined)
+//!   put_push_cursor / push_cursor ──> the one row of push_cursor (id 1)
 //!   put_daemon_beat / daemon_beat ──mapper──> the one row of daemon_beat (id 1)
 //!   put_daemon_run / daemon_run ──mapper──> the one row of daemon_run (id 1)
 //!   known_workspaces ──SELECT DISTINCT workspace──> jobs
@@ -33,7 +37,7 @@
 //! - No state tag of a sighting is typed here: every condition on it comes from
 //!   `sighting_row` (see its invariants).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::types::Value;
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Params};
@@ -43,6 +47,7 @@ use super::cleaning_row::{self, CleaningRow};
 use super::codes::{self, RowError};
 use super::event_row::{self, EventRow};
 use super::gauge_row::{self, GaugeRow, LevelRow};
+use super::inbox_row::{self, LetterRow};
 use super::job_row::{self, JobRow};
 use super::keep_row::{self, KeepRow};
 use super::lease_row::{self, LeaseRow};
@@ -53,19 +58,20 @@ use super::schedule_row::{self, ScheduleRow};
 use super::sighting_row::{self, SightingRow};
 use super::watch_row::{self, WatchRow};
 use crate::app::RunRecord;
-use crate::app::ports::{SourceError, StoreError, StoreTx};
+use crate::app::ports::{SourceError, StoreError, StoreTx, Which};
 use crate::domain::cleanup::{DeclaredKeep, WorkspaceUse};
 use crate::domain::event::Event;
 use crate::domain::guard::{LeaseLoad, Sighting, Standing};
 use crate::domain::health::{GaugeId, GaugeRecord, ReactionKey, ReactionRecord, ScheduleName};
 use crate::domain::history::{JobFilter, LogFilter, RecordLimit};
-use crate::domain::ids::{JobId, KeepId, LeaseId, OwnerQuery, WorkspaceKey};
+use crate::domain::ids::{JobId, KeepId, LeaseId, OwnerName, OwnerQuery, WorkspaceKey};
+use crate::domain::inbox::{Letter, LetterId, Used};
 use crate::domain::job::Job;
 use crate::domain::lease::Lease;
 use crate::domain::owner::ProcessIdentity;
 use crate::domain::queue::Cleaning;
 use crate::domain::time::Timestamp;
-use crate::domain::watch::{DaemonBeat, WatchEvent};
+use crate::domain::watch::{DaemonBeat, Seq, WatchEvent};
 
 /// `error` as the variant `kind`, unless SQLite reported the database busy.
 pub(super) fn classify(error: rusqlite::Error, kind: fn(SourceError) -> StoreError) -> StoreError {
@@ -75,6 +81,14 @@ pub(super) fn classify(error: rusqlite::Error, kind: fn(SourceError) -> StoreErr
         kind(Box::new(error))
     }
 }
+
+/// The newest time any column of one job records, as `Job::last_activity`
+/// reads it from the job's state: a time column a state does not own is NULL,
+/// so it counts as the time the job was queued, which every state has. The one
+/// spelling of the last use of a workspace: `workspace_uses` takes the largest
+/// of it over a workspace's jobs, `owners_who_used` over an owner's.
+const LAST_USE: &str = "MAX(queued_at, COALESCE(seen_at, queued_at), \
+     COALESCE(started_at, queued_at), COALESCE(ended_at, queued_at))";
 
 /// The order of the sightings that ended, last first.
 const NEWEST_CLEARED_FIRST: &str = "ORDER BY at DESC, began_at DESC, pid DESC, started_at DESC";
@@ -147,6 +161,35 @@ impl<'c> SqliteTx<'c> {
             .map_err(query)?;
         rows.into_iter()
             .map(|row| row.into_sighting().map_err(corrupt))
+            .collect()
+    }
+
+    /// Events of the daemon, read with their place: `sql` selects `seq`, `at`,
+    /// `kind` and `detail` of `watch_events`, in that order.
+    fn watch_rows(
+        &self,
+        sql: &str,
+        params: Vec<Value>,
+    ) -> Result<Vec<(Seq, WatchEvent)>, StoreError> {
+        let mut statement = self.conn.prepare(sql).map_err(query)?;
+        let rows = statement
+            .query_map(rusqlite::params_from_iter(params), |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            })
+            .map_err(query)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(query)?;
+        rows.into_iter()
+            .map(|(seq, at, kind, detail)| {
+                watch_row::read::event_with_detail(at, &kind, detail.as_deref())
+                    .map(|event| (Seq::new(seq), event))
+                    .map_err(corrupt)
+            })
             .collect()
     }
 
@@ -268,13 +311,13 @@ impl StoreTx for SqliteTx<'_> {
         since: Timestamp,
         filter: &LogFilter,
         limit: RecordLimit,
-    ) -> Result<Vec<WatchEvent>, StoreError> {
+    ) -> Result<Vec<(Seq, WatchEvent)>, StoreError> {
         if !filter.includes_watch() {
             return Ok(Vec::new());
         }
         let (kinds, values) = kind_condition(filter, 3);
         let sql = format!(
-            "SELECT at, kind, detail FROM watch_events WHERE at >= ?1 {kinds} \
+            "SELECT seq, at, kind, detail FROM watch_events WHERE at >= ?1 {kinds} \
              ORDER BY at DESC, seq DESC LIMIT ?2"
         );
         let mut params = vec![
@@ -282,23 +325,200 @@ impl StoreTx for SqliteTx<'_> {
             Value::Integer(row_limit(limit)),
         ];
         params.extend(values);
+        self.watch_rows(&sql, params)
+    }
+
+    fn watch_event(&self, seq: Seq) -> Result<Option<(Seq, WatchEvent)>, StoreError> {
+        let found = self.watch_rows(
+            "SELECT seq, at, kind, detail FROM watch_events WHERE seq = ?1",
+            vec![Value::Integer(seq.get())],
+        )?;
+        Ok(found.into_iter().next())
+    }
+
+    fn watch_events_after(
+        &self,
+        seq: Seq,
+        limit: usize,
+    ) -> Result<Vec<(Seq, WatchEvent)>, StoreError> {
+        self.watch_rows(
+            "SELECT seq, at, kind, detail FROM watch_events WHERE seq > ?1 \
+             ORDER BY seq LIMIT ?2",
+            vec![
+                Value::Integer(seq.get()),
+                Value::Integer(i64::try_from(limit).unwrap_or(i64::MAX)),
+            ],
+        )
+    }
+
+    fn newest_watch_seq(&self) -> Result<Seq, StoreError> {
+        let newest: Option<i64> = self
+            .conn
+            .query_row("SELECT MAX(seq) FROM watch_events", [], |row| row.get(0))
+            .map_err(query)?;
+        Ok(newest.map_or(Seq::ZERO, Seq::new))
+    }
+
+    fn addressees_of(
+        &self,
+        seqs: &[Seq],
+    ) -> Result<BTreeMap<Seq, BTreeSet<OwnerName>>, StoreError> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT owner FROM inbox WHERE event_seq = ?1")
+            .map_err(query)?;
+        let mut found: BTreeMap<Seq, BTreeSet<OwnerName>> = BTreeMap::new();
+        for seq in seqs {
+            let owners = statement
+                .query_map([seq.get()], |row| row.get::<_, String>(0))
+                .map_err(query)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(query)?;
+            let owners = owners
+                .into_iter()
+                .map(|owner| codes::name(owner, "owner", OwnerName::restore).map_err(corrupt))
+                .collect::<Result<BTreeSet<_>, _>>()?;
+            if !owners.is_empty() {
+                found.insert(*seq, owners);
+            }
+        }
+        Ok(found)
+    }
+
+    fn owners_who_used(&self, keys: &[WorkspaceKey]) -> Result<Vec<Used>, StoreError> {
+        if keys.is_empty() {
+            return Ok(Vec::new());
+        }
+        let marks: Vec<String> = (1..=keys.len()).map(|n| format!("?{n}")).collect();
+        let sql = format!(
+            "SELECT owner_name, MAX({LAST_USE}) FROM jobs WHERE workspace IN ({}) \
+             GROUP BY owner_name ORDER BY owner_name",
+            marks.join(", ")
+        );
         let mut statement = self.conn.prepare(&sql).map_err(query)?;
         let rows = statement
-            .query_map(rusqlite::params_from_iter(params), |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, Option<String>>(2)?,
-                ))
-            })
+            .query_map(
+                rusqlite::params_from_iter(keys.iter().map(WorkspaceKey::as_str)),
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+            )
             .map_err(query)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(query)?;
         rows.into_iter()
-            .map(|(at, kind, detail)| {
-                watch_row::read::event_with_detail(at, &kind, detail.as_deref()).map_err(corrupt)
+            .map(|(owner, last)| {
+                Ok(Used {
+                    owner: codes::name(owner, "owner_name", OwnerName::restore).map_err(corrupt)?,
+                    last: codes::timestamp(last),
+                })
             })
             .collect()
+    }
+
+    fn put_letters(
+        &mut self,
+        seq: Seq,
+        owners: &BTreeSet<OwnerName>,
+        at: Timestamp,
+    ) -> Result<(), StoreError> {
+        let mut statement = self
+            .conn
+            .prepare("INSERT INTO inbox (owner, event_seq, at) VALUES (?1, ?2, ?3)")
+            .map_err(query)?;
+        for owner in owners {
+            statement
+                .execute(rusqlite::params![
+                    owner.as_str(),
+                    seq.get(),
+                    codes::time(at)
+                ])
+                .map_err(query)?;
+        }
+        Ok(())
+    }
+
+    fn letters(&self, owner: &OwnerQuery, which: Which) -> Result<Vec<Letter>, StoreError> {
+        let from = format!(
+            "SELECT {} FROM inbox i JOIN watch_events w ON w.seq = i.event_seq \
+             WHERE i.owner = ?1",
+            inbox_row::COLUMNS
+        );
+        let sql = match which {
+            Which::Unread => format!("{from} AND {} ORDER BY i.id", inbox_row::UNREAD),
+            Which::Newest(_) => format!("{from} ORDER BY i.id DESC LIMIT ?2"),
+        };
+        let mut statement = self.conn.prepare(&sql).map_err(query)?;
+        let rows = match which {
+            Which::Unread => statement.query_map([owner.as_str()], LetterRow::from_row),
+            Which::Newest(count) => statement.query_map(
+                rusqlite::params![owner.as_str(), i64::try_from(count).unwrap_or(i64::MAX)],
+                LetterRow::from_row,
+            ),
+        }
+        .map_err(query)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(query)?;
+        let mut letters = rows
+            .into_iter()
+            .map(|row| row.into_letter().map_err(corrupt))
+            .collect::<Result<Vec<_>, _>>()?;
+        // The newest were read newest first, to cut at the limit; the answer is
+        // oldest first either way.
+        letters.sort_by_key(|letter| letter.id);
+        Ok(letters)
+    }
+
+    fn mark_read(&mut self, ids: &[LetterId], at: Timestamp) -> Result<(), StoreError> {
+        let mut statement = self
+            .conn
+            .prepare("UPDATE inbox SET read_at = ?2 WHERE id = ?1 AND read_at IS NULL")
+            .map_err(query)?;
+        for id in ids {
+            statement
+                .execute(rusqlite::params![id.get(), codes::time(at)])
+                .map_err(query)?;
+        }
+        Ok(())
+    }
+
+    fn unread(&self, owner: &OwnerQuery) -> Result<u64, StoreError> {
+        let sql = format!(
+            "SELECT COUNT(*) FROM inbox i JOIN watch_events w ON w.seq = i.event_seq \
+             WHERE i.owner = ?1 AND {}",
+            inbox_row::UNREAD
+        );
+        let count: i64 = self
+            .conn
+            .query_row(&sql, [owner.as_str()], |row| row.get(0))
+            .map_err(query)?;
+        Ok(u64::try_from(count).unwrap_or(0))
+    }
+
+    fn push_cursor(&self) -> Result<Option<Seq>, StoreError> {
+        let cursor: Option<i64> = self
+            .conn
+            .query_row("SELECT seq FROM push_cursor WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .optional()
+            .map_err(query)?;
+        Ok(cursor.map(Seq::new))
+    }
+
+    fn delete_push_cursor(&mut self) -> Result<(), StoreError> {
+        self.conn
+            .execute("DELETE FROM push_cursor WHERE id = 1", [])
+            .map_err(query)?;
+        Ok(())
+    }
+
+    fn put_push_cursor(&mut self, seq: Seq) -> Result<(), StoreError> {
+        self.conn
+            .execute(
+                "INSERT OR REPLACE INTO push_cursor (id, seq) VALUES (1, ?1)",
+                [seq.get()],
+            )
+            .map_err(query)?;
+        Ok(())
     }
 
     fn put_job(&mut self, job: &Job) -> Result<(), StoreError> {
@@ -373,7 +593,7 @@ impl StoreTx for SqliteTx<'_> {
         Ok(())
     }
 
-    fn append_watch_event(&mut self, event: &WatchEvent) -> Result<(), StoreError> {
+    fn append_watch_event(&mut self, event: &WatchEvent) -> Result<Seq, StoreError> {
         let r = WatchRow::from_event(event).map_err(unstorable)?;
         let mut statement = self
             .conn
@@ -382,7 +602,7 @@ impl StoreTx for SqliteTx<'_> {
         statement
             .execute(rusqlite::params![r.at, r.kind, r.detail])
             .map_err(query)?;
-        Ok(())
+        Ok(Seq::new(self.conn.last_insert_rowid()))
     }
 
     fn put_daemon_beat(&mut self, beat: &DaemonBeat) -> Result<(), StoreError> {
@@ -466,18 +686,10 @@ impl StoreTx for SqliteTx<'_> {
     }
 
     fn workspace_uses(&self) -> Result<Vec<WorkspaceUse>, StoreError> {
-        // The newest time any column of a job records, as `Job::last_activity`
-        // reads it from the job's state: a time column a state does not own is
-        // NULL, so it counts as the time the job was queued, which every state
-        // has.
-        let mut statement = self
-            .conn
-            .prepare(
-                "SELECT workspace, MAX(MAX(queued_at, COALESCE(seen_at, queued_at), \
-                 COALESCE(started_at, queued_at), COALESCE(ended_at, queued_at))) \
-                 FROM jobs GROUP BY workspace ORDER BY workspace",
-            )
-            .map_err(query)?;
+        let sql = format!(
+            "SELECT workspace, MAX({LAST_USE}) FROM jobs GROUP BY workspace ORDER BY workspace"
+        );
+        let mut statement = self.conn.prepare(&sql).map_err(query)?;
         let rows = statement
             .query_map([], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))

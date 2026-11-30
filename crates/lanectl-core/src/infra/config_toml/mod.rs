@@ -226,6 +226,19 @@
 //! merged = false               # HEAD is in main_branch (the default is not to look)
 //! # idle = 86400               # seconds, longer than zero: not touched for this long (not looked at unless written)
 //! # main_branch = "main"       # what `merged` compares with; the branch of the main checkout unless written
+//!
+//! # Telling the owners who worked in a place that was removed, and the commands the daemon
+//! # runs for events of its record. Nothing is pushed unless a rule is written.
+//! [notify]
+//! lookback = 604800            # seconds, longer than zero: an owner whose last job in a removed place
+//!                              # is no longer ago than this gets a note (7 days)
+//! every = 5                    # seconds, longer than zero: how long the push loop sleeps between rounds
+//!
+//! [[notify.push]]
+//! name = "tell-agents"                    # used once; the record says which rule failed by it
+//! kinds = ["worktree_removed"]            # one or more kinds of event of the daemon (`log --help`)
+//! argv = ["/abs/path/to/notify-agent"]    # an absolute program, and its arguments
+//! timeout = 30                            # seconds, longer than zero; 30 unless written
 //! ```
 //!
 //! Each key is the dotted key `config show` prints: `lanes.local.capacity.build`
@@ -318,6 +331,21 @@
 //! submodule or a commit no branch, tag or remote reaches, is covered by a keep, has a process
 //! working inside it, is in use by a lease, a waiting job or a hold, or when anything of that
 //! could not be read. Files git ignores (build output) go with the worktree; the branch stays.
+//!
+//! `[notify]` and `[[notify.push]]` are written in the file only (no variable, no argument), and
+//! `notify.push` is replaced as a whole by the layer that writes it. A rule that lacks a `name`,
+//! `kinds` or `argv`, names a kind that no event has, or has another key is refused naming its key
+//! (`notify.push[0].kinds`); so is, in the settings, a name an earlier entry has, no kind, a kind of
+//! an event of a job or one that cannot be pushed (`daemon_started`, `daemon_stopped`,
+//! `push_failed`), a program that is not an absolute path, and a length of zero. A command is run for
+//! an event with the variables `LANECTL_PUSH_SEQ`, `LANECTL_PUSH_KIND` and `LANECTL_PUSH_EXE` added
+//! to the daemon's environment (see the `push` module of the use cases), and reads the event with
+//! `"$LANECTL_PUSH_EXE" log --watch-seq "$LANECTL_PUSH_SEQ" --json`, for example from a script:
+//!
+//! ```sh
+//! #!/bin/sh
+//! "$LANECTL_PUSH_EXE" log --watch-seq "$LANECTL_PUSH_SEQ" --json >> /abs/path/to/pushed.jsonl
+//! ```
 //!
 //! `[health.env]` names variables for the commands of every alert: they are laid
 //! over the environment of the daemon, a name already there is replaced, and the

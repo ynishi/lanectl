@@ -245,6 +245,7 @@ use crate::domain::guard::{
 use crate::domain::health::Bytes;
 use crate::domain::ids::RecipeName;
 use crate::domain::ids::{OwnerName, WorkspaceKey};
+use crate::domain::inbox::Recorded;
 use crate::domain::owner::ProcessIdentity;
 use crate::domain::queue::{Cleaning, HoldDecision};
 use crate::domain::time::Timestamp;
@@ -1186,8 +1187,12 @@ where
     ) -> WorkspaceReport {
         let at = self.ports.clock.now();
         let events = events_of(at, workspace, run.mode, &worked);
-        self.release_and_record(held.into_iter().collect(), events, workspace)
-            .await;
+        self.release_and_record(
+            held.into_iter().collect(),
+            events.into_iter().map(Recorded::nobody).collect(),
+            workspace,
+        )
+        .await;
         WorkspaceReport {
             workspace: workspace.clone(),
             removed: worked.removed,
@@ -1217,7 +1222,12 @@ where
         // No hold was taken, so there is only the record to write; with nothing
         // to record (a workspace kept for the mode, a keep, a recent use or a
         // volume) no transaction is made.
-        self.release_and_record(Vec::new(), events, workspace).await;
+        self.release_and_record(
+            Vec::new(),
+            events.into_iter().map(Recorded::nobody).collect(),
+            workspace,
+        )
+        .await;
         WorkspaceReport {
             workspace: workspace.clone(),
             removed: Vec::new(),

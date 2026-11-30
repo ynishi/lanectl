@@ -15,7 +15,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use lanectl_core::app::RunRecord;
-use lanectl_core::app::ports::{Store, StoreError, StoreTx};
+use lanectl_core::app::ports::{Store, StoreError, StoreTx, Which};
 use lanectl_core::domain::cleanup::{DeclaredKeep, WorkspaceUse};
 use lanectl_core::domain::event::Event;
 use lanectl_core::domain::guard::{LeaseLoad, Sighting, SightingState, Standing};
@@ -23,14 +23,15 @@ use lanectl_core::domain::health::{
     GaugeId, GaugeRecord, ReactionKey, ReactionRecord, ScheduleName,
 };
 use lanectl_core::domain::history::{JobFilter, LogFilter, RecordLimit};
-use lanectl_core::domain::ids::{JobId, KeepId, LeaseId, OwnerQuery, WorkspaceKey};
+use lanectl_core::domain::ids::{JobId, KeepId, LeaseId, OwnerName, OwnerQuery, WorkspaceKey};
+use lanectl_core::domain::inbox::{Letter, LetterId, Read, Used};
 use lanectl_core::domain::job::{Job, JobState};
 use lanectl_core::domain::lane::Lane;
 use lanectl_core::domain::lease::Lease;
 use lanectl_core::domain::owner::{OwnerObservation, ProcessIdentity};
 use lanectl_core::domain::queue::{Cleaning, Queue, ReapTiming};
 use lanectl_core::domain::time::{Span, Timestamp};
-use lanectl_core::domain::watch::{DaemonBeat, WatchEvent};
+use lanectl_core::domain::watch::{DaemonBeat, Seq, WatchEvent};
 
 #[derive(Clone, Default)]
 struct Data {
@@ -47,6 +48,19 @@ struct Data {
     schedules: BTreeMap<ScheduleName, Timestamp>,
     cleanings: BTreeMap<WorkspaceKey, Cleaning>,
     keeps: BTreeMap<KeepId, DeclaredKeep>,
+    letters: Vec<Letter>,
+    push_cursor: Option<Seq>,
+}
+
+/// The place of the watch event at `index` of the list, as the real store
+/// numbers them: from 1, in the order they were appended.
+fn seq_of(index: usize) -> Seq {
+    Seq::new(i64::try_from(index + 1).unwrap_or(i64::MAX))
+}
+
+/// The index in the list of the watch event at `seq`, if there can be one.
+fn index_of(seq: Seq) -> Option<usize> {
+    usize::try_from(seq.get()).ok()?.checked_sub(1)
 }
 
 impl Data {
@@ -202,7 +216,7 @@ impl StoreTx for Tx {
         since: Timestamp,
         filter: &LogFilter,
         limit: RecordLimit,
-    ) -> Result<Vec<WatchEvent>, StoreError> {
+    ) -> Result<Vec<(Seq, WatchEvent)>, StoreError> {
         let mut events: Vec<(usize, &WatchEvent)> = self
             .data
             .watch_events
@@ -214,8 +228,142 @@ impl StoreTx for Tx {
         Ok(events
             .into_iter()
             .take(limit.get())
-            .map(|(_, event)| event.clone())
+            .map(|(index, event)| (seq_of(index), event.clone()))
             .collect())
+    }
+
+    fn watch_event(&self, seq: Seq) -> Result<Option<(Seq, WatchEvent)>, StoreError> {
+        Ok(index_of(seq)
+            .and_then(|index| self.data.watch_events.get(index))
+            .map(|event| (seq, event.clone())))
+    }
+
+    fn watch_events_after(
+        &self,
+        seq: Seq,
+        limit: usize,
+    ) -> Result<Vec<(Seq, WatchEvent)>, StoreError> {
+        Ok(self
+            .data
+            .watch_events
+            .iter()
+            .enumerate()
+            .map(|(index, event)| (seq_of(index), event))
+            .filter(|(at, _)| *at > seq)
+            .take(limit)
+            .map(|(at, event)| (at, event.clone()))
+            .collect())
+    }
+
+    fn newest_watch_seq(&self) -> Result<Seq, StoreError> {
+        Ok(Seq::new(
+            i64::try_from(self.data.watch_events.len()).unwrap_or(i64::MAX),
+        ))
+    }
+
+    fn addressees_of(
+        &self,
+        seqs: &[Seq],
+    ) -> Result<BTreeMap<Seq, BTreeSet<OwnerName>>, StoreError> {
+        let mut found: BTreeMap<Seq, BTreeSet<OwnerName>> = BTreeMap::new();
+        for letter in &self.data.letters {
+            if seqs.contains(&letter.about.0) {
+                found
+                    .entry(letter.about.0)
+                    .or_default()
+                    .insert(letter.to.clone());
+            }
+        }
+        Ok(found)
+    }
+
+    fn owners_who_used(&self, keys: &[WorkspaceKey]) -> Result<Vec<Used>, StoreError> {
+        let mut newest: BTreeMap<OwnerName, Timestamp> = BTreeMap::new();
+        for job in self.data.jobs.values() {
+            if keys.contains(job.workspace()) {
+                let last = newest
+                    .entry(job.owner().name().clone())
+                    .or_insert_with(|| job.last_activity());
+                *last = (*last).max(job.last_activity());
+            }
+        }
+        Ok(newest
+            .into_iter()
+            .map(|(owner, last)| Used { owner, last })
+            .collect())
+    }
+
+    fn put_letters(
+        &mut self,
+        seq: Seq,
+        owners: &BTreeSet<OwnerName>,
+        at: Timestamp,
+    ) -> Result<(), StoreError> {
+        let event = index_of(seq)
+            .and_then(|index| self.data.watch_events.get(index))
+            .cloned()
+            .ok_or_else(|| StoreError::Query("a note about no event".into()))?;
+        for owner in owners {
+            let id = LetterId::new(i64::try_from(self.data.letters.len() + 1).unwrap_or(i64::MAX));
+            self.data.letters.push(Letter {
+                id,
+                to: owner.clone(),
+                about: (seq, event.clone()),
+                at,
+                read: Read::Unread,
+            });
+        }
+        Ok(())
+    }
+
+    fn letters(&self, owner: &OwnerQuery, which: Which) -> Result<Vec<Letter>, StoreError> {
+        let mut mine: Vec<Letter> = self
+            .data
+            .letters
+            .iter()
+            .filter(|letter| owner.matches(&letter.to))
+            .cloned()
+            .collect();
+        match which {
+            Which::Unread => mine.retain(|letter| letter.read == Read::Unread),
+            Which::Newest(count) => {
+                let surplus = mine.len().saturating_sub(count);
+                mine.drain(..surplus);
+            }
+        }
+        Ok(mine)
+    }
+
+    fn mark_read(&mut self, ids: &[LetterId], at: Timestamp) -> Result<(), StoreError> {
+        for letter in &mut self.data.letters {
+            if ids.contains(&letter.id) && letter.read == Read::Unread {
+                letter.read = Read::ReadAt(at);
+            }
+        }
+        Ok(())
+    }
+
+    fn unread(&self, owner: &OwnerQuery) -> Result<u64, StoreError> {
+        Ok(self
+            .data
+            .letters
+            .iter()
+            .filter(|letter| owner.matches(&letter.to) && letter.read == Read::Unread)
+            .count() as u64)
+    }
+
+    fn push_cursor(&self) -> Result<Option<Seq>, StoreError> {
+        Ok(self.data.push_cursor)
+    }
+
+    fn delete_push_cursor(&mut self) -> Result<(), StoreError> {
+        self.data.push_cursor = None;
+        Ok(())
+    }
+
+    fn put_push_cursor(&mut self, seq: Seq) -> Result<(), StoreError> {
+        self.data.push_cursor = Some(seq);
+        Ok(())
     }
 
     fn put_job(&mut self, job: &Job) -> Result<(), StoreError> {
@@ -237,9 +385,9 @@ impl StoreTx for Tx {
         Ok(())
     }
 
-    fn append_watch_event(&mut self, event: &WatchEvent) -> Result<(), StoreError> {
+    fn append_watch_event(&mut self, event: &WatchEvent) -> Result<Seq, StoreError> {
         self.data.watch_events.push(event.clone());
-        Ok(())
+        Ok(seq_of(self.data.watch_events.len() - 1))
     }
 
     fn put_daemon_beat(&mut self, beat: &DaemonBeat) -> Result<(), StoreError> {
@@ -557,6 +705,16 @@ impl MemoryStore {
     /// What was counted below this lease, if anything.
     pub fn lease_load(&self, lease: LeaseId) -> Option<LeaseLoad> {
         self.state().data.loads.get(&lease).copied()
+    }
+
+    /// The place the push loop has got to, if it ever ran.
+    pub fn push_cursor(&self) -> Option<Seq> {
+        self.state().data.push_cursor
+    }
+
+    /// Every note of every inbox, oldest first.
+    pub fn letters(&self) -> Vec<Letter> {
+        self.state().data.letters.clone()
     }
 
     /// What is kept of each watched resource, in the order of the names.

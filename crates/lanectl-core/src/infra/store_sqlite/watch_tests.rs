@@ -61,7 +61,11 @@ async fn both_watch_events_read_back_as_written_in_order() {
     for batch in [first.to_vec(), rest.to_vec()] {
         store
             .handle
-            .write(move |tx| batch.iter().try_for_each(|e| tx.append_watch_event(e)))
+            .write(move |tx| {
+                batch
+                    .iter()
+                    .try_for_each(|e| tx.append_watch_event(e).map(drop))
+            })
             .await
             .unwrap();
     }
@@ -86,7 +90,11 @@ async fn the_kind_column_of_a_written_row_is_the_name_of_the_kind_of_the_event()
     let to_write = events.to_vec();
     store
         .handle
-        .write(move |tx| to_write.iter().try_for_each(|e| tx.append_watch_event(e)))
+        .write(move |tx| {
+            to_write
+                .iter()
+                .try_for_each(|e| tx.append_watch_event(e).map(drop))
+        })
         .await
         .unwrap();
     let kinds: Vec<String> = raw(&store.db())

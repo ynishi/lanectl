@@ -21,7 +21,7 @@
 //!   up.
 //! - [`CliError::Run`], [`CliError::Acquire`], [`CliError::Release`],
 //!   [`CliError::Heartbeat`], [`CliError::Status`], [`CliError::History`],
-//!   [`CliError::Log`], [`CliError::Wait`], [`CliError::Daemon`],
+//!   [`CliError::Log`], [`CliError::Inbox`], [`CliError::Wait`], [`CliError::Daemon`],
 //!   [`CliError::Clean`], [`CliError::Keep`] and [`CliError::Unkeep`]: the use
 //!   case failed (the store, the workspace, the recipes, the process named by
 //!   `--pid`, the process the daemon runs as, a path that is not an absolute
@@ -47,8 +47,8 @@ use std::io;
 use lanectl::app::ports::ServiceError;
 use lanectl::app::settings::SettingsError;
 use lanectl::app::{
-    AcquireError, CleanError, DaemonError, HeartbeatError, HistoryError, KeepError, LogError,
-    ReleaseError, RunError, StatusError, UnkeepError, WatchError, WorktreeError,
+    AcquireError, CleanError, DaemonError, HeartbeatError, HistoryError, InboxError, KeepError,
+    LogError, ReleaseError, RunError, StatusError, UnkeepError, WatchError, WorktreeError,
 };
 use lanectl::domain::ids::InvalidName;
 use lanectl::infra::{AssembleError, ConfigReadError, InstanceLockError, LocationError};
@@ -93,6 +93,9 @@ pub enum CliError {
     /// `log` failed.
     #[error(transparent)]
     Log(#[from] LogError),
+    /// `inbox` failed.
+    #[error(transparent)]
+    Inbox(#[from] InboxError),
     /// `wait` failed.
     #[error(transparent)]
     Wait(#[from] WatchError),
