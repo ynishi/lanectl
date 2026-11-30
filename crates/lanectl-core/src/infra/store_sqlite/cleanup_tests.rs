@@ -331,7 +331,7 @@ async fn the_events_of_a_cleaning_read_back_as_written() {
         .write(move |tx| {
             to_write
                 .iter()
-                .try_for_each(|event| tx.append_watch_event(event))
+                .try_for_each(|event| tx.append_watch_event(event).map(drop))
         })
         .await
         .unwrap();

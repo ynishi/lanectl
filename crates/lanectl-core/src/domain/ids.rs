@@ -11,7 +11,7 @@
 //!   domain impure, so the application obtains ids from a port and passes them
 //!   in.
 //! - [`OwnerName`], [`OwnerQuery`], [`ResourceClass`], [`LaneName`], [`RecipeName`],
-//!   [`EnvName`] and [`SweepName`] are 1 to 64 characters of ASCII letters, digits, `-`, `_` and
+//!   [`EnvName`], [`SweepName`] and [`PushName`] are 1 to 64 characters of ASCII letters, digits, `-`, `_` and
 //!   `.`. The set is closed on purpose: these names appear in file names,
 //!   command lines and environment variables, and a name that needs quoting
 //!   somewhere is a name that breaks somewhere.
@@ -342,6 +342,14 @@ impl fmt::Display for OwnerQuery {
     }
 }
 
+/// A name somebody claimed is spelt as a query: asking for one's own name
+/// needs no new check.
+impl From<&OwnerName> for OwnerQuery {
+    fn from(owner: &OwnerName) -> Self {
+        Self(owner.0.clone())
+    }
+}
+
 impl TryFrom<String> for OwnerQuery {
     type Error = InvalidName;
 
@@ -399,6 +407,12 @@ name_type! {
     /// The name of a sweep (`cleanup.sweeps`), unique among the sweeps of the
     /// settings. It is how the report and the record say which sweep.
     SweepName, "sweep name"
+}
+
+name_type! {
+    /// The name of a push rule (`notify.push`), unique among the rules of the
+    /// settings. It is how the record says which rule failed.
+    PushName, "push rule name"
 }
 
 /// The normalized name of a workspace.

@@ -34,14 +34,14 @@ use serde::Deserialize;
 use super::values::{self, ValueError};
 use super::{ConfigOrigin, ConfigReadError};
 use crate::app::settings::key::{
-    self, CleanupKey, DefaultsKey, GuardKey, HealthKey, ProjectField, RuleField, ScheduleField,
-    SweepField, TimingKey, health_rule,
+    self, CleanupKey, DefaultsKey, GuardKey, HealthKey, ProjectField, PushField, RuleField,
+    ScheduleField, SweepField, TimingKey, health_rule,
 };
 use crate::app::settings::{
     PartialCleanup, PartialDisk, PartialGuard, PartialHealth, PartialLane, PartialLevel,
-    PartialMemory, PartialProcesses, PartialProject, PartialRecipe, PartialSchedule,
-    PartialSettings, PartialSwap, PartialSweep, PartialTarget, PartialTiming, PartialTool,
-    PartialWorktrees,
+    PartialMemory, PartialNotify, PartialProcesses, PartialProject, PartialPush, PartialRecipe,
+    PartialSchedule, PartialSettings, PartialSwap, PartialSweep, PartialTarget, PartialTiming,
+    PartialTool, PartialWorktrees,
 };
 use crate::domain::cleanup::ArtifactRule;
 use crate::domain::guard::ProcessPattern;
@@ -73,6 +73,29 @@ struct FileDto {
     #[serde(default)]
     #[serde(rename = "worktrees")]
     trees: WorktreesDto,
+    #[serde(default)]
+    notify: NotifyDto,
+}
+
+/// `[notify]`: how far back a use counts, how often the push loop runs, and
+/// the push rules.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NotifyDto {
+    lookback: Option<Seconds>,
+    every: Option<Seconds>,
+    push: Option<Vec<PushDto>>,
+}
+
+/// One entry of `[[notify.push]]`. A field that is missing is refused naming
+/// its key (`timeout` is 30 seconds unless written).
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PushDto {
+    name: Option<String>,
+    kinds: Option<Vec<String>>,
+    argv: Option<Vec<String>>,
+    timeout: Option<Seconds>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -456,6 +479,53 @@ fn layer(dto: FileDto) -> Result<PartialSettings, ValueError> {
         health: health(dto.health)?,
         cleanup: cleanup(dto.cleanup)?,
         trees: worktrees(dto.trees)?,
+        notify: notify(dto.notify)?,
+    })
+}
+
+/// `[notify]`. Whether the lengths are longer than zero, the names differ and
+/// the kinds may be pushed are the layering's checks; a field that is missing
+/// and a kind that is no kind of event are refused here, naming the key.
+fn notify(dto: NotifyDto) -> Result<PartialNotify, ValueError> {
+    let push = dto
+        .push
+        .map(|entries| {
+            entries
+                .into_iter()
+                .enumerate()
+                .map(|(index, entry)| push_rule(index, entry))
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .transpose()?;
+    Ok(PartialNotify {
+        lookback: span(key::NOTIFY_LOOKBACK, dto.lookback)?,
+        every: span(key::NOTIFY_EVERY, dto.every)?,
+        push,
+    })
+}
+
+/// One entry of `[[notify.push]]`.
+fn push_rule(index: usize, dto: PushDto) -> Result<PartialPush, ValueError> {
+    let at = |field| key::notify_push_field(index, field);
+    let name = dto
+        .name
+        .ok_or_else(|| values::push_missing(at(PushField::Name), "a `name`"))?;
+    let kinds_key = at(PushField::Kinds);
+    let kinds = dto.kinds.ok_or_else(|| {
+        values::push_missing(&kinds_key, "`kinds`, the kinds of event it runs for")
+    })?;
+    let kinds = kinds
+        .iter()
+        .map(|raw| values::push_kind(&kinds_key, raw))
+        .collect::<Result<Vec<_>, _>>()?;
+    let argv = dto.argv.ok_or_else(|| {
+        values::push_missing(at(PushField::Argv), "`argv`, the program and its arguments")
+    })?;
+    Ok(PartialPush {
+        name: values::push_name(at(PushField::Name), &name)?,
+        kinds,
+        argv,
+        timeout: span(&at(PushField::Timeout), dto.timeout)?,
     })
 }
 

@@ -24,11 +24,17 @@
 //!                            │           select! { biased;
 //!                            │             stop flag changed ──> break
 //!                            │             Clock::sleep(timing.guard_tick) ──> next turn } }
-//!                            └─ the reaction loop: see the `reaction` module
-//!                                 recv an order ─> "running" (a tokio::sync::watch) := true, at once
-//!                                 ─> run its commands in turn through the Runner (a stop passes SIGTERM
-//!                                    on, and kills after timing.signal_grace) ─> "running" := false
-//!                                 ends when the channel is closed and empty
+//!                            ├─ the reaction loop: see the `reaction` module
+//!                            │    recv an order ─> "running" (a tokio::sync::watch) := true, at once
+//!                            │    ─> run its commands in turn through the Runner (a stop passes SIGTERM
+//!                            │       on, and kills after timing.signal_grace) ─> "running" := false
+//!                            │    ends when the channel is closed and empty
+//!                            └─ the push loop: see the `push` module
+//!                                 loop { round: the events after the push cursor, the commands of the rules
+//!                                          that name their kinds, in turn, through the Runner;
+//!                                        select! { biased;
+//!                                          stop flag changed ──> break
+//!                                          Clock::sleep(notify.every) ──> next turn } }
 //!
 //!   round   reclaimed() ─> write: reclaim (empty scope) + put_daemon_beat(beat.round(now))
 //!                │ a failure ──> tracing::warn!, the beat stays as it was, the loop goes on
@@ -51,17 +57,21 @@
 //!   the loop began does not skip the first round: it runs once (it is short)
 //!   and the loop ends at the first sleep. The health check is part of the
 //!   slow round and keeps to its tick: it has no timing of its own.
-//! - The three loops are one `join!`: none waits for another, so a slow
+//! - The four loops are one `join!`: none waits for another, so a slow
 //!   reclaim does not delay a round of the guard, a command that a reaction
-//!   runs for minutes delays neither, and the daemon ends when all have ended.
+//!   runs for minutes delays neither, a command of a push rule delays none of
+//!   the three, and the daemon ends when all have ended.
 //!   With the guard `off` its loop makes one round, which ends what was still
 //!   followed, and then waits for the stop flag without sleeping.
 //! - The only futures that are ever dropped are the sleep between two rounds,
 //!   the wait on the stop flag, the signal watcher, the wait for the next
 //!   order, a read of a resource that `timing.probe_timeout` gave up (the
-//!   [`Probe`] port allows it, and it only reads), and, while a reaction
-//!   command runs, the waits beside the command (the stop flag and the grace
-//!   period). The command itself is awaited to its end: a stop passes a signal
+//!   [`Probe`] port allows it, and it only reads), the sleep between two rounds
+//!   of the push loop, and, while a reaction or push command runs, the waits
+//!   beside the command (the stop flag and the grace period). A round of the
+//!   push loop that has started runs to its end, but a stop that is seen starts
+//!   no further command of it, and leaves the cursor where it was (see the `push`
+//!   module). The command itself is awaited to its end: a stop passes a signal
 //!   on, and the end of the grace period kills it, but nothing abandons it, so
 //!   what it did is recorded. The one thing that is abandoned is a cleaning
 //!   that outlasts `timing.signal_grace` after a stop, which it was told to
@@ -136,10 +146,12 @@ use super::ports::{
     CleanTools, Cleaner, Clock, OutputClockReader, Probe, ProcessStopper, ProcessTable, Runner,
     Signals, Store, StoreError, WorkspaceFinder, WorkspaceInspector, Worktrees,
 };
+use super::push::start_push_cursor;
 use super::reclaim::Scope;
 use super::run_input::{Input, RunRecord};
 use crate::domain::health::{Notice, ReactionOrder, RoundOrders, ScheduleRounds, SkipReason};
 use crate::domain::ids::OwnerName;
+use crate::domain::inbox::PushExe;
 use crate::domain::watch::{DaemonBeat, DaemonRun, ProgramSeen, WatchEvent};
 
 /// The name the daemon records itself under.
@@ -205,8 +217,11 @@ where
     /// [`DaemonError`] when the process cannot be read, or the store fails
     /// when the start or the stop is recorded.
     pub async fn daemon(&self, boot: Boot) -> Result<DaemonEnd, DaemonError> {
+        // The push loop tells the commands it runs which program this daemon
+        // is, as the record of its start shows it.
+        let exe = PushExe::of(&boot.program);
         let beat = self.start_daemon(boot).await?;
-        let (beat, end) = self.run_daemon(beat).await;
+        let (beat, end) = self.run_daemon(beat, &exe).await;
         self.stop_daemon(&beat).await?;
         Ok(end)
     }
@@ -224,10 +239,12 @@ where
             run: DaemonRun::of_beat(&beat, boot.version, boot.program),
             input: boot.input,
         };
+        let rules = self.settings.notify().push().clone();
         self.ports
             .store
             .write(move |tx| {
-                tx.append_watch_event(&WatchEvent::DaemonStarted { at: now })?;
+                let started = tx.append_watch_event(&WatchEvent::DaemonStarted { at: now })?;
+                start_push_cursor(tx, &rules, started)?;
                 tx.put_daemon_run(&run)?;
                 tx.put_daemon_beat(&written)
             })
@@ -237,7 +254,7 @@ where
 
     /// Runs the loops until the first signal, and returns the last beat and
     /// how the reaction loop ended.
-    async fn run_daemon(&self, beat: DaemonBeat) -> (DaemonBeat, DaemonEnd) {
+    async fn run_daemon(&self, beat: DaemonBeat, exe: &PushExe) -> (DaemonBeat, DaemonEnd) {
         let (stop, stopped) = watch::channel(false);
         let signalled = async {
             let signal = self.ports.signals.next().await;
@@ -252,10 +269,11 @@ where
         let (running_tx, running) = watch::channel(false);
         let started_at = beat.started_at();
         let loops = async {
-            let (beat, (), end) = tokio::join!(
+            let (beat, (), end, ()) = tokio::join!(
                 self.slow_loop(beat, stopped.clone(), orders, running),
                 self.guard_loop(stopped.clone()),
-                self.reaction_loop(taken, running_tx, stopped.clone(), started_at)
+                self.reaction_loop(taken, running_tx, stopped.clone(), started_at),
+                self.push_loop(stopped.clone(), exe)
             );
             (beat, end)
         };

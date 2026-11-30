@@ -9,10 +9,10 @@ use lanectl::domain::health::{
     ReactionTerms, ReactionWhat, Schedule, ScheduleName, ScheduledReaction, SkipKind, SkipReason,
     Waiting, When,
 };
-use lanectl::domain::history::LogLine;
+use lanectl::domain::history::{LogLine, WatchLine};
 use lanectl::domain::job::{ChildExit, CommandLine, RunOutcome};
 use lanectl::domain::time::{Span, Timestamp};
-use lanectl::domain::watch::WatchEvent;
+use lanectl::domain::watch::{Seq, WatchEvent};
 use serde_json::json;
 
 use super::dto::to_json;
@@ -143,7 +143,7 @@ fn the_json_lists_each_schedule_with_its_state_and_leaves_the_list_out_when_ther
 // ── log ────────────────────────────────────────────────────────────────────
 
 fn watch(event: WatchEvent) -> LogLine {
-    LogLine::Watch(event)
+    LogLine::Watch(WatchLine::new(Seq::new(1), event))
 }
 
 #[test]

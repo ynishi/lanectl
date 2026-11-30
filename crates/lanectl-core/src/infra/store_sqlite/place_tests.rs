@@ -278,7 +278,11 @@ async fn the_place_of_each_guard_event_reads_back_as_written_for_every_kind_of_p
         let to_write = events.clone();
         store
             .handle
-            .write(move |tx| to_write.iter().try_for_each(|e| tx.append_watch_event(e)))
+            .write(move |tx| {
+                to_write
+                    .iter()
+                    .try_for_each(|e| tx.append_watch_event(e).map(drop))
+            })
             .await
             .unwrap();
         let db = store.db();
@@ -301,7 +305,11 @@ async fn an_event_that_has_no_place_to_say_writes_none_and_a_place_is_a_nested_d
     let to_write = events.clone();
     store
         .handle
-        .write(move |tx| to_write.iter().try_for_each(|e| tx.append_watch_event(e)))
+        .write(move |tx| {
+            to_write
+                .iter()
+                .try_for_each(|e| tx.append_watch_event(e).map(drop))
+        })
         .await
         .unwrap();
     let db = store.db();

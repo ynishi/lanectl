@@ -21,6 +21,7 @@
 //!           gauge_states (one row per watched resource)
 //!           cleanings (one row per workspace held for a cleaning)
 //!           keeps (one row per keep that `lanectl keep` declared)
+//!           inbox (one row per note: an owner and an event of the daemon)  push_cursor (one row)
 //! ```
 //!
 //! # The tables
@@ -71,7 +72,14 @@
 //! (the path it is shown by, and a mark of what the file looked like) and what
 //! its settings were built from (the text of the settings file and the
 //! `LANECTL_*` variables), or why that was not recorded. The row names the daemon
-//! that wrote it by the same holder and start time as its beat. The workspaces
+//! that wrote it by the same holder and start time as its beat. The fifteenth
+//! migration adds `inbox` and `push_cursor`: `inbox` holds one note for each
+//! owner and each event of the daemon (the owner, the `seq` of the event, when
+//! the note was written and when it was read, NULL while it is not), written in
+//! the transaction that appends the event and holding no words, and
+//! `push_cursor` holds at most one row, the `seq` of the last event the push loop
+//! of the daemon has dealt with. A lanectl from before this migration cannot
+//! open a store that has it. The workspaces
 //! lanectl knows are the
 //! distinct `workspace` values of `jobs`, and when each was last used is the
 //! newest time any of its jobs records.
@@ -127,6 +135,7 @@ mod cleaning_row;
 mod codes;
 mod event_row;
 mod gauge_row;
+mod inbox_row;
 mod job_row;
 mod keep_row;
 mod lease_row;
@@ -152,6 +161,8 @@ mod guard_tests;
 mod health_tests;
 #[cfg(test)]
 mod history_tests;
+#[cfg(test)]
+mod inbox_tests;
 #[cfg(test)]
 mod keep_tests;
 #[cfg(test)]

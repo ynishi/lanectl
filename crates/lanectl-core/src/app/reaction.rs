@@ -42,6 +42,15 @@
 //!   over. An order that comes while it is set is skipped by the slow loop and
 //!   is never kept for later: a shortage that is over by then must not be
 //!   answered.
+//! - A command of the daemon, whether a reaction's or a push rule's (the `push`
+//!   module), is started by `run_command` and waited for by `await_reaction`,
+//!   which take the environment added to the command and the deadline as
+//!   arguments and answer a `CommandEnd`: not started, ended (with the `Cut`
+//!   that says whether the time limit, a stop or nothing cut the run short), or
+//!   end unknown. When the time limit and the stop pass SIGTERM on, and when the
+//!   grace period ends in a kill, is decided there and nowhere else. A reaction
+//!   records a `Cut::Deadline` as [`ReactionTimedOut`](WatchEvent::ReactionTimedOut)
+//!   and nothing for a `Cut::Stop`, as it always did.
 //! - The commands of an order run in turn, each after the one before has ended.
 //!   A command that fails or exits non-zero does not stop the ones after it:
 //!   each is recorded with how it ended ([`WatchEvent::ReactionRan`]).
@@ -142,14 +151,14 @@ use crate::domain::health::{
     ReactionOwner, ReactionWhat, SkipReason, When,
 };
 use crate::domain::ids::EnvName;
-use crate::domain::job::{ChildExit, CommandLine, RunOutcome, Signal};
+use crate::domain::job::{ChildExit, CommandLine, RunOutcome, Signal, SpawnFailure};
 use crate::domain::queue::Deadline;
 use crate::domain::time::Timestamp;
 use crate::domain::watch::WatchEvent;
 use crate::domain::worktree::ProjectName;
 
-/// How a command that was started ended, and whether its time limit is what
-/// stopped it.
+/// How a reaction's command ended, and whether its time limit is what stopped
+/// it.
 struct Ended {
     /// How it ended; `None` when that is not known.
     outcome: Option<RunOutcome>,
@@ -157,10 +166,56 @@ struct Ended {
     timed_out: bool,
 }
 
-/// How a child ended, and whether its time limit is what stopped it.
-struct Awaited {
-    exit: ChildExit,
-    timed_out: bool,
+/// What cut a child's run short: the first thing that made
+/// [`await_reaction`](App::await_reaction) pass SIGTERM on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Cut {
+    /// Nothing: the child ended on its own.
+    None,
+    /// Its time limit came.
+    Deadline,
+    /// The daemon was told to stop.
+    Stop,
+}
+
+/// How a child ended, and what cut its run short.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Awaited {
+    pub(super) exit: ChildExit,
+    pub(super) cut: Cut,
+}
+
+/// How a command that the daemon runs came to an end: the one answer both the
+/// reactions and the push rules are given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CommandEnd {
+    /// It could not be started.
+    NotStarted(SpawnFailure),
+    /// It ended; the cut says whether a time limit or a stop was why.
+    Ended(Awaited),
+    /// How it ended could not be learned; it was killed.
+    EndUnknown,
+}
+
+impl From<CommandEnd> for Ended {
+    /// A reaction records a time limit that cut it (a stop is recorded as the
+    /// skipped rest of the order, not here).
+    fn from(end: CommandEnd) -> Self {
+        match end {
+            CommandEnd::NotStarted(failure) => Self {
+                outcome: Some(RunOutcome::NotStarted(failure)),
+                timed_out: false,
+            },
+            CommandEnd::Ended(awaited) => Self {
+                outcome: Some(RunOutcome::Completed(awaited.exit)),
+                timed_out: awaited.cut == Cut::Deadline,
+            },
+            CommandEnd::EndUnknown => Self {
+                outcome: None,
+                timed_out: false,
+            },
+        }
+    }
 }
 
 impl<S, C, I, P, R, G, W, H, L, K, T> App<S, C, I, P, R, G, W, H, L, K, T>
@@ -250,7 +305,11 @@ where
             let what = ReactionWhat::of(&step.what);
             match step.what {
                 Reaction::Command(line) => {
-                    let ended = self.run_command(line, &location, stopped, deadline).await;
+                    let env = self.settings.health().env();
+                    let ended: Ended = self
+                        .run_command(line, &location, env, stopped, deadline)
+                        .await
+                        .into();
                     if ended.timed_out {
                         self.record_watch(WatchEvent::ReactionTimedOut {
                             at: self.ports.clock.now(),
@@ -553,53 +612,46 @@ where
         finished
     }
 
-    /// Starts `line` and waits for it, and for no longer than `deadline`
-    /// allows. How it ended is `None` when that is not known.
-    async fn run_command(
+    /// Starts `line` with `env` added to the environment, and waits for it, for
+    /// no longer than `deadline` allows: the one way the daemon runs a command,
+    /// for a reaction and for a push rule. See [`CommandEnd`] for what it
+    /// answers.
+    pub(super) async fn run_command(
         &self,
         line: &CommandLine,
         location: &WorkspaceLocation,
+        env: &BTreeMap<EnvName, String>,
         stopped: &mut watch::Receiver<bool>,
         deadline: Deadline,
-    ) -> Ended {
-        let env: &BTreeMap<EnvName, String> = self.settings.health().env();
+    ) -> CommandEnd {
         let child = match self.ports.runner.spawn(line, location, env).await {
             Ok(child) => child,
             Err(error) => {
                 tracing::warn!(
                     ?error,
                     program = line.program(),
-                    "a reaction could not be started"
+                    "a command of the daemon could not be started"
                 );
-                return Ended {
-                    outcome: Some(RunOutcome::NotStarted(error.spawn_failure())),
-                    timed_out: false,
-                };
+                return CommandEnd::NotStarted(error.spawn_failure());
             }
         };
         match self.await_reaction(&child, stopped, deadline).await {
-            Ok(awaited) => Ended {
-                outcome: Some(RunOutcome::Completed(awaited.exit)),
-                timed_out: awaited.timed_out,
-            },
+            Ok(awaited) => CommandEnd::Ended(awaited),
             Err(error) => {
                 tracing::warn!(
                     ?error,
                     program = line.program(),
-                    "the end of a reaction could not be learned; it was killed"
+                    "the end of a command of the daemon could not be learned; it was killed"
                 );
                 self.kill_quietly(&child);
-                Ended {
-                    outcome: None,
-                    timed_out: false,
-                }
+                CommandEnd::EndUnknown
             }
         }
     }
 
     /// Waits for the child to end. A stop, or the end of `deadline`, passes
     /// SIGTERM on at once, and the grace period that follows ends in a kill:
-    /// whichever comes first starts it.
+    /// whichever comes first starts it, and the [`Cut`] says which that was.
     async fn await_reaction(
         &self,
         child: &R::Child,
@@ -607,15 +659,16 @@ where
         deadline: Deadline,
     ) -> Result<Awaited, RunnerError> {
         let mut grace = Grace::Idle;
-        let mut timed_out = false;
+        let mut cut = Cut::None;
         loop {
             // A stop that came before the child started is seen here; one that
             // comes while it runs is seen by the select below.
             if matches!(grace, Grace::Idle) && *stopped.borrow() {
+                cut = Cut::Stop;
                 grace = self.pass_on(grace, child, Signal::Terminate);
             }
             if matches!(grace, Grace::Idle) && deadline.is_over(self.ports.clock.now()) {
-                timed_out = true;
+                cut = Cut::Deadline;
                 grace = self.pass_on(grace, child, Signal::Terminate);
             }
             grace = self.kill_when_due(grace, child);
@@ -624,8 +677,9 @@ where
             let until_due = self.sleep_until_due(grace.due(limit));
             tokio::select! {
                 biased;
-                exit = child.wait() => return exit.map(|exit| Awaited { exit, timed_out }),
+                exit = child.wait() => return exit.map(|exit| Awaited { exit, cut }),
                 _ = stopped.changed(), if may_stop => {
+                    cut = Cut::Stop;
                     grace = self.pass_on(grace, child, Signal::Terminate);
                 }
                 () = until_due => {}
@@ -643,5 +697,48 @@ where
         if let Err(error) = written {
             tracing::warn!(?error, "an event of the daemon could not be recorded");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ended(cut: Cut) -> CommandEnd {
+        CommandEnd::Ended(Awaited {
+            exit: ChildExit::Exited(0),
+            cut,
+        })
+    }
+
+    #[test]
+    fn a_reaction_records_a_time_limit_as_one_and_a_stop_and_no_cut_as_none() {
+        let timed_out = |cut| Ended::from(ended(cut)).timed_out;
+        assert!(timed_out(Cut::Deadline));
+        assert!(!timed_out(Cut::Stop));
+        assert!(!timed_out(Cut::None));
+    }
+
+    #[test]
+    fn a_reaction_keeps_how_a_command_ended_whatever_cut_it() {
+        for cut in [Cut::None, Cut::Deadline, Cut::Stop] {
+            assert_eq!(
+                Ended::from(ended(cut)).outcome,
+                Some(RunOutcome::Completed(ChildExit::Exited(0)))
+            );
+        }
+    }
+
+    #[test]
+    fn a_command_that_did_not_start_or_whose_end_is_unknown_is_not_timed_out() {
+        let not_started = Ended::from(CommandEnd::NotStarted(SpawnFailure::NotFound));
+        assert_eq!(
+            not_started.outcome,
+            Some(RunOutcome::NotStarted(SpawnFailure::NotFound))
+        );
+        assert!(!not_started.timed_out);
+        let unknown = Ended::from(CommandEnd::EndUnknown);
+        assert_eq!(unknown.outcome, None);
+        assert!(!unknown.timed_out);
     }
 }

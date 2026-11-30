@@ -9,6 +9,7 @@ use lanectl::domain::guard::ProcessPattern;
 use lanectl::domain::health::{
     DiskReaction, DoKind, Limit, ReactionTerms, Schedule, ScheduledReaction, When,
 };
+use lanectl::domain::inbox::PushRule;
 use lanectl::domain::job::{CommandLine, JobState, Work, WorkKind};
 use lanectl::domain::lane::LaneKind;
 use lanectl::domain::lease::ActiveLease;
@@ -420,6 +421,33 @@ enum ValueDto {
     Targets(Vec<TargetDto>),
     Sweeps(Vec<SweepDto>),
     Schedules(Vec<ScheduleDto>),
+    Pushes(Vec<PushDto>),
+}
+
+/// One push rule, as the settings file writes it.
+#[derive(Debug, Serialize)]
+struct PushDto {
+    name: String,
+    kinds: Vec<&'static str>,
+    argv: Vec<String>,
+    timeout: f64,
+}
+
+impl From<&PushRule> for PushDto {
+    fn from(rule: &PushRule) -> Self {
+        let mut argv = vec![rule.argv().program().to_owned()];
+        argv.extend(rule.argv().args().iter().cloned());
+        Self {
+            name: rule.name().as_str().to_owned(),
+            kinds: rule
+                .kinds()
+                .iter()
+                .map(|kind| kind.log_kind().name())
+                .collect(),
+            argv,
+            timeout: rule.timeout().as_micros() as f64 / 1_000_000.0,
+        }
+    }
 }
 
 impl From<&ConfigValue> for ValueDto {
@@ -473,6 +501,7 @@ impl From<&ConfigValue> for ValueDto {
             ConfigValue::Schedules(schedules) => {
                 Self::Schedules(schedules.iter().map(ScheduleDto::from).collect())
             }
+            ConfigValue::Pushes(rules) => Self::Pushes(rules.iter().map(PushDto::from).collect()),
             ConfigValue::CleanMode(mode) => Self::Text(mode.name().to_owned()),
             ConfigValue::Artifacts(rules) => {
                 Self::Artifacts(rules.iter().map(ArtifactDto::from).collect())

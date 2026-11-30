@@ -31,8 +31,11 @@
 //!                      │ `lanectl worktrees`, and a schedule's `{ do = "worktrees" }`
 //!                      ├──> WorktreeRemoved (a git worktree that was removed; never a dry run, a
 //!                      │    refusal of git or a worktree that was kept: those are in the report)
-//!                      └──> WorkspaceKept (a place declared, and until when)
-//!                           | WorkspaceUnkept (a declaration taken back)
+//!                      ├──> WorkspaceKept (a place declared, and until when)
+//!                      │    | WorkspaceUnkept (a declaration taken back)
+//!                      │ the push loop, for each command of a push rule that did not deliver
+//!                      └──> PushFailed (the event's Seq, the rule, and PushFailure: not started, failed,
+//!                           timed out or end unknown; WatchKind::push_standing keeps it from being pushed)
 //!
 //!   DaemonBeat { holder, started_at, beat_at }
 //!        │
@@ -74,14 +77,19 @@
 //!   nothing in it decides whether a daemon may start.
 //! - The time of the last round never moves backwards, whatever the clock
 //!   does.
+//! - A [`Seq`] is the place of an event in the order they were appended in; the
+//!   store gives it and nothing here makes one up. Whether a push rule may name
+//!   a kind of event is [`WatchKind::push_standing`], in one `match` that has no
+//!   wildcard, so a kind that is added has to be classified.
 
 use std::collections::HashMap;
+use std::fmt;
 
 use super::cleanup::{KeepPath, Kept, PlaceDir, Removed, SweepSkip, ToolEnd, ToolProgram};
 use super::guard::{Origin, Place, SightingEnd, StopKind};
 use super::health::{Alarm, GaugeId, ReactionOwner, ReactionWhat, ReadingNote, SkipReason};
-use super::ids::{OwnerName, RecipeName, SweepName, WorkspaceKey};
-use super::job::{CommandLine, RunOutcome};
+use super::ids::{OwnerName, PushName, RecipeName, SweepName, WorkspaceKey};
+use super::job::{ChildExit, CommandLine, RunOutcome, SpawnFailure};
 use super::owner::{Evidence, Owner, OwnerObservation, OwnerState, ProcessIdentity};
 use super::time::Timestamp;
 use super::worktree::{BranchName, ProjectName};
@@ -350,6 +358,70 @@ pub enum WatchEvent {
         /// removed).
         branch: Option<BranchName>,
     },
+    /// A push rule's command could not be run for an event, or did not end
+    /// well. The event is not delivered again.
+    PushFailed {
+        /// When it was recorded.
+        at: Timestamp,
+        /// The event the command was run for.
+        seq: Seq,
+        /// The rule whose command it was.
+        rule: PushName,
+        /// What went wrong.
+        why: PushFailure,
+    },
+}
+
+/// The place of a watch event in the order they were appended in. The store
+/// assigns it; it only grows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Seq(i64);
+
+impl Seq {
+    /// The place before every event.
+    pub const ZERO: Self = Self(0);
+
+    /// The event at place `number`.
+    pub const fn new(number: i64) -> Self {
+        Self(number)
+    }
+
+    /// The number.
+    pub const fn get(self) -> i64 {
+        self.0
+    }
+}
+
+impl fmt::Display for Seq {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
+    }
+}
+
+/// Why the command of a push rule did not deliver an event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PushFailure {
+    /// The command could not be started.
+    NotStarted(SpawnFailure),
+    /// It ended with a status other than 0, or by a signal nobody sent.
+    Failed(ChildExit),
+    /// Its time limit came; it was told to stop, and ended this way.
+    TimedOut(ChildExit),
+    /// How it ended could not be learned.
+    EndUnknown,
+}
+
+/// Whether the push loop may run a command for an event of a kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PushStanding {
+    /// A rule may name the kind.
+    Pushable,
+    /// The event is the daemon's own start or stop: a command run for it
+    /// would be started by a daemon that is not there when it stops.
+    OwnLife,
+    /// The event is the result of a push: running a command for it would make
+    /// a loop.
+    PushResult,
 }
 
 /// The kind of a [`WatchEvent`], without what the event carries.
@@ -405,11 +477,13 @@ pub enum WatchKind {
     WorkspaceUnkept,
     /// [`WatchEvent::WorktreeRemoved`].
     WorktreeRemoved,
+    /// [`WatchEvent::PushFailed`].
+    PushFailed,
 }
 
 impl WatchKind {
     /// Every kind, in the order the record lists them.
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 24] = [
         Self::DaemonStarted,
         Self::DaemonStopped,
         Self::StraySeen,
@@ -433,6 +507,7 @@ impl WatchKind {
         Self::WorkspaceKept,
         Self::WorkspaceUnkept,
         Self::WorktreeRemoved,
+        Self::PushFailed,
     ];
 
     /// The name of this kind, as the record keeps it.
@@ -461,6 +536,39 @@ impl WatchKind {
             Self::WorkspaceKept => "workspace_kept",
             Self::WorkspaceUnkept => "workspace_unkept",
             Self::WorktreeRemoved => "worktree_removed",
+            Self::PushFailed => "push_failed",
+        }
+    }
+
+    /// Whether a push rule may name this kind. The one place that says so:
+    /// the rules that match an event and the check of a rule's kinds both
+    /// ask it, and a kind added to the enum has to be put in one of the three
+    /// here.
+    pub const fn push_standing(self) -> PushStanding {
+        match self {
+            Self::DaemonStarted | Self::DaemonStopped => PushStanding::OwnLife,
+            Self::PushFailed => PushStanding::PushResult,
+            Self::StraySeen
+            | Self::StrayCleared
+            | Self::StopAsked
+            | Self::StopDenied
+            | Self::ProcessStopped
+            | Self::GaugeAlert
+            | Self::GaugeRecovered
+            | Self::ProbeFailing
+            | Self::ProbeBack
+            | Self::ReactionRan
+            | Self::ReactionSkipped
+            | Self::ReactionAbandoned
+            | Self::ReactionTimedOut
+            | Self::ArtifactsPurged
+            | Self::ArtifactKept
+            | Self::CleanToolRan
+            | Self::SweepRan
+            | Self::SweepSkipped
+            | Self::WorkspaceKept
+            | Self::WorkspaceUnkept
+            | Self::WorktreeRemoved => PushStanding::Pushable,
         }
     }
 
@@ -497,6 +605,7 @@ impl WatchEvent {
             Self::WorkspaceKept { .. } => WatchKind::WorkspaceKept,
             Self::WorkspaceUnkept { .. } => WatchKind::WorkspaceUnkept,
             Self::WorktreeRemoved { .. } => WatchKind::WorktreeRemoved,
+            Self::PushFailed { .. } => WatchKind::PushFailed,
         }
     }
 
@@ -551,7 +660,8 @@ impl WatchEvent {
             | Self::SweepSkipped { at, .. }
             | Self::WorkspaceKept { at, .. }
             | Self::WorkspaceUnkept { at, .. }
-            | Self::WorktreeRemoved { at, .. } => *at,
+            | Self::WorktreeRemoved { at, .. }
+            | Self::PushFailed { at, .. } => *at,
         }
     }
 }
@@ -939,15 +1049,30 @@ mod tests {
             branch: None,
         };
         assert_eq!(removed.at(), at(23));
+        let push_failed = WatchEvent::PushFailed {
+            at: at(24),
+            seq: Seq::new(7),
+            rule: PushName::new("tell-agents").unwrap(),
+            why: PushFailure::EndUnknown,
+        };
+        assert_eq!(push_failed.at(), at(24));
         let mut every: Vec<&WatchEvent> = events
             .iter()
             .chain([
-                &started, &stopped, &seen, &cleared, &kept, &unkept, &timed_out, &removed,
+                &started,
+                &stopped,
+                &seen,
+                &cleared,
+                &kept,
+                &unkept,
+                &timed_out,
+                &removed,
+                &push_failed,
             ])
             .collect();
         every.sort_by_key(|event| event.at());
         let kinds: Vec<WatchKind> = every.into_iter().map(WatchEvent::kind).collect();
-        // The events above are one of each variant, by their times 1 to 23.
+        // The events above are one of each variant, by their times 1 to 24.
         assert_eq!(
             kinds,
             [
@@ -974,6 +1099,7 @@ mod tests {
                 WatchKind::WorkspaceUnkept,
                 WatchKind::ReactionTimedOut,
                 WatchKind::WorktreeRemoved,
+                WatchKind::PushFailed,
             ]
         );
         let mut sorted = kinds;
@@ -1013,17 +1139,39 @@ mod tests {
     ];
 
     #[test]
-    fn there_are_23_kinds_and_their_names_do_not_repeat() {
-        assert_eq!(WatchKind::ALL.len(), 23);
+    fn there_are_24_kinds_and_their_names_do_not_repeat() {
+        assert_eq!(WatchKind::ALL.len(), 24);
         let names: std::collections::BTreeSet<&str> =
             WatchKind::ALL.iter().map(|kind| kind.name()).collect();
-        assert_eq!(names.len(), 23);
+        assert_eq!(names.len(), 24);
     }
 
     #[test]
-    fn the_names_of_the_kinds_are_the_names_the_store_keeps() {
-        let names: Vec<&str> = WatchKind::ALL.iter().map(|kind| kind.name()).collect();
+    fn the_names_of_the_23_kinds_that_were_there_are_the_names_the_store_keeps() {
+        let names: Vec<&str> = WatchKind::ALL
+            .iter()
+            .take(STORED_NAMES.len())
+            .map(|kind| kind.name())
+            .collect();
         assert_eq!(names, STORED_NAMES);
+    }
+
+    #[test]
+    fn the_24th_kind_is_the_push_that_failed() {
+        assert_eq!(WatchKind::ALL[23], WatchKind::PushFailed);
+        assert_eq!(WatchKind::PushFailed.name(), "push_failed");
+    }
+
+    #[test]
+    fn only_the_daemon_s_own_life_and_the_result_of_a_push_cannot_be_pushed() {
+        for kind in WatchKind::ALL {
+            let expected = match kind {
+                WatchKind::DaemonStarted | WatchKind::DaemonStopped => PushStanding::OwnLife,
+                WatchKind::PushFailed => PushStanding::PushResult,
+                _ => PushStanding::Pushable,
+            };
+            assert_eq!(kind.push_standing(), expected, "{kind:?}");
+        }
     }
 
     #[test]

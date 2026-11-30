@@ -23,7 +23,8 @@
 //!                       Keep(why) ───────────────────────────────> release, kept
 //!       Worktrees::remove (no force, awaited to its end)
 //!                       Ok ──> WatchEvent::WorktreeRemoved        Err ──> in the report and a warning in the log
-//!       release_and_record: the hold ends and the event is written, in one transaction
+//!       release_and_record: the hold ends and the event is written, in one transaction, with a note for
+//!                       each owner who used the group (About::Group; see the hold module)
 //!
 //!   protection_of(key)   ProcessTable::list ─ locate(all, [key]) ─ Inside::of (looked at again while a process
 //!                        of my own cannot be placed: settle)
@@ -70,7 +71,11 @@
 //! - Only a removal that happened is an event
 //!   ([`WatchEvent::WorktreeRemoved`]). What a dry run would remove, what was
 //!   kept and what git refused are in the report; a refusal of git is also a
-//!   warning in the daemon's log. Nothing that repeats is recorded.
+//!   warning in the daemon's log. Nothing that repeats is recorded. A removal
+//!   is about the group it held, so the owners who used any workspace of it
+//!   within `notify.lookback` find a note in their inbox, written in the same
+//!   transaction as the event (nothing is written for a dry run, which records
+//!   nothing).
 //! - Two projects that reach one repository: the later one is not run
 //!   (reported as the same repo), whatever the spelling of its path.
 //! - With the mode `off` nothing is read: not the listing, not the store, not
@@ -97,6 +102,7 @@ use crate::domain::cleanup::{
 };
 use crate::domain::guard::{ProcessSeen, Whereabouts};
 use crate::domain::ids::{OwnerName, WorkspaceKey};
+use crate::domain::inbox::Recorded;
 use crate::domain::owner::ProcessIdentity;
 use crate::domain::queue::{Cleaning, HoldDecision};
 use crate::domain::time::Timestamp;
@@ -449,6 +455,13 @@ where
         let (done, events) = self
             .under_hold(run, &seen, &at_hold, taken, keeps, unplaced)
             .await;
+        // What is recorded here is a removal, which is about the owners who
+        // worked in the group that was held while it was removed.
+        let group = held.group().clone();
+        let events = events
+            .into_iter()
+            .map(|event| Recorded::about_group(event, group.clone()))
+            .collect();
         self.release_and_record(vec![held], events, &seen.shown)
             .await;
         done

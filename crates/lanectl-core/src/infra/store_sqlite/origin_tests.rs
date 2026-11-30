@@ -343,7 +343,11 @@ async fn written_and_read_back(events: &[WatchEvent]) -> (Vec<WatchEvent>, Vec<O
     let to_write = events.to_vec();
     store
         .handle
-        .write(move |tx| to_write.iter().try_for_each(|e| tx.append_watch_event(e)))
+        .write(move |tx| {
+            to_write
+                .iter()
+                .try_for_each(|e| tx.append_watch_event(e).map(drop))
+        })
         .await
         .unwrap();
     let db = store.db();

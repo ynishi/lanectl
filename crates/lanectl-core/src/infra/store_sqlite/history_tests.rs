@@ -413,7 +413,7 @@ async fn put_watch(store: &super::test_fixtures::Opened, events: Vec<WatchEvent>
         .write(move |tx| {
             events
                 .iter()
-                .try_for_each(|event| tx.append_watch_event(event))
+                .try_for_each(|event| tx.append_watch_event(event).map(drop))
         })
         .await
         .unwrap();
@@ -425,11 +425,12 @@ async fn watch_events(
     filter: LogFilter,
     count: usize,
 ) -> Vec<WatchEvent> {
-    store
+    let found = store
         .handle
         .read(move |tx| tx.watch_events_since(since, &filter, limit(count)))
         .await
-        .unwrap()
+        .unwrap();
+    found.into_iter().map(|(_, event)| event).collect()
 }
 
 fn started(secs: i64) -> WatchEvent {
@@ -580,6 +581,7 @@ async fn a_store_made_by_the_seventh_migration_is_given_the_indexes_and_keeps_it
     driver.shutdown().await.unwrap();
 
     assert_eq!(events.len(), 1);
+    let watch: Vec<WatchEvent> = watch.into_iter().map(|(_, event)| event).collect();
     assert_eq!(
         watch,
         vec![WatchEvent::DaemonStarted {

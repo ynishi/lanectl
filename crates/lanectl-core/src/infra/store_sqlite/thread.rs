@@ -66,6 +66,7 @@ fn migrations() -> Migrations<'static> {
         M::up(include_str!("migrations/0012_schedules.sql")),
         M::up(include_str!("migrations/0013_gauge_ladder.sql")),
         M::up(include_str!("migrations/0014_daemon_run.sql")),
+        M::up(include_str!("migrations/0015_inbox.sql")),
     ])
 }
 

@@ -6,7 +6,9 @@
 //!   take_hold(mode, ask)       reclaim ─ mode removes ─> write transaction: reaped queue ─ ask ─ put_cleaning
 //!                                       └ else ────────> read transaction:  reaped queue ─ ask   (stores nothing: a preview)
 //!   release_and_record(held, events, what)
-//!                              one write transaction: Queue::release_held for each, delete_cleaning, append events
+//!                              one write transaction: Queue::release_held for each, delete_cleaning, append each
+//!                              Recorded event; for one About::Group, the owners who used the group
+//!                              (owners_who_used) ─ Addressees::of ─> put_letters, in the same transaction
 //!   settle(first, unknown, look_again)
 //!                              look again, a few times, with a short wait, while the answer could not be told
 //! ```
@@ -22,6 +24,15 @@
 //!   that ended at its time limit and was taken by another process is not
 //!   this run's to end. A failure to release is a warning: the hold then ends
 //!   at its time limit.
+//! - Whether an event has addressees is the [`About`] its use case gave it; who
+//!   they are is [`Addressees::of`], asked in the transaction that appends the
+//!   event, so a failure to read them fails the whole write like any other
+//!   failure of it: the event is not recorded and the hold is not released
+//!   (a warning, and the hold ends at its time limit). That is on purpose: an
+//!   event whose notes could not be written is not left in the record with no
+//!   note for the owners it was about. A cleaning
+//!   and a sweep give [`About::Nobody`]: only the removal of a worktree is about
+//!   the owners who worked there. With no addressee no note is written.
 //! - [`App::settle`] makes a look again up to [`UNKNOWN_LOOKS_AGAIN`] more
 //!   times with [`UNKNOWN_LOOK_WAIT`] between them, waited on the
 //!   [`Clock`] port, and gives the last answer.
@@ -38,9 +49,9 @@ use super::context::App;
 use super::ports::{Clock, ProcessTable, Store, StoreError, StoreTx};
 use super::reclaim::{Scope, load_queue};
 use crate::domain::cleanup::CleanMode;
+use crate::domain::inbox::{About, Addressees, Recorded};
 use crate::domain::queue::{Cleaning, Queue};
 use crate::domain::time::{Span, Timestamp};
-use crate::domain::watch::WatchEvent;
 
 /// How many more times a look at the process table is made when it answered
 /// that whether a build runs in the workspace could not be told.
@@ -153,13 +164,15 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
     pub(super) async fn release_and_record(
         &self,
         held: Vec<Cleaning>,
-        events: Vec<WatchEvent>,
+        events: Vec<Recorded>,
         what: &(impl std::fmt::Display + Sync),
     ) {
         if held.is_empty() && events.is_empty() {
             return;
         }
         let lanes = self.settings.lanes().to_vec();
+        let lookback = self.settings.notify().lookback();
+        let now = self.ports.clock.now();
         let written = self
             .ports
             .store
@@ -172,9 +185,21 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
                         }
                     }
                 }
-                events
-                    .iter()
-                    .try_for_each(|event| tx.append_watch_event(event))
+                for recorded in &events {
+                    let seq = tx.append_watch_event(&recorded.event)?;
+                    if let About::Group(group) = &recorded.about {
+                        // The owners are asked for in this write, so the event
+                        // and the notes are of one moment: a job that came in
+                        // between would not be missed.
+                        let keys: Vec<_> = group.members().cloned().collect();
+                        let used = tx.owners_who_used(&keys)?;
+                        let addressees = Addressees::of(&used, now, lookback);
+                        if !addressees.is_empty() {
+                            tx.put_letters(seq, &addressees, now)?;
+                        }
+                    }
+                }
+                Ok(())
             })
             .await;
         if let Err(error) = written {

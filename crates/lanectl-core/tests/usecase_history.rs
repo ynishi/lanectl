@@ -129,7 +129,7 @@ fn kinds(lines: &[LogLine]) -> Vec<&'static str> {
         .iter()
         .map(|line| match line {
             LogLine::Job(event) => event.kind(),
-            LogLine::Watch(event) => event.kind().name(),
+            LogLine::Watch(line) => line.event.kind().name(),
         })
         .collect()
 }
@@ -451,7 +451,7 @@ async fn the_log_leaves_out_what_is_older_than_the_window() {
 fn line_at(line: &LogLine) -> Timestamp {
     match line {
         LogLine::Job(event) => event.at(),
-        LogLine::Watch(event) => event.at(),
+        LogLine::Watch(line) => line.event.at(),
     }
 }
 

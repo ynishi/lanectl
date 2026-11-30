@@ -25,6 +25,7 @@
 //!   `guard.stop_grace`, `guard.exempt_ancestors`, `cleanup.mode`, `cleanup.idle_after`,
 //!   `cleanup.max_hold`, `cleanup.keep`, `cleanup.roots`, `cleanup.work_budget`,
 //!   `cleanup.targets`, `cleanup.sweep_budget`, `cleanup.sweeps`,
+//!   `notify.lookback`, `notify.every`, `notify.push`,
 //!   `health.repeat_after`, `health.schedule`, `health.env.<VARIABLE>` and, for each resource with
 //!   a rule, `health.<disk|memory|swap>.<field>`, and for each group of
 //!   processes `health.processes.<name>.<field>` (see [`key`](super::key)).
@@ -40,6 +41,7 @@ use crate::domain::cleanup::{ArtifactRule, CleanMode, CleanTool, OutputClock, Sw
 use crate::domain::guard::{GuardMode, ProcessPattern, StopScope};
 use crate::domain::health::{Amount, Bytes, Conditioned, DiskReaction, Schedule};
 use crate::domain::ids::ResourceClass;
+use crate::domain::inbox::PushRule;
 use crate::domain::job::{CommandLine, Priority};
 use crate::domain::lane::{Capacity, LaneKind};
 use crate::domain::time::Span;
@@ -83,6 +85,8 @@ pub enum ConfigValue {
     Reactions(Vec<Conditioned<DiskReaction>>),
     /// The schedules of the health check, in the order written.
     Schedules(Vec<Schedule>),
+    /// The push rules, in the order written.
+    Pushes(Vec<PushRule>),
     /// How far a cleaning may go.
     CleanMode(CleanMode),
     /// The directories a recipe's build writes output to.

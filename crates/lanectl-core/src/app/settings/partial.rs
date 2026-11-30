@@ -16,6 +16,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use super::notify::PartialNotify;
 use super::timing::PartialTiming;
 use crate::domain::cleanup::{ArtifactRule, CleanMode, OutputClock, ToolScope};
 use crate::domain::guard::{GuardMode, ProcessPattern, StopScope};
@@ -367,4 +368,6 @@ pub struct PartialSettings {
     pub cleanup: PartialCleanup,
     /// The removal of worktrees.
     pub trees: PartialWorktrees,
+    /// Telling owners and pushing events.
+    pub notify: PartialNotify,
 }

@@ -218,8 +218,58 @@ and this project adheres to
 - A daemon that cannot name its own program file starts all the same (a
   warning in its log), and `status` says nothing is known of whether the
   lanectl that asks is the daemon's file instead of failing.
+- `lanectl inbox --owner NAME [--peek] [--all] [--json]`: when a git worktree is
+  removed, every owner that had a job in it (or in a workspace inside it) within
+  `notify.lookback` (7 days unless written) under a name it gave itself gets a
+  note, written in the same transaction as the `worktree_removed` event. `inbox`
+  prints the unread notes, oldest first, as lines of the time, the kind and what
+  `log` says of the event, and marks them read in the same transaction (`--peek`
+  marks none, `--all` lists the newest 50, read or not, and marks none); with no
+  note it says `no notes for NAME`. The name lanectl gives a `run` that names no
+  owner (`run-<pid>`) is never told, and nothing is written for a dry run, a
+  `clean` or a sweep.
+- A command that names its owner (`run --owner`, `acquire`, `wait --owner`,
+  `keep --owner`, `unkeep --owner`) ends with one line on stderr when that owner
+  has notes it did not read (`lanectl: 2 unread notes for agent-a; read them
+  with: lanectl inbox --owner agent-a`), after the result is written. It changes
+  neither stdout nor the exit code and marks nothing read; a command that names
+  no owner says nothing, and a count that cannot be read is a warning in the log.
+- `[notify]` and `[[notify.push]]` in the settings file. `notify.lookback`
+  (seconds, 604800 unless written) and `notify.every` (seconds, 5 unless
+  written) are longer than zero and shown by `config show`. A push rule has a
+  `name`, `kinds` (kinds of events of the daemon, one or more), an `argv` (an
+  absolute program and its arguments) and a `timeout` (seconds, 30 unless
+  written). The daemon has a fourth loop that, every `notify.every` seconds,
+  reads up to 100 events recorded after the last one it dealt with and runs, one
+  at a time, the command of every rule that names the event's kind, in the order
+  written, with `LANECTL_PUSH_SEQ`, `LANECTL_PUSH_KIND` and `LANECTL_PUSH_EXE`
+  (the program the daemon was started as) added to its environment. Events from
+  before a daemon first ran with a rule are not pushed. With no rule written the
+  loop does nothing. A rule that names `daemon_started`, `daemon_stopped`,
+  `push_failed` or a kind of event of a job, a program that is not an absolute
+  path, a name used twice, no kind or a `timeout` of zero is refused naming its
+  key.
+- A command that could not be started, ended with a status other than 0 or ran
+  past its `timeout` is recorded as the new kind of event `push_failed` (the
+  `seq` of the event, the rule and why; `lanectl log --kind push_failed`) and is
+  not run again for that event. A stop of the daemon is not a failure: it cuts a
+  command short without recording anything, starts no other and leaves the event
+  to the next daemon, which runs its rules again.
+- `lanectl log --watch-seq SEQ` shows the one event of the daemon at that place
+  of the record, whenever it happened, so that a push command can read the event
+  it was run for (`"$LANECTL_PUSH_EXE" log --watch-seq "$LANECTL_PUSH_SEQ"
+  --json`). It cannot be given with `--since`, `--kind`, `--job` or `--limit`; a
+  place with no event is said on stderr and exits 1, as `wait` does for a job
+  that is not there.
 
 ### Changed
+
+- `log --json` shows two more fields on an event of the daemon: `seq`, its place
+  in the record, and `to`, the owners whose inbox holds a note about it (empty
+  when none does).
+- The store has a new migration (`inbox` and `push_cursor`). Once this version
+  has opened a state directory, a lanectl from before it can no longer open the
+  store there: its schema is newer than that program.
 
 - The `--owner` of `run`, `acquire` and `keep` no longer accepts a name of the
   form `run-<number>`: that is the name lanectl gives a `run` that names no

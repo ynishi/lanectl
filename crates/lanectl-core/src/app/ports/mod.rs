@@ -88,7 +88,7 @@ pub use service::{
 };
 pub use signals::Signals;
 pub use stopper::{ProcessStopper, StopError};
-pub use store::{Store, StoreError, StoreTx};
+pub use store::{Store, StoreError, StoreTx, Which};
 pub use workspace::{Located, WorkspaceError, WorkspaceInspector, WorkspaceLocation};
 pub use worktrees::{Listing, RemoveError, Worktrees, WorktreesError};
 

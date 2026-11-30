@@ -97,6 +97,12 @@
 //!   exist, or the settings are refused naming the key of the field;
 //!   `cleanup.sweep_budget` is held to the same limit as `cleanup.work_budget`.
 //!
+//! - Nothing is pushed unless a rule is written. `notify.lookback` (7 days) and
+//!   `notify.every` (5 seconds) are longer than zero; each `[[notify.push]]`
+//!   entry has a name used once, kinds of events of the daemon that may be
+//!   pushed, an absolute program and a time limit longer than zero (30 s unless
+//!   written), or the settings are refused naming the key. These keys are read
+//!   from the settings file only (see the notify module).
 //! - Nothing is removed in a git worktree unless a project is written under
 //!   `[worktrees.projects.<name>]` with `mode = "on"`, and nothing runs by
 //!   itself unless a schedule is written (see the worktrees module). Those
@@ -114,6 +120,7 @@ mod error;
 mod health;
 pub mod key;
 mod layered;
+mod notify;
 mod partial;
 mod timing;
 mod worktrees;
@@ -122,6 +129,7 @@ pub use cleanup::CleanupSettings;
 pub use entries::{ConfigValue, SettingEntry};
 pub use error::SettingsError;
 pub use health::HealthSettings;
+pub use notify::{NotifySettings, PartialNotify, PartialPush};
 pub use partial::{
     PartialCleanup, PartialDisk, PartialGuard, PartialHealth, PartialLane, PartialLevel,
     PartialMemory, PartialProcesses, PartialProject, PartialRecipe, PartialSchedule,
@@ -231,6 +239,7 @@ pub struct Settings {
     health: HealthSettings,
     cleanup: CleanupSettings,
     trees: WorktreesSettings,
+    notify: NotifySettings,
 }
 
 impl Settings {
@@ -277,6 +286,12 @@ impl Settings {
     /// The projects whose worktrees may be removed, and the git to run.
     pub fn trees(&self) -> &WorktreesSettings {
         &self.trees
+    }
+
+    /// How far back a use of a place counts for telling its owners, and the
+    /// commands events are pushed to.
+    pub fn notify(&self) -> &NotifySettings {
+        &self.notify
     }
 }
 

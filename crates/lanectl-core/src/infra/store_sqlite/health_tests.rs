@@ -746,7 +746,11 @@ fn health_events() -> Vec<WatchEvent> {
 async fn append(store: &Opened, events: Vec<WatchEvent>) {
     store
         .handle
-        .write(move |tx| events.iter().try_for_each(|e| tx.append_watch_event(e)))
+        .write(move |tx| {
+            events
+                .iter()
+                .try_for_each(|e| tx.append_watch_event(e).map(drop))
+        })
         .await
         .unwrap();
 }

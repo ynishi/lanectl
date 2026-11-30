@@ -65,7 +65,7 @@ async fn the_runs_of_a_tool_and_a_cut_short_workspace_read_back_as_written() {
         .write(move |tx| {
             to_write
                 .iter()
-                .try_for_each(|event| tx.append_watch_event(event))
+                .try_for_each(|event| tx.append_watch_event(event).map(drop))
         })
         .await
         .unwrap();

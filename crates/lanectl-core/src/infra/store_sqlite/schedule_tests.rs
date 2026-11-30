@@ -111,7 +111,11 @@ async fn stored(events: Vec<WatchEvent>) -> Vec<(i64, String, Option<String>)> {
     let store = opened(BUSY).await;
     store
         .handle
-        .write(move |tx| events.iter().try_for_each(|e| tx.append_watch_event(e)))
+        .write(move |tx| {
+            events
+                .iter()
+                .try_for_each(|e| tx.append_watch_event(e).map(drop))
+        })
         .await
         .unwrap();
     let conn = raw(&store.db());

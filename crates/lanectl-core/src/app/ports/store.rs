@@ -33,7 +33,11 @@
 //! `lanectl keep` declared is kept there too: one row per (path, owner), which
 //! a cleaning reads before it looks at a workspace; the keeps of the settings
 //! are not stored. The workspaces lanectl knows, and when each was last used,
-//! are read from the jobs. The record is read back for `history`, `log` and
+//! are read from the jobs. What is written down for the owners who worked in a
+//! place that was removed is kept there too: one note for each owner and event
+//! (an inbox), written in the same write as the event, and one row that says
+//! how far the push loop of the daemon has got in the record of the daemon.
+//! The record is read back for `history`, `log` and
 //! `wait`: the jobs that ended since a time, the events of jobs and of the
 //! daemon since a time, and the last job of an owner. Which of them to ask for,
 //! and what the answers add up to, is [`crate::domain::history`]'s; the store
@@ -66,6 +70,8 @@
 
 use std::future::Future;
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use thiserror::Error;
 
 use super::SourceError;
@@ -75,13 +81,23 @@ use crate::domain::event::Event;
 use crate::domain::guard::{LeaseLoad, Sighting};
 use crate::domain::health::{GaugeId, GaugeRecord, ReactionKey, ReactionRecord, ScheduleName};
 use crate::domain::history::{JobFilter, LogFilter, RecordLimit};
-use crate::domain::ids::{JobId, KeepId, LeaseId, OwnerQuery, WorkspaceKey};
+use crate::domain::ids::{JobId, KeepId, LeaseId, OwnerName, OwnerQuery, WorkspaceKey};
+use crate::domain::inbox::{Letter, LetterId, Used};
 use crate::domain::job::Job;
 use crate::domain::lease::Lease;
 use crate::domain::owner::ProcessIdentity;
 use crate::domain::queue::Cleaning;
 use crate::domain::time::Timestamp;
-use crate::domain::watch::{DaemonBeat, WatchEvent};
+use crate::domain::watch::{DaemonBeat, Seq, WatchEvent};
+
+/// Which notes of an inbox to read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Which {
+    /// Every note that was not read.
+    Unread,
+    /// The newest `n` notes, read or not.
+    Newest(usize),
+}
 
 /// Why a store operation failed.
 #[derive(Debug, Error)]
@@ -187,10 +203,10 @@ pub trait StoreTx {
         limit: RecordLimit,
     ) -> Result<Vec<Event>, StoreError>;
 
-    /// The events of the daemon that happened at or after `since`, the one
-    /// appended last first, at most `limit` of them, among those `filter`
-    /// admits. None when `filter` is on one job: the daemon's events are about
-    /// no job ([`LogFilter::includes_watch`]).
+    /// The events of the daemon that happened at or after `since`, each with
+    /// its [`Seq`], the one appended last first, at most `limit` of them,
+    /// among those `filter` admits. None when `filter` is on one job: the
+    /// daemon's events are about no job ([`LogFilter::includes_watch`]).
     ///
     /// # Errors
     ///
@@ -201,7 +217,117 @@ pub trait StoreTx {
         since: Timestamp,
         filter: &LogFilter,
         limit: RecordLimit,
-    ) -> Result<Vec<WatchEvent>, StoreError>;
+    ) -> Result<Vec<(Seq, WatchEvent)>, StoreError>;
+
+    /// The event of the daemon at `seq`, or `None` when there is none: the
+    /// time of the event and the limit of a read do not matter.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the read fails, or [`StoreError::Corrupt`] when
+    /// the row is not an event.
+    fn watch_event(&self, seq: Seq) -> Result<Option<(Seq, WatchEvent)>, StoreError>;
+
+    /// The events of the daemon after `seq` (not `seq` itself), the one
+    /// appended first first, at most `limit` of them.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the read fails, or [`StoreError::Corrupt`] when a
+    /// row is not an event.
+    fn watch_events_after(
+        &self,
+        seq: Seq,
+        limit: usize,
+    ) -> Result<Vec<(Seq, WatchEvent)>, StoreError>;
+
+    /// The place of the event of the daemon that was appended last, or
+    /// [`Seq::ZERO`] when there is none.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the read fails.
+    fn newest_watch_seq(&self) -> Result<Seq, StoreError>;
+
+    /// The owners whose inbox holds a note about each of the events at `seqs`.
+    /// An event no note was written for is not in the answer.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the read fails, or [`StoreError::Corrupt`] when a
+    /// stored name is not an owner name.
+    fn addressees_of(&self, seqs: &[Seq])
+    -> Result<BTreeMap<Seq, BTreeSet<OwnerName>>, StoreError>;
+
+    /// The owners that had a job in any of the workspaces `keys`, each with
+    /// the newest time any such job recorded: the one definition of the last
+    /// use of a workspace that [`workspace_uses`](Self::workspace_uses) has.
+    /// Not limited by any period. In owner order.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the read fails, or [`StoreError::Corrupt`] when a
+    /// stored name is not an owner name.
+    fn owners_who_used(&self, keys: &[WorkspaceKey]) -> Result<Vec<Used>, StoreError>;
+
+    /// Writes a note, unread and made at `at`, for each of `owners` about the
+    /// event at `seq`.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the write fails.
+    fn put_letters(
+        &mut self,
+        seq: Seq,
+        owners: &BTreeSet<OwnerName>,
+        at: Timestamp,
+    ) -> Result<(), StoreError>;
+
+    /// The notes in the inbox of `owner`, the oldest first.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the read fails, or [`StoreError::Corrupt`] when a
+    /// row is not a note.
+    fn letters(&self, owner: &OwnerQuery, which: Which) -> Result<Vec<Letter>, StoreError>;
+
+    /// Marks the notes `ids` read at `at`. A note that was read keeps the time
+    /// it was read at.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the write fails.
+    fn mark_read(&mut self, ids: &[LetterId], at: Timestamp) -> Result<(), StoreError>;
+
+    /// How many unread notes the inbox of `owner` holds.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the read fails.
+    fn unread(&self, owner: &OwnerQuery) -> Result<u64, StoreError>;
+
+    /// The place of the last event the push loop has dealt with, or `None`
+    /// when no push loop ever ran.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the read fails.
+    fn push_cursor(&self) -> Result<Option<Seq>, StoreError>;
+
+    /// Stores `seq` as the place of the last event the push loop has dealt
+    /// with.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the write fails.
+    fn put_push_cursor(&mut self, seq: Seq) -> Result<(), StoreError>;
+
+    /// Removes the push cursor; nothing happens when there is none.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the write fails.
+    fn delete_push_cursor(&mut self) -> Result<(), StoreError>;
 
     /// Stores `job`, replacing the job of the same id.
     ///
@@ -225,13 +351,14 @@ pub trait StoreTx {
     /// A [`StoreError`] when the write fails.
     fn append_event(&mut self, event: &Event) -> Result<(), StoreError>;
 
-    /// Appends `event` to the record of what the daemon did. Like the events of
-    /// jobs, watch events are never changed or removed.
+    /// Appends `event` to the record of what the daemon did, and gives its
+    /// place in it. Like the events of jobs, watch events are never changed or
+    /// removed.
     ///
     /// # Errors
     ///
     /// A [`StoreError`] when the write fails.
-    fn append_watch_event(&mut self, event: &WatchEvent) -> Result<(), StoreError>;
+    fn append_watch_event(&mut self, event: &WatchEvent) -> Result<Seq, StoreError>;
 
     /// Stores `beat` as the one record of the daemon, replacing the one that
     /// was there.

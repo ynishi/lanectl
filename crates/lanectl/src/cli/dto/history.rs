@@ -1,10 +1,13 @@
-//! The JSON of `history`, `log` and `wait`.
+//! The JSON of `history`, `log`, `inbox` and `wait`.
 //!
 //! ```text
 //!   {"outcome":"history","jobs":[JOB..],"count":2,"oldest_queued_at_micros":0}
 //!   {"outcome":"log","lines":[{"source":"job","at_micros":0,"job":"<uuid>","kind":"job_waiting",
 //!                              "detail":{"reason":"no_free_slot","ahead":0}},
-//!                             {"source":"watch","at_micros":0,"kind":"stray_seen","detail":"cargo pid 4411"}]}
+//!                             {"source":"watch","seq":7,"at_micros":0,"kind":"stray_seen","detail":"cargo pid 4411","to":[]}]}
+//!   {"outcome":"no_such_event","seq":7}                  (`log --watch-seq`: no event is at that place)
+//!   {"outcome":"inbox","owner":"agent-a","notes":[{"source":"watch","seq":7,"at_micros":0,"kind":"worktree_removed",
+//!                                                  "detail":"webapp: /abs/path/trees/a","to":["agent-a"],"read_at_micros":null}]}
 //!   {"outcome":"ended","jobs":[JOB..]}                  (`wait`: every job followed has ended)
 //!   {"outcome":"nothing_to_wait_for","job":JOB}         (`wait`: the last job had ended already)
 //!   {"outcome":"unknown"}                               (`wait`: no record of what was named)
@@ -18,13 +21,22 @@
 //! The lengths are the ones [`JobCourse`](lanectl::domain::job::JobCourse)
 //! gave: `done` for one that is over and `so_far` for one that still grows.
 //! An event of the daemon has its words as one string in `detail`, the words
-//! the text of `log` uses; an event of a job has its parts as fields.
+//! the text of `log` uses; an event of a job has its parts as fields. An event
+//! of the daemon also has its place in the record (`seq`, which `log --watch-seq`
+//! takes) and the owners whose inbox holds a note about it (`to`, empty when
+//! none does). A note of an inbox is the event as `log` shows it, with
+//! `read_at_micros`: null for a note that was unread when it was listed.
 
-use lanectl::app::{HistoryReport, HistoryRow, LogReport, WatchReport};
+use std::collections::BTreeSet;
+
+use lanectl::app::{HistoryReport, HistoryRow, InboxReport, LogReport, WatchReport};
 use lanectl::domain::event::Event;
-use lanectl::domain::history::LogLine;
+use lanectl::domain::history::{LogLine, WatchLine};
+use lanectl::domain::ids::OwnerName;
+use lanectl::domain::inbox::{Letter, Read};
 use lanectl::domain::job::{CancelReason, JobEnd, JobOutcome, RunOutcome, RunSpan, WaitSpan};
 use lanectl::domain::queue::WaitKind;
+use lanectl::domain::watch::{Seq, WatchEvent};
 use serde::Serialize;
 
 use super::guard::PlaceDto;
@@ -282,21 +294,59 @@ pub(super) enum LogLineDto {
         kind: &'static str,
         detail: JobEventDetailDto,
     },
-    Watch {
-        at_micros: i64,
-        kind: &'static str,
-        detail: String,
-        /// Where the process of a guard event was found (`place`, `cwd` and
-        /// `workspace`): set for the guard's events and for no other.
-        #[serde(flatten)]
-        place: Option<PlaceDto>,
-        /// `below` and the pid of the stray, for the event of a process below
-        /// one; left out for a stray of its own and for any other event.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        origin: Option<&'static str>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        root_pid: Option<u32>,
-    },
+    Watch(WatchLineDto),
+}
+
+/// An event of the daemon: what `log --json` shows of it and what `inbox
+/// --json` shows of a note about it.
+#[derive(Debug, Serialize)]
+pub(super) struct WatchLineDto {
+    /// Where the event is in the record of the daemon.
+    seq: i64,
+    at_micros: i64,
+    kind: &'static str,
+    detail: String,
+    /// The owners whose inbox holds a note about the event; empty when none
+    /// does.
+    to: Vec<String>,
+    /// Where the process of a guard event was found (`place`, `cwd` and
+    /// `workspace`): set for the guard's events and for no other.
+    #[serde(flatten)]
+    place: Option<PlaceDto>,
+    /// `below` and the pid of the stray, for the event of a process below
+    /// one; left out for a stray of its own and for any other event.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    origin: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    root_pid: Option<u32>,
+}
+
+impl WatchLineDto {
+    /// The event at `seq`, with the owners it was written for.
+    fn of(seq: Seq, event: &WatchEvent, to: &BTreeSet<OwnerName>) -> Self {
+        Self {
+            seq: seq.get(),
+            at_micros: event.at().as_micros(),
+            kind: event.kind().name(),
+            detail: watch_event_detail(event),
+            to: to.iter().map(ToString::to_string).collect(),
+            place: event.place().map(PlaceDto::from),
+            origin: event
+                .origin()
+                .filter(|origin| origin.root().is_some())
+                .map(|origin| origin.name()),
+            root_pid: event
+                .origin()
+                .and_then(|origin| origin.root())
+                .map(|root| root.pid()),
+        }
+    }
+}
+
+impl From<&WatchLine> for WatchLineDto {
+    fn from(line: &WatchLine) -> Self {
+        Self::of(line.seq, &line.event, &line.to)
+    }
 }
 
 impl From<&LogLine> for LogLineDto {
@@ -308,21 +358,63 @@ impl From<&LogLine> for LogLineDto {
                 kind: event.kind(),
                 detail: event.into(),
             },
-            LogLine::Watch(event) => Self::Watch {
-                at_micros: event.at().as_micros(),
-                kind: event.kind().name(),
-                detail: watch_event_detail(event),
-                place: event.place().map(PlaceDto::from),
-                origin: event
-                    .origin()
-                    .filter(|origin| origin.root().is_some())
-                    .map(|origin| origin.name()),
-                root_pid: event
-                    .origin()
-                    .and_then(|origin| origin.root())
-                    .map(|root| root.pid()),
+            LogLine::Watch(line) => Self::Watch(line.into()),
+        }
+    }
+}
+
+/// One note of an inbox: the event as `log --json` shows it, but with `to`
+/// holding only the owner of this inbox (not every owner a note about the
+/// event was written for, which `log` lists), and when the note was read (null
+/// when it was not, as it was when it was listed).
+#[derive(Debug, Serialize)]
+pub(super) struct NoteDto {
+    source: &'static str,
+    #[serde(flatten)]
+    event: WatchLineDto,
+    read_at_micros: Option<i64>,
+}
+
+impl From<&Letter> for NoteDto {
+    fn from(letter: &Letter) -> Self {
+        let (seq, event) = &letter.about;
+        Self {
+            source: "watch",
+            event: WatchLineDto::of(*seq, event, &BTreeSet::from([letter.to.clone()])),
+            read_at_micros: match letter.read {
+                Read::Unread => None,
+                Read::ReadAt(at) => Some(at.as_micros()),
             },
         }
+    }
+}
+
+/// The JSON of `inbox`.
+#[derive(Debug, Serialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub(super) enum InboxDto {
+    Inbox { owner: String, notes: Vec<NoteDto> },
+}
+
+impl From<&InboxReport> for InboxDto {
+    fn from(report: &InboxReport) -> Self {
+        Self::Inbox {
+            owner: report.owner.to_string(),
+            notes: report.letters.iter().map(NoteDto::from).collect(),
+        }
+    }
+}
+
+/// The JSON of `log --watch-seq` when no event is at that place.
+#[derive(Debug, Serialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub(super) enum NoSuchEventDto {
+    NoSuchEvent { seq: i64 },
+}
+
+impl From<Seq> for NoSuchEventDto {
+    fn from(seq: Seq) -> Self {
+        Self::NoSuchEvent { seq: seq.get() }
     }
 }
 
@@ -494,9 +586,12 @@ mod tests {
                         ahead: 2,
                     },
                 }),
-                LogLine::Watch(WatchEvent::DaemonStarted {
-                    at: testkit::at(12),
-                }),
+                LogLine::Watch(WatchLine::new(
+                    Seq::new(3),
+                    WatchEvent::DaemonStarted {
+                        at: testkit::at(12),
+                    },
+                )),
             ],
         };
 
@@ -514,7 +609,8 @@ mod tests {
         );
         assert_eq!(
             json["lines"][2],
-            json!({"source": "watch", "at_micros": 12_000_000, "kind": "daemon_started", "detail": ""})
+            json!({"source": "watch", "seq": 3, "at_micros": 12_000_000, "kind": "daemon_started",
+                   "detail": "", "to": []})
         );
     }
 
@@ -529,6 +625,51 @@ mod tests {
         let json = json_of(nothing);
         assert_eq!(json["outcome"], "nothing_to_wait_for");
         assert_eq!(json["job"]["owner"], "alpha");
+    }
+
+    fn note(read: Read) -> Letter {
+        Letter {
+            id: lanectl::domain::inbox::LetterId::new(1),
+            to: OwnerName::new("agent-a").unwrap(),
+            about: (
+                Seq::new(9),
+                WatchEvent::WorktreeRemoved {
+                    at: testkit::at(5),
+                    project: lanectl::domain::worktree::ProjectName::new("webapp").unwrap(),
+                    path: "/abs/path/trees/a".to_owned(),
+                    branch: None,
+                },
+            ),
+            at: testkit::at(6),
+            read,
+        }
+    }
+
+    #[test]
+    fn an_inbox_is_the_events_of_log_with_when_each_note_was_read() {
+        let report = InboxReport {
+            owner: lanectl::domain::ids::OwnerQuery::new("agent-a").unwrap(),
+            letters: vec![note(Read::Unread), note(Read::ReadAt(testkit::at(20)))],
+        };
+
+        let json = json_of(CliOutcome::Inbox(report));
+
+        assert_eq!(json["outcome"], "inbox");
+        assert_eq!(json["owner"], "agent-a");
+        assert_eq!(
+            json["notes"][0],
+            json!({"source": "watch", "seq": 9, "at_micros": 5_000_000, "kind": "worktree_removed",
+                   "detail": "webapp: /abs/path/trees/a", "to": ["agent-a"], "read_at_micros": null})
+        );
+        assert_eq!(json["notes"][1]["read_at_micros"], 20_000_000);
+    }
+
+    #[test]
+    fn a_place_with_no_event_is_an_outcome_of_its_own() {
+        assert_eq!(
+            json_of(CliOutcome::NoSuchWatchEvent(Seq::new(7))),
+            json!({"outcome": "no_such_event", "seq": 7})
+        );
     }
 
     #[test]

@@ -1,0 +1,34 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796009690351,
+  "expires": null,
+  "frame": [
+    {
+      "address": "2b9dc61ca9679da437ed669d4155e1a010b54218",
+      "hash": "sha256:958ad97c94883e4172b0f2b218261653ced73e9d54ca8580b7569b608a82ffc0",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "21"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a22a85-0461-73cf-a1d8-75c03c6b6ae5"
+    }
+  ],
+  "id": "01a22a85-071b-7620-8f82-192168b9a005",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner approves the documents behind notes and pushes on 2026-11-30: the design passed an independent review, the step is implemented, its tests pass, a code review was applied, and the built command was run by hand in a directory made for it.",
+  "revision": "d3ff912265f3a21658e31fc18fabb5109d6cd730",
+  "seen": "sha256:8c9f908d3419e2aa5610f332bbb391f9bc1568b7ae15020d6a305ff4ba9fc861",
+  "seen_address": "b22ec355f5b170d1af8853a0d19d2747a4ea183f",
+  "subject": "01a22a85-0461-73cf-a1d8-75c143071885",
+  "v": 1,
+  "verb": "approve"
+}

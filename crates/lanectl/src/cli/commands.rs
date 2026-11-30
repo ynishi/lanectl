@@ -19,6 +19,11 @@
 //!            ends with the code of a signalled run
 //!   keep, unkeep: the directory made absolute against the working directory (as `service` does
 //!            for its paths), then App::keep / App::unkeep
+//!   trailer: `dispatch` runs the command, then, for a command that named its owner (`run`, `acquire`,
+//!            `wait --owner`, `keep`, `unkeep`: `owner_choice`), asks App::unread before the store is
+//!            closed; the answer is a Trailer, returned beside the CliOutcome and never inside it
+//!   inbox, log --watch-seq: App::inbox / App::log_watch_event; a place with no event is
+//!            CliOutcome::NoSuchWatchEvent (exit 1, as `wait` has for a job that is not there)
 //!   service: ServiceRequest { the running executable, the state directory, the variables the
 //!            service is given } ── service_install | service_uninstall | service_status
 //!            over the service manager alone (`--print` is ServiceMode::Print: the plan is
@@ -27,6 +32,10 @@
 //!
 //! # Invariants
 //!
+//! - What a command says about the notes of its owner is a [`Trailer`] that
+//!   [`execute`] returns beside the outcome. It is read in `dispatch`, before the
+//!   store is closed, and a count that cannot be read is no trailer and a
+//!   warning. The exit code and the JSON are made from the outcome alone.
 //! - Which adapter answers which port is `assemble`'s decision (and, for the
 //!   service manager, `local_service`'s); nothing here names an adapter.
 //! - What `service` reads from the process (the path of the running `lanectl`
@@ -70,11 +79,13 @@ use lanectl::app::ports::{
 };
 use lanectl::app::settings::{PartialSettings, Settings, SettingsError, SourcedSettings};
 use lanectl::app::{
-    App, Boot, CleanCancel, CleanEnd, CleanRequest, Input, Recorded, RunInput, RunRecord,
-    ServiceMode, ServiceRequest, Unreadable, WorktreeRequest, config_show, service_install,
-    service_status, service_uninstall,
+    App, Boot, CleanCancel, CleanEnd, CleanRequest, Input, LogReport, Recorded, RunInput,
+    RunRecord, ServiceMode, ServiceRequest, Unreadable, WorktreeRequest, config_show,
+    service_install, service_status, service_uninstall,
 };
 use lanectl::domain::cleanup::CleanScope;
+use lanectl::domain::history::LogLine;
+use lanectl::domain::ids::OwnerQuery;
 use lanectl::domain::job::Signal;
 use lanectl::domain::watch::{Mark, ProgramSeen, Withheld};
 use lanectl::domain::worktree::ProjectName;
@@ -88,13 +99,14 @@ use super::args::{Cli, Command, ConfigCommand, ServiceCommand};
 use super::error::CliError;
 use super::exit::{CliOutcome, DaemonConfig, DaemonOutcome};
 use super::notices::StderrNotices;
+use super::trailer::{OwnerChoice, Trailer};
 
 /// Runs the command `cli` asks for.
 ///
 /// # Errors
 ///
 /// [`CliError`] when the settings, the adapters or the use case fail.
-pub async fn execute(cli: Cli, env: Environment) -> Result<CliOutcome, CliError> {
+pub async fn execute(cli: Cli, env: Environment) -> Result<(CliOutcome, Trailer), CliError> {
     let locations = Locations::resolve(&env)?;
     let input = read_input(&env, &locations).await?;
     let sourced = settings_from(&input, cli.settings_layer())?;
@@ -105,10 +117,13 @@ pub async fn execute(cli: Cli, env: Environment) -> Result<CliOutcome, CliError>
         },
     } = &cli.command
     {
-        return Ok(CliOutcome::ConfigShow(config_show(&sourced, *origin)));
+        return Ok((
+            CliOutcome::ConfigShow(config_show(&sourced, *origin)),
+            Trailer::Nothing,
+        ));
     }
     if let Command::Service { action } = cli.command {
-        return service(&locations, &env, action).await;
+        return Ok((service(&locations, &env, action).await?, Trailer::Nothing));
     }
     let Assembled {
         ports,
@@ -469,7 +484,59 @@ struct Called<'a, F> {
     env: &'a Environment,
 }
 
+/// Whether a command named its owner, which is what the last line about unread
+/// notes is for. The one place that says which commands have one: `run`,
+/// `acquire`, `wait --owner`, `keep` and `unkeep`. Each is read from the
+/// `Option` of its own `--owner` argument and not from the form of the name.
+fn owner_choice(command: &Command) -> OwnerChoice {
+    match command {
+        Command::Run(args) => OwnerChoice::of(args.owner.as_ref().map(OwnerQuery::from)),
+        Command::Acquire(args) => OwnerChoice::of(Some(OwnerQuery::from(&args.owner))),
+        Command::Wait(args) => OwnerChoice::of(args.watched.owner.clone()),
+        Command::Keep(args) => OwnerChoice::of(args.owner.as_ref().map(OwnerQuery::from)),
+        Command::Unkeep(args) => OwnerChoice::of(args.owner.clone()),
+        Command::Release(_)
+        | Command::Heartbeat(_)
+        | Command::Status
+        | Command::History(_)
+        | Command::Log(_)
+        | Command::Inbox(_)
+        | Command::Daemon
+        | Command::Clean(_)
+        | Command::Worktrees(_)
+        | Command::Service { .. }
+        | Command::Config { .. } => OwnerChoice::Default,
+    }
+}
+
+/// Runs the command, and reads how many notes its owner has not read, before
+/// the store is closed. The count is a value of its own, never a part of the
+/// outcome: see [`Trailer`].
 async fn dispatch<S, C, I, P, R, G, W, H, L, K, T, F>(
+    app: &App<S, C, I, P, R, G, W, H, L, K, T>,
+    called: &Called<'_, F>,
+    command: Command,
+) -> Result<(CliOutcome, Trailer), CliError>
+where
+    F: ProgramFiles,
+    S: Store,
+    C: Clock,
+    I: IdSource,
+    P: ProcessTable,
+    R: Runner,
+    G: Signals,
+    W: WorkspaceInspector + WorkspaceFinder,
+    H: Probe,
+    L: Cleaner + OutputClockReader + CleanTools,
+    K: ProcessStopper,
+    T: Worktrees,
+{
+    let choice = owner_choice(&command);
+    let outcome = run_command(app, called, command).await?;
+    Ok((outcome, Trailer::of(app, choice).await))
+}
+
+async fn run_command<S, C, I, P, R, G, W, H, L, K, T, F>(
     app: &App<S, C, I, P, R, G, W, H, L, K, T>,
     called: &Called<'_, F>,
     command: Command,
@@ -506,7 +573,16 @@ where
         Command::History(args) => {
             CliOutcome::History(app.history(args.into_request(made_absolute)).await?)
         }
-        Command::Log(args) => CliOutcome::Log(app.log(args.into_request()).await?),
+        Command::Log(args) => match args.watch_seq {
+            Some(seq) => match app.log_watch_event(seq).await? {
+                Some(line) => CliOutcome::Log(LogReport {
+                    lines: vec![LogLine::Watch(line)],
+                }),
+                None => CliOutcome::NoSuchWatchEvent(seq),
+            },
+            None => CliOutcome::Log(app.log(args.into_request()).await?),
+        },
+        Command::Inbox(args) => CliOutcome::Inbox(app.inbox(args.into_request()).await?),
         Command::Wait(args) => {
             let request = args.into_request()?;
             let watched = request.watched.clone();
@@ -540,4 +616,67 @@ where
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser as _;
+
+    use super::*;
+
+    fn choice(argv: &[&str]) -> OwnerChoice {
+        let cli =
+            Cli::try_parse_from(std::iter::once("lanectl").chain(argv.iter().copied())).unwrap();
+        owner_choice(&cli.command)
+    }
+
+    fn named(name: &str) -> OwnerChoice {
+        OwnerChoice::Named(OwnerQuery::new(name).unwrap())
+    }
+
+    #[test]
+    fn a_command_that_names_its_owner_is_named_whatever_the_form_of_the_name() {
+        assert_eq!(
+            choice(&["run", "--owner", "agent-a", "--", "true"]),
+            named("agent-a")
+        );
+        assert_eq!(
+            choice(&["acquire", "--owner", "agent-a", "--pid", "5", "work"]),
+            named("agent-a")
+        );
+        assert_eq!(choice(&["wait", "--owner", "agent-a"]), named("agent-a"));
+        assert_eq!(
+            choice(&["keep", "/abs/path", "--owner", "agent-a"]),
+            named("agent-a")
+        );
+        assert_eq!(
+            choice(&["unkeep", "/abs/path", "--owner", "agent-a"]),
+            named("agent-a")
+        );
+        // The form of the name is not looked at: this one was written.
+        assert_eq!(choice(&["wait", "--owner", "run-4242"]), named("run-4242"));
+        assert_eq!(
+            choice(&["unkeep", "/abs/path", "--owner", "run-4242"]),
+            named("run-4242")
+        );
+    }
+
+    #[test]
+    fn a_command_that_names_no_owner_is_the_default_and_so_is_every_other_command() {
+        for argv in [
+            &["run", "--", "true"][..],
+            &["keep", "/abs/path"],
+            &["unkeep", "/abs/path"],
+            &["wait", "--job", "00000000-0000-0000-0000-000000000001"],
+            &["release", "--lease", "00000000-0000-0000-0000-000000000001"],
+            &["status"],
+            &["history", "--owner", "agent-a"],
+            &["inbox", "--owner", "agent-a"],
+            &["log"],
+            &["clean"],
+            &["worktrees"],
+        ] {
+            assert_eq!(choice(argv), OwnerChoice::Default, "{argv:?}");
+        }
+    }
 }

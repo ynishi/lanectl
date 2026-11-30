@@ -15,6 +15,8 @@
 //!   lanectl [--json] status
 //!   lanectl [--json] history [--since LENGTH] [--owner NAME] [--workspace DIR] [--limit N]
 //!   lanectl [--json] log [--since LENGTH] [--kind KIND]... [--job ID] [--limit N]
+//!   lanectl [--json] log --watch-seq SEQ
+//!   lanectl [--json] inbox --owner NAME [--peek] [--all]
 //!   lanectl [--json] wait (--job ID | --lease ID | --owner NAME) [--wait-timeout SECS|none]
 //!   lanectl [--json] daemon
 //!   lanectl [--json] clean [--dry-run]
@@ -43,6 +45,15 @@
 //!   at least 1, a limit of records is from 1 to 1000.
 //! - `--since` is a length (`90s`, `15m`, `2h`, `3d`), not a time: the use case
 //!   turns it into a time with its own clock.
+//! - `--owner` is read in one of two ways. Where it says who asks (`run`,
+//!   `acquire`, `keep`) it is an [`OwnerName`], which refuses the form
+//!   `run-<number>`. Where it names an owner to look for (`history`, `wait`,
+//!   `unkeep`, `inbox`) it is an [`OwnerQuery`], which accepts any name.
+//!   Whether a command named its owner, for the last line about unread notes, is
+//!   decided from the `Option` of the argument alone (see [`trailer`](super::trailer)).
+//! - `log --watch-seq` is not a filter: it names the one event at a place of the
+//!   record, so clap refuses it together with `--since`, `--kind`, `--job` and
+//!   `--limit`.
 //! - `keep --until` is an RFC 3339 time (see [`until`]), checked as the
 //!   argument is read. `keep` and `unkeep` name their owner `user` unless
 //!   `--owner` says otherwise: a name without the process id, so that
@@ -59,8 +70,8 @@ use clap::error::ErrorKind;
 use clap::{Args, Parser, Subcommand};
 use lanectl::app::settings::{PartialSettings, PartialTiming};
 use lanectl::app::{
-    AcquireHolder, AcquireRequest, HistoryRequest, KeepRequest, LogRequest, RunRequest,
-    UnkeepRequest, WaitMode, WatchRequest,
+    ALL_LIMIT, AcquireHolder, AcquireRequest, HistoryRequest, InboxMode, InboxRequest, KeepRequest,
+    LogRequest, RunRequest, UnkeepRequest, WaitMode, WatchRequest,
 };
 use lanectl::domain::history::{DEFAULT_BACK, LogFilter, LogKind, RecordLimit};
 use lanectl::domain::ids::{
@@ -69,6 +80,7 @@ use lanectl::domain::ids::{
 use lanectl::domain::job::{CommandLine, Priority};
 use lanectl::domain::queue::WaitLimit;
 use lanectl::domain::time::{Span, Timestamp};
+use lanectl::domain::watch::Seq;
 use lanectl::domain::watched::Watched;
 use lanectl::domain::worktree::ProjectName;
 
@@ -128,6 +140,17 @@ For a coding agent:
   that have, with how long each waited and ran) and `lanectl log` lists the
   events of jobs and of the daemon, oldest first; `--since 2h`, `--limit N`
   and `--json` narrow and shape both.
+
+  When a git worktree you worked in is removed, you are told. Name yourself
+  with `--owner NAME` on `run` (or `acquire`, or `keep`), the same name every
+  time; a command that names an owner ends with a line on stderr when that
+  owner has notes it did not read:
+
+      lanectl: 1 unread note for agent-a; read them with: lanectl inbox --owner agent-a
+
+  `lanectl inbox --owner NAME` prints the notes, oldest first, and marks them
+  read (`--peek` does not mark them, `--all` lists the newest 50 whether read or
+  not). The name lanectl gives a `run` with no `--owner` is never told.
 
   Builds started without `lanectl run` are recorded by the daemon and shown by
   `lanectl status`, which also shows a disk, memory or swap that the daemon
@@ -258,6 +281,16 @@ The settings file:
       artifacts = [{ dir = \"target\", beside = [\"Cargo.toml\"], cachedir_tag = true }]
       output_clock = \"trusted\"            # their time shows a build (default \"untrusted\"; written with `artifacts`)
 
+      [notify]                            # telling owners that a worktree they worked in was removed
+      lookback = 604800                   # seconds; an owner whose last job in it is no longer ago than this is told (7 days)
+      every = 5                           # seconds the daemon waits between two rounds of pushing events
+
+      [[notify.push]]                     # a command the daemon runs for each event of these kinds (none by default)
+      name = \"tell-agents\"                # used once
+      kinds = [\"worktree_removed\"]        # one or more kinds of event of the daemon (`lanectl log --help` lists them)
+      argv = [\"/abs/path/to/notify\"]      # an absolute program and its arguments
+      timeout = 30                        # seconds the command may run, longer than zero (30 unless written)
+
   [health.memory] has `below` and `recover_above` like the disk, and
   [health.memory.critical], [health.swap.critical] and
   [health.processes.<name>.critical] are written as the disk's. A limit that
@@ -297,6 +330,30 @@ The settings file:
   and its name is used once. What it removes, and whether it stops build
   daemons, is its own: that is your choice. A name in `blocked_by` that is no
   recipe is refused. Without a sweep nothing of this happens.
+
+  A push rule (`[[notify.push]]`) has the daemon run a command for each event of
+  the kinds the rule names, in the order the events were recorded, one command
+  at a time and apart from the daemon's other work (every `notify.every`
+  seconds, up to 100 events a round). The command is an absolute program and its
+  arguments, run as you in the environment of the daemon with three more
+  variables: LANECTL_PUSH_SEQ (the place of the event in the record),
+  LANECTL_PUSH_KIND (its kind) and LANECTL_PUSH_EXE (the lanectl that runs the
+  daemon, so the command does not depend on a `PATH` that may hold another one;
+  it is not given when the daemon could not name its own program file by an
+  absolute path).
+  It reads the event, and the owners that have a note about it, from lanectl:
+
+      #!/bin/sh
+      # /abs/path/to/notify: keep one line of JSON for each event
+      \"$LANECTL_PUSH_EXE\" log --watch-seq \"$LANECTL_PUSH_SEQ\" --json >> /abs/path/to/pushed.jsonl
+
+  A command that cannot be started, ends with a status other than 0 or runs
+  past its `timeout` is not run again for that event: `push_failed` is
+  recorded (`lanectl log --kind push_failed`). The events that were recorded
+  before the daemon first ran with a rule are not pushed; a stop of the daemon
+  that cuts a command short leaves its event to be pushed again by the next
+  daemon. A rule that names `daemon_started`, `daemon_stopped`, `push_failed` or
+  a kind of event of a job is refused. These keys come only from this file.
 
   A key that does not exist is an error, so a misspelt key is reported.
 
@@ -420,8 +477,20 @@ pub enum Command {
     /// (repeat it for several; `lanectl log --help` lists the names), and
     /// `--job` keeps the events of one job, and none of the daemon's.
     ///
-    /// Exit codes: 0 it listed (also nothing); 125 lanectl itself failed.
+    /// `--watch-seq N` shows the one event of the daemon that is at place N
+    /// of the record, whenever it happened: it is the way a command that the
+    /// daemon runs for a `[[notify.push]]` rule reads the event it was run for
+    /// (`"$LANECTL_PUSH_EXE" log --watch-seq "$LANECTL_PUSH_SEQ" --json`). It
+    /// cannot be given with `--since`, `--kind`, `--job` or `--limit`. With
+    /// `--json` every event of the daemon carries its place (`seq`) and the
+    /// owners whose inbox holds a note about it (`to`, empty when none does).
+    ///
+    /// Exit codes: 0 it listed (also nothing); 1 `--watch-seq` names a place
+    /// where there is no event; 125 lanectl itself failed.
     Log(LogArgs),
+    /// Read the notes about places you worked in that were removed.
+    #[command(long_about = inbox_long_help())]
+    Inbox(InboxArgs),
     /// Wait until other jobs have ended; takes no slot and writes nothing.
     ///
     /// Name what to follow with exactly one of `--job ID`, `--lease ID` (the job
@@ -928,6 +997,30 @@ pub struct LogArgs {
     /// At most this many events, the newest first: 1 to 1000. The default is 50.
     #[arg(long, value_name = "N", value_parser = record_limit)]
     pub limit: Option<RecordLimit>,
+    /// Only the one event of the daemon at this place of the record, whenever
+    /// it happened. Not with `--since`, `--kind`, `--job` or `--limit`.
+    #[arg(
+        long,
+        value_name = "SEQ",
+        value_parser = watch_seq(),
+        conflicts_with_all = ["since", "kinds", "job", "limit"],
+    )]
+    pub watch_seq: Option<Seq>,
+}
+
+/// The arguments of `inbox`.
+#[derive(Debug, Args)]
+pub struct InboxArgs {
+    /// Whose inbox: the name given to `run --owner`, `acquire --owner` or
+    /// `keep --owner`.
+    #[arg(long, value_name = "NAME", value_parser = name::<OwnerQuery>)]
+    pub owner: OwnerQuery,
+    /// Print the unread notes and mark none read.
+    #[arg(long)]
+    pub peek: bool,
+    /// Print the newest notes, read or not, and mark none read.
+    #[arg(long, help = all_help())]
+    pub all: bool,
 }
 
 /// What `wait` follows: exactly one of the three.
@@ -1054,6 +1147,47 @@ fn process_id() -> impl clap::builder::TypedValueParser<Value = u32> {
     clap::value_parser!(u32).range(1..)
 }
 
+/// The help of `inbox --all`: how many notes it lists comes from [`ALL_LIMIT`],
+/// so the number is written once.
+fn all_help() -> String {
+    format!("Print the newest {ALL_LIMIT} notes, read or not, and mark none read.")
+}
+
+/// The long help of `inbox`, with the number of notes `--all` lists taken from
+/// [`ALL_LIMIT`].
+fn inbox_long_help() -> String {
+    format!(
+        "\
+Read the notes about places you worked in that were removed.
+
+When a git worktree is removed (`lanectl worktrees`, by hand or from a schedule), \
+every owner that had a job in it within `notify.lookback` (7 days by default) \
+gets a note in its inbox, written in the same transaction as the \
+`worktree_removed` event. `--owner NAME` is the name you gave `run --owner`, \
+`acquire --owner` or `keep --owner`; the name lanectl gives a `run` that names \
+no owner (`run-<pid>`) is never told.
+
+It prints the unread notes, oldest first, one line each (the time, the kind of \
+event and what it says, as `log` does), and marks them read in the same \
+transaction, so two commands that run at once do not both read a note. `--peek` \
+prints them and marks nothing. `--all` prints the newest {ALL_LIMIT} notes, read \
+or not, and marks nothing. With no note it says `no notes for NAME`. With \
+`--json` the same, as one object whose notes are the events `log --json` shows, \
+with `read_at_micros` (null for a note that was unread when it was listed).
+
+A command that names an owner (`run --owner`, `acquire`, `wait --owner`, \
+`keep --owner`, `unkeep --owner`) ends with one line on stderr that says how \
+many notes that owner has not read; it marks none.
+
+Exits 0 (also when there is no note), and 125 when lanectl itself failed."
+    )
+}
+
+/// The place of an event of the daemon in the record: a number from 1.
+fn watch_seq() -> impl clap::builder::TypedValueParser<Value = Seq> {
+    clap::value_parser!(i64).range(1..).map(Seq::new)
+}
+
 /// A usage error for a state clap's own checks already exclude; returned
 /// instead of assumed, so the conversion below has no case that cannot happen.
 fn usage(kind: ErrorKind, message: &str) -> CliError {
@@ -1122,6 +1256,21 @@ impl HistoryArgs {
             limit: self.limit.unwrap_or_default(),
             owner: self.owner,
             workspace: self.workspace.map(absolute),
+        }
+    }
+}
+
+impl InboxArgs {
+    /// The request for the use case.
+    pub fn into_request(self) -> InboxRequest {
+        let mode = match (self.all, self.peek) {
+            (true, _) => InboxMode::All,
+            (false, true) => InboxMode::Peek,
+            (false, false) => InboxMode::Take,
+        };
+        InboxRequest {
+            owner: self.owner,
+            mode,
         }
     }
 }
@@ -1819,6 +1968,82 @@ mod tests {
             Watched::Owner(OwnerQuery::new("run-4242").unwrap())
         );
         assert!(parse(&["history", "--owner", "run-4242"]).is_ok());
+    }
+
+    #[test]
+    fn inbox_needs_an_owner_and_reads_and_marks_unless_asked_not_to() {
+        assert!(parse(&["inbox"]).is_err());
+        let mode = |argv: &[&str]| {
+            let Command::Inbox(args) = parse(argv).unwrap().command else {
+                panic!("not inbox");
+            };
+            args.into_request().mode
+        };
+        assert_eq!(mode(&["inbox", "--owner", "agent-a"]), InboxMode::Take);
+        assert_eq!(
+            mode(&["inbox", "--owner", "agent-a", "--peek"]),
+            InboxMode::Peek
+        );
+        assert_eq!(
+            mode(&["inbox", "--owner", "agent-a", "--all"]),
+            InboxMode::All
+        );
+        assert_eq!(
+            mode(&["inbox", "--owner", "agent-a", "--all", "--peek"]),
+            InboxMode::All,
+            "--all marks nothing either"
+        );
+        // The owner is one to look for: the default form of a run is accepted.
+        assert!(parse(&["inbox", "--owner", "run-4242"]).is_ok());
+        assert!(parse(&["inbox", "--owner", "has space"]).is_err());
+    }
+
+    #[test]
+    fn log_watch_seq_is_a_place_from_one_and_goes_with_no_filter() {
+        let Command::Log(args) = parse(&["log", "--watch-seq", "7"]).unwrap().command else {
+            panic!("not log");
+        };
+        assert_eq!(args.watch_seq, Some(Seq::new(7)));
+        for refused in [
+            &["log", "--watch-seq", "7", "--since", "1h"][..],
+            &["log", "--watch-seq", "7", "--kind", "worktree_removed"],
+            &[
+                "log",
+                "--watch-seq",
+                "7",
+                "--job",
+                "00000000-0000-0000-0000-000000000001",
+            ],
+            &["log", "--watch-seq", "7", "--limit", "5"],
+        ] {
+            let error = parse(refused).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::ArgumentConflict, "{refused:?}");
+        }
+        assert!(parse(&["log", "--watch-seq", "0"]).is_err());
+        assert!(parse(&["log", "--watch-seq", "x"]).is_err());
+    }
+
+    #[test]
+    fn the_help_says_how_an_owner_reads_its_notes_and_how_a_push_command_reads_an_event() {
+        let log = long_help(&["log"]);
+        assert!(log.contains("--watch-seq"), "{log}");
+        assert!(log.contains("LANECTL_PUSH_EXE"), "{log}");
+        let inbox = long_help(&["inbox"]);
+        assert!(
+            inbox.contains("--peek") && inbox.contains("no notes for"),
+            "{inbox}"
+        );
+        let top = long_help(&[]);
+        assert!(top.contains("lanectl inbox --owner"), "{top}");
+        let settings = long_help(&["config", "show"]);
+        for part in [
+            "[[notify.push]]",
+            "LANECTL_PUSH_SEQ",
+            "--watch-seq",
+            "#!/bin/sh",
+        ] {
+            assert!(settings.contains(part), "{part} missing:\n{settings}");
+        }
     }
 
     #[test]

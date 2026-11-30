@@ -62,6 +62,16 @@
 //!   process that took it is gone, and at a time limit whether or not that
 //!   process is alive. A sweep holds every workspace lanectl knows at once, as
 //!   one hold.
+//! - **Inbox**: the notes written for an owner, one for each event of the daemon
+//!   that is about a place the owner worked in. When a git worktree is removed,
+//!   each owner that had a job in it within `notify.lookback` (7 days by
+//!   default), and gave its own name (not the `run-<pid>` name lanectl gives a
+//!   `run` that names none), gets a note, written in the same transaction as the
+//!   event. `lanectl inbox --owner NAME` reads them and marks them read.
+//! - **Push rule**: a command the user names in `[[notify.push]]`, by an absolute
+//!   path in their own settings file, that the daemon runs for each event of the
+//!   kinds the rule names, with the place of the event in its environment, so
+//!   that the command can read the event and tell whoever it likes.
 //! - **Keep**: the word that the build output of a directory must stay. It is
 //!   declared with `lanectl keep` (one for each directory and owner, with an
 //!   optional end) or written as a line of `cleanup.keep` in the settings. A
@@ -116,6 +126,8 @@
 //! lanectl [--json] status
 //! lanectl [--json] history [--since LENGTH] [--owner NAME] [--workspace DIR] [--limit N]
 //! lanectl [--json] log [--since LENGTH] [--kind KIND]... [--job ID] [--limit N]
+//! lanectl [--json] log --watch-seq SEQ
+//! lanectl [--json] inbox --owner NAME [--peek] [--all]
 //! lanectl [--json] wait (--job ID | --lease ID | --owner NAME) [--wait-timeout SECS|none]
 //! lanectl [--json] daemon
 //! lanectl [--json] clean [--dry-run]
@@ -220,7 +232,40 @@
 //! job's id (or `watch` for an event of the daemon, which belongs to no job), the
 //! kind and what it says (`job_waiting  no_free_slot ahead=0`). `--kind` keeps
 //! the events of one kind (repeat it for several; `log --help` lists the names)
-//! and `--job ID` those of one job, and none of the daemon's.
+//! and `--job ID` those of one job, and none of the daemon's. In JSON an event of
+//! the daemon has its place in the record (`seq`) and the owners whose inbox
+//! holds a note about it (`to`, empty when none does). `log --watch-seq SEQ`
+//! shows the one event of the daemon at that place, whenever it happened (it is
+//! not cut by `--since` or `--limit`, and cannot be given with `--since`,
+//! `--kind`, `--job` or `--limit`); it is how a command that the daemon runs for
+//! a push rule reads the event it was run for. A place with no event is said on
+//! stderr and exits 1, as `wait` does for a job that is not there
+//! (`{"outcome":"no_such_event","seq":N}` in JSON).
+//!
+//! **`inbox`** prints the notes of the owner `--owner NAME`: the unread ones,
+//! oldest first, one line each (the time of the event, its kind and what it
+//! says, as `log` words it), and marks them read in the same transaction, so two
+//! commands that run at once do not both print a note. `--peek` prints them and
+//! marks nothing, and `--all` prints the newest 50 notes, read or not, and marks
+//! nothing. With no note it prints `no notes for NAME` and exits 0. In JSON it is
+//! `{"outcome":"inbox","owner":"..","notes":[..]}`, each note the event as `log
+//! --json` shows it with `read_at_micros` (null for a note that was unread when
+//! it was listed). A note is written for an owner who had a job in the removed
+//! worktree, or in a workspace inside it, within `notify.lookback`; nothing is
+//! written for a dry run, a cleaning or a sweep.
+//!
+//! A command that names its owner (`run --owner`, `acquire`, `wait --owner`,
+//! `keep --owner`, `unkeep --owner`) ends with one line on stderr when that
+//! owner has notes it did not read, after the result is written and without
+//! changing it (the exit code and stdout are the command's own):
+//!
+//! ```text
+//! lanectl: 2 unread notes for agent-a; read them with: lanectl inbox --owner agent-a
+//! ```
+//!
+//! It marks none read, and says nothing for a command that named no owner (a
+//! `run` with the name lanectl gives it, `run-<pid>`, is never told). A count
+//! that cannot be read says nothing and leaves a warning in the log.
 //!
 //! **`wait`** follows other jobs until they have ended: `--job ID`, the job of
 //! `--lease ID`, or the jobs asked for under `--owner NAME`. It takes no slot
@@ -511,6 +556,36 @@
 //! together run one a round, the one due longest first; a schedule that cannot be
 //! handed on because a reaction runs is recorded once as skipped (`busy`) and
 //! stays due. The settings are described in [`infra::config_toml`].
+//!
+//! In a fourth loop, the daemon runs the commands of the push rules
+//! (`[[notify.push]]`, none by default; with none written the loop reads and
+//! sleeps for nothing). Every `notify.every` seconds (5 by default) it reads the
+//! events of the daemon recorded after the last one it dealt with (the push
+//! cursor; a daemon that finds none starts at the newest event, so the past is
+//! not pushed), up to 100, oldest first, and for each runs, one at a time, the
+//! command of every rule that names the event's kind, in the order the rules are
+//! written. The command is an absolute program and its arguments, run as the
+//! user the daemon runs as, with the daemon's environment and three more
+//! variables: `LANECTL_PUSH_SEQ` (the place of the event), `LANECTL_PUSH_KIND`
+//! (its kind) and `LANECTL_PUSH_EXE` (the program the daemon was started as,
+//! which a command can call so that it does not depend on a `PATH` that holds
+//! another lanectl; it is not given when the daemon could not name its own
+//! program file by an absolute path). It reads the event with `"$LANECTL_PUSH_EXE" log --watch-seq
+//! "$LANECTL_PUSH_SEQ" --json`. A command that could not be started, ended with
+//! a status other than 0, or ran past its `timeout` (30 seconds unless written;
+//! it is stopped as a reaction is, with SIGTERM and then a kill after
+//! `timing.signal_grace`) is recorded as `push_failed` (its `seq`, the rule and
+//! why) and is not run again for that event. A stop of the daemon is no failure:
+//! a command it cuts short is not recorded, no other is started, and the cursor
+//! stays, so the next daemon runs that event's rules again (a rule that had
+//! delivered it runs twice). A rule cannot name `daemon_started`,
+//! `daemon_stopped` or `push_failed`, nor a kind of event of a job. While the
+//! daemon is not running nothing is pushed; what was recorded meanwhile is pushed
+//! when a daemon with rules starts again. A push cursor is stored only when the
+//! daemon that started last had rules: a daemon that starts with no rule written
+//! removes it, so a rule written later pushes what happens from the start of the
+//! daemon that has it, not what was recorded while there was none. A round that reads 100 events is followed at
+//! once by the next; a shorter one sleeps `notify.every`.
 //!
 //! ```text
 //! lanectl daemon
@@ -1027,8 +1102,8 @@
 //!
 //! | code | meaning |
 //! |---|---|
-//! | 0 | `run`: the command exited 0. `acquire`: a slot was granted. `release`: released or already released. `heartbeat`: renewed. `daemon`: it ended on a signal (also when it gave up a cleaning), or another daemon already runs for the state directory. `clean`: it ran, whatever it removed or kept (a tool that failed included). `keep`: the keep was declared (also one that replaced the owner's own). `unkeep`: the owner's keep was removed, or there was none to remove. `service install`: installed and started, or the plan was printed. `service uninstall`: removed, nothing was installed, or the plan was printed. `service status`: it said whether the service is installed and running, whatever the answer. `status`, `history`, `log`, `config show`, `--help`, `--version`. `wait`: it watched the jobs and every one has ended, whatever its own result |
-//! | 1 | `release`: the lease had expired, is a command's lease, or does not exist. `heartbeat`: the lease is over or does not exist. `wait`: no job was ever asked for under that name, or there is no such id |
+//! | 0 | `run`: the command exited 0. `acquire`: a slot was granted. `release`: released or already released. `heartbeat`: renewed. `daemon`: it ended on a signal (also when it gave up a cleaning), or another daemon already runs for the state directory. `clean`: it ran, whatever it removed or kept (a tool that failed included). `keep`: the keep was declared (also one that replaced the owner's own). `unkeep`: the owner's keep was removed, or there was none to remove. `service install`: installed and started, or the plan was printed. `service uninstall`: removed, nothing was installed, or the plan was printed. `service status`: it said whether the service is installed and running, whatever the answer. `status`, `history`, `log`, `inbox` (also with no note), `config show`, `--help`, `--version`. `wait`: it watched the jobs and every one has ended, whatever its own result |
+//! | 1 | `release`: the lease had expired, is a command's lease, or does not exist. `heartbeat`: the lease is over or does not exist. `wait`: no job was ever asked for under that name, or there is no such id. `log --watch-seq`: no event of the daemon is at that place |
 //! | 2 | `acquire` without `--wait`: no slot is free now. `wait`: there was nothing to watch, because the job had ended already (its line is printed) |
 //! | 3 | `run`, and `acquire` with or without `--wait`: no slot can come by waiting, because no lane runs the class or every lane that does is off; nothing was run or held. A command run by `run` may also exit 3 itself, as with 124 and 125; stderr tells them apart |
 //! | 124 | the wait for a slot, or for jobs to end, ran out of time (`--wait-timeout`) |
@@ -1227,7 +1302,10 @@
 //! # Compatibility
 //!
 //! Before 1.0, a minor version may change the command line, the configuration
-//! and the stored state.
+//! and the stored state. The store of this version has two tables
+//! (`inbox`, `push_cursor`) that an older lanectl does not know: once this
+//! version has opened a state directory, an older lanectl cannot open its store
+//! (its schema is newer than the program), so the two versions cannot share one.
 //!
 //! # Limitations
 //!
@@ -1236,6 +1314,27 @@
 //!   no report loses only its artifacts.
 //! - A harness that removes its own worktree by mistake is outside lanectl's
 //!   reach.
+//! - A note is written only for an owner that had a job (`run`, `acquire`) in the
+//!   removed place, under a name it gave itself, within `notify.lookback` of the
+//!   removal. An agent that only worked there without a job, a `run` that named
+//!   no owner, and an owner that last used the place longer ago than the
+//!   look-back are not told (the event and the push are there all the same). An
+//!   owner name is a word the agent writes: two agents that use one name share
+//!   one inbox, and the one that reads first marks the notes read. The person
+//!   who runs `worktrees` is not left out, as lanectl does not know who it is.
+//!   Notes and events are never removed.
+//! - A push is at least once. A command that failed is not run again (its event
+//!   is in `log`, and the note is in the inbox), and one that a stop of the
+//!   daemon cut short is run again by the next daemon, as is a rule that had
+//!   delivered an event whose other rules had not finished. Nothing is pushed
+//!   while no daemon runs.
+//! - When the removal of a worktree is recorded, the owners to tell are read in
+//!   the same transaction. If that fails, the whole write fails: the event is
+//!   not recorded and the hold ends at its time limit, so no event is left
+//!   without the notes it was meant to have.
+//! - If the record of a failed push (`push_failed`) cannot be written, that is a
+//!   warning in the log and the push goes on: trying the event again would run
+//!   its command a second time.
 //! - When `lanectl run` itself is killed with SIGKILL, its child is left
 //!   running: the lease is reclaimed because its holder died, and what the child
 //!   still runs is a build outside every lease, a stray for the guard.
