@@ -1,0 +1,34 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796097776335,
+  "expires": null,
+  "frame": [
+    {
+      "address": "3099cc13b924b98a0a35507e652055be173a507b",
+      "hash": "sha256:ec788a876923ce1c112775cb42f4b64b80dcf61cd263aba6e8210a4b1d0fc9cf",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "25"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a22fc5-1a18-7484-a8ab-c6d481077c76"
+    }
+  ],
+  "id": "01a22fc5-1ce5-737f-82e4-4bcde2befc9d",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner approves the documents behind reading the numbers of the help from their constants on 2026-12-01: the design passed an independent review, the change is implemented, its tests pass, the help of every command was compared before and after, and a code review was applied.",
+  "revision": "0a48fa8379a14b4f8e601097186a561db5adf5bb",
+  "seen": "sha256:84243a67e063a4b42c39c2a0f2ccabb478fff9959f9e02b6f2e259c96a9d0550",
+  "seen_address": "816eb1104b13667c999b4e4b80445e72e0f40ae5",
+  "subject": "01a22fc5-1a18-7484-a8ab-c6d56c3ce1dd",
+  "v": 1,
+  "verb": "approve"
+}

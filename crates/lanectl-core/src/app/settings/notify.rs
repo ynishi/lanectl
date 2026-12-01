@@ -45,13 +45,13 @@ use crate::domain::job::CommandLine;
 use crate::domain::time::Span;
 
 /// How far back an owner's use of a place counts, when no layer says.
-const DEFAULT_LOOKBACK_SECS: u64 = 7 * 24 * 60 * 60;
+pub const DEFAULT_LOOKBACK: Span = Span::from_secs(7 * 24 * 60 * 60);
 
 /// How long the push loop sleeps between two rounds, when no layer says.
 const DEFAULT_EVERY_SECS: u64 = 5;
 
 /// How long a push command may run, when no layer says.
-const DEFAULT_PUSH_TIMEOUT_SECS: u64 = 30;
+pub const DEFAULT_PUSH_TIMEOUT: Span = Span::from_secs(30);
 
 /// What telling owners runs with.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,9 +118,7 @@ pub(super) fn merge_notify(
     stack: &Stack<'_>,
     entries: &mut Vec<SettingEntry>,
 ) -> Result<NotifySettings, SettingsError> {
-    let lookback = stack.pick(Span::from_secs(DEFAULT_LOOKBACK_SECS), |p| {
-        p.notify.lookback
-    });
+    let lookback = stack.pick(DEFAULT_LOOKBACK, |p| p.notify.lookback);
     longer_than_zero(NOTIFY_LOOKBACK, lookback.value)?;
     let every = stack.pick(Span::from_secs(DEFAULT_EVERY_SECS), |p| p.notify.every);
     longer_than_zero(NOTIFY_EVERY, every.value)?;
@@ -152,9 +150,7 @@ pub(super) fn merge_notify(
                 format!("{program} is not an absolute path"),
             ));
         }
-        let timeout = entry
-            .timeout
-            .unwrap_or(Span::from_secs(DEFAULT_PUSH_TIMEOUT_SECS));
+        let timeout = entry.timeout.unwrap_or(DEFAULT_PUSH_TIMEOUT);
         longer_than_zero(&at(PushField::Timeout), timeout)?;
         let rule = PushRule::new(
             entry.name.clone(),

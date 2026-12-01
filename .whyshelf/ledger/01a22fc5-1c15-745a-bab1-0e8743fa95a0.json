@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796097776335,
+  "expires": null,
+  "frame": [],
+  "id": "01a22fc5-1c15-745a-bab1-0e8743fa95a0",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner approves the documents behind reading the numbers of the help from their constants on 2026-12-01: the design passed an independent review, the change is implemented, its tests pass, the help of every command was compared before and after, and a code review was applied.",
+  "revision": "0a48fa8379a14b4f8e601097186a561db5adf5bb",
+  "seen": "sha256:dbd4e2fed24bd0645503ac16b2f3e96d844e6b919cd192a9434a018e432e5689",
+  "seen_address": "551c4f96334401f509aeafbb200c2d95ee6998dd",
+  "subject": "01a22fc5-1a18-7484-a8ab-c6d341c45ace",
+  "v": 1,
+  "verb": "approve"
+}

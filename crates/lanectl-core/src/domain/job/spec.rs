@@ -13,6 +13,12 @@ use super::super::owner::Owner;
 pub struct Priority(i8);
 
 impl Priority {
+    /// The lowest priority: it goes after every other.
+    pub const MIN: Self = Self(i8::MIN);
+
+    /// The highest priority: it goes before every other.
+    pub const MAX: Self = Self(i8::MAX);
+
     /// A priority; every `i8` is a valid one.
     pub const fn new(value: i8) -> Self {
         Self(value)

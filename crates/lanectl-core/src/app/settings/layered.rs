@@ -153,7 +153,7 @@ impl Settings {
 
 /// How long a build must be outside a lease before it is flagged, when no
 /// layer says.
-const DEFAULT_CONFIRM_AFTER_SECS: u64 = 15;
+pub const DEFAULT_CONFIRM_AFTER: Span = Span::from_secs(15);
 
 /// The program whose descendants the guard leaves alone, when no layer says.
 const DEFAULT_EXEMPT_ANCESTOR: &str = "rust-analyzer";
@@ -180,7 +180,7 @@ fn merge_guard(
     let two_ticks = Span::from_micros(tick.as_micros().saturating_mul(2));
     // When no layer wrote it, the confirming time follows the tick instead of
     // failing a check the user never asked for.
-    let default_confirm = Span::from_secs(DEFAULT_CONFIRM_AFTER_SECS).max(two_ticks);
+    let default_confirm = DEFAULT_CONFIRM_AFTER.max(two_ticks);
     let confirm = stack.pick(default_confirm, |p| p.guard.confirm_after);
     let confirm_key = GuardKey::ConfirmAfter.key();
     if confirm.value.as_micros() == 0 {

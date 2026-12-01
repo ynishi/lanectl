@@ -100,7 +100,7 @@ use crate::domain::job::{ChildExit, SpawnFailure};
 use crate::domain::watch::{PushFailure, Seq, WatchEvent};
 
 /// How many events one round reads at most.
-const ROUND_EVENTS: usize = 100;
+pub const ROUND_EVENTS: usize = 100;
 
 /// The variable that holds the `seq` of the event.
 const VAR_SEQ: &str = "LANECTL_PUSH_SEQ";
