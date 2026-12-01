@@ -62,7 +62,7 @@ use crate::domain::worktree::{
 const DEFAULT_GIT: &str = "/usr/bin/git";
 
 /// How long a worktree is left alone after it was made, when no layer says.
-const DEFAULT_GRACE_SECS: u64 = 900;
+pub const DEFAULT_GRACE: Span = Span::from_secs(900);
 
 /// What the removal of worktrees runs with.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -188,9 +188,7 @@ fn merge_project(
     let repo_checked = RepoPath::new(repo_text)
         .map_err(|error| invalid(key(ProjectField::Repo), error.to_string()))?;
     let mode = stack.pick(CleanMode::DryRun, |p| table(p, name).and_then(|t| t.mode));
-    let grace = stack.pick(Span::from_secs(DEFAULT_GRACE_SECS), |p| {
-        table(p, name).and_then(|t| t.grace)
-    });
+    let grace = stack.pick(DEFAULT_GRACE, |p| table(p, name).and_then(|t| t.grace));
     let pushed = stack.pick(true, |p| table(p, name).and_then(|t| t.pushed));
     let merged = stack.pick(false, |p| table(p, name).and_then(|t| t.merged));
     let idle = stack.pick_opt(None, |p| table(p, name).and_then(|t| t.idle));

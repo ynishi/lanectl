@@ -129,14 +129,17 @@ pub use cleanup::CleanupSettings;
 pub use entries::{ConfigValue, SettingEntry};
 pub use error::SettingsError;
 pub use health::HealthSettings;
-pub use notify::{NotifySettings, PartialNotify, PartialPush};
+pub use layered::DEFAULT_CONFIRM_AFTER;
+pub use notify::{
+    DEFAULT_LOOKBACK, DEFAULT_PUSH_TIMEOUT, NotifySettings, PartialNotify, PartialPush,
+};
 pub use partial::{
     PartialCleanup, PartialDisk, PartialGuard, PartialHealth, PartialLane, PartialLevel,
     PartialMemory, PartialProcesses, PartialProject, PartialRecipe, PartialSchedule,
     PartialSettings, PartialSwap, PartialSweep, PartialTarget, PartialTool, PartialWorktrees,
 };
 pub use timing::{PartialTiming, Timing};
-pub use worktrees::WorktreesSettings;
+pub use worktrees::{DEFAULT_GRACE, WorktreesSettings};
 
 use crate::domain::guard::{GuardMode, GuardPolicy, ProcessPattern, StopScope};
 use crate::domain::ids::ResourceClass;

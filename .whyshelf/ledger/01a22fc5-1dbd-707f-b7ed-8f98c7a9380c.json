@@ -1,0 +1,60 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "775fe3057e52db8dedc865acc96d39fe1a28ca94",
+      "hash": "sha256:c628282817b747db6095e7442cfa88f296de415c136e031520bb2a05e3e9ceb6",
+      "link": "tests",
+      "name": "crates/lanectl/src/cli/args.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "eb22832064eef65b726490cde6c4ca4a8b3ebc8c",
+      "hash": "sha256:971ddedb126711728e580549b9e914c2589cd53b5c85879f6a0f0eb68ddba45f",
+      "link": "tests",
+      "name": "crates/lanectl/src/cli/help.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "78ebf0439b157c97adba870d06055a86a46f6b15",
+      "hash": "sha256:5a8c89c4c4ae3640990bd2c0bd6d742c4c6174f52fa59fd10f0710f572bf6d60",
+      "link": "tests",
+      "name": "crates/lanectl/src/cli/service_tests.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796097776335,
+  "expires": null,
+  "frame": [
+    {
+      "address": "816eb1104b13667c999b4e4b80445e72e0f40ae5",
+      "hash": "sha256:84243a67e063a4b42c39c2a0f2ccabb478fff9959f9e02b6f2e259c96a9d0550",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "26"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a22fc5-1a18-7484-a8ab-c6d56c3ce1dd"
+    }
+  ],
+  "id": "01a22fc5-1dbd-707f-b7ed-8f98c7a9380c",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner approves the documents behind reading the numbers of the help from their constants on 2026-12-01: the design passed an independent review, the change is implemented, its tests pass, the help of every command was compared before and after, and a code review was applied.",
+  "revision": "0a48fa8379a14b4f8e601097186a561db5adf5bb",
+  "seen": "sha256:85525f0324a56c8f935d6857435f4bacb1b917ea20f65dfd8f843f8185241288",
+  "seen_address": "a20787c812281a2a0eead98a9dfebd8067b784d5",
+  "subject": "01a22fc5-1a18-7484-a8ab-c6d66cc144ac",
+  "v": 1,
+  "verb": "approve"
+}

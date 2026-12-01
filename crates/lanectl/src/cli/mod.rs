@@ -54,6 +54,7 @@ mod dto;
 mod error;
 mod exit;
 mod explain;
+mod help;
 mod notices;
 mod output;
 mod text;
