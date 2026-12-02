@@ -654,7 +654,7 @@
 //! job was run in it or it lies under a root.
 //!
 //! The work trees under `cleanup.roots` (absolute paths, none by default, in the
-//! settings file only) are the directories that directly hold an entry called
+//! settings file) are the directories that directly hold an entry called
 //! `.git` (a repository, or the file a linked work tree has), at a root or below
 //! it down to a depth limit (`DISCOVERY_DEPTH` of the finder), the ones nested in
 //! another (`<repo>/trees/<name>`) as well; a link is never followed and a
@@ -701,7 +701,7 @@
 //! **Tools.** By default lanectl removes the directories of the recipes found
 //! with its own rules. A recipe's output can be taken away by a program instead,
 //! and so can that of every work tree under a directory, and the settings say
-//! so, in the user's own settings file only:
+//! so, in the user's own settings file (never a repository):
 //!
 //! ```toml
 //! # A recipe is cleaned by directory rules or by a tool, never both: a layer that
@@ -882,9 +882,9 @@
 //! a keep that is not there is a success and says so (exit 0). `status` lists
 //! the keeps in force, with who asked and until when, and marks the ones from the
 //! settings. The setting `cleanup.keep` is a list of absolute paths that are
-//! always kept; it is written in the settings file only (a list has no
-//! environment variable), and a path that is not absolute is refused naming the
-//! key. A keep is recorded when it is declared and when it is taken back.
+//! always kept; it is written in the settings file, and a path that is not
+//! absolute is refused naming the key. A keep is recorded when it is declared
+//! and when it is taken back.
 //!
 //! ```text
 //! lanectl keep /work/main --until 2026-12-01T09:00:00Z
@@ -1298,16 +1298,14 @@
 //! They come only from the user's own settings file, which lanectl finds by
 //! `LANECTL_CONFIG` or the user's configuration directory, and never from a
 //! repository: a file in the current directory or in a workspace is not read,
-//! and no environment variable and no command line argument can add one, so
-//! whoever writes a repository cannot make the daemon run anything. The
+//! so whoever writes a repository cannot make the daemon run anything. The
 //! settings file is as trusted as the user's shell profile: whoever can write
 //! it can run commands as the user.
 //!
 //! The guard in the mode `enforce` sends a signal to a process of the user the
 //! daemon runs as: SIGTERM, then SIGKILL. The default is `shadow`, which sends
-//! nothing, and only the user's own settings file or `LANECTL_GUARD_MODE` can
-//! set another mode; a file in a repository cannot. Which processes can be a
-//! target is bounded by the heavy
+//! nothing, and only the user's own settings can set another mode; a file in a
+//! repository cannot. Which processes can be a target is bounded by the heavy
 //! patterns of the recipes (the commands the user's settings name as heavy) and
 //! by the judgement that no lease covers the process, and a process the guard
 //! cannot judge (an owner or a command that cannot be read) is never one. What
@@ -1358,10 +1356,9 @@
 //! A tool is the one thing `clean` runs that it did not itself decide the
 //! effect of. What is run, and only that, comes from the user's own settings
 //! file: a program is an absolute path written in a recipe's `clean.tool` or in a
-//! `[[cleanup.targets]]` entry there, and nothing in a repository, a
-//! `LANECTL_CLEANUP_*` variable or the command line can name one, add an
-//! argument or change a scope (a name that `PATH` would resolve and a relative
-//! path are refused when the settings are read). `LANECTL_CONFIG` chooses which
+//! `[[cleanup.targets]]` entry there, and nothing in a repository can name one,
+//! add an argument or change a scope (a name that `PATH` would resolve and a
+//! relative path are refused when the settings are read). `LANECTL_CONFIG` chooses which
 //! file is the settings file, so whoever sets it for lanectl chooses the tools
 //! too. lanectl gives a tool only a workspace or a place it
 //! decided may be cleaned and that holds no boundary, runs it under the hold of
@@ -1375,9 +1372,9 @@
 //! A sweep is the same kind of thing, and a more disruptive one, because what it
 //! removes belongs to no workspace and lanectl gives it nothing. Its program is an
 //! absolute path written in a `[[cleanup.sweeps]]` entry of the user's own
-//! settings file, and nothing in a repository, a `LANECTL_CLEANUP_*` variable or
-//! the command line can name one or change its arguments (a name that `PATH`
-//! would resolve and a relative path are refused when the settings are read, as
+//! settings file, and nothing in a repository can name one or change its
+//! arguments (a name that `PATH` would resolve and a relative path are refused
+//! when the settings are read, as
 //! for a tool; so is a marker of a tool's scope in its arguments, and a
 //! `blocked_by` that names no recipe, which a typo would otherwise leave
 //! unblocked). lanectl decides when it runs (only when no build runs anywhere and

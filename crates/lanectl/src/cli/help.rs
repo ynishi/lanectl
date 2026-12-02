@@ -16,6 +16,7 @@ use lanectl::app::{ALL_LIMIT, ROUND_EVENTS};
 use lanectl::domain::history::{DEFAULT_BACK, RecordLimit};
 use lanectl::domain::job::Priority;
 use lanectl::domain::time::Span;
+use lanectl::infra::config_toml::environment_settings;
 
 use super::exit::{
     EXIT_BUSY, EXIT_LANECTL, EXIT_NOT_EXECUTABLE, EXIT_NOT_FOUND, EXIT_NOTHING_TO_WATCH, EXIT_OK,
@@ -161,6 +162,23 @@ Settings:
     )
 }
 
+/// The keys an environment variable can write, a line for each with its
+/// variable. The keys are in a column as wide as the longest. The core decides
+/// which keys and which variables; this only sets them out.
+fn environment_list() -> String {
+    let settings = environment_settings();
+    let width = settings
+        .iter()
+        .map(|setting| setting.key.len())
+        .max()
+        .unwrap_or(0);
+    settings
+        .iter()
+        .map(|setting| format!("    {:<width$}  {}", setting.key, setting.variable))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// What `lanectl config show --help` ends with: where the files are and how a
 /// setting is written. The rule itself is in `lanectl-core`'s `config_toml`.
 pub fn settings() -> String {
@@ -287,9 +305,9 @@ The settings file:
   disk's `on_alert` also takes `{{ do = \"clean\" }}`, which cleans the workspaces on
   the volume that ran short; memory and swap refuse it. The directories a
   cleaning may remove are only the `artifacts` of recipes, which come only from
-  this file as well. `cleanup.keep` and `cleanup.roots` are lists, so they are
-  set in this file only; `lanectl keep` declares the same kind of keep from the
-  command line. `cleanup.roots` is where `lanectl clean` looks for work trees
+  this file as well. `cleanup.keep` and `cleanup.roots` are set in this file;
+  `lanectl keep` declares the same kind of keep from the command line.
+  `cleanup.roots` is where `lanectl clean` looks for work trees
   that no job was run in: nothing is looked for until you write it. A recipe's
   `output_clock` says whether the time its output was last written shows that a
   build ran (the built-in cargo recipe is `trusted`; a layer that writes
@@ -345,15 +363,13 @@ The settings file:
   A key that does not exist is an error, so a misspelt key is reported.
 
 The environment:
-  A key under `defaults` or `timing`, and `guard.mode`, `guard.confirm_after`,
-  `guard.stop_grace`, `guard.stop_scope`, `health.repeat_after`, `cleanup.mode`,
-  `cleanup.idle_after`, `cleanup.max_hold`, `cleanup.work_budget` and
-  `cleanup.sweep_budget`, can also be set by a variable: LANECTL_ and the
-  key in capitals with `.` as `_`, so `timing.wait_timeout` is
+  A key listed below can also be set by a variable: LANECTL_ and the key in
+  capitals with `.` as `_`, so `timing.wait_timeout` is
   LANECTL_TIMING_WAIT_TIMEOUT. The command line wins over the environment, and
-  the environment over the file. The rules of `health`, the lists of `cleanup`
-  (`keep`, `roots`, `targets`, `sweeps`), `[worktrees]` and `[notify]` have
-  structure and are set in the file only.",
+  the environment over the file. Any other key is set in the file only.
+
+{environment}",
+        environment = environment_list(),
         confirm_after = DEFAULT_CONFIRM_AFTER.as_secs(),
         lookback_secs = DEFAULT_LOOKBACK.as_secs(),
         lookback = length(DEFAULT_LOOKBACK),

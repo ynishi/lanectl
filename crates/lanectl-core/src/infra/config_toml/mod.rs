@@ -259,7 +259,7 @@
 //! volume, when nothing stops them), and takes no `argv`; what it does still
 //! depends on `cleanup.mode`, which removes nothing unless it is `on`. Leaving
 //! `on_alert` out records the alert and does nothing else. A rule is written in
-//! the file only: it has structure, so no variable sets it.
+//! the settings file.
 //!
 //! A rule has one level, or two when it has a `critical` table. While the
 //! critical level is alerting the first level says nothing and runs nothing;
@@ -302,7 +302,7 @@
 //! seconds, whether the one before succeeded or not. `{ do = "clean" }` in a
 //! `run` cleans every volume, as `lanectl clean` does, unlike the disk's, which
 //! cleans the volume that ran short; a `run` entry has no terms and no
-//! `timeout` of its own. A schedule is written in the file only, and its
+//! `timeout` of its own. A schedule is written in the settings file, and its
 //! `name` is refused when it is empty or holds `:`, `/` or a control character,
 //! or is used twice. An alert is handed on before a schedule: in a round in
 //! which an alert has an order, a schedule waits for the next one, and
@@ -321,7 +321,7 @@
 //! disk's too, naming its key): only a schedule runs it. A time limit cancels the run, which
 //! finishes the worktree it is removing and starts no other.
 //!
-//! `[worktrees]` and `[worktrees.projects.<name>]` are written in the file only, and merged by
+//! `[worktrees]` and `[worktrees.projects.<name>]` are written in the settings file, and merged by
 //! project name and by field. `git` and every `repo` must be absolute, and two projects may not
 //! name the same `repo` text (two spellings that reach one repository are found when it runs:
 //! the later project is not run). `grace` and `idle` are longer than zero, and a project that
@@ -332,7 +332,7 @@
 //! working inside it, is in use by a lease, a waiting job or a hold, or when anything of that
 //! could not be read. Files git ignores (build output) go with the worktree; the branch stays.
 //!
-//! `[notify]` and `[[notify.push]]` are written in the file only (no variable, no argument), and
+//! `[notify]` and `[[notify.push]]` are written in the settings file, and
 //! `notify.push` is replaced as a whole by the layer that writes it. A rule that lacks a `name`,
 //! `kinds` or `argv`, names a kind that no event has, or has another key is refused naming its key
 //! (`notify.push[0].kinds`); so is, in the settings, a name an earlier entry has, no kind, a kind of
@@ -367,19 +367,17 @@
 //! or below it, and one nested in another (a `<repo>/trees/<name>`) too.
 //! A path must be absolute (a relative one is refused, naming `cleanup.roots`)
 //! and valid UTF-8. The list is empty by default, so nothing is looked for. It
-//! is written in the file only, because a list has no environment variable, and
-//! a settings file in a repository is never read; the layer that writes it
-//! replaces the whole list below it.
+//! is written in the user's own settings file (a settings file in a repository
+//! is never read); the layer that writes it replaces the whole list below it.
 //!
 //! `cleanup.keep` lists places whose build output is never removed. A path must
 //! be absolute (a relative one is refused, naming `cleanup.keep`) and valid
 //! UTF-8; it may be a workspace, a directory that contains workspaces, or a
 //! directory inside one (the rest of the workspace is then cleaned around it).
 //! A path that does not exist is not an error: it covers no workspace until it
-//! does. The list is written in the file only, because a list has no
-//! environment variable; the layer that writes it replaces the whole list below
-//! it. `lanectl keep` and `lanectl unkeep` declare and take back keeps that
-//! are stored, beside these.
+//! does. The list is written in the settings file; the layer that writes it
+//! replaces the whole list below it. `lanectl keep` and `lanectl unkeep`
+//! declare and take back keeps that are stored, beside these.
 //!
 //! A tool, in a recipe's `clean.tool` or in a `[[cleanup.targets]]` entry, names
 //! an absolute `program` (a bare name, which `PATH` would resolve differently for
@@ -387,11 +385,10 @@
 //! `<key>.program`), its `args`, and a `scope`: `"workspace"` runs it once and its
 //! `args` must hold `{workspace}`, `"place"` runs it for each place and its `args`
 //! must hold `{place}`; the marker of the other scope is refused (naming
-//! `<key>.args`). A tool's settings are read from the user's settings file only,
-//! and are checked when the layers are put together. A `[[cleanup.targets]]`
-//! `under` is an absolute directory written once; the deepest one that holds a
-//! workspace wins. `cleanup.work_budget` may also be set by
-//! `LANECTL_CLEANUP_WORK_BUDGET`.
+//! `<key>.args`). A tool's settings are read from the user's own settings file,
+//! never a repository, and are checked when the layers are put together. A
+//! `[[cleanup.targets]]` `under` is an absolute directory written once; the
+//! deepest one that holds a workspace wins.
 //!
 //! A sweep, a `[[cleanup.sweeps]]` entry, names a `name` (used once), an absolute
 //! `program`, its `args` (no `{workspace}` or `{place}`: it is given no
@@ -400,8 +397,7 @@
 //! recipes whose heavy processes stop it (every recipe when left out; a name
 //! that is no recipe is refused naming `cleanup.sweeps[N].blocked_by`). A sweep
 //! runs only when no build runs anywhere and every known workspace could be held.
-//! It is read from the user's settings file only, and its budget,
-//! `cleanup.sweep_budget`, may also be set by `LANECTL_CLEANUP_SWEEP_BUDGET`.
+//! It is read from the user's own settings file, never a repository.
 //!
 //! A recipe's `output_clock` is `"trusted"` or `"untrusted"` (the default). A
 //! cleaning counts the time a trusted recipe's `artifacts` were last written as
@@ -421,40 +417,12 @@
 //! # The environment
 //!
 //! A variable named `LANECTL_` followed by a key in capitals, with `.` as `_`,
-//! sets that key. An empty value is the same as an unset one.
-//!
-//! | variable | key | value |
-//! |---|---|---|
-//! | `LANECTL_DEFAULTS_CLASS` | `defaults.class` | a class name |
-//! | `LANECTL_DEFAULTS_PRIORITY` | `defaults.priority` | an integer, -128 to 127 |
-//! | `LANECTL_TIMING_HEARTBEAT_INTERVAL` | `timing.heartbeat_interval` | seconds |
-//! | `LANECTL_TIMING_HEARTBEAT_WITHIN` | `timing.heartbeat_within` | seconds |
-//! | `LANECTL_TIMING_POLL_INTERVAL` | `timing.poll_interval` | seconds |
-//! | `LANECTL_TIMING_WAITER_STALE_AFTER` | `timing.waiter_stale_after` | seconds |
-//! | `LANECTL_TIMING_WAIT_TIMEOUT` | `timing.wait_timeout` | seconds |
-//! | `LANECTL_TIMING_SIGNAL_GRACE` | `timing.signal_grace` | seconds |
-//! | `LANECTL_TIMING_STORE_BUSY_TIMEOUT` | `timing.store_busy_timeout` | seconds |
-//! | `LANECTL_TIMING_DAEMON_TICK` | `timing.daemon_tick` | seconds |
-//! | `LANECTL_TIMING_GUARD_TICK` | `timing.guard_tick` | seconds |
-//! | `LANECTL_TIMING_PROBE_TIMEOUT` | `timing.probe_timeout` | seconds |
-//! | `LANECTL_TIMING_WAIT_NOTICE_EVERY` | `timing.wait_notice_every` | seconds |
-//! | `LANECTL_GUARD_MODE` | `guard.mode` | `off`, `shadow` or `enforce` |
-//! | `LANECTL_GUARD_CONFIRM_AFTER` | `guard.confirm_after` | seconds |
-//! | `LANECTL_GUARD_STOP_GRACE` | `guard.stop_grace` | seconds |
-//! | `LANECTL_GUARD_STOP_SCOPE` | `guard.stop_scope` | `process` or `tree` |
-//! | `LANECTL_HEALTH_REPEAT_AFTER` | `health.repeat_after` | seconds |
-//! | `LANECTL_CLEANUP_MODE` | `cleanup.mode` | `off`, `dry_run` or `on` |
-//! | `LANECTL_CLEANUP_IDLE_AFTER` | `cleanup.idle_after` | seconds |
-//! | `LANECTL_CLEANUP_MAX_HOLD` | `cleanup.max_hold` | seconds |
-//! | `LANECTL_CLEANUP_WORK_BUDGET` | `cleanup.work_budget` | seconds |
-//! | `LANECTL_CLEANUP_SWEEP_BUDGET` | `cleanup.sweep_budget` | seconds |
-//!
-//! Lanes and recipes have structure, and so does `guard.exempt_ancestors`, the
-//! lists `cleanup.keep`, `cleanup.roots`, `cleanup.targets` and `cleanup.sweeps` and the rule of each resource under
-//! `health`, so they are set in the file only. Two
-//! more variables choose places rather than settings: `LANECTL_CONFIG` (the
-//! settings file) and `LANECTL_STATE_DIR` (the directory of the store). Any
-//! other `LANECTL_*` variable is ignored with a warning.
+//! sets that key. An empty value is the same as an unset one. Which keys can
+//! be set by a variable, and the name of each variable, are what
+//! [`environment_settings`] returns; `lanectl config show --help` lists them.
+//! Two more variables choose places rather than settings: `LANECTL_CONFIG`
+//! (the settings file) and `LANECTL_STATE_DIR` (the directory of the store).
+//! Any other `LANECTL_*` variable is ignored with a warning.
 //!
 //! # Invariants
 //!
@@ -518,7 +486,7 @@ use crate::app::ports::SourceError;
 use crate::app::settings::PartialSettings;
 use crate::app::{FileInput, RunInput};
 
-pub use env::Environment;
+pub use env::{EnvSetting, Environment, environment_settings};
 pub use locations::{ConfigFile, LocationError, Locations};
 
 /// Where a settings value was read from, for messages.

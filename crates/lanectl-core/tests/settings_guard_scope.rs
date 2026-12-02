@@ -18,6 +18,7 @@ use lanectl_core::app::settings::{
 };
 use lanectl_core::app::{Settings, SourcedSettings, config_show};
 use lanectl_core::domain::guard::StopScope;
+use lanectl_core::infra::config_toml::environment_settings;
 use lanectl_core::infra::{ConfigFile, ConfigReadError, Environment, Locations, read_layers};
 
 fn layered(
@@ -114,7 +115,11 @@ fn the_scope_is_taken_from_the_last_layer_that_writes_it() {
 fn the_key_is_spelt_in_the_key_table_and_the_environment_can_set_it() {
     assert_eq!(GuardKey::StopScope.key(), "guard.stop_scope");
     assert!(GuardKey::ALL.contains(&GuardKey::StopScope));
-    assert!(GuardKey::StopScope.in_environment());
+    assert!(
+        environment_settings()
+            .iter()
+            .any(|setting| setting.key == "guard.stop_scope")
+    );
 }
 
 #[test]

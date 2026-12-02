@@ -1,0 +1,34 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796189505052,
+  "expires": null,
+  "frame": [
+    {
+      "address": "797c3ae9f41e55a3d8be473282c8473866cc1e20",
+      "hash": "sha256:16c0a6f571a1572bc5939c62317c8740e3b004f639953060e9799de893cf4bdb",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "27"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2353c-c5b6-706c-aed5-eaaa51d90377"
+    }
+  ],
+  "id": "01a2353c-c731-7440-983e-f56954b46f7d",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner approves the documents behind deciding the keys of a family, the keys an environment variable writes and the keys of the fields of entries in one place each, on 2026-12-02: the design passed an independent review and a check of the rules, the change is implemented, its tests pass, the help of every command was compared before and after, and a code review was applied.",
+  "revision": "df0d89380e5ece709067e0a7018a7267aa7c1643",
+  "seen": "sha256:4065be9e8f5cc4ddc91d9f75654dfdb50030303966dbde3c612ba3a630fcc95e",
+  "seen_address": "de66730d6b607f5b7ffd35b097b896716ed12c03",
+  "subject": "01a2353c-c5b6-706c-aed5-eaabda10ed6b",
+  "v": 1,
+  "verb": "approve"
+}

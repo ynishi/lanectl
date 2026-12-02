@@ -1,10 +1,10 @@
 //! The environment as a value, and the layer its `LANECTL_*` variables write.
 //!
 //! ```text
-//!   Environment ──layer──> LANECTL_DEFAULTS_* / LANECTL_TIMING_* / LANECTL_GUARD_MODE /
-//!                          LANECTL_GUARD_STOP_SCOPE / LANECTL_GUARD_CONFIRM_AFTER /
-//!                          LANECTL_HEALTH_REPEAT_AFTER /
-//!                          LANECTL_CLEANUP_* ──values──> PartialSettings
+//!   key families (`settings::key`) ──reader per key──> readers() ──┬─ layer ──values──> PartialSettings
+//!                                                                  ├─ is_known (and the two places)
+//!                                                                  └─ environment_settings ──> EnvSetting
+//!   Environment ──layer──> the variable of each key in readers() ──> PartialSettings
 //!                └─ any other LANECTL_* ──> nothing set (`warn_unknown` warns of it, when the
 //!                                            process's own environment is read, and only then)
 //!   Environment::settings_part ──> the variables that start with LANECTL_, by name
@@ -12,9 +12,12 @@
 //!
 //! # Invariants
 //!
-//! - The variables and their keys are the table in [`config_toml`](super)'s
-//!   module doc; the name of each variable is derived from its key by
-//!   `variable`, and the keys come from
+//! - Which keys a variable can write, and how each is read, is decided in one
+//!   place: the `reader` of each family of keys, strung together by
+//!   `readers()` (the one function that names the families). The reading
+//!   ([`layer`]), the variables that are known and
+//!   [`environment_settings`] all come from it; the name of each variable is
+//!   derived from its key by `variable`, and the keys come from
 //!   [`settings::key`](crate::app::settings::key).
 //! - An empty value is the same as an unset one.
 //!
@@ -33,6 +36,7 @@ use crate::app::settings::PartialSettings;
 use crate::app::settings::key::{CleanupKey, DefaultsKey, GuardKey, HealthKey, TimingKey};
 use crate::domain::ids::ResourceClass;
 use crate::domain::job::Priority;
+use crate::domain::time::Span;
 
 /// The environment variables lanectl reads, captured once so the functions
 /// that use them take a value instead of reading the process.
@@ -122,25 +126,144 @@ fn variable(key: &str) -> String {
 /// What every variable lanectl reads starts with.
 const PREFIX: &str = "LANECTL_";
 
+/// A key that an environment variable can write, and the variable that does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnvSetting {
+    /// The key, such as `timing.poll_interval`.
+    pub key: &'static str,
+    /// The variable that writes it, such as `LANECTL_TIMING_POLL_INTERVAL`.
+    pub variable: String,
+}
+
+/// Every key an environment variable can write, with its variable, in the
+/// order the variables are read.
+pub fn environment_settings() -> Vec<EnvSetting> {
+    readers()
+        .map(|(key, _)| EnvSetting {
+            key,
+            variable: variable(key),
+        })
+        .collect()
+}
+
+/// Reads the text of a variable into the layer. The error names the key.
+type Reader = Box<dyn Fn(&str, &mut PartialSettings) -> Result<(), ValueError>>;
+
+/// The keys an environment variable can write, each with its reader. The one
+/// place that strings the families of keys together, in the order the
+/// variables are read: what the layer reads, which variables are known and
+/// what [`environment_settings`] lists all come from here. A family is added
+/// by one line.
+fn readers() -> impl Iterator<Item = (&'static str, Reader)> {
+    family(DefaultsKey::ALL, DefaultsKey::key, defaults_reader)
+        .chain(family(TimingKey::ALL, TimingKey::key, timing_reader))
+        .chain(family(GuardKey::ALL, GuardKey::key, guard_reader))
+        .chain(family(HealthKey::ALL, HealthKey::key, health_reader))
+        .chain(family(CleanupKey::ALL, CleanupKey::key, cleanup_reader))
+}
+
+/// The keys of one family that have a reader.
+fn family<K: Copy, const N: usize>(
+    all: [K; N],
+    key: fn(K) -> &'static str,
+    reader: fn(K) -> Option<Reader>,
+) -> impl Iterator<Item = (&'static str, Reader)> {
+    all.into_iter()
+        .filter_map(move |one| Some((key(one), reader(one)?)))
+}
+
+fn reader(
+    read: impl Fn(&str, &mut PartialSettings) -> Result<(), ValueError> + 'static,
+) -> Option<Reader> {
+    Some(Box::new(read))
+}
+
+/// A reader of a length of time in seconds, written to the field `slot` picks.
+fn seconds(
+    key: &'static str,
+    slot: impl Fn(&mut PartialSettings) -> &mut Option<Span> + 'static,
+) -> Option<Reader> {
+    reader(move |raw, layer| {
+        *slot(layer) = Some(values::seconds_text(key, raw)?);
+        Ok(())
+    })
+}
+
+fn defaults_reader(key: DefaultsKey) -> Option<Reader> {
+    let name = key.key();
+    match key {
+        DefaultsKey::Class => reader(move |raw, layer| {
+            layer.default_class = Some(values::name(name, raw, ResourceClass::new)?);
+            Ok(())
+        }),
+        DefaultsKey::Priority => reader(move |raw, layer| {
+            let priority = raw
+                .parse::<i8>()
+                .map_err(|_| Problem::Priority(raw.to_owned()).at(name))?;
+            layer.default_priority = Some(Priority::new(priority));
+            Ok(())
+        }),
+    }
+}
+
+fn timing_reader(key: TimingKey) -> Option<Reader> {
+    match key {
+        TimingKey::HeartbeatInterval
+        | TimingKey::HeartbeatWithin
+        | TimingKey::PollInterval
+        | TimingKey::WaiterStaleAfter
+        | TimingKey::WaitTimeout
+        | TimingKey::SignalGrace
+        | TimingKey::StoreBusyTimeout
+        | TimingKey::DaemonTick
+        | TimingKey::GuardTick
+        | TimingKey::ProbeTimeout
+        | TimingKey::WaitNoticeEvery => {
+            seconds(key.key(), move |layer| key.slot(&mut layer.timing))
+        }
+    }
+}
+
+fn guard_reader(key: GuardKey) -> Option<Reader> {
+    let name = key.key();
+    match key {
+        GuardKey::Mode => reader(move |raw, layer| {
+            layer.guard.mode = Some(values::guard_mode(name, raw)?);
+            Ok(())
+        }),
+        GuardKey::StopScope => reader(move |raw, layer| {
+            layer.guard.stop_scope = Some(values::stop_scope(name, raw)?);
+            Ok(())
+        }),
+        GuardKey::ConfirmAfter => seconds(name, |layer| &mut layer.guard.confirm_after),
+        GuardKey::StopGrace => seconds(name, |layer| &mut layer.guard.stop_grace),
+        GuardKey::ExemptAncestors => None,
+    }
+}
+
+fn health_reader(key: HealthKey) -> Option<Reader> {
+    match key {
+        HealthKey::RepeatAfter => seconds(key.key(), |layer| &mut layer.health.repeat_after),
+    }
+}
+
+fn cleanup_reader(key: CleanupKey) -> Option<Reader> {
+    let name = key.key();
+    match key {
+        CleanupKey::Mode => reader(move |raw, layer| {
+            layer.cleanup.mode = Some(values::clean_mode(name, raw)?);
+            Ok(())
+        }),
+        CleanupKey::IdleAfter => seconds(name, |layer| &mut layer.cleanup.idle_after),
+        CleanupKey::MaxHold => seconds(name, |layer| &mut layer.cleanup.max_hold),
+        CleanupKey::WorkBudget => seconds(name, |layer| &mut layer.cleanup.work_budget),
+        CleanupKey::SweepBudget => seconds(name, |layer| &mut layer.cleanup.sweep_budget),
+        CleanupKey::Keep | CleanupKey::Roots | CleanupKey::Targets | CleanupKey::Sweeps => None,
+    }
+}
+
 fn is_known(name: &str) -> bool {
-    let keys = DefaultsKey::ALL
-        .iter()
-        .map(|key| key.key())
-        .chain(TimingKey::ALL.iter().map(|key| key.key()))
-        .chain(
-            GuardKey::ALL
-                .iter()
-                .filter(|key| key.in_environment())
-                .map(|key| key.key()),
-        )
-        .chain(HealthKey::ALL.iter().map(|key| key.key()))
-        .chain(
-            CleanupKey::ALL
-                .iter()
-                .filter(|key| key.in_environment())
-                .map(|key| key.key()),
-        );
-    PLACES.contains(&name) || keys.into_iter().any(|key| variable(key) == name)
+    PLACES.contains(&name) || readers().any(|(key, _)| variable(key) == name)
 }
 
 /// Warns of each variable that starts with `LANECTL_` and is not one lanectl
@@ -161,88 +284,96 @@ pub(super) fn warn_unknown(env: &Environment) {
 /// What the `LANECTL_*` variables of `env` write.
 pub(super) fn layer(env: &Environment) -> Result<PartialSettings, ConfigReadError> {
     let mut layer = PartialSettings::default();
-    let class_key = DefaultsKey::Class.key();
-    let class_variable = variable(class_key);
-    if let Some(raw) = env.text(&class_variable)? {
-        let class = values::name(class_key, raw, ResourceClass::new);
-        layer.default_class = Some(class.map_err(|error| parse_error(&class_variable, error))?);
-    }
-    let priority_key = DefaultsKey::Priority.key();
-    let priority_variable = variable(priority_key);
-    if let Some(raw) = env.text(&priority_variable)? {
-        let priority = raw.parse::<i8>().map_err(|_| {
-            parse_error(
-                &priority_variable,
-                Problem::Priority(raw.to_owned()).at(priority_key),
-            )
-        })?;
-        layer.default_priority = Some(Priority::new(priority));
-    }
-    for timing_key in TimingKey::ALL {
-        let name = variable(timing_key.key());
+    for (key, read) in readers() {
+        let name = variable(key);
         if let Some(raw) = env.text(&name)? {
-            let span = values::seconds_text(timing_key.key(), raw)
-                .map_err(|error| parse_error(&name, error))?;
-            *timing_key.slot(&mut layer.timing) = Some(span);
+            read(raw, &mut layer).map_err(|error| parse_error(&name, error))?;
         }
     }
-    let mode_key = GuardKey::Mode.key();
-    let mode_variable = variable(mode_key);
-    if let Some(raw) = env.text(&mode_variable)? {
-        let mode = values::guard_mode(mode_key, raw);
-        layer.guard.mode = Some(mode.map_err(|error| parse_error(&mode_variable, error))?);
-    }
-    let scope_key = GuardKey::StopScope.key();
-    let scope_variable = variable(scope_key);
-    if let Some(raw) = env.text(&scope_variable)? {
-        let scope = values::stop_scope(scope_key, raw);
-        layer.guard.stop_scope = Some(scope.map_err(|error| parse_error(&scope_variable, error))?);
-    }
-    let confirm_key = GuardKey::ConfirmAfter.key();
-    let confirm_variable = variable(confirm_key);
-    if let Some(raw) = env.text(&confirm_variable)? {
-        let span = values::seconds_text(confirm_key, raw)
-            .map_err(|error| parse_error(&confirm_variable, error))?;
-        layer.guard.confirm_after = Some(span);
-    }
-    let grace_key = GuardKey::StopGrace.key();
-    let grace_variable = variable(grace_key);
-    if let Some(raw) = env.text(&grace_variable)? {
-        let span = values::seconds_text(grace_key, raw)
-            .map_err(|error| parse_error(&grace_variable, error))?;
-        layer.guard.stop_grace = Some(span);
-    }
-    let repeat_key = HealthKey::RepeatAfter.key();
-    let repeat_variable = variable(repeat_key);
-    if let Some(raw) = env.text(&repeat_variable)? {
-        let span = values::seconds_text(repeat_key, raw)
-            .map_err(|error| parse_error(&repeat_variable, error))?;
-        layer.health.repeat_after = Some(span);
-    }
-    cleanup_layer(env, &mut layer)?;
     Ok(layer)
 }
 
-/// What the `LANECTL_CLEANUP_*` variables write.
-fn cleanup_layer(env: &Environment, layer: &mut PartialSettings) -> Result<(), ConfigReadError> {
-    let mode_key = CleanupKey::Mode.key();
-    let mode_variable = variable(mode_key);
-    if let Some(raw) = env.text(&mode_variable)? {
-        let mode = values::clean_mode(mode_key, raw);
-        layer.cleanup.mode = Some(mode.map_err(|error| parse_error(&mode_variable, error))?);
-    }
-    for (key, slot) in [
-        (CleanupKey::IdleAfter, &mut layer.cleanup.idle_after),
-        (CleanupKey::MaxHold, &mut layer.cleanup.max_hold),
-        (CleanupKey::WorkBudget, &mut layer.cleanup.work_budget),
-        (CleanupKey::SweepBudget, &mut layer.cleanup.sweep_budget),
-    ] {
-        let name = variable(key.key());
-        if let Some(raw) = env.text(&name)? {
-            let span =
-                values::seconds_text(key.key(), raw).map_err(|error| parse_error(&name, error))?;
-            *slot = Some(span);
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::Settings;
+    use crate::app::settings::Layer;
+
+    /// A value the key accepts, that fits the others written with it.
+    fn valid(key: &str) -> &'static str {
+        match key {
+            "defaults.class" => "server",
+            "defaults.priority" => "7",
+            "guard.mode" => "shadow",
+            "guard.stop_scope" => "tree",
+            "cleanup.mode" => "dry_run",
+            "timing.heartbeat_within"
+            | "timing.waiter_stale_after"
+            | "guard.confirm_after"
+            | "cleanup.work_budget"
+            | "cleanup.sweep_budget" => "100",
+            "cleanup.max_hold" => "1000",
+            _ => "5",
         }
     }
-    Ok(())
+
+    #[test]
+    fn every_listed_variable_writes_its_own_key_in_the_env_layer() {
+        let listed = environment_settings();
+        let env = Environment::from_pairs(
+            listed
+                .iter()
+                .map(|setting| (setting.variable.clone(), valid(setting.key))),
+        );
+        let written = layer(&env).unwrap();
+        let sourced = Settings::layered(
+            PartialSettings::default(),
+            written,
+            PartialSettings::default(),
+        )
+        .unwrap();
+        for setting in &listed {
+            assert_eq!(
+                sourced.layer_of(setting.key),
+                Some(Layer::Env),
+                "{}",
+                setting.key
+            );
+        }
+    }
+
+    #[test]
+    fn the_variables_that_are_known_are_the_listed_ones_and_the_two_places() {
+        for setting in environment_settings() {
+            assert!(is_known(&setting.variable), "{}", setting.variable);
+        }
+        assert!(is_known(locations::CONFIG_VAR));
+        assert!(is_known(locations::STATE_VAR));
+        for key in [
+            GuardKey::ExemptAncestors.key(),
+            CleanupKey::Keep.key(),
+            CleanupKey::Roots.key(),
+            CleanupKey::Targets.key(),
+            CleanupKey::Sweeps.key(),
+        ] {
+            assert!(!is_known(&variable(key)), "{key}");
+        }
+        assert!(!is_known("LANECTL_NOTHING"));
+    }
+
+    #[test]
+    fn the_listed_keys_and_variables_are_each_listed_once() {
+        let listed = environment_settings();
+        for (at, one) in listed.iter().enumerate() {
+            for other in listed.iter().skip(at + 1) {
+                assert_ne!(one.key, other.key);
+                assert_ne!(one.variable, other.variable);
+            }
+        }
+        assert_eq!(listed.len(), 23);
+        assert_eq!(
+            listed.first().map(|setting| setting.key),
+            Some(DefaultsKey::Class.key())
+        );
+    }
 }

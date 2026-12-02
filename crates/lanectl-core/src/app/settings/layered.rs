@@ -21,12 +21,12 @@ use std::collections::BTreeSet;
 
 use super::cleanup::{clean_tool, merge_cleanup};
 use super::health::merge_health;
-use super::key::{self, DefaultsKey, GuardKey, TimingKey};
+use super::key::{self, DefaultsKey, GuardKey, TimingKey, ToolAt};
 use super::notify::merge_notify;
 use super::worktrees::merge_worktrees;
 use super::{
-    ConfigValue, GuardSettings, Layer, PartialSettings, PartialTool, SettingEntry, Settings,
-    SettingsError, Sourced, SourcedSettings, Timing,
+    ConfigValue, GuardSettings, LONGER_THAN_ZERO, Layer, PartialSettings, PartialTool,
+    SettingEntry, Settings, SettingsError, Sourced, SourcedSettings, Timing,
 };
 use crate::domain::cleanup::{ArtifactRule, CleanMeans, OutputClock};
 use crate::domain::guard::{GuardMode, ProcessPattern, StopScope, check_value_flags};
@@ -184,10 +184,7 @@ fn merge_guard(
     let confirm = stack.pick(default_confirm, |p| p.guard.confirm_after);
     let confirm_key = GuardKey::ConfirmAfter.key();
     if confirm.value.as_micros() == 0 {
-        return Err(invalid(
-            confirm_key.into(),
-            "a length of time must be longer than zero",
-        ));
+        return Err(invalid(confirm_key.into(), LONGER_THAN_ZERO));
     }
     // A build is flagged only when it was read as a stray at two rounds or
     // more. With less, one round that found a workspace in use for the first
@@ -212,10 +209,7 @@ fn merge_guard(
     let grace = stack.pick(Timing::default().signal_grace(), |p| p.guard.stop_grace);
     let grace_key = GuardKey::StopGrace.key();
     if grace.value.as_micros() == 0 {
-        return Err(invalid(
-            grace_key.into(),
-            "a length of time must be longer than zero",
-        ));
+        return Err(invalid(grace_key.into(), LONGER_THAN_ZERO));
     }
     add(
         entries,
@@ -280,10 +274,7 @@ fn merge_timing(
     for key in TimingKey::ALL {
         let picked = stack.pick(key.value(&timing), |p| key.of(&p.timing));
         if picked.value.as_micros() == 0 {
-            return Err(invalid(
-                key.key().into(),
-                "a length of time must be longer than zero",
-            ));
+            return Err(invalid(key.key().into(), LONGER_THAN_ZERO));
         }
         add(
             entries,
@@ -510,7 +501,7 @@ fn merge_recipe(
     );
     add(
         entries,
-        key::recipe_clean_tool(name),
+        ToolAt::Recipe(name).key(),
         ConfigValue::Tool(clean.means.tool().cloned()),
         clean.means_layer,
     );
@@ -608,7 +599,7 @@ fn merge_clean(
                     "a recipe cleaned by a tool has no output clock: lanectl cannot read the time of what a tool removes",
                 ));
             }
-            CleanMeans::Tool(clean_tool(&key::recipe_clean_tool(name), tool)?)
+            CleanMeans::Tool(clean_tool(ToolAt::Recipe(name), tool)?)
         }
         Means::Dirs(rules) => {
             CleanMeans::dirs(rules.to_vec(), clock.unwrap_or(OutputClock::Untrusted))

@@ -20,10 +20,9 @@
 //! - Nothing is removed by default: there is no project unless the file writes
 //!   one, and a project's mode is `dry_run` unless written, so
 //!   `lanectl worktrees` only says what it would remove until a project is
-//!   written with `mode = "on"`. These settings are read from the settings
-//!   file only (no environment variable, no command-line layer), and merged by
-//!   name and by field: a layer that writes one field of a project leaves the
-//!   others as they were.
+//!   written with `mode = "on"`. These settings are merged by name and by
+//!   field: a layer that writes one field of a project leaves the others as
+//!   they were.
 //! - `git` and every `repo` are absolute paths. Two projects do not name the
 //!   same repo text; two spellings that reach one repository are found when
 //!   the removal runs (the later project is not run).

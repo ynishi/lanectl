@@ -1,0 +1,60 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "35c35dcc5337629229a403fd57bb86d01b9c3c6a",
+      "hash": "sha256:2bf2ed972f4b2daf5a70a1c1c8a5a41c8d9cad16661fafda424b7b698aa378af",
+      "link": "tests",
+      "name": "crates/lanectl/src/cli/args.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "bb5ba9a0d27a55da99b6829d4703575ed79efe8b",
+      "hash": "sha256:de0a7e625b26030d77a4ef15c34e1fa79822a1b4f81d8ee2513cc0e3f4c1ce4a",
+      "link": "tests",
+      "name": "crates/lanectl/src/cli/help.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "78ebf0439b157c97adba870d06055a86a46f6b15",
+      "hash": "sha256:5a8c89c4c4ae3640990bd2c0bd6d742c4c6174f52fa59fd10f0710f572bf6d60",
+      "link": "tests",
+      "name": "crates/lanectl/src/cli/service_tests.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796189505689,
+  "expires": null,
+  "frame": [
+    {
+      "address": "816eb1104b13667c999b4e4b80445e72e0f40ae5",
+      "hash": "sha256:84243a67e063a4b42c39c2a0f2ccabb478fff9959f9e02b6f2e259c96a9d0550",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "26"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a22fc5-1a18-7484-a8ab-c6d56c3ce1dd"
+    }
+  ],
+  "id": "01a2353c-c92d-762a-845f-d20274d50ad1",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved again on 2026-12-02 after the change was checked: help.rs changed in the help text of config show and gained a function that lists the variables, args.rs gained one test; the tests that were there are unchanged and pass.",
+  "revision": "df0d89380e5ece709067e0a7018a7267aa7c1643",
+  "seen": "sha256:85525f0324a56c8f935d6857435f4bacb1b917ea20f65dfd8f843f8185241288",
+  "seen_address": "a20787c812281a2a0eead98a9dfebd8067b784d5",
+  "subject": "01a22fc5-1a18-7484-a8ab-c6d66cc144ac",
+  "v": 1,
+  "verb": "approve"
+}

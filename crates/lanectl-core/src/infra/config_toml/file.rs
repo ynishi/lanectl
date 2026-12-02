@@ -34,8 +34,9 @@ use serde::Deserialize;
 use super::values::{self, ValueError};
 use super::{ConfigOrigin, ConfigReadError};
 use crate::app::settings::key::{
-    self, CleanupKey, DefaultsKey, GuardKey, HealthKey, ProjectField, PushField, RuleField,
-    ScheduleField, SweepField, TimingKey, health_rule,
+    self, CleanupKey, DefaultsKey, GuardKey, HealthKey, ProjectField, PushField, ReactionEntry,
+    ReactionField, ReactionList, RuleField, ScheduleField, StepEntry, StepField, SweepField,
+    TimingKey, ToolAt, ToolField, health_rule,
 };
 use crate::app::settings::{
     PartialCleanup, PartialDisk, PartialGuard, PartialHealth, PartialLane, PartialLevel,
@@ -638,20 +639,20 @@ fn sweep(index: usize, dto: SweepDto) -> Result<PartialSweep, ValueError> {
     })
 }
 
-/// A tool from what the file wrote at `key`; the program, the scope and the
+/// A tool from what the file wrote at `at`; the program, the scope and the
 /// arguments are what it is made of, and whether they fit each other is the
 /// layering's check.
-fn tool(key: &str, dto: ToolDto) -> Result<PartialTool, ValueError> {
+fn tool(at: ToolAt<'_>, dto: ToolDto) -> Result<PartialTool, ValueError> {
     let program = dto
         .program
-        .ok_or_else(|| values::tool_missing(format!("{key}.program"), "a `program`"))?;
+        .ok_or_else(|| values::tool_missing(at.field(ToolField::Program), "a `program`"))?;
     let scope = dto
         .scope
-        .ok_or_else(|| values::tool_missing(format!("{key}.scope"), "a `scope`"))?;
+        .ok_or_else(|| values::tool_missing(at.field(ToolField::Scope), "a `scope`"))?;
     Ok(PartialTool {
         program: PathBuf::from(program),
         args: dto.args.unwrap_or_default(),
-        scope: values::tool_scope(format!("{key}.scope"), &scope)?,
+        scope: values::tool_scope(at.field(ToolField::Scope), &scope)?,
     })
 }
 
@@ -663,7 +664,7 @@ fn target(index: usize, dto: TargetDto) -> Result<PartialTarget, ValueError> {
     };
     Ok(PartialTarget {
         under: PathBuf::from(under),
-        tool: tool(&key::cleanup_target_tool(index), tool_dto)?,
+        tool: tool(ToolAt::Target(index), tool_dto)?,
     })
 }
 
@@ -708,10 +709,10 @@ fn amount(key: &str, dto: Option<SizeDto>) -> Result<Option<Amount>, ValueError>
     .transpose()
 }
 
-/// The commands of an `on_alert` list of memory or swap. `key` is the key of
-/// the list; each entry is named by its position when it is refused.
+/// The commands of an `on_alert` list of memory or swap; each entry is named by
+/// its position when it is refused.
 fn commands(
-    key: &str,
+    list: ReactionList<'_>,
     entries: Option<Vec<CommandActionDto>>,
 ) -> Result<Option<Vec<Conditioned<CommandLine>>>, ValueError> {
     entries
@@ -719,21 +720,31 @@ fn commands(
             entries
                 .into_iter()
                 .enumerate()
-                .map(|(at, entry)| {
-                    let entry_key = format!("{key}[{at}]");
+                .map(|(index, entry)| {
+                    let at = list.entry(index);
                     // `do` is checked first, so an entry wrong in both says so
                     // of `do`.
                     if DoKind::from_name(&entry.action) != Some(DoKind::Command) {
-                        return Err(values::unknown_reaction(&entry_key, &entry.action));
+                        return Err(values::unknown_reaction(
+                            at.field(ReactionField::Do),
+                            &entry.action,
+                        ));
                     }
-                    let terms = terms(&entry_key, entry.when.as_deref(), entry.min_interval)?;
-                    let limit = limit(&entry_key, entry.timeout)?;
-                    match values::reaction_what(&entry_key, DoKind::Command, entry.argv)? {
+                    let terms = terms(at, entry.when.as_deref(), entry.min_interval)?;
+                    let limit = limit(at, entry.timeout)?;
+                    match values::reaction_what(
+                        &at.field(ReactionField::Argv),
+                        DoKind::Command,
+                        entry.argv,
+                    )? {
                         ReactionWhat::Command(line) => Ok(Conditioned::limited(line, terms, limit)),
                         // Not reachable: the kind is a command. Refused as
                         // any `do` this list does not have is.
                         ReactionWhat::Clean | ReactionWhat::Worktrees(_) => {
-                            Err(values::unknown_reaction(&entry_key, DoKind::Clean.name()))
+                            Err(values::unknown_reaction(
+                                at.field(ReactionField::Do),
+                                DoKind::Clean.name(),
+                            ))
                         }
                     }
                 })
@@ -744,7 +755,7 @@ fn commands(
 
 /// What an alert of the disk does, from its `on_alert` list.
 fn reactions(
-    key: &str,
+    list: ReactionList<'_>,
     entries: Option<Vec<DiskActionDto>>,
 ) -> Result<Option<Vec<Conditioned<DiskReaction>>>, ValueError> {
     entries
@@ -752,26 +763,31 @@ fn reactions(
             entries
                 .into_iter()
                 .enumerate()
-                .map(|(at, entry)| {
-                    let entry_key = format!("{key}[{at}]");
+                .map(|(index, entry)| {
+                    let at = list.entry(index);
+                    let refused = || {
+                        values::unknown_disk_reaction(at.field(ReactionField::Do), &entry.action)
+                    };
                     // `do` is checked first, so an entry wrong in both says so
                     // of `do`.
                     let Some(action) = DoKind::from_name(&entry.action) else {
-                        return Err(values::unknown_disk_reaction(&entry_key, &entry.action));
+                        return Err(refused());
                     };
-                    let terms = terms(&entry_key, entry.when.as_deref(), entry.min_interval)?;
-                    let limit = limit(&entry_key, entry.timeout)?;
+                    let terms = terms(at, entry.when.as_deref(), entry.min_interval)?;
+                    let limit = limit(at, entry.timeout)?;
                     // A removal of worktrees is a schedule's: an alert of a
                     // resource cannot do it, and the entry is refused by its key.
                     if action == DoKind::Worktrees {
-                        return Err(values::unknown_disk_reaction(&entry_key, &entry.action));
+                        return Err(refused());
                     }
-                    let what = match values::reaction_what(&entry_key, action, entry.argv)? {
+                    let what = match values::reaction_what(
+                        &at.field(ReactionField::Argv),
+                        action,
+                        entry.argv,
+                    )? {
                         ReactionWhat::Command(line) => DiskReaction::Command(line),
                         ReactionWhat::Clean => DiskReaction::Clean,
-                        ReactionWhat::Worktrees(_) => {
-                            return Err(values::unknown_disk_reaction(&entry_key, &entry.action));
-                        }
+                        ReactionWhat::Worktrees(_) => return Err(refused()),
                     };
                     Ok(Conditioned::limited(what, terms, limit))
                 })
@@ -784,23 +800,23 @@ fn reactions(
 /// `min_interval` is none unless written. A zero is passed on, because refusing
 /// it is the layering's check.
 fn terms(
-    entry_key: &str,
+    entry: ReactionEntry<'_>,
     when: Option<&str>,
     min_interval: Option<Seconds>,
 ) -> Result<ReactionTerms, ValueError> {
     Ok(ReactionTerms {
         when: when
-            .map(|raw| values::when(entry_key, raw))
+            .map(|raw| values::when(entry.field(ReactionField::When), raw))
             .transpose()?
             .unwrap_or(When::Always),
-        min_interval: span(&format!("{entry_key}.min_interval"), min_interval)?,
+        min_interval: span(&entry.field(ReactionField::MinInterval), min_interval)?,
     })
 }
 
 /// The time limit of one `on_alert` entry: none unless `timeout` is written.
 /// A zero is passed on, because refusing it is the layering's check.
-fn limit(entry_key: &str, timeout: Option<Seconds>) -> Result<Limit, ValueError> {
-    Ok(span(&format!("{entry_key}.timeout"), timeout)?.map_or(Limit::None, Limit::Within))
+fn limit(entry: ReactionEntry<'_>, timeout: Option<Seconds>) -> Result<Limit, ValueError> {
+    Ok(span(&entry.field(ReactionField::Timeout), timeout)?.map_or(Limit::None, Limit::Within))
 }
 
 /// The entries of `[[health.schedule]]`, each named by its position when it is
@@ -841,7 +857,7 @@ fn schedule(index: usize, dto: ScheduleDto) -> Result<PartialSchedule, ValueErro
     let when = dto
         .when
         .as_deref()
-        .map(|raw| values::when(&key::health_schedule(index), raw))
+        .map(|raw| values::when(at(ScheduleField::When), raw))
         .transpose()?
         .unwrap_or(When::Always);
     let run = dto
@@ -851,21 +867,29 @@ fn schedule(index: usize, dto: ScheduleDto) -> Result<PartialSchedule, ValueErro
         .into_iter()
         .enumerate()
         .map(|(step, entry)| {
-            let step_key = key::health_schedule_step(index, step);
+            let at = StepEntry {
+                schedule: index,
+                step,
+            };
             let Some(action) = DoKind::from_name(&entry.action) else {
-                return Err(values::unknown_scheduled(&step_key, &entry.action));
+                return Err(values::unknown_scheduled(
+                    at.field(StepField::Do),
+                    &entry.action,
+                ));
             };
             if entry.project.is_some() && action != DoKind::Worktrees {
-                return Err(values::project_without_worktrees(&step_key));
+                return Err(values::project_without_worktrees(
+                    at.field(StepField::Project),
+                ));
             }
             Ok(
-                match values::reaction_what(&step_key, action, entry.argv)? {
+                match values::reaction_what(&at.field(StepField::Argv), action, entry.argv)? {
                     ReactionWhat::Command(line) => ScheduledReaction::Command(line),
                     ReactionWhat::Clean => ScheduledReaction::CleanAll,
                     ReactionWhat::Worktrees(_) => ScheduledReaction::Worktrees(
                         entry
                             .project
-                            .map(|raw| values::project_name(format!("{step_key}.project"), &raw))
+                            .map(|raw| values::project_name(at.field(StepField::Project), &raw))
                             .transpose()?,
                     ),
                 },
@@ -900,14 +924,14 @@ fn level<R, A>(
     level: Level,
     written: LevelFields,
     limit: fn(&str, Option<SizeDto>) -> Result<Option<A>, ValueError>,
-    listed: impl FnOnce(&str) -> Result<Option<Vec<Conditioned<R>>>, ValueError>,
+    listed: impl FnOnce(ReactionList<'_>) -> Result<Option<Vec<Conditioned<R>>>, ValueError>,
 ) -> Result<PartialLevel<R, A>, ValueError> {
     let key = |field| health_rule(gauge, Some(level), field);
     Ok(PartialLevel {
         enter: limit(&key(RuleField::Enter), written.enter)?,
         leave: limit(&key(RuleField::Leave), written.leave)?,
         hold: span(&key(RuleField::Hold), written.hold)?,
-        on_alert: listed(&key(RuleField::OnAlert))?,
+        on_alert: listed(ReactionList { gauge, level })?,
     })
 }
 
@@ -1284,7 +1308,7 @@ fn recipes(
                 daemons: patterns(&key::recipe_daemons(&raw), dto.daemons)?,
                 artifacts: artifacts(&dirs_key, dirs)?,
                 tool: clean_tool
-                    .map(|tool_dto| tool(&key::recipe_clean_tool(&raw), tool_dto))
+                    .map(|tool_dto| tool(ToolAt::Recipe(&name), tool_dto))
                     .transpose()?,
                 output_clock: dto
                     .output_clock
