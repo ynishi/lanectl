@@ -164,11 +164,7 @@ struct WaitingDto {
 impl From<&WaitingReaction> for WaitingDto {
     fn from(waiting: &WaitingReaction) -> Self {
         let argv = match &waiting.what {
-            ReactionWhat::Command(line) => {
-                let mut argv = vec![line.program().to_owned()];
-                argv.extend(line.args().iter().cloned());
-                argv
-            }
+            ReactionWhat::Command(line) => line.words(),
             ReactionWhat::Clean | ReactionWhat::Worktrees(_) => Vec::new(),
         };
         Self {

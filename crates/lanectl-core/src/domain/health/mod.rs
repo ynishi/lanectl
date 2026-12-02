@@ -123,6 +123,7 @@ pub use order::{
     DiskReaction, DoKind, InvalidDo, Plan, Reaction, ReactionOrder, ReactionWhat, SkipLabel,
     SkipReason, Step,
 };
+pub(crate) use order::{DoPlace, NotHere, ProjectWithoutWorktrees, alert_here};
 pub use owner::{InvalidOwnerFields, OwnerFields, ReactionOwner};
 pub use probe_state::ProbeState;
 pub use process_group::{InvalidSelection, ProcessGroup, Selection, SelectionMark};
@@ -133,6 +134,7 @@ pub use rule::{
     InvalidLadder, InvalidLimits, Ladder, LimitSide, Limits, Reactions, Standing, StepRef,
     StepSpec, Watched,
 };
+pub(crate) use schedule::RefusedStep;
 pub use schedule::{
     Due, InvalidSchedule, InvalidScheduleName, Offer, RoundOrders, Schedule, ScheduleName,
     ScheduleRecord, ScheduleRounds, ScheduledOrder, ScheduledReaction,

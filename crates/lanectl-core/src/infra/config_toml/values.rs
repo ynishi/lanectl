@@ -30,13 +30,15 @@
 
 use thiserror::Error;
 
+use crate::app::settings::key::{StepEntry, StepField};
 use crate::domain::cleanup::{
     ArtifactRule, CleanMode, InvalidArtifactRule, OutputClock, ToolScope, UnknownOutputClock,
 };
 use crate::domain::guard::{GuardMode, InvalidPattern, ProcessPattern, StopScope};
 use crate::domain::health::{
-    Amount, Bytes, DiskName, DoKind, GroupName, InvalidDiskName, InvalidDo, InvalidGroupName,
-    InvalidScheduleName, Percent, ReactionWhat, ScheduleName, When,
+    Amount, Bytes, DiskName, DoKind, DoPlace, GroupName, InvalidDiskName, InvalidDo,
+    InvalidGroupName, InvalidScheduleName, Percent, ProjectWithoutWorktrees, RefusedStep,
+    ScheduleName, When,
 };
 use crate::domain::history::LogKind;
 use crate::domain::ids::{InvalidName, PushName};
@@ -78,12 +80,8 @@ pub(super) enum Problem {
          the units {units}"
     )]
     Size { text: String, units: String },
-    #[error("{0:?} is not something to do on an alert; the only one is \"command\"")]
-    Reaction(String),
-    #[error(
-        "{0:?} is not something to do on an alert of the disk; the ones are \"command\" and \"clean\""
-    )]
-    DiskReaction(String),
+    #[error("{text:?} is not something {}", not_here_what(.place))]
+    NotHere { text: String, place: DoPlace },
     #[error("{text:?} is not a condition for a reaction; the ones are {names}")]
     When { text: String, names: String },
     #[error("cleaning takes no argv: write `{{ do = \"clean\" }}`")]
@@ -122,16 +120,14 @@ pub(super) enum Problem {
     Amount { text: String, units: String },
     #[error("a schedule needs {0}")]
     ScheduleMissing(&'static str),
-    #[error("{text:?} is not something a schedule does; the ones are {names}")]
-    ScheduledReaction { text: String, names: String },
     #[error("not a valid project name")]
     ProjectName(#[source] InvalidProjectName),
     #[error("not a valid ref name for a branch")]
     BranchName(#[source] InvalidBranchName),
     #[error("a removal of worktrees takes no argv: write `{{ do = \"worktrees\" }}`")]
     WorktreesWithArgv,
-    #[error("only a removal of worktrees names a project")]
-    ProjectWithoutWorktrees,
+    #[error(transparent)]
+    ProjectWithoutWorktrees(ProjectWithoutWorktrees),
     #[error("a push rule needs {0}")]
     PushMissing(&'static str),
     #[error("{0:?} is not a kind of event")]
@@ -272,36 +268,59 @@ pub(super) fn amount(key: impl Into<String>, raw: &str) -> Result<Amount, ValueE
         .map(Amount::from)
 }
 
-/// What an entry wrote as its `do` and `argv`, through the domain's one rule
-/// (`ReactionWhat::from_parts`): a command needs words, the first being the
-/// program, and a cleaning takes none. A refusal names `key`, the key of the
-/// `argv` of the entry.
-pub(super) fn reaction_what(
-    key: &str,
-    kind: DoKind,
-    argv: Option<Vec<String>>,
-) -> Result<ReactionWhat, ValueError> {
-    ReactionWhat::from_parts(kind, argv).map_err(|error| {
-        let problem = match error {
-            InvalidDo::CommandWithoutArgv => Problem::NoArgv,
-            InvalidDo::CommandWithEmptyArgv => Problem::EmptyArgv,
-            InvalidDo::CleanWithArgv => Problem::CleanWithArgv,
-            InvalidDo::WorktreesWithArgv => Problem::WorktreesWithArgv,
-        };
-        problem.at(key)
-    })
+/// The error for the words of an `argv` that do not fit the kind the entry
+/// wrote as its `do` (the domain's rule: a command needs words, the first being
+/// the program, and a cleaning takes none). `key` is the key of the `argv` of
+/// the entry.
+pub(super) fn invalid_do(key: &str, error: InvalidDo) -> ValueError {
+    let problem = match error {
+        InvalidDo::CommandWithoutArgv => Problem::NoArgv,
+        InvalidDo::CommandWithEmptyArgv => Problem::EmptyArgv,
+        InvalidDo::CleanWithArgv => Problem::CleanWithArgv,
+        InvalidDo::WorktreesWithArgv => Problem::WorktreesWithArgv,
+    };
+    problem.at(key)
 }
 
-/// The error for an `on_alert` entry whose `do` is not one this resource has;
-/// `key` is the key of the `do`.
-pub(super) fn unknown_reaction(key: String, name: &str) -> ValueError {
-    Problem::Reaction(name.to_owned()).at(key)
+/// The error for a step of a schedule that the domain refused: each part of
+/// the entry is told at its own key.
+pub(super) fn refused_step(at: StepEntry, error: RefusedStep) -> ValueError {
+    match error {
+        RefusedStep::Project(error) => {
+            Problem::ProjectWithoutWorktrees(error).at(at.field(StepField::Project))
+        }
+        RefusedStep::Words(error) => invalid_do(&at.field(StepField::Argv), error),
+        RefusedStep::ProjectName(error) => {
+            Problem::ProjectName(error).at(at.field(StepField::Project))
+        }
+    }
 }
 
-/// The error for an `on_alert` entry of the disk whose `do` is not one it has;
-/// `key` is the key of the `do`.
-pub(super) fn unknown_disk_reaction(key: String, name: &str) -> ValueError {
-    Problem::DiskReaction(name.to_owned()).at(key)
+/// The error for an entry whose `do` is not something `place` does; `key` is
+/// the key of the `do`.
+pub(super) fn not_here(key: String, place: DoPlace, text: &str) -> ValueError {
+    Problem::NotHere {
+        text: text.to_owned(),
+        place,
+    }
+    .at(key)
+}
+
+/// The rest of the message of [`Problem::NotHere`]: the phrase for the place,
+/// and the kinds it allows, from the place itself.
+fn not_here_what(place: &DoPlace) -> String {
+    let phrase = match place {
+        DoPlace::ResourceAlert => "to do on an alert",
+        DoPlace::DiskAlert => "to do on an alert of the disk",
+        DoPlace::ScheduleStep => "a schedule does",
+    };
+    let names: Vec<&'static str> = place.admitted().into_iter().map(DoKind::name).collect();
+    let lead = if names.len() == 1 {
+        "the only one is"
+    } else {
+        "the ones are"
+    };
+    format!("{phrase}; {lead} {}", listed(&names))
 }
 
 /// The `when` of an entry: `always` or `quiet`. `key` is the key of the
@@ -388,16 +407,6 @@ pub(super) fn schedule_missing(key: impl Into<String>, what: &'static str) -> Va
     Problem::ScheduleMissing(what).at(key)
 }
 
-/// The error for a `run` entry of a schedule whose `do` is not one a schedule
-/// has; `key` is the key of the `do`.
-pub(super) fn unknown_scheduled(key: String, name: &str) -> ValueError {
-    Problem::ScheduledReaction {
-        text: name.to_owned(),
-        names: DoKind::names_text(),
-    }
-    .at(key)
-}
-
 /// A checked push rule name, or the error naming `key`.
 pub(super) fn push_name(key: impl Into<String>, raw: &str) -> Result<PushName, ValueError> {
     name(key, raw, PushName::new)
@@ -422,12 +431,6 @@ pub(super) fn project_name(key: impl Into<String>, raw: &str) -> Result<ProjectN
 /// A checked branch name, or the error naming `key`.
 pub(super) fn branch_name(key: impl Into<String>, raw: &str) -> Result<BranchName, ValueError> {
     BranchName::new(raw).map_err(|error| Problem::BranchName(error).at(key))
-}
-
-/// The error for a `project` written on a `run` entry that does not remove
-/// worktrees; `key` is the key of the `project`.
-pub(super) fn project_without_worktrees(key: String) -> ValueError {
-    Problem::ProjectWithoutWorktrees.at(key)
 }
 
 /// A rule for the output of a build from the keys of its entry.

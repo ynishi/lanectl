@@ -55,6 +55,13 @@ impl CommandLine {
     pub fn args(&self) -> &[String] {
         &self.args
     }
+
+    /// The program and then the arguments, as the words of an `argv`.
+    pub fn words(&self) -> Vec<String> {
+        let mut words = vec![self.program.clone()];
+        words.extend(self.args.iter().cloned());
+        words
+    }
 }
 
 named! {
@@ -172,5 +179,12 @@ mod tests {
         let line = CommandLine::new("cargo", vec!["test".into(), "--all".into()]);
         assert_eq!(line.program(), "cargo");
         assert_eq!(line.args(), ["test", "--all"]);
+    }
+
+    #[test]
+    fn the_words_of_a_command_line_are_the_program_and_then_the_arguments() {
+        let line = CommandLine::new("cargo", vec!["test".into(), "--all".into()]);
+        assert_eq!(line.words(), ["cargo", "test", "--all"]);
+        assert_eq!(CommandLine::new("cargo", vec![]).words(), ["cargo"]);
     }
 }
