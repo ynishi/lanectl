@@ -8,12 +8,18 @@
 //! enforcing guard stops every build it finds outside a lease. So the settings
 //! of every test here turn the process patterns of the built-in recipes off,
 //! and the one recipe left names `sleep` with a marker no other process has, so
-//! only the `sleep`s these tests start carry it. `common::fence` does that and
-//! checks it with `config show` before the test starts a daemon. The tool is a script the test
-//! writes into its temporary directory, run by `/bin/sh`; it starts the marker
-//! `sleep` and waits for it, and a watchdog of its own ends that `sleep` after
-//! forty seconds, so a test that fails leaves nothing behind. The only
-//! signals the test sends are to the `lanectl clean` it started.
+//! only the `sleep`s these tests start carry it. `lanectl_test_support::fence` does that and
+//! checks it with `config show` before the test starts a daemon. The tool is a
+//! script the test writes into its temporary directory, run by `/bin/sh`; it
+//! starts the marker `sleep` and waits for it, and a watchdog of its own ends
+//! that `sleep` after forty seconds, so a test that fails leaves nothing
+//! behind. The only signals the test sends are to the `lanectl clean` it
+//! started.
+//!
+//! The guard of this test sees every process of the machine, so it is a machine
+//! test: it begins with [`Isolation::from_env`], which fails unless the test is
+//! run where the processes of other users are not seen, through
+//! `just verify <platform>`.
 
 #![allow(
     clippy::unwrap_used,
@@ -23,12 +29,6 @@
     reason = "a failing assertion is how a test reports"
 )]
 
-#[allow(
-    dead_code,
-    reason = "each test crate uses a different part of the shared sandbox"
-)]
-mod common;
-
 use std::fs;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
@@ -36,9 +36,10 @@ use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
 use std::time::Duration;
 
-use common::fence::{self, OwnRecipe};
-use common::marker::marker;
-use common::{Sandbox, wait_until};
+use lanectl_test_support::fence::{self, OwnRecipe};
+use lanectl_test_support::isolation::{Isolation, lanectl_bin};
+use lanectl_test_support::marker::marker;
+use lanectl_test_support::{Sandbox, wait_until};
 use serde_json::Value;
 
 const SIGTERM: i32 = 15;
@@ -82,13 +83,14 @@ const OWN_RECIPE: &str = "sleeper";
 const OWN_TABLE: &str =
     "class = \"build\"\nheavy = [{ program = [\"sleep\"], any_arg = [\"@MARKER@\"] }]";
 
-/// A sandbox whose settings fence the guard to `marker` (see `common::fence`)
-/// and give the recipe `cargo` the tool `tool`.
+/// A sandbox whose settings fence the guard to `marker` (see
+/// `lanectl_test_support::fence`) and give the recipe `cargo` the tool `tool`.
 fn fenced_sandbox(marker: &str, tool: &Path) -> Sandbox {
     let body = CONFIG
         .replace("@MARKER@", marker)
         .replace("@TOOL@", tool.to_str().unwrap());
     let sandbox = fence::sandbox(
+        lanectl_bin(),
         &body,
         &OwnRecipe {
             name: OWN_RECIPE,
@@ -180,6 +182,7 @@ fn alive(pid: u64) -> bool {
 
 #[test]
 fn what_a_tool_starts_under_a_hold_is_covered_while_a_build_nothing_holds_is_stopped() {
+    Isolation::from_env();
     let marker = marker(1);
     let scratch = tempfile::tempdir().unwrap();
     let started = scratch.path().join("started.txt");

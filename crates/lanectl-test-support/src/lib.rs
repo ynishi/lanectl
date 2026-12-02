@@ -1,10 +1,41 @@
-//! The isolation every end-to-end test runs in.
+//! What the end-to-end tests of lanectl share: the sandbox lanectl runs in, and
+//! the isolation a machine test asks for.
+//!
+//! ```text
+//!   lanectl (dev-dependency: its tests)  ──┐
+//!   lanectl-machine-tests (dev)          ──┼──> lanectl-test-support ──> tempfile
+//!   xtask (spells the environment names) ──┘
+//! ```
 //!
 //! One [`Sandbox`] is one temporary directory holding the settings file, the
 //! state directory and a home, and every variable lanectl reads points into it,
 //! so a test never touches the user's own settings or store and two tests never
 //! share a store. The settings file shortens every interval and deadline, so
-//! no test waits for real time.
+//! no test waits for real time. The modules are [`fence`] (a sandbox that sees
+//! no build but the test's own), [`marker`] (what a test puts on its own
+//! processes), [`reading`] (a process whose stderr is read as it is written) and
+//! [`isolation`] (the environment a machine test is run in).
+//!
+//! # Invariants
+//!
+//! - The crate depends on no lanectl crate. It runs the `lanectl` program it is
+//!   given the path of and never links the library, so a change to the library
+//!   cannot change what a test measures it with. The program is an argument
+//!   because `env!("CARGO_BIN_EXE_lanectl")` exists only in the tests of the
+//!   package that has the binary.
+//! - The environment names of the isolation are spelled in [`isolation`] and
+//!   nowhere else.
+//! - This is test code: a failing assertion is how it reports, so it may
+//!   `unwrap`, `expect` and `panic`.
+
+#![warn(missing_docs)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    reason = "a failing assertion is how a test reports"
+)]
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -13,24 +44,15 @@ use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
 
-#[allow(
-    dead_code,
-    reason = "each test crate uses a different part of the shared support"
-)]
 pub mod fence;
-#[allow(
-    dead_code,
-    reason = "each test crate uses a different part of the shared support"
-)]
+pub mod isolation;
 pub mod marker;
-#[allow(
-    dead_code,
-    reason = "each test crate uses a different part of the shared support"
-)]
 pub mod reading;
 
-/// The settings file of a sandbox: short intervals, one `build` slot.
-const CONFIG: &str = "\
+/// The settings file of a sandbox: short intervals, one `build` slot. A test
+/// that writes the whole settings file itself (as [`fence::sandbox`] does) starts
+/// from this text when it needs the short intervals.
+pub const CONFIG: &str = "\
 [timing]
 heartbeat_interval = 0.2
 heartbeat_within = 5
@@ -81,15 +103,25 @@ impl Drop for Guard {
 /// A temporary home, settings file and state directory for lanectl.
 pub struct Sandbox {
     dir: TempDir,
+    program: PathBuf,
 }
 
 impl Sandbox {
-    /// A sandbox with the short-interval settings file.
-    pub fn new() -> Self {
+    /// A sandbox with the short-interval settings file, which runs the lanectl
+    /// program at `program`.
+    pub fn new(program: impl AsRef<Path>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("config.toml"), CONFIG).unwrap();
         fs::create_dir(dir.path().join("work")).unwrap();
-        Self { dir }
+        Self {
+            dir,
+            program: program.as_ref().to_path_buf(),
+        }
+    }
+
+    /// The lanectl program this sandbox runs.
+    pub fn program(&self) -> &Path {
+        &self.program
     }
 
     /// The sandbox's directory.
@@ -104,7 +136,7 @@ impl Sandbox {
 
     /// A lanectl command line with this sandbox's environment, not started.
     pub fn command(&self, args: &[&str]) -> Command {
-        self.command_of(Path::new(env!("CARGO_BIN_EXE_lanectl")), args)
+        self.command_of(&self.program, args)
     }
 
     /// The command line of the lanectl program at `program`, with this

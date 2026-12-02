@@ -73,6 +73,7 @@ pub mod id_uuid;
 pub mod instance_lock;
 pub mod output_clock_fs;
 pub mod placement;
+pub mod platform;
 pub mod probe_sysinfo;
 pub mod process_sysinfo;
 mod process_zombies;

@@ -1,0 +1,18 @@
+[package]
+name = "lanectl-machine-tests"
+description = "End-to-end tests of lanectl that need a machine where the processes of other users are not seen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+lanectl-core.workspace = true
+lanectl-test-support = { path = "../lanectl-test-support" }
+serde_json.workspace = true
+tempfile.workspace = true

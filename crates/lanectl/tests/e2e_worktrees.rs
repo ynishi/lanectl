@@ -18,20 +18,17 @@
     reason = "a failing assertion is how a test reports"
 )]
 
-#[allow(
-    dead_code,
-    reason = "each test crate uses a different part of the shared sandbox"
-)]
-mod common;
-
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use common::Sandbox;
+use lanectl_test_support::Sandbox;
 use serde_json::Value;
+
+/// The lanectl program these tests run.
+const LANECTL: &str = env!("CARGO_BIN_EXE_lanectl");
 
 /// The sandbox, the repository in it, and the worktrees made.
 struct World {
@@ -106,7 +103,7 @@ impl World {
 }
 
 fn world() -> World {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     let root = fs::canonicalize(sandbox.path()).unwrap().join("repos");
     fs::create_dir(&root).unwrap();
     let wrapper = root.join("git-wrapper");

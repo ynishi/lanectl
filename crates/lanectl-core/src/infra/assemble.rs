@@ -72,13 +72,13 @@ use super::probe_sysinfo::SysinfoProbe;
 use super::process_sysinfo::SysinfoProcesses;
 use super::program_fs::FsPrograms;
 use super::runner_local::LocalRunner;
-#[cfg(target_os = "macos")]
+#[cfg(lanectl_platform = "macos")]
 use super::service_launchd::{self, LaunchdService};
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(lanectl_platform)]
 use super::service_run::ProcessCommands;
-#[cfg(target_os = "linux")]
+#[cfg(lanectl_platform = "linux")]
 use super::service_systemd::{self, SystemdService};
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(lanectl_platform))]
 use super::service_unsupported::UnsupportedService;
 use super::signals_tokio::{SignalsError, TokioSignals};
 use super::stopper_nix::NixStopper;
@@ -91,15 +91,15 @@ use crate::app::settings::Settings;
 use crate::domain::watch::Withheld;
 
 /// The service manager of this platform.
-#[cfg(target_os = "macos")]
+#[cfg(lanectl_platform = "macos")]
 pub type LocalService = LaunchdService<ProcessCommands, TokioClock>;
 
 /// The service manager of this platform.
-#[cfg(target_os = "linux")]
+#[cfg(lanectl_platform = "linux")]
 pub type LocalService = SystemdService<ProcessCommands>;
 
 /// The service manager of this platform.
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(lanectl_platform))]
 pub type LocalService = UnsupportedService;
 
 /// The ports of a command that runs on this machine.
@@ -118,9 +118,10 @@ pub type LocalPorts = Ports<
 >;
 
 /// The service manager of this platform, for the user of this process: the
-/// one choice in the crate that depends on the platform. `env` places the
-/// definition (the home directory). Nothing is read or written until a call.
-#[cfg(target_os = "macos")]
+/// choice of the adapter that depends on the platform (the platforms are
+/// declared in [`platform`](super::platform)). `env` places the definition (the
+/// home directory). Nothing is read or written until a call.
+#[cfg(lanectl_platform = "macos")]
 pub fn local_service(env: &Environment) -> LocalService {
     LaunchdService::new(
         service_launchd::launch_agents_dir(env),
@@ -131,17 +132,19 @@ pub fn local_service(env: &Environment) -> LocalService {
 }
 
 /// The service manager of this platform, for the user of this process: the
-/// one choice in the crate that depends on the platform. `env` places the
-/// definition (the home directory). Nothing is read or written until a call.
-#[cfg(target_os = "linux")]
+/// choice of the adapter that depends on the platform (the platforms are
+/// declared in [`platform`](super::platform)). `env` places the definition (the
+/// home directory). Nothing is read or written until a call.
+#[cfg(lanectl_platform = "linux")]
 pub fn local_service(env: &Environment) -> LocalService {
     SystemdService::new(service_systemd::user_unit_dir(env), ProcessCommands)
 }
 
 /// The service manager of this platform, for the user of this process: the
-/// one choice in the crate that depends on the platform. `env` places the
-/// definition (the home directory). Nothing is read or written until a call.
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+/// choice of the adapter that depends on the platform (the platforms are
+/// declared in [`platform`](super::platform)). `env` places the definition (the
+/// home directory). Nothing is read or written until a call.
+#[cfg(not(lanectl_platform))]
 pub fn local_service(_env: &Environment) -> LocalService {
     UnsupportedService
 }

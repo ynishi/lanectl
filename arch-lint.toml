@@ -16,6 +16,11 @@ preset = "recommended"
 # Blocking work belongs in a dedicated thread or behind `spawn_blocking`.
 enabled = true
 
+[rules.no-unwrap-expect]
+# lanectl-test-support is test code that lives in a crate of its own: a failing
+# assertion is how a test reports, as in the `tests/` of the other crates.
+exclude_files = ["crates/lanectl-test-support/**"]
+
 [[scopes]]
 name = "domain"
 paths = ["crates/lanectl-core/src/domain/**"]

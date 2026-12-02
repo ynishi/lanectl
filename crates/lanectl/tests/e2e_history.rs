@@ -10,14 +10,11 @@
     reason = "a failing assertion is how a test reports"
 )]
 
-#[allow(
-    dead_code,
-    reason = "each test crate uses a different part of the shared sandbox"
-)]
-mod common;
-
-use common::Sandbox;
+use lanectl_test_support::Sandbox;
 use serde_json::Value;
+
+/// The lanectl program these tests run.
+const LANECTL: &str = env!("CARGO_BIN_EXE_lanectl");
 
 /// A job of `owner` that ran `true` and ended.
 fn ran(sandbox: &Sandbox, owner: &str) {
@@ -34,7 +31,7 @@ fn json(sandbox: &Sandbox, args: &[&str]) -> Value {
 
 #[test]
 fn history_lists_the_jobs_oldest_first_with_how_each_ended_and_how_many_there_are() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     ran(&sandbox, "first");
     let failed = sandbox.lanectl(&["run", "--owner", "second", "--", "sh", "-c", "exit 3"]);
     assert_eq!(failed.code, 3, "{failed:?}");
@@ -74,7 +71,7 @@ fn history_lists_the_jobs_oldest_first_with_how_each_ended_and_how_many_there_ar
 #[test]
 fn history_shows_a_waiting_job_whose_process_was_killed_as_dropped_and_writes_nothing() {
     use std::io::{BufRead, BufReader};
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     sandbox.hold("alpha");
     let mut child = sandbox
         .command(&[
@@ -113,7 +110,7 @@ fn history_shows_a_waiting_job_whose_process_was_killed_as_dropped_and_writes_no
 
 #[test]
 fn history_with_nothing_recorded_says_so_in_its_last_line() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
 
     let history = sandbox.lanectl(&["history"]);
 
@@ -123,7 +120,7 @@ fn history_with_nothing_recorded_says_so_in_its_last_line() {
 
 #[test]
 fn history_is_narrowed_by_owner_and_by_how_far_back_and_how_many() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     ran(&sandbox, "first");
     ran(&sandbox, "second");
     ran(&sandbox, "third");
@@ -142,7 +139,7 @@ fn history_is_narrowed_by_owner_and_by_how_far_back_and_how_many() {
 
 #[test]
 fn history_of_a_workspace_shows_only_the_jobs_run_in_it() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     // `inwork` runs in the working directory of the sandbox, `inbox` in the
     // sandbox itself, which is another workspace.
     ran(&sandbox, "inwork");
@@ -167,7 +164,7 @@ fn history_of_a_workspace_shows_only_the_jobs_run_in_it() {
 
 #[test]
 fn history_as_json_is_one_object_with_each_job_and_its_lengths() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     ran(&sandbox, "first");
     sandbox.hold("second");
 
@@ -192,7 +189,7 @@ fn history_as_json_is_one_object_with_each_job_and_its_lengths() {
 
 #[test]
 fn a_length_or_a_limit_that_is_not_one_is_a_usage_error() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     for args in [
         &["history", "--since", "2"][..],
         &["history", "--since", "2w"],
@@ -210,7 +207,7 @@ fn a_length_or_a_limit_that_is_not_one_is_a_usage_error() {
 
 #[test]
 fn log_lists_the_events_of_a_job_oldest_first() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     ran(&sandbox, "first");
 
     let log = sandbox.lanectl(&["log"]);
@@ -232,7 +229,7 @@ fn log_lists_the_events_of_a_job_oldest_first() {
 
 #[test]
 fn log_of_one_job_and_of_one_kind_keeps_only_those() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     ran(&sandbox, "first");
     ran(&sandbox, "second");
     let history = json(&sandbox, &["history", "--json"]);
@@ -259,7 +256,7 @@ fn log_of_one_job_and_of_one_kind_keeps_only_those() {
 
 #[test]
 fn log_of_a_wait_that_had_to_wait_has_the_reason_it_waited() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     sandbox.hold("alpha");
     let timed_out = sandbox.lanectl(&[
         "run",
@@ -287,7 +284,7 @@ fn log_of_a_wait_that_had_to_wait_has_the_reason_it_waited() {
 
 #[test]
 fn log_as_json_has_each_event_with_its_source_and_kind() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     ran(&sandbox, "first");
 
     let value = json(&sandbox, &["log", "--json"]);
@@ -303,7 +300,7 @@ fn log_as_json_has_each_event_with_its_source_and_kind() {
 
 #[test]
 fn history_and_log_write_nothing_and_do_not_need_a_daemon() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     ran(&sandbox, "first");
     let before = sandbox.lanectl(&["log"]).stdout;
 
@@ -315,7 +312,7 @@ fn history_and_log_write_nothing_and_do_not_need_a_daemon() {
 
 #[test]
 fn history_of_an_owner_returns_that_owners_jobs_up_to_the_limit_whoever_ran_between() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     for owner in ["a", "b", "a", "b", "a", "b"] {
         ran(&sandbox, owner);
     }
@@ -332,7 +329,7 @@ fn history_of_an_owner_returns_that_owners_jobs_up_to_the_limit_whoever_ran_betw
 
 #[test]
 fn a_run_cannot_claim_the_default_name_that_lanectl_gives_but_history_can_ask_for_it() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
 
     let refused = sandbox.lanectl(&["run", "--owner", "run-123", "--", "true"]);
 

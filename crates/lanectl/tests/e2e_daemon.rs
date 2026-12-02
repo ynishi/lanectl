@@ -1,7 +1,7 @@
 //! `lanectl daemon`, run as a service manager runs it: one per state directory,
 //! rounds at the tick, a signal to end it, and `status` saying whether it runs.
 //!
-//! The settings file of a [`common::Sandbox`] sets `timing.daemon_tick` to one
+//! The settings file of a [`lanectl_test_support::Sandbox`] sets `timing.daemon_tick` to one
 //! second, so a round takes one second and no test waits longer than a few.
 
 #![allow(
@@ -12,16 +12,13 @@
     reason = "a failing assertion is how a test reports"
 )]
 
-#[allow(
-    dead_code,
-    reason = "each test crate uses a different part of the shared sandbox"
-)]
-mod common;
-
 use std::process::Command;
 
-use common::{Sandbox, wait_until};
+use lanectl_test_support::{Sandbox, wait_until};
 use serde_json::Value;
+
+/// The lanectl program these tests run.
+const LANECTL: &str = env!("CARGO_BIN_EXE_lanectl");
 
 /// What `status` prints, read-only.
 fn status_text(sandbox: &Sandbox) -> String {
@@ -54,7 +51,7 @@ fn send(signal: &str, pid: u32) {
 
 #[test]
 fn a_daemon_runs_until_a_sigterm_and_status_follows_it() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     assert!(status_text(&sandbox).contains("daemon: never started"));
 
     let daemon = sandbox.start(&["daemon"]);
@@ -84,7 +81,7 @@ fn a_daemon_runs_until_a_sigterm_and_status_follows_it() {
 #[test]
 fn sigint_and_sighup_end_a_daemon_too() {
     for signal in ["-INT", "-HUP"] {
-        let sandbox = Sandbox::new();
+        let sandbox = Sandbox::new(LANECTL);
         let daemon = sandbox.start(&["daemon"]);
         wait_until_running(&sandbox);
 
@@ -98,7 +95,7 @@ fn sigint_and_sighup_end_a_daemon_too() {
 
 #[test]
 fn a_second_daemon_exits_0_and_says_one_already_runs() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     let first = sandbox.start(&["daemon"]);
     wait_until_running(&sandbox);
 
@@ -123,7 +120,7 @@ fn a_second_daemon_exits_0_and_says_one_already_runs() {
 
 #[test]
 fn a_daemon_that_was_killed_leaves_the_lock_free_for_the_next_one() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     let mut first = sandbox.command(&["daemon"]).spawn().unwrap();
     wait_until_running(&sandbox);
 
@@ -138,7 +135,7 @@ fn a_daemon_that_was_killed_leaves_the_lock_free_for_the_next_one() {
 
 #[test]
 fn a_daemon_frees_the_slot_of_a_holder_that_died_with_no_other_command_writing() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     let mut holder = Command::new("sleep").arg("30").spawn().unwrap();
     let pid = holder.id().to_string();
     let held = sandbox.lanectl(&["acquire", "--owner", "alpha", "--pid", &pid, "build"]);

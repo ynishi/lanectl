@@ -1,0 +1,60 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "ee4d1bde0132020d565aa3ef81180fc20ca7a630",
+      "hash": "sha256:9d760e029ae17fb0d9448483d1451edf731d101435be5236e6bc1809f6807604",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/settings_health_terms.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "05c0207a186cb75f21e6d030c927b2b2d1e7223f",
+      "hash": "sha256:6104f541ce0ad5b028bc7076862bb8b93bea052d1a692355a21f2d2a9b4e774f",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_health_terms.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "ef0c8d6ec3d020f21cf51a0b63f66796932fdae2",
+      "hash": "sha256:d4ba2f1f8995b0e7e37d9cba0daac88d6313cd32157e1721f7790d49d64537d1",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_health_terms.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796245435778,
+  "expires": null,
+  "frame": [
+    {
+      "address": "e2f50a1c2695f9b53da6177257521362b9e09a5a",
+      "hash": "sha256:4cfc98e3289f6801e35fc59fc5429d7f507c4f868e8af91e9c72887b7ab874bb",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "15"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a22528-702a-7420-8311-33701eecdd3a"
+    }
+  ],
+  "id": "01a23892-3614-756f-96bf-8bf3f3952deb",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved again on 2026-12-03 after the diff was read: as DEC-30 decided, the test that asks for quiet runs fenced, so no process of the machine is a build to it, and asserts that the reason for leaving the reaction out names the lease (not_quiet, leases=1) instead of being exactly that text, because a process whose command cannot be read is still not known to be no build. The other tests of the file are unchanged but for the path of the lanectl program.",
+  "revision": "6983f31fa292fde9ed25a4a00a099eb39fb1767b",
+  "seen": "sha256:a7a203d854a3577250c1823fa3b3d799336749477f3c0dc0dd98d2333a72d31a",
+  "seen_address": "d72879acf711f616b87d3106213088c1c4bf1ecf",
+  "subject": "01a22528-702a-7420-8311-33718833d987",
+  "v": 1,
+  "verb": "approve"
+}

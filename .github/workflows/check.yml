@@ -1,6 +1,7 @@
-
-# Runs `just check`, the definition of green. The gates live in the Justfile;
-# this file only provides a machine to run them on.
+# Verifies every gate and adds them up. Green means every gate passed on this
+# tree (CONTRIBUTING.md, Verification). What a gate runs is in crates/xtask:
+# this file only provides a machine for each gate and collects the verdicts, so
+# a gate added there is a job here without a second edit.
 
 name: check
 
@@ -38,19 +39,69 @@ permissions:
   contents: read
 
 jobs:
-  check:
+  # The gates and the machine each runs on, from `xtask gates --matrix`.
+  plan:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    outputs:
+      gates: ${{ steps.matrix.outputs.gates }}
     steps:
       - uses: actions/checkout@v7
       # rust-toolchain.toml pins the version and components.
       - run: rustup show active-toolchain
       - uses: Swatinem/rust-cache@v2
-      - uses: extractions/setup-just@v4
+      - id: matrix
+        # The assignment stops the step when xtask fails; inside `echo` it would not.
+        run: |
+          gates="$(cargo run -q -p xtask --locked -- gates --matrix)"
+          echo "gates=$gates" >> "$GITHUB_OUTPUT"
+
+  verify:
+    needs: plan
+    name: verify ${{ matrix.gate }}
+    runs-on: ${{ matrix.runs_on }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.gates) }}
+    steps:
+      - uses: actions/checkout@v7
+      # rust-toolchain.toml pins the version and components.
+      - run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@v2
+        if: matrix.gate == 'common'
         with:
           tool: cargo-deny
-      # The books are checked with the whyshelf commit the Justfile names.
-      - run: cargo install --git https://github.com/ynishi/whyshelf --rev "$(just --evaluate whyshelf_rev)" whyshelf-cli --locked
-      - run: just check
+      # The books are checked with the whyshelf commit xtask names.
+      - run: cargo install --git https://github.com/ynishi/whyshelf --rev "$(cargo run -q -p xtask --locked -- whyshelf-rev)" whyshelf-cli --locked
+        if: matrix.gate == 'common'
+      # The user the macOS gate runs the machine tests as (CONTRIBUTING.md).
+      - run: cargo run -q -p xtask --locked -- setup-macos | sudo sh
+        if: matrix.gate == 'macos'
+      # A verdict is kept even when the gate failed or was not run.
+      - run: cargo run -p xtask --locked -- verify ${{ matrix.gate }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: verdict-${{ matrix.gate }}
+          path: target/verify/${{ matrix.gate }}.json
+          if-no-files-found: error
+          # A re-run of the job replaces the verdict of the earlier attempt.
+          overwrite: true
 
+  # Adds the verdicts up with the same `green` as `just check`.
+  green:
+    needs: verify
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: verdict-*
+          path: target/verify
+          merge-multiple: true
+      - run: cargo run -p xtask --locked -- green

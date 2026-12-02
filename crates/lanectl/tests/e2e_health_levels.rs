@@ -16,17 +16,14 @@
     reason = "a failing assertion is how a test reports"
 )]
 
-#[allow(
-    dead_code,
-    reason = "each test crate uses a different part of the shared sandbox"
-)]
-mod common;
-
 use std::fs;
 use std::process::Command;
 
-use common::{Sandbox, wait_until};
+use lanectl_test_support::{Sandbox, wait_until};
 use serde_json::Value;
+
+/// The lanectl program these tests run.
+const LANECTL: &str = env!("CARGO_BIN_EXE_lanectl");
 
 /// Whether the command of an alert made its marker file.
 fn made(marker: &std::path::Path) -> bool {
@@ -64,7 +61,7 @@ fn write_rules(sandbox: &Sandbox, rules: &str) {
 
 #[test]
 fn a_disk_short_past_both_levels_is_shown_critical_and_runs_the_critical_command_only() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     let added = sandbox.path().join("data");
     fs::create_dir(&added).unwrap();
     let warning_marker = sandbox.path().join("warned");
@@ -127,7 +124,7 @@ fn a_disk_short_past_both_levels_is_shown_critical_and_runs_the_critical_command
 
 #[test]
 fn a_rule_with_one_level_is_shown_as_it_always_was() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     write_rules(
         &sandbox,
         &format!(
@@ -164,7 +161,7 @@ fn a_rule_with_one_level_is_shown_as_it_always_was() {
 
 #[test]
 fn config_show_lists_the_keys_of_the_critical_level_and_of_an_added_disk() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     write_rules(
         &sandbox,
         "[health.disk]\npath = \"/\"\nbelow = \"30GiB\"\nrecover_above = \"32GiB\"\nhold = 30\n\
@@ -247,7 +244,7 @@ fn settings_that_cannot_be_made_into_a_rule_are_refused_naming_the_key() {
         ),
     ];
     for (rules, key, said) in cases {
-        let sandbox = Sandbox::new();
+        let sandbox = Sandbox::new(LANECTL);
         write_rules(&sandbox, &rules);
 
         let ran = sandbox.lanectl(&["status"]);

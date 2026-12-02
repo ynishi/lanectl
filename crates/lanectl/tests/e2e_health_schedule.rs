@@ -16,17 +16,14 @@
     reason = "a failing assertion is how a test reports"
 )]
 
-#[allow(
-    dead_code,
-    reason = "each test crate uses a different part of the shared sandbox"
-)]
-mod common;
-
 use std::fs;
 use std::process::Command;
 
-use common::{Sandbox, wait_until};
+use lanectl_test_support::{Sandbox, wait_until};
 use serde_json::Value;
+
+/// The lanectl program these tests run.
+const LANECTL: &str = env!("CARGO_BIN_EXE_lanectl");
 
 /// Adds `extra` to the settings file of the sandbox.
 fn write_settings(sandbox: &Sandbox, extra: &str) {
@@ -51,7 +48,7 @@ fn status_json(sandbox: &Sandbox) -> Value {
 
 #[test]
 fn a_schedule_runs_its_command_every_interval_and_the_log_names_the_schedule() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     let marker = sandbox.work_dir().join("freed");
     write_settings(
         &sandbox,
@@ -87,7 +84,7 @@ fn a_schedule_runs_its_command_every_interval_and_the_log_names_the_schedule() {
 
 #[test]
 fn status_says_when_a_schedule_is_next_due_and_that_a_daemon_has_not_seen_it_before_that() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     write_settings(
         &sandbox,
         "\n[[health.schedule]]\nname = \"nightly\"\nevery = 3600\ntimeout = 60\n\
@@ -126,7 +123,7 @@ fn status_says_when_a_schedule_is_next_due_and_that_a_daemon_has_not_seen_it_bef
 
 #[test]
 fn a_command_that_outlasts_the_limit_of_its_schedule_is_stopped_and_the_log_says_so() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     write_settings(
         &sandbox,
         "\n[[health.schedule]]\nname = \"slow\"\nevery = 1\ntimeout = 1\n\
@@ -154,7 +151,7 @@ fn a_command_that_outlasts_the_limit_of_its_schedule_is_stopped_and_the_log_says
 
 #[test]
 fn config_show_lists_the_schedules_and_the_limits() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     write_settings(
         &sandbox,
         "\n[[health.schedule]]\nname = \"free-disk\"\nevery = 21600\nwhen = \"quiet\"\ntimeout = 1800\n\
@@ -196,7 +193,7 @@ fn config_show_lists_the_schedules_and_the_limits() {
 
 #[test]
 fn a_schedule_with_a_limit_of_zero_or_a_name_used_twice_is_refused_naming_its_key() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     write_settings(
         &sandbox,
         "\n[[health.schedule]]\nname = \"a\"\nevery = 1\ntimeout = 0\nrun = [{ do = \"clean\" }]\n",
@@ -209,7 +206,7 @@ fn a_schedule_with_a_limit_of_zero_or_a_name_used_twice_is_refused_naming_its_ke
         zero.stderr
     );
 
-    let twice = Sandbox::new();
+    let twice = Sandbox::new(LANECTL);
     write_settings(
         &twice,
         "\n[[health.schedule]]\nname = \"a\"\nevery = 1\ntimeout = 1\nrun = [{ do = \"clean\" }]\n\

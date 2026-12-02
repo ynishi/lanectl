@@ -83,6 +83,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::time::Duration;
 
+use super::platform::{CURRENT, Platform, Target};
 use super::process_zombies::zombie_pids;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -524,23 +525,6 @@ fn place_of(
 /// The suffix Linux puts on the path of a directory that was removed.
 const DELETED_SUFFIX: &str = " (deleted)";
 
-/// The system the evidence of a vanished directory is fixed for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Os {
-    Macos,
-    Linux,
-    Other,
-}
-
-/// This system.
-const THIS_OS: Os = if cfg!(target_os = "macos") {
-    Os::Macos
-} else if cfg!(target_os = "linux") {
-    Os::Linux
-} else {
-    Os::Other
-};
-
 /// What the facts about a working directory say.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CwdVerdict {
@@ -553,23 +537,29 @@ enum CwdVerdict {
     NotResolved,
 }
 
-/// The one decision, from the facts alone: how `canonicalize` of the path as
-/// given ended (`Ok(())` or the kind of its failure), whether the text ends with
-/// the kernel's suffix, and whether the root directory of the process is
-/// lanectl's own (false when either could not be read).
+/// The one decision, from the facts alone: the target the evidence of a
+/// vanished directory is fixed for, how `canonicalize` of the path as given
+/// ended (`Ok(())` or the kind of its failure), whether the text ends with the
+/// kernel's suffix, and whether the root directory of the process is lanectl's
+/// own (false when either could not be read).
 ///
 /// macOS: only a not-found is a vanished directory. Linux: only the suffix,
-/// with the same root. Every other failure stays not resolved.
+/// with the same root. Every other failure, and every other target, stays not
+/// resolved.
 fn cwd_verdict(
-    os: Os,
+    target: Target,
     canonicalized: Result<(), std::io::ErrorKind>,
     has_suffix: bool,
     same_root: bool,
 ) -> CwdVerdict {
-    match (canonicalized, os) {
+    match (canonicalized, target) {
         (Ok(()), _) => CwdVerdict::Resolved,
-        (Err(std::io::ErrorKind::NotFound), Os::Macos) => CwdVerdict::Lost { strip: false },
-        (Err(_), Os::Linux) if has_suffix && same_root => CwdVerdict::Lost { strip: true },
+        (Err(std::io::ErrorKind::NotFound), Target::Supported(Platform::Macos)) => {
+            CwdVerdict::Lost { strip: false }
+        }
+        (Err(_), Target::Supported(Platform::Linux)) if has_suffix && same_root => {
+            CwdVerdict::Lost { strip: true }
+        }
         (Err(_), _) => CwdVerdict::NotResolved,
     }
 }
@@ -613,8 +603,8 @@ fn lost_or_unresolved(
 ) -> Whereabouts {
     let text = cwd.to_string_lossy();
     let has_suffix = text.ends_with(DELETED_SUFFIX);
-    let rooted = THIS_OS == Os::Linux && has_suffix && same_root(pid);
-    match cwd_verdict(THIS_OS, Err(error.kind()), has_suffix, rooted) {
+    let rooted = CURRENT == Target::Supported(Platform::Linux) && has_suffix && same_root(pid);
+    match cwd_verdict(CURRENT, Err(error.kind()), has_suffix, rooted) {
         CwdVerdict::Lost { strip } => {
             let vanished = if strip {
                 PathBuf::from(text.strip_suffix(DELETED_SUFFIX).unwrap_or(&text))
@@ -752,55 +742,45 @@ mod tests {
     fn a_vanished_directory_is_told_by_the_evidence_fixed_for_each_system() {
         use std::io::ErrorKind::{NotFound, PermissionDenied};
         let lost = |strip| CwdVerdict::Lost { strip };
+        let macos = Target::Supported(Platform::Macos);
+        let linux = Target::Supported(Platform::Linux);
         let cases = [
-            // (system, how canonicalize ended, suffix, same root, answer)
-            (Os::Macos, Err(NotFound), false, false, lost(false)),
+            // (target, how canonicalize ended, suffix, same root, answer)
+            (macos, Err(NotFound), false, false, lost(false)),
             (
-                Os::Macos,
+                macos,
                 Err(PermissionDenied),
                 false,
                 false,
                 CwdVerdict::NotResolved,
             ),
-            (Os::Linux, Err(NotFound), true, true, lost(true)),
+            (linux, Err(NotFound), true, true, lost(true)),
+            (linux, Err(NotFound), true, false, CwdVerdict::NotResolved),
+            (linux, Err(NotFound), false, true, CwdVerdict::NotResolved),
+            (linux, Err(PermissionDenied), true, true, lost(true)),
             (
-                Os::Linux,
-                Err(NotFound),
-                true,
-                false,
-                CwdVerdict::NotResolved,
-            ),
-            (
-                Os::Linux,
-                Err(NotFound),
-                false,
-                true,
-                CwdVerdict::NotResolved,
-            ),
-            (Os::Linux, Err(PermissionDenied), true, true, lost(true)),
-            (
-                Os::Linux,
+                linux,
                 Err(PermissionDenied),
                 false,
                 true,
                 CwdVerdict::NotResolved,
             ),
             (
-                Os::Other,
+                Target::Unsupported,
                 Err(NotFound),
                 true,
                 true,
                 CwdVerdict::NotResolved,
             ),
             // A path that resolves is where it is, whatever its text ends with.
-            (Os::Linux, Ok(()), true, true, CwdVerdict::Resolved),
-            (Os::Macos, Ok(()), false, false, CwdVerdict::Resolved),
+            (linux, Ok(()), true, true, CwdVerdict::Resolved),
+            (macos, Ok(()), false, false, CwdVerdict::Resolved),
         ];
-        for (os, canonicalized, suffix, root, expected) in cases {
+        for (target, canonicalized, suffix, root, expected) in cases {
             assert_eq!(
-                cwd_verdict(os, canonicalized, suffix, root),
+                cwd_verdict(target, canonicalized, suffix, root),
                 expected,
-                "{os:?} {canonicalized:?} suffix {suffix} root {root}"
+                "{target:?} {canonicalized:?} suffix {suffix} root {root}"
             );
         }
     }
@@ -830,7 +810,8 @@ mod tests {
             }
             // Where the evidence of this system is not what the rule needs
             // (Linux with another root, any other system), it is not resolved.
-            Some(Whereabouts::Unknown(NoPlace::NotResolved)) if THIS_OS != Os::Macos => {}
+            Some(Whereabouts::Unknown(NoPlace::NotResolved))
+                if CURRENT != Target::Supported(Platform::Macos) => {}
             other => panic!("{other:?}"),
         }
     }

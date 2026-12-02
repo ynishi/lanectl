@@ -6,7 +6,7 @@
 //! or never short (a limit of zero), so the tests do not depend on how full the
 //! machine is. The alert's command is `touch <marker>` in the sandbox, so the
 //! test sees that the daemon ran it. The settings file of a
-//! [`common::Sandbox`] sets `timing.daemon_tick` to one second, so a round takes
+//! [`lanectl_test_support::Sandbox`] sets `timing.daemon_tick` to one second, so a round takes
 //! one second and no test waits longer than a few.
 
 #![allow(
@@ -17,18 +17,15 @@
     reason = "a failing assertion is how a test reports"
 )]
 
-#[allow(
-    dead_code,
-    reason = "each test crate uses a different part of the shared sandbox"
-)]
-mod common;
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use common::{Sandbox, wait_until};
+use lanectl_test_support::{Sandbox, wait_until};
 use serde_json::Value;
+
+/// The lanectl program these tests run.
+const LANECTL: &str = env!("CARGO_BIN_EXE_lanectl");
 
 /// A limit far above any free space a machine has: 10^6 TiB.
 const FAR_ABOVE: &str = "1000000TiB";
@@ -37,7 +34,7 @@ const FAR_ABOVE: &str = "1000000TiB";
 /// below `below` and recovered above `recover_above`, no holding time, and
 /// `touch marker` at each alert.
 fn sandbox_with_rule(below: &str, recover_above: &str, marker: &Path) -> Sandbox {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     let config_path = sandbox.path().join("config.toml");
     let base = fs::read_to_string(&config_path).unwrap();
     let rule = format!(
@@ -146,7 +143,7 @@ fn a_disk_that_is_never_short_runs_nothing_and_status_says_ok() {
 
 #[test]
 fn with_no_rule_status_says_nothing_is_watched() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
 
     let text = status_text(&sandbox);
 
@@ -216,7 +213,7 @@ fn a_rule_the_settings_refuse_stops_the_command_and_names_the_key() {
         ),
     ];
     for (rule, key) in cases {
-        let sandbox = Sandbox::new();
+        let sandbox = Sandbox::new(LANECTL);
         let config_path = sandbox.path().join("config.toml");
         let base = fs::read_to_string(&config_path).unwrap();
         fs::write(&config_path, format!("{base}\n{rule}")).unwrap();

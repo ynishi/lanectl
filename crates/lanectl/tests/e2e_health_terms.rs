@@ -4,10 +4,14 @@
 //! the program of a command is found.
 //!
 //! The disk rule is made to be always short (a limit far above any real free
-//! space), so the tests do not depend on how full the machine is. Whether a
-//! build runs anywhere is not controlled here: the machine that runs the tests
-//! builds, so a reaction that asks for quiet is only ever seen being left out,
-//! and the reason that is waited for is the one that comes first, a lease.
+//! space), so the tests do not depend on how full the machine is. What builds
+//! on the machine is not controlled by the rule but by the fence
+//! ([`lanectl_test_support::fence`]): the test that asks for quiet turns every
+//! process pattern of the built-in recipes off, so no process of the machine is
+//! a build to it. What is asserted about the reason for leaving a reaction out
+//! is that it names the lease (`leases=1`), not that it is the only one or the
+//! first: a process whose command cannot be read is not known to be no build,
+//! whatever the fence says.
 
 #![allow(
     clippy::unwrap_used,
@@ -17,22 +21,50 @@
     reason = "a failing assertion is how a test reports"
 )]
 
-#[allow(
-    dead_code,
-    reason = "each test crate uses a different part of the shared sandbox"
-)]
-mod common;
-
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
-use common::{Sandbox, wait_until};
+use lanectl_test_support::fence::{self, OwnRecipe};
+use lanectl_test_support::marker::marker;
+use lanectl_test_support::{CONFIG as SANDBOX_CONFIG, Sandbox, wait_until};
 use serde_json::Value;
+
+/// The lanectl program these tests run.
+const LANECTL: &str = env!("CARGO_BIN_EXE_lanectl");
 
 /// A limit far above any free space a machine has: 10^6 TiB.
 const FAR_ABOVE: &str = "1000000TiB";
+
+/// The recipe that is the test's own: the one list that may hold a process
+/// pattern in a fenced sandbox.
+const OWN_RECIPE: &str = "sleeper";
+
+/// The table of the recipe that is the test's own: its heavy command is `sleep`
+/// with the marker, which no process has.
+const OWN_TABLE: &str =
+    "class = \"build\"\nheavy = [{ program = [\"sleep\"], any_arg = [\"@MARKER@\"] }]";
+
+/// A sandbox with the short intervals of every sandbox, fenced so that no
+/// process of the machine is a build.
+fn fenced() -> Sandbox {
+    let marker = marker(1);
+    fence::sandbox(
+        LANECTL,
+        SANDBOX_CONFIG,
+        &OwnRecipe {
+            name: OWN_RECIPE,
+            marker: &marker,
+            table: &OWN_TABLE.replace("@MARKER@", &marker),
+        },
+    )
+}
+
+/// Whether `detail` says a reaction was left out for the lease that is held.
+fn names_the_lease(detail: &str) -> bool {
+    detail.contains("not_quiet") && detail.contains("leases=1")
+}
 
 /// Adds `extra` to the settings file of the sandbox.
 fn write_settings(sandbox: &Sandbox, extra: &str) {
@@ -67,7 +99,7 @@ fn status_json(sandbox: &Sandbox) -> Value {
 
 #[test]
 fn a_reaction_that_asks_for_quiet_is_left_out_while_a_lease_is_held_and_status_and_log_say_so() {
-    let sandbox = Sandbox::new();
+    let sandbox = fenced();
     let marker = sandbox.work_dir().join("freed");
     write_settings(
         &sandbox,
@@ -83,10 +115,11 @@ fn a_reaction_that_asks_for_quiet_is_left_out_while_a_lease_is_held_and_status_a
 
     let daemon = sandbox.start(&["daemon"]);
     wait_until("the log to say the reaction was left out", || {
-        sandbox
-            .lanectl(&["log", "--kind", "reaction_skipped"])
-            .stdout
-            .contains("not_quiet leases=1")
+        names_the_lease(
+            &sandbox
+                .lanectl(&["log", "--kind", "reaction_skipped"])
+                .stdout,
+        )
     });
 
     assert!(!marker.exists(), "it ran though a lease was held");
@@ -99,7 +132,7 @@ fn a_reaction_that_asks_for_quiet_is_left_out_while_a_lease_is_held_and_status_a
         log.stdout
     );
     assert!(
-        log.stdout.contains("disk: not_quiet leases=1"),
+        log.stdout.contains("disk: ") && names_the_lease(&log.stdout),
         "{}",
         log.stdout
     );
@@ -120,8 +153,9 @@ fn a_reaction_that_asks_for_quiet_is_left_out_while_a_lease_is_held_and_status_a
 
     let json_log = sandbox.lanectl(&["log", "--kind", "reaction_skipped", "--json"]);
     let lines: Value = serde_json::from_str(json_log.stdout.trim()).unwrap();
-    assert_eq!(
-        lines["lines"][0]["detail"], "disk: not_quiet leases=1",
+    let detail = lines["lines"][0]["detail"].as_str().unwrap();
+    assert!(
+        detail.starts_with("disk: ") && names_the_lease(detail),
         "{json_log:?}"
     );
 
@@ -154,7 +188,7 @@ fn write_tool(dir: &Path, name: &str) {
 
 #[test]
 fn the_path_of_health_env_is_where_the_program_of_a_command_is_found() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     let tools = sandbox.path().join("tools");
     write_tool(&tools, "free-the-disk");
     let marker = sandbox.work_dir().join("probe");
@@ -184,7 +218,7 @@ fn the_path_of_health_env_is_where_the_program_of_a_command_is_found() {
 
 #[test]
 fn without_a_path_in_health_env_the_same_command_is_not_found() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     let tools = sandbox.path().join("tools");
     write_tool(&tools, "free-the-disk");
     let marker = sandbox.work_dir().join("probe");
@@ -212,7 +246,7 @@ fn without_a_path_in_health_env_the_same_command_is_not_found() {
 
 #[test]
 fn config_show_lists_the_terms_and_the_variables() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     write_settings(
         &sandbox,
         &format!(
@@ -254,7 +288,7 @@ fn config_show_lists_the_terms_and_the_variables() {
 
 #[test]
 fn the_same_reaction_twice_in_a_list_is_refused_naming_the_second() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     write_settings(
         &sandbox,
         &disk_rule(

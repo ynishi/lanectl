@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "be4f882eebc6b92078eced2eff8aec12c7754169",
+      "hash": "sha256:ac82b9baa26137c24e3142f1de386c84d89636b243a731f72fc6dbd928515c6e",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/settings_guard_patterns.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "fb6ac5450ca45b4909aca8d07010f83ee7ec5066",
+      "hash": "sha256:fe74cfec7cf156b5da856b47dbaa8004c87beebb50a2afb42b6fd0eea18a6873",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_guard_light.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "9cdb5d8f8505abd9cc933d93d4648eb469367d7d",
+      "hash": "sha256:9561c9f7aee86955f93489ed6f190d273969e73bc6041f4e3fca8b97b49a5515",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_guard_place.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "ce12f62fcde031eacc3e18d54c545613643c8856",
+      "hash": "sha256:92d0112e3e1fc38dad933144cbddabdf9ae2d5d10a6423a0cdb896f893df2ad1",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_guard_place.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796245434075,
+  "expires": null,
+  "frame": [
+    {
+      "address": "7012b7afeb5d3ec1e5e52ae07b475c8385c0a14a",
+      "hash": "sha256:a8cb8b1e532429a4734e17d185fe0e7c651302f0a509c77140c3b3a5bd3c6d3b",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "14"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a22513-1341-7660-877f-a1672b6e6ed8"
+    }
+  ],
+  "id": "01a23892-2f63-7487-86fe-44448bbb552c",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved again on 2026-12-03 after the diff was read: the end-to-end helpers moved from tests/common to the crate lanectl-test-support, and the test files changed only their imports, the path of the lanectl program given to Sandbox::new, the path of one type and one doc line. What the tests assert is unchanged.",
+  "revision": "6983f31fa292fde9ed25a4a00a099eb39fb1767b",
+  "seen": "sha256:96d507892d541b3277cb75b9df70bf1d0abe16100eb018d84bc1e9b1bbf58eac",
+  "seen_address": "b3d8c3fbba3faa5da16054006bcc5bab824c3246",
+  "subject": "01a22513-1341-7660-877f-a168a05b247b",
+  "v": 1,
+  "verb": "approve"
+}

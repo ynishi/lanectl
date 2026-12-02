@@ -1,0 +1,92 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "6235b8fb9e16d81404caa86e374c12aea796035a",
+      "hash": "sha256:00292a81672311b70af59af6be4ca02d733a3f9d0a28de5da84765ae9d63382f",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/guard/busy.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "b527e063774a3484256f1d98c776a83a4bea85f9",
+      "hash": "sha256:34ccf32c1b9304e71e420e07679583c16a68ae37428920e0141dbe5079437787",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/guard/judge.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "63fa37bc705d52472adf266f407b439ede34946a",
+      "hash": "sha256:c37cd1788506aad7205c21d1551169d38d9249b2c6d88d14528d21f956ee99d4",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/guard/place.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "81baf6ad974c9f29554de1937fea453a0c0a9c02",
+      "hash": "sha256:4fc25ec39a3ede2c7893505f4cf1da6524333d31a9116eb66d66c06beb7e9e3c",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/worktree/protect.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "b84cb62dbebff801c609460274b2cc1160c97b42",
+      "hash": "sha256:a6961f45f06eb42e2e0b315ee1776a15c5e99660c718e67995674195fcaf31ca",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/infra/process_sysinfo.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "aa1fc55b0435984d051b40e725ce433ec8a2abd4",
+      "hash": "sha256:5cf2f4adedaff2008353c144fa35a6db5397f4909778fdb3912fb02fc06f0399",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/process_listing.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "14fb15ae4de98c7f1b87900e690181efca257ffa",
+      "hash": "sha256:277c30b1dafe475028bfb96d7e00f1f032335517e43f74a8115d533f385af9f6",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_clean.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796244685897,
+  "expires": null,
+  "frame": [
+    {
+      "address": "8dfed129e516b417e89e14b5cf614912e776a16c",
+      "hash": "sha256:4b4c1a6ff36870e51e2ff3cc3230d72be008a2867644bea7a975371bea3387b9",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "23"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a22b6e-f8c4-70ed-8e00-43625816395b"
+    }
+  ],
+  "id": "01a23886-c4cc-771b-a1e9-e541194c2888",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved again on 2026-12-03 after the diff was read: the private Os and THIS_OS of process_sysinfo.rs are replaced by Target from the one table of platforms (DEC-30); the decision of a lost directory keeps the same arms and its table test the same rows.",
+  "revision": "6983f31fa292fde9ed25a4a00a099eb39fb1767b",
+  "seen": "sha256:133adee6aec82fd528cd60d620418bcd040c20cc0e7f8fa109af18208869a2d6",
+  "seen_address": "360c3e32b901943493503257e6dfaed5ae3d93f9",
+  "subject": "01a22b6e-f8c4-70ed-8e00-43630f333e34",
+  "v": 1,
+  "verb": "approve"
+}
