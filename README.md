@@ -31,6 +31,28 @@ lanectl run --wait-timeout none -- cargo test --workspace &
 wait $!
 ```
 
+A lane counts its slots per class, so kinds of work can have limits of their
+own. To let unit tests run beside each other and run end-to-end tests or
+checks of the real program one at a time, give the lane a second class and
+name it on the commands of that kind:
+
+```toml
+# $HOME/.config/lanectl/config.toml
+[lanes.local]
+capacity = { build = 2, e2e = 1 }
+```
+
+```sh
+lanectl run -- cargo test --lib                    # the class the recipes give (build)
+lanectl run --class e2e -- cargo test --test e2e   # one at a time, apart from builds
+```
+
+Each class has its own limit; there is no limit on the sum of them. The recipes
+cannot tell an end-to-end test from another test, so `--class` (on `run` or
+`acquire`) is what puts a command in that class. A class the lane does not
+list is refused at once with exit 3. `lanectl config show --origin` shows
+`lanes.local.capacity.e2e` once the file has it.
+
 `lanectl wait` is for the end of a job that another session runs: it follows a
 job, the job of a lease, or the jobs of an owner (`--job ID`, `--lease ID`,
 `--owner NAME`), takes no slot, and exits 0 when they have ended, whatever
