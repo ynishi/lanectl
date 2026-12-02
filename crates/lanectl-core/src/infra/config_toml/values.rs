@@ -274,8 +274,8 @@ pub(super) fn amount(key: impl Into<String>, raw: &str) -> Result<Amount, ValueE
 
 /// What an entry wrote as its `do` and `argv`, through the domain's one rule
 /// (`ReactionWhat::from_parts`): a command needs words, the first being the
-/// program, and a cleaning takes none. A refusal names the `argv` key of the
-/// entry; `key` is the key of the entry.
+/// program, and a cleaning takes none. A refusal names `key`, the key of the
+/// `argv` of the entry.
 pub(super) fn reaction_what(
     key: &str,
     kind: DoKind,
@@ -288,29 +288,31 @@ pub(super) fn reaction_what(
             InvalidDo::CleanWithArgv => Problem::CleanWithArgv,
             InvalidDo::WorktreesWithArgv => Problem::WorktreesWithArgv,
         };
-        problem.at(format!("{key}.argv"))
+        problem.at(key)
     })
 }
 
-/// The error for an `on_alert` entry whose `do` is not one this resource has.
-pub(super) fn unknown_reaction(key: &str, name: &str) -> ValueError {
-    Problem::Reaction(name.to_owned()).at(format!("{key}.do"))
+/// The error for an `on_alert` entry whose `do` is not one this resource has;
+/// `key` is the key of the `do`.
+pub(super) fn unknown_reaction(key: String, name: &str) -> ValueError {
+    Problem::Reaction(name.to_owned()).at(key)
 }
 
-/// The error for an `on_alert` entry of the disk whose `do` is not one it has.
-pub(super) fn unknown_disk_reaction(key: &str, name: &str) -> ValueError {
-    Problem::DiskReaction(name.to_owned()).at(format!("{key}.do"))
+/// The error for an `on_alert` entry of the disk whose `do` is not one it has;
+/// `key` is the key of the `do`.
+pub(super) fn unknown_disk_reaction(key: String, name: &str) -> ValueError {
+    Problem::DiskReaction(name.to_owned()).at(key)
 }
 
-/// The `when` of an `on_alert` entry: `always` or `quiet`. `key` is the key of
-/// the entry.
-pub(super) fn when(key: &str, raw: &str) -> Result<When, ValueError> {
+/// The `when` of an entry: `always` or `quiet`. `key` is the key of the
+/// `when`.
+pub(super) fn when(key: String, raw: &str) -> Result<When, ValueError> {
     When::from_name(raw).ok_or_else(|| {
         Problem::When {
             text: raw.to_owned(),
             names: When::names_text(),
         }
-        .at(format!("{key}.when"))
+        .at(key)
     })
 }
 
@@ -387,13 +389,13 @@ pub(super) fn schedule_missing(key: impl Into<String>, what: &'static str) -> Va
 }
 
 /// The error for a `run` entry of a schedule whose `do` is not one a schedule
-/// has.
-pub(super) fn unknown_scheduled(key: &str, name: &str) -> ValueError {
+/// has; `key` is the key of the `do`.
+pub(super) fn unknown_scheduled(key: String, name: &str) -> ValueError {
     Problem::ScheduledReaction {
         text: name.to_owned(),
         names: DoKind::names_text(),
     }
-    .at(format!("{key}.do"))
+    .at(key)
 }
 
 /// A checked push rule name, or the error naming `key`.
@@ -423,9 +425,9 @@ pub(super) fn branch_name(key: impl Into<String>, raw: &str) -> Result<BranchNam
 }
 
 /// The error for a `project` written on a `run` entry that does not remove
-/// worktrees.
-pub(super) fn project_without_worktrees(key: &str) -> ValueError {
-    Problem::ProjectWithoutWorktrees.at(format!("{key}.project"))
+/// worktrees; `key` is the key of the `project`.
+pub(super) fn project_without_worktrees(key: String) -> ValueError {
+    Problem::ProjectWithoutWorktrees.at(key)
 }
 
 /// A rule for the output of a build from the keys of its entry.

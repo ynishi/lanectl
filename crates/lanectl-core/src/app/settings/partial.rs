@@ -294,8 +294,7 @@ pub struct PartialSchedule {
 /// did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PartialHealth {
-    /// The schedules, as written. Replaced as a whole like the other lists,
-    /// and written in a settings file only.
+    /// The schedules, as written. Replaced as a whole like the other lists.
     pub schedules: Option<Vec<PartialSchedule>>,
     /// How long a shortage that goes on is reported again.
     pub repeat_after: Option<Span>,
@@ -337,8 +336,7 @@ pub struct PartialProject {
     pub main_branch: Option<BranchName>,
 }
 
-/// What one layer wrote about the removal of worktrees. Written in a settings
-/// file only.
+/// What one layer wrote about the removal of worktrees.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PartialWorktrees {
     /// The git program, as written.

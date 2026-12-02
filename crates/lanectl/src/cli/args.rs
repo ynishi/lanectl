@@ -857,6 +857,26 @@ mod tests {
     }
 
     #[test]
+    fn the_help_of_config_show_lists_every_key_an_environment_variable_can_write() {
+        let help = long_help(&["config", "show"]);
+        let listed = lanectl::infra::config_toml::environment_settings();
+        assert!(!listed.is_empty());
+        for setting in listed {
+            assert!(
+                help.lines().any(|line| {
+                    let mut words = line.split_whitespace();
+                    words.next() == Some(setting.key)
+                        && words.next() == Some(setting.variable.as_str())
+                        && words.next().is_none()
+                }),
+                "{} {} missing:\n{help}",
+                setting.key,
+                setting.variable
+            );
+        }
+    }
+
+    #[test]
     fn run_takes_everything_after_the_double_dash_as_the_command() {
         let cli = parse(&["run", "--class", "test", "--", "cargo", "test", "--all"]).unwrap();
         let Command::Run(args) = cli.command else {

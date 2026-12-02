@@ -18,9 +18,8 @@
 //! - `lookback` and `every` are longer than zero. They are listed by `config
 //!   show` whether or not a layer wrote them; `notify.push` is listed only when
 //!   some layer wrote it, so a file without it reads as it did.
-//! - These keys are read from the settings file only (no environment variable,
-//!   no command-line layer), and a list written by a layer replaces the list of
-//!   the layers below it, as `[[health.schedule]]` does.
+//! - A list written by a layer replaces the list of the layers below it, as
+//!   `[[health.schedule]]` does.
 //! - Each entry of `notify.push` is checked, and a refusal names the key of the
 //!   field: a name that an earlier entry has (`name`), no kind, a kind of an
 //!   event of a job and a kind that cannot be pushed (`kinds`), a program that
@@ -37,7 +36,7 @@ use std::path::Path;
 
 use super::key::{NOTIFY_EVERY, NOTIFY_LOOKBACK, NOTIFY_PUSH, PushField, notify_push_field};
 use super::layered::{Stack, add, invalid};
-use super::{ConfigValue, SettingEntry, SettingsError};
+use super::{ConfigValue, LONGER_THAN_ZERO, SettingEntry, SettingsError};
 use crate::domain::history::LogKind;
 use crate::domain::ids::PushName;
 use crate::domain::inbox::{InvalidPushRule, PushRule, PushRules, PushedKind};
@@ -101,14 +100,13 @@ pub struct PartialNotify {
     pub lookback: Option<Span>,
     /// How long the push loop sleeps between two rounds.
     pub every: Option<Span>,
-    /// The push rules, as written. Replaced as a whole like the other lists,
-    /// and written in a settings file only.
+    /// The push rules, as written. Replaced as a whole like the other lists.
     pub push: Option<Vec<PartialPush>>,
 }
 
 fn longer_than_zero(key: &str, span: Span) -> Result<(), SettingsError> {
     if span == Span::from_micros(0) {
-        return Err(invalid(key.to_owned(), "must be longer than zero"));
+        return Err(invalid(key.to_owned(), LONGER_THAN_ZERO));
     }
     Ok(())
 }

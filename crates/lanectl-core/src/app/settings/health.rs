@@ -80,9 +80,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::LONGER_THAN_ZERO;
 use super::key::{
-    HEALTH_SCHEDULES, HealthKey, RuleField, ScheduleField, health_env, health_reaction,
-    health_rule, health_schedule_field, health_schedule_step,
+    HEALTH_SCHEDULES, HealthKey, ReactionField, ReactionList, RuleField, ScheduleField, StepEntry,
+    StepField, WORKTREES_PROJECTS, health_env, health_rule, health_schedule_field,
 };
 use super::layered::{Stack, add, invalid};
 use super::partial::{PartialDisk, PartialLevel, PartialProcesses};
@@ -422,19 +423,23 @@ fn merge_disk(
 /// it may be written as often as the user likes. Each is named by the key of
 /// the entry.
 fn check_reactions<D: Doing>(alarm: &Alarm, list: &[Conditioned<D>]) -> Result<(), SettingsError> {
-    let key_at = |index| health_reaction(&alarm.gauge, Some(alarm.level), index);
+    let entries = ReactionList {
+        gauge: &alarm.gauge,
+        level: alarm.level,
+    };
+    let key_at = |index| entries.entry(index).key();
     let mut seen: Vec<(ReactionKey, usize)> = Vec::new();
     for (index, reaction) in list.iter().enumerate() {
         if reaction.terms.min_interval == Some(Span::from_micros(0)) {
             return Err(invalid(
-                format!("{}.min_interval", key_at(index)),
-                "a length of time must be longer than zero",
+                entries.entry(index).field(ReactionField::MinInterval),
+                LONGER_THAN_ZERO,
             ));
         }
         if reaction.limit == Limit::Within(Span::from_micros(0)) {
             return Err(invalid(
-                format!("{}.timeout", key_at(index)),
-                "a length of time must be longer than zero",
+                entries.entry(index).field(ReactionField::Timeout),
+                LONGER_THAN_ZERO,
             ));
         }
         if reaction.terms.is_unconditional() {
@@ -537,8 +542,12 @@ fn merge_schedules(
                 && !projects.contains(name)
             {
                 return Err(invalid(
-                    format!("{}.project", health_schedule_step(index, step)),
-                    format!("{name}: no such project in [worktrees.projects]"),
+                    StepEntry {
+                        schedule: index,
+                        step,
+                    }
+                    .field(StepField::Project),
+                    format!("{name}: no such project in [{WORKTREES_PROJECTS}]"),
                 ));
             }
         }
@@ -630,10 +639,7 @@ fn merge_processes(
         processes_table(&p.health, name).and_then(|table| table.older_than)
     });
     if older_than.value == Some(Span::from_micros(0)) {
-        return Err(invalid(
-            key(RuleField::OlderThan),
-            "a length of time must be longer than zero",
-        ));
+        return Err(invalid(key(RuleField::OlderThan), LONGER_THAN_ZERO));
     }
     let larger_than = stack.pick_opt(None, |p| {
         processes_table(&p.health, name).and_then(|table| table.larger_than)
@@ -691,10 +697,7 @@ pub(super) fn merge_health(
     });
     let repeat_key = HealthKey::RepeatAfter.key();
     if repeat.value.as_micros() == 0 {
-        return Err(invalid(
-            repeat_key.into(),
-            "a length of time must be longer than zero",
-        ));
+        return Err(invalid(repeat_key.into(), LONGER_THAN_ZERO));
     }
     add(
         entries,

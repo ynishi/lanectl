@@ -24,8 +24,8 @@
 //!   text, is refused naming `cleanup.roots`. Each path is written the same way
 //!   a keep path is (no trailing separator, no `.` inside) and is listed once.
 //!   The layer that writes the list replaces the whole list of the layers
-//!   below it, and the file is the only layer that can write it (a list has no
-//!   environment variable, and the settings are never read from a repository).
+//!   below it, and it is written in the user's own settings file (settings are
+//!   never read from a repository).
 //!   What is looked for under a root, and how, is the
 //!   [`WorkspaceFinder`](crate::app::ports::WorkspaceFinder)'s; a root that does
 //!   not exist is not an error here (the cleaning says it could not be read).
@@ -34,10 +34,9 @@
 //!   that is not absolute, or is not UTF-8 text, is refused naming
 //!   `cleanup.keep`. Each path is written the same way as the one `lanectl
 //!   keep` is given (no trailing separator, no `.` inside), so two spellings of
-//!   one place are one keep. The layer that writes the list replaces the whole list of the layers
-//!   below it, and the file is the only layer that can write it (a list has
-//!   no environment variable). What each path means for a workspace is
-//!   decided from the keeps when `clean` runs
+//!   one place are one keep. The layer that writes the list replaces the whole
+//!   list of the layers below it, and it is written in the settings file. What
+//!   each path means for a workspace is decided from the keeps when `clean` runs
 //!   ([`Keeps`](crate::domain::cleanup::Keeps)); a path that does not exist is
 //!   not an error here (it covers no workspace until it exists, but one
 //!   written inside a workspace keeps that workspace).
@@ -72,9 +71,9 @@
 //!   refused), and its arguments hold the marker of its scope (`{workspace}`
 //!   for `scope = "workspace"`, `{place}` for `scope = "place"`) and not the
 //!   other one; each refusal names the key of the entry. The list is replaced as
-//!   a whole by the layer that writes it, the file is the only layer that can
-//!   write it, and it is empty by default: a tool is never configured unless
-//!   the user writes one.
+//!   a whole by the layer that writes it, it is written in the settings file,
+//!   and it is empty by default: a tool is never configured unless the user
+//!   writes one.
 //! - `sweeps` is a list of programs for what belongs to no workspace (a cache
 //!   that every build system shares). Each entry has a `name` (a simple name,
 //!   used once), a `program` (an absolute path, checked by the same function as
@@ -87,9 +86,9 @@
 //!   names only recipes there are, because a misspelt name would otherwise leave
 //!   the sweep blocked by nothing it was meant to wait for). Each refusal names
 //!   the key of the field (`cleanup.sweeps[0].frees`). The list is replaced as a
-//!   whole by the layer that writes it, the file is the only layer that can write
-//!   it, and it is empty by default: a sweep is never configured unless the user
-//!   writes one.
+//!   whole by the layer that writes it, it is written in the settings file, and
+//!   it is empty by default: a sweep is never configured unless the user writes
+//!   one.
 //! - `sweep_budget` is how long a sweep may take once the workspaces are held
 //!   for it. It is picked and checked by the same function as `work_budget`:
 //!   the same default, longer than zero, and with `timing.signal_grace` shorter
@@ -102,11 +101,13 @@
 
 use std::path::{Path, PathBuf};
 
-use super::key::{self, CleanupKey, SweepField, TimingKey};
+use super::key::{
+    self, CleanupKey, SweepField, TargetField, TimingKey, ToolAt, ToolField, cleanup_target_field,
+};
 use super::layered::{Stack, add, invalid};
 use super::{
-    ConfigValue, Layer, PartialSettings, PartialSweep, PartialTarget, PartialTool, SettingEntry,
-    SettingsError, Timing,
+    ConfigValue, LONGER_THAN_ZERO, Layer, PartialSettings, PartialSweep, PartialTarget,
+    PartialTool, SettingEntry, SettingsError, Timing,
 };
 use crate::app::keep::keep_path;
 use crate::domain::cleanup::{
@@ -223,10 +224,7 @@ pub(super) fn merge_cleanup(
         p.cleanup.max_hold
     });
     if hold.value.as_micros() == 0 {
-        return Err(invalid(
-            CleanupKey::MaxHold.key().into(),
-            "a length of time must be longer than zero",
-        ));
+        return Err(invalid(CleanupKey::MaxHold.key().into(), LONGER_THAN_ZERO));
     }
     add(
         entries,
@@ -321,10 +319,7 @@ fn merge_budget(
     let budget = stack.pick(default_budget(hold, grace), get);
     let written = budget.layer != Layer::Default;
     if written && budget.value.as_micros() == 0 {
-        return Err(invalid(
-            key.key().into(),
-            "a length of time must be longer than zero",
-        ));
+        return Err(invalid(key.key().into(), LONGER_THAN_ZERO));
     }
     if !leaves_room(budget.value, grace, hold) {
         return Err(invalid(
@@ -401,10 +396,13 @@ fn no_room(key: CleanupKey, budget: Span, grace: Span, hold: Span, written: bool
 /// directory it is started in), and the arguments hold the marker of the scope
 /// and not the marker of the other one. `key` is the key of the tool, which
 /// the refusal names.
-pub(super) fn clean_tool(key: &str, written: &PartialTool) -> Result<CleanTool, SettingsError> {
-    let program = tool_program(format!("{key}.program"), &written.program)?;
+pub(super) fn clean_tool(
+    at: ToolAt<'_>,
+    written: &PartialTool,
+) -> Result<CleanTool, SettingsError> {
+    let program = tool_program(at.field(ToolField::Program), &written.program)?;
     CleanTool::new(program, written.args.clone(), written.scope)
-        .map_err(|error| invalid(format!("{key}.args"), error.to_string()))
+        .map_err(|error| invalid(at.field(ToolField::Args), error.to_string()))
 }
 
 /// The program of a tool or of a sweep, checked: an absolute path of valid
@@ -501,7 +499,7 @@ fn blocked_by(
 fn targets(written: &[PartialTarget]) -> Result<Vec<TargetRule>, SettingsError> {
     let mut rules: Vec<TargetRule> = Vec::new();
     for (index, target) in written.iter().enumerate() {
-        let under_key = format!("{}.under", key::cleanup_target(index));
+        let under_key = cleanup_target_field(index, TargetField::Under);
         let refused = |reason: String| {
             invalid(
                 under_key.clone(),
@@ -513,7 +511,7 @@ fn targets(written: &[PartialTarget]) -> Result<Vec<TargetRule>, SettingsError> 
         if rules.iter().any(|rule| rule.under == under) {
             return Err(refused("is named by an earlier entry".to_owned()));
         }
-        let tool = clean_tool(&key::cleanup_target_tool(index), &target.tool)?;
+        let tool = clean_tool(ToolAt::Target(index), &target.tool)?;
         rules.push(TargetRule { under, tool });
     }
     Ok(rules)

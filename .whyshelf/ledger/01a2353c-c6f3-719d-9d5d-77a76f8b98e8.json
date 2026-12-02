@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796189505052,
+  "expires": null,
+  "frame": [],
+  "id": "01a2353c-c6f3-719d-9d5d-77a76f8b98e8",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner approves the documents behind deciding the keys of a family, the keys an environment variable writes and the keys of the fields of entries in one place each, on 2026-12-02: the design passed an independent review and a check of the rules, the change is implemented, its tests pass, the help of every command was compared before and after, and a code review was applied.",
+  "revision": "df0d89380e5ece709067e0a7018a7267aa7c1643",
+  "seen": "sha256:16c0a6f571a1572bc5939c62317c8740e3b004f639953060e9799de893cf4bdb",
+  "seen_address": "797c3ae9f41e55a3d8be473282c8473866cc1e20",
+  "subject": "01a2353c-c5b6-706c-aed5-eaaa51d90377",
+  "v": 1,
+  "verb": "approve"
+}

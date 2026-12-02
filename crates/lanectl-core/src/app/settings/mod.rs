@@ -101,13 +101,11 @@
 //!   `notify.every` (5 seconds) are longer than zero; each `[[notify.push]]`
 //!   entry has a name used once, kinds of events of the daemon that may be
 //!   pushed, an absolute program and a time limit longer than zero (30 s unless
-//!   written), or the settings are refused naming the key. These keys are read
-//!   from the settings file only (see the notify module).
+//!   written), or the settings are refused naming the key.
 //! - Nothing is removed in a git worktree unless a project is written under
 //!   `[worktrees.projects.<name>]` with `mode = "on"`, and nothing runs by
 //!   itself unless a schedule is written (see the worktrees module). Those
-//!   keys are read from the settings file only, merged by project name and by
-//!   field.
+//!   keys are merged by project name and by field.
 //!
 //! # Errors
 //!
@@ -147,6 +145,10 @@ use crate::domain::job::Priority;
 use crate::domain::lane::Lane;
 use crate::domain::recipe::Recipes;
 use crate::domain::time::Span;
+
+/// The reason given when a length of time that must be longer than zero is
+/// zero.
+const LONGER_THAN_ZERO: &str = "a length of time must be longer than zero";
 
 /// A layer of settings, from the weakest to the strongest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
