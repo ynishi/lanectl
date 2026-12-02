@@ -18,7 +18,7 @@ use lanectl_core::app::RunRecord;
 use lanectl_core::app::ports::{Store, StoreError, StoreTx, Which};
 use lanectl_core::domain::cleanup::{DeclaredKeep, WorkspaceUse};
 use lanectl_core::domain::event::Event;
-use lanectl_core::domain::guard::{LeaseLoad, Sighting, SightingState, Standing};
+use lanectl_core::domain::guard::{LeaseLoad, Sighting, Standing};
 use lanectl_core::domain::health::{
     GaugeId, GaugeRecord, ReactionKey, ReactionRecord, ScheduleName,
 };
@@ -477,15 +477,7 @@ impl StoreTx for Tx {
     }
 
     fn recent_sightings(&self, limit: usize) -> Result<Vec<Sighting>, StoreError> {
-        let ended_at = |sighting: &Sighting| match sighting.state() {
-            SightingState::Ended { at, .. } => Some(at),
-            SightingState::Suspected { .. }
-            | SightingState::Flagged { .. }
-            | SightingState::StopPending { .. }
-            | SightingState::Terminating { .. }
-            | SightingState::Killing { .. }
-            | SightingState::Refused { .. } => None,
-        };
+        let ended_at = |sighting: &Sighting| sighting.finish().map(|finish| finish.at);
         let mut flagged: Vec<Sighting> = self
             .data
             .sightings
@@ -539,14 +531,10 @@ impl StoreTx for Tx {
             .data
             .sightings
             .iter()
-            .filter_map(|sighting| match sighting.state() {
-                SightingState::Ended { at, .. } => Some((at, sighting.clone())),
-                SightingState::Suspected { .. }
-                | SightingState::Flagged { .. }
-                | SightingState::StopPending { .. }
-                | SightingState::Terminating { .. }
-                | SightingState::Killing { .. }
-                | SightingState::Refused { .. } => None,
+            .filter_map(|sighting| {
+                sighting
+                    .finish()
+                    .map(|finish| (finish.at, sighting.clone()))
             })
             .collect();
         cleared.sort_by_key(|(at, s)| std::cmp::Reverse((*at, s.began_at(), s.process())));

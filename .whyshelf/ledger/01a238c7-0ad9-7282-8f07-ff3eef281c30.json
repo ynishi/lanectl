@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796248898118,
+  "expires": null,
+  "frame": [],
+  "id": "01a238c7-0ad9-7282-8f07-ff3eef281c30",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner approves the documents behind deciding the kinds of a sighting state once on 2026-12-03: the design passed an independent review, the change is implemented, clippy and the hermetic tests pass, a code review and the structural rules were applied with no finding left.",
+  "revision": "08dfa0a0a1254b05f403b673b445440cdb25cb63",
+  "seen": "sha256:123ba877e6de92d062dd1a208c44b9376c0f0a573a55466cfc67217785558564",
+  "seen_address": "31a5f554507394b2eb91f960a85fa87ec8c6f9d2",
+  "subject": "01a238c7-09ee-757d-aecd-c6289a73bcf1",
+  "v": 1,
+  "verb": "approve"
+}

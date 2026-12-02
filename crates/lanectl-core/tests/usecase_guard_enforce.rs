@@ -25,8 +25,8 @@ use common::listing::{identity, mine, owned_by};
 use common::{EARLIER, Harness, START, acquire_request, secs, settings};
 use lanectl_core::app::{AcquireHolder, AcquireReport, WaitMode};
 use lanectl_core::domain::guard::{
-    ActiveMode, CommandSummary, GuardMode, Location, Origin, Place, ProcessOwner, ProcessSeen,
-    Sighting, SightingEnd, SightingState, StopKind, StopOutcome, Stopping, Subject,
+    ActiveMode, CommandSummary, Finish, GuardMode, Location, Origin, Place, ProcessOwner,
+    ProcessSeen, Sighting, SightingEnd, SightingState, StopKind, StopOutcome, Stopping, Subject,
 };
 use lanectl_core::domain::ids::{LeaseId, RecipeName};
 use lanectl_core::domain::owner::ProcessIdentity;
@@ -585,8 +585,8 @@ async fn a_process_that_was_killed_and_is_covered_or_no_longer_judged_ends_the_s
         tick(&h).await;
         assert!(
             matches!(
-                states(&h)[0].1,
-                SightingState::Ended { end, .. } if end == expected
+                states(&h)[0].1.finish(),
+                Some(Finish { end, .. }) if end == expected
             ),
             "{expected:?}: {:?}",
             states(&h)

@@ -111,8 +111,10 @@ pub use pattern::{InvalidPattern, InvalidValueFlag, ProcessPattern, check_value_
 pub use place::{Absence, Cwd, InvalidCwd, MisfitColumn, NoPlace, Place, PlaceKind, Whereabouts};
 pub use seen::{Command, ProcessOwner, ProcessSeen, ProcessUsage, Reach, Resident, TableName};
 pub use sighting::{
-    ActiveMode, Answered, AskedFate, CommandSummary, GuardMode, GuardPolicy, Observation, Origin,
-    OriginKind, Sighting, SightingEnd, SightingEndKind, SightingState, Standing, Step, Stopping,
-    Subject,
+    ActiveMode, Answered, AskedFate, CommandSummary, Finish, GuardMode, GuardPolicy, Observation,
+    Origin, OriginKind, Sighting, SightingEnd, SightingEndKind, SightingState, SightingStateKind,
+    Standing, Step, Stopping, Subject,
 };
+#[cfg(feature = "infra")]
+pub(crate) use sighting::{MisfitPart, StatePart, StateParts};
 pub use stop::{StopKind, StopOutcome};
