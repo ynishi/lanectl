@@ -1,0 +1,60 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "71ac35c2f6a77f6a498f0d857f1bd8f395a9ecb2",
+      "hash": "sha256:6c69ddbee0804f776e4e389555accba75fc05f222c7a190ea8a3cf9c45021e25",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/settings_health_schedule.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "2cc458baacc6b02134a5aac48949517eb5f14fa1",
+      "hash": "sha256:a5012b131c1ee581fc89069cb54ece7b38907283bcd59043daf3ebbd7386375e",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_health_schedule.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "2b0fd03dc8a807153e0e9bb4167a7cd1a24a27dc",
+      "hash": "sha256:165ed3000b03c898f07d4460a6941f3a48cd1fbfc24395936c5d5f76b9ab06e9",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_health_schedule.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796245434483,
+  "expires": null,
+  "frame": [
+    {
+      "address": "71d1d71a288d58ea3bb7c022586b9d8d47352ce7",
+      "hash": "sha256:0eb07f34c226a9f4da71bef0e5da4dadfd5ad5a714d2f201c200e6d0d137da23",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "17"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a225c4-c3a4-72d2-a9b2-12ce7ff89000"
+    }
+  ],
+  "id": "01a23892-3103-76ad-a3d5-f8582126428e",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved again on 2026-12-03 after the diff was read: the end-to-end helpers moved from tests/common to the crate lanectl-test-support, and the test files changed only their imports, the path of the lanectl program given to Sandbox::new, the path of one type and one doc line. What the tests assert is unchanged.",
+  "revision": "6983f31fa292fde9ed25a4a00a099eb39fb1767b",
+  "seen": "sha256:4ed5414545fd332fce230e3448b242662e75a4fc92a2c23c03f2d4414dc55b81",
+  "seen_address": "c849ebb093ff341c28da512eebf24a0813e8c2d0",
+  "subject": "01a225c4-c3a4-72d2-a9b2-12cf1f18faf8",
+  "v": 1,
+  "verb": "approve"
+}

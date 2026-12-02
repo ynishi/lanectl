@@ -16,19 +16,16 @@
     reason = "a failing assertion is how a test reports"
 )]
 
-#[allow(
-    dead_code,
-    reason = "each test crate uses a different part of the shared sandbox"
-)]
-mod common;
-
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
-use common::{Sandbox, wait_until};
+use lanectl_test_support::{Sandbox, wait_until};
 use serde_json::Value;
+
+/// The lanectl program these tests run.
+const LANECTL: &str = env!("CARGO_BIN_EXE_lanectl");
 
 /// Whether the command of an alert made its marker file.
 fn made(marker: &Path) -> bool {
@@ -107,7 +104,7 @@ fn group_rule(marker: &Path) -> String {
 
 #[test]
 fn a_daemon_finds_the_process_a_pattern_names_and_alerts_and_recovers_when_it_ends() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     let marker = PathBuf::from("alerted");
     write_rules(&sandbox, &group_rule(&marker));
     let marker = sandbox.work_dir().join(&marker);
@@ -149,7 +146,7 @@ fn a_daemon_finds_the_process_a_pattern_names_and_alerts_and_recovers_when_it_en
 
 #[test]
 fn a_group_that_matches_nothing_is_ok() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     write_rules(
         &sandbox,
         "[health.processes.nothing]\nmatch = [{ program = [\"lanectl-no-such-program\"] }]\n\
@@ -171,7 +168,7 @@ fn a_group_that_matches_nothing_is_ok() {
 
 #[test]
 fn config_show_lists_a_group_and_the_shares_of_memory() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     write_rules(
         &sandbox,
         "[health.memory]\nbelow = \"15%\"\nrecover_above = \"20%\"\n\
@@ -191,7 +188,7 @@ fn config_show_lists_a_group_and_the_shares_of_memory() {
         "{ran:?}"
     );
 
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     write_rules(
         &sandbox,
         "[health.memory]\nbelow = \"15%\"\nrecover_above = \"20%\"\n\
@@ -293,7 +290,7 @@ fn settings_that_cannot_be_made_into_a_rule_are_refused_naming_the_key() {
         ),
     ];
     for (rules, key, said) in cases {
-        let sandbox = Sandbox::new();
+        let sandbox = Sandbox::new(LANECTL);
         write_rules(&sandbox, &rules);
 
         let ran = sandbox.lanectl(&["status"]);

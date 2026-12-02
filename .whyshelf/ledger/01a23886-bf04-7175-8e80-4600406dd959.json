@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796244684409,
+  "expires": null,
+  "frame": [],
+  "id": "01a23886-bf04-7175-8e80-4600406dd959",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner approves the documents behind declaring the platforms once and verifying each in an isolation on 2026-12-03: the design passed an independent review, the change is implemented, clippy and the hermetic tests pass on macOS, a code review and the structural rules were applied. The Linux and macOS gates themselves are run by CI.",
+  "revision": "6983f31fa292fde9ed25a4a00a099eb39fb1767b",
+  "seen": "sha256:c22d089039b6ebbff31be967f08eab0e69b7c70c645367fdb9362c90a1564c56",
+  "seen_address": "6788a8591000c92da7aba1bf20883272aad0ca2c",
+  "subject": "01a23886-be26-72ce-8a31-44240743c7dd",
+  "v": 1,
+  "verb": "approve"
+}

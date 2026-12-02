@@ -6,7 +6,7 @@
 //! guard stops every build it finds outside a lease. So the settings of every
 //! test here turn the process patterns of the built-in recipes off, and the one
 //! recipe left names `sh` with a marker no other process has, so only the shells
-//! these tests start carry it. `common::fence` does that and checks it with
+//! these tests start carry it. `lanectl_test_support::fence` does that and checks it with
 //! `config show` before a test starts a daemon. What the guard follows below
 //! that shell is what the shell runs and nothing else, which is a `sleep` the
 //! test knows by its parent.
@@ -22,21 +22,18 @@
     reason = "a failing assertion is how a test reports"
 )]
 
-#[allow(
-    dead_code,
-    reason = "each test crate uses a different part of the shared sandbox"
-)]
-mod common;
-
 use std::fs;
 use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
 use std::time::Duration;
 
-use common::fence::{self, OwnRecipe};
-use common::marker::marker;
-use common::{Sandbox, wait_until};
+use lanectl_test_support::fence::{self, OwnRecipe};
+use lanectl_test_support::marker::marker;
+use lanectl_test_support::{Sandbox, wait_until};
 use serde_json::Value;
+
+/// The lanectl program these tests run.
+const LANECTL: &str = env!("CARGO_BIN_EXE_lanectl");
 
 /// The settings of these tests: short intervals, the guard in `@MODE@` with the
 /// scope `@SCOPE@`, the heavy commands of the built-in recipes turned off, and a
@@ -69,7 +66,7 @@ const OWN_TABLE: &str =
     "class = \"build\"\nheavy = [{ program = [\"sh\"], any_arg = [\"@MARKER@\"] }]";
 
 /// A sandbox whose settings name `marker` as the heavy `sh`, set the guard's
-/// mode and scope, and are fenced (see `common::fence`): a build of another
+/// mode and scope, and are fenced (see `lanectl_test_support::fence`): a build of another
 /// session cannot make the guard stop it.
 fn fenced_sandbox(marker: &str, mode: &str, scope: &str) -> Sandbox {
     let body = CONFIG
@@ -77,6 +74,7 @@ fn fenced_sandbox(marker: &str, mode: &str, scope: &str) -> Sandbox {
         .replace("@MODE@", mode)
         .replace("@SCOPE@", scope);
     let sandbox = fence::sandbox(
+        LANECTL,
         &body,
         &OwnRecipe {
             name: OWN_RECIPE,
@@ -377,7 +375,7 @@ confirm_after = 0.5
 #[test]
 #[ignore = "a measurement: it runs a nested cargo test"]
 fn a_real_cargo_test_below_the_guard_in_shadow_records_how_many_rows() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     fs::write(sandbox.path().join("config.toml"), MEASURING_CONFIG).unwrap();
     let _daemon = sandbox.start(&["daemon"]);
     wait_until_the_daemon_runs(&sandbox);

@@ -14,43 +14,41 @@
     reason = "a failing assertion is how a test reports"
 )]
 
-#[allow(
-    dead_code,
-    reason = "each test crate uses a different part of the shared sandbox"
-)]
-mod common;
-
 use std::fs;
 use std::path::Path;
 
-use common::{Ran, Sandbox, finish};
+use lanectl_core::infra::platform::{CURRENT, Platform, Target};
+use lanectl_test_support::{Ran, Sandbox, finish};
 use serde_json::Value;
 
+/// The lanectl program these tests run.
+const LANECTL: &str = env!("CARGO_BIN_EXE_lanectl");
+
 /// Where the definition goes, as the sandbox's environment places it, and the
-/// words that tell the platform's manager.
-#[cfg(target_os = "macos")]
+/// words that tell the platform's manager. The platform is whatever
+/// [`CURRENT`] says; no `cfg` names one here.
 mod platform {
-    pub const MANAGER: &str = "launchctl";
-    pub const FILE_NAME: &str = "local.lanectl.daemon.plist";
-    pub const DIR_IN_HOME: &str = "home/Library/LaunchAgents";
-}
+    use super::{CURRENT, Platform, Target};
 
-#[cfg(target_os = "linux")]
-mod platform {
-    pub const MANAGER: &str = "systemctl";
-    pub const FILE_NAME: &str = "lanectl.service";
-    pub const DIR_IN_HOME: &str = "xdg-config/systemd/user";
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-mod platform {
-    pub const MANAGER: &str = "";
-    pub const FILE_NAME: &str = "";
-    pub const DIR_IN_HOME: &str = "";
+    pub const MANAGER: &str = match CURRENT {
+        Target::Supported(Platform::Macos) => "launchctl",
+        Target::Supported(Platform::Linux) => "systemctl",
+        Target::Unsupported => "",
+    };
+    pub const FILE_NAME: &str = match CURRENT {
+        Target::Supported(Platform::Macos) => "local.lanectl.daemon.plist",
+        Target::Supported(Platform::Linux) => "lanectl.service",
+        Target::Unsupported => "",
+    };
+    pub const DIR_IN_HOME: &str = match CURRENT {
+        Target::Supported(Platform::Macos) => "home/Library/LaunchAgents",
+        Target::Supported(Platform::Linux) => "xdg-config/systemd/user",
+        Target::Unsupported => "",
+    };
 }
 
 /// Whether this platform has a service manager lanectl knows.
-const SUPPORTED: bool = cfg!(any(target_os = "macos", target_os = "linux"));
+const SUPPORTED: bool = matches!(CURRENT, Target::Supported(_));
 
 fn printed(sandbox: &Sandbox, args: &[&str]) -> Ran {
     let ran = sandbox.lanectl(args);
@@ -75,7 +73,7 @@ fn json(ran: &Ran) -> Value {
 
 #[test]
 fn the_help_of_the_commands_is_there_and_lanectl_lists_service() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
 
     let top = printed(&sandbox, &["--help"]);
     assert!(top.stdout.contains("service"), "{}", top.stdout);
@@ -100,7 +98,7 @@ fn the_help_of_the_commands_is_there_and_lanectl_lists_service() {
 
 #[test]
 fn a_misspelt_service_command_is_a_usage_error() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
 
     for args in [
         &["service"][..],
@@ -117,7 +115,7 @@ fn install_print_shows_the_file_its_content_and_the_commands_and_writes_nothing(
     if !SUPPORTED {
         return;
     }
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
 
     let ran = printed(&sandbox, &["service", "install", "--print"]);
 
@@ -159,7 +157,7 @@ fn install_print_in_json_has_the_plan_with_the_same_steps_and_writes_nothing() {
     if !SUPPORTED {
         return;
     }
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
 
     let ran = printed(&sandbox, &["--json", "service", "install", "--print"]);
 
@@ -196,7 +194,7 @@ fn the_definition_of_a_print_runs_this_lanectl_with_daemon() {
     if !SUPPORTED {
         return;
     }
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
 
     let ran = printed(&sandbox, &["--json", "service", "install", "--print"]);
 
@@ -225,7 +223,7 @@ fn without_a_named_settings_file_xdg_config_home_is_given_so_the_default_file_is
     if !SUPPORTED {
         return;
     }
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     let mut command = sandbox.command(&["--json", "service", "install", "--print"]);
     command.env_remove("LANECTL_CONFIG");
 
@@ -264,7 +262,7 @@ fn uninstall_print_with_nothing_installed_says_so_exactly_as_the_real_run_would(
     if !SUPPORTED {
         return;
     }
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
 
     let text = printed(&sandbox, &["service", "uninstall", "--print"]);
     let json_ran = printed(&sandbox, &["--json", "service", "uninstall", "--print"]);
@@ -285,7 +283,7 @@ fn uninstall_print_with_a_definition_installed_shows_the_commands_and_the_remova
     if !SUPPORTED {
         return;
     }
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     let file = definition_file(&sandbox);
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     fs::write(&file, "a definition an earlier install wrote").unwrap();
@@ -340,7 +338,7 @@ fn the_service_commands_do_not_make_the_state_directory_or_open_the_store() {
     if !SUPPORTED {
         return;
     }
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     let before = entries(sandbox.path());
 
     printed(&sandbox, &["service", "install", "--print"]);
@@ -368,7 +366,7 @@ fn an_uninstall_does_not_need_a_store_that_can_be_opened() {
     if !SUPPORTED {
         return;
     }
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     let state = sandbox.path().join("state");
     fs::create_dir_all(&state).unwrap();
     fs::write(state.join("lanectl.db"), "this is not a database").unwrap();
@@ -393,7 +391,7 @@ fn a_relative_settings_file_and_state_directory_are_made_absolute_in_what_the_se
     if !SUPPORTED {
         return;
     }
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     fs::copy(
         sandbox.path().join("config.toml"),
         sandbox.work_dir().join("rel.toml"),
@@ -445,7 +443,7 @@ fn without_a_home_directory_print_fails_and_says_so() {
     if !SUPPORTED {
         return;
     }
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
 
     for args in [
         &["service", "install", "--print"][..],

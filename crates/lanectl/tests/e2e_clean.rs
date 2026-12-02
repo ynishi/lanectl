@@ -14,23 +14,20 @@
     reason = "a failing assertion is how a test reports"
 )]
 
-#[allow(
-    dead_code,
-    reason = "each test crate uses a different part of the shared sandbox"
-)]
-mod common;
-
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::Sandbox;
+use lanectl_test_support::Sandbox;
 use serde_json::Value;
+
+/// The lanectl program these tests run.
+const LANECTL: &str = env!("CARGO_BIN_EXE_lanectl");
 
 const SIGNATURE: &str = "Signature: 8a477f597d28d172789f06886806bc55";
 
 /// A sandbox whose settings file has a `[cleanup]` table with `lines`.
 fn sandbox_with(lines: &str) -> Sandbox {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     let config = sandbox.path().join("config.toml");
     let base = fs::read_to_string(&config).unwrap();
     fs::write(
@@ -74,7 +71,7 @@ fn exists(path: &Path) -> bool {
 
 #[test]
 fn with_the_default_mode_clean_says_what_it_would_remove_and_removes_nothing() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     let config = sandbox.path().join("config.toml");
     let base = fs::read_to_string(&config).unwrap();
     fs::write(config, format!("{base}\n[cleanup]\nidle_after = 0\n")).unwrap();

@@ -53,8 +53,35 @@ remove the worktree once the branch is merged.
 
 ## Verification
 
-`just check` is the definition of green, and CI is where it runs. It formats,
-lints with warnings denied, tests, and runs `cargo deny`.
+Green means every gate passed on this work tree. A gate is a unit of checking:
+`common` (formatting, the rustdoc with warnings denied, `cargo deny` and the
+books) and one for each platform lanectl supports (`macos`, `linux`).
+`just verify <gate>` runs one and writes its verdict to `target/verify/<gate>.json`
+with the id of the work tree it was made for. `just check` clears the verdicts,
+verifies every gate and then runs `cargo run -p xtask -- green`, the one place
+that adds them up: a gate with no verdict, one that cannot be read, one made for
+another tree and one that failed are not green. CI verifies the same gates and
+calls the same `green` at the end. What a gate runs is in `crates/xtask`.
+
+A gate can come back as not run: the `linux` gate needs a running Docker, and
+the `macos` gate needs a macOS host. Not run is not a pass, so a machine that
+cannot run every gate (a Linux machine has no `macos` gate) cannot say green
+there; say which gates were not run, and let CI run them.
+
+The tests in `lanectl-machine-tests` give a result that depends on the processes
+of the machine, which a marker or a fence cannot keep out. They run only through
+`just verify <platform>`, where the processes of other users are not seen and
+the test does not run as root: in a container on Linux, as a user of its own on
+macOS. Every other test is run by `just rust-test` (`cargo run -p xtask --
+test-hermetic`); a plain `cargo test --workspace` must exclude the package
+(`--exclude lanectl-machine-tests`).
+
+The user of the macOS gate is made once, by a person, with root. Print the steps
+with `cargo run -p xtask -- setup-macos`, read them, and run them with
+`cargo run -p xtask -- setup-macos | sudo sh`. `setup-macos --undo` prints the
+steps that take them back. The `macos` gate fails with "setup is out of date" when the
+`run` program that is installed is not the one of this repository: run the steps
+again.
 
 Report what was actually run; "I did not verify X" is a usable report, a green
 claim resting on a recipe nobody ran is not.
@@ -127,20 +154,19 @@ constrains, with the measurement that settled it.
 
 The books are findings, requirements, decisions and verifications, declared in
 `.whyshelf/books.toml` and written as documents under `books/`.
-[whyshelf](https://github.com/ynishi/whyshelf) reads them. `just books` checks
-that they are well formed and that no approved document is stale; it is part of
-`just check`.
+[whyshelf](https://github.com/ynishi/whyshelf) reads them. The `common` gate (`just verify common`, and so `just check`)
+checks that they are well formed and that no approved document is stale.
 
-Install whyshelf from source at the commit the `Justfile` names, in its
-`whyshelf_rev`:
+Install whyshelf from source at the commit `xtask` names. It is a constant in
+`crates/xtask`, and this command prints it:
 
 ```bash
-cargo install --git https://github.com/ynishi/whyshelf --rev <whyshelf_rev> whyshelf-cli --locked
+cargo install --git https://github.com/ynishi/whyshelf --rev "$(cargo run -q -p xtask --locked -- whyshelf-rev)" whyshelf-cli --locked
 ```
 
-`just books` calls the binary the install puts in the install root's `bin`
+The `common` gate calls the binary the install puts in the install root's `bin`
 (`CARGO_INSTALL_ROOT`, else `CARGO_HOME`, else `$HOME/.cargo`), and refuses to run
-when the installed commit is not `whyshelf_rev`. To use a binary elsewhere, or
+when the installed commit is not that one. To use a binary elsewhere, or
 when cargo's `install.root` setting moves the install, set the environment
 variable `WHYSHELF` to its path; the version check is skipped then.
 

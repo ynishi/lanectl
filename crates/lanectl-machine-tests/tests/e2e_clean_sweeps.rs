@@ -2,10 +2,14 @@
 //! temporary directory, and a sweep that is a small shell script the test writes
 //! there.
 //!
-//! A sweep runs only when no build runs anywhere on the machine, and the machine
-//! these tests run on runs real builds of other sessions. So no test here depends
-//! on there being no build with the built-in recipes: the settings of every test
-//! are fenced by `common::fence`, which turns every process pattern of every
+//! A sweep runs only when no build runs anywhere on the machine, and the
+//! processes of a machine that runs real builds are not something a fence can
+//! keep out: a process whose command cannot be read is not known to be no build
+//! whatever the settings say. So these are machine tests: each begins with
+//! [`Isolation::from_env`], which fails unless the test is run where the
+//! processes of other users are not seen, through `just verify <platform>`.
+//! Inside that isolation the settings of every test are still fenced by
+//! `lanectl_test_support::fence`, which turns every process pattern of every
 //! built-in recipe off and checks that with `config show`, and the one recipe
 //! left names `sleep` with a marker no other process has, as
 //! `e2e_guard_enforce.rs` and `e2e_clean_tools_guard.rs` fence the guard. Only
@@ -27,19 +31,14 @@
     reason = "a failing assertion is how a test reports"
 )]
 
-#[allow(
-    dead_code,
-    reason = "each test crate uses a different part of the shared sandbox"
-)]
-mod common;
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
-use common::fence::{self, OwnRecipe};
-use common::marker::marker;
-use common::{Sandbox, wait_until};
+use lanectl_test_support::fence::{self, OwnRecipe};
+use lanectl_test_support::isolation::{Isolation, lanectl_bin};
+use lanectl_test_support::marker::marker;
+use lanectl_test_support::{Ran, Sandbox, wait_until};
 use serde_json::Value;
 use tempfile::TempDir;
 
@@ -100,7 +99,8 @@ impl Scratch {
     }
 }
 
-/// A sandbox whose settings fence the sweep to `marker` (see `common::fence`)
+/// A sandbox whose settings fence the sweep to `marker` (see
+/// `lanectl_test_support::fence`)
 /// and give it the script of `scratch`, which gets `log` as its argument.
 struct Fenced {
     sandbox: Sandbox,
@@ -114,6 +114,7 @@ fn fenced(script_body: &str) -> Fenced {
     let marker = marker(1);
     let scratch = Scratch::new(script_body);
     let sandbox = fence::sandbox(
+        lanectl_bin(),
         &scratch.settings(),
         &OwnRecipe {
             name: OWN_RECIPE,
@@ -215,7 +216,7 @@ fn status_json(sandbox: &Sandbox) -> Value {
 /// `exec`) makes the answer "not known"; the use case looks again, a fraction of
 /// a second apart, so a run on a machine with nothing in it that is a build is
 /// not told "not known", and this does not make the run again to hide it.
-fn clean_json(sandbox: &Sandbox, extra: &[&str]) -> (common::Ran, Value) {
+fn clean_json(sandbox: &Sandbox, extra: &[&str]) -> (Ran, Value) {
     let mut args = vec!["--json", "clean"];
     args.extend_from_slice(extra);
     let ran = sandbox.lanectl(&args);
@@ -233,6 +234,7 @@ fn log_lines(log: &Path) -> Vec<String> {
 #[test]
 fn a_sweep_runs_in_the_directory_it_frees_when_nothing_builds_and_says_so_and_holds_nothing_after()
 {
+    Isolation::from_env();
     let test = fenced(&recording(0));
     let project = project_with_a_job(&test.sandbox);
 
@@ -278,6 +280,7 @@ fn a_sweep_runs_in_the_directory_it_frees_when_nothing_builds_and_says_so_and_ho
 
 #[test]
 fn a_sweep_is_not_run_while_a_build_runs_and_is_run_when_it_ends() {
+    Isolation::from_env();
     let test = fenced(&recording(0));
     project_with_a_job(&test.sandbox);
     let mut build = Build::start(&test.marker);
@@ -313,6 +316,7 @@ fn a_sweep_is_not_run_while_a_build_runs_and_is_run_when_it_ends() {
 
 #[test]
 fn a_dry_run_says_it_would_run_the_sweep_and_starts_nothing() {
+    Isolation::from_env();
     let test = fenced(&recording(0));
     project_with_a_job(&test.sandbox);
 
@@ -345,6 +349,7 @@ fn a_dry_run_says_it_would_run_the_sweep_and_starts_nothing() {
 
 #[test]
 fn a_sweep_that_fails_is_told_and_does_not_make_the_command_fail() {
+    Isolation::from_env();
     let test = fenced(&recording(3));
     project_with_a_job(&test.sandbox);
 
@@ -370,10 +375,11 @@ fn a_sweep_that_fails_is_told_and_does_not_make_the_command_fail() {
 
 #[test]
 fn a_sweep_is_shown_by_config_and_a_wrong_one_is_refused_naming_its_key() {
+    Isolation::from_env();
     // Outside the fence: nothing here runs a sweep, and the settings are
     // read and refused, not acted on.
     let scratch = Scratch::new(&recording(0));
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(lanectl_bin());
     let config = sandbox.path().join("config.toml");
     fs::write(&config, scratch.settings()).unwrap();
     let shown = sandbox.lanectl(&["config", "show", "--origin"]);

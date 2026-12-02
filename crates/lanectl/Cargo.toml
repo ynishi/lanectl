@@ -54,6 +54,7 @@ uuid = { workspace = true, optional = true }
 thiserror = { workspace = true, optional = true }
 
 [dev-dependencies]
+lanectl-test-support = { path = "../lanectl-test-support" }
 insta.workspace = true
 tempfile.workspace = true
 serde_json.workspace = true

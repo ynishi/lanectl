@@ -11,6 +11,7 @@
 //! change to a test.
 
 use std::fs;
+use std::path::Path;
 use std::sync::OnceLock;
 
 use super::Sandbox;
@@ -56,14 +57,15 @@ pub fn pattern_list(line: &str) -> Option<PatternList> {
 }
 
 /// The pattern lists the built-in recipes have, from one `config show` of a
-/// sandbox with an empty settings file. Run once per test binary. Panics if a
-/// list is not directly in a recipe (the recipe has a `class` line in the same
+/// sandbox with an empty settings file, run with the lanectl at `program`. Run
+/// once per test binary, with the program of the first call. Panics if a list
+/// is not directly in a recipe (the recipe has a `class` line in the same
 /// output), as one below a sub-table of a recipe would be: the fence could not
 /// empty it.
-pub fn builtin_lists() -> &'static [PatternList] {
+pub fn builtin_lists(program: &Path) -> &'static [PatternList] {
     static LISTS: OnceLock<Vec<PatternList>> = OnceLock::new();
     LISTS.get_or_init(|| {
-        let sandbox = Sandbox::new();
+        let sandbox = Sandbox::new(program);
         fs::write(sandbox.path().join("config.toml"), "").unwrap();
         let ran = sandbox.lanectl(&["config", "show"]);
         assert_eq!(ran.code, 0, "{ran:?}");
@@ -83,13 +85,14 @@ pub fn builtin_lists() -> &'static [PatternList] {
     })
 }
 
-/// A sandbox whose settings are `body`, the table of the test's own recipe
-/// (`own`), and the fence: every pattern list of every built-in recipe emptied.
-/// `body` must not have a table for `own.name` or for a built-in recipe
-/// (`[recipes.<name>]`), but may have one below a built-in's
-/// (`[recipes.<name>.clean]`). Checked before it is returned.
-pub fn sandbox(body: &str, own: &OwnRecipe<'_>) -> Sandbox {
-    let sandbox = Sandbox::new();
+/// A sandbox that runs the lanectl at `program`, whose settings are `body`, the
+/// table of the test's own recipe (`own`), and the fence: every pattern list of
+/// every built-in recipe emptied. `body` must not have a table for `own.name`
+/// or for a built-in recipe (`[recipes.<name>]`), but may have one below a
+/// built-in's (`[recipes.<name>.clean]`). Checked before it is returned.
+pub fn sandbox(program: impl AsRef<Path>, body: &str, own: &OwnRecipe<'_>) -> Sandbox {
+    let program = program.as_ref();
+    let sandbox = Sandbox::new(program);
     let mut config = String::from(body);
     config.push_str(&format!(
         "\n[recipes.\"{}\"]\n{}\n",
@@ -97,14 +100,17 @@ pub fn sandbox(body: &str, own: &OwnRecipe<'_>) -> Sandbox {
         own.table.trim_end()
     ));
     let mut recipes: Vec<&str> = Vec::new();
-    for list in builtin_lists() {
+    for list in builtin_lists(program) {
         if !recipes.contains(&list.recipe.as_str()) {
             recipes.push(&list.recipe);
         }
     }
     for recipe in recipes {
         config.push_str(&format!("\n[recipes.\"{recipe}\"]\n"));
-        for list in builtin_lists().iter().filter(|list| list.recipe == recipe) {
+        for list in builtin_lists(program)
+            .iter()
+            .filter(|list| list.recipe == recipe)
+        {
             config.push_str(&format!("{} = []\n", list.key));
         }
     }

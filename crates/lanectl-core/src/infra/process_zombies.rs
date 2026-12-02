@@ -29,17 +29,17 @@ use std::time::Duration;
 /// The pids that are zombies now, or `None` when that could not be told.
 /// Blocks, for `limit` at most.
 pub(super) fn zombie_pids(limit: Duration) -> Option<HashSet<u32>> {
-    #[cfg(target_os = "macos")]
+    #[cfg(lanectl_platform = "macos")]
     {
         let text = ps_output(limit)?;
         parse_ps(&text)
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(lanectl_platform = "linux")]
     {
         let _ = limit;
         proc_zombies()
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(not(lanectl_platform))]
     {
         let _ = limit;
         None
@@ -47,7 +47,7 @@ pub(super) fn zombie_pids(limit: Duration) -> Option<HashSet<u32>> {
 }
 
 /// What `/bin/ps -axo pid=,stat=` printed, or `None` when it failed or was late.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(lanectl_platform = "macos"), allow(dead_code))]
 fn ps_output(limit: Duration) -> Option<String> {
     use std::os::unix::process::CommandExt;
     let mut child = Command::new("/bin/ps")
@@ -81,7 +81,7 @@ fn ps_output(limit: Duration) -> Option<String> {
 
 /// The zombie pids in the output of `ps -axo pid=,stat=`; `None` when a line
 /// is not understood or there is none.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(lanectl_platform = "macos"), allow(dead_code))]
 pub(super) fn parse_ps(text: &str) -> Option<HashSet<u32>> {
     let mut zombies = HashSet::new();
     let mut lines = 0usize;
@@ -99,14 +99,14 @@ pub(super) fn parse_ps(text: &str) -> Option<HashSet<u32>> {
 
 /// The state letter of `/proc/<pid>/stat`: the first character after the last
 /// `)`. `None` when the text has no such place.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(lanectl_platform = "linux"), allow(dead_code))]
 pub(super) fn proc_state(stat: &str) -> Option<char> {
     let after = stat.get(stat.rfind(')')? + 1..)?;
     after.trim_start().chars().next()
 }
 
 /// What one read of `/proc/<pid>/stat` says.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(lanectl_platform = "linux"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum StatAnswer {
     /// The state is `Z`.
@@ -120,7 +120,7 @@ pub(super) enum StatAnswer {
 /// The one decision about a read of `/proc/<pid>/stat`: only "no such file or
 /// directory" (the process ended meanwhile) is "not a zombie"; every other
 /// failure is not known.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(lanectl_platform = "linux"), allow(dead_code))]
 pub(super) fn stat_answer(read: Result<&str, std::io::ErrorKind>) -> StatAnswer {
     match read {
         Ok(text) => match proc_state(text) {
@@ -135,7 +135,7 @@ pub(super) fn stat_answer(read: Result<&str, std::io::ErrorKind>) -> StatAnswer 
 
 /// The zombies among the entries of `/proc`; `None` when it cannot be read, or
 /// when any entry could not be told.
-#[cfg(target_os = "linux")]
+#[cfg(lanectl_platform = "linux")]
 fn proc_zombies() -> Option<HashSet<u32>> {
     // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in list_all)"
     let entries = std::fs::read_dir("/proc").ok()?;

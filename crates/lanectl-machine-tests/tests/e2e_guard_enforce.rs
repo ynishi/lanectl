@@ -6,9 +6,14 @@
 //! enforcing guard stops every build it finds outside a lease. So the settings
 //! of every test here turn the process patterns of the built-in recipes off,
 //! and the one recipe left names `sleep` with a marker no other process has, so
-//! only the `sleep`s these tests start carry it. `common::fence` empties every
+//! only the `sleep`s these tests start carry it. `lanectl_test_support::fence` empties every
 //! process pattern of the built-in recipes and checks that with `config show`
 //! before a test starts a daemon.
+//!
+//! The guard of these tests sees every process of the machine, so they are
+//! machine tests: each begins with [`Isolation::from_env`], which fails unless
+//! the test is run where the processes of other users are not seen, through
+//! `just verify <platform>`.
 //!
 //! The settings give the guard a tick of 0.2 s, a confirming time of 0.5 s and
 //! a grace of 2 s, so that no test waits more than a few seconds.
@@ -21,20 +26,15 @@
     reason = "a failing assertion is how a test reports"
 )]
 
-#[allow(
-    dead_code,
-    reason = "each test crate uses a different part of the shared sandbox"
-)]
-mod common;
-
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
 use std::time::Duration;
 
-use common::fence::{self, OwnRecipe};
-use common::marker::marker;
-use common::{Sandbox, wait_until};
+use lanectl_test_support::fence::{self, OwnRecipe};
+use lanectl_test_support::isolation::{Isolation, lanectl_bin};
+use lanectl_test_support::marker::marker;
+use lanectl_test_support::{Sandbox, wait_until};
 use serde_json::Value;
 
 const SIGTERM: i32 = 15;
@@ -70,11 +70,12 @@ const OWN_TABLE: &str =
     "class = \"build\"\nheavy = [{ program = [\"sleep\"], any_arg = [\"@MARKER@\"] }]";
 
 /// A sandbox whose settings name `marker` as the heavy `sleep`, set the guard's
-/// `mode`, and are fenced (see `common::fence`): a build of another session
-/// cannot make the guard stop it.
+/// `mode`, and are fenced (see `lanectl_test_support::fence`): a build of
+/// another session cannot make the guard stop it.
 fn fenced_sandbox(marker: &str, mode: &str) -> Sandbox {
     let body = CONFIG.replace("@MARKER@", marker).replace("@MODE@", mode);
     let sandbox = fence::sandbox(
+        lanectl_bin(),
         &body,
         &OwnRecipe {
             name: OWN_RECIPE,
@@ -188,6 +189,7 @@ fn terminate(pid: u32) {
 
 #[test]
 fn a_build_outside_a_lease_is_asked_to_stop_and_is_shown_as_stopped() {
+    Isolation::from_env();
     let marker = marker(1);
     let sandbox = fenced_sandbox(&marker, "enforce");
     let _daemon = sandbox.start(&["daemon"]);
@@ -216,6 +218,7 @@ fn a_build_outside_a_lease_is_asked_to_stop_and_is_shown_as_stopped() {
 
 #[test]
 fn a_build_that_does_not_end_when_asked_is_forced_after_the_grace() {
+    Isolation::from_env();
     let marker = marker(2);
     let sandbox = fenced_sandbox(&marker, "enforce");
     let _daemon = sandbox.start(&["daemon"]);
@@ -248,6 +251,7 @@ fn a_build_that_does_not_end_when_asked_is_forced_after_the_grace() {
 
 #[test]
 fn a_build_below_run_is_never_asked_to_stop() {
+    Isolation::from_env();
     let marker = marker(3);
     let sandbox = fenced_sandbox(&marker, "enforce");
     let _daemon = sandbox.start(&["daemon"]);
@@ -273,6 +277,7 @@ fn a_build_below_run_is_never_asked_to_stop() {
 
 #[test]
 fn in_the_mode_shadow_the_same_build_is_shown_and_left_running() {
+    Isolation::from_env();
     let marker = marker(4);
     let sandbox = fenced_sandbox(&marker, "shadow");
     let _daemon = sandbox.start(&["daemon"]);

@@ -122,6 +122,10 @@
 //! model and is pure, `app` runs the use cases through ports, and `infra`
 //! implements the ports for each platform (the only kind of lane is local).
 //!
+//! The end-to-end tests of this crate use `lanectl-test-support` as a
+//! development dependency, so the sandbox they run `lanectl` in is one for this
+//! crate and for `lanectl-machine-tests`; no other crate depends on it.
+//!
 //! # Command line
 //!
 //! ```text

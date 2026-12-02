@@ -1,0 +1,60 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "57d55743777b3f125144aa00a4bc98c91cae760c",
+      "hash": "sha256:aedfd4dbdbf013daa3ed234d020db0d15acc395dd366013a386801c521f08cc2",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/queue/place.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "8443c20e2dc49c111dbecd088f67964c8259aca0",
+      "hash": "sha256:05dbc680956f909289edc8a7fb739383b317bf4c807728ac5c730d8b787c53d4",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/queue/waiter.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "83a92df01e56c0417a884e9b8d685833a2abfec8",
+      "hash": "sha256:ca3bd804739765104715298759d56ccdad4c2994da673097fcebe18acdebfc39",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796244684952,
+  "expires": null,
+  "frame": [
+    {
+      "address": "f11847bd64b30e99131715276c7e52efdd7aba30",
+      "hash": "sha256:a05777db8d338ed8f2170931168ba35567090d23d6124070b2c91a35b0f88ce6",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "3"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a21b0c-8249-7766-9d0a-87cdb17b056f"
+    }
+  ],
+  "id": "01a23886-c11e-7689-aa1f-656d265c6897",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved again on 2026-12-03 after the diff was read: the end-to-end helpers moved from tests/common to the crate lanectl-test-support, and the test files changed only their imports, the path of the lanectl program given to Sandbox::new and one doc link. What the tests assert is unchanged.",
+  "revision": "6983f31fa292fde9ed25a4a00a099eb39fb1767b",
+  "seen": "sha256:357f4b9ab7474f06167a5333f8f02db6ce3339b53555ceaf890210462d7c8172",
+  "seen_address": "c9db895fd825444d90fed3cccb88f7c4052cf465",
+  "subject": "01a21b0c-d96a-77d2-9352-7442a51d3da3",
+  "v": 1,
+  "verb": "approve"
+}

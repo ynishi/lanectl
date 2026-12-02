@@ -251,6 +251,12 @@ in time and the command did not run (see `lanectl status`, try again later).
 Read `lanectl --help` once before the first use.
 ```
 
+## Platforms
+
+lanectl supports macOS and Linux (the service is launchd and `systemd --user`).
+Windows is not supported: the code uses unix interfaces (`std::os::unix`,
+`nix`, unix signals).
+
 ## Limitations
 
 When `lanectl run` itself is killed with SIGKILL, its child is left running and

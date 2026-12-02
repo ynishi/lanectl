@@ -1,57 +1,27 @@
-
-# `check` is the definition of green. CI runs it and nothing else, so a gate
-# added here is picked up there without a second edit.
+# `check` is the definition of green: every gate verified on this work tree, and
+# every one of them passed. CI verifies the same gates and adds them up with the
+# same `xtask green`. What each gate runs, and the commit of whyshelf the books
+# are checked with, are in crates/xtask; a recipe here only calls it, so a gate
+# added there is picked up here and in CI without a second edit.
 
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
 default:
     @just --list
 
-# The commit of whyshelf the books are checked with. CI installs this one, and
-# CONTRIBUTING.md says how to install it by hand.
-whyshelf_rev := "7affda7a74d0d8ce6ce0e0b61374369533051e04"
+# Everything a change owes before it is handed over: verify every gate, then green.
+check:
+    cargo run -p xtask --locked -- check
 
-# The whyshelf binary: env `WHYSHELF` if set, else the one `cargo install`
-# puts in the install root's bin, the same root `cargo install --list` reads.
-whyshelf := env("WHYSHELF", `echo "${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}/bin/whyshelf"`)
+# One gate: common (fmt, rustdoc, deny, books), macos or linux. Writes
+# target/verify/<gate>.json; `just check` is the gates added up.
+verify gate:
+    cargo run -p xtask --locked -- verify {{gate}}
 
-# Everything a change owes before it is handed over.
-check: rust-fmt-check rust-clippy rust-test rust-doc deny books
-
-rust-fmt-check:
-    cargo fmt --all -- --check
-
-rust-clippy:
-    cargo clippy --workspace --all-targets -- -D warnings
-
-rust-test:
-    cargo test --workspace
-
-# The rustdoc is the documentation, so a warning in it (a broken link) fails.
-# The old docs go first: whyshelf reads the built docs, and a leftover page of
-# an item since removed would read as there.
-rust-doc:
-    cargo clean --doc
-    RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
-
-deny:
-    cargo deny check
-
-# The books (books/, declared in .whyshelf/books.toml) are well formed and no
-# approved document is stale. Pending documents are not a failure. The version
-# check is skipped when WHYSHELF is set: the binary named there is used as it is.
-books: rust-doc
-    #!/usr/bin/env bash
-    set -euo pipefail
-    if [ -z "${WHYSHELF:-}" ]; then
-        cargo install --list | grep -E '^whyshelf-cli ' | grep -q '{{whyshelf_rev}}' || {
-            echo "books: whyshelf-cli at {{whyshelf_rev}} is not installed (CONTRIBUTING.md, Working with the books)" >&2
-            exit 1
-        }
-    fi
-    '{{whyshelf}}' check
-    '{{whyshelf}}' fmt --check
-    '{{whyshelf}}' stale --exit-code
+# The tests that give the same result wherever they run (all but the machine
+# tests, which `verify` runs in an isolation). Extra arguments go to cargo test.
+rust-test *args:
+    cargo run -p xtask --locked -- test-hermetic {{args}}
 
 # One worktree per issue, cut from a freshly fetched origin/main.
 worktree-new type slug:
@@ -91,4 +61,3 @@ commit-msg-check:
 # The gate before a hand-over: run it after the last commit, over the tree
 # that is actually handed over.
 pre-push: branch-check commit-msg-check check
-

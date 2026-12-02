@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "d6da8efe3ff314baf29985674a4036eebfc2852d",
+      "hash": "sha256:cee9c06b1a7bdd1ccc6ccd99eda06658561874374f2516e742e1e04211b7f7a1",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/guard/sighting/tests.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "4fa1b486118551f8483ec732dc9307abbba73b38",
+      "hash": "sha256:a9c0152b91839c5179d343e1e82fa69a2de9d9bfad64de81538d11c4f96f07f8",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/stopper_nix.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "510a5e7d911aa847d9f70a624d84b1e65500c582",
+      "hash": "sha256:e998ce4f957160fbc12383566f3d2f9c4d3b59d0ea2053a02a0c964663bfa44c",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_guard_enforce.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "e605327e455207e075d2ae1a92631911ecf0c6e6",
+      "hash": "sha256:3bbfe1ae063d504ac4f20c0c0ac9968c7bcab2e07af1e13ad7a52b0f44059b87",
+      "link": "tests",
+      "name": "crates/lanectl-machine-tests/tests/e2e_guard_enforce.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796244686088,
+  "expires": null,
+  "frame": [
+    {
+      "address": "57a437dd5c96eb5a45e7654ac66198656772b343",
+      "hash": "sha256:dc3b34c90a0d62819bf402c20b58931c77d08e7f42a1a8380388a188008b3438",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "8"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a2203f-20ff-7225-8574-e30e5dd5ffaa"
+    }
+  ],
+  "id": "01a23886-c58e-7622-ae8d-1d699e6c29a5",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved again on 2026-12-03 after the diff was read: the end-to-end tests that need a machine where the processes of other users are not seen moved to crates/lanectl-machine-tests and run only in the isolation of just verify <platform> (DEC-30); the tests list names their new paths, and the other files changed only their imports. What the tests assert is unchanged.",
+  "revision": "6983f31fa292fde9ed25a4a00a099eb39fb1767b",
+  "seen": "sha256:b46651bb07a13580c7901826cf374e935de4739d22c788dcbdb8e1f754b07232",
+  "seen_address": "cb0fed481b92106d3c61d36ab629657d65ad6acb",
+  "subject": "01a2203f-20ff-7225-8574-e3138f681ca3",
+  "v": 1,
+  "verb": "approve"
+}

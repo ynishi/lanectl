@@ -1,0 +1,76 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "81ad9ab1951f21612a087d2e1557bb791ee57766",
+      "hash": "sha256:bcffdf0aa776f5005f2447df2879b793e7c6ac2f07873960441dc7b1ed8224e7",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/infra/store_sqlite/concurrency_tests.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "62abd6efec67e24d3bff45cbf2ddc07fc84a4bda",
+      "hash": "sha256:8a8d880b28726a4e724b5bb09d3511eedb61e6a73ca1f6367d380dc2ce8d33c3",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/infra/store_sqlite/tests.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "fb5d348ec63da10c858dfc33c6613ab174bf2972",
+      "hash": "sha256:198b17bb1eaab297b3ca5d385ac95f7e2940eb166e7913f2894eb0c46513738e",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/architecture.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "471db7a4c2be9355973e75894e63e2157177f511",
+      "hash": "sha256:20020399e61837f5fb1dcdd98fbfd409884fd28bc4085c76a5f83691bb49a346",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_run.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "83a92df01e56c0417a884e9b8d685833a2abfec8",
+      "hash": "sha256:ca3bd804739765104715298759d56ccdad4c2994da673097fcebe18acdebfc39",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796244685334,
+  "expires": null,
+  "frame": [
+    {
+      "address": "9ca116d0e99bb984b01fe5eaee622b8bd07e3374",
+      "hash": "sha256:388207f4060e64ab0e60baa8780cfacdad5a5ae036beac8875a33095fc93f5b3",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "6"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a21b0c-8372-7614-bb2c-d623eeabb38b"
+    }
+  ],
+  "id": "01a23886-c299-72fe-9931-4087a2b9d049",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved again on 2026-12-03 after the diff was read: the end-to-end helpers moved from tests/common to the crate lanectl-test-support, and the test files changed only their imports, the path of the lanectl program given to Sandbox::new and one doc link. What the tests assert is unchanged.",
+  "revision": "6983f31fa292fde9ed25a4a00a099eb39fb1767b",
+  "seen": "sha256:b1e4fb64a9bdd9b71322b2ee5ab02ed3078ab35750e5128c1eddd8a5333ca848",
+  "seen_address": "e6501e1b2ef2b7bb7b88f5166c22636788aa20cd",
+  "subject": "01a21b0c-da5f-7205-bd9e-251690bc6445",
+  "v": 1,
+  "verb": "approve"
+}

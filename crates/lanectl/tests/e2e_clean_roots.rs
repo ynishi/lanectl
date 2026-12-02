@@ -16,24 +16,21 @@
     reason = "a failing assertion is how a test reports"
 )]
 
-#[allow(
-    dead_code,
-    reason = "each test crate uses a different part of the shared sandbox"
-)]
-mod common;
-
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use common::Sandbox;
+use lanectl_test_support::Sandbox;
 use serde_json::Value;
+
+/// The lanectl program these tests run.
+const LANECTL: &str = env!("CARGO_BIN_EXE_lanectl");
 
 const SIGNATURE: &str = "Signature: 8a477f597d28d172789f06886806bc55";
 
 /// A sandbox whose settings file has the mode `on`, no idle time, the sandbox's
 /// `projects` directory as the only root, and `more` after them.
 fn sandbox_with(more: &str) -> (Sandbox, PathBuf) {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     let projects = fs::canonicalize(sandbox.path()).unwrap().join("projects");
     fs::create_dir_all(&projects).unwrap();
     let config = sandbox.path().join("config.toml");
@@ -137,7 +134,7 @@ fn a_dry_run_names_what_it_found_and_removes_nothing() {
 
 #[test]
 fn without_roots_a_work_tree_is_not_looked_for() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     let config = sandbox.path().join("config.toml");
     let base = fs::read_to_string(&config).unwrap();
     fs::write(
@@ -167,7 +164,7 @@ fn a_work_tree_nested_in_a_workspace_is_never_cleaned_as_part_of_it_when_no_root
     // No `cleanup.roots`: the nested work tree is not known to lanectl, no job
     // ran in it, and it must not be cleaned as if it were a place of the outer
     // workspace, which a job did run in.
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     let config = sandbox.path().join("config.toml");
     let base = fs::read_to_string(&config).unwrap();
     fs::write(

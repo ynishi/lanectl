@@ -1,0 +1,108 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "8e3074a47454be5f3dbc7d9d23bebc668b22a19c",
+      "hash": "sha256:a517a964696f1e02f1052190a7bd1468793691540ff5ee3dbe2069ebd7bfddd5",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/store_read_contract.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "c3ee4de76e9e5fe16995d3ecf7adcd61513320f7",
+      "hash": "sha256:60ab01309320b79f5fedc76159a620ec3fbe8dc1ad029777d8ebd3e89875a89b",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_history.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "2bcee6e2434177ea19cf96d96f8de9e1ac491c1e",
+      "hash": "sha256:644bdaf144c78fda0dd143cc4c64443805904c5d6caecad087e283afd82e85bb",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_nested_run.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "475a82ee68a43b387440620c858c59ee1110436c",
+      "hash": "sha256:c0d65dc9608f19430e4873368f6d5795c52b5a9343e40cd9b1f7e477b8e11de7",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_wait_notice.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "ab634beece5581d48586add54c04e30a11a803f1",
+      "hash": "sha256:7d2740dfaf052351437aa9bdb6c0c1cb916a18693dace5a327eb188ed1f4163c",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_wait_unlimited.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "bfad7625412000a38f3f705e5616da2eaf2f5969",
+      "hash": "sha256:a0b87e45ae926fd672b9731f10ace4264c1509e33267092996f67f3f1ab1a1bc",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_watch.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "994b0e5d3bbf775c1843e00ad3c934239b3c834c",
+      "hash": "sha256:1716b97f1011d9dc698e52365a2bfb6b47b25bee5b676a5a1e876b1b653b4390",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_history.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "52a28cdb201213d0e82456e6ad72a1969963fe77",
+      "hash": "sha256:3bbd856ef7a0a680b33870ed9b753847f0fb5695aa544b8e5ea4f339c9c76841",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_wait_notice.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "6b0564f647eb51e4765840bb215301a09f08b370",
+      "hash": "sha256:a9cbc6740d4a4bbcdd98c43451d50c096361275ef872e15c6a1f74d554d9ba95",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_watch.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796245433879,
+  "expires": null,
+  "frame": [
+    {
+      "address": "c3f284d3f570bd9da2e8306775f78c63c12ab703",
+      "hash": "sha256:1fd5670d9e1af5099017277a9e8df6f153d4af5d89edd2c5fc1946d6960d2570",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "13"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a2248d-6e64-7568-8ae0-f81149ae4963"
+    }
+  ],
+  "id": "01a23892-2e9f-7615-be7a-9d048ac8af25",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved again on 2026-12-03 after the diff was read: the end-to-end helpers moved from tests/common to the crate lanectl-test-support, and the test files changed only their imports, the path of the lanectl program given to Sandbox::new, the path of one type and one doc line. What the tests assert is unchanged.",
+  "revision": "6983f31fa292fde9ed25a4a00a099eb39fb1767b",
+  "seen": "sha256:eb06420dad6772c615f9d7f6cdd6c4248005adbc797c72d07c397d8293190a1e",
+  "seen_address": "6b5d1e0bab7d1c0dcf8893cddef84fe53a86e2e0",
+  "subject": "01a2248d-6e64-7568-8ae0-f812a8c56467",
+  "v": 1,
+  "verb": "approve"
+}

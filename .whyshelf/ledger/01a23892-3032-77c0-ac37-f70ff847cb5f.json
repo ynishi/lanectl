@@ -1,0 +1,60 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "dd74ae09cbea23f34b894750a5ff1cf5b4f7166a",
+      "hash": "sha256:3e34fac6815b4addd36e89e4308f79ab8524bc6781f285a78edff7630a24ab26",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/settings_guard_scope.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "484cba1c05a5b44c7f4aa81b476a607ca331f78d",
+      "hash": "sha256:b67d6bc4b4bf4fd2edb7419edf44602c26cebe0a3c730eb099bb73a034a6bdb2",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_guard_tree.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "ed4888acadec3b18103334258418667319e50161",
+      "hash": "sha256:58f273aba3242869e1f64ab199cf53d6c2cb1eab2f7f270434d0a6ee3e9a6022",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_guard_tree.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796245434271,
+  "expires": null,
+  "frame": [
+    {
+      "address": "5891f51d0e21c3e85fa006057d4c217130a33e76",
+      "hash": "sha256:bd511969f8cbd85bfed05d693f827440c900eba6e54c3aec6c8fa957c2668d45",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "16"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a225bb-7210-7179-9e5e-43ca17773ef2"
+    }
+  ],
+  "id": "01a23892-3032-77c0-ac37-f70ff847cb5f",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved again on 2026-12-03 after the diff was read: the end-to-end helpers moved from tests/common to the crate lanectl-test-support, and the test files changed only their imports, the path of the lanectl program given to Sandbox::new, the path of one type and one doc line. What the tests assert is unchanged.",
+  "revision": "6983f31fa292fde9ed25a4a00a099eb39fb1767b",
+  "seen": "sha256:b1408a1735781f425febd2bb454186db9bf3d62cef8878d848d39e406a77cce3",
+  "seen_address": "35ce89b5281309f533f26c184a8ac657bd9711dd",
+  "subject": "01a225bb-7210-7179-9e5e-43cb57200013",
+  "v": 1,
+  "verb": "approve"
+}

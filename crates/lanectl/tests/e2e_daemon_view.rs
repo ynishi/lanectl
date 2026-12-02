@@ -1,7 +1,7 @@
 //! What a running daemon was started with, as `status` and `config show
 //! --daemon` show it, and who may read the place the daemon records it in.
 //!
-//! The daemon of a [`common::Sandbox`] runs with a settings file that the tests
+//! The daemon of a [`lanectl_test_support::Sandbox`] runs with a settings file that the tests
 //! change after it started: a daemon reads its settings once, so what it runs with
 //! and what the next command reads are then two different things.
 
@@ -13,19 +13,16 @@
     reason = "a failing assertion is how a test reports"
 )]
 
-#[allow(
-    dead_code,
-    reason = "each test crate uses a different part of the shared sandbox"
-)]
-mod common;
-
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::process::Command;
 
-use common::{Sandbox, wait_until};
+use lanectl_test_support::{Guard, Sandbox, wait_until};
 use serde_json::Value;
+
+/// The lanectl program these tests run.
+const LANECTL: &str = env!("CARGO_BIN_EXE_lanectl");
 
 fn status_text(sandbox: &Sandbox) -> String {
     let ran = sandbox.lanectl(&["status"]);
@@ -60,7 +57,7 @@ fn under_the_daemon_line(text: &str) -> Vec<&str> {
         .collect()
 }
 
-fn terminate(daemon: common::Guard) {
+fn terminate(daemon: Guard) {
     let pid = daemon.id();
     let sent = Command::new("kill")
         .args(["-TERM", &pid.to_string()])
@@ -73,7 +70,7 @@ fn terminate(daemon: common::Guard) {
 
 #[test]
 fn a_settings_file_changed_after_the_daemon_started_shows_as_a_difference() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     let daemon = sandbox.start(&["daemon"]);
     wait_until_running(&sandbox);
 
@@ -143,7 +140,7 @@ fn a_settings_file_changed_after_the_daemon_started_shows_as_a_difference() {
 
 #[test]
 fn config_show_daemon_shows_what_the_origin_of_each_value_was_when_the_daemon_started() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     let daemon = sandbox.start(&["daemon"]);
     wait_until_running(&sandbox);
     append_to_settings(&sandbox, "\n[guard]\nmode = \"enforce\"\n");
@@ -170,7 +167,7 @@ fn config_show_daemon_shows_what_the_origin_of_each_value_was_when_the_daemon_st
 
 #[test]
 fn config_show_daemon_with_no_daemon_says_there_is_no_record_and_exits_0() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
 
     let ran = sandbox.lanectl(&["config", "show", "--daemon"]);
 
@@ -188,7 +185,7 @@ fn config_show_daemon_with_no_daemon_says_there_is_no_record_and_exits_0() {
 
 #[test]
 fn config_show_without_daemon_does_not_open_the_store_and_with_daemon_does() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     let state = sandbox.path().join("state");
 
     let plain = sandbox.lanectl(&["config", "show"]);
@@ -202,7 +199,7 @@ fn config_show_without_daemon_does_not_open_the_store_and_with_daemon_does() {
 
 #[test]
 fn the_variables_the_daemon_had_are_part_of_what_it_shows() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     let mut command = sandbox.command(&["daemon"]);
     command.env("LANECTL_DEFAULTS_PRIORITY", "7");
     let daemon = sandbox.spawn(command);
@@ -242,7 +239,7 @@ fn the_variables_the_daemon_had_are_part_of_what_it_shows() {
 
 #[test]
 fn a_state_directory_and_a_store_that_a_command_makes_are_private() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     let state = sandbox.path().join("state");
 
     let ran = sandbox.lanectl(&["status"]);
@@ -254,7 +251,7 @@ fn a_state_directory_and_a_store_that_a_command_makes_are_private() {
 
 #[test]
 fn a_daemon_makes_a_loose_place_private_and_a_status_leaves_it_as_it_is() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     let state = sandbox.path().join("state");
     fs::create_dir(&state).unwrap();
     fs::set_permissions(&state, fs::Permissions::from_mode(0o755)).unwrap();
@@ -289,7 +286,7 @@ fn copy_program(to: &Path) {
 
 #[test]
 fn a_program_that_was_replaced_or_removed_after_the_daemon_started_says_so() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     let program = sandbox.path().join("bin").join("lanectl");
     copy_program(&program);
     let daemon = sandbox.spawn(sandbox.command_of(&program, &["daemon"]));

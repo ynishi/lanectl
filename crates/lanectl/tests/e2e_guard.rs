@@ -18,20 +18,17 @@
     reason = "a failing assertion is how a test reports"
 )]
 
-#[allow(
-    dead_code,
-    reason = "each test crate uses a different part of the shared sandbox"
-)]
-mod common;
-
 use std::fs;
 use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
 use std::time::Duration;
 
-use common::marker::marker;
-use common::{Sandbox, wait_until};
+use lanectl_test_support::marker::marker;
+use lanectl_test_support::{Sandbox, wait_until};
 use serde_json::Value;
+
+/// The lanectl program these tests run.
+const LANECTL: &str = env!("CARGO_BIN_EXE_lanectl");
 
 /// The settings of these tests: the short intervals of every sandbox, a guard
 /// that looks every 0.2 s and flags after 0.5 s, and a recipe whose heavy
@@ -94,7 +91,7 @@ impl Drop for Stray {
 /// A sandbox whose settings name `marker` as the heavy `sleep` and set the
 /// guard's `mode`.
 fn sandbox(marker: &str, mode: &str) -> Sandbox {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new(LANECTL);
     let config = CONFIG.replace("@MARKER@", marker).replace("@MODE@", mode);
     fs::write(sandbox.path().join("config.toml"), config).unwrap();
     sandbox
