@@ -1,13 +1,14 @@
 //! The JSON of the guard's part of `status`.
 
 use lanectl::app::{GuardStatus, LoadStatus};
-use lanectl::domain::guard::{Place, Sighting, SightingState, Stopping};
+use lanectl::domain::guard::{Place, Sighting, Stopping};
 use serde::Serialize;
 
 /// How far the asking of a build to stop has got.
 #[derive(Debug, Serialize)]
 struct StoppingDto {
-    /// `pending` while it is to be asked, `asked` once the request is recorded.
+    /// `pending` while it is to be asked, `asked` once the request is
+    /// recorded, `refused` for a build that may not be asked.
     state: &'static str,
     /// How it is, was, or was to be asked: `graceful` or `forced`.
     kind: &'static str,
@@ -99,15 +100,7 @@ pub(super) struct SightingDto {
 
 impl From<&Sighting> for SightingDto {
     fn from(sighting: &Sighting) -> Self {
-        let (flagged_at, ended_at, end) = match sighting.state() {
-            SightingState::Suspected { .. }
-            | SightingState::StopPending { .. }
-            | SightingState::Terminating { .. }
-            | SightingState::Killing { .. }
-            | SightingState::Refused { .. } => (None, None, None),
-            SightingState::Flagged { at, .. } => (Some(at.as_micros()), None, None),
-            SightingState::Ended { at, end } => (None, Some(at.as_micros()), Some(end.name())),
-        };
+        let finish = sighting.finish();
         Self {
             place: sighting.place().into(),
             pid: sighting.process().pid(),
@@ -118,10 +111,10 @@ impl From<&Sighting> for SightingDto {
             origin: sighting.origin().root().map(|_| sighting.origin().name()),
             root_pid: sighting.origin().root().map(|root| root.pid()),
             outside_since_micros: sighting.began_at().as_micros(),
-            flagged_at_micros: flagged_at,
+            flagged_at_micros: sighting.flagged_at().map(|at| at.as_micros()),
             stopping: StoppingDto::of(sighting),
-            ended_at_micros: ended_at,
-            end,
+            ended_at_micros: finish.map(|finish| finish.at.as_micros()),
+            end: finish.map(|finish| finish.end.name()),
         }
     }
 }

@@ -1,0 +1,34 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796248898118,
+  "expires": null,
+  "frame": [
+    {
+      "address": "58e20f7d4d22c5801a39a5aa3a6ff5e1e706f5fc",
+      "hash": "sha256:69bb7d51e50b0bb45359a64b5ab7446744bc7f7f486ec39924a3d9faa9787e75",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "30"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a238c7-09ee-757d-aecd-c629e5a56d80"
+    }
+  ],
+  "id": "01a238c7-0b4f-75c7-bf59-e1ec3ca74daf",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner approves the documents behind deciding the kinds of a sighting state once on 2026-12-03: the design passed an independent review, the change is implemented, clippy and the hermetic tests pass, a code review and the structural rules were applied with no finding left.",
+  "revision": "08dfa0a0a1254b05f403b673b445440cdb25cb63",
+  "seen": "sha256:71a0a990246dc605d02df6ecbe97c127d8753b30424d2a06866c3be2ff4c37f5",
+  "seen_address": "4e4fdc6ab2fff1aa0ce53b686f7c3ab01cf761a1",
+  "subject": "01a238c7-09ee-757d-aecd-c62a067bcdf2",
+  "v": 1,
+  "verb": "approve"
+}

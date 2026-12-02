@@ -486,6 +486,174 @@ fn a_row_that_holds_a_name_the_domain_does_not_have_is_a_typed_row_error() {
     }
 }
 
+#[test]
+fn a_row_that_does_not_map_to_a_sighting_names_the_error_and_the_column() {
+    // The layer is the parser alone, with no SQL: it checks which error a row
+    // is reported as and which column the report names.
+    /// What a row is reported as.
+    #[derive(Debug)]
+    enum Want {
+        /// A column that the state owns is NULL, or one it does not own is set.
+        Shape(&'static str, &'static str),
+        /// A column holds a name no value has.
+        Tag(&'static str),
+        /// A column holds a number out of range.
+        Range(&'static str),
+        /// A column holds a document of the wrong shape.
+        Json(&'static str),
+    }
+    /// A row that is made from `state` and then spoilt by `spoil`.
+    struct Broken {
+        what: &'static str,
+        state: SightingState,
+        spoil: fn(&mut SightingRow),
+        want: Want,
+    }
+    let flagged = SightingState::Flagged {
+        at: at(115),
+        under: ActiveMode::Shadow,
+    };
+    let broken = [
+        Broken {
+            what: "refused, with no time and no kind of stop",
+            state: SightingState::Refused {
+                kind: StopKind::Forced,
+                at: at(130),
+            },
+            spoil: |row| {
+                row.at = None;
+                row.stop_kind = None;
+            },
+            want: Want::Shape("at", "refused"),
+        },
+        Broken {
+            what: "flagged, with no mode and a kind of stop",
+            state: flagged,
+            spoil: |row| {
+                row.flagged_under = None;
+                row.stop_kind = Some("graceful".to_owned());
+            },
+            want: Want::Shape("flagged_under", "flagged"),
+        },
+        Broken {
+            what: "killing, with no word of whether a round has seen it",
+            state: killing(120, false),
+            spoil: |row| row.seen_since_kill = None,
+            want: Want::Shape("seen_since_kill", "killing"),
+        },
+        Broken {
+            what: "killing, with a number that is not 0 or 1",
+            state: killing(120, false),
+            spoil: |row| row.seen_since_kill = Some(2),
+            want: Want::Range("seen_since_kill"),
+        },
+        Broken {
+            what: "ended, with a reason that is not one",
+            state: SightingState::Ended {
+                at: at(130),
+                end: SightingEnd::GuardOff,
+            },
+            spoil: |row| row.end_reason = Some("stopped".to_owned()),
+            want: Want::Tag("end_reason"),
+        },
+        Broken {
+            what: "a state that the domain does not have",
+            state: SightingState::Suspected { since: at(100) },
+            spoil: |row| row.state = "dead".to_owned(),
+            want: Want::Tag("state"),
+        },
+        Broken {
+            what: "flagged, with a kind of stop that it does not own",
+            state: flagged,
+            spoil: |row| row.stop_kind = Some("graceful".to_owned()),
+            want: Want::Shape("stop_kind", "flagged"),
+        },
+        Broken {
+            what: "suspected, with a reason that it does not own",
+            state: SightingState::Suspected { since: at(100) },
+            spoil: |row| row.end_reason = Some("guard_off".to_owned()),
+            want: Want::Shape("end_reason", "suspected"),
+        },
+        // The rows below hold two errors. The values of the state and the
+        // columns of the subject are read before the shape of the state, so an
+        // error of a value or of the subject is the one reported.
+        Broken {
+            what: "terminating, with a number that is not 0 or 1 in a column it does not own",
+            state: SightingState::Terminating { asked_at: at(120) },
+            spoil: |row| row.seen_since_kill = Some(2),
+            want: Want::Range("seen_since_kill"),
+        },
+        Broken {
+            what: "suspected, with a mode that is not one in a column it does not own",
+            state: SightingState::Suspected { since: at(100) },
+            spoil: |row| row.flagged_under = Some("Enforce".to_owned()),
+            want: Want::Tag("flagged_under"),
+        },
+        Broken {
+            what: "ended, with no time and a reason that is not one",
+            state: SightingState::Ended {
+                at: at(130),
+                end: SightingEnd::GuardOff,
+            },
+            spoil: |row| {
+                row.at = None;
+                row.end_reason = Some("stopped".to_owned());
+            },
+            want: Want::Tag("end_reason"),
+        },
+        Broken {
+            what: "flagged, with a mode that is not one and a kind of stop it does not own",
+            state: flagged,
+            spoil: |row| {
+                row.flagged_under = Some("bogus".to_owned());
+                row.stop_kind = Some("graceful".to_owned());
+            },
+            want: Want::Tag("flagged_under"),
+        },
+        Broken {
+            what: "flagged, with no time and a place that is not one",
+            state: flagged,
+            spoil: |row| {
+                row.at = None;
+                row.place = "bogus".to_owned();
+            },
+            want: Want::Tag("place"),
+        },
+        Broken {
+            what: "flagged, with no mode and arguments that are not JSON",
+            state: flagged,
+            spoil: |row| {
+                row.flagged_under = None;
+                row.args = "not json".to_owned();
+            },
+            want: Want::Json("args"),
+        },
+    ];
+    for Broken {
+        what,
+        state,
+        spoil,
+        want,
+    } in broken
+    {
+        let mut row = SightingRow::from_sighting(&sighting(10, 100, state)).unwrap();
+        spoil(&mut row);
+        let error = row
+            .into_sighting()
+            .expect_err(&format!("{what}: the row was read"));
+        let fits = match (&error, &want) {
+            (RowError::Shape { column, state }, Want::Shape(want_column, want_state)) => {
+                (*column, state.as_str()) == (*want_column, *want_state)
+            }
+            (RowError::Tag { column, .. }, Want::Tag(want_column))
+            | (RowError::Range { column }, Want::Range(want_column))
+            | (RowError::Json { column, .. }, Want::Json(want_column)) => column == want_column,
+            _ => false,
+        };
+        assert!(fits, "{what}: wanted {want:?}, got {error:?}");
+    }
+}
+
 /// Makes a database as the third migration left it, and writes the rows of the
 /// guard in the mode `shadow` as they were written then (no mode column, no
 /// kind of stop).
@@ -573,10 +741,7 @@ async fn a_database_the_shadow_step_wrote_loads_and_its_flagged_rows_were_flagge
     let recent = handle.read(|tx| tx.recent_sightings(10)).await.unwrap();
     let ends: Vec<SightingEnd> = recent
         .iter()
-        .filter_map(|s| match s.state() {
-            SightingState::Ended { end, .. } => Some(end),
-            _ => None,
-        })
+        .filter_map(|s| s.finish().map(|finish| finish.end))
         .collect();
     for end in [
         SightingEnd::CoveredLater,

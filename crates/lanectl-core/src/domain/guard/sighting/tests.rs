@@ -1005,6 +1005,7 @@ fn a_state_tells_its_name_standing_and_how_far_the_asking_has_got() {
         (
             suspected(100),
             "suspected",
+            SightingStateKind::Suspected,
             Standing::Suspected,
             None,
             false,
@@ -1012,6 +1013,7 @@ fn a_state_tells_its_name_standing_and_how_far_the_asking_has_got() {
         (
             flagged(115, ActiveMode::Shadow),
             "flagged",
+            SightingStateKind::Flagged,
             Standing::Stray,
             None,
             false,
@@ -1019,6 +1021,7 @@ fn a_state_tells_its_name_standing_and_how_far_the_asking_has_got() {
         (
             pending(StopKind::Forced),
             "stop_pending",
+            SightingStateKind::StopPending,
             Standing::Stopping,
             Some(Stopping::Pending(StopKind::Forced)),
             false,
@@ -1026,6 +1029,7 @@ fn a_state_tells_its_name_standing_and_how_far_the_asking_has_got() {
         (
             terminating(120),
             "terminating",
+            SightingStateKind::Terminating,
             Standing::Stopping,
             Some(Stopping::Asked {
                 kind: StopKind::Graceful,
@@ -1036,6 +1040,7 @@ fn a_state_tells_its_name_standing_and_how_far_the_asking_has_got() {
         (
             killing(120, false),
             "killing",
+            SightingStateKind::Killing,
             Standing::Stopping,
             Some(Stopping::Asked {
                 kind: StopKind::Forced,
@@ -1046,6 +1051,7 @@ fn a_state_tells_its_name_standing_and_how_far_the_asking_has_got() {
         (
             killing(120, true),
             "killing",
+            SightingStateKind::Killing,
             Standing::Stopping,
             Some(Stopping::Asked {
                 kind: StopKind::Forced,
@@ -1056,6 +1062,7 @@ fn a_state_tells_its_name_standing_and_how_far_the_asking_has_got() {
         (
             refused(StopKind::Graceful, 121),
             "refused",
+            SightingStateKind::Refused,
             Standing::Refused,
             Some(Stopping::Refused {
                 kind: StopKind::Graceful,
@@ -1066,15 +1073,21 @@ fn a_state_tells_its_name_standing_and_how_far_the_asking_has_got() {
         (
             ended(SightingEnd::GuardOff, 130),
             "ended",
+            SightingStateKind::Ended,
             Standing::Cleared,
             None,
             false,
         ),
     ];
     let mut names = Vec::new();
-    for (state, name, standing, stopping, not_stopping) in all {
+    for (state, name, kind, standing, stopping, not_stopping) in all {
         let sighting = sighting(BEGAN, state);
         assert_eq!(state.name(), name);
+        assert_eq!(state.kind(), kind, "{name}");
+        assert_eq!(kind.name(), name);
+        assert_eq!(SightingStateKind::from_name(name), Some(kind));
+        assert_eq!(kind.standing(), standing, "{name}");
+        assert_eq!(state.standing(), standing, "{name}");
         assert_eq!(sighting.standing(), standing, "{name}");
         assert_eq!(sighting.stopping(), stopping, "{name}");
         assert_eq!(sighting.not_stopping(), not_stopping, "{name}");
@@ -1139,4 +1152,205 @@ fn a_suspected_sighting_began_when_it_was_first_suspected() {
     let sighting =
         Sighting::from_parts(subject(), at(7), SightingState::Suspected { since: at(9) });
     assert_eq!(sighting.began_at(), at(9));
+}
+
+/// One state of each kind, in the order of [`SightingStateKind::ALL`].
+fn each_state() -> [SightingState; 7] {
+    [
+        suspected(BEGAN),
+        flagged(115, ActiveMode::Enforce),
+        pending(StopKind::Forced),
+        terminating(120),
+        killing(120, true),
+        refused(StopKind::Graceful, 121),
+        ended(
+            SightingEnd::Stopped {
+                by: StopKind::Forced,
+            },
+            130,
+        ),
+    ]
+}
+
+#[test]
+fn each_state_of_the_table_is_of_the_kind_in_its_place() {
+    let kinds: Vec<SightingStateKind> = each_state().into_iter().map(SightingState::kind).collect();
+    assert_eq!(kinds, SightingStateKind::ALL);
+}
+
+#[test]
+fn a_sighting_of_every_state_is_made_again_from_its_kind_and_its_parts() {
+    for state in each_state() {
+        let s = sighting(BEGAN, state);
+        assert_eq!(
+            Sighting::from_stored(
+                s.subject().clone(),
+                s.began_at(),
+                s.state().kind(),
+                s.state_parts()
+            ),
+            Ok(s),
+            "{}",
+            state.name()
+        );
+    }
+}
+
+#[test]
+fn a_suspected_sighting_that_a_step_made_below_a_stray_is_made_again_from_its_parts() {
+    let below = Subject {
+        origin: Origin::Below {
+            root: pid(40, 10),
+            since: at(90),
+        },
+        ..subject()
+    };
+    let made = Sighting::step(None, &below, stray(), at(120), &policy(GuardMode::Shadow));
+    let s = made
+        .next
+        .expect("a stray that is not followed is suspected");
+    assert_eq!(
+        s.began_at(),
+        at(90),
+        "it counts from when its root was first suspected"
+    );
+    assert_eq!(s.state(), suspected(90));
+    assert_eq!(s.state_parts(), none());
+    assert_eq!(
+        Sighting::from_stored(
+            s.subject().clone(),
+            s.began_at(),
+            s.state().kind(),
+            s.state_parts()
+        ),
+        Ok(s)
+    );
+}
+
+/// The parts of a state that holds none.
+fn none() -> StateParts {
+    StateParts {
+        at: None,
+        end: None,
+        under: None,
+        stop: None,
+        seen_since: None,
+    }
+}
+
+/// `parts` with `part` taken away if it is there, and put there if it is not.
+fn flipped(parts: StateParts, part: StatePart) -> StateParts {
+    let mut parts = parts;
+    match part {
+        StatePart::At => parts.at = parts.at.map_or(Some(at(1)), |_| None),
+        StatePart::End => parts.end = parts.end.map_or(Some(SightingEnd::GuardOff), |_| None),
+        StatePart::Under => {
+            parts.under = parts.under.map_or(Some(ActiveMode::Shadow), |_| None);
+        }
+        StatePart::Stop => parts.stop = parts.stop.map_or(Some(StopKind::Graceful), |_| None),
+        StatePart::SeenSince => parts.seen_since = parts.seen_since.map_or(Some(false), |_| None),
+    }
+    parts
+}
+
+#[test]
+fn a_part_that_does_not_fit_the_kind_is_named() {
+    let from = |kind, parts| Sighting::from_stored(subject(), at(BEGAN), kind, parts);
+    // Each part of each kind, missing if the kind has it and there if it has
+    // not, is the one named.
+    for state in each_state() {
+        let kind = state.kind();
+        let parts = sighting(BEGAN, state).state_parts();
+        for part in [
+            StatePart::At,
+            StatePart::End,
+            StatePart::Under,
+            StatePart::Stop,
+            StatePart::SeenSince,
+        ] {
+            assert_eq!(
+                from(kind, flipped(parts, part)),
+                Err(MisfitPart(part)),
+                "{} with {part:?} flipped",
+                state.name()
+            );
+        }
+    }
+    // With two parts wrong the first in the order of the fields is named.
+    let both = |kind, parts: StateParts, first| {
+        assert_eq!(from(kind, parts), Err(MisfitPart(first)), "{kind:?}");
+    };
+    both(SightingStateKind::Refused, none(), StatePart::At);
+    both(
+        SightingStateKind::Ended,
+        StateParts {
+            at: Some(at(1)),
+            ..none()
+        },
+        StatePart::End,
+    );
+    both(
+        SightingStateKind::Flagged,
+        StateParts {
+            at: Some(at(1)),
+            stop: Some(StopKind::Graceful),
+            ..none()
+        },
+        StatePart::Under,
+    );
+    both(
+        SightingStateKind::Suspected,
+        StateParts {
+            stop: Some(StopKind::Graceful),
+            seen_since: Some(true),
+            ..none()
+        },
+        StatePart::Stop,
+    );
+    // A kind with no part takes a sighting that began when it was suspected.
+    assert_eq!(
+        from(SightingStateKind::Suspected, none()),
+        Ok(sighting(BEGAN, suspected(BEGAN)))
+    );
+}
+
+#[test]
+fn a_state_tells_whether_and_when_it_ended_and_when_it_was_flagged() {
+    let stopped = SightingEnd::Stopped {
+        by: StopKind::Forced,
+    };
+    let all = [
+        (suspected(BEGAN), None, None),
+        (flagged(115, ActiveMode::Enforce), None, Some(at(115))),
+        (pending(StopKind::Forced), None, None),
+        (terminating(120), None, None),
+        (killing(120, true), None, None),
+        (refused(StopKind::Graceful, 121), None, None),
+        (
+            ended(stopped, 130),
+            Some(Finish {
+                at: at(130),
+                end: stopped,
+            }),
+            None,
+        ),
+    ];
+    assert_eq!(all.len(), SightingStateKind::ALL.len());
+    for (state, finish, flagged_at) in all {
+        let name = state.name();
+        let sighting = sighting(BEGAN, state);
+        assert_eq!(state.finish(), finish, "{name}");
+        assert_eq!(sighting.finish(), finish, "{name}");
+        assert_eq!(sighting.flagged_at(), flagged_at, "{name}");
+        assert_eq!(
+            sighting.finish().is_some(),
+            sighting.standing() == Standing::Cleared,
+            "{name}"
+        );
+        assert_eq!(
+            sighting.flagged_at().is_some(),
+            sighting.standing() == Standing::Stray,
+            "{name}"
+        );
+    }
 }

@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "b527e063774a3484256f1d98c776a83a4bea85f9",
+      "hash": "sha256:34ccf32c1b9304e71e420e07679583c16a68ae37428920e0141dbe5079437787",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/guard/judge.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "aa1fc55b0435984d051b40e725ce433ec8a2abd4",
+      "hash": "sha256:5cf2f4adedaff2008353c144fa35a6db5397f4909778fdb3912fb02fc06f0399",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/process_listing.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "e5f6272271ebdccdd79f4ab59797d2dd15fcc7ed",
+      "hash": "sha256:34dbf2afc357af40b10127cd2b8349fbfa515776f98de872bc6f46559985f738",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_guard.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "22d91d105dcdbeec641d0943d8bc59f756a956a9",
+      "hash": "sha256:3c93bd7df09db0f63eb4cc17e11d227ac1787e92c8d2095eb78e0ac7581d0f98",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_guard.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796248898497,
+  "expires": null,
+  "frame": [
+    {
+      "address": "3ebed4809d02947caf1ec5bcb80747f9904664f4",
+      "hash": "sha256:ba8c3cf7b1fe54189913bb8f5a0e79ec7751a80c966feb9b195b0b8036c5923c",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "7"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a2203f-20ff-7225-8574-e30df22c0d26"
+    }
+  ],
+  "id": "01a238c7-0c4b-757c-a2e1-05fa3a131342",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved again on 2026-12-03 after the diff was read: the test asks the sighting for its end with finish() instead of matching on Ended (DEC-31). What it asserts is unchanged.",
+  "revision": "08dfa0a0a1254b05f403b673b445440cdb25cb63",
+  "seen": "sha256:977b91a0acdb0ba41a4b2c21a1633383510bebe46ebd2753dbb864f229b77f81",
+  "seen_address": "6978dca05f992d4d9b500290c98340997bde0c75",
+  "subject": "01a2203f-20ff-7225-8574-e312a75aeee5",
+  "v": 1,
+  "verb": "approve"
+}

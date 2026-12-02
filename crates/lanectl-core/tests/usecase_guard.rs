@@ -642,10 +642,7 @@ async fn a_round_keeps_the_newest_ended_sightings_and_forgets_the_older_ones() {
     assert_eq!(ended.len(), kept);
     let oldest_kept = ended
         .iter()
-        .filter_map(|s| match s.state() {
-            SightingState::Ended { at, .. } => Some(at),
-            _ => None,
-        })
+        .filter_map(|s| s.finish().map(|finish| finish.at))
         .min();
     assert_eq!(
         oldest_kept,

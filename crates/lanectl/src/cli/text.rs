@@ -71,8 +71,7 @@ use lanectl::domain::cleanup::{
     SweepRun, SweepSkip, ToolBy, ToolEnd, ToolResult, ToolRun,
 };
 use lanectl::domain::guard::{
-    NoPlace, Origin, Place, ProcessPattern, Sighting, SightingEnd, SightingState, Stopping, Unsure,
-    Whereabouts,
+    NoPlace, Origin, Place, ProcessPattern, Sighting, SightingEnd, Stopping, Unsure, Whereabouts,
 };
 use lanectl::domain::health::{
     Bytes, Doing, GaugeView, Level, Limit, ProbeView, ReactionTerms, ReactionWhat, Schedule,
@@ -782,17 +781,13 @@ fn sighting_end_text(end: SightingEnd) -> String {
 }
 
 fn cleared_text(sighting: &Sighting) -> String {
-    let ended = match sighting.state() {
-        SightingState::Ended { at, end } => {
-            format!(", cleared {} ({})", utc(at), sighting_end_text(end))
-        }
-        SightingState::Suspected { .. }
-        | SightingState::Flagged { .. }
-        | SightingState::StopPending { .. }
-        | SightingState::Terminating { .. }
-        | SightingState::Killing { .. }
-        | SightingState::Refused { .. } => String::new(),
-    };
+    let ended = sighting.finish().map_or_else(String::new, |finish| {
+        format!(
+            ", cleared {} ({})",
+            utc(finish.at),
+            sighting_end_text(finish.end)
+        )
+    });
     format!("{}{ended}", sighting_text(sighting))
 }
 

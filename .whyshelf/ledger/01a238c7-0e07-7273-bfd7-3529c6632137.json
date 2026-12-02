@@ -1,0 +1,108 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "5d333a071f1b6ccc5e8c21aa0ed3881d3f23b090",
+      "hash": "sha256:a65a14de5e6e023dab6c64e31e0bdab7fb9bb2c55cbba2ebf795474e98fe9ad5",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/cleanup/sweep.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "6b9199621d697ad842198be501857e79a2426b4f",
+      "hash": "sha256:b7a3376620290f51014cda62f49236191b35ebacdd5594c0a6aa1970a6593c6a",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/guard/anywhere.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "3fc9241a71a3ae5252a91521e4e208644c1eb811",
+      "hash": "sha256:6a6dd80c80d5b1d5aabcb3f5c336af4e03f8b1a7b806019655dd02a4b047c134",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/guard/classify.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "33b40a094375cf0e646e3a97bcdc96800b3f15c7",
+      "hash": "sha256:7a1f63f240b098f58f5d2e3a1eed3c5468b1a0bab90f0266e2f45dbc4ec1e552",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/guard/seen.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "0ebf05990db1d7e649a262e280fe4b57b1e936e8",
+      "hash": "sha256:882d486a7a22fa4c4fbd60f3a696a2cc8ee375f70a5b3f430b112f6cfecfe02d",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/infra/store_sqlite/sweep_tests.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "6d2bbf2fa069aac23044114b23a5516b635a0897",
+      "hash": "sha256:045ab006fcefbe7a6d16665b80d96de3ade9ec6cc2ff10ae7d41e8c815b39ed4",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_clean_sweeps.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "d36a197cd145ad07dbb377a2b2d0c0bd19173a7f",
+      "hash": "sha256:de707830ec41473a3cf3e0962f761acbb9abcb366cd9aec4edc337c13fd54ce6",
+      "link": "tests",
+      "name": "crates/lanectl/src/cli/dto/clean.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "0dc533b91e88e78f81e3e100192cc1a8998e71b4",
+      "hash": "sha256:62ad7f7b30ba65b20fab2ee64fbf70bf79611bcf9531699a2ebc64d943985b67",
+      "link": "tests",
+      "name": "crates/lanectl/src/cli/text.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "4c35fbfc6e3035021bdba44d22672977bc7a6b2d",
+      "hash": "sha256:76a7e0e7e731171bc983214fcffa9e4e39140ad00ce39478dd561a1462e85ce7",
+      "link": "tests",
+      "name": "crates/lanectl/src/cli/text/history.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796248898929,
+  "expires": null,
+  "frame": [
+    {
+      "address": "a34e2f568e6421ac2429c5f24567f2a44312bc1d",
+      "hash": "sha256:6b7a4312f29bd858bcb9b6acad6c00a894be0a13e2012ec1ec5cef62416df719",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "24"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a22bc4-20d1-7566-988b-389db3805e06"
+    }
+  ],
+  "id": "01a238c7-0e07-7273-bfd7-3529c6632137",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved again on 2026-12-03 after the diff was read: the line of a cleared sighting is made from Sighting::finish() instead of a match on the seven states (DEC-31); the text it prints is the same.",
+  "revision": "08dfa0a0a1254b05f403b673b445440cdb25cb63",
+  "seen": "sha256:fee1c957268acca09e12ab9341481b2f161c2329104d48e9c1f95eddf352129a",
+  "seen_address": "ad6ad46247f4eb10306a896249b64179f0b4792e",
+  "subject": "01a22bc4-20d1-7566-988b-389e6f9ce4fe",
+  "v": 1,
+  "verb": "approve"
+}

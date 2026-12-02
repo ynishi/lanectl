@@ -2,7 +2,7 @@
 //!
 //! ```text
 //!   write: Sighting ──SightingRow::from_sighting──> SightingRow ──params──> INSERT OR REPLACE
-//!   read:  SELECT ──SightingRow::from_row──> SightingRow ──into_sighting──> Sighting::from_parts
+//!   read:  SELECT ──SightingRow::from_row──> SightingRow ──into_sighting──> Sighting::from_stored
 //!
 //!   state          at            end_reason   flagged_under   stop_kind        seen_since_kill
 //!   suspected      NULL          NULL         NULL            NULL             NULL            its time is `began_at`
@@ -14,6 +14,10 @@
 //!   ended          ended at      the reason   NULL            NULL             NULL
 //! ```
 //!
+//! The table explains the columns; it is not the source of which parts a kind
+//! of state has. That is [`Sighting::state_parts`] and [`Sighting::from_stored`],
+//! and this module only spells each part as a column.
+//!
 //! # Invariants
 //!
 //! - The key is `(pid, started_at, began_at)`. A process that was a stray,
@@ -21,16 +25,29 @@
 //!   sighting is another row and the first stays as the record of what was
 //!   cleared.
 //! - A column that the state does not own is NULL, and one it owns is not: a
-//!   row that breaks this is [`RowError::Shape`], never read as a guess.
+//!   row that breaks this is [`RowError::Shape`], never read as a guess. A row
+//!   is read in this order: the name of the state, the values of the state's
+//!   columns, the subject (the place, the origin, the recipe and the
+//!   arguments), and last the shape of the state, which
+//!   [`Sighting::from_stored`] checks. A row with one fault is reported the
+//!   same whatever the order. A row with several is reported by the first of
+//!   them in that order, so a value no reader has (a column that holds one is
+//!   read whether or not the state owns it) or a fault of the subject is
+//!   reported before the shape of the state.
 //! - The names of the states, of the modes, of the kinds of stop and of the
-//!   reasons are the domain's ([`SightingState::name`], [`ActiveMode::name`],
+//!   reasons are the domain's ([`SightingStateKind`], [`ActiveMode::name`],
 //!   [`StopKind::name`], [`SightingEnd::name`]); no name is typed here, and
 //!   none in the schema: the table has no `CHECK` on a name, so this parser is
 //!   the one check of them, and a row that holds a name the domain does not
 //!   have is [`RowError::Tag`]. Every condition on `state` is built from the
 //!   domain's names by [`live_condition`], [`finding_condition`] and
-//!   [`standing_condition`], which ask the domain ([`Standing`]) which states
-//!   they stand for, so no query types a name.
+//!   [`standing_condition`], which ask the domain ([`Standing`]) which kinds of
+//!   state they stand for, so no query types a name.
+//! - In this module the name of a column that a part of a state is spelt as is
+//!   written once, in `part_column_name!`, which the list of columns and the
+//!   name a fault of a part is reported under are both made from. The order
+//!   of the cleared sightings in `tx.rs` (`NEWEST_CLEARED_FIRST`) still spells
+//!   `at` itself.
 //! - A flagged row records the mode it was flagged under, which is `shadow` or
 //!   `enforce`. A row that migration `0003` wrote, before the column was,
 //!   was flagged under `shadow`, the only mode there was, and migration
@@ -58,52 +75,69 @@ use rusqlite::Row;
 
 use super::codes::{RowError, from_json, name, time, timestamp, to_json};
 use crate::domain::guard::{
-    ActiveMode, CommandSummary, MisfitColumn, Origin, OriginKind, Place, PlaceKind, Sighting,
-    SightingEnd, SightingState, Standing, StopKind, Subject,
+    ActiveMode, CommandSummary, MisfitColumn, MisfitPart, Origin, OriginKind, Place, PlaceKind,
+    Sighting, SightingEnd, SightingStateKind, Standing, StatePart, StateParts, StopKind, Subject,
 };
 use crate::domain::ids::{RecipeName, WorkspaceKey};
 use crate::domain::owner::ProcessIdentity;
 
-/// The columns of `sightings` that [`SightingRow`] holds, in order.
-pub(super) const COLUMNS: &str = "pid, started_at, began_at, state, at, end_reason, \
-     flagged_under, stop_kind, seen_since_kill, recipe, program, args, cwd, workspace, place, \
-     origin, root_pid, root_started_at, root_since";
-
-/// One state of each kind, to ask the domain what each tag stands for and to
-/// build a state of the kind a row names.
-fn each_state() -> [SightingState; 7] {
-    let now = timestamp(0);
-    [
-        SightingState::Suspected { since: now },
-        SightingState::Flagged {
-            at: now,
-            under: ActiveMode::Shadow,
-        },
-        SightingState::StopPending {
-            kind: StopKind::Graceful,
-        },
-        SightingState::Terminating { asked_at: now },
-        SightingState::Killing {
-            asked_at: now,
-            seen_since: false,
-        },
-        SightingState::Refused {
-            kind: StopKind::Graceful,
-            at: now,
-        },
-        SightingState::Ended {
-            at: now,
-            end: SightingEnd::GuardOff,
-        },
-    ]
+/// The name of the column that a part of a state is spelt as: the one place
+/// that spells it. [`COLUMNS`] and [`part_column`] are both made from it, so
+/// the list of columns and the column a fault of a part is reported under
+/// cannot differ. A macro, and above [`COLUMNS`], because `concat!` needs a
+/// literal and a macro is only seen below its definition.
+macro_rules! part_column_name {
+    (At) => {
+        "at"
+    };
+    (End) => {
+        "end_reason"
+    };
+    (Under) => {
+        "flagged_under"
+    };
+    (Stop) => {
+        "stop_kind"
+    };
+    (SeenSince) => {
+        "seen_since_kill"
+    };
 }
 
-/// `state IN (..)` over the names of the states whose standing `keep` accepts.
+/// The columns of `sightings` that [`SightingRow`] holds, in order.
+pub(super) const COLUMNS: &str = concat!(
+    "pid, started_at, began_at, state, ",
+    part_column_name!(At),
+    ", ",
+    part_column_name!(End),
+    ", ",
+    part_column_name!(Under),
+    ", ",
+    part_column_name!(Stop),
+    ", ",
+    part_column_name!(SeenSince),
+    ", recipe, program, args, cwd, workspace, place, origin, root_pid, root_started_at, \
+     root_since"
+);
+
+/// The column a part of a state is spelt as.
+fn part_column(part: StatePart) -> &'static str {
+    match part {
+        StatePart::At => part_column_name!(At),
+        StatePart::End => part_column_name!(End),
+        StatePart::Under => part_column_name!(Under),
+        StatePart::Stop => part_column_name!(Stop),
+        StatePart::SeenSince => part_column_name!(SeenSince),
+    }
+}
+
+/// `state IN (..)` over the names of the kinds of state whose standing `keep`
+/// accepts.
 fn state_in(keep: impl Fn(Standing) -> bool) -> String {
-    let tags: Vec<String> = each_state()
+    let tags: Vec<String> = SightingStateKind::ALL
         .into_iter()
-        .filter(|state| keep(state.standing()))
-        .map(|state| format!("'{}'", state.name()))
+        .filter(|kind| keep(kind.standing()))
+        .map(|kind| format!("'{}'", kind.name()))
         .collect();
     format!("state IN ({})", tags.join(", "))
 }
@@ -127,7 +161,10 @@ pub(super) fn standing_condition(standing: Standing) -> String {
 /// Every tag the row writer can produce.
 #[cfg(test)]
 pub(super) fn written_tags() -> Vec<&'static str> {
-    each_state().into_iter().map(SightingState::name).collect()
+    SightingStateKind::ALL
+        .into_iter()
+        .map(SightingStateKind::name)
+        .collect()
 }
 
 /// One row of `sightings`, as the columns hold it.
@@ -165,54 +202,18 @@ fn unknown(column: &'static str, text: &str) -> RowError {
 impl SightingRow {
     /// The row a sighting is stored as.
     pub(super) fn from_sighting(sighting: &Sighting) -> Result<Self, RowError> {
-        let state = sighting.state();
-        let (at, end_reason, flagged_under, stop_kind, seen_since_kill) = match state {
-            SightingState::Suspected { .. } => (None, None, None, None, None),
-            SightingState::Flagged { at, under } => (
-                Some(time(at)),
-                None,
-                Some(under.name().to_owned()),
-                None,
-                None,
-            ),
-            SightingState::StopPending { kind } => {
-                (None, None, None, Some(kind.name().to_owned()), None)
-            }
-            SightingState::Terminating { asked_at } => {
-                (Some(time(asked_at)), None, None, None, None)
-            }
-            SightingState::Killing {
-                asked_at,
-                seen_since,
-            } => (
-                Some(time(asked_at)),
-                None,
-                None,
-                None,
-                Some(i64::from(seen_since)),
-            ),
-            SightingState::Refused { kind, at } => (
-                Some(time(at)),
-                None,
-                None,
-                Some(kind.name().to_owned()),
-                None,
-            ),
-            SightingState::Ended { at, end } => {
-                (Some(time(at)), Some(end.name()), None, None, None)
-            }
-        };
+        let parts = sighting.state_parts();
         let process = sighting.process();
         Ok(Self {
             pid: i64::from(process.pid()),
             started_at: time(process.started_at()),
             began_at: time(sighting.began_at()),
-            state: state.name().to_owned(),
-            at,
-            end_reason,
-            flagged_under,
-            stop_kind,
-            seen_since_kill,
+            state: sighting.state().name().to_owned(),
+            at: parts.at.map(time),
+            end_reason: parts.end.map(SightingEnd::name),
+            flagged_under: parts.under.map(|under| under.name().to_owned()),
+            stop_kind: parts.stop.map(|kind| kind.name().to_owned()),
+            seen_since_kill: parts.seen_since.map(i64::from),
             recipe: sighting.recipe().as_str().to_owned(),
             program: sighting.command().program.clone(),
             args: to_json(&sighting.command().args, "args")?,
@@ -254,124 +255,72 @@ impl SightingRow {
         })
     }
 
-    /// The columns that hold a value must be those the state of this row owns,
-    /// and each of those must hold one.
-    fn owns(&self, owned: &[&'static str]) -> Result<(), RowError> {
-        let held = [
-            ("at", self.at.is_some()),
-            ("end_reason", self.end_reason.is_some()),
-            ("flagged_under", self.flagged_under.is_some()),
-            ("stop_kind", self.stop_kind.is_some()),
-            ("seen_since_kill", self.seen_since_kill.is_some()),
-        ];
-        for (column, is_set) in held {
-            if is_set != owned.contains(&column) {
-                return Err(self.shape(column));
-            }
-        }
-        Ok(())
-    }
-
-    fn shape(&self, column: &'static str) -> RowError {
-        RowError::Shape {
-            column,
-            state: self.state.clone(),
-        }
-    }
-
-    /// The state this row holds.
-    fn state(&self, began_at: crate::domain::time::Timestamp) -> Result<SightingState, RowError> {
-        let kind = each_state()
-            .into_iter()
-            .find(|state| state.name() == self.state)
+    /// The kind of state this row names and the parts of it that the columns
+    /// hold. Which parts the kind has is not asked here: a column that holds a
+    /// value is read whatever the kind, and an empty one is no part.
+    ///
+    /// # Errors
+    ///
+    /// [`RowError::Tag`] for a state that is no kind, or a column that holds a
+    /// text no value has, and [`RowError::Range`] for a number that is no
+    /// value, the first in the order of the parts.
+    fn state(&self) -> Result<(SightingStateKind, StateParts), RowError> {
+        let kind = SightingStateKind::from_name(&self.state)
             .ok_or_else(|| unknown("state", &self.state))?;
-        match kind {
-            SightingState::Suspected { .. } => {
-                self.owns(&[])?;
-                Ok(SightingState::Suspected { since: began_at })
-            }
-            SightingState::Flagged { .. } => {
-                self.owns(&["at", "flagged_under"])?;
-                let under = self.flagged_under()?;
-                Ok(SightingState::Flagged {
-                    at: self.time()?,
-                    under,
-                })
-            }
-            SightingState::StopPending { .. } => {
-                self.owns(&["stop_kind"])?;
-                Ok(SightingState::StopPending {
-                    kind: self.stop_kind()?,
-                })
-            }
-            SightingState::Terminating { .. } => {
-                self.owns(&["at"])?;
-                Ok(SightingState::Terminating {
-                    asked_at: self.time()?,
-                })
-            }
-            SightingState::Killing { .. } => {
-                self.owns(&["at", "seen_since_kill"])?;
-                let seen_since = match self.seen_since_kill {
-                    Some(0) => false,
-                    Some(1) => true,
-                    _ => {
-                        return Err(RowError::Range {
-                            column: "seen_since_kill",
-                        });
-                    }
-                };
-                Ok(SightingState::Killing {
-                    asked_at: self.time()?,
-                    seen_since,
-                })
-            }
-            SightingState::Refused { .. } => {
-                self.owns(&["at", "stop_kind"])?;
-                Ok(SightingState::Refused {
-                    kind: self.stop_kind()?,
-                    at: self.time()?,
-                })
-            }
-            SightingState::Ended { .. } => {
-                self.owns(&["at", "end_reason"])?;
-                let reason = self
-                    .end_reason
-                    .as_deref()
-                    .ok_or_else(|| self.shape("end_reason"))?;
-                let end = SightingEnd::from_name(reason).ok_or_else(|| RowError::Tag {
-                    column: "end_reason",
-                    value: reason.to_owned(),
-                })?;
-                Ok(SightingState::Ended {
-                    at: self.time()?,
-                    end,
-                })
-            }
-        }
+        let parts = StateParts {
+            at: self.at.map(timestamp),
+            end: self.end()?,
+            under: self.under()?,
+            stop: self.stop()?,
+            seen_since: self.seen_since()?,
+        };
+        Ok((kind, parts))
     }
 
-    /// The time column of a row that owns it.
-    fn time(&self) -> Result<crate::domain::time::Timestamp, RowError> {
-        self.at.map(timestamp).ok_or_else(|| self.shape("at"))
-    }
-
-    /// The mode a flagged row was flagged under.
-    fn flagged_under(&self) -> Result<ActiveMode, RowError> {
-        let text = self
-            .flagged_under
+    /// The reason a row that holds one says the sighting ended for.
+    fn end(&self) -> Result<Option<SightingEnd>, RowError> {
+        self.end_reason
             .as_deref()
-            .ok_or_else(|| self.shape("flagged_under"))?;
-        ActiveMode::from_name(text).ok_or_else(|| unknown("flagged_under", text))
+            .map(|text| {
+                SightingEnd::from_name(text)
+                    .ok_or_else(|| unknown(part_column(StatePart::End), text))
+            })
+            .transpose()
     }
 
-    /// The kind of stop a row that owns the column names.
-    fn stop_kind(&self) -> Result<StopKind, RowError> {
-        let text = self
-            .stop_kind
+    /// The mode a row that holds one was flagged under.
+    fn under(&self) -> Result<Option<ActiveMode>, RowError> {
+        self.flagged_under
             .as_deref()
-            .ok_or_else(|| self.shape("stop_kind"))?;
-        StopKind::from_name(text).ok_or_else(|| unknown("stop_kind", text))
+            .map(|text| {
+                ActiveMode::from_name(text)
+                    .ok_or_else(|| unknown(part_column(StatePart::Under), text))
+            })
+            .transpose()
+    }
+
+    /// The kind of stop a row that holds one names.
+    fn stop(&self) -> Result<Option<StopKind>, RowError> {
+        self.stop_kind
+            .as_deref()
+            .map(|text| {
+                StopKind::from_name(text).ok_or_else(|| unknown(part_column(StatePart::Stop), text))
+            })
+            .transpose()
+    }
+
+    /// Whether a round has seen the process since the request, for a row that
+    /// holds a number: `0` or `1`.
+    fn seen_since(&self) -> Result<Option<bool>, RowError> {
+        self.seen_since_kill
+            .map(|number| match number {
+                0 => Ok(false),
+                1 => Ok(true),
+                _ => Err(RowError::Range {
+                    column: part_column(StatePart::SeenSince),
+                }),
+            })
+            .transpose()
     }
 
     /// The place this row holds. `cwd` and `workspace` belong to `at` alone: a
@@ -419,7 +368,7 @@ impl SightingRow {
     pub(super) fn into_sighting(self) -> Result<Sighting, RowError> {
         let pid = u32::try_from(self.pid).map_err(|_| RowError::Range { column: "pid" })?;
         let began_at = timestamp(self.began_at);
-        let state = self.state(began_at)?;
+        let (kind, parts) = self.state()?;
         let place = self.place()?;
         let origin = self.origin()?;
         let subject = Subject {
@@ -432,6 +381,11 @@ impl SightingRow {
             place,
             origin,
         };
-        Ok(Sighting::from_parts(subject, began_at, state))
+        Sighting::from_stored(subject, began_at, kind, parts).map_err(|MisfitPart(part)| {
+            RowError::Shape {
+                column: part_column(part),
+                state: self.state,
+            }
+        })
     }
 }

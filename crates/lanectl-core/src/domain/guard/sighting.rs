@@ -110,9 +110,19 @@
 //!   live as [`Sighting::switch_off`] does, and starts nothing.
 //! - What a reader needs to know about a sighting is [`Sighting::standing`]:
 //!   followed or not, finding or not, and [`Sighting::stopping`] for how far
-//!   the asking has got. Callers match on those and do not rebuild the
-//!   questions from [`SightingState`]; the stored form keeps its own tag for
-//!   each state ([`SightingState::name`]) and builds its conditions from them.
+//!   the asking has got; whether it is over, when and why, is
+//!   [`Sighting::finish`], and when it was flagged is [`Sighting::flagged_at`].
+//!   Callers match on those and do not rebuild the questions from
+//!   [`SightingState`]; the stored form keeps its own tag for each kind of
+//!   state ([`SightingStateKind::name`]) and builds its conditions from them.
+//!   What a stored form is made of is told by `Sighting::state_parts` alone, and
+//!   a sighting is made from a kind and those parts by `Sighting::from_stored`
+//!   alone: which parts a kind has and which it has not is decided there, and
+//!   the store only spells them as columns.
+//! - A suspected sighting has the same `since` and `began_at`, and only
+//!   [`Sighting::from_parts`] makes it so: every sighting is made through it,
+//!   the stored form of a suspected state holds no time of its own, and its
+//!   `since` is read back from `began_at`.
 //! - A process below a stray is followed by the same table as any other: it has
 //!   one sighting, its subject has the [`Origin::Below`] that names its root,
 //!   and the only thing the origin changes is where a new sighting starts
@@ -654,17 +664,288 @@ impl Stopping {
     }
 }
 
-impl SightingState {
-    /// The standing this state gives a sighting.
+named! {
+    lists(pub)
+    /// Which of the states a [`SightingState`] is, without what it holds. The
+    /// name is the one the state is written under, and the one place the names
+    /// are spelt.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum SightingStateKind {
+        /// [`SightingState::Suspected`].
+        Suspected => "suspected",
+        /// [`SightingState::Flagged`].
+        Flagged => "flagged",
+        /// [`SightingState::StopPending`].
+        StopPending => "stop_pending",
+        /// [`SightingState::Terminating`].
+        Terminating => "terminating",
+        /// [`SightingState::Killing`].
+        Killing => "killing",
+        /// [`SightingState::Refused`].
+        Refused => "refused",
+        /// [`SightingState::Ended`].
+        Ended => "ended",
+    }
+}
+
+impl SightingStateKind {
+    /// The standing a state of this kind gives a sighting: the one place that
+    /// says it, for every state of the kind.
     pub const fn standing(self) -> Standing {
         match self {
-            Self::Suspected { .. } => Standing::Suspected,
-            Self::Flagged { .. } => Standing::Stray,
-            Self::StopPending { .. } | Self::Terminating { .. } | Self::Killing { .. } => {
-                Standing::Stopping
+            Self::Suspected => Standing::Suspected,
+            Self::Flagged => Standing::Stray,
+            Self::StopPending | Self::Terminating | Self::Killing => Standing::Stopping,
+            Self::Refused => Standing::Refused,
+            Self::Ended => Standing::Cleared,
+        }
+    }
+}
+
+/// Why a sighting that is over ended, and when.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Finish {
+    /// When it ended.
+    pub at: Timestamp,
+    /// Why.
+    pub end: SightingEnd,
+}
+
+/// What a state holds, for the stored form of a sighting: the one place that
+/// says which parts each kind of state has. A part a kind does not have is
+/// `None`.
+#[cfg(any(feature = "infra", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StateParts {
+    /// The time the state holds: when it was flagged, asked or refused, or
+    /// ended.
+    pub(crate) at: Option<Timestamp>,
+    /// Why a sighting that is over ended.
+    pub(crate) end: Option<SightingEnd>,
+    /// The mode a flagged sighting was flagged under.
+    pub(crate) under: Option<ActiveMode>,
+    /// The kind of stop a sighting is to be asked with, or was refused.
+    pub(crate) stop: Option<StopKind>,
+    /// Whether a round has seen the process after the stop it cannot refuse
+    /// was recorded as asked.
+    pub(crate) seen_since: Option<bool>,
+}
+
+/// One of the parts of [`StateParts`].
+#[cfg(any(feature = "infra", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StatePart {
+    /// [`StateParts::at`].
+    At,
+    /// [`StateParts::end`].
+    End,
+    /// [`StateParts::under`].
+    Under,
+    /// [`StateParts::stop`].
+    Stop,
+    /// [`StateParts::seen_since`].
+    SeenSince,
+}
+
+/// A part that is missing from the kind of state that has it, or is there for
+/// the kind that has not.
+#[cfg(any(feature = "infra", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the part {0:?} does not fit the kind of the state")]
+pub(crate) struct MisfitPart(pub(crate) StatePart);
+
+/// The part a kind of state has, or the misfit it is when it is missing.
+#[cfg(any(feature = "infra", test))]
+fn has<T>(part: Option<T>, which: StatePart) -> Result<T, MisfitPart> {
+    part.ok_or(MisfitPart(which))
+}
+
+/// The misfit a part is when a kind of state that has none of it has it.
+#[cfg(any(feature = "infra", test))]
+fn lacks<T>(part: Option<T>, which: StatePart) -> Result<(), MisfitPart> {
+    if part.is_some() {
+        Err(MisfitPart(which))
+    } else {
+        Ok(())
+    }
+}
+
+impl SightingState {
+    /// Which kind of state this is.
+    pub const fn kind(self) -> SightingStateKind {
+        match self {
+            Self::Suspected { .. } => SightingStateKind::Suspected,
+            Self::Flagged { .. } => SightingStateKind::Flagged,
+            Self::StopPending { .. } => SightingStateKind::StopPending,
+            Self::Terminating { .. } => SightingStateKind::Terminating,
+            Self::Killing { .. } => SightingStateKind::Killing,
+            Self::Refused { .. } => SightingStateKind::Refused,
+            Self::Ended { .. } => SightingStateKind::Ended,
+        }
+    }
+
+    /// The standing this state gives a sighting: that of its kind
+    /// ([`SightingStateKind::standing`]).
+    pub const fn standing(self) -> Standing {
+        self.kind().standing()
+    }
+
+    /// Why the sighting ended and when, or `None` for a state that is not
+    /// over.
+    pub const fn finish(self) -> Option<Finish> {
+        match self {
+            Self::Ended { at, end } => Some(Finish { at, end }),
+            Self::Suspected { .. }
+            | Self::Flagged { .. }
+            | Self::StopPending { .. }
+            | Self::Terminating { .. }
+            | Self::Killing { .. }
+            | Self::Refused { .. } => None,
+        }
+    }
+
+    /// When the sighting was flagged, for as long as it is in the state
+    /// `Flagged`; `None` in any other, a state that has gone on to the asking
+    /// included.
+    const fn flagged_at(self) -> Option<Timestamp> {
+        match self {
+            Self::Flagged { at, .. } => Some(at),
+            Self::Suspected { .. }
+            | Self::StopPending { .. }
+            | Self::Terminating { .. }
+            | Self::Killing { .. }
+            | Self::Refused { .. }
+            | Self::Ended { .. } => None,
+        }
+    }
+
+    /// What the state holds, for the stored form. A suspected state gives no
+    /// part, not even its time: the sighting's `began_at` is that time, because
+    /// [`Sighting::from_parts`] makes a suspected sighting begin when it was
+    /// first suspected, and `from_parts` of this type gives `since` back from
+    /// it. The two are the same only because of that rule.
+    #[cfg(any(feature = "infra", test))]
+    const fn parts(self) -> StateParts {
+        let none = StateParts {
+            at: None,
+            end: None,
+            under: None,
+            stop: None,
+            seen_since: None,
+        };
+        match self {
+            Self::Suspected { .. } => none,
+            Self::Flagged { at, under } => StateParts {
+                at: Some(at),
+                under: Some(under),
+                ..none
+            },
+            Self::StopPending { kind } => StateParts {
+                stop: Some(kind),
+                ..none
+            },
+            Self::Terminating { asked_at } => StateParts {
+                at: Some(asked_at),
+                ..none
+            },
+            Self::Killing {
+                asked_at,
+                seen_since,
+            } => StateParts {
+                at: Some(asked_at),
+                seen_since: Some(seen_since),
+                ..none
+            },
+            Self::Refused { kind, at } => StateParts {
+                at: Some(at),
+                stop: Some(kind),
+                ..none
+            },
+            Self::Ended { at, end } => StateParts {
+                at: Some(at),
+                end: Some(end),
+                ..none
+            },
+        }
+    }
+
+    /// The state of `kind` that `parts` stand for. The parts a kind has must
+    /// all be there and no other may be, checked in the order of the fields of
+    /// [`StateParts`]. A suspected state has no time among its parts, so its
+    /// `since` is `began_at`, the time the sighting began.
+    #[cfg(any(feature = "infra", test))]
+    fn from_parts(
+        kind: SightingStateKind,
+        began_at: Timestamp,
+        parts: StateParts,
+    ) -> Result<Self, MisfitPart> {
+        let StateParts {
+            at,
+            end,
+            under,
+            stop,
+            seen_since,
+        } = parts;
+        match kind {
+            SightingStateKind::Suspected => {
+                lacks(at, StatePart::At)?;
+                lacks(end, StatePart::End)?;
+                lacks(under, StatePart::Under)?;
+                lacks(stop, StatePart::Stop)?;
+                lacks(seen_since, StatePart::SeenSince)?;
+                Ok(Self::Suspected { since: began_at })
             }
-            Self::Refused { .. } => Standing::Refused,
-            Self::Ended { .. } => Standing::Cleared,
+            SightingStateKind::Flagged => {
+                let at = has(at, StatePart::At)?;
+                lacks(end, StatePart::End)?;
+                let under = has(under, StatePart::Under)?;
+                lacks(stop, StatePart::Stop)?;
+                lacks(seen_since, StatePart::SeenSince)?;
+                Ok(Self::Flagged { at, under })
+            }
+            SightingStateKind::StopPending => {
+                lacks(at, StatePart::At)?;
+                lacks(end, StatePart::End)?;
+                lacks(under, StatePart::Under)?;
+                let kind = has(stop, StatePart::Stop)?;
+                lacks(seen_since, StatePart::SeenSince)?;
+                Ok(Self::StopPending { kind })
+            }
+            SightingStateKind::Terminating => {
+                let asked_at = has(at, StatePart::At)?;
+                lacks(end, StatePart::End)?;
+                lacks(under, StatePart::Under)?;
+                lacks(stop, StatePart::Stop)?;
+                lacks(seen_since, StatePart::SeenSince)?;
+                Ok(Self::Terminating { asked_at })
+            }
+            SightingStateKind::Killing => {
+                let asked_at = has(at, StatePart::At)?;
+                lacks(end, StatePart::End)?;
+                lacks(under, StatePart::Under)?;
+                lacks(stop, StatePart::Stop)?;
+                let seen_since = has(seen_since, StatePart::SeenSince)?;
+                Ok(Self::Killing {
+                    asked_at,
+                    seen_since,
+                })
+            }
+            SightingStateKind::Refused => {
+                let at = has(at, StatePart::At)?;
+                lacks(end, StatePart::End)?;
+                lacks(under, StatePart::Under)?;
+                let kind = has(stop, StatePart::Stop)?;
+                lacks(seen_since, StatePart::SeenSince)?;
+                Ok(Self::Refused { kind, at })
+            }
+            SightingStateKind::Ended => {
+                let at = has(at, StatePart::At)?;
+                let end = has(end, StatePart::End)?;
+                lacks(under, StatePart::Under)?;
+                lacks(stop, StatePart::Stop)?;
+                lacks(seen_since, StatePart::SeenSince)?;
+                Ok(Self::Ended { at, end })
+            }
         }
     }
 
@@ -685,18 +966,11 @@ impl SightingState {
         }
     }
 
-    /// The name of the state as it is written down: the one place the names are
-    /// spelt.
+    /// The name of the state as it is written down: the name of its kind
+    /// ([`SightingStateKind::name`]), whose declaration is the one place the
+    /// names are spelt.
     pub const fn name(self) -> &'static str {
-        match self {
-            Self::Suspected { .. } => "suspected",
-            Self::Flagged { .. } => "flagged",
-            Self::StopPending { .. } => "stop_pending",
-            Self::Terminating { .. } => "terminating",
-            Self::Killing { .. } => "killing",
-            Self::Refused { .. } => "refused",
-            Self::Ended { .. } => "ended",
-        }
+        self.kind().name()
     }
 }
 
@@ -757,8 +1031,11 @@ pub struct Answered {
 }
 
 impl Sighting {
-    /// A sighting put together from stored parts. A suspected sighting began
-    /// when it was first suspected, whatever `began_at` says.
+    /// A sighting put together from a subject, when it began and a state, with
+    /// no stored form in between: a sighting from its stored form is made by
+    /// `Sighting::from_stored`. A suspected sighting began when it was first
+    /// suspected, whatever `began_at` says; this is the one place that makes
+    /// it so, and every sighting is made through it.
     pub fn from_parts(subject: Subject, began_at: Timestamp, state: SightingState) -> Self {
         let began_at = match state {
             SightingState::Suspected { since } => since,
@@ -774,6 +1051,33 @@ impl Sighting {
             began_at,
             state,
         }
+    }
+
+    /// The sighting a stored form stands for: the `subject` and `began_at` it
+    /// holds, and the state of `kind` that `parts` make. It is the inverse of
+    /// `Sighting::state_parts` together with `SightingState::kind`.
+    ///
+    /// # Errors
+    ///
+    /// [`MisfitPart`] naming the first part that is missing from the kind that
+    /// has it, or is there for a kind that has not.
+    #[cfg(any(feature = "infra", test))]
+    pub(crate) fn from_stored(
+        subject: Subject,
+        began_at: Timestamp,
+        kind: SightingStateKind,
+        parts: StateParts,
+    ) -> Result<Self, MisfitPart> {
+        let state = SightingState::from_parts(kind, began_at, parts)?;
+        Ok(Self::from_parts(subject, began_at, state))
+    }
+
+    /// What the state of the sighting holds, for the stored form: with
+    /// `Sighting::from_stored`, the one way between a sighting and the parts
+    /// the store spells as columns.
+    #[cfg(any(feature = "infra", test))]
+    pub(crate) fn state_parts(&self) -> StateParts {
+        self.state.parts()
     }
 
     /// The process and what it was classified with.
@@ -818,6 +1122,20 @@ impl Sighting {
         self.state
     }
 
+    /// Why the sighting ended and when, or `None` while it is followed
+    /// ([`SightingState::finish`]). It is `Some` exactly when the standing is
+    /// [`Standing::Cleared`].
+    pub fn finish(&self) -> Option<Finish> {
+        self.state.finish()
+    }
+
+    /// When the sighting was flagged, for as long as it is in the state
+    /// `Flagged`; `None` in any other, one that has gone on to the asking
+    /// included. It is `Some` exactly when the standing is [`Standing::Stray`].
+    pub fn flagged_at(&self) -> Option<Timestamp> {
+        self.state.flagged_at()
+    }
+
     /// Whether the process was asked to stop, and if the sighting is over, when
     /// it ended: the one place the states that stand for asking are told from
     /// the others. A refusal is not asking ([`AskedFate::NotAsked`]): nothing
@@ -839,12 +1157,14 @@ impl Sighting {
     }
 
     /// What the sighting is worth to a reader: [`Standing::Suspected`],
-    /// [`Standing::Stray`], [`Standing::Stopping`] or [`Standing::Cleared`].
+    /// [`Standing::Stray`], [`Standing::Stopping`], [`Standing::Refused`] or
+    /// [`Standing::Cleared`].
     pub fn standing(&self) -> Standing {
         self.state.standing()
     }
 
-    /// Whether the sighting is still followed: suspected, a stray or stopping.
+    /// Whether the sighting is still followed: suspected, a stray, stopping or
+    /// refused.
     pub fn is_live(&self) -> bool {
         self.standing().is_live()
     }
@@ -870,11 +1190,7 @@ impl Sighting {
     }
 
     fn with_state(&self, state: SightingState) -> Self {
-        Self {
-            subject: self.subject.clone(),
-            began_at: self.began_at,
-            state,
-        }
+        Self::from_parts(self.subject.clone(), self.began_at, state)
     }
 
     /// The sighting over, for `end`, with the event that closes it: the
@@ -960,11 +1276,11 @@ impl Sighting {
                     // A process below a stray is confirmed with its root: the
                     // time counts from when the root was first suspected.
                     let since = subject.origin.suspected_since(now);
-                    Step::keep(Self {
-                        subject: subject.clone(),
-                        began_at: since,
-                        state: SightingState::Suspected { since },
-                    })
+                    Step::keep(Self::from_parts(
+                        subject.clone(),
+                        since,
+                        SightingState::Suspected { since },
+                    ))
                 }
                 _ => Step::drop_it(),
             };
