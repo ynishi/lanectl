@@ -2,8 +2,10 @@
 //!
 //! Everything a user can type is a type here, and clap's derive makes the
 //! parser, the help text, the list of commands and the checks of the values
-//! from them. The help text is the doc comment of each item. A name, an id, a
-//! priority and a length of time is parsed straight into the domain's
+//! from them. The short help is the doc comment of each item; a long help that
+//! states a number (a default, a limit, an exit code) is read from
+//! [`help`](super::help), which takes the number from where it is decided. A
+//! name, an id, a priority and a length of time is parsed straight into the domain's
 //! validated type, so a value that reaches a use case has already been checked
 //! by the domain's own constructor.
 //!
@@ -92,19 +94,9 @@ use super::until;
 const MAX_SECS: u64 = 31_536_000;
 
 /// Build/Test lane manager for local coding agents.
-///
-/// A slot on a lane is taken before heavy work starts and given back when it
-/// ends, so builds and test runs of several agents wait their turn instead of
-/// competing. Exit codes: 0 success; 1 a lease could not be released or
-/// renewed, `wait` found no record of what it was asked to follow, or `log
-/// --watch-seq` found no event at that place; 2 `acquire` found no free slot,
-/// or `wait` found nothing to watch because the job had ended already; 3 no
-/// slot can come by waiting (no lane runs the class); 124 the wait for a slot
-/// (or for jobs, in `wait`) ran out; 125
-/// lanectl itself failed; 126 and 127 the command could not be started; 128+n
-/// ended by signal n; otherwise the code of the command run by `run`.
 #[derive(Debug, Parser)]
 #[command(name = "lanectl", version, propagate_version = true)]
+#[command(long_about = help::cli())]
 #[command(subcommand_required = true, arg_required_else_help = true)]
 #[command(after_long_help = help::agent())]
 pub struct Cli {
@@ -123,22 +115,7 @@ pub enum Command {
     #[command(long_about = help::run())]
     Run(RunArgs),
     /// Take a slot for work you run yourself; prints the lease id.
-    ///
-    /// Give the slot back with `release --lease ID`. While the work runs, the
-    /// slot is held as long as the process given by `--pid` exists, or as long
-    /// as `heartbeat --lease ID` arrives within the `--ttl`.
-    ///
-    /// With `--wait` it waits in line when no slot is free, and stderr says
-    /// why as `run` does, until `--wait-timeout` seconds have passed
-    /// (`timing.wait_timeout` by default; `none` never gives up because of
-    /// time). Without `--wait`, a slot that is not free is refused at once, and
-    /// `--wait-timeout` is a usage error.
-    ///
-    /// Exit codes: 0 a slot is held and its lease id is printed; 2 no slot is
-    /// free now and `--wait` was not given; 3 no slot can come by waiting,
-    /// because no lane runs the class (with or
-    /// without `--wait`); 124 the wait ran out; 125 lanectl itself failed or
-    /// the place in the line was lost; 128+n ended by signal n.
+    #[command(long_about = help::acquire())]
     Acquire(AcquireArgs),
     /// Give back the slot of a lease made by `acquire`.
     Release(ReleaseArgs),
@@ -168,214 +145,27 @@ pub enum Command {
     #[command(long_about = help::inbox())]
     Inbox(InboxArgs),
     /// Wait until other jobs have ended; takes no slot and writes nothing.
-    ///
-    /// Name what to follow with exactly one of `--job ID`, `--lease ID` (the job
-    /// that lease was granted to) and `--owner NAME` (the jobs asked for under
-    /// that name). The jobs followed are those that had not ended when `wait`
-    /// began: a job that NAME asks for later is not followed. It ends when they
-    /// all have, and prints one line for each, as `history` does. A job whose
-    /// process is gone counts as ended (the line says how). While it waits,
-    /// stderr says so when it begins and every `timing.wait_notice_every`
-    /// seconds.
-    ///
-    /// The wait ends after `--wait-timeout` seconds (`timing.wait_timeout` by
-    /// default); `none` never gives up because of time.
-    ///
-    /// It is for the end of a job that another session runs. The end of a
-    /// `run` you started in the background is learned from the shell (`wait $!`
-    /// gives its exit code). `--owner` may find an old job of the same name when
-    /// a name is used again.
-    ///
-    /// Exit codes: 0 it watched the jobs and every one has ended, whatever its
-    /// own result (the `outcome` of each line says how); 2 there was nothing to
-    /// watch, because the last job had ended already (its line is printed and
-    /// stderr says so); 1 no job was ever asked for under that name, or no such
-    /// id; 124 the time ran out; 125 lanectl itself failed; 128+n ended by
-    /// signal n.
+    #[command(long_about = help::wait())]
     Wait(WaitArgs),
     /// Run the daemon in the foreground until it gets a signal.
-    ///
-    /// It is meant to be started by the service manager of the platform
-    /// (launchd, systemd) and does not put itself in the background. Only one
-    /// runs per state directory: a second one prints that a daemon already runs
-    /// and exits 0, so a service manager that restarts on failure does not loop.
-    /// Once at start and then at every `timing.daemon_tick` it frees the slots
-    /// of holders that are gone, so they do not wait for the next command.
-    ///
-    /// It reads its settings once, when it starts, and records in the store what
-    /// they were built from (the text of the settings file and the `LANECTL_*`
-    /// variables) and which program it runs, so that `lanectl status` and
-    /// `lanectl config show --daemon` can say what it runs with. That record may
-    /// hold a token, so the state directory and the store are made readable by
-    /// their owner only first: a daemon started in a state directory that others
-    /// can read makes it private (and says so in its log); one that cannot, or
-    /// whose directory belongs to another user, still runs and records nothing.
-    ///
-    /// It also watches for builds that run outside a lease: at every
-    /// `timing.guard_tick` it reads the process table and records each heavy
-    /// build (a `cargo build`, a Gradle run) that is neither a process of a
-    /// lease's holder nor below one, and, for a lease with no process, is not in
-    /// the workspace of that lease. A build outside a lease for
-    /// `guard.confirm_after` is flagged. The guard only records (`guard.mode`
-    /// `shadow`, the default) and stops nothing; `off` turns it off. With
-    /// `guard.mode` `enforce` it also asks a flagged build to stop (SIGTERM,
-    /// then SIGKILL after `guard.stop_grace`), and with `guard.stop_scope`
-    /// `tree` the processes below it too: read what it recorded in
-    /// `shadow` before you turn that on.
-    /// `lanectl status` shows what it found and how many builds ran below each
-    /// lease.
-    ///
-    /// It also watches the disk, the memory and the swap, and the resident
-    /// memory of groups of processes, but only those the settings file has a
-    /// rule for (`[health.disk]`, `[health.memory]`, `[health.swap]`,
-    /// `[health.processes.<name>]`); with none written it reads nothing. A resource that is
-    /// past its limit for the rule's `hold` is recorded as an alert, again
-    /// every `health.repeat_after` while it lasts, and once more when it has
-    /// recovered. A read that takes longer than `timing.probe_timeout` is given
-    /// up and counts as a read that failed, which is recorded once and leaves
-    /// the state as it was; a resource that was never read is shown as not read,
-    /// not as ok. The commands a rule lists in `on_alert` run as the user the
-    /// daemon runs as, from the daemon, one alert's commands at a time; an
-    /// alert that comes while another's commands still run is skipped and
-    /// recorded as skipped. They come only from your own settings file, never
-    /// from a repository.
-    ///
-    /// It runs the `[[health.schedule]]` entries of the settings, each every
-    /// `every` seconds: commands, `{ do = "clean" }` and `{ do = "worktrees" }`.
-    /// It also runs, for each event of the daemon that a `[[notify.push]]` rule
-    /// names, that rule's command (every `notify.every` seconds, one at a time;
-    /// the command reads the event with `lanectl log --watch-seq`); with no rule
-    /// written it does nothing of this.
-    ///
-    /// SIGINT, SIGTERM or SIGHUP ends the daemon with exit code 0, and
-    /// `lanectl status` shows whether it runs. A command that is running then
-    /// is sent SIGTERM and killed when `timing.signal_grace` has passed. A
-    /// cleaning that is still running then (a disk alert's `{ do = "clean" }`)
-    /// is given up after the same time, with a note on stderr; the workspace it
-    /// holds is released by itself.
+    #[command(long_about = help::daemon())]
     Daemon,
     /// Remove the build output of workspaces nobody is using.
-    ///
-    /// Removes only the directories a recipe names as output (`target` beside a
-    /// `Cargo.toml`, `build` and `.gradle` of Gradle, `bin` and `obj` of .NET,
-    /// and what a recipe's `artifacts` setting lists), only beside the marker
-    /// file that recipe names, in the workspace or in a directory below it where
-    /// the marker stands, and only from workspaces that have been idle for
-    /// `cleanup.idle_after`: the workspaces lanectl has run a job in, and the
-    /// git work trees (a directory with a `.git`) under the directories
-    /// `cleanup.roots` lists, which is empty unless you write it.
-    /// `node_modules`, source files and the workspace itself are never removed.
-    /// A workspace with a lease or a waiting job, or in which (or in one that
-    /// overlaps it) a build or its daemon runs, is left alone, and so is a
-    /// directory that is a link, on another volume, or lacks a valid
-    /// CACHEDIR.TAG when the recipe asks for one. While a workspace is cleaned,
-    /// jobs for it wait.
-    ///
-    /// A workspace is idle when its last job, and the time the build output of
-    /// a recipe with `output_clock = "trusted"` (the built-in cargo recipe) was
-    /// last written, are both older than that. A work tree no job of lanectl
-    /// was run in is left alone unless every build system found in it is
-    /// trusted, because nothing else says it is not in use. A keep on a
-    /// directory inside a workspace is gone around: the rest of the workspace
-    /// is cleaned, and so is it around another work tree inside it.
-    ///
-    /// With the default `cleanup.mode = "dry_run"` nothing is removed: the
-    /// command prints what it would remove, and which workspaces it keeps and
-    /// why. To remove, set `cleanup.mode = "on"` in the settings file.
-    /// `--dry-run` shows what would be removed without removing it when the
-    /// mode is `on`; `cleanup.mode = "off"` does nothing. The command line can
-    /// not turn the mode up.
-    ///
-    /// A recipe, or the work trees under a directory, can be cleaned by a
-    /// program you name in the settings file instead (`clean.tool`,
-    /// `[[cleanup.targets]]`): it is run under the same hold, once for the
-    /// workspace or once for each place, never in a directory that holds a
-    /// keep or another work tree, and `--dry-run` says which program with which
-    /// arguments would run and starts nothing. The work of one workspace has a
-    /// time budget (`cleanup.work_budget`). After the workspaces, each sweep
-    /// of `[[cleanup.sweeps]]` (a program for what belongs to no workspace) runs
-    /// only when no build runs anywhere on the machine and every workspace
-    /// lanectl knows could be held, and a job for any of them waits while it
-    /// runs; the output says why a sweep did not run. The first SIGINT, SIGTERM
-    /// or SIGHUP
-    /// cancels the cleaning: it finishes the directory it is removing or asks
-    /// the tool to end, releases every hold, starts no other workspace or sweep
-    /// and exits 128 plus the signal number.
-    ///
-    /// Exits 0 when it ran, also when nothing was removed or a tool failed,
-    /// and 125 when lanectl itself failed.
+    #[command(long_about = help::clean())]
     Clean(CleanArgs),
     /// Remove the git worktrees of the projects in the settings that are no
     /// longer used.
     #[command(long_about = help::worktrees())]
     Worktrees(WorktreesArgs),
     /// Keep the build output of a workspace: `clean` never removes it.
-    ///
-    /// Say it for a workspace whose build output must stay (a checkout you are
-    /// about to build in, a target directory you reuse). `clean` leaves a
-    /// workspace alone when a keep names it or a directory that contains it.
-    /// A keep that names a directory inside a workspace leaves only that
-    /// directory alone: the rest of the workspace is cleaned around it, and an
-    /// output directory that holds it is not removed. The directory need not
-    /// exist yet. A keep lasts until you take it back with `lanectl unkeep`, or
-    /// until `--until`.
-    ///
-    /// `DIR` is made absolute against the current directory. A keep is one
-    /// word of one owner about one directory: the same owner keeping the same
-    /// directory again replaces its own keep (a new `--until`), and another
-    /// owner's keep of it stands beside it. `--owner` names the owner and is
-    /// `user` when left out, the same name `unkeep` uses, so `lanectl unkeep
-    /// DIR` takes back what `lanectl keep DIR` said. The keeps in force are
-    /// listed by `lanectl status`; `cleanup.keep` in the settings file names
-    /// directories that are always kept.
-    ///
-    /// Exits 0 when the keep was declared, and 125 when lanectl itself failed
-    /// (also for an `--until` that is already past).
+    #[command(long_about = help::keep())]
     Keep(KeepArgs),
     /// Take back a keep: `clean` may remove the build output again.
-    ///
-    /// Removes only the keep of the owner (`--owner`, `user` when left out) on
-    /// the directory, which is the one `lanectl keep` made. It says which
-    /// other keeps still name the directory (another owner's, or a line of
-    /// `cleanup.keep`), because those still stand. Taking back a keep that
-    /// does not exist is a success, and it says so.
-    ///
-    /// Exits 0 when it ran, also when there was no keep to remove, and 125 when
-    /// lanectl itself failed.
+    #[command(long_about = help::unkeep())]
     Unkeep(UnkeepArgs),
     /// Keep the daemon running: register it with launchd (macOS) or systemd
     /// (Linux).
-    ///
-    /// `service install` makes `lanectl daemon` a service of your own user:
-    /// a LaunchAgent (`$HOME/Library/LaunchAgents/local.lanectl.daemon.plist`) on
-    /// macOS, a `--user` unit (`$XDG_CONFIG_HOME/systemd/user/lanectl.service`)
-    /// on Linux. It starts at once and at every login, is started again only
-    /// after it failed (not after a clean stop, or when another daemon already
-    /// runs), and writes its output to `daemon.log` in the state directory.
-    /// Nothing needs root, and nothing outside your home directory and the
-    /// state directory is written (`daemon.log` goes in the state directory,
-    /// which is under your home unless `LANECTL_STATE_DIR` says otherwise).
-    ///
-    /// The service gets the places in effect when you install it
-    /// (`LANECTL_STATE_DIR`, and `LANECTL_CONFIG` or `XDG_CONFIG_HOME`) and your
-    /// `PATH`, which the commands of a health rule are found through. Other
-    /// `LANECTL_*` variables are not carried: write a setting in the settings
-    /// file. It runs the `lanectl` that you installed it with, so run `service
-    /// install` again after you move or upgrade lanectl, or change one of those;
-    /// `service status` says when the definition is out of date. Installing
-    /// again is always safe: it replaces the definition and starts the service
-    /// again.
-    ///
-    /// `--print` (on `install` and `uninstall`) writes nothing and runs
-    /// nothing: it prints the file, its content and the commands that would
-    /// run.
-    ///
-    /// Exits 0 when the command ran: also for `--print`, for an `uninstall`
-    /// with nothing installed and for a `status` of a service that is not
-    /// installed or not running. Exits 125 when lanectl itself failed: an
-    /// unknown home directory, a platform without launchd or systemd, a file
-    /// that cannot be written, or the manager's own command failing (its exit
-    /// status and message are printed).
+    #[command(long_about = help::service())]
     Service {
         /// What to do with the service.
         #[command(subcommand)]

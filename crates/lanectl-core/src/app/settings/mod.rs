@@ -139,7 +139,7 @@ pub use partial::{
     PartialSettings, PartialSwap, PartialSweep, PartialTarget, PartialTool, PartialWorktrees,
 };
 pub use timing::{PartialTiming, Timing};
-pub use worktrees::{DEFAULT_GRACE, WorktreesSettings};
+pub use worktrees::{DEFAULT_GIT, DEFAULT_GRACE, WorktreesSettings};
 
 use crate::domain::guard::{GuardMode, GuardPolicy, ProcessPattern, StopScope};
 use crate::domain::ids::ResourceClass;
