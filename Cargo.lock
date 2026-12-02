@@ -550,6 +550,7 @@ name = "lanectl-core"
 version = "0.1.0"
 dependencies = [
  "arch-lint",
+ "lanectl-test-support",
  "nix",
  "rusqlite",
  "rusqlite_migration",

@@ -124,7 +124,8 @@
 //!
 //! The end-to-end tests of this crate use `lanectl-test-support` as a
 //! development dependency, so the sandbox they run `lanectl` in is one for this
-//! crate and for `lanectl-machine-tests`; no other crate depends on it.
+//! crate and for `lanectl-machine-tests`. `lanectl-core` uses it as a
+//! development dependency only for the helper that runs a program a test wrote.
 //!
 //! # Command line
 //!

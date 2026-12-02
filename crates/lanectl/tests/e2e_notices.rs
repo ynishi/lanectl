@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use lanectl_test_support::{Sandbox, wait_until};
+use lanectl_test_support::{Sandbox, busy, wait_until};
 use serde_json::Value;
 
 /// The lanectl program these tests run.
@@ -51,7 +51,7 @@ impl World {
                 command.env_remove(name);
             }
         }
-        let output = command.args(args).current_dir(dir).output().unwrap();
+        let output = busy::output(command.args(args).current_dir(dir)).unwrap();
         assert!(
             output.status.success(),
             "git {args:?}: {}",
