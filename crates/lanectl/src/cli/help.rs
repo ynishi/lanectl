@@ -71,6 +71,12 @@ For a coding agent:
   do not retry, change the class. {lanectl} means lanectl itself failed: read its message, do not retry
   blindly.
 
+  The slots are counted per class. When the settings give a class of its own
+  to a kind of work (end-to-end tests, a check of the real program), name it:
+  `lanectl run --class e2e -- cargo test --test e2e`. Without `--class` the
+  class is the one the recipes give. `lanectl config show` lists the classes
+  of each lane (`lanes.local.capacity.<class>`).
+
   When the work is not one command (a server, several steps), hold the slot
   yourself and give it back when done:
 
