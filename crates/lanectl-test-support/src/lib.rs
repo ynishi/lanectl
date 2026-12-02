@@ -3,6 +3,7 @@
 //!
 //! ```text
 //!   lanectl (dev-dependency: its tests)  ──┐
+//!   lanectl-core (dev: its file tests)   ──┤
 //!   lanectl-machine-tests (dev)          ──┼──> lanectl-test-support ──> tempfile
 //!   xtask (spells the environment names) ──┘
 //! ```
@@ -13,8 +14,9 @@
 //! share a store. The settings file shortens every interval and deadline, so
 //! no test waits for real time. The modules are [`fence`] (a sandbox that sees
 //! no build but the test's own), [`marker`] (what a test puts on its own
-//! processes), [`reading`] (a process whose stderr is read as it is written) and
-//! [`isolation`] (the environment a machine test is run in).
+//! processes), [`reading`] (a process whose stderr is read as it is written),
+//! [`busy`] (running a program the test wrote itself) and [`isolation`] (the
+//! environment a machine test is run in).
 //!
 //! # Invariants
 //!
@@ -44,6 +46,7 @@ use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
 
+pub mod busy;
 pub mod fence;
 pub mod isolation;
 pub mod marker;

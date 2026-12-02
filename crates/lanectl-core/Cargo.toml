@@ -49,6 +49,7 @@ serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 
 [dev-dependencies]
+lanectl-test-support = { path = "../lanectl-test-support" }
 arch-lint.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "fs"] }
 tempfile.workspace = true

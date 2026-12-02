@@ -27,6 +27,7 @@ use lanectl_core::domain::worktree::{
     BranchName, BranchRef, Changes, Listed, Merged, OperationKind, Read, RepoPath, WorktreeSeen,
 };
 use lanectl_core::infra::worktrees_git::GitWorktrees;
+use lanectl_test_support::busy;
 
 const GIT: &str = "/usr/bin/git";
 
@@ -85,7 +86,7 @@ impl Fixture {
                 command.env_remove(name);
             }
         }
-        let output = command.args(args).current_dir(dir).output().unwrap();
+        let output = busy::output(command.args(args).current_dir(dir)).unwrap();
         let text = format!(
             "{}{}",
             String::from_utf8_lossy(&output.stdout),

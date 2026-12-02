@@ -23,6 +23,7 @@ use lanectl_core::app::ports::Worktrees;
 use lanectl_core::domain::time::Span;
 use lanectl_core::domain::worktree::{Changes, Listed, Read, RepoPath};
 use lanectl_core::infra::worktrees_git::GitWorktrees;
+use lanectl_test_support::busy;
 
 fn git(wrapper: &Path, dir: &Path, args: &[&str]) {
     let mut command = Command::new(wrapper);
@@ -31,7 +32,7 @@ fn git(wrapper: &Path, dir: &Path, args: &[&str]) {
             command.env_remove(name);
         }
     }
-    let output = command.args(args).current_dir(dir).output().unwrap();
+    let output = busy::output(command.args(args).current_dir(dir)).unwrap();
     assert!(
         output.status.success(),
         "git {args:?}: {}",
