@@ -16,7 +16,7 @@
 //!   [[health.schedule]] name every when? timeout run            ──> Schedule (HealthSettings::schedules)
 //!
 //!   an on_alert entry: { do, argv?, when? = "always" | "quiet", min_interval? = seconds, timeout? = seconds } ──> Conditioned<..>
-//!   a run entry:       { do = "command" | "clean", argv? }                                                      ──> ScheduledReaction
+//!   a run entry:       { do, argv?, project? }                                                                  ──> ScheduledReaction
 //!
 //!   a table exists only when some layer wrote it; no table, no rule, nothing is read
 //! ```

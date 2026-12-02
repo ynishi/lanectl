@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796195974807,
+  "expires": null,
+  "frame": [],
+  "id": "01a2359f-7f61-77b0-8040-6cb5aaed04c2",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner approves the documents behind deciding once for each place what it may do, listing it in the error from the same decision, and giving the kind and the words of a reaction from the domain, on 2026-12-02: the design passed an independent review and a check of the rules, the change is implemented, the error texts were fixed by tests before the change and are unchanged after it, its tests pass, and a code review was applied.",
+  "revision": "50293d4bbcbb0caf19d9077d2e3ccf9d73c8d77c",
+  "seen": "sha256:ed9b007b714faae7dd4fed1cc3cf40d14ee73c648b46d5eadf53c4532d89715d",
+  "seen_address": "edbd5002aa18bdfd9662b8646c6238506a7622b3",
+  "subject": "01a2359f-7e36-74c8-b86c-507a6a384f34",
+  "v": 1,
+  "verb": "approve"
+}

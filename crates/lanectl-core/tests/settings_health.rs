@@ -725,6 +725,62 @@ async fn clean_is_something_only_the_alert_of_the_disk_can_do() {
 }
 
 #[tokio::test]
+async fn an_unknown_do_is_refused_with_the_full_text_of_the_place() {
+    let cases = [
+        (
+            "[health.memory]\non_alert = [{ do = \"x\" }]",
+            "health.memory.on_alert[0].do: \"x\" is not something to do on an alert; the only one is \"command\"",
+        ),
+        (
+            "[health.disk]\non_alert = [{ do = \"x\" }]",
+            "health.disk.on_alert[0].do: \"x\" is not something to do on an alert of the disk; the ones are \"command\" and \"clean\"",
+        ),
+    ];
+    for (text, shown) in cases {
+        let (_, cause) = read_file(text).await.unwrap_err();
+        assert_eq!(cause, shown, "{text:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_entry_wrong_in_more_than_one_way_names_the_key_of_the_part_checked_first() {
+    // (the file, the key it is refused by)
+    let cases = [
+        // A removal of worktrees on the disk is `do`'s, even when `when` is wrong too.
+        (
+            "[health.disk]\non_alert = [{ do = \"worktrees\", when = \"sometimes\" }]",
+            "health.disk.on_alert[0].do",
+        ),
+        (
+            "[health.disk]\non_alert = [{ do = \"worktrees\", timeout = -1 }]",
+            "health.disk.on_alert[0].do",
+        ),
+        // The words and the terms: the terms come first.
+        (
+            "[health.disk]\non_alert = [{ do = \"command\", argv = [], when = \"sometimes\" }]",
+            "health.disk.on_alert[0].when",
+        ),
+        (
+            "[health.memory]\non_alert = [{ do = \"command\", argv = [], when = \"sometimes\" }]",
+            "health.memory.on_alert[0].when",
+        ),
+        (
+            "[health.swap]\non_alert = [{ do = \"command\", timeout = -1 }]",
+            "health.swap.on_alert[0].timeout",
+        ),
+        // A cleaning on memory is `do`'s, even when `when` is wrong too.
+        (
+            "[health.memory]\non_alert = [{ do = \"clean\", when = \"sometimes\" }]",
+            "health.memory.on_alert[0].do",
+        ),
+    ];
+    for (text, key) in cases {
+        let (_, cause) = read_file(text).await.unwrap_err();
+        assert!(cause.starts_with(&format!("{key}: ")), "{text:?}: {cause}");
+    }
+}
+
+#[tokio::test]
 async fn a_key_a_table_does_not_have_is_an_error() {
     let cases = [
         "[health.disk]\nabove = \"1GiB\"",

@@ -1,0 +1,76 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "e7ca7fdac459813f49ea6c24666c7741a27fc5ae",
+      "hash": "sha256:0cfc4eeb8b7c42993b647d6112b04eaeda0433e127c35568eab866ffbf98a730",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/health/order.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "a51206bc72ead3426e99b34cb239ffa9b4c91978",
+      "hash": "sha256:b7f60e2975cf61657d94388a3afe89800e5f899344ae959b059cb4d1f8b3718f",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/health/schedule.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "8ca0d176cbd7d4a5ba319377e6f4673f1b9b0023",
+      "hash": "sha256:fed317faefa2eda3b580575930f79da80feba2557accafe0f514668bc3a9a77d",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/job/spec.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "a5351193a3aadf1dbb6234fbfc08442c4ee06981",
+      "hash": "sha256:f2a7c1ae648f1853549ed97832586832c5878256754e572d8915438f57b5d49a",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/settings_health.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "71ac35c2f6a77f6a498f0d857f1bd8f395a9ecb2",
+      "hash": "sha256:6c69ddbee0804f776e4e389555accba75fc05f222c7a190ea8a3cf9c45021e25",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/settings_health_schedule.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796195974807,
+  "expires": null,
+  "frame": [
+    {
+      "address": "320f5fe317a505162fab85a47d07f6235a139b57",
+      "hash": "sha256:0336a4f17f9a7873bd8fa9ae05e6deeb1041cdf0a924f885ef20418c261e64db",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "29"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a2359f-7e36-74c8-b86c-507b37e186fd"
+    }
+  ],
+  "id": "01a2359f-7fcc-750c-bc63-40c03c17d4e8",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner approves the documents behind deciding once for each place what it may do, listing it in the error from the same decision, and giving the kind and the words of a reaction from the domain, on 2026-12-02: the design passed an independent review and a check of the rules, the change is implemented, the error texts were fixed by tests before the change and are unchanged after it, its tests pass, and a code review was applied.",
+  "revision": "50293d4bbcbb0caf19d9077d2e3ccf9d73c8d77c",
+  "seen": "sha256:891038bb486951afc92f0703d4e762395c6eb411e9e11c33179fcd82d0354afe",
+  "seen_address": "73679bb21877452ac24ddfb3afba9e97fbffa890",
+  "subject": "01a2359f-7e36-74c8-b86c-507ca42968d5",
+  "v": 1,
+  "verb": "approve"
+}

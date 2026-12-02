@@ -220,6 +220,51 @@ async fn what_a_schedule_may_do_is_a_command_or_the_cleaning_and_nothing_else() 
 }
 
 #[tokio::test]
+async fn an_unknown_do_of_a_step_is_refused_with_the_full_text_of_the_place() {
+    let text =
+        "[[health.schedule]]\nname = \"a\"\nevery = 1\ntimeout = 1\nrun = [{ do = \"x\" }]\n";
+    let cause = read_file(text).await.unwrap_err();
+    let shown = "health.schedule[0].run[0].do: \"x\" is not something a schedule does; the ones are \"command\", \"clean\" and \"worktrees\"";
+    assert!(cause.contains(shown), "{cause}");
+}
+
+#[tokio::test]
+async fn a_step_wrong_in_more_than_one_way_names_the_key_of_the_part_checked_first() {
+    let run = |entry: &str| {
+        format!("[[health.schedule]]\nname = \"a\"\nevery = 1\ntimeout = 1\nrun = [{entry}]\n")
+    };
+    let cases = [
+        // A project beside a cleaning, with a bad name: the project is not wanted at all.
+        (
+            run("{ do = \"clean\", project = \"web\" }"),
+            "health.schedule[0].run[0].project",
+        ),
+        (
+            run("{ do = \"clean\", argv = [\"x\"], project = \"not a name\" }"),
+            "health.schedule[0].run[0].project",
+        ),
+        // The words come before the name of the project.
+        (
+            run("{ do = \"worktrees\", argv = [\"x\"], project = \"not a name\" }"),
+            "health.schedule[0].run[0].argv",
+        ),
+        (
+            run("{ do = \"worktrees\", project = \"not a name\" }"),
+            "health.schedule[0].run[0].project",
+        ),
+        // A command with a project and no argv: the project is checked first.
+        (
+            run("{ do = \"command\", project = \"web\" }"),
+            "health.schedule[0].run[0].project",
+        ),
+    ];
+    for (text, key) in cases {
+        let cause = read_file(&text).await.unwrap_err();
+        assert!(cause.contains(&format!("{key}: ")), "{key}: {cause}");
+    }
+}
+
+#[tokio::test]
 async fn a_name_with_a_colon_or_a_slash_a_wrong_condition_or_a_stray_key_is_refused() {
     let entry = |name: &str, extra: &str| {
         format!(

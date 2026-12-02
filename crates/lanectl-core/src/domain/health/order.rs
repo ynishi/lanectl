@@ -24,6 +24,15 @@
 //!   say so: the disk rule carries [`DiskReaction`]s, the other rules carry
 //!   command lines. A reaction that makes no sense for a resource cannot be
 //!   written for it, so nothing has to refuse it at run time.
+//! - What a place may do is decided once for each place, by its first step:
+//!   `alert_here`, `DiskReaction::here` and `ScheduledReaction::here`, each one
+//!   match over every [`DoKind`]. The first step gives a `Pending` (a
+//!   `PendingStep` for a schedule) only for a kind the place allows, and
+//!   neither is made anywhere else, so the second step (`build`, which reads
+//!   the words of an `argv`) cannot be asked of a kind the place does not
+//!   allow. `DoPlace::admitted` lists the kinds from
+//!   the same first steps, so a message that lists them cannot differ from
+//!   them.
 //! - An order of an alert is made by
 //!   [`GaugeState::assess`](super::GaugeState::assess) and by nothing else, and
 //!   an order of a schedule by [`Schedule::order`](super::Schedule::order) and by nothing else (the
@@ -51,11 +60,11 @@ use super::gauge_id::Alarm;
 use super::owner::ReactionOwner;
 use super::quiet::BusyWhy;
 use super::reading::VolumeName;
-use super::schedule::ScheduledOrder;
+use super::schedule::{ScheduledOrder, ScheduledReaction};
 use super::terms::{Conditioned, Limit, ReactionKey, SkipKind};
 use crate::domain::cleanup::CleanScope;
 use crate::domain::job::CommandLine;
-use crate::domain::names::{listed, named};
+use crate::domain::names::named;
 use crate::domain::time::Timestamp;
 use crate::domain::worktree::ProjectName;
 
@@ -72,6 +81,147 @@ pub enum DiskReaction {
     /// Clean the workspaces on the volume that ran short, as `lanectl clean`
     /// does, in the mode the settings give (`cleanup.mode`).
     Clean,
+}
+
+impl DiskReaction {
+    /// What an alert of the disk may do: the one place this is decided.
+    pub(crate) fn here(kind: DoKind) -> Result<Pending<Self>, NotHere> {
+        match kind {
+            DoKind::Command => Ok(Pending::new(|argv| Ok(Self::Command(command_of(argv)?)))),
+            DoKind::Clean => Ok(Pending::new(|argv| {
+                clean_takes_no_words(argv)?;
+                Ok(Self::Clean)
+            })),
+            DoKind::Worktrees => Err(NotHere),
+        }
+    }
+
+    /// The kind of thing it does.
+    pub const fn kind(&self) -> DoKind {
+        match self {
+            Self::Command(_) => DoKind::Command,
+            Self::Clean => DoKind::Clean,
+        }
+    }
+}
+
+/// What an alert of memory, swap or a group of processes may do: the one place
+/// this is decided.
+pub(crate) fn alert_here(kind: DoKind) -> Result<Pending<CommandLine>, NotHere> {
+    match kind {
+        DoKind::Command => Ok(Pending::new(command_of)),
+        DoKind::Clean | DoKind::Worktrees => Err(NotHere),
+    }
+}
+
+/// The places where an entry says what to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DoPlace {
+    /// An alert of memory, swap or a group of processes.
+    ResourceAlert,
+    /// An alert of the disk.
+    DiskAlert,
+    /// A step of a schedule.
+    ScheduleStep,
+}
+
+impl DoPlace {
+    /// The kinds the place allows, in the order of [`DoKind::ALL`]. Each is
+    /// asked of the place's own first step, so this and the step agree.
+    pub(crate) fn admitted(self) -> Vec<DoKind> {
+        DoKind::ALL
+            .into_iter()
+            .filter(|kind| match self {
+                Self::ResourceAlert => alert_here(*kind).is_ok(),
+                Self::DiskAlert => DiskReaction::here(*kind).is_ok(),
+                Self::ScheduleStep => ScheduledReaction::here(*kind).is_ok(),
+            })
+            .collect()
+    }
+}
+
+/// The kind is not one of this place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the place does not do this")]
+pub(crate) struct NotHere;
+
+/// A project is written beside a kind that does not remove worktrees.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("only a removal of worktrees names a project")]
+pub(crate) struct ProjectWithoutWorktrees;
+
+/// The way to build the value of a kind a place allows, from the words of an
+/// `argv`. Only the first step of the place ([`alert_here`] and
+/// [`DiskReaction::here`]) makes one.
+#[derive(Debug)]
+pub(crate) struct Pending<T> {
+    build: fn(Option<Vec<String>>) -> Result<T, InvalidDo>,
+}
+
+impl<T> Pending<T> {
+    /// Carries `build`; private, so only this module makes one.
+    const fn new(build: fn(Option<Vec<String>>) -> Result<T, InvalidDo>) -> Self {
+        Self { build }
+    }
+
+    /// The value the words of an `argv` make.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidDo`] when the words do not fit the kind.
+    pub(crate) fn build(self, argv: Option<Vec<String>>) -> Result<T, InvalidDo> {
+        (self.build)(argv)
+    }
+}
+
+/// The command an `argv` makes: it needs words, the first being the program.
+/// The one place this rule is written.
+///
+/// # Errors
+///
+/// [`InvalidDo`] when there is no `argv` or it has no word.
+pub(crate) fn command_of(argv: Option<Vec<String>>) -> Result<CommandLine, InvalidDo> {
+    let mut words = argv.ok_or(InvalidDo::CommandWithoutArgv)?.into_iter();
+    let program = words.next().ok_or(InvalidDo::CommandWithEmptyArgv)?;
+    Ok(CommandLine::new(program, words.collect()))
+}
+
+/// That a cleaning has no `argv`. The one place this rule is written.
+///
+/// # Errors
+///
+/// [`InvalidDo::CleanWithArgv`] when there is an `argv`, even an empty one.
+pub(crate) fn clean_takes_no_words(argv: Option<Vec<String>>) -> Result<(), InvalidDo> {
+    argv.map_or(Ok(()), |_| Err(InvalidDo::CleanWithArgv))
+}
+
+/// That a removal of worktrees has no `argv`. The one place this rule is
+/// written.
+///
+/// # Errors
+///
+/// [`InvalidDo::WorktreesWithArgv`] when there is an `argv`, even an empty
+/// one.
+pub(crate) fn worktrees_take_no_words(argv: Option<Vec<String>>) -> Result<(), InvalidDo> {
+    argv.map_or(Ok(()), |_| Err(InvalidDo::WorktreesWithArgv))
+}
+
+/// The project of a `kind`: only a removal of worktrees has one. The one place
+/// this rule is written; it takes the project as the caller has it, whether
+/// still the text of the file or already a name.
+///
+/// # Errors
+///
+/// [`ProjectWithoutWorktrees`] when a project is given to another kind.
+pub(crate) fn project_of<P>(
+    kind: DoKind,
+    project: Option<P>,
+) -> Result<Option<P>, ProjectWithoutWorktrees> {
+    match (kind, project) {
+        (DoKind::Worktrees, project) => Ok(project),
+        (DoKind::Command | DoKind::Clean, None) => Ok(None),
+        (DoKind::Command | DoKind::Clean, Some(_)) => Err(ProjectWithoutWorktrees),
+    }
 }
 
 /// One step of an order, ready to be run.
@@ -145,6 +295,7 @@ pub struct Step<'a> {
 }
 
 named! {
+    lists(pub)
     /// The kinds of thing a reaction does. Their names (`command`, `clean`)
     /// are spelt here and nowhere else: the settings, the store, the keys of
     /// the records and the output all take them from [`DoKind::name`].
@@ -157,14 +308,6 @@ named! {
         /// Remove the unused worktrees of a project (a schedule's only; an
         /// alert of a resource cannot do it).
         Worktrees => "worktrees",
-    }
-}
-
-impl DoKind {
-    /// The names, quoted, for a message that lists them: `"command", "clean"
-    /// and "worktrees"`.
-    pub fn names_text() -> String {
-        listed(&Self::NAMES)
     }
 }
 
@@ -234,17 +377,13 @@ impl ReactionWhat {
         command: Option<CommandLine>,
         project: Option<ProjectName>,
     ) -> Option<Self> {
-        let words = command.map(|line| {
-            let mut words = vec![line.program().to_owned()];
-            words.extend(line.args().iter().cloned());
-            words
-        });
-        let what = Self::from_parts(DoKind::from_name(name)?, words).ok()?;
-        match (what, project) {
-            (Self::Worktrees(_), project) => Some(Self::Worktrees(project)),
-            (what, None) => Some(what),
-            (_, Some(_)) => None,
-        }
+        let kind = DoKind::from_name(name)?;
+        let project = project_of(kind, project).ok()?;
+        let what = Self::from_parts(kind, command.as_ref().map(CommandLine::words)).ok()?;
+        Some(match what {
+            Self::Worktrees(_) => Self::Worktrees(project),
+            other => other,
+        })
     }
 
     /// What a kind and the words of an `argv` say: a command needs words, the
@@ -255,17 +394,10 @@ impl ReactionWhat {
     ///
     /// [`InvalidDo`] saying which way the words do not fit the kind.
     pub fn from_parts(kind: DoKind, argv: Option<Vec<String>>) -> Result<Self, InvalidDo> {
-        match (kind, argv) {
-            (DoKind::Command, Some(words)) => {
-                let mut words = words.into_iter();
-                let program = words.next().ok_or(InvalidDo::CommandWithEmptyArgv)?;
-                Ok(Self::Command(CommandLine::new(program, words.collect())))
-            }
-            (DoKind::Command, None) => Err(InvalidDo::CommandWithoutArgv),
-            (DoKind::Clean, None) => Ok(Self::Clean),
-            (DoKind::Clean, Some(_)) => Err(InvalidDo::CleanWithArgv),
-            (DoKind::Worktrees, None) => Ok(Self::Worktrees(None)),
-            (DoKind::Worktrees, Some(_)) => Err(InvalidDo::WorktreesWithArgv),
+        match kind {
+            DoKind::Command => command_of(argv).map(Self::Command),
+            DoKind::Clean => clean_takes_no_words(argv).map(|()| Self::Clean),
+            DoKind::Worktrees => worktrees_take_no_words(argv).map(|()| Self::Worktrees(None)),
         }
     }
 }
@@ -699,6 +831,137 @@ mod tests {
             Err(InvalidDo::CleanWithArgv),
             "an empty argv is still an argv"
         );
+    }
+
+    fn words(w: &[&str]) -> Option<Vec<String>> {
+        Some(w.iter().map(|s| (*s).to_owned()).collect())
+    }
+
+    #[test]
+    fn each_place_allows_the_kinds_its_first_step_gives_a_pending_for() {
+        // (kind, a resource alert, an alert of the disk, a step of a schedule)
+        let table = [
+            (DoKind::Command, true, true, true),
+            (DoKind::Clean, false, true, true),
+            (DoKind::Worktrees, false, false, true),
+        ];
+        for (kind, resource, disk, step) in table {
+            assert_eq!(alert_here(kind).is_ok(), resource, "{kind:?} on a resource");
+            assert_eq!(
+                DiskReaction::here(kind).is_ok(),
+                disk,
+                "{kind:?} on the disk"
+            );
+            assert_eq!(
+                ScheduledReaction::here(kind).is_ok(),
+                step,
+                "{kind:?} in a schedule"
+            );
+        }
+        assert!(matches!(alert_here(DoKind::Clean), Err(NotHere)));
+        assert!(matches!(
+            DiskReaction::here(DoKind::Worktrees),
+            Err(NotHere)
+        ));
+    }
+
+    #[test]
+    fn a_place_lists_the_kinds_it_allows_from_its_own_first_step() {
+        assert_eq!(DoPlace::ResourceAlert.admitted(), [DoKind::Command]);
+        assert_eq!(
+            DoPlace::DiskAlert.admitted(),
+            [DoKind::Command, DoKind::Clean]
+        );
+        assert_eq!(DoPlace::ScheduleStep.admitted(), DoKind::ALL);
+    }
+
+    #[test]
+    fn the_second_step_of_an_alert_makes_the_value_of_its_kind_or_says_how_the_words_do_not_fit() {
+        let line = alert_here(DoKind::Command)
+            .unwrap()
+            .build(words(&["free", "--now"]));
+        assert_eq!(line, Ok(CommandLine::new("free", vec!["--now".into()])));
+        assert_eq!(
+            alert_here(DoKind::Command).unwrap().build(None),
+            Err(InvalidDo::CommandWithoutArgv)
+        );
+        assert_eq!(
+            alert_here(DoKind::Command).unwrap().build(words(&[])),
+            Err(InvalidDo::CommandWithEmptyArgv)
+        );
+
+        let command = DiskReaction::here(DoKind::Command)
+            .unwrap()
+            .build(words(&["free"]))
+            .unwrap();
+        assert_eq!(
+            command,
+            DiskReaction::Command(CommandLine::new("free", vec![]))
+        );
+        assert_eq!(command.kind(), DoKind::Command);
+        let clean = DiskReaction::here(DoKind::Clean)
+            .unwrap()
+            .build(None)
+            .unwrap();
+        assert_eq!(clean, DiskReaction::Clean);
+        assert_eq!(clean.kind(), DoKind::Clean);
+        assert_eq!(
+            DiskReaction::here(DoKind::Clean).unwrap().build(words(&[])),
+            Err(InvalidDo::CleanWithArgv)
+        );
+        assert_eq!(
+            DiskReaction::here(DoKind::Command).unwrap().build(None),
+            Err(InvalidDo::CommandWithoutArgv)
+        );
+        assert_eq!(
+            DiskReaction::here(DoKind::Command)
+                .unwrap()
+                .build(words(&[])),
+            Err(InvalidDo::CommandWithEmptyArgv)
+        );
+    }
+
+    #[test]
+    fn a_kind_that_takes_no_words_refuses_any_argv() {
+        assert_eq!(clean_takes_no_words(None), Ok(()));
+        assert_eq!(worktrees_take_no_words(None), Ok(()));
+        assert_eq!(
+            clean_takes_no_words(words(&["x"])),
+            Err(InvalidDo::CleanWithArgv)
+        );
+        assert_eq!(
+            clean_takes_no_words(words(&[])),
+            Err(InvalidDo::CleanWithArgv)
+        );
+        assert_eq!(
+            worktrees_take_no_words(words(&[])),
+            Err(InvalidDo::WorktreesWithArgv)
+        );
+    }
+
+    #[test]
+    fn only_a_removal_of_worktrees_has_a_project_whether_it_is_text_or_a_name() {
+        assert_eq!(
+            project_of(DoKind::Worktrees, Some("a".to_owned())),
+            Ok(Some("a".to_owned()))
+        );
+        assert_eq!(project_of::<String>(DoKind::Worktrees, None), Ok(None));
+        assert_eq!(project_of::<String>(DoKind::Clean, None), Ok(None));
+        let name = ProjectName::new("a").unwrap();
+        assert_eq!(
+            project_of(DoKind::Worktrees, Some(name.clone())),
+            Ok(Some(name.clone()))
+        );
+        for kind in [DoKind::Command, DoKind::Clean] {
+            assert_eq!(
+                project_of(kind, Some(name.clone())),
+                Err(ProjectWithoutWorktrees)
+            );
+            assert_eq!(
+                project_of(kind, Some("a".to_owned())),
+                Err(ProjectWithoutWorktrees)
+            );
+        }
     }
 
     #[test]

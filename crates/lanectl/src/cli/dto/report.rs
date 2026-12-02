@@ -248,9 +248,7 @@ struct ActionDto {
 
 impl ActionDto {
     fn command(line: &CommandLine, terms: &ReactionTerms, limit: Limit) -> Self {
-        let mut argv = vec![line.program().to_owned()];
-        argv.extend(line.args().iter().cloned());
-        Self::with_terms(DoKind::Command, argv, terms, limit)
+        Self::with_terms(DoKind::Command, line.words(), terms, limit)
     }
 
     fn with_terms(action: DoKind, argv: Vec<String>, terms: &ReactionTerms, limit: Limit) -> Self {
@@ -304,26 +302,19 @@ impl From<&Schedule> for ScheduleDto {
             run: schedule
                 .run()
                 .iter()
-                .map(|step| match step {
-                    ScheduledReaction::Command(line) => {
-                        let mut argv = vec![line.program().to_owned()];
-                        argv.extend(line.args().iter().cloned());
-                        RunDto {
-                            action: DoKind::Command.name(),
-                            argv,
-                            project: None,
+                .map(|step| {
+                    let (argv, project) = match step {
+                        ScheduledReaction::Command(line) => (line.words(), None),
+                        ScheduledReaction::CleanAll => (Vec::new(), None),
+                        ScheduledReaction::Worktrees(project) => {
+                            (Vec::new(), project.as_ref().map(ToString::to_string))
                         }
+                    };
+                    RunDto {
+                        action: step.kind().name(),
+                        argv,
+                        project,
                     }
-                    ScheduledReaction::CleanAll => RunDto {
-                        action: DoKind::Clean.name(),
-                        argv: Vec::new(),
-                        project: None,
-                    },
-                    ScheduledReaction::Worktrees(project) => RunDto {
-                        action: DoKind::Worktrees.name(),
-                        argv: Vec::new(),
-                        project: project.as_ref().map(ToString::to_string),
-                    },
                 })
                 .collect(),
         }
@@ -485,16 +476,12 @@ impl From<&ConfigValue> for ValueDto {
             ConfigValue::Reactions(reactions) => Self::Actions(
                 reactions
                     .iter()
-                    .map(|step| match &step.what {
-                        DiskReaction::Command(line) => {
-                            ActionDto::command(line, &step.terms, step.limit)
-                        }
-                        DiskReaction::Clean => ActionDto::with_terms(
-                            DoKind::Clean,
-                            Vec::new(),
-                            &step.terms,
-                            step.limit,
-                        ),
+                    .map(|step| {
+                        let argv = match &step.what {
+                            DiskReaction::Command(line) => line.words(),
+                            DiskReaction::Clean => Vec::new(),
+                        };
+                        ActionDto::with_terms(step.what.kind(), argv, &step.terms, step.limit)
                     })
                     .collect(),
             ),

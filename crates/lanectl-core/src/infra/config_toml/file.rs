@@ -47,8 +47,8 @@ use crate::app::settings::{
 use crate::domain::cleanup::ArtifactRule;
 use crate::domain::guard::ProcessPattern;
 use crate::domain::health::{
-    Amount, Bytes, Conditioned, DiskName, DiskReaction, DiskSlot, DoKind, GaugeId, GroupName,
-    Level, Limit, ReactionTerms, ReactionWhat, ScheduledReaction, When,
+    Amount, Bytes, Conditioned, DiskName, DiskReaction, DiskSlot, DoKind, DoPlace, GaugeId,
+    GroupName, Level, Limit, NotHere, ReactionTerms, ScheduledReaction, When, alert_here,
 };
 use crate::domain::ids::{EnvName, LaneName, RecipeName, ResourceClass, SweepName};
 use crate::domain::job::{CommandLine, Priority};
@@ -724,29 +724,22 @@ fn commands(
                     let at = list.entry(index);
                     // `do` is checked first, so an entry wrong in both says so
                     // of `do`.
-                    if DoKind::from_name(&entry.action) != Some(DoKind::Command) {
-                        return Err(values::unknown_reaction(
-                            at.field(ReactionField::Do),
-                            &entry.action,
-                        ));
-                    }
+                    let pending = DoKind::from_name(&entry.action)
+                        .ok_or(NotHere)
+                        .and_then(alert_here)
+                        .map_err(|NotHere| {
+                            values::not_here(
+                                at.field(ReactionField::Do),
+                                DoPlace::ResourceAlert,
+                                &entry.action,
+                            )
+                        })?;
                     let terms = terms(at, entry.when.as_deref(), entry.min_interval)?;
                     let limit = limit(at, entry.timeout)?;
-                    match values::reaction_what(
-                        &at.field(ReactionField::Argv),
-                        DoKind::Command,
-                        entry.argv,
-                    )? {
-                        ReactionWhat::Command(line) => Ok(Conditioned::limited(line, terms, limit)),
-                        // Not reachable: the kind is a command. Refused as
-                        // any `do` this list does not have is.
-                        ReactionWhat::Clean | ReactionWhat::Worktrees(_) => {
-                            Err(values::unknown_reaction(
-                                at.field(ReactionField::Do),
-                                DoKind::Clean.name(),
-                            ))
-                        }
-                    }
+                    let line = pending.build(entry.argv).map_err(|error| {
+                        values::invalid_do(&at.field(ReactionField::Argv), error)
+                    })?;
+                    Ok(Conditioned::limited(line, terms, limit))
                 })
                 .collect()
         })
@@ -765,30 +758,23 @@ fn reactions(
                 .enumerate()
                 .map(|(index, entry)| {
                     let at = list.entry(index);
-                    let refused = || {
-                        values::unknown_disk_reaction(at.field(ReactionField::Do), &entry.action)
-                    };
                     // `do` is checked first, so an entry wrong in both says so
                     // of `do`.
-                    let Some(action) = DoKind::from_name(&entry.action) else {
-                        return Err(refused());
-                    };
+                    let pending = DoKind::from_name(&entry.action)
+                        .ok_or(NotHere)
+                        .and_then(DiskReaction::here)
+                        .map_err(|NotHere| {
+                            values::not_here(
+                                at.field(ReactionField::Do),
+                                DoPlace::DiskAlert,
+                                &entry.action,
+                            )
+                        })?;
                     let terms = terms(at, entry.when.as_deref(), entry.min_interval)?;
                     let limit = limit(at, entry.timeout)?;
-                    // A removal of worktrees is a schedule's: an alert of a
-                    // resource cannot do it, and the entry is refused by its key.
-                    if action == DoKind::Worktrees {
-                        return Err(refused());
-                    }
-                    let what = match values::reaction_what(
-                        &at.field(ReactionField::Argv),
-                        action,
-                        entry.argv,
-                    )? {
-                        ReactionWhat::Command(line) => DiskReaction::Command(line),
-                        ReactionWhat::Clean => DiskReaction::Clean,
-                        ReactionWhat::Worktrees(_) => return Err(refused()),
-                    };
+                    let what = pending.build(entry.argv).map_err(|error| {
+                        values::invalid_do(&at.field(ReactionField::Argv), error)
+                    })?;
                     Ok(Conditioned::limited(what, terms, limit))
                 })
                 .collect()
@@ -871,29 +857,19 @@ fn schedule(index: usize, dto: ScheduleDto) -> Result<PartialSchedule, ValueErro
                 schedule: index,
                 step,
             };
-            let Some(action) = DoKind::from_name(&entry.action) else {
-                return Err(values::unknown_scheduled(
-                    at.field(StepField::Do),
-                    &entry.action,
-                ));
-            };
-            if entry.project.is_some() && action != DoKind::Worktrees {
-                return Err(values::project_without_worktrees(
-                    at.field(StepField::Project),
-                ));
-            }
-            Ok(
-                match values::reaction_what(&at.field(StepField::Argv), action, entry.argv)? {
-                    ReactionWhat::Command(line) => ScheduledReaction::Command(line),
-                    ReactionWhat::Clean => ScheduledReaction::CleanAll,
-                    ReactionWhat::Worktrees(_) => ScheduledReaction::Worktrees(
-                        entry
-                            .project
-                            .map(|raw| values::project_name(at.field(StepField::Project), &raw))
-                            .transpose()?,
-                    ),
-                },
-            )
+            let pending = DoKind::from_name(&entry.action)
+                .ok_or(NotHere)
+                .and_then(ScheduledReaction::here)
+                .map_err(|NotHere| {
+                    values::not_here(
+                        at.field(StepField::Do),
+                        DoPlace::ScheduleStep,
+                        &entry.action,
+                    )
+                })?;
+            pending
+                .build(entry.argv, entry.project)
+                .map_err(|error| values::refused_step(at, error))
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(PartialSchedule {
