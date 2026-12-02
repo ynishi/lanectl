@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796183768516,
+  "expires": null,
+  "frame": [],
+  "id": "01a234e5-3e3e-7434-b794-56babc8525cb",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "The owner approves the documents behind reading the exit codes and the default git program of the help from their constants on 2026-12-02: the design passed an independent review, the change is implemented, its tests pass, the help of every command was compared before and after, and a code review was applied.",
+  "revision": "79f2ca777e6e3a8da1cee8018f24f9e2763a5894",
+  "seen": "sha256:bd892f94fceda228e5ea226366407a4ac7040e22c8bea028c6c90f43867f02a5",
+  "seen_address": "2e6caffa3f386994d0e524eab3ecb1fc8ecd9cf7",
+  "subject": "01a234e5-3d6a-77c8-a08f-69bd0f3aadf8",
+  "v": 1,
+  "verb": "approve"
+}

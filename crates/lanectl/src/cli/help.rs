@@ -2,19 +2,25 @@
 //! number is decided.
 //!
 //! A help text says a default or a limit in words, so the number in it is
-//! taken from the core's constant (or from `Timing::default()`) and handed to
-//! `format!` by name. This module decides no value: it reads them, and a
+//! taken from the core's constant (or from `Timing::default()`), and an exit
+//! code from the constants of [`super::exit`], and handed to `format!` by name. This module decides no value: it reads them, and a
 //! default that changes there changes here with it. A text is written as clap's
 //! derive writes a doc comment: a paragraph is one line of words, paragraphs are
 //! apart by an empty line, and a short text has no full stop at its end.
 
 use lanectl::app::settings::{
-    DEFAULT_CONFIRM_AFTER, DEFAULT_GRACE, DEFAULT_LOOKBACK, DEFAULT_PUSH_TIMEOUT, Timing,
+    DEFAULT_CONFIRM_AFTER, DEFAULT_GIT, DEFAULT_GRACE, DEFAULT_LOOKBACK, DEFAULT_PUSH_TIMEOUT,
+    Timing,
 };
 use lanectl::app::{ALL_LIMIT, ROUND_EVENTS};
 use lanectl::domain::history::{DEFAULT_BACK, RecordLimit};
 use lanectl::domain::job::Priority;
 use lanectl::domain::time::Span;
+
+use super::exit::{
+    EXIT_BUSY, EXIT_LANECTL, EXIT_NOT_EXECUTABLE, EXIT_NOT_FOUND, EXIT_NOTHING_TO_WATCH, EXIT_OK,
+    EXIT_REFUSED, EXIT_SIGNAL_BASE, EXIT_UNSERVABLE, EXIT_WAIT_TIMEOUT,
+};
 
 /// The units a length is told in, the largest first, with the number of
 /// seconds in one.
@@ -59,10 +65,10 @@ For a coding agent:
 
   It waits for a slot, runs the command and gives the slot back. The output and
   the exit code are the command's own. While it waits, stderr says why, so a
-  quiet command is not a stuck one. 124 means the wait for a slot ran out
+  quiet command is not a stuck one. {timeout} means the wait for a slot ran out
   and the command did not run: `lanectl status` shows who holds the slot; try
-  again later. 3 means no slot can come by waiting (no lane runs the class):
-  do not retry, change the class. 125 means lanectl itself failed: read its message, do not retry
+  again later. {unservable} means no slot can come by waiting (no lane runs the class):
+  do not retry, change the class. {lanectl} means lanectl itself failed: read its message, do not retry
   blindly.
 
   When the work is not one command (a server, several steps), hold the slot
@@ -86,11 +92,11 @@ For a coding agent:
   a job, the job of a lease, or the jobs asked for under a name, takes no slot
   and writes nothing. It ends when every job it began with has ended, and
   prints one line for each (how long it waited and ran, and how it ended).
-  Exit 0 means it watched them and they ended, whatever their own result (the
-  line says it). 2 means there was nothing to watch, because the job had ended
-  already (stderr says so; the line is printed); 1 means no record of what was
-  named; 124 the time ran out (`--wait-timeout SECS`, {wait_timeout} seconds by default,
-  or `none`); 128+n a signal. A job whose process is gone counts as ended.
+  Exit {ok} means it watched them and they ended, whatever their own result (the
+  line says it). {nothing_to_watch} means there was nothing to watch, because the job had ended
+  already (stderr says so; the line is printed); {refused} means no record of what was
+  named; {timeout} the time ran out (`--wait-timeout SECS`, {wait_timeout} seconds by default,
+  or `none`); {signal}+n a signal. A job whose process is gone counts as ended.
   `wait --owner NAME` may see an old job of the same name when a name is used
   again; name what you wait for by `--job` or `--lease` when you can.
 
@@ -139,6 +145,13 @@ Settings:
   write it.",
         wait_timeout = Timing::default().wait_timeout().as_secs(),
         all_limit = ALL_LIMIT,
+        ok = EXIT_OK,
+        refused = EXIT_REFUSED,
+        nothing_to_watch = EXIT_NOTHING_TO_WATCH,
+        unservable = EXIT_UNSERVABLE,
+        timeout = EXIT_WAIT_TIMEOUT,
+        lanectl = EXIT_LANECTL,
+        signal = EXIT_SIGNAL_BASE,
     )
 }
 
@@ -227,8 +240,8 @@ The settings file:
       max_hold = 1800                     # seconds a workspace is held while it is cleaned, at most
       keep = [\"/work/main\"]               # absolute paths whose build output is never removed
       roots = [\"/work\"]                   # absolute directories to look for git work trees under (none by default)
-      work_budget = 900                   # seconds the work of one workspace may take once held (default: half of max_hold)
-      sweep_budget = 900                  # seconds a sweep may take once every workspace is held (default: half of max_hold)
+      work_budget = 900                   # seconds the work of one workspace may take once held (default: from max_hold and timing.signal_grace; `config show` prints it)
+      sweep_budget = 900                  # seconds a sweep may take once every workspace is held (default: from max_hold and timing.signal_grace; `config show` prints it)
 
       [[cleanup.targets]]                 # the work trees at or below `under` are cleaned by this tool instead
       under = \"/work/big\"
@@ -366,12 +379,18 @@ Called from inside a command that `lanectl run` or `acquire --pid` \
 started, for a slot of the same class, it takes no slot of its own: the \
 command runs in the slot above it, and one line on stderr says so.
 
-Exit codes: the command's own; 124 the wait ran out; 3 no slot can come \
+Exit codes: the command's own; {timeout} the wait ran out; {unservable} no slot can come \
 by waiting, because no lane runs the class (the command did not run, and a \
-command of yours may also exit 3); \
-125 lanectl itself failed or the place in the line was lost; 126 and 127 \
-the command could not be started; 128+n ended by signal n.",
+command of yours may also exit {unservable}); \
+{lanectl} lanectl itself failed or the place in the line was lost; {not_executable} and {not_found} \
+the command could not be started; {signal}+n ended by signal n.",
         notice_every = Timing::default().wait_notice_every().as_secs(),
+        timeout = EXIT_WAIT_TIMEOUT,
+        unservable = EXIT_UNSERVABLE,
+        lanectl = EXIT_LANECTL,
+        not_executable = EXIT_NOT_EXECUTABLE,
+        not_found = EXIT_NOT_FOUND,
+        signal = EXIT_SIGNAL_BASE,
     )
 }
 
@@ -394,10 +413,12 @@ holds it, so one whose process is gone shows as running until a command \
 that writes (or the daemon) reclaims it. With `--json` the same, as one \
 object.
 
-Exit codes: 0 it listed (also nothing); 125 lanectl itself failed.",
+Exit codes: {ok} it listed (also nothing); {lanectl} lanectl itself failed.",
         back = length(DEFAULT_BACK),
         limit = RecordLimit::DEFAULT,
         max = RecordLimit::MAX,
+        ok = EXIT_OK,
+        lanectl = EXIT_LANECTL,
     )
 }
 
@@ -422,10 +443,13 @@ cannot be given with `--since`, `--kind`, `--job` or `--limit`. With \
 `--json` every event of the daemon carries its place (`seq`) and the \
 owners whose inbox holds a note about it (`to`, empty when none does).
 
-Exit codes: 0 it listed (also nothing); 1 `--watch-seq` names a place \
-where there is no event; 125 lanectl itself failed.",
+Exit codes: {ok} it listed (also nothing); {refused} `--watch-seq` names a place \
+where there is no event; {lanectl} lanectl itself failed.",
         limit = RecordLimit::DEFAULT,
         back = length(DEFAULT_BACK),
+        ok = EXIT_OK,
+        refused = EXIT_REFUSED,
+        lanectl = EXIT_LANECTL,
     )
 }
 
@@ -455,8 +479,10 @@ A command that names an owner (`run --owner`, `acquire`, `wait --owner`, \
 `keep --owner`, `unkeep --owner`) ends with one line on stderr that says how \
 many notes that owner has not read; it marks none.
 
-Exits 0 (also when there is no note), and 125 when lanectl itself failed.",
+Exits {ok} (also when there is no note), and {lanectl} when lanectl itself failed.",
         lookback = length(DEFAULT_LOOKBACK),
+        ok = EXIT_OK,
+        lanectl = EXIT_LANECTL,
     )
 }
 
@@ -476,7 +502,7 @@ written), `merged` (HEAD is in `main_branch`, or in the branch of the \
 main checkout; false unless written) and `idle` (not touched for that \
 many seconds; not looked at unless written). A project that asks for \
 none of `pushed`, `merged` and `idle` is refused. `[worktrees] git` is \
-the git program (`/usr/bin/git` unless written; on macOS that is a stub \
+the git program (`{git}` unless written; on macOS that is a stub \
 that offers to install the developer tools when they are not \
 installed).
 
@@ -499,12 +525,333 @@ The output has one line for each worktree, with the reason in words. \
 nothing runs by itself unless a schedule is written with `{{ do = \
 \"worktrees\" }}` (or `{{ do = \"worktrees\", project = \"NAME\" }}`). The first \
 SIGINT, SIGTERM or SIGHUP cancels the run: it finishes the worktree it is \
-removing, releases every hold, starts no other and exits 128 plus the \
+removing, releases every hold, starts no other and exits {signal} plus the \
 signal number.
 
-Exits 0 when it ran, also when nothing was removed or git refused a \
-worktree, and 125 when lanectl itself failed.",
+Exits {ok} when it ran, also when nothing was removed or git refused a \
+worktree, and {lanectl} when lanectl itself failed.",
         grace = DEFAULT_GRACE.as_secs(),
+        git = DEFAULT_GIT,
+        signal = EXIT_SIGNAL_BASE,
+        ok = EXIT_OK,
+        lanectl = EXIT_LANECTL,
+    )
+}
+
+/// The long help of `lanectl`, with the exit codes read from [`super::exit`].
+pub fn cli() -> String {
+    format!(
+        "\
+Build/Test lane manager for local coding agents.
+
+A slot on a lane is taken before heavy work starts and given back when it \
+ends, so builds and test runs of several agents wait their turn instead of \
+competing. Exit codes: {ok} success; {refused} a lease could not be released or \
+renewed, `wait` found no record of what it was asked to follow, or `log \
+--watch-seq` found no event at that place; {busy} `acquire` found no free slot; \
+{nothing_to_watch} `wait` found nothing to watch because the job had ended already; \
+{unservable} no slot can come by waiting (no lane runs the class); {timeout} the wait for a slot \
+(or for jobs, in `wait`) ran out; {lanectl} \
+lanectl itself failed; {not_executable} and {not_found} the command could not be started; {signal}+n \
+ended by signal n; otherwise the code of the command run by `run`.",
+        ok = EXIT_OK,
+        refused = EXIT_REFUSED,
+        busy = EXIT_BUSY,
+        nothing_to_watch = EXIT_NOTHING_TO_WATCH,
+        unservable = EXIT_UNSERVABLE,
+        timeout = EXIT_WAIT_TIMEOUT,
+        lanectl = EXIT_LANECTL,
+        not_executable = EXIT_NOT_EXECUTABLE,
+        not_found = EXIT_NOT_FOUND,
+        signal = EXIT_SIGNAL_BASE,
+    )
+}
+
+/// The long help of `acquire`.
+pub fn acquire() -> String {
+    format!(
+        "\
+Take a slot for work you run yourself; prints the lease id.
+
+Give the slot back with `release --lease ID`. While the work runs, the \
+slot is held as long as the process given by `--pid` exists, or as long \
+as `heartbeat --lease ID` arrives within the `--ttl`.
+
+With `--wait` it waits in line when no slot is free, and stderr says \
+why as `run` does, until `--wait-timeout` seconds have passed \
+(`timing.wait_timeout` by default; `none` never gives up because of \
+time). Without `--wait`, a slot that is not free is refused at once, and \
+`--wait-timeout` is a usage error.
+
+Exit codes: {ok} a slot is held and its lease id is printed; {busy} no slot is \
+free now and `--wait` was not given; {unservable} no slot can come by waiting, \
+because no lane runs the class (with or \
+without `--wait`); {timeout} the wait ran out; {lanectl} lanectl itself failed or \
+the place in the line was lost; {signal}+n ended by signal n.",
+        ok = EXIT_OK,
+        busy = EXIT_BUSY,
+        unservable = EXIT_UNSERVABLE,
+        timeout = EXIT_WAIT_TIMEOUT,
+        lanectl = EXIT_LANECTL,
+        signal = EXIT_SIGNAL_BASE,
+    )
+}
+
+/// The long help of `wait`.
+pub fn wait() -> String {
+    format!(
+        "\
+Wait until other jobs have ended; takes no slot and writes nothing.
+
+Name what to follow with exactly one of `--job ID`, `--lease ID` (the job \
+that lease was granted to) and `--owner NAME` (the jobs asked for under \
+that name). The jobs followed are those that had not ended when `wait` \
+began: a job that NAME asks for later is not followed. It ends when they \
+all have, and prints one line for each, as `history` does. A job whose \
+process is gone counts as ended (the line says how). While it waits, \
+stderr says so when it begins and every `timing.wait_notice_every` \
+seconds.
+
+The wait ends after `--wait-timeout` seconds (`timing.wait_timeout` by \
+default); `none` never gives up because of time.
+
+It is for the end of a job that another session runs. The end of a \
+`run` you started in the background is learned from the shell (`wait $!` \
+gives its exit code). `--owner` may find an old job of the same name when \
+a name is used again.
+
+Exit codes: {ok} it watched the jobs and every one has ended, whatever its \
+own result (the `outcome` of each line says how); {nothing_to_watch} there was nothing to \
+watch, because the last job had ended already (its line is printed and \
+stderr says so); {refused} no job was ever asked for under that name, or no such \
+id; {timeout} the time ran out; {lanectl} lanectl itself failed; {signal}+n ended by \
+signal n.",
+        ok = EXIT_OK,
+        refused = EXIT_REFUSED,
+        nothing_to_watch = EXIT_NOTHING_TO_WATCH,
+        timeout = EXIT_WAIT_TIMEOUT,
+        lanectl = EXIT_LANECTL,
+        signal = EXIT_SIGNAL_BASE,
+    )
+}
+
+/// The long help of `daemon`.
+pub fn daemon() -> String {
+    format!(
+        "\
+Run the daemon in the foreground until it gets a signal.
+
+It is meant to be started by the service manager of the platform \
+(launchd, systemd) and does not put itself in the background. Only one \
+runs per state directory: a second one prints that a daemon already runs \
+and exits {ok}, so a service manager that restarts on failure does not loop. \
+Once at start and then at every `timing.daemon_tick` it frees the slots \
+of holders that are gone, so they do not wait for the next command.
+
+It reads its settings once, when it starts, and records in the store what \
+they were built from (the text of the settings file and the `LANECTL_*` \
+variables) and which program it runs, so that `lanectl status` and \
+`lanectl config show --daemon` can say what it runs with. That record may \
+hold a token, so the state directory and the store are made readable by \
+their owner only first: a daemon started in a state directory that others \
+can read makes it private (and says so in its log); one that cannot, or \
+whose directory belongs to another user, still runs and records nothing.
+
+It also watches for builds that run outside a lease: at every \
+`timing.guard_tick` it reads the process table and records each heavy \
+build (a `cargo build`, a Gradle run) that is neither a process of a \
+lease's holder nor below one, and, for a lease with no process, is not in \
+the workspace of that lease. A build outside a lease for \
+`guard.confirm_after` is flagged. The guard only records (`guard.mode` \
+`shadow`, the default) and stops nothing; `off` turns it off. With \
+`guard.mode` `enforce` it also asks a flagged build to stop (SIGTERM, \
+then SIGKILL after `guard.stop_grace`), and with `guard.stop_scope` \
+`tree` the processes below it too: read what it recorded in \
+`shadow` before you turn that on. \
+`lanectl status` shows what it found and how many builds ran below each \
+lease.
+
+It also watches the disk, the memory and the swap, and the resident \
+memory of groups of processes, but only those the settings file has a \
+rule for (`[health.disk]`, `[health.memory]`, `[health.swap]`, \
+`[health.processes.<name>]`); with none written it reads nothing. A resource that is \
+past its limit for the rule's `hold` is recorded as an alert, again \
+every `health.repeat_after` while it lasts, and once more when it has \
+recovered. A read that takes longer than `timing.probe_timeout` is given \
+up and counts as a read that failed, which is recorded once and leaves \
+the state as it was; a resource that was never read is shown as not read, \
+not as ok. The commands a rule lists in `on_alert` run as the user the \
+daemon runs as, from the daemon, one alert's commands at a time; an \
+alert that comes while another's commands still run is skipped and \
+recorded as skipped. They come only from your own settings file, never \
+from a repository.
+
+It runs the `[[health.schedule]]` entries of the settings, each every \
+`every` seconds: commands, `{{ do = \"clean\" }}` and `{{ do = \"worktrees\" }}`. \
+It also runs, for each event of the daemon that a `[[notify.push]]` rule \
+names, that rule's command (every `notify.every` seconds, one at a time; \
+the command reads the event with `lanectl log --watch-seq`); with no rule \
+written it does nothing of this.
+
+SIGINT, SIGTERM or SIGHUP ends the daemon with exit code {ok}, and \
+`lanectl status` shows whether it runs. A command that is running then \
+is sent SIGTERM and killed when `timing.signal_grace` has passed. A \
+cleaning that is still running then (a disk alert's `{{ do = \"clean\" }}`) \
+is given up after the same time, with a note on stderr; the workspace it \
+holds is released by itself.",
+        ok = EXIT_OK,
+    )
+}
+
+/// The long help of `clean`.
+pub fn clean() -> String {
+    format!(
+        "\
+Remove the build output of workspaces nobody is using.
+
+Removes only the directories a recipe names as output (`target` beside a \
+`Cargo.toml`, `build` and `.gradle` of Gradle, `bin` and `obj` of .NET, \
+and what a recipe's `artifacts` setting lists), only beside the marker \
+file that recipe names, in the workspace or in a directory below it where \
+the marker stands, and only from workspaces that have been idle for \
+`cleanup.idle_after`: the workspaces lanectl has run a job in, and the \
+git work trees (a directory with a `.git`) under the directories \
+`cleanup.roots` lists, which is empty unless you write it. \
+`node_modules`, source files and the workspace itself are never removed. \
+A workspace with a lease or a waiting job, or in which (or in one that \
+overlaps it) a build or its daemon runs, is left alone, and so is a \
+directory that is a link, on another volume, or lacks a valid \
+CACHEDIR.TAG when the recipe asks for one. While a workspace is cleaned, \
+jobs for it wait.
+
+A workspace is idle when its last job, and the time the build output of \
+a recipe with `output_clock = \"trusted\"` (the built-in cargo recipe) was \
+last written, are both older than that. A work tree no job of lanectl \
+was run in is left alone unless every build system found in it is \
+trusted, because nothing else says it is not in use. A keep on a \
+directory inside a workspace is gone around: the rest of the workspace \
+is cleaned, and so is it around another work tree inside it.
+
+With the default `cleanup.mode = \"dry_run\"` nothing is removed: the \
+command prints what it would remove, and which workspaces it keeps and \
+why. To remove, set `cleanup.mode = \"on\"` in the settings file. \
+`--dry-run` shows what would be removed without removing it when the \
+mode is `on`; `cleanup.mode = \"off\"` does nothing. The command line can \
+not turn the mode up.
+
+A recipe, or the work trees under a directory, can be cleaned by a \
+program you name in the settings file instead (`clean.tool`, \
+`[[cleanup.targets]]`): it is run under the same hold, once for the \
+workspace or once for each place, never in a directory that holds a \
+keep or another work tree, and `--dry-run` says which program with which \
+arguments would run and starts nothing. The work of one workspace has a \
+time budget (`cleanup.work_budget`). After the workspaces, each sweep \
+of `[[cleanup.sweeps]]` (a program for what belongs to no workspace) runs \
+only when no build runs anywhere on the machine and every workspace \
+lanectl knows could be held, and a job for any of them waits while it \
+runs; the output says why a sweep did not run. The first SIGINT, SIGTERM \
+or SIGHUP \
+cancels the cleaning: it finishes the directory it is removing or asks \
+the tool to end, releases every hold, starts no other workspace or sweep \
+and exits {signal} plus the signal number.
+
+Exits {ok} when it ran, also when nothing was removed or a tool failed, \
+and {lanectl} when lanectl itself failed.",
+        ok = EXIT_OK,
+        lanectl = EXIT_LANECTL,
+        signal = EXIT_SIGNAL_BASE,
+    )
+}
+
+/// The long help of `keep`.
+pub fn keep() -> String {
+    format!(
+        "\
+Keep the build output of a workspace: `clean` never removes it.
+
+Say it for a workspace whose build output must stay (a checkout you are \
+about to build in, a target directory you reuse). `clean` leaves a \
+workspace alone when a keep names it or a directory that contains it. \
+A keep that names a directory inside a workspace leaves only that \
+directory alone: the rest of the workspace is cleaned around it, and an \
+output directory that holds it is not removed. The directory need not \
+exist yet. A keep lasts until you take it back with `lanectl unkeep`, or \
+until `--until`.
+
+`DIR` is made absolute against the current directory. A keep is one \
+word of one owner about one directory: the same owner keeping the same \
+directory again replaces its own keep (a new `--until`), and another \
+owner's keep of it stands beside it. `--owner` names the owner and is \
+`user` when left out, the same name `unkeep` uses, so `lanectl unkeep \
+DIR` takes back what `lanectl keep DIR` said. The keeps in force are \
+listed by `lanectl status`; `cleanup.keep` in the settings file names \
+directories that are always kept.
+
+Exits {ok} when the keep was declared, and {lanectl} when lanectl itself failed \
+(also for an `--until` that is already past).",
+        ok = EXIT_OK,
+        lanectl = EXIT_LANECTL,
+    )
+}
+
+/// The long help of `unkeep`.
+pub fn unkeep() -> String {
+    format!(
+        "\
+Take back a keep: `clean` may remove the build output again.
+
+Removes only the keep of the owner (`--owner`, `user` when left out) on \
+the directory, which is the one `lanectl keep` made. It says which \
+other keeps still name the directory (another owner's, or a line of \
+`cleanup.keep`), because those still stand. Taking back a keep that \
+does not exist is a success, and it says so.
+
+Exits {ok} when it ran, also when there was no keep to remove, and {lanectl} when \
+lanectl itself failed.",
+        ok = EXIT_OK,
+        lanectl = EXIT_LANECTL,
+    )
+}
+
+/// The long help of `service`.
+pub fn service() -> String {
+    format!(
+        "\
+Keep the daemon running: register it with launchd (macOS) or systemd \
+(Linux).
+
+`service install` makes `lanectl daemon` a service of your own user: \
+a LaunchAgent (`$HOME/Library/LaunchAgents/local.lanectl.daemon.plist`) on \
+macOS, a `--user` unit (`$XDG_CONFIG_HOME/systemd/user/lanectl.service`) \
+on Linux. It starts at once and at every login, is started again only \
+after it failed (not after a clean stop, or when another daemon already \
+runs), and writes its output to `daemon.log` in the state directory. \
+Nothing needs root, and nothing outside your home directory and the \
+state directory is written (`daemon.log` goes in the state directory, \
+which is under your home unless `LANECTL_STATE_DIR` says otherwise).
+
+The service gets the places in effect when you install it \
+(`LANECTL_STATE_DIR`, and `LANECTL_CONFIG` or `XDG_CONFIG_HOME`) and your \
+`PATH`, which the commands of a health rule are found through. Other \
+`LANECTL_*` variables are not carried: write a setting in the settings \
+file. It runs the `lanectl` that you installed it with, so run `service \
+install` again after you move or upgrade lanectl, or change one of those; \
+`service status` says when the definition is out of date. Installing \
+again is always safe: it replaces the definition and starts the service \
+again.
+
+`--print` (on `install` and `uninstall`) writes nothing and runs \
+nothing: it prints the file, its content and the commands that would \
+run.
+
+Exits {ok} when the command ran: also for `--print`, for an `uninstall` \
+with nothing installed and for a `status` of a service that is not \
+installed or not running. Exits {lanectl} when lanectl itself failed: an \
+unknown home directory, a platform without launchd or systemd, a file \
+that cannot be written, or the manager's own command failing (its exit \
+status and message are printed).",
+        ok = EXIT_OK,
+        lanectl = EXIT_LANECTL,
     )
 }
 

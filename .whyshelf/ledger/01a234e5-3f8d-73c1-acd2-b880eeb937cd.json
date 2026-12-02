@@ -1,0 +1,60 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "f7b93351c7a77aca1f2f8d3ce59cc589188b22a3",
+      "hash": "sha256:a6ed3fe7345e06517da264f85f99c5234311b3a8ee1fd48b7a6580951749005d",
+      "link": "tests",
+      "name": "crates/lanectl/src/cli/args.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "aa6d7d3f50dadf2040a513eaa86e77d07dce5938",
+      "hash": "sha256:52c2e660925f5fdd5bb01c274694cc910030daaba7a817fbf40476deb7d167a7",
+      "link": "tests",
+      "name": "crates/lanectl/src/cli/help.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "78ebf0439b157c97adba870d06055a86a46f6b15",
+      "hash": "sha256:5a8c89c4c4ae3640990bd2c0bd6d742c4c6174f52fa59fd10f0710f572bf6d60",
+      "link": "tests",
+      "name": "crates/lanectl/src/cli/service_tests.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796183768847,
+  "expires": null,
+  "frame": [
+    {
+      "address": "816eb1104b13667c999b4e4b80445e72e0f40ae5",
+      "hash": "sha256:84243a67e063a4b42c39c2a0f2ccabb478fff9959f9e02b6f2e259c96a9d0550",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "26"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a22fc5-1a18-7484-a8ab-c6d56c3ce1dd"
+    }
+  ],
+  "id": "01a234e5-3f8d-73c1-acd2-b880eeb937cd",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved again on 2026-12-02 after the change was checked: the files of its tests changed in help texts and in how they are handed to clap; the tests themselves are unchanged and pass.",
+  "revision": "79f2ca777e6e3a8da1cee8018f24f9e2763a5894",
+  "seen": "sha256:85525f0324a56c8f935d6857435f4bacb1b917ea20f65dfd8f843f8185241288",
+  "seen_address": "a20787c812281a2a0eead98a9dfebd8067b784d5",
+  "subject": "01a22fc5-1a18-7484-a8ab-c6d66cc144ac",
+  "v": 1,
+  "verb": "approve"
+}

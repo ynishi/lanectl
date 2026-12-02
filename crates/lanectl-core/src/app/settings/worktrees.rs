@@ -59,7 +59,7 @@ use crate::domain::worktree::{
 };
 
 /// The git program when no layer writes one.
-const DEFAULT_GIT: &str = "/usr/bin/git";
+pub const DEFAULT_GIT: &str = "/usr/bin/git";
 
 /// How long a worktree is left alone after it was made, when no layer says.
 pub const DEFAULT_GRACE: Span = Span::from_secs(900);
