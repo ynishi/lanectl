@@ -334,8 +334,14 @@ fn a_burst_is_merged_key_by_key_next_to_its_capacity() {
     let sourced = Settings::layered(file, env, args).unwrap();
 
     let local = &sourced.settings().lanes()[0];
-    assert_eq!(local.capacity(&class("build")), Some(Capacity::new(2).unwrap()));
-    assert_eq!(local.burst(&class("build")), Some(Capacity::new(4).unwrap()));
+    assert_eq!(
+        local.capacity(&class("build")),
+        Some(Capacity::new(2).unwrap())
+    );
+    assert_eq!(
+        local.burst(&class("build")),
+        Some(Capacity::new(4).unwrap())
+    );
     assert_eq!(
         sourced.settings().timing().burst_settle(),
         Span::from_secs(90)
@@ -354,7 +360,10 @@ fn a_burst_is_merged_key_by_key_next_to_its_capacity() {
         .iter()
         .find(|entry| entry.key == "lanes.local.burst.build")
         .map(|entry| entry.value.clone());
-    assert_eq!(shown, Some(ConfigValue::Capacity(Capacity::new(4).unwrap())));
+    assert_eq!(
+        shown,
+        Some(ConfigValue::Capacity(Capacity::new(4).unwrap()))
+    );
 }
 
 #[test]
@@ -366,7 +375,10 @@ fn a_burst_equal_to_the_capacity_is_allowed_and_gives_no_room_above_it() {
     )
     .unwrap();
     let local = &sourced.settings().lanes()[0];
-    assert_eq!(local.burst(&class("build")), Some(Capacity::new(2).unwrap()));
+    assert_eq!(
+        local.burst(&class("build")),
+        Some(Capacity::new(2).unwrap())
+    );
 }
 
 #[test]
@@ -390,7 +402,9 @@ fn a_burst_below_its_capacity_or_without_one_is_refused_at_its_key() {
     let (key, _) = reason(layered(lane_layer(&[("build", 1)], &[("build", 0)])));
     assert_eq!(key, "lanes.local.burst.build");
 
-    let (key, _) = reason(layered(timing(|t| t.burst_settle = Some(Span::from_secs(0)))));
+    let (key, _) = reason(layered(timing(|t| {
+        t.burst_settle = Some(Span::from_secs(0))
+    })));
     assert_eq!(key, "timing.burst_settle");
 }
 

@@ -58,7 +58,9 @@ pub struct InvalidCapacity;
 pub enum InvalidBurst {
     /// The lane has no capacity for the class, so there is nothing to go
     /// beyond.
-    #[error("the lane has no capacity for the class {class}; a burst needs a capacity of its class")]
+    #[error(
+        "the lane has no capacity for the class {class}; a burst needs a capacity of its class"
+    )]
     NoCapacity {
         /// The class of the burst.
         class: ResourceClass,
@@ -401,7 +403,12 @@ mod tests {
             })
         );
         let stray = lane("local", &[("build", 1)], true).with_bursts([(class("gpu"), cap(2))]);
-        assert_eq!(stray, Err(InvalidBurst::NoCapacity { class: class("gpu") }));
+        assert_eq!(
+            stray,
+            Err(InvalidBurst::NoCapacity {
+                class: class("gpu")
+            })
+        );
     }
 
     #[test]

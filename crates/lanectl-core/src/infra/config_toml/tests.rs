@@ -209,7 +209,8 @@ async fn a_burst_is_read_next_to_the_capacity_and_burst_settle_under_timing() {
     assert_eq!(layers.file.lanes[&local].bursts[&build], 3);
 
     // A burst below its capacity is still read; the layering refuses it.
-    let (_dir, below) = read_text("[lanes.local]\ncapacity = { build = 2 }\nburst = { build = 1 }").await;
+    let (_dir, below) =
+        read_text("[lanes.local]\ncapacity = { build = 2 }\nburst = { build = 1 }").await;
     assert_eq!(below.unwrap().file.lanes[&local].bursts[&build], 1);
     let (_dir, negative) = read_text("[lanes.local]\nburst = { build = -1 }").await;
     assert!(negative.is_err(), "{negative:?}");

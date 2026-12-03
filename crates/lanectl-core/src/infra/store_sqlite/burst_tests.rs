@@ -72,7 +72,7 @@ async fn the_last_burst_grant_is_the_latest_grant_above_a_capacity_or_none() {
     assert_eq!(none, None);
 
     // Grants within the capacity, even later ones, do not count.
-    let events = vec![
+    let events = [
         granted(1, 9, Slot::Burst),
         granted(2, 5, Slot::Burst),
         granted(3, 20, Slot::Capacity),

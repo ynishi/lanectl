@@ -72,11 +72,7 @@ impl Headroom {
         now: Timestamp,
         interval: Span,
     ) -> Self {
-        let window = Span::from_micros(
-            interval
-                .as_micros()
-                .saturating_mul(Self::FRESH_INTERVALS),
-        );
+        let window = Span::from_micros(interval.as_micros().saturating_mul(Self::FRESH_INTERVALS));
         let each = [GaugeId::Memory, GaugeId::Swap].map(|gauge| {
             let rule = watched.iter().find(|rule| rule.id() == gauge);
             let record = records.iter().find(|record| record.id() == gauge);

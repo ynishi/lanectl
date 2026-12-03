@@ -207,10 +207,7 @@ impl Queue {
             Headroom::Short => Some(WaitReason::ResourcesShort),
             Headroom::Unknown => Some(WaitReason::ResourcesUnknown),
             Headroom::Open => {
-                let until = self
-                    .burst
-                    .last_burst()?
-                    .saturating_add(self.burst.settle());
+                let until = self.burst.last_burst()?.saturating_add(self.burst.settle());
                 (now < until).then_some(WaitReason::BurstSettling { until })
             }
         }

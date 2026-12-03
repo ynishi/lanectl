@@ -152,7 +152,11 @@ impl BurstInputs {
     fn gate(&self, tx: &dyn StoreTx, now: Timestamp) -> Result<BurstGate, StoreError> {
         let records = tx.gauge_states()?;
         let headroom = Headroom::of(&self.watched, &records, now, self.interval);
-        Ok(BurstGate::new(headroom, tx.last_burst_grant()?, self.settle))
+        Ok(BurstGate::new(
+            headroom,
+            tx.last_burst_grant()?,
+            self.settle,
+        ))
     }
 }
 

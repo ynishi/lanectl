@@ -426,8 +426,8 @@ fn merge_bursts(
                 ),
             ));
         }
-        let burst = Capacity::new(slots)
-            .map_err(|_| invalid(key.clone(), "a burst must be at least 1"))?;
+        let burst =
+            Capacity::new(slots).map_err(|_| invalid(key.clone(), "a burst must be at least 1"))?;
         add(entries, key, ConfigValue::Capacity(burst), picked.layer);
         bursts.push((class, burst));
     }
