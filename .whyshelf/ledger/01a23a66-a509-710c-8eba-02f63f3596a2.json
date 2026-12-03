@@ -1,0 +1,68 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "84ff697ed38abe0952decde0c8e010160cc16524",
+      "hash": "sha256:f77c0766e8c1ebbf6779813c2e695920d8bc6ad528e14c7d4fea3a7c3d8848c5",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/job/stage.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "7a65c798bd917238c349613cf30d775d8f8d4495",
+      "hash": "sha256:fdf3f61ece3cf003a93ce6ebd47b1271629bc51deea9e56437a762314f5aa1bd",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/queue/ending.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "0f1ea0153bc5c591836d878227a612d7d9b27230",
+      "hash": "sha256:1991a93e26bfda27bf917ef448579f7aee1fa75355e1ddab0d339a9a34e2007a",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/restore/stored_job.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "62abd6efec67e24d3bff45cbf2ddc07fc84a4bda",
+      "hash": "sha256:8a8d880b28726a4e724b5bb09d3511eedb61e6a73ca1f6367d380dc2ce8d33c3",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/infra/store_sqlite/tests.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796276135030,
+  "expires": null,
+  "frame": [
+    {
+      "address": "5034bb4ced26e01434a440ebca4c516ff110b14b",
+      "hash": "sha256:88e2082f6767e4136a0ca30ae83107e3f048f1010e26f55e8a395f3153c8432c",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "4"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a21b0c-82da-770c-9dd6-23c889f3fd6b"
+    }
+  ],
+  "id": "01a23a66-a509-710c-8eba-02f63f3596a2",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved again on 2026-12-03 after the diff was read: a lane may give a class a burst above its capacity, granted only to the head of the line while memory and swap have room and at most one each burst_settle; a grant records its slot. The tests named here gained the tests of the burst or build queues, lanes and grants with the new fields; what the earlier tests assert is unchanged, and fmt, build, clippy and the hermetic tests pass.",
+  "revision": "4e548f54480f35de7269c7326e5a2e0e68276e08",
+  "seen": "sha256:6652e1fd8140e65fc50dcbbb20102d49f6fbb5d06c330fc6dbfa4d9f5f935849",
+  "seen_address": "dab011a9d960af693debd79566a1bdaff80fa6e7",
+  "subject": "01a21b0c-d9e8-77bb-8318-1838e004bd0a",
+  "v": 1,
+  "verb": "approve"
+}

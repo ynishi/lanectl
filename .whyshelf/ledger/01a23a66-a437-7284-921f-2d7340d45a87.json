@@ -1,0 +1,60 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "320662d383eb9f0ec768e2127cb363e38085fc23",
+      "hash": "sha256:334f95ad2eefe48eb20e9e7e30d68dafa36a7b7eec6cc87dfc4f1112cfedf475",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/queue/place.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "214ce77ff059ecc4e6a840246f7d3c605cd14354",
+      "hash": "sha256:d16cdd1e8e045922715f3c19f8991bd2dc94ea7753d83be5431b171811ea0264",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/queue/waiter.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "83a92df01e56c0417a884e9b8d685833a2abfec8",
+      "hash": "sha256:ca3bd804739765104715298759d56ccdad4c2994da673097fcebe18acdebfc39",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796276134816,
+  "expires": null,
+  "frame": [
+    {
+      "address": "f11847bd64b30e99131715276c7e52efdd7aba30",
+      "hash": "sha256:a05777db8d338ed8f2170931168ba35567090d23d6124070b2c91a35b0f88ce6",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "3"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a21b0c-8249-7766-9d0a-87cdb17b056f"
+    }
+  ],
+  "id": "01a23a66-a437-7284-921f-2d7340d45a87",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved again on 2026-12-03 after the diff was read: a lane may give a class a burst above its capacity, granted only to the head of the line while memory and swap have room and at most one each burst_settle; a grant records its slot. The tests named here gained the tests of the burst or build queues, lanes and grants with the new fields; what the earlier tests assert is unchanged, and fmt, build, clippy and the hermetic tests pass.",
+  "revision": "4e548f54480f35de7269c7326e5a2e0e68276e08",
+  "seen": "sha256:fc191332627828f386849f61e63995385c4d6d0d8264f1c886fb0712ed30def6",
+  "seen_address": "f40381f887375af6aa31c47171fc2fa0f7ff1231",
+  "subject": "01a21b0c-d96a-77d2-9352-7442a51d3da3",
+  "v": 1,
+  "verb": "approve"
+}
