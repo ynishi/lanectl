@@ -291,11 +291,13 @@ fn a_cargo_build_advances_the_newest_time_under_target_at_depth_two_whatever_the
     // The premise of the rule the reader follows: after any command that built
     // something (every stage but "nothing changed"), the newest time of the
     // entries down to depth 2 is later than the start of the command.
-    for stage in &stages {
-        let built = !stage.name.contains("nothing changed");
-        if built {
-            assert!(stage.advanced[2], "{report}\n{}", stage.name);
-        }
+    // A build with nothing to do is not among them: what it changes depends on
+    // the system (see the end of this test).
+    for stage in stages
+        .iter()
+        .filter(|stage| !stage.name.contains("nothing changed"))
+    {
+        assert!(stage.advanced[2], "{report}\n{}", stage.name);
         // And the reader, which follows that rule, shows the build.
         assert!(
             stage.reader_saw_it,
@@ -326,8 +328,9 @@ fn a_cargo_build_advances_the_newest_time_under_target_at_depth_two_whatever_the
         !shallow("test --no-run, the source changed").advanced[1],
         "{report}"
     );
-    // A build with nothing to do is use as well, and the time shows it from
-    // depth 1 (the output directory of the profile is touched).
+    // A build with nothing to do built nothing. On macOS it touches the output
+    // directory of the profile (depth 1), on Linux it changes no time at any
+    // depth, so no rule of times can see it there. It is only reported.
     let idle = shallow("build, nothing changed");
     eprintln!("nothing changed: {:?} {:?}", idle.advanced, idle.changed);
 }
