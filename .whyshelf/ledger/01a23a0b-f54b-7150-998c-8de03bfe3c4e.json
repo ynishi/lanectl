@@ -1,0 +1,108 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "5d333a071f1b6ccc5e8c21aa0ed3881d3f23b090",
+      "hash": "sha256:a65a14de5e6e023dab6c64e31e0bdab7fb9bb2c55cbba2ebf795474e98fe9ad5",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/cleanup/sweep.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "6b9199621d697ad842198be501857e79a2426b4f",
+      "hash": "sha256:b7a3376620290f51014cda62f49236191b35ebacdd5594c0a6aa1970a6593c6a",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/guard/anywhere.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "3fc9241a71a3ae5252a91521e4e208644c1eb811",
+      "hash": "sha256:6a6dd80c80d5b1d5aabcb3f5c336af4e03f8b1a7b806019655dd02a4b047c134",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/guard/classify.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "33b40a094375cf0e646e3a97bcdc96800b3f15c7",
+      "hash": "sha256:7a1f63f240b098f58f5d2e3a1eed3c5468b1a0bab90f0266e2f45dbc4ec1e552",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/guard/seen.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "0ebf05990db1d7e649a262e280fe4b57b1e936e8",
+      "hash": "sha256:882d486a7a22fa4c4fbd60f3a696a2cc8ee375f70a5b3f430b112f6cfecfe02d",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/infra/store_sqlite/sweep_tests.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "6d2bbf2fa069aac23044114b23a5516b635a0897",
+      "hash": "sha256:045ab006fcefbe7a6d16665b80d96de3ade9ec6cc2ff10ae7d41e8c815b39ed4",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_clean_sweeps.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "736dfb5b497b610ed5500093829900f4918a2972",
+      "hash": "sha256:fb67904fa02598bbe6d8f832d135a7332246266606ffe0e860ef1e346635531a",
+      "link": "tests",
+      "name": "crates/lanectl/src/cli/dto/clean.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "a0b4e8b354879c4c3da9f018cc40aa9898811fcf",
+      "hash": "sha256:2c09c021d011a0f5c76f1f196234e2f35e2bc54a03fa9c12184a93f649af4bc7",
+      "link": "tests",
+      "name": "crates/lanectl/src/cli/text.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "1ef7327c745a98408e562352a660a32b5fdfb71d",
+      "hash": "sha256:0593a6488eb73e96ec0ca4e067829c71c6af70bb541aa2686aafc302dce7889d",
+      "link": "tests",
+      "name": "crates/lanectl/src/cli/text/history.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796270191806,
+  "expires": null,
+  "frame": [
+    {
+      "address": "a34e2f568e6421ac2429c5f24567f2a44312bc1d",
+      "hash": "sha256:6b7a4312f29bd858bcb9b6acad6c00a894be0a13e2012ec1ec5cef62416df719",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "24"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a22bc4-20d1-7566-988b-389db3805e06"
+    }
+  ],
+  "id": "01a23a0b-f54b-7150-998c-8de03bfe3c4e",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved again on 2026-12-03 after the diff was read: a declared keep now ends by KeepEnd (never, at a time, or once unused for a span), and workspace_unkept may say it lapsed. The tests named here build keeps with end or gained the tests of --idle and the lapse; what the earlier tests assert is unchanged, and fmt, build, clippy and the hermetic tests pass.",
+  "revision": "c35a749c6ca1bfaf11d6d5b0a23c98f10eb3896e",
+  "seen": "sha256:fee1c957268acca09e12ab9341481b2f161c2329104d48e9c1f95eddf352129a",
+  "seen_address": "ad6ad46247f4eb10306a896249b64179f0b4792e",
+  "subject": "01a22bc4-20d1-7566-988b-389e6f9ce4fe",
+  "v": 1,
+  "verb": "approve"
+}
