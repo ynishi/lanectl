@@ -25,6 +25,18 @@
 //!   capacity per lane. Only `build` has a capacity by default (1, on the lane
 //!   `local`); a lane runs another class only when the settings give that class a
 //!   capacity.
+//! - **Burst**: an optional ceiling of a class on a lane, at least its capacity
+//!   (`burst = { build = 3 }` under `[lanes.local]`). When every slot within the
+//!   capacity is held, the next job in line may take a slot above it, up to the
+//!   burst, only while the health check finds memory and swap normal, readable
+//!   and read within three daemon ticks, and only one each `timing.burst_settle`
+//!   (60 s by default). Otherwise the job waits and says why:
+//!   `resources_short` when memory or swap is short, `resources_unknown` when
+//!   they are not known to have room, and `burst_settling` (with
+//!   `until_micros`, when the next slot above the capacity may be given) when
+//!   they have room but the last such slot was given less than
+//!   `timing.burst_settle` ago. A job that runs is never stopped for this. The
+//!   grant is recorded as a `lease_granted` event marked `burst`.
 //! - **Lane**: a place a job runs. Only a local lane, this machine, runs jobs
 //!   now; the settings refuse a lane of another kind. A lane that runs a job on
 //!   another host (ssh), on a CI runner or in a managed environment does not
@@ -1415,6 +1427,14 @@
 //!
 //! # Limitations
 //!
+//! - A slot above a capacity (a burst) counts every job alike: a heavy build
+//!   and a light one take one slot each. What keeps the machine from too many
+//!   is the burst itself, one such slot each `timing.burst_settle`, and the
+//!   memory and swap rules of the health check, which must both be written for
+//!   any such slot to be given. Whether a reading is recent is judged with the
+//!   `timing.daemon_tick` of the command that asks, so a daemon started with a
+//!   longer tick can leave its readings looking old, and then no such slot is
+//!   given.
 //! - lanectl never creates a worktree. `lanectl worktrees` removes the git
 //!   worktrees of the projects written in the settings, when they meet the
 //!   project's terms and none of the conditions that keep a worktree; every other

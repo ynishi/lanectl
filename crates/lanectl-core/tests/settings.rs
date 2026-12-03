@@ -121,6 +121,7 @@ fn lanes_and_recipes_merge_key_by_key() {
         PartialLane {
             kind: None,
             capacities: BTreeMap::from([(class("build"), 2), (class("server"), 1)]),
+            bursts: BTreeMap::new(),
         },
     );
     let mut args = PartialSettings::default();
@@ -129,6 +130,7 @@ fn lanes_and_recipes_merge_key_by_key() {
         PartialLane {
             kind: None,
             capacities: BTreeMap::from([(class("server"), 3)]),
+            bursts: BTreeMap::new(),
         },
     );
     args.recipes.insert(
@@ -194,6 +196,7 @@ fn a_lane_that_is_not_local_is_refused() {
         PartialLane {
             kind: Some(LaneKind::Ssh),
             capacities: BTreeMap::from([(class("build"), 1)]),
+            bursts: BTreeMap::new(),
         },
     );
 
@@ -218,6 +221,7 @@ fn a_kind_is_judged_after_the_layers_are_merged() {
             PartialLane {
                 kind: Some(kind),
                 capacities: BTreeMap::new(),
+                bursts: BTreeMap::new(),
             },
         );
         partial
@@ -263,6 +267,7 @@ fn a_value_out_of_range_names_its_key() {
         PartialLane {
             kind: None,
             capacities: BTreeMap::from([(class("build"), 0)]),
+            bursts: BTreeMap::new(),
         },
     );
     let mut no_kind = PartialSettings::default();
@@ -281,6 +286,137 @@ fn a_value_out_of_range_names_its_key() {
     );
     assert_eq!(invalid_key(layered(no_kind)), "lanes.extra.kind");
     assert_eq!(invalid_key(layered(no_class)), "recipes.bazel.class");
+}
+
+/// A layer that writes the capacities and the bursts of `local`.
+fn lane_layer(capacities: &[(&str, u32)], bursts: &[(&str, u32)]) -> PartialSettings {
+    let mut partial = PartialSettings::default();
+    partial.lanes.insert(
+        lane("local"),
+        PartialLane {
+            kind: None,
+            capacities: capacities.iter().map(|(c, n)| (class(c), *n)).collect(),
+            bursts: bursts.iter().map(|(c, n)| (class(c), *n)).collect(),
+        },
+    );
+    partial
+}
+
+#[test]
+fn no_burst_is_written_by_default_and_burst_settle_is_a_minute() {
+    let sourced = defaults();
+    let local = &sourced.settings().lanes()[0];
+    assert!(local.bursts().is_empty());
+    assert_eq!(
+        sourced.settings().timing().burst_settle(),
+        Span::from_secs(60)
+    );
+    assert_eq!(
+        sourced.layer_of("timing.burst_settle"),
+        Some(Layer::Default)
+    );
+    // A burst nobody wrote has no entry at all, so `config show` lists none.
+    assert!(
+        sourced
+            .entries()
+            .iter()
+            .all(|entry| !entry.key.contains(".burst."))
+    );
+}
+
+#[test]
+fn a_burst_is_merged_key_by_key_next_to_its_capacity() {
+    let file = lane_layer(&[("build", 2)], &[("build", 3)]);
+    let args = lane_layer(&[], &[("build", 4)]);
+    let mut env = timing(|t| t.burst_settle = Some(Span::from_secs(90)));
+    env.lanes = lane_layer(&[("build", 2)], &[]).lanes;
+
+    let sourced = Settings::layered(file, env, args).unwrap();
+
+    let local = &sourced.settings().lanes()[0];
+    assert_eq!(
+        local.capacity(&class("build")),
+        Some(Capacity::new(2).unwrap())
+    );
+    assert_eq!(
+        local.burst(&class("build")),
+        Some(Capacity::new(4).unwrap())
+    );
+    assert_eq!(
+        sourced.settings().timing().burst_settle(),
+        Span::from_secs(90)
+    );
+    assert_eq!(
+        sourced.layer_of("lanes.local.burst.build"),
+        Some(Layer::Args)
+    );
+    assert_eq!(
+        sourced.layer_of("lanes.local.capacity.build"),
+        Some(Layer::Env)
+    );
+    assert_eq!(sourced.layer_of("timing.burst_settle"), Some(Layer::Env));
+    let shown = sourced
+        .entries()
+        .iter()
+        .find(|entry| entry.key == "lanes.local.burst.build")
+        .map(|entry| entry.value.clone());
+    assert_eq!(
+        shown,
+        Some(ConfigValue::Capacity(Capacity::new(4).unwrap()))
+    );
+}
+
+#[test]
+fn a_burst_equal_to_the_capacity_is_allowed_and_gives_no_room_above_it() {
+    let sourced = Settings::layered(
+        lane_layer(&[("build", 2)], &[("build", 2)]),
+        PartialSettings::default(),
+        PartialSettings::default(),
+    )
+    .unwrap();
+    let local = &sourced.settings().lanes()[0];
+    assert_eq!(
+        local.burst(&class("build")),
+        Some(Capacity::new(2).unwrap())
+    );
+}
+
+#[test]
+fn a_burst_below_its_capacity_or_without_one_is_refused_at_its_key() {
+    let layered =
+        |args| Settings::layered(PartialSettings::default(), PartialSettings::default(), args);
+    let reason = |result: Result<lanectl_core::app::SourcedSettings, SettingsError>| match result {
+        Err(SettingsError::Invalid { key, reason }) => (key, reason),
+        other => panic!("not an invalid value: {other:?}"),
+    };
+
+    let (key, why) = reason(layered(lane_layer(&[("build", 3)], &[("build", 2)])));
+    assert_eq!(key, "lanes.local.burst.build");
+    assert!(why.contains("at least the capacity"), "{why}");
+    assert!(why.contains("lanes.local.capacity.build = 3"), "{why}");
+
+    let (key, why) = reason(layered(lane_layer(&[], &[("test", 2)])));
+    assert_eq!(key, "lanes.local.burst.test");
+    assert!(why.contains("lanes.local.capacity.test"), "{why}");
+
+    let (key, _) = reason(layered(lane_layer(&[("build", 1)], &[("build", 0)])));
+    assert_eq!(key, "lanes.local.burst.build");
+
+    let (key, _) = reason(layered(timing(|t| {
+        t.burst_settle = Some(Span::from_secs(0))
+    })));
+    assert_eq!(key, "timing.burst_settle");
+}
+
+#[test]
+fn a_burst_is_judged_after_the_layers_are_merged() {
+    // The file writes a burst below its capacity; the command line raises it.
+    let corrected = Settings::layered(
+        lane_layer(&[("build", 2)], &[("build", 1)]),
+        PartialSettings::default(),
+        lane_layer(&[], &[("build", 3)]),
+    );
+    assert!(corrected.is_ok(), "{corrected:?}");
 }
 
 #[test]

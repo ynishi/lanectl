@@ -82,7 +82,11 @@
 //! open a store that has it. The sixteenth migration makes `keeps` again with
 //! a column `idle`, the span a keep's place may go unused before the daemon
 //! removes it, and a `CHECK` that a row has no `until` and `idle` both; the
-//! old rows are copied with no `idle`. The workspaces
+//! old rows are copied with no `idle`. The seventeenth migration adds the
+//! partial index `events_burst_grants` on the `lease_granted` rows whose
+//! `detail` is `burst` (a grant above a lane's capacity), and changes no row;
+//! like every migration, it keeps a lanectl from before it from opening the
+//! store. The workspaces
 //! lanectl knows are the
 //! distinct `workspace` values of `jobs`, and when each was last used is the
 //! newest time any of its jobs records.
@@ -152,6 +156,8 @@ mod thread;
 mod tx;
 mod watch_row;
 
+#[cfg(test)]
+mod burst_tests;
 #[cfg(test)]
 mod cleanup_tests;
 #[cfg(test)]

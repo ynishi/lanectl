@@ -164,6 +164,18 @@ pub fn wait_reason_text(reason: &WaitReason) -> String {
         WaitReason::WorkspaceBeingCleaned => {
             "its workspace is held while build output is removed".to_owned()
         }
+        WaitReason::ResourcesShort => {
+            "every slot within the capacity is held, and memory or swap is short".to_owned()
+        }
+        WaitReason::ResourcesUnknown => {
+            "every slot within the capacity is held, and memory and swap are not known to have room"
+                .to_owned()
+        }
+        WaitReason::BurstSettling { until } => format!(
+            "every slot within the capacity is held, and memory and swap have room; \
+             a slot above the capacity was given just now, so the next one waits until {}",
+            utc(*until)
+        ),
     }
 }
 
@@ -1023,9 +1035,20 @@ fn lane_text(text: &mut String, lane: &LaneStatus) {
         .iter()
         .map(|(class, capacity)| format!("{class} {}", capacity.get()))
         .collect();
+    // A lane with no burst reads as it always did.
+    let bursts = if lane.bursts.is_empty() {
+        String::new()
+    } else {
+        let each: Vec<String> = lane
+            .bursts
+            .iter()
+            .map(|(class, burst)| format!("{class} {}", burst.get()))
+            .collect();
+        format!("; burst: {}", each.join(", "))
+    };
     let _ = writeln!(
         text,
-        "lane {} ({}) capacity: {}",
+        "lane {} ({}) capacity: {}{bursts}",
         lane.name,
         lane_kind(lane.kind),
         capacities.join(", ")
@@ -1083,6 +1106,9 @@ fn waiting_text(text: &mut String, position: usize, entry: &WaitingEntry) {
     );
     let placement = match &entry.placement {
         Placement::Open { lane } => format!("a slot is free on lane {lane}"),
+        Placement::Burst { lane } => {
+            format!("a slot above the capacity is free on lane {lane} (memory and swap have room)")
+        }
         Placement::Waiting { ahead, reason } => {
             format!("{}; {ahead} ahead", wait_reason_text(reason))
         }
@@ -1845,6 +1871,47 @@ mod tests {
         assert_eq!(
             wait_reason_text(&WaitReason::WorkspaceBeingCleaned),
             "its workspace is held while build output is removed"
+        );
+    }
+
+    #[test]
+    fn a_job_that_waits_for_memory_or_swap_says_which_it_is() {
+        assert_eq!(
+            wait_reason_text(&WaitReason::ResourcesShort),
+            "every slot within the capacity is held, and memory or swap is short"
+        );
+        assert_eq!(
+            wait_reason_text(&WaitReason::ResourcesUnknown),
+            "every slot within the capacity is held, and memory and swap are not known to have room"
+        );
+        assert_eq!(
+            wait_reason_text(&WaitReason::BurstSettling {
+                until: Timestamp::from_micros(1_700_000_060_000_000)
+            }),
+            "every slot within the capacity is held, and memory and swap have room; \
+             a slot above the capacity was given just now, so the next one waits until \
+             2023-11-14T22:14:20Z"
+        );
+    }
+
+    #[test]
+    fn a_lane_shows_its_burst_only_when_one_is_written() {
+        let (_, lease) = testkit::granted();
+        let plain = stdout_text(&CliOutcome::Status(testkit::status_holding(lease.clone())));
+        assert!(!plain.contains("burst"), "{plain}");
+
+        let mut report = testkit::status_holding(lease);
+        let lane = report.lanes.first_mut().unwrap();
+        let class = lane.capacities.keys().next().unwrap().clone();
+        let capacity = lane.capacities[&class].get();
+        lane.bursts.insert(
+            class.clone(),
+            lanectl::domain::lane::Capacity::new(3).unwrap(),
+        );
+        let text = stdout_text(&CliOutcome::Status(report));
+        assert!(
+            text.contains(&format!("capacity: {class} {capacity}; burst: {class} 3\n")),
+            "{text}"
         );
     }
 

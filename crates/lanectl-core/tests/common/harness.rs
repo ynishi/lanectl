@@ -81,6 +81,22 @@ pub fn settings_with_capacity(slots: u32) -> SourcedSettings {
             PartialLane {
                 kind: None,
                 capacities: [(ResourceClass::new("build").unwrap(), slots)].into(),
+                bursts: [].into(),
+            },
+        );
+    })
+}
+
+/// The settings with the capacity and the burst of the `build` class on the
+/// `local` lane set.
+pub fn settings_with_burst(slots: u32, burst: u32) -> SourcedSettings {
+    settings(|args| {
+        args.lanes.insert(
+            LaneName::new("local").unwrap(),
+            PartialLane {
+                kind: None,
+                capacities: [(ResourceClass::new("build").unwrap(), slots)].into(),
+                bursts: [(ResourceClass::new("build").unwrap(), burst)].into(),
             },
         );
     })

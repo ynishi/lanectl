@@ -140,6 +140,7 @@ pub fn status_holding(lease: ActiveLease) -> StatusReport {
             name: lane.name().clone(),
             kind: lane.kind(),
             capacities: lane.capacities().clone(),
+            bursts: lane.bursts().clone(),
             leases: vec![lease],
         }],
         expiring: Vec::new(),

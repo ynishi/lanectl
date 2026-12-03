@@ -38,6 +38,11 @@ pub struct PartialLane {
     /// Capacity per class, as written. A zero is out of range and is refused
     /// when the layers are put together.
     pub capacities: BTreeMap<ResourceClass, u32>,
+    /// Burst per class, as written: the most slots of the class the lane may
+    /// hold while memory and swap have room. One below the class's capacity,
+    /// or for a class with no capacity, is refused when the layers are put
+    /// together.
+    pub bursts: BTreeMap<ResourceClass, u32>,
 }
 
 /// A tool as one layer wrote it, before it is checked: the program is a path as

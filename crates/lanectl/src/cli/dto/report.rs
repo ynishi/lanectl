@@ -110,6 +110,10 @@ pub(super) struct LaneDto {
     name: String,
     kind: LaneKindDto,
     capacities: BTreeMap<String, u32>,
+    /// Left out when no burst is written, so a lane without one is written as
+    /// it always was.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    bursts: BTreeMap<String, u32>,
     leases: Vec<LeaseDto>,
 }
 
@@ -122,6 +126,11 @@ impl From<&LaneStatus> for LaneDto {
                 .capacities
                 .iter()
                 .map(|(class, capacity)| (class.to_string(), capacity.get()))
+                .collect(),
+            bursts: lane
+                .bursts
+                .iter()
+                .map(|(class, burst)| (class.to_string(), burst.get()))
                 .collect(),
             leases: lane.leases.iter().map(LeaseDto::from).collect(),
         }
@@ -150,6 +159,7 @@ impl From<&ExpiringLease> for ExpiringDto {
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum PlacementDto {
     Open { lane: String },
+    Burst { lane: String },
     Waiting { ahead: usize, reason: WaitReasonDto },
 }
 
@@ -157,6 +167,9 @@ impl From<&Placement> for PlacementDto {
     fn from(placement: &Placement) -> Self {
         match placement {
             Placement::Open { lane } => Self::Open {
+                lane: lane.to_string(),
+            },
+            Placement::Burst { lane } => Self::Burst {
                 lane: lane.to_string(),
             },
             Placement::Waiting { ahead, reason } => Self::Waiting {
@@ -670,6 +683,35 @@ mod tests {
                 },
                 "health": {"current": true, "watched": []},
             })
+        );
+    }
+
+    #[test]
+    fn a_lane_with_a_burst_writes_it_next_to_its_capacities_and_a_burst_placement_names_its_lane() {
+        let (_, lease) = testkit::granted();
+        let mut report = testkit::status_holding(lease);
+        let lane = report.lanes.first_mut().unwrap();
+        let class = lane.capacities.keys().next().unwrap().clone();
+        lane.bursts
+            .insert(class, lanectl::domain::lane::Capacity::new(3).unwrap());
+        let status = json_of(CliOutcome::Status(report));
+        assert_eq!(status["lanes"][0]["bursts"], json!({"build": 3}));
+        assert_eq!(status["lanes"][0]["capacities"], json!({"build": 1}));
+
+        let burst = Placement::Burst {
+            lane: lanectl::domain::ids::LaneName::new("local").unwrap(),
+        };
+        assert_eq!(
+            serde_json::to_value(PlacementDto::from(&burst)).unwrap(),
+            json!({"kind": "burst", "lane": "local"})
+        );
+        let short = Placement::Waiting {
+            ahead: 0,
+            reason: WaitReason::ResourcesShort,
+        };
+        assert_eq!(
+            serde_json::to_value(PlacementDto::from(&short)).unwrap(),
+            json!({"kind": "waiting", "ahead": 0, "reason": {"kind": "resources_short"}})
         );
     }
 

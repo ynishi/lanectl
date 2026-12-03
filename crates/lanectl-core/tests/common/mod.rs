@@ -53,7 +53,7 @@ pub mod worktrees;
 pub use clock::ManualClock;
 pub use harness::{
     EARLIER, Harness, START, acquire_request, defaults, leave_waiting, owner, run_request, secs,
-    settings, settings_with_capacity, sourced,
+    settings, settings_with_burst, settings_with_capacity, sourced,
 };
 pub use notices::Recorder;
 pub use runner::{ChildScript, StartFailure, killed, signaled};

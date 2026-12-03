@@ -45,6 +45,7 @@ use lanectl::domain::history::LogLine;
 use lanectl::domain::job::{
     CancelReason, ChildExit, JobEnd, JobOutcome, RunOutcome, RunSpan, WaitSpan, WaiterExpiry, Work,
 };
+use lanectl::domain::lane::Slot;
 use lanectl::domain::lease::LeaseExpiry;
 use lanectl::domain::time::Timestamp;
 use lanectl::domain::watch::{PushFailure, SkipRecord, WatchEvent};
@@ -287,7 +288,17 @@ pub fn inbox_text(report: &InboxReport) -> String {
 /// What an event of a job says beyond its kind and its time.
 pub fn job_event_detail(event: &Event) -> String {
     match event {
-        Event::JobQueued { .. } | Event::LeaseGranted { .. } => String::new(),
+        Event::JobQueued { .. }
+        | Event::LeaseGranted {
+            slot: Slot::Capacity,
+            ..
+        } => String::new(),
+        // A grant above the capacity names its slot; one within it reads as
+        // it always did.
+        Event::LeaseGranted {
+            slot: slot @ Slot::Burst,
+            ..
+        } => slot.name().to_owned(),
         Event::JobWaiting { waiting, .. } => {
             format!("{} ahead={}", waiting.kind.name(), waiting.ahead)
         }
@@ -565,6 +576,27 @@ mod tests {
         assert_eq!(jobs_text(1), "1 job");
         assert_eq!(jobs_text(0), "0 jobs");
         assert_eq!(jobs_text(12), "12 jobs");
+    }
+
+    #[test]
+    fn a_grant_above_the_capacity_is_marked_burst_in_the_log() {
+        let job = JobId::new(Uuid::from_u128(7));
+        let granted = |slot| Event::LeaseGranted {
+            job,
+            at: testkit::at(10),
+            slot,
+        };
+        assert_eq!(job_event_detail(&granted(Slot::Capacity)), "");
+        assert_eq!(job_event_detail(&granted(Slot::Burst)), "burst");
+        let waiting = Event::JobWaiting {
+            job,
+            at: testkit::at(10),
+            waiting: JobWaiting {
+                kind: WaitKind::ResourcesShort,
+                ahead: 0,
+            },
+        };
+        assert_eq!(job_event_detail(&waiting), "resources_short ahead=0");
     }
 
     #[test]

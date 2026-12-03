@@ -7,8 +7,12 @@
 //! ```text
 //!   Placement::Waiting { ahead, reason } ──> LinePosition { ahead, reason }
 //!
-//!   reason.outlook()   NoFreeSlot | BehindOthers | WorkspaceBeingCleaned ──> MayEnd
-//!                      NoCapableLane | LaneOff                           ──> Never
+//!   Placement::Open { .. } | Placement::Burst { .. } ──> no position (it has a slot)
+//!
+//!   reason.outlook()   NoFreeSlot | BehindOthers | WorkspaceBeingCleaned
+//!                      | ResourcesShort | ResourcesUnknown
+//!                      | BurstSettling                                 ──> MayEnd
+//!                      NoCapableLane | LaneOff                         ──> Never
 //! ```
 //!
 //! # Invariants
@@ -18,7 +22,8 @@
 //!   until its outlook is decided here.
 //! - A position carries the pair that `place` gave and nothing else; it is
 //!   never worked out again from the queue.
-//! - [`WaitKind`] names a reason without its details (the holders), so two
+//! - [`WaitKind`] names a reason without its details (the holders, the time
+//!   a settling ends), so two
 //!   positions of one kind differ only in what the kind carries.
 
 use super::place::{Placement, WaitReason};
@@ -43,7 +48,7 @@ impl LinePosition {
     /// The position a placement gives, or `None` when the job has a slot.
     pub fn of(placement: Placement) -> Option<Self> {
         match placement {
-            Placement::Open { .. } => None,
+            Placement::Open { .. } | Placement::Burst { .. } => None,
             Placement::Waiting { ahead, reason } => Some(Self { ahead, reason }),
         }
     }
@@ -57,7 +62,8 @@ impl LinePosition {
 /// Whether a wait for a slot can end by waiting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WaitOutlook {
-    /// A slot can come free, or the hold can end, so waiting can end.
+    /// A slot can come free, the hold can end, memory and swap can be found
+    /// to have room, or `burst_settle` can pass, so waiting can end.
     MayEnd,
     /// Nothing that a waiting job sees changes the answer: the settings of this
     /// process decide it, and they are read once at its start.
@@ -79,6 +85,12 @@ named! {
         LaneOff => "lane_off",
         /// [`WaitReason::WorkspaceBeingCleaned`].
         WorkspaceBeingCleaned => "workspace_being_cleaned",
+        /// [`WaitReason::ResourcesShort`].
+        ResourcesShort => "resources_short",
+        /// [`WaitReason::ResourcesUnknown`].
+        ResourcesUnknown => "resources_unknown",
+        /// [`WaitReason::BurstSettling`].
+        BurstSettling => "burst_settling",
     }
 }
 
@@ -87,9 +99,12 @@ impl WaitReason {
     /// waits and for one that does not.
     pub fn outlook(&self) -> WaitOutlook {
         match self {
-            Self::NoFreeSlot { .. } | Self::BehindOthers | Self::WorkspaceBeingCleaned => {
-                WaitOutlook::MayEnd
-            }
+            Self::NoFreeSlot { .. }
+            | Self::BehindOthers
+            | Self::WorkspaceBeingCleaned
+            | Self::ResourcesShort
+            | Self::ResourcesUnknown
+            | Self::BurstSettling { .. } => WaitOutlook::MayEnd,
             Self::NoCapableLane | Self::LaneOff => WaitOutlook::Never,
         }
     }
@@ -102,6 +117,9 @@ impl WaitReason {
             Self::NoCapableLane => WaitKind::NoCapableLane,
             Self::LaneOff => WaitKind::LaneOff,
             Self::WorkspaceBeingCleaned => WaitKind::WorkspaceBeingCleaned,
+            Self::ResourcesShort => WaitKind::ResourcesShort,
+            Self::ResourcesUnknown => WaitKind::ResourcesUnknown,
+            Self::BurstSettling { .. } => WaitKind::BurstSettling,
         }
     }
 }
@@ -128,6 +146,22 @@ mod tests {
     }
 
     #[test]
+    fn a_wait_for_memory_or_swap_may_end() {
+        assert_eq!(WaitReason::ResourcesShort.outlook(), WaitOutlook::MayEnd);
+        assert_eq!(WaitReason::ResourcesUnknown.outlook(), WaitOutlook::MayEnd);
+        assert_eq!(WaitReason::ResourcesShort.kind().name(), "resources_short");
+        assert_eq!(
+            WaitReason::ResourcesUnknown.kind().name(),
+            "resources_unknown"
+        );
+        let settling = WaitReason::BurstSettling {
+            until: crate::domain::time::Timestamp::from_micros(1),
+        };
+        assert_eq!(settling.outlook(), WaitOutlook::MayEnd);
+        assert_eq!(settling.kind().name(), "burst_settling");
+    }
+
+    #[test]
     fn a_class_no_lane_runs_or_every_lane_off_never_ends() {
         assert_eq!(WaitReason::NoCapableLane.outlook(), WaitOutlook::Never);
         assert_eq!(WaitReason::LaneOff.outlook(), WaitOutlook::Never);
@@ -147,6 +181,10 @@ mod tests {
             lane: LaneName::new("local").unwrap(),
         };
         assert_eq!(LinePosition::of(open), None);
+        let burst = Placement::Burst {
+            lane: LaneName::new("local").unwrap(),
+        };
+        assert_eq!(LinePosition::of(burst), None);
     }
 
     #[test]

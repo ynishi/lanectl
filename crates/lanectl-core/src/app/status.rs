@@ -110,6 +110,7 @@ use crate::domain::job::{Job, WorkKind};
 use crate::domain::lane::{Capacity, LaneKind};
 use crate::domain::lease::{ActiveLease, LeaseExpiry};
 use crate::domain::queue::{Cleaning, Placement, Queue, Reaped};
+use crate::domain::time::Timestamp;
 use crate::domain::watch::{
     Caller, DaemonBeat, DaemonRun, DaemonState, Here, ProgramMatch, Withheld,
 };
@@ -123,6 +124,9 @@ pub struct LaneStatus {
     pub kind: LaneKind,
     /// Its capacity per class.
     pub capacities: BTreeMap<ResourceClass, Capacity>,
+    /// Its burst per class: the most slots of a class it may hold while memory
+    /// and swap have room. Empty when none is written.
+    pub bursts: BTreeMap<ResourceClass, Capacity>,
     /// The leases it holds that survive a reclaim.
     pub leases: Vec<ActiveLease>,
 }
@@ -489,9 +493,14 @@ impl GuardStatus {
 }
 
 impl StatusReport {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one value per part of the report, all read in the one transaction of `status`"
+    )]
     fn from_reaped(
         queue: &Queue,
         reaped: Reaped,
+        now: Timestamp,
         keeps: Vec<Keep>,
         daemon: DaemonStatus,
         from: SettingsFrom,
@@ -505,6 +514,7 @@ impl StatusReport {
                 name: lane.name().clone(),
                 kind: lane.kind(),
                 capacities: lane.capacities().clone(),
+                bursts: lane.bursts().clone(),
                 leases: queue
                     .active_leases()
                     .filter(|lease| lease.lane() == lane.name())
@@ -518,7 +528,7 @@ impl StatusReport {
             .map(|(lease, reason)| ExpiringLease { lease, reason })
             .collect();
         let waiting = queue
-            .waiting()
+            .waiting(now)
             .into_iter()
             .map(|(job, placement)| WaitingEntry {
                 job: job.clone(),
@@ -635,7 +645,7 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
                 };
                 let health = HealthStatus::of(&watched, &daemon, &records, &runs, &facts);
                 Ok(StatusReport::from_reaped(
-                    &queue, reaped, keeps, daemon, from, guard, health,
+                    &queue, reaped, now, keeps, daemon, from, guard, health,
                 ))
             })
             .await?;

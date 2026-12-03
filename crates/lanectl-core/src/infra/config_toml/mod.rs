@@ -55,10 +55,12 @@
 //! guard_tick = 5           # how often the daemon looks for builds outside a lease
 //! probe_timeout = 10       # how long the health check waits for one read of a resource
 //! wait_notice_every = 60   # how often a wait with nothing new to say says it still waits
+//! burst_settle = 60        # how long after a slot above a capacity the next one waits
 //!
 //! [lanes.local]
 //! kind = "local"           # only local is accepted; a lane of another kind is refused
 //! capacity = { build = 1, test = 4 }
+//! burst = { build = 2 }    # optional: up to this many while memory and swap have room; at least the capacity
 //!
 //! [recipes.cargo]
 //! detect = ["Cargo.toml"]  # marker file names; `*` matches any run of characters

@@ -12,10 +12,12 @@
 //! ```text
 //!   enqueue ──> Waiter ──try_grant──> Granted { job, lease, event }
 //!                 │  ▲                    │
-//!                 │  └── Waiting ◄── place(): Open | NoFreeSlot | BehindOthers |
-//!                 │                                NoCapableLane | LaneOff
+//!                 │  └── Waiting ◄── place(): Open | Burst | NoFreeSlot | BehindOthers |
+//!                 │                                NoCapableLane | LaneOff | ResourcesShort |
+//!                 │                                ResourcesUnknown | BurstSettling
 //!                 └──cancel──> Cancelled
 //!
+//!   with_burst(BurstGate)  what the machine has room for, read in the same transaction
 //!   reap(observations) ──> expires leases, drops waiters, ends holds ──> Reaped
 //!   heartbeat / attach_child / finish_run / release  (by lease id)
 //!   keep_waiting(job id) ──> Waiter | Dropped | NotFound
@@ -26,6 +28,8 @@
 //! Submodules, one per decision:
 //!
 //! - `place`: whether a waiting job gets a slot now ([`Placement`]).
+//! - `burst`: what the queue is told of the machine before it gives a slot
+//!   above a lane's capacity ([`Headroom`], [`BurstGate`]).
 //! - `outlook`: where a waiting job stands ([`LinePosition`]) and whether
 //!   waiting can change it ([`WaitOutlook`]).
 //! - `limit`: how long a wait may last and when it is over by time
@@ -47,9 +51,11 @@
 //!   compared only among jobs of one class that can share a lane; a job that
 //!   cannot be placed anywhere does not hold up the others.
 //! - A slot is granted only through [`Waiter::try_grant`], which asks
-//!   `place` first, and `place` asks [`Lane::room`](super::lane::Lane::room),
-//!   so no lane ever holds more leases of a class than its capacity. No other
-//!   path creates an active lease.
+//!   `place` first, and `place` asks [`Lane::rooms`](super::lane::Lane::rooms),
+//!   so no lane ever holds more leases of a class than its capacity, or its
+//!   burst ceiling when it has one. No other path creates an active lease.
+//! - A queue that was given no [`BurstGate`] has [`BurstGate::closed`], so it
+//!   never gives a slot above a capacity.
 //! - A job and its lease change together: granting, finishing, releasing and
 //!   expiring each return both new values from one call.
 //! - A [`Waiter`] borrows the queue exclusively, so a "this job is in the line"
@@ -64,6 +70,7 @@
 //! [`Queue::new`] can fail, with a [`RestoreError`], when the stored jobs and
 //! leases it is given contradict each other.
 
+mod burst;
 mod cleaning;
 mod ending;
 mod lease_ops;
@@ -77,6 +84,7 @@ mod waiter;
 
 use std::collections::BTreeSet;
 
+pub use burst::{BurstGate, Headroom};
 pub use cleaning::{AllHold, Cleaning, CleaningExpiry, CleaningLiveness, HoldDecision, InUse};
 pub use ending::{FinishDecision, ReleaseDecision};
 pub use lease_ops::{AttachDecision, HeartbeatDecision, LeaseLookup};
@@ -114,6 +122,8 @@ pub struct Queue {
     dropped: Vec<(JobId, WaiterExpiry)>,
     /// The workspaces held for a cleaning, in order of their target.
     cleanings: Vec<Cleaning>,
+    /// What the machine has room for above the lanes' capacities.
+    burst: BurstGate,
 }
 
 impl Queue {
@@ -146,7 +156,16 @@ impl Queue {
             ended,
             dropped,
             cleanings: Vec::new(),
+            burst: BurstGate::closed(),
         })
+    }
+
+    /// The queue told what the machine has room for above the lanes'
+    /// capacities. Without it the gate is [`BurstGate::closed`], and no slot
+    /// above a capacity is given.
+    #[must_use]
+    pub fn with_burst(self, burst: BurstGate) -> Self {
+        Self { burst, ..self }
     }
 
     /// The lanes, in name order.

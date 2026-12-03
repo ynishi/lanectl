@@ -1,0 +1,108 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "8e3074a47454be5f3dbc7d9d23bebc668b22a19c",
+      "hash": "sha256:a517a964696f1e02f1052190a7bd1468793691540ff5ee3dbe2069ebd7bfddd5",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/store_read_contract.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "c3ee4de76e9e5fe16995d3ecf7adcd61513320f7",
+      "hash": "sha256:60ab01309320b79f5fedc76159a620ec3fbe8dc1ad029777d8ebd3e89875a89b",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_history.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "4740fe6ab83a58a01b1d270022a897ac5ef89c46",
+      "hash": "sha256:a3ab2688ea7457a49f46f5d9ccb43ae992eddc92c626acf25d28244a2f1bfcdd",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_nested_run.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "475a82ee68a43b387440620c858c59ee1110436c",
+      "hash": "sha256:c0d65dc9608f19430e4873368f6d5795c52b5a9343e40cd9b1f7e477b8e11de7",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_wait_notice.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "ab634beece5581d48586add54c04e30a11a803f1",
+      "hash": "sha256:7d2740dfaf052351437aa9bdb6c0c1cb916a18693dace5a327eb188ed1f4163c",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_wait_unlimited.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "bfad7625412000a38f3f705e5616da2eaf2f5969",
+      "hash": "sha256:a0b87e45ae926fd672b9731f10ace4264c1509e33267092996f67f3f1ab1a1bc",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_watch.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "994b0e5d3bbf775c1843e00ad3c934239b3c834c",
+      "hash": "sha256:1716b97f1011d9dc698e52365a2bfb6b47b25bee5b676a5a1e876b1b653b4390",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_history.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "52a28cdb201213d0e82456e6ad72a1969963fe77",
+      "hash": "sha256:3bbd856ef7a0a680b33870ed9b753847f0fb5695aa544b8e5ea4f339c9c76841",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_wait_notice.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "6b0564f647eb51e4765840bb215301a09f08b370",
+      "hash": "sha256:a9cbc6740d4a4bbcdd98c43451d50c096361275ef872e15c6a1f74d554d9ba95",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_watch.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796276135887,
+  "expires": null,
+  "frame": [
+    {
+      "address": "c3f284d3f570bd9da2e8306775f78c63c12ab703",
+      "hash": "sha256:1fd5670d9e1af5099017277a9e8df6f153d4af5d89edd2c5fc1946d6960d2570",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "13"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a2248d-6e64-7568-8ae0-f81149ae4963"
+    }
+  ],
+  "id": "01a23a66-a868-77c8-891a-51c4360453f8",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved again on 2026-12-03 after the diff was read: a lane may give a class a burst above its capacity, granted only to the head of the line while memory and swap have room and at most one each burst_settle; a grant records its slot. The tests named here gained the tests of the burst or build queues, lanes and grants with the new fields; what the earlier tests assert is unchanged, and fmt, build, clippy and the hermetic tests pass.",
+  "revision": "4e548f54480f35de7269c7326e5a2e0e68276e08",
+  "seen": "sha256:eb06420dad6772c615f9d7f6cdd6c4248005adbc797c72d07c397d8293190a1e",
+  "seen_address": "6b5d1e0bab7d1c0dcf8893cddef84fe53a86e2e0",
+  "subject": "01a2248d-6e64-7568-8ae0-f812a8c56467",
+  "v": 1,
+  "verb": "approve"
+}

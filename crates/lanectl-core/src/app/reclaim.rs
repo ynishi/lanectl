@@ -38,18 +38,26 @@
 //! - The queue a write builds holds the jobs and leases that are live, plus the
 //!   one job and the one lease the use case names, in whatever state they are
 //!   in, so the domain can answer for an id that has ended.
+//! - When some lane has a burst, the queue of step 3 (and of a preview) is
+//!   told the burst gate in the same transaction: the headroom of the stored
+//!   memory and swap records ([`Headroom::of`], with the daemon's tick as the
+//!   health interval) and the last grant above a capacity
+//!   ([`StoreTx::last_burst_grant`]). So a grant above a capacity is decided
+//!   on what is stored at that moment, and two callers cannot both take the
+//!   one the gate allows. Nothing here stops a job that runs.
 
 use std::collections::HashMap;
 
 use super::context::App;
 use super::ports::{Clock, ProcessTable, Store, StoreError, StoreTx};
 use crate::domain::RestoreError;
+use crate::domain::health::Watched;
 use crate::domain::ids::{JobId, LeaseId};
 use crate::domain::lane::Lane;
 use crate::domain::lease::Lease;
 use crate::domain::owner::{OwnerObservation, ProcessIdentity};
-use crate::domain::queue::{Queue, ReapTiming, Reaped};
-use crate::domain::time::Timestamp;
+use crate::domain::queue::{BurstGate, Headroom, Queue, ReapTiming, Reaped};
+use crate::domain::time::{Span, Timestamp};
 use crate::domain::watch::{DaemonBeat, DaemonState};
 
 /// The job and the lease a use case asks the queue about by id.
@@ -128,12 +136,56 @@ fn record_reaped(tx: &mut dyn StoreTx, reaped: &Reaped) -> Result<(), StoreError
     Ok(())
 }
 
+/// What the settings say about slots above a capacity: the rules of the
+/// health check (of which the memory and the swap count), how often it reads,
+/// and how long after one such slot the next waits.
+#[derive(Debug)]
+struct BurstInputs {
+    watched: Vec<Watched>,
+    interval: Span,
+    settle: Span,
+}
+
+impl BurstInputs {
+    /// The burst gate at `now`: the headroom of the stored gauge records and
+    /// the last grant above a capacity, both read in `tx`.
+    fn gate(&self, tx: &dyn StoreTx, now: Timestamp) -> Result<BurstGate, StoreError> {
+        let records = tx.gauge_states()?;
+        let headroom = Headroom::of(&self.watched, &records, now, self.interval);
+        Ok(BurstGate::new(
+            headroom,
+            tx.last_burst_grant()?,
+            self.settle,
+        ))
+    }
+}
+
+/// The queue of one transaction as [`load_queue`] builds it, told the burst
+/// gate at `now` when some lane has a burst. A queue whose lanes have none is
+/// told nothing and reads nothing more: no lane has room above its capacity,
+/// so the gate would not change a placement.
+fn load_told(
+    tx: &dyn StoreTx,
+    lanes: Vec<Lane>,
+    burst: &BurstInputs,
+    now: Timestamp,
+    scope: Scope,
+) -> Result<Queue, StoreError> {
+    let any_burst = lanes.iter().any(|lane| !lane.bursts().is_empty());
+    let queue = load_queue(tx, lanes, scope)?;
+    if !any_burst {
+        return Ok(queue);
+    }
+    Ok(queue.with_burst(burst.gate(tx, now)?))
+}
+
 /// What a write needs to reclaim before it does its own work: the observations
 /// of steps 1 and 2, and the time they were made for.
 #[derive(Debug)]
 pub(super) struct Reclaim {
     lanes: Vec<Lane>,
     timing: ReapTiming,
+    burst: BurstInputs,
     observations: HashMap<ProcessIdentity, OwnerObservation>,
     pub(super) now: Timestamp,
 }
@@ -142,7 +194,7 @@ impl Reclaim {
     /// Step 3: builds the queue, reaps it and stores what was reaped. Returns
     /// the queue as it is after the reaping.
     pub(super) fn apply(self, tx: &mut dyn StoreTx, scope: Scope) -> Result<Queue, StoreError> {
-        let mut queue = load_queue(tx, self.lanes, scope)?;
+        let mut queue = load_told(tx, self.lanes, &self.burst, self.now, scope)?;
         let reaped = queue.reap(self.now, &self.observations, self.timing);
         record_reaped(tx, &reaped)?;
         Ok(queue)
@@ -151,7 +203,7 @@ impl Reclaim {
     /// The same reaping without storing it, for a read transaction. Returns the
     /// queue after the reaping and what was reaped.
     pub(super) fn preview(self, tx: &dyn StoreTx) -> Result<(Queue, Reaped), StoreError> {
-        let mut queue = load_queue(tx, self.lanes, Scope::default())?;
+        let mut queue = load_told(tx, self.lanes, &self.burst, self.now, Scope::default())?;
         let reaped = queue.reap(self.now, &self.observations, self.timing);
         Ok((queue, reaped))
     }
@@ -240,9 +292,17 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
             owners.extend(beat.holder().evidence().identities().copied());
         }
         let observations = self.ports.processes.observe(&owners).await;
+        let timing = self.settings.timing();
         let reclaim = Reclaim {
             lanes,
-            timing: self.settings.timing().reap_timing(),
+            timing: timing.reap_timing(),
+            burst: BurstInputs {
+                watched: self.settings.health().watches(),
+                // The health check reads in the daemon's slow loop, once a
+                // tick.
+                interval: timing.daemon_tick(),
+                settle: timing.burst_settle(),
+            },
             observations,
             now: self.ports.clock.now(),
         };

@@ -14,6 +14,8 @@
 //!   guard tick            5 s     how often the daemon reads the process table for builds outside a lease
 //!   probe timeout        10 s     how long the health check waits for one read of a resource
 //!   wait notice every    60 s     how often a wait that has nothing new to say says it is still waiting
+//!   burst settle         60 s     how long after a slot above a capacity the next waits; one daemon tick, so the
+//!                                 health check reads memory and swap with the new build running before another
 //! ```
 //!
 //! # Invariants
@@ -43,6 +45,7 @@ pub struct Timing {
     pub(super) guard_tick: Span,
     pub(super) probe_timeout: Span,
     pub(super) wait_notice_every: Span,
+    pub(super) burst_settle: Span,
 }
 
 impl Default for Timing {
@@ -59,6 +62,7 @@ impl Default for Timing {
             guard_tick: Span::from_secs(5),
             probe_timeout: Span::from_secs(10),
             wait_notice_every: Span::from_secs(60),
+            burst_settle: Span::from_secs(60),
         }
     }
 }
@@ -128,6 +132,14 @@ impl Timing {
         self.wait_notice_every
     }
 
+    /// How long after a slot above a lane's capacity (its burst) is granted
+    /// the next such slot waits, so the health check can see what the last one
+    /// uses before another is given. Slots within the capacity never wait for
+    /// it.
+    pub const fn burst_settle(&self) -> Span {
+        self.burst_settle
+    }
+
     /// The limits [`Queue::reap`](crate::domain::queue::Queue::reap) applies.
     pub const fn reap_timing(&self) -> ReapTiming {
         ReapTiming::new(self.waiter_stale_after)
@@ -159,4 +171,6 @@ pub struct PartialTiming {
     pub probe_timeout: Option<Span>,
     /// See [`Timing::wait_notice_every`].
     pub wait_notice_every: Option<Span>,
+    /// See [`Timing::burst_settle`].
+    pub burst_settle: Option<Span>,
 }

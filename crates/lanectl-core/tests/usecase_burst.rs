@@ -1,0 +1,224 @@
+//! A slot above a lane's capacity: `acquire` takes one only while the health
+//! check last found memory and swap normal, readable and read recently, and
+//! only one each `burst_settle`.
+//!
+//! The records of the health check are planted in the store, as a daemon would
+//! have left them; the clock is moved by the test.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    reason = "a failing assertion is how a test reports"
+)]
+
+#[allow(
+    dead_code,
+    unused_imports,
+    reason = "each test crate uses a different part of the shared fakes"
+)]
+mod common;
+
+use std::collections::BTreeMap;
+
+use common::{EARLIER, Harness, START, acquire_request, secs, settings, settings_with_burst};
+use lanectl_core::app::settings::{PartialLane, PartialMemory, PartialSwap};
+use lanectl_core::app::{AcquireHolder, AcquireReport, WaitMode};
+use lanectl_core::domain::event::Event;
+use lanectl_core::domain::guard::GuardMode;
+use lanectl_core::domain::health::{Bytes, GaugeRecord, GaugeState, LadderState, Level, Subject};
+use lanectl_core::domain::ids::{LaneName, LeaseId, ResourceClass};
+use lanectl_core::domain::lane::{Capacity, Slot};
+use lanectl_core::domain::queue::WaitReason;
+use lanectl_core::domain::time::{Span, Timestamp};
+
+const GIB: u64 = 1024 * 1024 * 1024;
+const TICK: Span = Span::from_secs(60);
+
+fn gib(n: u64) -> Bytes {
+    Bytes::new(n * GIB)
+}
+
+fn build() -> ResourceClass {
+    ResourceClass::new("build").unwrap()
+}
+
+/// A process whose `local` lane has a capacity of 1 and a burst of 3 for
+/// `build`, with a memory and a swap rule, a health interval of 60 s and the
+/// guard off.
+fn watched() -> Harness {
+    Harness::with_settings(settings(|args| {
+        args.lanes.insert(
+            LaneName::new("local").unwrap(),
+            PartialLane {
+                kind: None,
+                capacities: [(build(), 1)].into(),
+                bursts: [(build(), 3)].into(),
+            },
+        );
+        args.health.memory = Some(PartialMemory {
+            below: Some(gib(2).into()),
+            recover_above: Some(gib(3).into()),
+            hold: Some(secs(60)),
+            on_alert: Some(vec![]),
+            critical: None,
+        });
+        args.health.swap = Some(PartialSwap {
+            above: Some(gib(8)),
+            recover_below: Some(gib(6)),
+            hold: Some(secs(60)),
+            on_alert: Some(vec![]),
+            critical: None,
+        });
+        args.timing.daemon_tick = Some(TICK);
+        args.guard.mode = Some(GuardMode::Off);
+    }))
+}
+
+/// A record of `subject` that is normal and readable, last read at `read_at`.
+fn normal(subject: Subject, read_at: Timestamp) -> GaugeRecord {
+    GaugeRecord {
+        read_at: Some(read_at),
+        ..GaugeRecord::new(subject)
+    }
+}
+
+/// A record of `subject` alerting at its first level, last read at `read_at`.
+fn alerting(subject: Subject, read_at: Timestamp) -> GaugeRecord {
+    GaugeRecord {
+        ladder: LadderState::normal().with(
+            Level::Warning,
+            GaugeState::Alerting {
+                since: read_at,
+                notified_at: read_at,
+            },
+        ),
+        ..normal(subject, read_at)
+    }
+}
+
+/// An `acquire` of `name` held by heartbeats, that does not wait.
+async fn acquire(h: &Harness, name: &str) -> AcquireReport {
+    h.app
+        .acquire(acquire_request(
+            name,
+            AcquireHolder::Heartbeat { ttl: secs(3600) },
+            WaitMode::No,
+        ))
+        .await
+        .unwrap()
+}
+
+fn granted(report: AcquireReport) -> LeaseId {
+    match report {
+        AcquireReport::Granted { lease } => lease,
+        other => panic!("not granted: {other:?}"),
+    }
+}
+
+fn busy(report: AcquireReport) -> WaitReason {
+    match report {
+        AcquireReport::Busy { ahead: 0, reason } => reason,
+        other => panic!("not busy at the head of the line: {other:?}"),
+    }
+}
+
+/// The slots of the grants that were recorded, in order.
+fn granted_slots(h: &Harness) -> Vec<Slot> {
+    h.store
+        .events()
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::LeaseGranted { slot, .. } => Some(slot),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_second_job_is_granted_above_the_capacity_while_memory_and_swap_are_normal() {
+    let h = watched();
+    h.store.plant_gauge_state(normal(Subject::Memory, START));
+    h.store.plant_gauge_state(normal(Subject::Swap, START));
+
+    granted(acquire(&h, "first").await);
+    granted(acquire(&h, "second").await);
+
+    assert_eq!(granted_slots(&h), [Slot::Capacity, Slot::Burst]);
+    let status = h.status().await.unwrap();
+    assert_eq!(
+        status.lanes[0].bursts,
+        BTreeMap::from([(build(), Capacity::new(3).unwrap())])
+    );
+}
+
+#[tokio::test]
+async fn a_second_slot_above_the_capacity_waits_for_burst_settle() {
+    let h = watched();
+    h.store.plant_gauge_state(normal(Subject::Memory, START));
+    h.store.plant_gauge_state(normal(Subject::Swap, START));
+    granted(acquire(&h, "first").await);
+    granted(acquire(&h, "second").await);
+
+    // The burst ceiling (3) has room and memory and swap are normal, but the
+    // last burst was just now: the job waits for `burst_settle`, and says
+    // when it ends, not that memory and swap are unknown.
+    assert_eq!(
+        busy(acquire(&h, "third").await),
+        WaitReason::BurstSettling {
+            until: START.saturating_add(secs(60))
+        }
+    );
+
+    // `burst_settle` is 60 s by default; the readings are still recent.
+    h.clock.advance(secs(60));
+    granted(acquire(&h, "fourth").await);
+    assert_eq!(
+        granted_slots(&h),
+        [Slot::Capacity, Slot::Burst, Slot::Burst]
+    );
+}
+
+#[tokio::test]
+async fn a_job_waits_at_the_capacity_when_memory_is_alerting() {
+    let h = watched();
+    h.store.plant_gauge_state(alerting(Subject::Memory, START));
+    h.store.plant_gauge_state(normal(Subject::Swap, START));
+    granted(acquire(&h, "first").await);
+
+    assert_eq!(
+        busy(acquire(&h, "second").await),
+        WaitReason::ResourcesShort
+    );
+    assert_eq!(granted_slots(&h), [Slot::Capacity]);
+}
+
+#[tokio::test]
+async fn a_job_waits_at_the_capacity_when_the_readings_are_stale() {
+    let h = watched();
+    // Read long before three health intervals ago: a daemon that stopped.
+    h.store.plant_gauge_state(normal(Subject::Memory, EARLIER));
+    h.store.plant_gauge_state(normal(Subject::Swap, EARLIER));
+    granted(acquire(&h, "first").await);
+
+    assert_eq!(
+        busy(acquire(&h, "second").await),
+        WaitReason::ResourcesUnknown
+    );
+    assert_eq!(granted_slots(&h), [Slot::Capacity]);
+}
+
+#[tokio::test]
+async fn a_job_waits_at_the_capacity_when_memory_and_swap_are_not_watched() {
+    let h = Harness::with_settings(settings_with_burst(1, 3));
+    h.store.plant_gauge_state(normal(Subject::Memory, START));
+    h.store.plant_gauge_state(normal(Subject::Swap, START));
+    granted(acquire(&h, "first").await);
+
+    assert_eq!(
+        busy(acquire(&h, "second").await),
+        WaitReason::ResourcesUnknown
+    );
+    assert_eq!(granted_slots(&h), [Slot::Capacity]);
+}

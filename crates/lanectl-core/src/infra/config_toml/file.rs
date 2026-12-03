@@ -425,6 +425,7 @@ struct TimingDto {
     guard_tick: Option<Seconds>,
     probe_timeout: Option<Seconds>,
     wait_notice_every: Option<Seconds>,
+    burst_settle: Option<Seconds>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -433,6 +434,8 @@ struct LaneDto {
     kind: Option<String>,
     #[serde(default)]
     capacity: BTreeMap<String, u32>,
+    #[serde(default)]
+    burst: BTreeMap<String, u32>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1220,6 +1223,7 @@ fn timing(dto: TimingDto) -> Result<PartialTiming, ValueError> {
         (TimingKey::GuardTick, dto.guard_tick),
         (TimingKey::ProbeTimeout, dto.probe_timeout),
         (TimingKey::WaitNoticeEvery, dto.wait_notice_every),
+        (TimingKey::BurstSettle, dto.burst_settle),
     ];
     for (key, seconds) in written {
         *key.slot(&mut timing) = span(key.key(), seconds)?;
@@ -1244,7 +1248,22 @@ fn lanes(dtos: BTreeMap<String, LaneDto>) -> Result<BTreeMap<LaneName, PartialLa
                     Ok((values::name(class_key, &class, ResourceClass::new)?, slots))
                 })
                 .collect::<Result<_, ValueError>>()?;
-            Ok((name, PartialLane { kind, capacities }))
+            let bursts = dto
+                .burst
+                .into_iter()
+                .map(|(class, slots)| {
+                    let class_key = key::lane_burst(&raw, &class);
+                    Ok((values::name(class_key, &class, ResourceClass::new)?, slots))
+                })
+                .collect::<Result<_, ValueError>>()?;
+            Ok((
+                name,
+                PartialLane {
+                    kind,
+                    capacities,
+                    bursts,
+                },
+            ))
         })
         .collect()
 }

@@ -35,6 +35,7 @@ use lanectl::domain::history::{LogLine, WatchLine};
 use lanectl::domain::ids::OwnerName;
 use lanectl::domain::inbox::{Letter, Read};
 use lanectl::domain::job::{CancelReason, JobEnd, JobOutcome, RunOutcome, RunSpan, WaitSpan};
+use lanectl::domain::lane::Slot;
 use lanectl::domain::queue::WaitKind;
 use lanectl::domain::watch::{Seq, WatchEvent};
 use serde::Serialize;
@@ -236,6 +237,9 @@ pub(super) enum WaitKindDto {
     NoCapableLane,
     LaneOff,
     WorkspaceBeingCleaned,
+    ResourcesShort,
+    ResourcesUnknown,
+    BurstSettling,
 }
 
 impl From<WaitKind> for WaitKindDto {
@@ -246,15 +250,21 @@ impl From<WaitKind> for WaitKindDto {
             WaitKind::NoCapableLane => Self::NoCapableLane,
             WaitKind::LaneOff => Self::LaneOff,
             WaitKind::WorkspaceBeingCleaned => Self::WorkspaceBeingCleaned,
+            WaitKind::ResourcesShort => Self::ResourcesShort,
+            WaitKind::ResourcesUnknown => Self::ResourcesUnknown,
+            WaitKind::BurstSettling => Self::BurstSettling,
         }
     }
 }
 
-/// What an event of a job says beyond its kind and its time.
+/// What an event of a job says beyond its kind and its time. A grant within
+/// the capacity says nothing, as it always did; a grant above it says
+/// `{"slot": "burst"}`.
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub(super) enum JobEventDetailDto {
     None(()),
+    Granted { slot: &'static str },
     Waiting { reason: WaitKindDto, ahead: usize },
     Finished { end: JobEndDto },
     Expired { why: LeaseExpiryDto },
@@ -265,7 +275,15 @@ pub(super) enum JobEventDetailDto {
 impl From<&Event> for JobEventDetailDto {
     fn from(event: &Event) -> Self {
         match event {
-            Event::JobQueued { .. } | Event::LeaseGranted { .. } => Self::None(()),
+            Event::JobQueued { .. }
+            | Event::LeaseGranted {
+                slot: Slot::Capacity,
+                ..
+            } => Self::None(()),
+            Event::LeaseGranted {
+                slot: slot @ Slot::Burst,
+                ..
+            } => Self::Granted { slot: slot.name() },
             Event::JobWaiting { waiting, .. } => Self::Waiting {
                 reason: waiting.kind.into(),
                 ahead: waiting.ahead,
@@ -534,6 +552,21 @@ mod tests {
                 json!(kind.name())
             );
         }
+    }
+
+    #[test]
+    fn a_grant_above_the_capacity_says_so_and_one_within_it_says_nothing() {
+        let job = JobId::new(Uuid::from_u128(7));
+        let granted = |slot| {
+            serde_json::to_value(JobEventDetailDto::from(&Event::LeaseGranted {
+                job,
+                at: testkit::at(10),
+                slot,
+            }))
+            .unwrap()
+        };
+        assert_eq!(granted(Slot::Capacity), json!(null));
+        assert_eq!(granted(Slot::Burst), json!({"slot": "burst"}));
     }
 
     #[test]

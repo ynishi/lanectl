@@ -104,7 +104,7 @@ impl Quietness {
         if leases > 0 {
             return Self::Busy(BusyWhy::Leases(leases));
         }
-        let waiting = queue.waiting().len();
+        let waiting = queue.waiting_len();
         if waiting > 0 {
             return Self::Busy(BusyWhy::Waiting(waiting));
         }

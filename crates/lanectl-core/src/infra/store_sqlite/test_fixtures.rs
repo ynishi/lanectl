@@ -355,7 +355,11 @@ pub(super) fn every_event() -> Vec<Event> {
     let job = job_id(1);
     vec![
         Event::JobQueued { job, at: at(1) },
-        Event::LeaseGranted { job, at: at(2) },
+        Event::LeaseGranted {
+            job,
+            at: at(2),
+            slot: crate::domain::lane::Slot::Capacity,
+        },
         Event::JobFinished {
             job,
             at: at(3),

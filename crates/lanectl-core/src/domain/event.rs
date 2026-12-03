@@ -6,7 +6,7 @@
 //! event with it, and a caller that stores one stores the other.
 //!
 //! ```text
-//!   JobQueued ──> LeaseGranted ──> JobFinished
+//!   JobQueued ──> LeaseGranted (slot: capacity | burst) ──> JobFinished
 //!       │              │
 //!       │              └─────────> LeaseExpired       (the holder was lost)
 //!       ├── JobWaiting (0 or more, while it waits: the kind of reason, and how many are ahead)
@@ -26,6 +26,7 @@
 
 use super::ids::JobId;
 use super::job::{CancelReason, JobEnd, WaiterExpiry};
+use super::lane::Slot;
 use super::lease::LeaseExpiry;
 use super::names::named;
 use super::queue::WaitKind;
@@ -65,6 +66,9 @@ pub enum Event {
         job: JobId,
         /// When the slot was granted.
         at: Timestamp,
+        /// Whether the slot was within the lane's capacity or above it, up to
+        /// its burst. The last grant above a capacity is read from these.
+        slot: Slot,
     },
     /// The job ended: its command ran to an outcome, or its manual lease was
     /// given back.
@@ -180,7 +184,11 @@ mod tests {
         let job = job_id(5);
         let events = [
             Event::JobQueued { job, at: at(1) },
-            Event::LeaseGranted { job, at: at(2) },
+            Event::LeaseGranted {
+                job,
+                at: at(2),
+                slot: Slot::Capacity,
+            },
             Event::JobFinished {
                 job,
                 at: at(3),
