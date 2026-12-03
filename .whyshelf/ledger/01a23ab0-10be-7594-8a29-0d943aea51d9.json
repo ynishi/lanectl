@@ -1,0 +1,108 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "5d333a071f1b6ccc5e8c21aa0ed3881d3f23b090",
+      "hash": "sha256:a65a14de5e6e023dab6c64e31e0bdab7fb9bb2c55cbba2ebf795474e98fe9ad5",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/cleanup/sweep.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "6b9199621d697ad842198be501857e79a2426b4f",
+      "hash": "sha256:b7a3376620290f51014cda62f49236191b35ebacdd5594c0a6aa1970a6593c6a",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/guard/anywhere.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "3fc9241a71a3ae5252a91521e4e208644c1eb811",
+      "hash": "sha256:6a6dd80c80d5b1d5aabcb3f5c336af4e03f8b1a7b806019655dd02a4b047c134",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/guard/classify.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "33b40a094375cf0e646e3a97bcdc96800b3f15c7",
+      "hash": "sha256:7a1f63f240b098f58f5d2e3a1eed3c5468b1a0bab90f0266e2f45dbc4ec1e552",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/guard/seen.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "0ebf05990db1d7e649a262e280fe4b57b1e936e8",
+      "hash": "sha256:882d486a7a22fa4c4fbd60f3a696a2cc8ee375f70a5b3f430b112f6cfecfe02d",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/infra/store_sqlite/sweep_tests.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "8a4cdec24d2ca54f1ee131060cda272056fd4345",
+      "hash": "sha256:142011b29d3b4a592c63aa014c047935e5192a0e9399287d522d5f611881f48f",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_clean_sweeps.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "736dfb5b497b610ed5500093829900f4918a2972",
+      "hash": "sha256:fb67904fa02598bbe6d8f832d135a7332246266606ffe0e860ef1e346635531a",
+      "link": "tests",
+      "name": "crates/lanectl/src/cli/dto/clean.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "bd8195f4067061b6884fa73c937976f3576ecdd7",
+      "hash": "sha256:728c70f2c17b2efd3ace8bb1514dfa75baddd50aedec3f24d6f09ab09e87de30",
+      "link": "tests",
+      "name": "crates/lanectl/src/cli/text.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "3defcf9e6de9bef4df6e3ca85bba96c9ff834fb9",
+      "hash": "sha256:15c43b2c65a9ffaa742027bae38bd298ea65d9b798ae3c37c57ff6661d7f980f",
+      "link": "tests",
+      "name": "crates/lanectl/src/cli/text/history.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796280946733,
+  "expires": null,
+  "frame": [
+    {
+      "address": "a34e2f568e6421ac2429c5f24567f2a44312bc1d",
+      "hash": "sha256:6b7a4312f29bd858bcb9b6acad6c00a894be0a13e2012ec1ec5cef62416df719",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "24"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a22bc4-20d1-7566-988b-389db3805e06"
+    }
+  ],
+  "id": "01a23ab0-10be-7594-8a29-0d943aea51d9",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved again on 2026-12-03 after the diff was read: the log of a reaction now says how its command ended and status marks a lease granted above the capacity as burst; what the tests assert still holds and the full suite passed.",
+  "revision": "5ec3bf04732024c77c340a876d3c41a655fb74a1",
+  "seen": "sha256:fee1c957268acca09e12ab9341481b2f161c2329104d48e9c1f95eddf352129a",
+  "seen_address": "ad6ad46247f4eb10306a896249b64179f0b4792e",
+  "subject": "01a22bc4-20d1-7566-988b-389e6f9ce4fe",
+  "v": 1,
+  "verb": "approve"
+}
