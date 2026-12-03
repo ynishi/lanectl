@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796277864272,
+  "expires": null,
+  "frame": [],
+  "id": "01a23a81-0839-71c3-8bfd-0f7183907528",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved on 2026-12-03 after reading it against the reaction code, the settings reader and the README; the README example loads with lanectl config show.",
+  "revision": "31666a93b9b3eba909f506617a57c80880060312",
+  "seen": "sha256:f2802ccc51eeedd7661665ec690486cb6798c9e47980a5f4a27c024bcd208bf1",
+  "seen_address": "de22507ad3c173cc6c81a7479950393ba7ae1af4",
+  "subject": "01a23a81-04a0-7176-8067-3949248e9bd6",
+  "v": 1,
+  "verb": "approve"
+}

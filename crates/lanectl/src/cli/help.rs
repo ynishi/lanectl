@@ -248,6 +248,8 @@ The settings file:
       [health.swap]                       # short ABOVE `above`, recovered BELOW `recover_below`
       above = \"8GiB\"
       recover_below = \"6GiB\"
+      on_alert = [{{ do = \"command\", argv = [\"/opt/tools/bin/restart-build-daemons\"], when = \"quiet\", min_interval = 3600, timeout = 300 }}]
+                                          # a script of yours; only when quiet, at most once an hour, 300 s at most
 
       [health.memory]                     # short BELOW `below`; a size or a share of the total, one unit for the rule
       below = \"15%\"                       # a whole number 0 to 100 and a percent sign (only memory takes one)
@@ -305,7 +307,12 @@ The settings file:
   [health.processes.<name>.critical] are written as the disk's. A limit that
   could never be passed on the way back (swap or a group recovering below 0, a
   rule short below that recovers at 100%) is refused. `on_alert`
-  commands run as you, from the daemon, and come only from this file. The
+  commands run as you, from the daemon, and come only from this file.
+  `when = \"quiet\"` runs an entry only when no lease is held, no job waits, no
+  cleaning holds a workspace and no build runs (an idle build daemon is not a
+  build); `min_interval` is the least number of seconds between two starts, and
+  `timeout` how long it may run. lanectl runs the command and records how it
+  ended; what the command restarts or stops is its own. The
   disk's `on_alert` also takes `{{ do = \"clean\" }}`, which cleans the workspaces on
   the volume that ran short; memory and swap refuse it. The directories a
   cleaning may remove are only the `artifacts` of recipes, which come only from

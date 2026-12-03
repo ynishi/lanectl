@@ -1,0 +1,60 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "da30d23298edb2b6ef688dbc63929e4ee9e0435f",
+      "hash": "sha256:9c66394bd83e4abee63a2698f9c47011d1653c1c1fc88549a0d7e89c693ab2a4",
+      "link": "tests",
+      "name": "crates/lanectl/src/cli/args.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "84bb34f80be092b1cedff3e5db4b8843cc6e10ca",
+      "hash": "sha256:4b3891c2c94d52693021006c84c4a5e15d66f7a70c516f97bfa1e6b007e6201a",
+      "link": "tests",
+      "name": "crates/lanectl/src/cli/help.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "78ebf0439b157c97adba870d06055a86a46f6b15",
+      "hash": "sha256:5a8c89c4c4ae3640990bd2c0bd6d742c4c6174f52fa59fd10f0710f572bf6d60",
+      "link": "tests",
+      "name": "crates/lanectl/src/cli/service_tests.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796277865440,
+  "expires": null,
+  "frame": [
+    {
+      "address": "816eb1104b13667c999b4e4b80445e72e0f40ae5",
+      "hash": "sha256:84243a67e063a4b42c39c2a0f2ccabb478fff9959f9e02b6f2e259c96a9d0550",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "26"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a22fc5-1a18-7484-a8ab-c6d56c3ce1dd"
+    }
+  ],
+  "id": "01a23a81-0cb6-742b-8e19-b69604963f8c",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved again on 2026-12-03 after the diff was read: the help of config show gained one on_alert entry on swap and one sentence on when, min_interval and timeout; what the tests assert is unchanged.",
+  "revision": "31666a93b9b3eba909f506617a57c80880060312",
+  "seen": "sha256:85525f0324a56c8f935d6857435f4bacb1b917ea20f65dfd8f843f8185241288",
+  "seen_address": "a20787c812281a2a0eead98a9dfebd8067b784d5",
+  "subject": "01a22fc5-1a18-7484-a8ab-c6d66cc144ac",
+  "v": 1,
+  "verb": "approve"
+}
