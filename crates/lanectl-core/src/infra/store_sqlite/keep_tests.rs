@@ -8,7 +8,7 @@ use uuid::Uuid;
 use super::test_fixtures::{at, opened, raw};
 use super::watch_row;
 use crate::app::ports::{Store, StoreError};
-use crate::domain::cleanup::{DeclaredKeep, KeepPath, KeepReason, KeepRef, Kept};
+use crate::domain::cleanup::{DeclaredKeep, KeepEnd, KeepPath, KeepReason, KeepRef, Kept};
 use crate::domain::ids::{KeepId, OwnerName};
 use crate::domain::time::Span;
 use crate::domain::watch::WatchEvent;
@@ -25,7 +25,7 @@ fn keep(n: u128, path: &str, owner: &str, until: Option<i64>) -> DeclaredKeep {
         path: KeepPath::new(path).unwrap(),
         owner: OwnerName::new(owner).unwrap(),
         at: at(1),
-        until: until.map(at),
+        end: until.map_or(KeepEnd::Never, |until| KeepEnd::At(at(until))),
     }
 }
 
@@ -221,6 +221,7 @@ fn a_path_that_is_not_absolute_is_a_shape_error_of_the_path_column() {
         owner: "alpha".to_owned(),
         declared_at: 1,
         until: None,
+        idle: None,
     };
     let refused = row.into_keep();
     assert!(
@@ -286,18 +287,19 @@ async fn the_events_of_declaring_and_taking_back_read_back_as_written() {
             at: at(1),
             path: path(),
             by: owner(),
-            until: Some(at(900)),
+            end: KeepEnd::At(at(900)),
         },
         WatchEvent::WorkspaceKept {
             at: at(2),
             path: path(),
             by: owner(),
-            until: None,
+            end: KeepEnd::Never,
         },
         WatchEvent::WorkspaceUnkept {
             at: at(3),
             path: path(),
             by: owner(),
+            lapsed: None,
         },
     ];
     let to_write = events.clone();

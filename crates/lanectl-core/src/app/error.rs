@@ -49,8 +49,11 @@
 //!   absolute path of valid UTF-8; [`KeepError::Resolve`] and
 //!   [`UnkeepError::Resolve`] mean the place could not be read (a place that
 //!   does not exist is not that); [`KeepError::Over`] means the end of the keep
-//!   is not later than now. Nothing was written for any of them. The store
-//!   failing is [`KeepError::Store`] and [`UnkeepError::Store`].
+//!   is not later than now, and [`KeepError::NoIdle`] that its idle span is
+//!   zero. Nothing was written for any of them. The store failing is
+//!   [`KeepError::Store`] and [`UnkeepError::Store`].
+//! - [`KeepRoundError`] carries the store's failure of one keep round of the
+//!   daemon; nothing was removed, and the next round tries again.
 
 use thiserror::Error;
 
@@ -216,7 +219,19 @@ pub enum KeepError {
     /// it would never count. Nothing was written.
     #[error("the keep would already be over: its end is not later than now")]
     Over,
+    /// The idle span is zero, so the keep would lapse as soon as it was
+    /// declared. Nothing was written.
+    #[error("the keep would lapse at once: its idle span is zero")]
+    NoIdle,
     /// The store failed.
+    #[error("the store failed")]
+    Store(#[from] StoreError),
+}
+
+/// Why the keep round of the daemon failed.
+#[derive(Debug, Error)]
+pub enum KeepRoundError {
+    /// The store failed: nothing was removed this round.
     #[error("the store failed")]
     Store(#[from] StoreError),
 }

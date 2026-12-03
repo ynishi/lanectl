@@ -252,7 +252,7 @@ pub fn plan(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Activity, DeclaredKeep, Keep, KeepPath, OutputSeen};
+    use super::super::{Activity, DeclaredKeep, Keep, KeepEnd, KeepPath, OutputSeen};
     use super::*;
     use crate::domain::guard::{Doubt, Writer};
     use crate::domain::health::{Reaction, ReactionOrder, VolumeName};
@@ -306,7 +306,7 @@ mod tests {
             path: keep_path(raw),
             owner: crate::domain::testkit::name("alpha"),
             at: at(1),
-            until: None,
+            end: KeepEnd::Never,
         })
     }
 

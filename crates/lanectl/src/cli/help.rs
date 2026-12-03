@@ -799,13 +799,17 @@ workspace alone when a keep names it or a directory that contains it. \
 A keep that names a directory inside a workspace leaves only that \
 directory alone: the rest of the workspace is cleaned around it, and an \
 output directory that holds it is not removed. The directory need not \
-exist yet. A keep lasts until you take it back with `lanectl unkeep`, or \
-until `--until`.
+exist yet. A keep lasts until you take it back with `lanectl unkeep`, \
+until `--until`, or, with `--idle SECS`, until the directory has gone \
+that many seconds without work of lanectl in it (a job or a lease in a \
+workspace the keep covers): the daemon then removes it. `--until` and \
+`--idle` cannot be given together.
 
 `DIR` is made absolute against the current directory. A keep is one \
 word of one owner about one directory: the same owner keeping the same \
-directory again replaces its own keep (a new `--until`), and another \
-owner's keep of it stands beside it. `--owner` names the owner and is \
+directory again replaces its own keep (a new `--until` or `--idle`, and \
+for an idle keep a new start of its count), and another owner's keep of \
+it stands beside it. `--owner` names the owner and is \
 `user` when left out, the same name `unkeep` uses, so `lanectl unkeep \
 DIR` takes back what `lanectl keep DIR` said. The keeps in force are \
 listed by `lanectl status`; `cleanup.keep` in the settings file names \

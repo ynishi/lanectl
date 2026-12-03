@@ -72,8 +72,10 @@
 //!              that are no longer used, holding each while it is removed (or
 //!              say what would be removed); a worktree that holds another work
 //!              tree, has a change, a process, a keep or a lease is left alone ──> WorktreeReport
-//!   keep       say that the build output of a place stays, until a time or
-//!              until it is taken back                                       ──> Declaration
+//!   keep       say that the build output of a place stays, until a time,
+//!              until it goes unused for a span, or until it is taken back   ──> Declaration
+//!   keep_round remove the idle keeps whose place went unused for their
+//!              span (part of the slow loop)                               ──> [DeclaredKeep]
 //!   unkeep     take back the owner's own word, and say which keeps still
 //!              name the place                                               ──> UnkeepReport
 //!   config_show  the effective settings and their layers                 ──> [ConfigLine]
@@ -108,7 +110,7 @@
 //!
 //! One enum per use case ([`RunError`], [`AcquireError`], [`ReleaseError`],
 //! [`HeartbeatError`], [`StatusError`], [`DaemonError`], [`GuardError`],
-//! [`HealthError`], [`CleanError`], [`KeepError`], [`UnkeepError`], [`InboxError`]), keeping the failure of the port or the
+//! [`HealthError`], [`CleanError`], [`KeepError`], [`UnkeepError`], [`KeepRoundError`], [`InboxError`]), keeping the failure of the port or the
 //! domain value that caused it as its source. The service use cases have nothing
 //! to fail with but the port, so they return its [`ports::ServiceError`]. A
 //! warning that a store failure did not stop a command is logged through
@@ -130,6 +132,7 @@ mod history;
 mod hold;
 mod inbox;
 mod keep;
+mod keep_round;
 mod nested;
 mod own;
 pub mod ports;
@@ -160,8 +163,8 @@ pub use context::{App, Ports};
 pub use daemon::{Boot, DaemonEnd};
 pub use error::{
     AcquireError, CleanError, DaemonError, GuardError, HealthError, HeartbeatError, HistoryError,
-    InboxError, KeepError, LogError, ReleaseError, RunError, StatusError, UnkeepError, WatchError,
-    WorktreeError,
+    InboxError, KeepError, KeepRoundError, LogError, ReleaseError, RunError, StatusError,
+    UnkeepError, WatchError, WorktreeError,
 };
 pub use guard::KEPT_CLEARED_SIGHTINGS;
 pub use health_status::{

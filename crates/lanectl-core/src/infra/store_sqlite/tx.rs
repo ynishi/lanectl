@@ -16,6 +16,7 @@
 //!   put_daemon_run / daemon_run ──mapper──> the one row of daemon_run (id 1)
 //!   known_workspaces ──SELECT DISTINCT workspace──> jobs
 //!   workspace_uses ──SELECT workspace, the newest time of any job──> jobs
+//!   lease_uses ──SELECT the workspace of the job, the newest grant, beat or end of any lease──> leases JOIN jobs
 //!   put_cleaning / cleanings / delete_cleaning ──mapper──> cleanings (one row per target)
 //!   put_sighting / live_sightings / recent_sightings / latest_sighting_of / delete_sighting ──mapper──> sightings
 //!   put_lease_load / lease_load / lease_loads ──mapper──> lease_loads
@@ -708,6 +709,35 @@ impl StoreTx for SqliteTx<'_> {
             .collect()
     }
 
+    fn lease_uses(&self) -> Result<Vec<WorkspaceUse>, StoreError> {
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT jobs.workspace, \
+                 MAX(MAX(leases.granted_at, COALESCE(leases.heartbeat_at, leases.granted_at), \
+                 COALESCE(leases.ended_at, leases.granted_at))) \
+                 FROM leases JOIN jobs ON jobs.id = leases.job_id \
+                 GROUP BY jobs.workspace ORDER BY jobs.workspace",
+            )
+            .map_err(query)?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .map_err(query)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(query)?;
+        rows.into_iter()
+            .map(|(workspace, last_used)| {
+                Ok(WorkspaceUse {
+                    workspace: codes::name(workspace, "workspace", WorkspaceKey::new)
+                        .map_err(corrupt)?,
+                    last_used: codes::timestamp(last_used),
+                })
+            })
+            .collect()
+    }
+
     fn cleanings(&self) -> Result<Vec<Cleaning>, StoreError> {
         let sql = format!(
             "SELECT {} FROM cleanings ORDER BY target",
@@ -770,9 +800,9 @@ impl StoreTx for SqliteTx<'_> {
     }
 
     fn put_keep(&mut self, keep: &DeclaredKeep) -> Result<(), StoreError> {
-        let r = KeepRow::from_keep(keep);
+        let r = KeepRow::from_keep(keep).map_err(unstorable)?;
         let sql = format!(
-            "INSERT OR REPLACE INTO keeps ({}) VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT OR REPLACE INTO keeps ({}) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             keep_row::COLUMNS
         );
         let mut statement = self.conn.prepare(&sql).map_err(query)?;
@@ -782,7 +812,8 @@ impl StoreTx for SqliteTx<'_> {
                 r.path,
                 r.owner,
                 r.declared_at,
-                r.until
+                r.until,
+                r.idle
             ])
             .map_err(query)?;
         Ok(())

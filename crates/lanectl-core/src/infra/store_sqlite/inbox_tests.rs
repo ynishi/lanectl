@@ -496,7 +496,10 @@ async fn the_store_is_at_its_fifteenth_step_with_the_two_new_tables() {
     let version: i64 = raw(&db)
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 15);
+    assert!(
+        version >= 15,
+        "the fifteenth migration was not applied: {version}"
+    );
     let tables: BTreeSet<String> = raw(&db)
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
         .unwrap()

@@ -3,14 +3,18 @@
 //!
 //! ```text
 //!   keep    kept <path>  by <owner>, until <time>          (or without `, until ..` when it has no end)
+//!           kept <path>  by <owner>, until unused for <secs>s (lapses at <time> at the earliest)
+//!                                                          (an idle keep: <time> is its declaration plus <secs>;
+//!                                                           a later use of its place moves the lapse later)
 //!             (replaces <owner>'s keep until <time>)       (when it replaced one)
 //!   unkeep  unkept <path>  by <owner>
 //!             still kept: <path>  by <other>, until <time> (one line for each keep that still names the path)
 //!           nothing to unkeep: <owner> has no keep on <path>
 //!   status  keeps
 //!             <path>  by <owner>, until <time>
+//!             <path>  by <owner>, until unused for <secs>s (lapses at <time> at the earliest)
 //!             <path>  from the settings (cleanup.keep)
-//!   clean   kept: <owner> asked to keep <path> (until <time>)
+//!   clean   kept: <owner> asked to keep <path> (until <time>)   (or (until unused for <secs>s))
 //!           kept: could not tell whether the keep on <path> (<owner>) covers it
 //!                 (<owner> is `cleanup.keep` for a line of the settings)
 //!           (a keep inside a workspace is no reason to keep the workspace: the
@@ -40,9 +44,8 @@
 use lanectl::app::settings::key::{self, CleanupKey};
 use lanectl::app::{UnkeepReport, WorkspaceReport};
 use lanectl::domain::cleanup::{
-    CleanMode, Declaration, DeclaredKeep, Keep, KeepLookup, KeepReason, KeepRef,
+    CleanMode, Declaration, DeclaredKeep, Keep, KeepEnd, KeepLookup, KeepReason, KeepRef,
 };
-use lanectl::domain::time::Timestamp;
 
 use super::utc;
 
@@ -52,9 +55,14 @@ fn settings_name() -> String {
     format!("the settings ({})", CleanupKey::Keep.key())
 }
 
-/// `, until <time>` for a keep that ends, nothing for one that does not.
-fn until_suffix(until: Option<Timestamp>) -> String {
-    until.map_or_else(String::new, |until| format!(", until {}", utc(until)))
+/// How a declared keep ends, in words: `until <time>`, `until unused for
+/// <secs>s`, or `None` for a keep that does not end.
+fn end_words(keep: &DeclaredKeep) -> Option<String> {
+    match keep.end {
+        KeepEnd::Never => None,
+        KeepEnd::At(until) => Some(format!("until {}", utc(until))),
+        KeepEnd::Idle(idle) => Some(format!("until unused for {}s", idle.as_secs())),
+    }
 }
 
 /// One keep as a line: its path, and who asked for it and until when.
@@ -65,23 +73,22 @@ pub(super) fn keep_line(keep: &Keep) -> String {
     }
 }
 
+/// `<path>  by <owner>`, then how it ends, and for an idle keep the earliest
+/// moment it can lapse (its declaration plus its span; a use of its place after
+/// the declaration moves the lapse later).
 fn declared_line(keep: &DeclaredKeep) -> String {
-    format!(
-        "{}  by {}{}",
-        keep.path,
-        keep.owner,
-        until_suffix(keep.until)
-    )
+    let end = end_words(keep).map_or_else(String::new, |words| format!(", {words}"));
+    let lapse = keep.lapses_if_unused().map_or_else(String::new, |at| {
+        format!(" (lapses at {} at the earliest)", utc(at))
+    });
+    format!("{}  by {}{end}{lapse}", keep.path, keep.owner)
 }
 
 /// The text of `keep`.
 pub(super) fn declaration_text(declaration: &Declaration) -> String {
     let mut text = format!("kept {}\n", declared_line(&declaration.keep));
     if let Some(before) = &declaration.replaced {
-        let was = before.until.map_or_else(
-            || "that had no end".to_owned(),
-            |until| format!("until {}", utc(until)),
-        );
+        let was = end_words(before).unwrap_or_else(|| "that had no end".to_owned());
         text.push_str(&format!("  (replaces {}'s keep {was})\n", before.owner));
     }
     text
@@ -116,9 +123,8 @@ pub(super) fn reason_text(reason: &KeepReason, report: &WorkspaceReport) -> Stri
                 format!("{} say to keep {path}", settings_name())
             }
             KeepLookup::Found(Keep::Declared(declared)) => {
-                let until = declared
-                    .until
-                    .map_or_else(String::new, |until| format!(" (until {})", utc(until)));
+                let until =
+                    end_words(declared).map_or_else(String::new, |words| format!(" ({words})"));
                 format!("{} asked to keep {}{until}", declared.owner, declared.path)
             }
             KeepLookup::Unlisted(KeepRef::Declared(id)) => {
@@ -172,6 +178,7 @@ mod tests {
     use super::*;
     use lanectl::domain::cleanup::{KeepPath, KeepRef, Keeps};
     use lanectl::domain::ids::{KeepId, OwnerName, WorkspaceKey};
+    use lanectl::domain::time::{Span, Timestamp};
 
     fn declared(n: u128, path: &str, owner: &str, until: Option<i64>) -> DeclaredKeep {
         DeclaredKeep {
@@ -179,8 +186,43 @@ mod tests {
             path: KeepPath::new(path).unwrap(),
             owner: OwnerName::new(owner).unwrap(),
             at: Timestamp::from_micros(0),
-            until: until.map(|secs| Timestamp::from_micros(secs * 1_000_000)),
+            end: until.map_or(KeepEnd::Never, |secs| {
+                KeepEnd::At(Timestamp::from_micros(secs * 1_000_000))
+            }),
         }
+    }
+
+    /// A keep declared at 1_700_000_000 s that lapses after `idle` seconds
+    /// unused.
+    fn idle(n: u128, path: &str, owner: &str, idle: u64) -> DeclaredKeep {
+        DeclaredKeep {
+            at: Timestamp::from_micros(1_700_000_000 * 1_000_000),
+            end: KeepEnd::Idle(Span::from_secs(idle)),
+            ..declared(n, path, owner, None)
+        }
+    }
+
+    #[test]
+    fn an_idle_keep_says_its_span_and_the_earliest_moment_it_lapses() {
+        let one = Keep::Declared(idle(1, "/w/a", "alpha", 3600));
+        assert_eq!(
+            keep_line(&one),
+            "/w/a  by alpha, until unused for 3600s (lapses at 2023-11-14T23:13:20Z at the earliest)"
+        );
+        let renewed = Declaration {
+            keep: idle(1, "/w/a", "alpha", 60),
+            replaced: Some(idle(1, "/w/a", "alpha", 3600)),
+        };
+        assert_eq!(
+            declaration_text(&renewed),
+            "kept /w/a  by alpha, until unused for 60s (lapses at 2023-11-14T22:14:20Z at the earliest)\n  (replaces alpha's keep until unused for 3600s)\n"
+        );
+        let report = judged(vec![idle(2, "/w/a", "beta", 60)], []);
+        let by_id = KeepReason::Declared(KeepRef::Declared(KeepId::new(uuid::Uuid::from_u128(2))));
+        assert_eq!(
+            reason_text(&by_id, &report),
+            "beta asked to keep /w/a (until unused for 60s)"
+        );
     }
 
     fn line(path: &str) -> Keep {

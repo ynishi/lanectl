@@ -2,7 +2,7 @@
 //! take the word back.
 //!
 //! ```text
-//!   keep   <dir> [until] [owner]  ─ resolve_dir ─ Store::write ─ Keeps::new(stored) ─ Keeps::declare ──> Declaration
+//!   keep   <dir> [end] [owner]    ─ resolve_dir ─ Store::write ─ Keeps::new(stored) ─ Keeps::declare ──> Declaration
 //!                                                    put_keep, WorkspaceKept appended
 //!   unkeep <dir> [owner]          ─ resolve_dir ─ Store::write ─ Keeps::new(stored, settings) ─ Keeps::unkeep ──> UnkeepReport
 //!                                                    delete_keep, WorkspaceUnkept appended (when one was removed)
@@ -42,8 +42,12 @@
 //! [`UnkeepError::Resolve`]: the place could not be read for a reason other
 //! than that it does not exist; nothing was written. [`KeepError::Over`]:
 //! `until` is not later than now, so the keep would never count; nothing was
-//! written. The store failing is [`KeepError::Store`] and
-//! [`UnkeepError::Store`].
+//! written. [`KeepError::NoIdle`]: the idle span is zero, so the keep would
+//! lapse at once; nothing was written. The store failing is
+//! [`KeepError::Store`] and [`UnkeepError::Store`].
+//!
+//! The removal of an idle keep whose place went unused is not here: the
+//! daemon's slow round does it (the `keep_round` module).
 
 use std::path::{Path, PathBuf};
 
@@ -52,9 +56,10 @@ use thiserror::Error;
 use super::context::App;
 use super::error::{KeepError, UnkeepError};
 use super::ports::{Clock, IdSource, Store, WorkspaceError, WorkspaceInspector};
-use crate::domain::cleanup::{Declaration, DeclaredKeep, Keep, KeepPath, Keeps, NotDeclared};
+use crate::domain::cleanup::{
+    Declaration, DeclaredKeep, Keep, KeepEnd, KeepPath, Keeps, NotDeclared,
+};
 use crate::domain::ids::{InvalidName, OwnerName, OwnerQuery};
-use crate::domain::time::Timestamp;
 use crate::domain::watch::WatchEvent;
 
 /// Why a path cannot be a keep.
@@ -118,8 +123,8 @@ pub struct KeepRequest {
     pub path: PathBuf,
     /// Who asks.
     pub owner: OwnerName,
-    /// When the keep ends; `None` when it does not.
-    pub until: Option<Timestamp>,
+    /// How the keep ends.
+    pub end: KeepEnd,
 }
 
 /// What `unkeep` is asked to do.
@@ -170,24 +175,24 @@ where
     }
 
     /// Declares that the build output of `request.path` stays, for the owner,
-    /// until `request.until`. The owner declaring the path again replaces their
-    /// own declaration.
+    /// until it ends as `request.end` says. The owner declaring the path again
+    /// replaces their own declaration (which renews an idle keep).
     ///
     /// # Errors
     ///
     /// [`KeepError`] when the path is not an absolute path, when the place
-    /// cannot be read, when `until` is not later than now, or when the store
-    /// fails.
+    /// cannot be read, when the end is a time not later than now or an idle
+    /// span of zero, or when the store fails.
     pub async fn keep(&self, request: KeepRequest) -> Result<Declaration, KeepError> {
         let path = self.place(&request.path).await?;
         let (id, now) = (self.ports.ids.keep_id(), self.ports.clock.now());
-        let KeepRequest { owner, until, .. } = request;
+        let KeepRequest { owner, end, .. } = request;
         let declared = self
             .ports
             .store
             .write(move |tx| {
                 let keeps = Keeps::new(tx.keeps()?, []);
-                let declared = keeps.declare(id, path, owner, now, until);
+                let declared = keeps.declare(id, path, owner, now, end);
                 if let Ok(declaration) = &declared {
                     let keep = &declaration.keep;
                     tx.put_keep(keep)?;
@@ -195,13 +200,16 @@ where
                         at: now,
                         path: keep.path.clone(),
                         by: keep.owner.clone(),
-                        until: keep.until,
+                        end: keep.end,
                     })?;
                 }
                 Ok(declared)
             })
             .await?;
-        declared.map_err(|NotDeclared::UntilNotAfterNow| KeepError::Over)
+        declared.map_err(|refused| match refused {
+            NotDeclared::UntilNotAfterNow => KeepError::Over,
+            NotDeclared::IdleIsZero => KeepError::NoIdle,
+        })
     }
 
     /// Takes back the owner's declaration of `request.path`, and says which
@@ -228,6 +236,7 @@ where
                         at: now,
                         path: path.clone(),
                         by: removed.owner.clone(),
+                        lapsed: None,
                     })?;
                 }
                 Ok(UnkeepReport {

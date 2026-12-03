@@ -81,7 +81,8 @@
 //!   that the command can read the event and tell whoever it likes.
 //! - **Keep**: the word that the build output of a directory must stay. It is
 //!   declared with `lanectl keep` (one for each directory and owner, with an
-//!   optional end) or written as a line of `cleanup.keep` in the settings. A
+//!   optional end: a time, or a span the directory may go unused before the
+//!   keep lapses) or written as a line of `cleanup.keep` in the settings. A
 //!   workspace a keep covers is never cleaned; a keep inside a workspace is a
 //!   boundary, and the rest of the workspace is cleaned around it.
 //! - **Guard**: the check, made by the daemon, that finds heavy builds outside
@@ -145,7 +146,7 @@
 //! lanectl [--json] daemon
 //! lanectl [--json] clean [--dry-run]
 //! lanectl [--json] worktrees [--project NAME] [--dry-run]
-//! lanectl [--json] keep <DIR> [--until TIME] [--owner NAME]
+//! lanectl [--json] keep <DIR> [--until TIME | --idle SECS] [--owner NAME]
 //! lanectl [--json] unkeep <DIR> [--owner NAME]
 //! lanectl [--json] service install [--print]
 //! lanectl [--json] service uninstall [--print]
@@ -325,7 +326,8 @@
 //! `its workspace is held while build output is removed`; the held workspaces
 //! are listed under `cleaning` with their holder and the time the hold ends at
 //! the latest, when there are any; the keeps in force are listed under `keeps`,
-//! when there are any, each with its directory and who asked and until when, or
+//! when there are any, each with its directory and who asked and until when
+//! (`until unused for 3600s (lapses at .. at the earliest)` for an idle keep), or
 //! `from the settings (cleanup.keep)`), and ends with one line saying whether the daemon runs
 //! (`daemon: running (pid 123), last round ..`, `daemon: not running (..)`,
 //! `daemon: unknown (..)` when its process could not be read, or
@@ -871,11 +873,19 @@
 //! of one owner about one directory: `--owner NAME` names the owner (`user` when
 //! left out, the same for both commands, so `unkeep DIR` takes back what `keep
 //! DIR` said), the same owner keeping the same directory again replaces its own
-//! keep (a new `--until`, and the same keep), and another owner's keep of it
-//! stands beside it. `--until TIME` ends the keep at an instant given as RFC
-//! 3339 (`2026-12-01T09:30:00Z`, the form `status` prints, or with an offset such
-//! as `+09:00`); a keep without it lasts until `unkeep`. A keep whose end is not
-//! later than now is refused (exit 125), because it would never count. A
+//! keep (a new `--until` or `--idle`, and the same keep), and another owner's
+//! keep of it stands beside it. `--until TIME` ends the keep at an instant given
+//! as RFC 3339 (`2026-12-01T09:30:00Z`, the form `status` prints, or with an
+//! offset such as `+09:00`). `--idle SECS` makes the keep lapse once the
+//! directory has gone that many seconds unused: used means a job of lanectl
+//! queued, started or ended, or a lease held, in a workspace the keep covers,
+//! or the keep being declared again; the daemon removes a keep that lapsed in
+//! its next round, and records it as taken back after that many seconds unused.
+//! A keep whose directory could not be read never lapses, and neither does a
+//! line of `cleanup.keep`. The times of files and git are not looked at. The
+//! two cannot be given together (exit 125); a keep with neither lasts until
+//! `unkeep`. A keep whose end is not later than now is refused (exit 125),
+//! because it would never count. A
 //! workspace is kept when a keep names it or a directory that contains it. A
 //! keep that names a directory inside it keeps that directory: the rest of the
 //! workspace is cleaned around it. Which of two spellings of one place is
@@ -889,8 +899,9 @@
 //! owner's own keep and says which other keeps still name the directory (another
 //! owner's, or a line of `cleanup.keep`), because those still stand; taking back
 //! a keep that is not there is a success and says so (exit 0). `status` lists
-//! the keeps in force, with who asked and until when, and marks the ones from the
-//! settings. The setting `cleanup.keep` is a list of absolute paths that are
+//! the keeps in force, with who asked and until when (for an idle keep, its span
+//! and the time it lapses if the directory is not used), and marks the ones from
+//! the settings. The setting `cleanup.keep` is a list of absolute paths that are
 //! always kept; it is written in the settings file, and a path that is not
 //! absolute is refused naming the key. A keep is recorded when it is declared
 //! and when it is taken back.

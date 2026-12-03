@@ -26,8 +26,8 @@
 //! | `clean_tool_ran` | the workspace, the place the tool was run for (left out for the workspace itself), the program, and how it ended (`exited` with its code, `signaled`, `stopped` with its cause `budget` or `cancelled`, `not_started`, `end_unknown`); a dry run starts no tool and has no row. A cleaning cut short is an `artifact_kept` of kind `stopped` with the same cause names |
 //! | `sweep_ran` | the sweep and how its program ended (the same document as a tool's `end`); a dry run starts nothing and has no row |
 //! | `sweep_skipped` | the sweep and why it did not run: the kind of reason (`SweepSkipKind`'s name), with what it carries (the `in_use` tag, the number of builds that run, or the `cause` of a stop); never a mode that is off (a reason that is not recorded is refused when it is written) |
-//! | `workspace_kept` | the place, who asked (`by`) and when it ends (`until`, empty when it does not) |
-//! | `workspace_unkept` | the place and whose declaration was taken back (`by`) |
+//! | `workspace_kept` | the place, who asked (`by`) and how it ends: `until` (empty when it does not end at a time), and `idle`, the span in microseconds the place may go unused, only for a keep that lapses so (a row written before such keeps has none; a row with both is refused when it is read) |
+//! | `workspace_unkept` | the place and whose declaration was removed (`by`), and `lapsed`, the idle span in microseconds, only when the daemon removed it because its place went unused that long (left out when its owner took it back, as in every row written before) |
 //! | `worktree_removed` | the project, the path git showed and the branch it had (left out when none) |
 //! | `push_failed` | the `seq` of the event the command was run for, the rule's name, and why: `not_started` with its `failure`, `failed` or `timed_out` with the `end` (`exited` with its code, or `signaled`), or `end_unknown` |
 //!
@@ -64,7 +64,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::codes::{RowError, SpawnFailureDto, Tag, name, time, timestamp, to_json};
+use super::codes::{
+    RowError, SpawnFailureDto, Tag, name, span_column, time, timestamp, to_json,
+};
+use super::keep_row::end_columns;
 use crate::domain::cleanup::{
     KeepReason, Kept, RecordedKeep, Removed, SkipReason as DirSkip, SweepSkip, ToolEnd,
 };
@@ -1138,22 +1141,29 @@ struct KeptDetail {
     because: KeptDto,
 }
 
-/// What a `workspace_kept` row says: the place, who asked and when it ends.
+/// What a `workspace_kept` row says: the place, who asked and how it ends
+/// (`until`, or `idle` in microseconds, which a row written before idle keeps
+/// does not have).
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct KeepDetail {
     path: String,
     by: String,
     until: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    idle: Option<i64>,
 }
 
-/// What a `workspace_unkept` row says: the place and whose word was taken
-/// back.
+/// What a `workspace_unkept` row says: the place, whose word was removed, and
+/// for a keep the daemon removed because its place went unused, its idle span
+/// in microseconds (`lapsed`, left out when the owner took it back).
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct UnkeepDetail {
     path: String,
     by: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lapsed: Option<i64>,
 }
 
 fn removed_dto(removed: &Removed) -> RemovedDto {
@@ -1429,20 +1439,25 @@ impl WatchRow {
                 let detail = SweepSkippedDetail::of(name, why)?;
                 Some(to_json(&detail, "detail")?)
             }
-            WatchEvent::WorkspaceKept {
-                path, by, until, ..
-            } => {
+            WatchEvent::WorkspaceKept { path, by, end, .. } => {
+                let (until, idle) = end_columns(*end, "detail")?;
                 let detail = KeepDetail {
                     path: path.as_str().to_owned(),
                     by: by.as_str().to_owned(),
-                    until: until.map(time),
+                    until,
+                    idle,
                 };
                 Some(to_json(&detail, "detail")?)
             }
-            WatchEvent::WorkspaceUnkept { path, by, .. } => {
+            WatchEvent::WorkspaceUnkept {
+                path, by, lapsed, ..
+            } => {
                 let detail = UnkeepDetail {
                     path: path.as_str().to_owned(),
                     by: by.as_str().to_owned(),
+                    lapsed: lapsed
+                        .map(|idle| span_column(idle, "detail"))
+                        .transpose()?,
                 };
                 Some(to_json(&detail, "detail")?)
             }
@@ -1457,7 +1472,8 @@ impl WatchRow {
 
 /// Reading events back, for `log` and for the tests.
 pub(super) mod read {
-    use super::super::codes::{RowError, from_json, name, timestamp};
+    use super::super::codes::{RowError, from_json, name, span, timestamp};
+    use super::super::keep_row::end_of;
     use super::{
         AbandonedDetail, AlertDetail, ClearedDetail, KeepDetail, KeptDetail, OriginDto, PlaceDto,
         ProbeDetail, PurgedDetail, PushFailedDetail, RanDetail, RecoveredDetail, SeenDetail,
@@ -1806,7 +1822,7 @@ pub(super) mod read {
                     at: when,
                     path: name(kept.path, "detail", KeepPath::new)?,
                     by: name(kept.by, "detail", OwnerName::restore)?,
-                    until: kept.until.map(timestamp),
+                    end: end_of(kept.until, kept.idle, "detail")?,
                 })
             }
             WatchKind::WorkspaceUnkept => {
@@ -1815,6 +1831,10 @@ pub(super) mod read {
                     at: when,
                     path: name(unkept.path, "detail", KeepPath::new)?,
                     by: name(unkept.by, "detail", OwnerName::restore)?,
+                    lapsed: unkept
+                        .lapsed
+                        .map(|idle| span(idle, "detail"))
+                        .transpose()?,
                 })
             }
         }

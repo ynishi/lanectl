@@ -101,6 +101,12 @@ workspace keeps that directory while the rest of the workspace is cleaned around
 it. `lanectl status` lists the keeps in force, and `cleanup.keep` in the
 settings file names directories that are always kept.
 
+A keep you might forget to take back can end by itself instead:
+`lanectl keep /work/main --idle 3600` lapses once no job or lease of lanectl
+has used the directory for an hour, and the daemon then removes it. Keeping the
+directory again starts the hour again. `--idle` and `--until` cannot be given
+together.
+
 By default `clean` looks only at workspaces lanectl has run a job in. Name the
 directories that hold your git work trees in `cleanup.roots` (for example
 `roots = ["/work"]` under `[cleanup]`) and it finds the work trees there too,

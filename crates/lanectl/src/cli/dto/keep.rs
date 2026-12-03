@@ -2,11 +2,17 @@
 //! (`status`, and the workspaces `clean` left alone).
 
 use lanectl::app::UnkeepReport;
-use lanectl::domain::cleanup::{Declaration, DeclaredKeep, Keep, KeepLookup, KeepRef, Keeps};
+use lanectl::domain::cleanup::{
+    Declaration, DeclaredKeep, Keep, KeepEnd, KeepLookup, KeepRef, Keeps,
+};
 use serde::Serialize;
 
 /// A keep, by where it came from. A line of the settings has a path and
-/// nothing else; a declaration has its id, owner and times too. `Unlisted` is
+/// nothing else; a declaration has its id, owner and times too: `until_micros`
+/// for a keep that ends at a time (null otherwise), and for a keep that lapses
+/// once its place goes unused, `idle_micros` (its span) and
+/// `lapses_if_unused_micros` (when it lapses if its place is not used after it
+/// was declared), both left out for any other keep. `Unlisted` is
 /// a declaration that a reason names and that is not among the keeps the
 /// workspace was judged against (the use case does not produce one): all there
 /// is of it is its id.
@@ -22,6 +28,10 @@ pub(super) enum KeepDto {
         owner: String,
         at_micros: i64,
         until_micros: Option<i64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        idle_micros: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        lapses_if_unused_micros: Option<i64>,
     },
     Unlisted {
         id: String,
@@ -44,12 +54,19 @@ impl KeepDto {
 
 impl From<&DeclaredKeep> for KeepDto {
     fn from(keep: &DeclaredKeep) -> Self {
+        let (until_micros, idle_micros) = match keep.end {
+            KeepEnd::Never => (None, None),
+            KeepEnd::At(until) => (Some(until.as_micros()), None),
+            KeepEnd::Idle(idle) => (None, Some(idle.as_micros())),
+        };
         Self::Declared {
             id: keep.id.to_string(),
             path: keep.path.to_string(),
             owner: keep.owner.to_string(),
             at_micros: keep.at.as_micros(),
-            until_micros: keep.until.map(|until| until.as_micros()),
+            until_micros,
+            idle_micros,
+            lapses_if_unused_micros: keep.lapses_if_unused().map(|at| at.as_micros()),
         }
     }
 }
@@ -114,9 +131,9 @@ mod tests {
     use super::super::tests::json_of;
     use crate::cli::exit::CliOutcome;
     use lanectl::app::UnkeepReport;
-    use lanectl::domain::cleanup::{Declaration, DeclaredKeep, Keep, KeepPath};
+    use lanectl::domain::cleanup::{Declaration, DeclaredKeep, Keep, KeepEnd, KeepPath};
     use lanectl::domain::ids::{KeepId, OwnerName};
-    use lanectl::domain::time::Timestamp;
+    use lanectl::domain::time::{Span, Timestamp};
     use serde_json::json;
     use uuid::Uuid;
 
@@ -126,8 +143,38 @@ mod tests {
             path: KeepPath::new(path).unwrap(),
             owner: OwnerName::new(owner).unwrap(),
             at: Timestamp::from_micros(1_000_000),
-            until: until.map(Timestamp::from_micros),
+            end: until.map_or(KeepEnd::Never, |until| {
+                KeepEnd::At(Timestamp::from_micros(until))
+            }),
         }
+    }
+
+    #[test]
+    fn an_idle_keep_gives_its_span_and_when_it_lapses_if_unused() {
+        let idle = DeclaredKeep {
+            end: KeepEnd::Idle(Span::from_secs(60)),
+            ..declared(1, "/w/a", "alpha", None)
+        };
+        let json = json_of(CliOutcome::Keep(Declaration {
+            keep: idle,
+            replaced: Some(declared(1, "/w/a", "alpha", None)),
+        }));
+        assert_eq!(
+            json["keep"],
+            json!({
+                "origin": "declared",
+                "id": id_text(1),
+                "path": "/w/a",
+                "owner": "alpha",
+                "at_micros": 1_000_000,
+                "until_micros": null,
+                "idle_micros": 60_000_000,
+                "lapses_if_unused_micros": 61_000_000,
+            })
+        );
+        // A keep that does not lapse so has neither field.
+        assert_eq!(json["replaced"].get("idle_micros"), None);
+        assert_eq!(json["replaced"].get("lapses_if_unused_micros"), None);
     }
 
     fn id_text(n: u128) -> String {

@@ -33,7 +33,8 @@
 //! `lanectl keep` declared is kept there too: one row per (path, owner), which
 //! a cleaning reads before it looks at a workspace; the keeps of the settings
 //! are not stored. The workspaces lanectl knows, and when each was last used,
-//! are read from the jobs. What is written down for the owners who worked in a
+//! are read from the jobs (and, for the lapse of an idle keep, from the
+//! leases held there too). What is written down for the owners who worked in a
 //! place that was removed is kept there too: one note for each owner and event
 //! (an inbox), written in the same write as the event, and one row that says
 //! how far the push loop of the daemon has got in the record of the daemon.
@@ -410,6 +411,16 @@ pub trait StoreTx {
     ///
     /// A [`StoreError`] when the read fails.
     fn workspace_uses(&self) -> Result<Vec<WorkspaceUse>, StoreError>;
+
+    /// Each workspace a lease was ever held in (the workspace of the lease's
+    /// job), with the newest time any lease there was granted, beat or ended,
+    /// in workspace order. A lease whose job is not stored is not counted.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the read fails, or [`StoreError::Corrupt`] when a
+    /// stored workspace is not a workspace key.
+    fn lease_uses(&self) -> Result<Vec<WorkspaceUse>, StoreError>;
 
     /// The holds for a cleaning that are stored, in order of their target.
     ///
