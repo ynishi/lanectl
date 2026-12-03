@@ -268,6 +268,16 @@ and this project adheres to
   --json`). It cannot be given with `--since`, `--kind`, `--job` or `--limit`; a
   place with no event is said on stderr and exits 1, as `wait` does for a job
   that is not there.
+- A burst per class of a lane (`burst = { build = 3 }` under `[lanes.local]`)
+  and `timing.burst_settle` (seconds, 60 unless written). When every slot
+  within the capacity is held, the next job in line may take one more slot, up
+  to the burst, while the health check finds memory and swap normal, readable
+  and read within three daemon ticks, and at most one each `burst_settle`. A
+  job that waits for this says why: `resources_short`, `resources_unknown` or
+  `burst_settling` (with the time it ends). Such a grant is a `lease_granted`
+  event with the detail `burst`. A running job is never stopped for it. A
+  burst below the capacity of its class, or for a class with no capacity, is
+  refused naming its key. With no burst written nothing changes.
 
 ### Changed
 
