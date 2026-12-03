@@ -36,8 +36,13 @@
 //!        what moved were `target/debug/deps`, `.fingerprint` and `incremental`, which are depth 2
 //!        (the directories whose entries were added and renamed)
 //!   after `cargo build` with nothing to do
-//!        depth 1 moved (`target/debug` is touched)                      (a build that did nothing is use as well)
+//!        macOS: depth 1 moved (`target/debug` is touched)
+//!        Linux: no time moved at any depth down to 4
 //! ```
+//!
+//! A build with nothing to do built nothing, so it is not a use the rule
+//! promises to see: on Linux no time shows it, and the output is as old as the
+//! last build that did something.
 //!
 //! So the rule is: **the newest modification time among the output directory,
 //! its entries and their entries** (`OUTPUT_CLOCK_DEPTH` is `2`), links not
