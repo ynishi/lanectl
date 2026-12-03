@@ -123,7 +123,8 @@ async fn a_job_in_a_workspace_the_keep_covers_moves_the_lapse_and_one_elsewhere_
     assert_eq!(h.store.keeps(), std::slice::from_ref(&covering));
 
     // The one on A lapses 60 s after the job's last time.
-    h.clock.advance(used.saturating_add(secs(60)).since(now(&h)));
+    h.clock
+        .advance(used.saturating_add(secs(60)).since(now(&h)));
     let removed = h.app.keep_round().await.unwrap();
     assert_eq!(removed, std::slice::from_ref(&covering));
     assert!(h.store.keeps().is_empty());
@@ -144,7 +145,8 @@ async fn a_lease_held_in_a_workspace_the_keep_covers_is_a_use_until_its_last_bea
     assert!(h.app.keep_round().await.unwrap().is_empty());
     assert_eq!(h.store.keeps(), std::slice::from_ref(&keep));
 
-    h.clock.advance(beat.saturating_add(secs(60)).since(now(&h)));
+    h.clock
+        .advance(beat.saturating_add(secs(60)).since(now(&h)));
     assert_eq!(
         h.app.keep_round().await.unwrap(),
         std::slice::from_ref(&keep)
@@ -156,7 +158,8 @@ async fn a_keep_whose_relation_to_a_used_workspace_could_not_be_told_stays() {
     let h = Harness::new();
     let keep = declare_idle(&h, A, 60).await;
     ran_in(&h, B, 4001).await;
-    h.workspaces.plant_keep_relation(B, A, KeepRelation::Unknown);
+    h.workspaces
+        .plant_keep_relation(B, A, KeepRelation::Unknown);
     rest(&h, 100_000);
 
     assert!(h.app.keep_round().await.unwrap().is_empty());

@@ -64,9 +64,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::codes::{
-    RowError, SpawnFailureDto, Tag, name, span_column, time, timestamp, to_json,
-};
+use super::codes::{RowError, SpawnFailureDto, Tag, name, span_column, time, timestamp, to_json};
 use super::keep_row::end_columns;
 use crate::domain::cleanup::{
     KeepReason, Kept, RecordedKeep, Removed, SkipReason as DirSkip, SweepSkip, ToolEnd,
@@ -1455,9 +1453,7 @@ impl WatchRow {
                 let detail = UnkeepDetail {
                     path: path.as_str().to_owned(),
                     by: by.as_str().to_owned(),
-                    lapsed: lapsed
-                        .map(|idle| span_column(idle, "detail"))
-                        .transpose()?,
+                    lapsed: lapsed.map(|idle| span_column(idle, "detail")).transpose()?,
                 };
                 Some(to_json(&detail, "detail")?)
             }
@@ -1831,10 +1827,7 @@ pub(super) mod read {
                     at: when,
                     path: name(unkept.path, "detail", KeepPath::new)?,
                     by: name(unkept.by, "detail", OwnerName::restore)?,
-                    lapsed: unkept
-                        .lapsed
-                        .map(|idle| span(idle, "detail"))
-                        .transpose()?,
+                    lapsed: unkept.lapsed.map(|idle| span(idle, "detail")).transpose()?,
                 })
             }
         }

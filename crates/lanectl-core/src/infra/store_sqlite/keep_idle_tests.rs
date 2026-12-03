@@ -65,7 +65,11 @@ async fn each_way_a_keep_ends_reads_back_as_written() {
             row.get(0)
         })
         .unwrap();
-    assert_eq!(idle, Some(3_600_000_000), "the span is kept in microseconds");
+    assert_eq!(
+        idle,
+        Some(3_600_000_000),
+        "the span is kept in microseconds"
+    );
     store.driver.shutdown().await.unwrap();
 }
 
@@ -141,8 +145,8 @@ async fn a_store_made_by_the_fifteenth_migration_opens_with_its_keeps_intact_and
         before.to_latest(&mut conn).unwrap();
         conn.execute_batch(
             "INSERT INTO keeps (id, path, owner, declared_at, until) VALUES \
-             ('00000000-0000-0000-0000-000000000001', '/w/a', 'alpha', 1000000, NULL), \
-             ('00000000-0000-0000-0000-000000000002', '/w/b', 'beta', 1000000, 900000000);",
+             ('00000000-0000-0000-0000-000000000001', '/w/a', 'alpha', 1000123, NULL), \
+             ('00000000-0000-0000-0000-000000000002', '/w/b', 'beta', 1000123, 900000123);",
         )
         .unwrap();
     }
@@ -176,7 +180,10 @@ async fn a_store_made_by_the_fifteenth_migration_opens_with_its_keeps_intact_and
     assert_eq!(version, 16);
     // The check came with the table that was made again, and so did the
     // pair of path and owner.
-    let both = conn.execute("UPDATE keeps SET until = 5, idle = 7 WHERE path = '/w/a'", []);
+    let both = conn.execute(
+        "UPDATE keeps SET until = 5, idle = 7 WHERE path = '/w/a'",
+        [],
+    );
     assert!(both.is_err(), "{both:?}");
     let doubled = conn.execute(
         "INSERT INTO keeps (id, path, owner, declared_at) VALUES ('x', '/w/a', 'alpha', 1)",
@@ -254,7 +261,11 @@ async fn the_end_of_a_keep_and_its_lapse_are_in_the_events_and_read_back_as_writ
 
 #[test]
 fn an_event_written_before_idle_keeps_still_reads_and_a_misfit_is_refused() {
-    let old_kept = read_back(1, "workspace_kept", r#"{"path":"/w/a","by":"alpha","until":null}"#);
+    let old_kept = read_back(
+        1,
+        "workspace_kept",
+        r#"{"path":"/w/a","by":"alpha","until":null}"#,
+    );
     assert!(
         matches!(
             old_kept,
@@ -265,7 +276,11 @@ fn an_event_written_before_idle_keeps_still_reads_and_a_misfit_is_refused() {
         ),
         "{old_kept:?}"
     );
-    let old_until = read_back(1, "workspace_kept", r#"{"path":"/w/a","by":"alpha","until":5}"#);
+    let old_until = read_back(
+        1,
+        "workspace_kept",
+        r#"{"path":"/w/a","by":"alpha","until":5}"#,
+    );
     assert!(
         matches!(
             old_until,
@@ -308,13 +323,22 @@ async fn the_use_of_a_workspace_by_leases_is_the_newest_grant_beat_or_end_of_a_l
         .handle
         .write(move |tx| {
             jobs_to_write.iter().try_for_each(|job| tx.put_job(job))?;
-            leases_to_write.iter().try_for_each(|lease| tx.put_lease(lease))
+            leases_to_write
+                .iter()
+                .try_for_each(|lease| tx.put_lease(lease))
         })
         .await
         .unwrap();
     // The leases of the fixture belong to jobs that are not stored: none
     // counts.
-    assert!(store.handle.read(|tx| tx.lease_uses()).await.unwrap().is_empty());
+    assert!(
+        store
+            .handle
+            .read(|tx| tx.lease_uses())
+            .await
+            .unwrap()
+            .is_empty()
+    );
 
     let first = jobs.first().unwrap();
     let job_text = first.id().as_uuid().to_string();

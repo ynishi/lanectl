@@ -639,10 +639,7 @@ mod tests {
             keeps.idle().iter().map(|keep| keep.id).collect::<Vec<_>>(),
             [id(1), id(3)]
         );
-        let uses = [
-            (id(1), KeepUse::None),
-            (id(3), KeepUse::LastAt(at(100))),
-        ];
+        let uses = [(id(1), KeepUse::None), (id(3), KeepUse::LastAt(at(100)))];
         assert_eq!(lapsed_ids(&keeps, 100, &uses), [id(1)]);
     }
 
@@ -651,7 +648,13 @@ mod tests {
         let before = idle(1, "/w/a", 10, 60);
         let keeps = Keeps::new([before.clone()], []);
         let again = keeps
-            .declare(id(7), path("/w/a"), name("alpha"), at(65), KeepEnd::Idle(secs(60)))
+            .declare(
+                id(7),
+                path("/w/a"),
+                name("alpha"),
+                at(65),
+                KeepEnd::Idle(secs(60)),
+            )
             .unwrap();
         assert_eq!(again.keep.id, id(1));
         assert_eq!(again.keep.at, at(65));
@@ -680,7 +683,10 @@ mod tests {
     #[test]
     fn an_idle_keep_says_when_it_lapses_if_its_place_is_not_used() {
         assert_eq!(idle(1, "/w/a", 10, 60).lapses_if_unused(), Some(at(70)));
-        assert_eq!(declared(2, "/w/b", "alpha", Some(50)).lapses_if_unused(), None);
+        assert_eq!(
+            declared(2, "/w/b", "alpha", Some(50)).lapses_if_unused(),
+            None
+        );
         assert_eq!(declared(3, "/w/c", "alpha", None).lapses_if_unused(), None);
     }
 
