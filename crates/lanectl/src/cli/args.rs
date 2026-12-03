@@ -23,7 +23,7 @@
 //!   lanectl [--json] daemon
 //!   lanectl [--json] clean [--dry-run]
 //!   lanectl [--json] worktrees [--project NAME] [--dry-run]
-//!   lanectl [--json] keep <DIR> [--until TIME] [--owner NAME]
+//!   lanectl [--json] keep <DIR> [--until TIME | --idle SECS] [--owner NAME]
 //!   lanectl [--json] unkeep <DIR> [--owner NAME]
 //!   lanectl [--json] service install [--print]
 //!   lanectl [--json] service uninstall [--print]
@@ -57,7 +57,9 @@
 //!   record, so clap refuses it together with `--since`, `--kind`, `--job` and
 //!   `--limit`.
 //! - `keep --until` is an RFC 3339 time (see [`until`]), checked as the
-//!   argument is read. `keep` and `unkeep` name their owner `user` unless
+//!   argument is read. `keep --idle` is a number of seconds, at least one, and
+//!   clap refuses it together with `--until`: a keep ends in one way at most.
+//!   `keep` and `unkeep` name their owner `user` unless
 //!   `--owner` says otherwise: a name without the process id, so that
 //!   `unkeep` can take back what `keep` declared.
 //!
@@ -75,6 +77,7 @@ use lanectl::app::{
     AcquireHolder, AcquireRequest, HistoryRequest, InboxMode, InboxRequest, KeepRequest,
     LogRequest, RunRequest, UnkeepRequest, WaitMode, WatchRequest,
 };
+use lanectl::domain::cleanup::KeepEnd;
 use lanectl::domain::history::{DEFAULT_BACK, LogFilter, LogKind, RecordLimit};
 use lanectl::domain::ids::{
     InvalidName, JobId, LeaseId, OwnerName, OwnerQuery, RecipeName, ResourceClass,
@@ -368,9 +371,15 @@ pub struct KeepArgs {
     pub dir: PathBuf,
     /// Keep it until this time, as `2026-12-01T09:30:00Z` (RFC 3339, the form
     /// `status` prints; a UTC offset such as `+09:00` is accepted). The keep
-    /// has no end when left out.
+    /// has no end when neither this nor `--idle` is given.
     #[arg(long, value_name = "TIME", value_parser = until::parse)]
     pub until: Option<Timestamp>,
+    /// Keep it until the directory has gone this many seconds without work
+    /// of lanectl in it (a job or a lease in a workspace the keep covers);
+    /// the daemon then removes the keep. Keeping it again starts the count
+    /// again. Not with `--until`.
+    #[arg(long, value_name = "SECS", value_parser = seconds(), conflicts_with = "until")]
+    pub idle: Option<Span>,
     /// Who asks. The default is `user`; `unkeep` needs the same name. A name
     /// of the form `run-<number>` is refused: it is the one lanectl gives.
     #[arg(long, value_name = "NAME", value_parser = name::<OwnerName>)]
@@ -730,10 +739,16 @@ impl KeepArgs {
     ///
     /// [`CliError::Name`] when the default owner name is refused.
     pub fn into_request(self, absolute: fn(PathBuf) -> PathBuf) -> Result<KeepRequest, CliError> {
+        // Clap refuses `--until` with `--idle`, so at most one is given.
+        let end = match (self.until, self.idle) {
+            (Some(until), _) => KeepEnd::At(until),
+            (None, Some(idle)) => KeepEnd::Idle(idle),
+            (None, None) => KeepEnd::Never,
+        };
         Ok(KeepRequest {
             path: absolute(self.dir),
             owner: keep_owner(self.owner)?,
-            until: self.until,
+            end,
         })
     }
 }
@@ -1057,7 +1072,7 @@ mod tests {
         let request = args.into_request(std::convert::identity).unwrap();
         assert_eq!(request.path, PathBuf::from("/work/a"));
         assert_eq!(request.owner.as_str(), "user");
-        assert_eq!(request.until, None);
+        assert_eq!(request.end, KeepEnd::Never);
         let named = [
             "keep",
             "work",
@@ -1075,14 +1090,47 @@ mod tests {
         assert_eq!(request.path, PathBuf::from("/cwd/work"));
         assert_eq!(request.owner.as_str(), "agent-1");
         assert_eq!(
-            request.until,
-            Some(Timestamp::from_micros(1_700_000_000_000_000))
+            request.end,
+            KeepEnd::At(Timestamp::from_micros(1_700_000_000_000_000))
         );
         assert!(parse(&["keep"]).is_err());
         assert!(parse(&["keep", "a", "b"]).is_err());
         assert!(parse(&["keep", "a", "--until", "tomorrow"]).is_err());
         assert!(parse(&["keep", "a", "--owner", "has space"]).is_err());
         assert!(parse(&["--json", "keep", "a"]).unwrap().json);
+    }
+
+    #[test]
+    fn keep_takes_an_idle_span_in_seconds_and_not_together_with_an_until() {
+        let Command::Keep(args) = parse(&["keep", "/work/a", "--idle", "3600"])
+            .unwrap()
+            .command
+        else {
+            panic!("not keep");
+        };
+        let request = args.into_request(std::convert::identity).unwrap();
+        assert_eq!(request.end, KeepEnd::Idle(Span::from_secs(3600)));
+        for refused in [
+            &["keep", "a", "--idle", "0"][..],
+            &["keep", "a", "--idle", "-5"],
+            &["keep", "a", "--idle", "an hour"],
+            &["keep", "a", "--idle"],
+        ] {
+            assert!(parse(refused).is_err(), "{refused:?}");
+        }
+        let both = parse(&[
+            "keep",
+            "a",
+            "--idle",
+            "60",
+            "--until",
+            "2023-11-14T22:13:20Z",
+        ]);
+        let Err(error) = both else {
+            panic!("--idle and --until together are a usage error");
+        };
+        assert_eq!(error.kind(), ErrorKind::ArgumentConflict);
+        assert!(parse(&["unkeep", "a", "--idle", "60"]).is_err());
     }
 
     #[test]
@@ -1113,6 +1161,7 @@ mod tests {
         let keep = long_help(&["keep"]);
         for part in [
             "--until",
+            "--idle",
             "RFC 3339",
             "--owner",
             "inside a workspace",

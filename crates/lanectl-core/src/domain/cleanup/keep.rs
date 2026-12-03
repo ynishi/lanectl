@@ -8,8 +8,15 @@
 //!
 //! ```text
 //!   settings  cleanup.keep = [path, ..]        ──> Keep::Settings { path }        (never stored)
-//!   lanectl keep <dir> [--until ..] [--owner ..] ─> Keeps::declare ──> DeclaredKeep  (stored; one per (path, owner))
+//!   lanectl keep <dir> [--until ..|--idle ..] [--owner ..]
+//!                                    ─> Keeps::declare(.., KeepEnd) ──> DeclaredKeep  (stored; one per (path, owner))
+//!                                         KeepEnd: Never | At(time) | Idle(span)
 //!   lanectl unkeep <dir> [--owner ..]            ─> Keeps::unkeep  ──> Unkept { removed, standing }
+//!
+//!   the daemon's slow round, once a round:
+//!   Keeps::idle() ──> for each: KeepUse { LastAt(time) | Unknown | None }   (the app finds the use)
+//!        └─ Keeps::lapsed(now, uses) ──> the idle keeps whose place went unused for their span
+//!                                         (removed by the app, with a WorkspaceUnkept that says so)
 //!
 //!   Keeps::new(stored, settings) ──in_force(now)──> the keeps that count now
 //!        │ for each: WorkspaceInspector::keep_relation(workspace, keep)   (the adapter: paths)
@@ -31,13 +38,26 @@
 //!   nothing else, so a settings keep cannot be written by mistake.
 //! - There is one declaration for each (path, owner). [`Keeps::declare`] is the
 //!   one place that decides it: declaring a path again by the same owner gives
-//!   the stored declaration back with its new `until` (and the same id, so a
-//!   reference to it still holds); another owner's declaration of the path
-//!   stands beside it.
+//!   the stored declaration back with its new end and its new `at` (and the
+//!   same id, so a reference to it still holds); another owner's declaration
+//!   of the path stands beside it. Declaring again is how an idle keep is
+//!   renewed without any work in its place.
+//! - How a declared keep ends is one value, [`KeepEnd`]: never, at a fixed
+//!   time, or once its place has gone unused for a span. A keep cannot have
+//!   both a fixed end and an idle span.
 //! - [`Keeps::in_force`] is the one place that decides which keeps count: a
-//!   keep with an `until` counts while `until` is later than now, and a keep
-//!   without one, and every settings keep, always counts. A keep that has
-//!   expired is treated as if it were not there.
+//!   keep that ends [`At`](KeepEnd::At) a time counts while that time is later
+//!   than now; a keep that ends [`Never`](KeepEnd::Never), an
+//!   [`Idle`](KeepEnd::Idle) keep and every settings keep count until they are
+//!   removed. A keep that has expired is treated as if it were not there.
+//! - [`Keeps::lapsed`] is the one place that decides which idle keeps have
+//!   lapsed: one whose last use ([`KeepUse`], never earlier than when it was
+//!   declared) plus its span is not later than now. A use that could not be
+//!   told ([`KeepUse::Unknown`]), or no use given at all, never lets a keep
+//!   lapse: a doubt keeps it. A settings keep, and a declared keep that does
+//!   not end by idling, never lapse. What counts as a use is the app's to
+//!   find; this module only compares the times. Between the moment a keep
+//!   lapses and the moment it is removed it still counts.
 //! - What an adapter says of one keep and one workspace is a
 //!   [`KeepRelation`]. A keep path that does not exist now is not
 //!   [`Unknown`](KeepRelation::Unknown): it covers no workspace that exists
@@ -63,7 +83,7 @@
 use core::fmt;
 
 use super::super::ids::{InvalidName, KeepId, OwnerName, OwnerQuery};
-use super::super::time::Timestamp;
+use super::super::time::{Span, Timestamp};
 
 /// The path a keep names, as text. It is not empty.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -107,8 +127,46 @@ pub struct DeclaredKeep {
     pub owner: OwnerName,
     /// When it was declared (the last time, for a path declared again).
     pub at: Timestamp,
-    /// When it ends; `None` when it does not.
-    pub until: Option<Timestamp>,
+    /// How it ends.
+    pub end: KeepEnd,
+}
+
+impl DeclaredKeep {
+    /// When an idle keep lapses if its place is not used after it was
+    /// declared: `at` plus its span. `None` for a keep that does not end by
+    /// idling. A use of its place moves the real moment later; this is what
+    /// a report shows, not what decides a lapse ([`Keeps::lapsed`] does).
+    pub fn lapses_if_unused(&self) -> Option<Timestamp> {
+        match self.end {
+            KeepEnd::Idle(idle) => Some(self.at.saturating_add(idle)),
+            KeepEnd::Never | KeepEnd::At(_) => None,
+        }
+    }
+}
+
+/// How a declared keep ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeepEnd {
+    /// It does not end: only `lanectl unkeep` takes it back.
+    Never,
+    /// It ends at this time: it counts while the time is later than now.
+    At(Timestamp),
+    /// It lapses once its place has gone unused for this long. It counts until
+    /// the daemon removes it.
+    Idle(Span),
+}
+
+/// The last use of the place of an idle keep, as the app found it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeepUse {
+    /// The newest time lanectl knows of work in a workspace the keep covers.
+    LastAt(Timestamp),
+    /// Whether the keep covers a workspace with work could not be told; the
+    /// keep does not lapse.
+    Unknown,
+    /// No work is known in a workspace the keep covers: only the time it was
+    /// declared counts.
+    None,
 }
 
 /// A place whose build output stays, by where the word came from.
@@ -140,11 +198,11 @@ impl Keep {
         }
     }
 
-    /// When it ends; `None` when it does not (a settings keep never does).
-    pub fn until(&self) -> Option<Timestamp> {
+    /// How it ends; a settings keep never does.
+    pub fn end(&self) -> KeepEnd {
         match self {
-            Self::Settings { .. } => None,
-            Self::Declared(declared) => declared.until,
+            Self::Settings { .. } => KeepEnd::Never,
+            Self::Declared(declared) => declared.end,
         }
     }
 
@@ -162,7 +220,10 @@ impl Keep {
     }
 
     fn in_force(&self, now: Timestamp) -> bool {
-        self.until().is_none_or(|until| until > now)
+        match self.end() {
+            KeepEnd::At(until) => until > now,
+            KeepEnd::Never | KeepEnd::Idle(_) => true,
+        }
     }
 }
 
@@ -289,6 +350,9 @@ pub struct Unkept {
 pub enum NotDeclared {
     /// `until` is not later than now, so the keep would never count.
     UntilNotAfterNow,
+    /// The idle span is zero, so the keep would lapse as soon as it was
+    /// declared.
+    IdleIsZero,
 }
 
 impl Keeps {
@@ -350,24 +414,28 @@ impl Keeps {
         Self(all)
     }
 
-    /// Declares `path` for `owner` at `at`. This is the one place that decides
-    /// what a declaration does to the ones there are: the owner's declaration
-    /// of the same path is replaced (its `until`, and `at`, are the new ones,
-    /// and its id stays); another owner's stands beside it.
+    /// Declares `path` for `owner` at `at`, ending as `end` says. This is the
+    /// one place that decides what a declaration does to the ones there are:
+    /// the owner's declaration of the same path is replaced (its end, and
+    /// `at`, are the new ones, and its id stays); another owner's stands
+    /// beside it.
     ///
     /// # Errors
     ///
-    /// [`NotDeclared::UntilNotAfterNow`] when `until` is not later than `at`.
+    /// [`NotDeclared::UntilNotAfterNow`] when the end is a time not later than
+    /// `at`; [`NotDeclared::IdleIsZero`] when the end is an idle span of zero.
     pub fn declare(
         &self,
         id: KeepId,
         path: KeepPath,
         owner: OwnerName,
         at: Timestamp,
-        until: Option<Timestamp>,
+        end: KeepEnd,
     ) -> Result<Declaration, NotDeclared> {
-        if until.is_some_and(|until| until <= at) {
-            return Err(NotDeclared::UntilNotAfterNow);
+        match end {
+            KeepEnd::At(until) if until <= at => return Err(NotDeclared::UntilNotAfterNow),
+            KeepEnd::Idle(idle) if idle.as_micros() == 0 => return Err(NotDeclared::IdleIsZero),
+            KeepEnd::Never | KeepEnd::At(_) | KeepEnd::Idle(_) => {}
         }
         let replaced = self.declared_by(&path, &owner).cloned();
         let id = replaced.as_ref().map_or(id, |before| before.id);
@@ -377,10 +445,53 @@ impl Keeps {
                 path,
                 owner,
                 at,
-                until,
+                end,
             },
             replaced,
         })
+    }
+
+    /// The declared keeps that end by idling, in the order given to
+    /// [`new`](Self::new): the ones whose use the app must find for
+    /// [`lapsed`](Self::lapsed).
+    pub fn idle(&self) -> Vec<DeclaredKeep> {
+        self.0
+            .iter()
+            .filter_map(|keep| match keep {
+                Keep::Declared(declared) if matches!(declared.end, KeepEnd::Idle(_)) => {
+                    Some(declared.clone())
+                }
+                Keep::Declared(_) | Keep::Settings { .. } => None,
+            })
+            .collect()
+    }
+
+    /// The idle keeps that have lapsed at `now`, given the use of each one's
+    /// place by its id, in the order given to [`new`](Self::new). This is the
+    /// one place that decides it: a keep lapses when the later of its `at`
+    /// and its last use, plus its span, is not later than `now`. A keep whose
+    /// use is [`KeepUse::Unknown`], or is not among `uses`, does not lapse;
+    /// [`KeepUse::None`] leaves only `at`. A keep that does not end by idling,
+    /// and a settings keep, never lapse.
+    pub fn lapsed(&self, now: Timestamp, uses: &[(KeepId, KeepUse)]) -> Vec<DeclaredKeep> {
+        self.idle()
+            .into_iter()
+            .filter(|keep| {
+                let KeepEnd::Idle(idle) = keep.end else {
+                    return false;
+                };
+                let used = uses
+                    .iter()
+                    .find(|(id, _)| *id == keep.id)
+                    .map_or(KeepUse::Unknown, |(_, used)| *used);
+                let last = match used {
+                    KeepUse::Unknown => return false,
+                    KeepUse::None => keep.at,
+                    KeepUse::LastAt(last) => last.max(keep.at),
+                };
+                last.saturating_add(idle) <= now
+            })
+            .collect()
     }
 
     /// What `owner` removing their declaration of `path` at `now` does, and
@@ -423,7 +534,7 @@ impl Keeps {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::testkit::{at, name, owner_query};
+    use crate::domain::testkit::{at, name, owner_query, secs};
     use uuid::Uuid;
 
     fn path(raw: &str) -> KeepPath {
@@ -440,8 +551,143 @@ mod tests {
             path: path(raw),
             owner: name(owner),
             at: at(1),
-            until: until.map(at),
+            end: until.map_or(KeepEnd::Never, |until| KeepEnd::At(at(until))),
         }
+    }
+
+    /// A keep declared at `declared` that lapses after `idle` seconds unused.
+    fn idle(n: u128, raw: &str, declared: i64, idle: u64) -> DeclaredKeep {
+        DeclaredKeep {
+            id: id(n),
+            path: path(raw),
+            owner: name("alpha"),
+            at: at(declared),
+            end: KeepEnd::Idle(secs(idle)),
+        }
+    }
+
+    fn lapsed_ids(keeps: &Keeps, now: i64, uses: &[(KeepId, KeepUse)]) -> Vec<KeepId> {
+        keeps
+            .lapsed(at(now), uses)
+            .into_iter()
+            .map(|keep| keep.id)
+            .collect()
+    }
+
+    #[test]
+    fn an_idle_keep_counts_until_it_is_removed_whatever_the_time() {
+        let keeps = Keeps::new([idle(1, "/w/a", 10, 60)], []);
+        assert_eq!(keeps.in_force(at(10)).all().len(), 1);
+        assert_eq!(keeps.in_force(at(1_000_000)).all().len(), 1);
+        assert_eq!(keeps.all()[0].end(), KeepEnd::Idle(secs(60)));
+    }
+
+    #[test]
+    fn an_idle_keep_not_used_since_it_was_declared_lapses_when_its_span_has_passed() {
+        let keeps = Keeps::new([idle(1, "/w/a", 10, 60)], []);
+        let none = [(id(1), KeepUse::None)];
+        assert!(lapsed_ids(&keeps, 69, &none).is_empty());
+        // The end of the span is the first moment it has lapsed.
+        assert_eq!(lapsed_ids(&keeps, 70, &none), [id(1)]);
+        assert_eq!(lapsed_ids(&keeps, 500, &none), [id(1)]);
+    }
+
+    #[test]
+    fn a_use_after_the_declaration_moves_the_lapse_later_and_one_before_it_does_not() {
+        let keeps = Keeps::new([idle(1, "/w/a", 10, 60)], []);
+        let recent = [(id(1), KeepUse::LastAt(at(50)))];
+        assert!(lapsed_ids(&keeps, 109, &recent).is_empty());
+        assert_eq!(lapsed_ids(&keeps, 110, &recent), [id(1)]);
+        // A use older than the declaration is no later than `at`.
+        let older = [(id(1), KeepUse::LastAt(at(2)))];
+        assert_eq!(lapsed_ids(&keeps, 70, &older), [id(1)]);
+    }
+
+    #[test]
+    fn a_use_that_could_not_be_told_or_was_not_given_never_lets_a_keep_lapse() {
+        let keeps = Keeps::new([idle(1, "/w/a", 10, 60)], []);
+        assert!(lapsed_ids(&keeps, 1_000_000, &[(id(1), KeepUse::Unknown)]).is_empty());
+        assert!(lapsed_ids(&keeps, 1_000_000, &[]).is_empty());
+        assert!(lapsed_ids(&keeps, 1_000_000, &[(id(9), KeepUse::None)]).is_empty());
+    }
+
+    #[test]
+    fn a_settings_keep_and_a_keep_that_does_not_idle_never_lapse() {
+        let keeps = Keeps::new(
+            [
+                declared(1, "/w/a", "alpha", None),
+                declared(2, "/w/b", "alpha", Some(5)),
+            ],
+            [path("/w/c")],
+        );
+        let uses = [(id(1), KeepUse::None), (id(2), KeepUse::None)];
+        assert!(lapsed_ids(&keeps, 1_000_000, &uses).is_empty());
+        assert!(keeps.idle().is_empty());
+    }
+
+    #[test]
+    fn only_the_idle_keeps_are_asked_about_and_each_lapses_by_its_own_use() {
+        let keeps = Keeps::new(
+            [
+                idle(1, "/w/a", 10, 60),
+                declared(2, "/w/b", "alpha", None),
+                idle(3, "/w/c", 10, 60),
+            ],
+            [path("/w/d")],
+        );
+        assert_eq!(
+            keeps.idle().iter().map(|keep| keep.id).collect::<Vec<_>>(),
+            [id(1), id(3)]
+        );
+        let uses = [(id(1), KeepUse::None), (id(3), KeepUse::LastAt(at(100)))];
+        assert_eq!(lapsed_ids(&keeps, 100, &uses), [id(1)]);
+    }
+
+    #[test]
+    fn declaring_an_idle_keep_again_renews_it_from_the_new_moment() {
+        let before = idle(1, "/w/a", 10, 60);
+        let keeps = Keeps::new([before.clone()], []);
+        let again = keeps
+            .declare(
+                id(7),
+                path("/w/a"),
+                name("alpha"),
+                at(65),
+                KeepEnd::Idle(secs(60)),
+            )
+            .unwrap();
+        assert_eq!(again.keep.id, id(1));
+        assert_eq!(again.keep.at, at(65));
+        assert_eq!(again.replaced, Some(before));
+        let renewed = Keeps::new([again.keep], []);
+        let none = [(id(1), KeepUse::None)];
+        assert!(lapsed_ids(&renewed, 70, &none).is_empty());
+        assert_eq!(lapsed_ids(&renewed, 125, &none), [id(1)]);
+    }
+
+    #[test]
+    fn an_idle_keep_of_no_time_is_not_declared() {
+        let keeps = Keeps::new([], []);
+        let refused = keeps.declare(
+            id(1),
+            path("/w"),
+            name("a"),
+            at(10),
+            KeepEnd::Idle(Span::from_micros(0)),
+        );
+        assert_eq!(refused, Err(NotDeclared::IdleIsZero));
+        let ok = keeps.declare(id(1), path("/w"), name("a"), at(10), KeepEnd::Idle(secs(1)));
+        assert!(ok.is_ok());
+    }
+
+    #[test]
+    fn an_idle_keep_says_when_it_lapses_if_its_place_is_not_used() {
+        assert_eq!(idle(1, "/w/a", 10, 60).lapses_if_unused(), Some(at(70)));
+        assert_eq!(
+            declared(2, "/w/b", "alpha", Some(50)).lapses_if_unused(),
+            None
+        );
+        assert_eq!(declared(3, "/w/c", "alpha", None).lapses_if_unused(), None);
     }
 
     fn settings(raw: &str) -> Keep {
@@ -463,12 +709,12 @@ mod tests {
         let line = settings("/work/a");
         assert_eq!(line.path(), &path("/work/a"));
         assert_eq!(line.owner(), None);
-        assert_eq!(line.until(), None);
+        assert_eq!(line.end(), KeepEnd::Never);
         assert_eq!(line.reference(), KeepRef::Settings(path("/work/a")));
         let one = Keep::Declared(declared(1, "/work/b", "alpha", Some(50)));
         assert_eq!(one.path(), &path("/work/b"));
         assert_eq!(one.owner(), Some(&name("alpha")));
-        assert_eq!(one.until(), Some(at(50)));
+        assert_eq!(one.end(), KeepEnd::At(at(50)));
         assert_eq!(one.reference(), KeepRef::Declared(id(1)));
     }
 
@@ -527,10 +773,10 @@ mod tests {
     fn the_same_owner_declaring_a_path_again_replaces_it_and_keeps_its_id() {
         let keeps = Keeps::new([declared(1, "/w/a", "alpha", Some(100))], []);
         let again = keeps
-            .declare(id(7), path("/w/a"), name("alpha"), at(50), None)
+            .declare(id(7), path("/w/a"), name("alpha"), at(50), KeepEnd::Never)
             .unwrap();
         assert_eq!(again.keep.id, id(1));
-        assert_eq!(again.keep.until, None);
+        assert_eq!(again.keep.end, KeepEnd::Never);
         assert_eq!(again.keep.at, at(50));
         assert_eq!(
             again.replaced,
@@ -542,12 +788,12 @@ mod tests {
     fn another_owner_or_another_path_is_a_declaration_of_its_own() {
         let keeps = Keeps::new([declared(1, "/w/a", "alpha", None)], []);
         let other_owner = keeps
-            .declare(id(7), path("/w/a"), name("beta"), at(5), None)
+            .declare(id(7), path("/w/a"), name("beta"), at(5), KeepEnd::Never)
             .unwrap();
         assert_eq!(other_owner.keep.id, id(7));
         assert_eq!(other_owner.replaced, None);
         let other_path = keeps
-            .declare(id(8), path("/w/b"), name("alpha"), at(5), None)
+            .declare(id(8), path("/w/b"), name("alpha"), at(5), KeepEnd::Never)
             .unwrap();
         assert_eq!(other_path.keep.id, id(8));
         assert_eq!(other_path.replaced, None);
@@ -557,10 +803,10 @@ mod tests {
     fn a_keep_that_would_already_be_over_is_not_declared() {
         let keeps = Keeps::new([], []);
         for until in [at(10), at(9)] {
-            let refused = keeps.declare(id(1), path("/w"), name("a"), at(10), Some(until));
+            let refused = keeps.declare(id(1), path("/w"), name("a"), at(10), KeepEnd::At(until));
             assert_eq!(refused, Err(NotDeclared::UntilNotAfterNow));
         }
-        let ok = keeps.declare(id(1), path("/w"), name("a"), at(10), Some(at(11)));
+        let ok = keeps.declare(id(1), path("/w"), name("a"), at(10), KeepEnd::At(at(11)));
         assert!(ok.is_ok());
     }
 

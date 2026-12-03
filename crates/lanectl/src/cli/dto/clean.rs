@@ -501,7 +501,7 @@ mod tests {
 
     #[test]
     fn a_workspace_kept_for_a_keep_carries_the_keep_it_was_judged_against() {
-        use lanectl::domain::cleanup::{DeclaredKeep, KeepPath, KeepRef};
+        use lanectl::domain::cleanup::{DeclaredKeep, KeepEnd, KeepPath, KeepRef};
         use lanectl::domain::ids::OwnerName;
         use lanectl::domain::time::Timestamp;
         let declared = DeclaredKeep {
@@ -509,7 +509,7 @@ mod tests {
             path: KeepPath::new("/w/a").unwrap(),
             owner: OwnerName::new("alpha").unwrap(),
             at: Timestamp::from_micros(1_000_000),
-            until: Some(Timestamp::from_micros(9_000_000)),
+            end: KeepEnd::At(Timestamp::from_micros(9_000_000)),
         };
         let line = KeepPath::new("/w/b").unwrap();
         let mut kept = workspace(

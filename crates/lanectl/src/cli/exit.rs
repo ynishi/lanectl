@@ -471,14 +471,14 @@ mod tests {
 
     #[test]
     fn keep_and_unkeep_give_0_also_when_there_was_nothing_to_remove() {
-        use lanectl::domain::cleanup::{DeclaredKeep, KeepPath};
+        use lanectl::domain::cleanup::{DeclaredKeep, KeepEnd, KeepPath};
         use lanectl::domain::ids::{KeepId, OwnerName};
         let keep = DeclaredKeep {
             id: KeepId::new(uuid::Uuid::from_u128(1)),
             path: KeepPath::new("/w/a").unwrap(),
             owner: OwnerName::new("alpha").unwrap(),
             at: testkit::at(1),
-            until: None,
+            end: KeepEnd::Never,
         };
         let declared = Declaration {
             keep: keep.clone(),

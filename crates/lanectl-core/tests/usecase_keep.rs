@@ -28,7 +28,7 @@ use lanectl_core::app::{
     WorkspaceReport,
 };
 use lanectl_core::domain::cleanup::{
-    CleanMode, CleanScope, DeclaredKeep, Keep, KeepLookup, KeepPath, KeepReason, KeepRef,
+    CleanMode, CleanScope, DeclaredKeep, Keep, KeepEnd, KeepLookup, KeepPath, KeepReason, KeepRef,
     KeepRelation, Kept,
 };
 use lanectl_core::domain::guard::Location;
@@ -85,7 +85,7 @@ fn keep_of(raw: &str, by: &str, until: Option<Timestamp>) -> KeepRequest {
     KeepRequest {
         path: PathBuf::from(raw),
         owner: owner(by),
-        until,
+        end: until.map_or(KeepEnd::Never, KeepEnd::At),
     }
 }
 
@@ -148,8 +148,8 @@ async fn keep_stores_the_declaration_and_records_that_it_was_made() {
 
     let keep = &declaration.keep;
     assert_eq!(
-        (&keep.path, &keep.owner, keep.at, keep.until),
-        (&path(A), &owner("alpha"), START, Some(until))
+        (&keep.path, &keep.owner, keep.at, keep.end),
+        (&path(A), &owner("alpha"), START, KeepEnd::At(until))
     );
     assert_eq!(declaration.replaced, None);
     assert_eq!(h.store.keeps(), std::slice::from_ref(keep));
@@ -159,7 +159,7 @@ async fn keep_stores_the_declaration_and_records_that_it_was_made() {
             at: START,
             path: path(A),
             by: owner("alpha"),
-            until: Some(until),
+            end: KeepEnd::At(until),
         }]
     );
 }
@@ -177,7 +177,7 @@ async fn the_same_owner_keeping_a_path_again_replaces_its_own_keep_and_keeps_its
     let again = h.app.keep(keep_of(A, "alpha", None)).await.unwrap();
 
     assert_eq!(again.keep.id, first.keep.id);
-    assert_eq!(again.keep.until, None);
+    assert_eq!(again.keep.end, KeepEnd::Never);
     assert_eq!(again.keep.at, START.saturating_add(secs(10)));
     assert_eq!(again.replaced, Some(first.keep));
     assert_eq!(h.store.keeps(), [again.keep]);
@@ -248,7 +248,7 @@ async fn a_keep_declared_under_the_default_form_of_a_name_is_taken_back_by_that_
         path: path(A),
         owner: OwnerName::unnamed_run(123),
         at: START,
-        until: None,
+        end: KeepEnd::Never,
     };
     h.store.plant_keep(&old);
 
@@ -298,6 +298,7 @@ async fn unkeep_removes_only_the_owners_keep_and_says_which_others_still_stand()
             at: START,
             path: path(A),
             by: owner("alpha"),
+            lapsed: None,
         }]
     );
 }
@@ -365,7 +366,7 @@ async fn a_workspace_a_keep_covers_is_left_alone_and_the_report_names_who_asked(
             panic!("the keep is among those judged");
         };
         assert_eq!(named.owner(), Some(&owner("alpha")));
-        assert_eq!(named.until(), Some(until));
+        assert_eq!(named.end(), KeepEnd::At(until));
         assert!(h.cleaner.inspected().is_empty(), "nothing was looked at");
         assert!(h.cleaner.removal_calls().is_empty());
         assert!(h.store.cleanings().is_empty(), "no hold was taken");
@@ -627,7 +628,7 @@ async fn a_keep_declared_after_the_first_look_is_seen_by_the_second() {
         path: path(A),
         owner: owner("late"),
         at: START,
-        until: None,
+        end: KeepEnd::Never,
     };
     let to_plant = planted.clone();
     h.workspaces
@@ -658,7 +659,7 @@ fn late_keep() -> DeclaredKeep {
         path: path(A),
         owner: owner("late"),
         at: START,
-        until: None,
+        end: KeepEnd::Never,
     }
 }
 

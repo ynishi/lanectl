@@ -10,7 +10,9 @@
 //!   run     select! ┬─ signal watcher: Signals::next() ──> stop flag (tokio::sync::watch) ──> never completes
 //!                   └─ join! ┬─ the slow loop (first drop the shortages and probe failings
 //!                            │  an earlier run left unreported, so their hold counts again):
-//!                            │    loop { reclaim round ─> health_tick ─> schedule_round ─> RoundOrders::of
+//!                            │    loop { reclaim round ─> keep_round (the idle keeps whose place went
+//!                            │             unused are removed, each with a WorkspaceUnkept)
+//!                            │             ─> health_tick ─> schedule_round ─> RoundOrders::of
 //!                            │             ─> each order (the alerts, or else one schedule):
 //!                            │             "running" is set, or try_send on the mpsc (capacity 1) is full
 //!                            │                 ──> ReactionSkipped(Busy)  (a schedule: once per due moment)
@@ -40,6 +42,8 @@
 //!                │ a failure ──> tracing::warn!, the beat stays as it was, the loop goes on
 //!   health  health_tick: see the `health` module (each read is given up after timing.probe_timeout)
 //!                │ a failure ──> tracing::warn!, no order is made, the loop goes on
+//!   keeps   keep_round: see the `keep_round` module
+//!                │ a failure ──> tracing::warn!, nothing is removed, the loop goes on
 //!   guard   guard_tick: see the `guard` module
 //!                │ a failure ──> tracing::warn!, the loop goes on
 //!
@@ -314,11 +318,11 @@ where
     }
 
     /// Runs a round at once, then at every tick, until the stop flag is set.
-    /// A round reclaims, then checks the resources and hands the orders the
-    /// check made to the reaction loop. The sleep is the only thing the flag
-    /// cuts short; a round is awaited whole. The sender of `orders` is dropped
-    /// when the loop ends, which tells the reaction loop that no order will
-    /// come.
+    /// A round reclaims, removes the idle keeps that lapsed, then checks the
+    /// resources and hands the orders the check made to the reaction loop. The
+    /// sleep is the only thing the flag cuts short; a round is awaited whole.
+    /// The sender of `orders` is dropped when the loop ends, which tells the
+    /// reaction loop that no order will come.
     async fn slow_loop(
         &self,
         mut beat: DaemonBeat,
@@ -336,6 +340,7 @@ where
         let mut schedules = ScheduleRounds::new();
         loop {
             beat = self.round(beat).await;
+            self.lapse_keeps().await;
             self.health_round(&orders, &running, &mut schedules).await;
             tokio::select! {
                 biased;
@@ -420,6 +425,20 @@ where
             let at = self.ports.clock.now();
             self.record_watch(WatchEvent::ReactionSkipped { at, owner, reason })
                 .await;
+        }
+    }
+
+    /// One keep round: removes the idle keeps whose place went unused for
+    /// their span. A failure is a warning, and the keeps stay until the next
+    /// round.
+    async fn lapse_keeps(&self) {
+        match self.keep_round().await {
+            Ok(removed) => {
+                if !removed.is_empty() {
+                    tracing::debug!(count = removed.len(), "idle keeps lapsed and were removed");
+                }
+            }
+            Err(error) => tracing::warn!(?error, "the keep round failed; it goes on"),
         }
     }
 

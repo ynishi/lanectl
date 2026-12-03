@@ -182,7 +182,7 @@ async fn declare(h: &Harness, path: &str) {
         .keep(KeepRequest {
             path: PathBuf::from(path),
             owner: OwnerName::new("alpha").unwrap(),
-            until: None,
+            end: lanectl_core::domain::cleanup::KeepEnd::Never,
         })
         .await
         .unwrap();

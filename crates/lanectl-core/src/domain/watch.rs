@@ -27,12 +27,12 @@
 //!                      │    | CleanToolRan (a tool run for a workspace, and how it ended)
 //!                      │    | SweepRan (a sweep's program, and how it ended)
 //!                      │    | SweepSkipped (a sweep that did not run, and why; not for a mode that is off)
-//!                      │ `lanectl keep` and `lanectl unkeep`
+//!                      │ `lanectl keep` and `lanectl unkeep`, and the keep round of the slow loop
 //!                      │ `lanectl worktrees`, and a schedule's `{ do = "worktrees" }`
 //!                      ├──> WorktreeRemoved (a git worktree that was removed; never a dry run, a
 //!                      │    refusal of git or a worktree that was kept: those are in the report)
-//!                      ├──> WorkspaceKept (a place declared, and until when)
-//!                      │    | WorkspaceUnkept (a declaration taken back)
+//!                      ├──> WorkspaceKept (a place declared, and how it ends)
+//!                      │    | WorkspaceUnkept (a declaration taken back, or lapsed after its idle span)
 //!                      │ the push loop, for each command of a push rule that did not deliver
 //!                      └──> PushFailed (the event's Seq, the rule, and PushFailure: not started, failed,
 //!                           timed out or end unknown; WatchKind::push_standing keeps it from being pushed)
@@ -86,7 +86,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 use super::cleanup::{
-    KeepPath, Kept, PlaceDir, Removed, SweepSkip, SweepSkipKind, ToolEnd, ToolProgram,
+    KeepEnd, KeepPath, Kept, PlaceDir, Removed, SweepSkip, SweepSkipKind, ToolEnd, ToolProgram,
 };
 use super::guard::{Origin, Place, SightingEnd, StopKind};
 use super::health::{Alarm, GaugeId, ReactionOwner, ReactionWhat, ReadingNote, SkipReason};
@@ -94,7 +94,7 @@ use super::ids::{OwnerName, PushName, RecipeName, SweepName, WorkspaceKey};
 use super::job::{ChildExit, CommandLine, RunOutcome, SpawnFailure};
 use super::names::named;
 use super::owner::{Evidence, Owner, OwnerObservation, OwnerState, ProcessIdentity};
-use super::time::Timestamp;
+use super::time::{Span, Timestamp};
 use super::worktree::{BranchName, ProjectName};
 
 /// One thing the daemon did or saw, with its time.
@@ -334,18 +334,23 @@ pub enum WatchEvent {
         path: KeepPath,
         /// Who asked.
         by: OwnerName,
-        /// When it ends; `None` when it does not.
-        until: Option<Timestamp>,
+        /// How it ends.
+        end: KeepEnd,
     },
-    /// Someone took back their word that the build output of a place stays
-    /// (`lanectl unkeep`). Only a declaration that was there is an event.
+    /// A declaration that the build output of a place stays was removed:
+    /// its owner took it back (`lanectl unkeep`), or the daemon found that
+    /// its place had gone unused for its idle span. Only a declaration that
+    /// was there is an event.
     WorkspaceUnkept {
-        /// When it was taken back.
+        /// When it was removed.
         at: Timestamp,
         /// The place.
         path: KeepPath,
         /// Whose declaration was removed.
         by: OwnerName,
+        /// `None` when its owner took it back; the idle span of the keep when
+        /// the daemon removed it because its place went unused for that long.
+        lapsed: Option<Span>,
     },
     /// A git worktree was removed. Only a removal that happened is an event:
     /// what a dry run would remove, what was kept and what git refused are in
@@ -1002,12 +1007,13 @@ mod tests {
             at: at(20),
             path: KeepPath::new("/work/ws").unwrap(),
             by: name("user"),
-            until: None,
+            end: KeepEnd::Never,
         };
         let unkept = WatchEvent::WorkspaceUnkept {
             at: at(21),
             path: KeepPath::new("/work/ws").unwrap(),
             by: name("user"),
+            lapsed: None,
         };
         let timed_out = WatchEvent::ReactionTimedOut {
             at: at(22),

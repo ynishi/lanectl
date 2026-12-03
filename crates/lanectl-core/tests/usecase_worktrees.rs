@@ -34,7 +34,9 @@ use lanectl_core::app::{
     SourcedSettings, WaitMode, WorktreeEntry, WorktreeError, WorktreeReport, WorktreeRequest,
     WorktreeVerdict,
 };
-use lanectl_core::domain::cleanup::{CleanMode, DeclaredKeep, KeepPath, KeepRef, KeepRelation};
+use lanectl_core::domain::cleanup::{
+    CleanMode, DeclaredKeep, KeepEnd, KeepPath, KeepRef, KeepRelation,
+};
 use lanectl_core::domain::guard::{Command, GuardMode, NoPlace, ProcessOwner, ProcessSeen};
 use lanectl_core::domain::guard::{Cwd, TableName, Whereabouts};
 use lanectl_core::domain::health::{Cadence, ScheduleName, ScheduledReaction, When};
@@ -190,7 +192,7 @@ fn declared(path: &str, id: u128) -> DeclaredKeep {
         path: KeepPath::new(path).unwrap(),
         owner: common::owner("agent-7"),
         at: EARLIER,
-        until: None,
+        end: KeepEnd::Never,
     }
 }
 

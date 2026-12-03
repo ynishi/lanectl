@@ -157,7 +157,7 @@ impl Boundaries {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{DeclaredKeep, Keep, KeepPath};
+    use super::super::{DeclaredKeep, Keep, KeepEnd, KeepPath};
     use super::*;
     use crate::domain::ids::{KeepId, WorkspaceKey};
     use crate::domain::testkit::{at, name};
@@ -178,7 +178,7 @@ mod tests {
             path: KeepPath::new(raw).unwrap(),
             owner: name("alpha"),
             at: at(1),
-            until: None,
+            end: KeepEnd::Never,
         })
     }
 

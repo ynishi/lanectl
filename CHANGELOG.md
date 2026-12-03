@@ -69,6 +69,10 @@ and this project adheres to
 - A schedule at a time of day: `[[health.schedule]]` takes `at = "03:00+09:00"`
   instead of `every` (the offset is required). Days it missed while the machine
   slept or the daemon was down make one run.
+- A keep that lapses when unused: `lanectl keep <dir> --idle <secs>` holds the
+  directory until no job or lease of lanectl has used a workspace it covers for
+  that long; the daemon then removes it and records `workspace_unkept` with how
+  long it went unused. Keeping the directory again starts the time again.
 - Two levels for a health rule, and more than one disk: `[health.disk.critical]`
   (and the same under `memory` and `swap`) is a second level with limits past
   the rule's own, a `hold` that is the rule's unless written, and an `on_alert`

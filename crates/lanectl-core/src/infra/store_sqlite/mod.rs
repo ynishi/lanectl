@@ -79,7 +79,10 @@
 //! the transaction that appends the event and holding no words, and
 //! `push_cursor` holds at most one row, the `seq` of the last event the push loop
 //! of the daemon has dealt with. A lanectl from before this migration cannot
-//! open a store that has it. The workspaces
+//! open a store that has it. The sixteenth migration makes `keeps` again with
+//! a column `idle`, the span a keep's place may go unused before the daemon
+//! removes it, and a `CHECK` that a row has no `until` and `idle` both; the
+//! old rows are copied with no `idle`. The workspaces
 //! lanectl knows are the
 //! distinct `workspace` values of `jobs`, and when each was last used is the
 //! newest time any of its jobs records.
@@ -163,6 +166,8 @@ mod health_tests;
 mod history_tests;
 #[cfg(test)]
 mod inbox_tests;
+#[cfg(test)]
+mod keep_idle_tests;
 #[cfg(test)]
 mod keep_tests;
 #[cfg(test)]

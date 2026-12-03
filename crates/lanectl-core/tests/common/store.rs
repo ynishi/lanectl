@@ -435,6 +435,28 @@ impl StoreTx for Tx {
             .collect())
     }
 
+    fn lease_uses(&self) -> Result<Vec<WorkspaceUse>, StoreError> {
+        let mut newest: BTreeMap<WorkspaceKey, Timestamp> = BTreeMap::new();
+        for lease in self.data.leases.values() {
+            let (job, last) = match lease {
+                Lease::Active(active) => (active.job(), active.heartbeat_at()),
+                Lease::Ended(ended) => (ended.job(), ended.ended_at()),
+            };
+            let Some(job) = self.data.jobs.get(&job) else {
+                continue;
+            };
+            let entry = newest.entry(job.workspace().clone()).or_insert(last);
+            *entry = (*entry).max(last);
+        }
+        Ok(newest
+            .into_iter()
+            .map(|(workspace, last_used)| WorkspaceUse {
+                workspace,
+                last_used,
+            })
+            .collect())
+    }
+
     fn cleanings(&self) -> Result<Vec<Cleaning>, StoreError> {
         Ok(self.data.cleanings.values().cloned().collect())
     }

@@ -433,7 +433,22 @@ pub fn watch_event_detail(event: &WatchEvent) -> String {
         WatchEvent::SweepRan { name, .. } => name.to_string(),
         WatchEvent::SweepSkipped { name, why, .. } => format!("{name}: {}", skip_record_text(why)),
         WatchEvent::WorkspaceKept { path, by, .. }
-        | WatchEvent::WorkspaceUnkept { path, by, .. } => format!("{} by {by}", path.as_str()),
+        | WatchEvent::WorkspaceUnkept {
+            path,
+            by,
+            lapsed: None,
+            ..
+        } => format!("{} by {by}", path.as_str()),
+        WatchEvent::WorkspaceUnkept {
+            path,
+            by,
+            lapsed: Some(idle),
+            ..
+        } => format!(
+            "{} by {by}, lapsed after {} unused",
+            path.as_str(),
+            span_text(*idle)
+        ),
         WatchEvent::WorktreeRemoved {
             project,
             path,
@@ -661,6 +676,26 @@ mod tests {
             letters: Vec::new(),
         };
         assert_eq!(inbox_text(&report), "no notes for agent-a\n");
+    }
+
+    #[test]
+    fn a_keep_the_daemon_removed_because_it_went_unused_says_so_and_after_how_long() {
+        use lanectl::domain::cleanup::KeepPath;
+        use lanectl::domain::ids::OwnerName;
+        use lanectl::domain::time::Span;
+        let said = |lapsed| {
+            watch_event_detail(&WatchEvent::WorkspaceUnkept {
+                at: testkit::at(1),
+                path: KeepPath::new("/w/a").unwrap(),
+                by: OwnerName::new("alpha").unwrap(),
+                lapsed,
+            })
+        };
+        assert_eq!(said(None), "/w/a by alpha");
+        assert_eq!(
+            said(Some(Span::from_secs(3600))),
+            "/w/a by alpha, lapsed after 1h unused"
+        );
     }
 
     #[test]

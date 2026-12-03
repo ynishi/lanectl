@@ -1,0 +1,52 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "da30d23298edb2b6ef688dbc63929e4ee9e0435f",
+      "hash": "sha256:9c66394bd83e4abee63a2698f9c47011d1653c1c1fc88549a0d7e89c693ab2a4",
+      "link": "tests",
+      "name": "crates/lanectl/src/cli/args.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "78ebf0439b157c97adba870d06055a86a46f6b15",
+      "hash": "sha256:5a8c89c4c4ae3640990bd2c0bd6d742c4c6174f52fa59fd10f0710f572bf6d60",
+      "link": "tests",
+      "name": "crates/lanectl/src/cli/service_tests.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796270192413,
+  "expires": null,
+  "frame": [
+    {
+      "address": "e23b5d04cb7be394737cb750f787d6e731081598",
+      "hash": "sha256:34ac480cd7c3e61e154ad340172c63bdec5fa2b45c42872a523cc52a513019ba",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "27"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a234e5-3d6a-77c8-a08f-69bfd701257a"
+    }
+  ],
+  "id": "01a23a0b-f7ab-7013-98d6-6963082d64cd",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved again on 2026-12-03 after the diff was read: a declared keep now ends by KeepEnd (never, at a time, or once unused for a span), and workspace_unkept may say it lapsed. The tests named here build keeps with end or gained the tests of --idle and the lapse; what the earlier tests assert is unchanged, and fmt, build, clippy and the hermetic tests pass.",
+  "revision": "c35a749c6ca1bfaf11d6d5b0a23c98f10eb3896e",
+  "seen": "sha256:ae35f77e7ccfa69b05421863aea30e64e2b715193d1582cc98b77753e4565d90",
+  "seen_address": "8ff46793c41c9f69a9792c7c32676bc5d11cc830",
+  "subject": "01a234e5-3d6a-77c8-a08f-69c093da2944",
+  "v": 1,
+  "verb": "approve"
+}
