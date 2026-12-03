@@ -256,6 +256,78 @@ and which of its settings differ from the ones you would run with now
 (`lanectl config show --daemon` prints the ones it started with); start it again
 (`lanectl service install`) to apply a change.
 
+### Restart build daemons or a database when memory runs short
+
+On a developer machine, JVM build daemons (Gradle, Kotlin) and a local
+database (PostgreSQL, for one) can grow for hours until memory or swap runs
+short. Restarting them frees that memory. lanectl does not restart anything
+itself. A rule of the health check runs a script of yours, and the script
+decides what to restart and how:
+
+```toml
+[health.memory]                   # the memory available to programs
+below = "2GiB"
+recover_above = "3GiB"
+on_alert = [
+  # Memory short is urgent: this runs even while builds run, at most every 10 minutes.
+  { do = "command", argv = ["/opt/tools/bin/restart-build-daemons", "memory"], min_interval = 600, timeout = 300 },
+]
+
+[health.swap]                     # the swap in use
+above = "8GiB"
+recover_below = "6GiB"
+on_alert = [
+  # Only on a quiet machine, at most once an hour.
+  { do = "command", argv = ["/opt/tools/bin/restart-build-daemons", "swap"], when = "quiet", min_interval = 3600, timeout = 300 },
+  { do = "command", argv = ["/opt/tools/bin/restart-database"], when = "quiet", min_interval = 3600, timeout = 120 },
+]
+
+[health.processes.java]           # the resident memory of all java processes, summed
+match = [{ program = ["java"] }]
+above = "16GiB"
+recover_below = "14GiB"
+on_alert = [
+  { do = "command", argv = ["/opt/tools/bin/restart-build-daemons", "java"], when = "quiet", min_interval = 3600, timeout = 300 },
+]
+```
+
+An entry runs at the alert, and again at each `health.repeat_after` while the
+shortage lasts, if its terms allow it. `when = "quiet"` means that no lease is
+held, no job waits, no cleaning holds a workspace and no build runs anywhere on
+the machine. An idle build daemon is not a build, so it does not stop a quiet
+entry. `min_interval` is the least number of seconds between two starts of the
+entry. Each entry keeps its own record, named by its rule, its level and its
+`argv`. So the memory entry and the swap entry above can run a few minutes
+apart: the script must be safe to run twice in a row.
+
+lanectl gives the script only the words of `argv`. The argument (`memory`,
+`swap`, `java`) is how the script knows why it runs. It runs as the user the
+daemon runs as, in the directory the daemon was started in, not through a
+shell. Its environment is the daemon's, with the variables of `[health.env]`
+laid over it. A service starts with little in its environment, so set `PATH`
+there if the script needs it.
+
+The script must do these things itself:
+
+- Decide what to stop. Stop only the build daemons that are idle, or the whole
+  set of build daemons with the build tool's own stop command. The memory entry
+  runs while builds run, so it must not kill a daemon that a build is using.
+- Restart the database, and wait until it accepts connections (for PostgreSQL,
+  `pg_isready`) before it exits.
+- Exit with a status other than 0 when something failed, so that the run is
+  recorded as failed.
+- Finish within its `timeout`. A command that is still running then is sent
+  SIGTERM and killed after `timing.signal_grace`. While one alert's commands
+  run, every other alert is skipped as `busy`, so keep the `timeout` short.
+
+lanectl records each run in its log (`lanectl log --kind <kind>`):
+`reaction_ran` when a command ends or cannot start, with the rule and the
+command (the event keeps the exit status); `reaction_timed_out` when its
+`timeout` came; and `reaction_skipped` with the reason when an entry was left
+out (for example too soon, or the machine was not quiet). A skip is recorded once for as
+long as its reason stays of one kind, and `lanectl status` lists the entries
+that wait. The script's own output goes where the daemon's output goes.
+
 ### Telling an agent to use it
 
 Add this to the instructions the agent reads (`AGENTS.md`, `CLAUDE.md`):
