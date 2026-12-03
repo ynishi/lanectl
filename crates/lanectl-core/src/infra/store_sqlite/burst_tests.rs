@@ -1,6 +1,9 @@
 //! What the store keeps of a slot granted above a lane's capacity: the detail
 //! of its `lease_granted` event, the time of the last one, and the index of
-//! the seventeenth migration that finds it.
+//! the seventeenth migration that finds it, and which of some jobs were
+//! granted one.
+
+use std::collections::BTreeSet;
 
 use super::codes::RowError;
 use super::event_row::{self, BURST_DETAIL, LAST_BURST_GRANT};
@@ -89,6 +92,50 @@ async fn the_last_burst_grant_is_the_latest_grant_above_a_capacity_or_none() {
     let last = store.handle.read(|tx| tx.last_burst_grant()).await.unwrap();
     assert_eq!(last, Some(at(9)));
     store.driver.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_burst_grants_are_the_jobs_asked_for_whose_grant_was_above_a_capacity() {
+    let store = opened(BUSY).await;
+    let events = [
+        granted(1, 1, Slot::Capacity),
+        granted(2, 2, Slot::Burst),
+        granted(3, 3, Slot::Burst),
+        Event::JobQueued {
+            job: job_id(4),
+            at: at(4),
+        },
+    ];
+    store
+        .handle
+        .write(move |tx| events.iter().try_for_each(|event| tx.append_event(event)))
+        .await
+        .unwrap();
+
+    let asked = BTreeSet::from([job_id(1), job_id(2), job_id(4), job_id(5)]);
+    let found = store
+        .handle
+        .read(move |tx| tx.burst_grants(&asked))
+        .await
+        .unwrap();
+    // Job 3 was granted above the capacity, but it was not asked for.
+    assert_eq!(found, BTreeSet::from([job_id(2)]));
+
+    let none = store
+        .handle
+        .read(|tx| tx.burst_grants(&BTreeSet::new()))
+        .await
+        .unwrap();
+    assert!(none.is_empty());
+    store.driver.shutdown().await.unwrap();
+}
+
+#[test]
+fn the_query_of_the_burst_grants_names_the_texts_the_rows_are_written_with() {
+    let sql = event_row::burst_grants_of("?1, ?2");
+    assert!(sql.contains("job_id IN (?1, ?2)"), "{sql}");
+    assert!(sql.contains(&format!("kind = '{}'", EventKind::LeaseGranted.name())));
+    assert!(sql.contains(&format!("detail = '{BURST_DETAIL}'")));
 }
 
 #[test]

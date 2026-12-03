@@ -227,6 +227,22 @@ impl StoreTx for Tx {
             .max())
     }
 
+    fn burst_grants(&self, jobs: &BTreeSet<JobId>) -> Result<BTreeSet<JobId>, StoreError> {
+        Ok(self
+            .data
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                Event::LeaseGranted {
+                    job,
+                    slot: Slot::Burst,
+                    ..
+                } if jobs.contains(job) => Some(*job),
+                _ => None,
+            })
+            .collect())
+    }
+
     fn watch_events_since(
         &self,
         since: Timestamp,

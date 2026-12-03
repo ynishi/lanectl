@@ -1,6 +1,8 @@
 //! Values for the unit tests of the command, made through the domain's public
 //! transitions so that no test builds a decision by hand.
 
+use std::collections::BTreeSet;
+
 use lanectl::app::{
     DaemonStatus, GuardStatus, HealthStatus, LaneStatus, LoadStatus, SettingsFrom, StatusReport,
     Why,
@@ -142,6 +144,7 @@ pub fn status_holding(lease: ActiveLease) -> StatusReport {
             capacities: lane.capacities().clone(),
             bursts: lane.bursts().clone(),
             leases: vec![lease],
+            burst_leases: BTreeSet::new(),
         }],
         expiring: Vec::new(),
         waiting: Vec::new(),

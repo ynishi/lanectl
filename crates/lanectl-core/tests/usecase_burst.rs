@@ -20,7 +20,7 @@
 )]
 mod common;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use common::{EARLIER, Harness, START, acquire_request, secs, settings, settings_with_burst};
 use lanectl_core::app::settings::{PartialLane, PartialMemory, PartialSwap};
@@ -151,6 +151,29 @@ async fn a_second_job_is_granted_above_the_capacity_while_memory_and_swap_are_no
         status.lanes[0].bursts,
         BTreeMap::from([(build(), Capacity::new(3).unwrap())])
     );
+}
+
+#[tokio::test]
+async fn status_names_the_lease_granted_above_the_capacity_and_not_the_one_within_it() {
+    let h = watched();
+    h.store.plant_gauge_state(normal(Subject::Memory, START));
+    h.store.plant_gauge_state(normal(Subject::Swap, START));
+    let within = granted(acquire(&h, "first").await);
+
+    let before = h.status().await.unwrap();
+    assert_eq!(before.lanes[0].leases.len(), 1);
+    assert!(before.lanes[0].burst_leases.is_empty());
+
+    let above = granted(acquire(&h, "second").await);
+    let status = h.status().await.unwrap();
+    let held: Vec<LeaseId> = status.lanes[0]
+        .leases
+        .iter()
+        .map(|lease| lease.id())
+        .collect();
+    assert_eq!(held.len(), 2);
+    assert!(held.contains(&within) && held.contains(&above));
+    assert_eq!(status.lanes[0].burst_leases, BTreeSet::from([above]));
 }
 
 #[tokio::test]

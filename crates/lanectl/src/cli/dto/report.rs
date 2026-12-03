@@ -11,7 +11,7 @@ use lanectl::domain::health::{
 };
 use lanectl::domain::inbox::PushRule;
 use lanectl::domain::job::{CommandLine, JobState, Work, WorkKind};
-use lanectl::domain::lane::LaneKind;
+use lanectl::domain::lane::{LaneKind, Slot};
 use lanectl::domain::lease::ActiveLease;
 use lanectl::domain::queue::Placement;
 use lanectl::domain::time::Span;
@@ -70,10 +70,15 @@ struct LeaseDto {
     work: WorkKindDto,
     granted_at_micros: i64,
     heartbeat_at_micros: i64,
+    /// `burst` for a lease granted above the capacity; left out for one
+    /// within it, so such a lease is written as it always was.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    slot: Option<&'static str>,
 }
 
-impl From<&ActiveLease> for LeaseDto {
-    fn from(lease: &ActiveLease) -> Self {
+impl LeaseDto {
+    /// `lease`, granted in `slot`.
+    fn of(lease: &ActiveLease, slot: Slot) -> Self {
         Self {
             lease: lease.id().to_string(),
             owner: lease.holder().name().to_string(),
@@ -81,7 +86,19 @@ impl From<&ActiveLease> for LeaseDto {
             work: lease.kind().into(),
             granted_at_micros: lease.granted_at().as_micros(),
             heartbeat_at_micros: lease.heartbeat_at().as_micros(),
+            slot: match slot {
+                Slot::Capacity => None,
+                Slot::Burst => Some(slot.name()),
+            },
         }
+    }
+}
+
+impl From<&ActiveLease> for LeaseDto {
+    /// A lease whose slot is not known here (one the next command reclaims)
+    /// is written as one within the capacity.
+    fn from(lease: &ActiveLease) -> Self {
+        Self::of(lease, Slot::Capacity)
     }
 }
 
@@ -132,7 +149,18 @@ impl From<&LaneStatus> for LaneDto {
                 .iter()
                 .map(|(class, burst)| (class.to_string(), burst.get()))
                 .collect(),
-            leases: lane.leases.iter().map(LeaseDto::from).collect(),
+            leases: lane
+                .leases
+                .iter()
+                .map(|lease| {
+                    let slot = if lane.burst_leases.contains(&lease.id()) {
+                        Slot::Burst
+                    } else {
+                        Slot::Capacity
+                    };
+                    LeaseDto::of(lease, slot)
+                })
+                .collect(),
         }
     }
 }
@@ -682,6 +710,34 @@ mod tests {
                     "loads": [],
                 },
                 "health": {"current": true, "watched": []},
+            })
+        );
+    }
+
+    #[test]
+    fn a_lease_granted_above_the_capacity_says_its_slot_and_one_within_it_does_not() {
+        let (_, lease) = testkit::granted();
+        let within = json_of(CliOutcome::Status(testkit::status_holding(lease.clone())));
+        assert!(within["lanes"][0]["leases"][0].get("slot").is_none());
+
+        let mut report = testkit::status_holding(lease.clone());
+        report
+            .lanes
+            .first_mut()
+            .unwrap()
+            .burst_leases
+            .insert(lease.id());
+        let above = json_of(CliOutcome::Status(report));
+        assert_eq!(
+            above["lanes"][0]["leases"][0],
+            json!({
+                "lease": lease.id().to_string(),
+                "owner": "alpha",
+                "class": "build",
+                "work": "manual",
+                "granted_at_micros": 1_000_000,
+                "heartbeat_at_micros": 1_000_000,
+                "slot": "burst",
             })
         );
     }

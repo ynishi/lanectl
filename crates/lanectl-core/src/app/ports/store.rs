@@ -214,6 +214,16 @@ pub trait StoreTx {
     /// A [`StoreError`] when the read fails.
     fn last_burst_grant(&self) -> Result<Option<Timestamp>, StoreError>;
 
+    /// Which of `jobs` were granted their slot above a lane's capacity: the
+    /// ones with a `LeaseGranted` event whose slot is
+    /// [`Slot::Burst`](crate::domain::lane::Slot::Burst). A job of `jobs` with
+    /// a grant within the capacity, or with no grant, is not among them.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the read fails.
+    fn burst_grants(&self, jobs: &BTreeSet<JobId>) -> Result<BTreeSet<JobId>, StoreError>;
+
     /// The events of the daemon that happened at or after `since`, each with
     /// its [`Seq`], the one appended last first, at most `limit` of them,
     /// among those `filter` admits. None when `filter` is on one job: the

@@ -5,7 +5,8 @@
 //!   acquire     the lease id, alone on one line, so `LEASE=$(lanectl acquire ..)` works
 //!   release     "released <id>" or "already released"
 //!   heartbeat   "renewed <id>"
-//!   status      each lane with its leases, the leases the next command reclaims,
+//!   status      each lane with its leases (`burst` after the class of one
+//!               granted above the capacity), the leases the next command reclaims,
 //!               and the line of waiting jobs with where each stands; then one
 //!               line saying whether the daemon runs (a running daemon has up to
 //!               two indented lines under it: its program, and whether the file
@@ -79,7 +80,7 @@ use lanectl::domain::health::{
 };
 use lanectl::domain::inbox::PushRule;
 use lanectl::domain::job::{JobState, SpawnFailure, Work, WorkKind};
-use lanectl::domain::lane::LaneKind;
+use lanectl::domain::lane::{LaneKind, Slot};
 use lanectl::domain::lease::{ActiveLease, LeaseExpiry};
 use lanectl::domain::queue::{
     Cleaning, HeartbeatDecision, InUse, Placement, ReleaseDecision, WaitReason,
@@ -1057,13 +1058,24 @@ fn lane_text(text: &mut String, lane: &LaneStatus) {
         text.push_str("  no leases\n");
     }
     for lease in &lane.leases {
-        let _ = writeln!(text, "  {}", lease_text(lease));
+        let slot = if lane.burst_leases.contains(&lease.id()) {
+            Slot::Burst
+        } else {
+            Slot::Capacity
+        };
+        let _ = writeln!(text, "  {}", lease_text(lease, slot));
     }
 }
 
-fn lease_text(lease: &ActiveLease) -> String {
+/// One lease: a lease granted above the capacity has its slot after its class
+/// (`build burst`); one within it reads as it always did.
+fn lease_text(lease: &ActiveLease, slot: Slot) -> String {
+    let mark = match slot {
+        Slot::Capacity => String::new(),
+        Slot::Burst => format!(" {}", slot.name()),
+    };
     format!(
-        "{}  {}  {}  {}  since {}, last heartbeat {}",
+        "{}  {}  {}{mark}  {}  since {}, last heartbeat {}",
         lease.id(),
         lease.holder().name(),
         lease.class(),
@@ -1076,7 +1088,7 @@ fn lease_text(lease: &ActiveLease) -> String {
 fn expiring_text(expiring: &ExpiringLease) -> String {
     format!(
         "{}  on lane {}: {}; the next command reclaims it",
-        lease_text(&expiring.lease),
+        lease_text(&expiring.lease, Slot::Capacity),
         expiring.lease.lane(),
         lease_expiry_text(expiring.reason),
     )
@@ -1505,6 +1517,57 @@ mod tests {
             job = job.id(),
         );
         assert_eq!(text, expected);
+    }
+
+    #[test]
+    fn a_lease_granted_above_the_capacity_is_marked_burst_and_one_within_it_is_not() {
+        let (_, lease) = testkit::granted();
+        let within = testkit::status_holding(lease.clone());
+        let line = |report| {
+            stdout_text(&CliOutcome::Status(report))
+                .lines()
+                .nth(1)
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(
+            line(within),
+            format!(
+                "  {}  alpha  build  manual  since 1970-01-01T00:00:01Z, last heartbeat 1970-01-01T00:00:01Z",
+                lease.id()
+            )
+        );
+
+        let mut above = testkit::status_holding(lease.clone());
+        above
+            .lanes
+            .first_mut()
+            .unwrap()
+            .burst_leases
+            .insert(lease.id());
+        assert_eq!(
+            line(above),
+            format!(
+                "  {}  alpha  build burst  manual  since 1970-01-01T00:00:01Z, last heartbeat 1970-01-01T00:00:01Z",
+                lease.id()
+            )
+        );
+
+        // A lease the next command reclaims is not marked: its slot is not
+        // read for it.
+        let mut expiring = testkit::status_holding(lease.clone());
+        expiring
+            .lanes
+            .first_mut()
+            .unwrap()
+            .burst_leases
+            .insert(lease.id());
+        expiring.expiring.push(ExpiringLease {
+            lease: lease.clone(),
+            reason: LeaseExpiry::OwnerGone,
+        });
+        let text = stdout_text(&CliOutcome::Status(expiring));
+        assert_eq!(text.matches(" burst ").count(), 1, "{text}");
     }
 
     fn removed(dir: &str, bytes: u64) -> lanectl::domain::cleanup::Removed {

@@ -35,6 +35,16 @@ pub(super) const BURST_DETAIL: &str = Slot::Burst.name();
 pub(super) const LAST_BURST_GRANT: &str =
     "SELECT MAX(at) FROM events WHERE kind = 'lease_granted' AND detail = 'burst'";
 
+/// The jobs among the ones `marks` names (the placeholders, `?1, ?2, ..`) whose
+/// grant was above a capacity. The index `events_by_job` finds the events of
+/// those jobs, so the read is as long as the list, whatever the record holds.
+pub(super) fn burst_grants_of(marks: &str) -> String {
+    format!(
+        "SELECT job_id FROM events WHERE job_id IN ({marks}) AND kind = '{}' AND detail = '{BURST_DETAIL}'",
+        crate::domain::event::EventKind::LeaseGranted.name()
+    )
+}
+
 /// The `detail` a grant of `slot` is written with.
 fn slot_detail(slot: Slot) -> Option<String> {
     match slot {
