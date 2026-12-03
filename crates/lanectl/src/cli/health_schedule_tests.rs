@@ -5,9 +5,9 @@
 use lanectl::app::settings::ConfigValue;
 use lanectl::app::{ConfigLine, LogReport, ScheduleStatus, ScheduleView};
 use lanectl::domain::health::{
-    Alarm, Conditioned, DiskReaction, DiskSlot, GaugeId, Level, Limit, ReactionOwner,
+    Alarm, Cadence, Conditioned, DiskReaction, DiskSlot, GaugeId, Level, Limit, ReactionOwner,
     ReactionTerms, ReactionWhat, Schedule, ScheduleName, ScheduledReaction, SkipKind, SkipReason,
-    Waiting, When,
+    TimeOfDay, Waiting, When,
 };
 use lanectl::domain::history::{LogLine, WatchLine};
 use lanectl::domain::job::{ChildExit, CommandLine, RunOutcome};
@@ -231,7 +231,7 @@ fn line(key: &str, value: ConfigValue) -> ConfigLine {
 fn nightly() -> Schedule {
     Schedule::new(
         name("free-disk"),
-        secs(21_600),
+        Cadence::Every(secs(21_600)),
         When::Quiet,
         secs(1800),
         vec![
@@ -245,12 +245,48 @@ fn nightly() -> Schedule {
 fn plain() -> Schedule {
     Schedule::new(
         name("tidy"),
-        Span::from_micros(1_500_000),
+        Cadence::Every(Span::from_micros(1_500_000)),
         When::Always,
         secs(60),
         vec![ScheduledReaction::CleanAll],
     )
     .unwrap()
+}
+
+fn morning() -> Schedule {
+    Schedule::new(
+        name("morning"),
+        Cadence::Daily(TimeOfDay::new(3, 0, 540).unwrap()),
+        When::Always,
+        secs(60),
+        vec![ScheduledReaction::CleanAll],
+    )
+    .unwrap()
+}
+
+#[test]
+fn config_show_writes_a_daily_schedule_with_its_time_of_day_and_no_interval() {
+    let outcome = CliOutcome::ConfigShow(vec![line(
+        "health.schedule",
+        ConfigValue::Schedules(vec![morning()]),
+    )]);
+
+    assert_eq!(
+        stdout_text(&outcome),
+        "health.schedule = [\
+         { name = \"morning\", at = \"03:00+09:00\", timeout = 60, run = [{ do = \"clean\" }] }]\n"
+    );
+    let value = json_of(&outcome)["settings"][0]["value"].clone();
+    assert_eq!(
+        value,
+        json!([{
+            "name": "morning",
+            "at": "03:00+09:00",
+            "timeout": 60.0,
+            "run": [{"do": "clean"}]
+        }])
+    );
+    assert!(value[0].get("every").is_none(), "exactly one of the two");
 }
 
 #[test]

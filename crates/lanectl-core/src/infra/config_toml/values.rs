@@ -22,6 +22,9 @@
 //!   `no_arg` alone ([`group_pattern`]).
 //! - A command is the words of `argv`: the first is the program. An empty
 //!   `argv` or none is refused naming the key.
+//! - A time of day is `HH:MM` and then `Z`, `+HH:MM` or `-HH:MM`, each number
+//!   of two digits ([`time_of_day`]); a text of another shape is refused
+//!   naming the key, and so is a number out of range (the domain's check).
 //!
 //! # Errors
 //!
@@ -37,8 +40,8 @@ use crate::domain::cleanup::{
 use crate::domain::guard::{GuardMode, InvalidPattern, ProcessPattern, StopScope};
 use crate::domain::health::{
     Amount, Bytes, DiskName, DoKind, DoPlace, GroupName, InvalidDiskName, InvalidDo,
-    InvalidGroupName, InvalidScheduleName, Percent, ProjectWithoutWorktrees, RefusedStep,
-    ScheduleName, When,
+    InvalidGroupName, InvalidScheduleName, InvalidTimeOfDay, Percent, ProjectWithoutWorktrees,
+    RefusedStep, ScheduleName, TimeOfDay, When,
 };
 use crate::domain::history::LogKind;
 use crate::domain::ids::{InvalidName, PushName};
@@ -120,6 +123,15 @@ pub(super) enum Problem {
     Amount { text: String, units: String },
     #[error("a schedule needs {0}")]
     ScheduleMissing(&'static str),
+    #[error("a schedule runs every so many seconds (`every`) or at a time of day (`at`), not both")]
+    ScheduleCadenceTwice,
+    #[error(
+        "{0:?} is not a time of day with its offset from UTC; write HH:MM and then Z, +HH:MM or \
+         -HH:MM, such as \"03:00+09:00\""
+    )]
+    TimeOfDayShape(String),
+    #[error("not a valid time of day")]
+    TimeOfDay(#[source] InvalidTimeOfDay),
     #[error("not a valid project name")]
     ProjectName(#[source] InvalidProjectName),
     #[error("not a valid ref name for a branch")]
@@ -405,6 +417,64 @@ pub(super) fn group_name(key: impl Into<String>, raw: &str) -> Result<GroupName,
 /// The error for a field a `[[health.schedule]]` entry needs and does not have.
 pub(super) fn schedule_missing(key: impl Into<String>, what: &'static str) -> ValueError {
     Problem::ScheduleMissing(what).at(key)
+}
+
+/// The error for a `[[health.schedule]]` entry that has both `every` and `at`.
+pub(super) fn schedule_cadence_twice(key: impl Into<String>) -> ValueError {
+    Problem::ScheduleCadenceTwice.at(key)
+}
+
+/// A time of day with its offset, such as `03:00+09:00` or `03:00Z`, or the
+/// error naming `key`. The hour and the minute have two digits, and so do the
+/// hour and the minute of the offset; the offset is required.
+pub(super) fn time_of_day(key: impl Into<String>, raw: &str) -> Result<TimeOfDay, ValueError> {
+    let Some((hour, minute, offset_minutes)) = time_of_day_parts(raw) else {
+        return Err(Problem::TimeOfDayShape(raw.to_owned()).at(key));
+    };
+    TimeOfDay::new(hour, minute, offset_minutes).map_err(|error| Problem::TimeOfDay(error).at(key))
+}
+
+/// The hour, the minute and the offset in minutes of `HH:MM` followed by `Z`,
+/// `+HH:MM` or `-HH:MM`; `None` when the text has another shape. Whether the
+/// numbers are in range is [`TimeOfDay::new`]'s check, except for the minutes
+/// of the offset, which are not part of its value.
+fn time_of_day_parts(raw: &str) -> Option<(u8, u8, i16)> {
+    let (clock, zone) = raw.split_at_checked(5)?;
+    let (hour, minute) = clock_parts(clock)?;
+    if zone == "Z" {
+        return Some((hour, minute, 0));
+    }
+    if zone.len() != 6 {
+        return None;
+    }
+    let sign: i16 = match zone.get(0..1)? {
+        "+" => 1,
+        "-" => -1,
+        _ => return None,
+    };
+    let (offset_hour, offset_minute) = clock_parts(zone.get(1..)?)?;
+    if offset_minute > 59 {
+        return None;
+    }
+    let minutes = i16::from(offset_hour)
+        .saturating_mul(60)
+        .saturating_add(i16::from(offset_minute));
+    Some((hour, minute, minutes.saturating_mul(sign)))
+}
+
+/// The two numbers of `HH:MM`, each of two digits.
+fn clock_parts(text: &str) -> Option<(u8, u8)> {
+    let (hour, minute) = text.split_once(':')?;
+    Some((two_digits(hour)?, two_digits(minute)?))
+}
+
+/// A number written with two digits.
+fn two_digits(text: &str) -> Option<u8> {
+    if text.len() == 2 && text.bytes().all(|byte| byte.is_ascii_digit()) {
+        text.parse().ok()
+    } else {
+        None
+    }
 }
 
 /// A checked push rule name, or the error naming `key`.

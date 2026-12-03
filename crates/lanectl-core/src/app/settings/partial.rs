@@ -21,8 +21,8 @@ use super::timing::PartialTiming;
 use crate::domain::cleanup::{ArtifactRule, CleanMode, OutputClock, ToolScope};
 use crate::domain::guard::{GuardMode, ProcessPattern, StopScope};
 use crate::domain::health::{
-    Amount, Bytes, Conditioned, DiskName, DiskReaction, GroupName, ScheduleName, ScheduledReaction,
-    When,
+    Amount, Bytes, Cadence, Conditioned, DiskName, DiskReaction, GroupName, ScheduleName,
+    ScheduledReaction, When,
 };
 use crate::domain::ids::{EnvName, LaneName, RecipeName, ResourceClass, SweepName};
 use crate::domain::job::{CommandLine, Priority};
@@ -271,16 +271,16 @@ pub struct PartialProcesses {
 }
 
 /// One entry of `[[health.schedule]]` as one layer wrote it. An entry that
-/// lacks `name`, `every`, `timeout` or `run` is refused when the layer is
-/// read; whether the lengths are longer than zero and the list is not empty,
-/// and whether a name is used once, are
+/// lacks `name`, `timeout` or `run`, or has neither `every` nor `at` or both,
+/// is refused when the layer is read; whether the lengths are longer than zero
+/// and the list is not empty, and whether a name is used once, are
 /// [`Settings::layered`](super::Settings::layered)'s checks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PartialSchedule {
     /// The schedule's name, unique among the entries.
     pub name: ScheduleName,
-    /// How often it runs.
-    pub every: Span,
+    /// How often it runs: the `every` or the `at` that was written.
+    pub cadence: Cadence,
     /// When it may run; `always` unless written.
     pub when: When,
     /// How long each of its reactions may run.

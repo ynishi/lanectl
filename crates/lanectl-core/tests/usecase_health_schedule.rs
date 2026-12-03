@@ -35,9 +35,9 @@ use lanectl_core::app::{AcquireHolder, AcquireReport, DaemonEnd, ScheduleView, W
 use lanectl_core::domain::cleanup::CleanMode;
 use lanectl_core::domain::guard::GuardMode;
 use lanectl_core::domain::health::{
-    Alarm, BusyWhy, Bytes, Conditioned, DiskReaction, DiskSlot, GaugeId, Level, Limit, ReactionKey,
-    ReactionOwner, ReactionRecord, ReactionTerms, ReactionWhat, ScheduleName, ScheduledReaction,
-    SkipKind, SkipReason, Waiting, When,
+    Alarm, BusyWhy, Bytes, Cadence, Conditioned, DiskReaction, DiskSlot, GaugeId, Level, Limit,
+    ReactionKey, ReactionOwner, ReactionRecord, ReactionTerms, ReactionWhat, ScheduleName,
+    ScheduledReaction, SkipKind, SkipReason, Waiting, When,
 };
 use lanectl_core::domain::job::{CommandLine, RunOutcome, Signal};
 use lanectl_core::domain::time::{Span, Timestamp};
@@ -88,7 +88,7 @@ fn schedule(
 ) -> PartialSchedule {
     PartialSchedule {
         name: name(text),
-        every: secs(every),
+        cadence: Cadence::Every(secs(every)),
         when,
         timeout: secs(timeout),
         run,

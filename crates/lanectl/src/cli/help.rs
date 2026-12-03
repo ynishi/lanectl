@@ -295,6 +295,8 @@ The settings file:
   This example does not list every key. A key that is not here is in the output of
   `config show` and in the crate documentation; so are the tables `[defaults]`,
   `[[health.schedule]]`, `[worktrees.projects.NAME]` and `[[notify.push]]`.
+  A `[[health.schedule]]` entry has an `every` (seconds) or an `at` (daily, as in
+  `at = \"03:00+09:00\"`; the offset from UTC is required), not both.
 
   [health.memory] has `below` and `recover_above` like the disk, and
   [health.memory.critical], [health.swap.critical] and
@@ -709,7 +711,7 @@ recorded as skipped. They come only from your own settings file, never \
 from a repository.
 
 It runs the `[[health.schedule]]` entries of the settings, each every \
-`every` seconds: commands, `{{ do = \"clean\" }}` and `{{ do = \"worktrees\" }}`. \
+`every` seconds or daily at its `at`: commands, `{{ do = \"clean\" }}` and `{{ do = \"worktrees\" }}`. \
 It also runs, for each event of the daemon that a `[[notify.push]]` rule \
 names, that rule's command (every `notify.every` seconds, one at a time; \
 the command reads the event with `lanectl log --watch-seq`); with no rule \

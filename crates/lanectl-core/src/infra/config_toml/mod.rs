@@ -133,10 +133,12 @@
 //!   { do = "clean", when = "quiet" },
 //! ]
 //!
-//! # Reactions that run on a schedule, with or without a rule above. Every key but `when` is required.
+//! # Reactions that run on a schedule, with or without a rule above. Every key but `when` is required,
+//! # and so is one of `every` and `at`.
 //! [[health.schedule]]
 //! name = "free-disk"       # unique; no `:` or `/`, and no control character
-//! every = 21600            # seconds, longer than zero
+//! every = 21600            # seconds, longer than zero; or `at`, not both
+//! # at = "03:00+09:00"     # daily at this time of day instead of `every`: HH:MM, then Z or +HH:MM or -HH:MM (the offset is required)
 //! when = "quiet"           # always (the default) | quiet, for the whole schedule
 //! timeout = 1800           # seconds, longer than zero: how long each reaction below may run
 //! run = [
@@ -290,10 +292,14 @@
 //! running then is sent SIGTERM and killed after `timing.signal_grace`, as a
 //! stop of the daemon does; a cleaning is cancelled and waited for.
 //!
-//! `[[health.schedule]]` lists reactions that run every `every` seconds, by
-//! themselves: a schedule needs no rule, and runs while the daemon runs. It is
-//! first due `every` seconds after a daemon first saw it, and then `every`
-//! seconds after it was last started, so a restart does not move it, and a
+//! `[[health.schedule]]` lists reactions that run every `every` seconds, or
+//! daily at the time of day `at` says, by themselves: a schedule needs no rule,
+//! and runs while the daemon runs. It has one of `every` and `at`. With
+//! `every` it is first due `every` seconds after a daemon first saw it, and
+//! then `every` seconds after it was last started. With `at` (`HH:MM`, then
+//! `Z`, `+HH:MM` or `-HH:MM`; the offset is required, and lanectl reads no
+//! time zone) it is due at the first such time of day after the time it was
+//! last started, or else first seen. A restart does not move either, and a
 //! schedule that fell due while the daemon was not running runs once when it
 //! starts, not once for each time it missed. `when = "quiet"` is asked once for
 //! the whole schedule, as for an `on_alert` entry; a schedule that is not quiet
@@ -455,8 +461,9 @@
 //! unit that is not `KiB`, `MiB`, `GiB` or `TiB`, an `on_alert` entry whose
 //! `do` is not `command` (or `clean`, for the disk), a `clean` that has an
 //! `argv`, a command whose `argv` is empty, a `[[health.schedule]]` entry
-//! without its `name`, `every`, `timeout` or `run`, or whose `run` entry's `do`
-//! is not `command` or `clean`, a `cleanup.mode` that is not
+//! without its `name`, `timeout` or `run`, with neither `every` nor `at` or
+//! with both, with an `at` that is not a time of day with its offset, or
+//! whose `run` entry's `do` is not `command` or `clean`, a `cleanup.mode` that is not
 //! `off`, `dry_run` or `on`, an `output_clock` that is not `trusted` or
 //! `untrusted`, and an `artifacts` entry whose `dir` is not one
 //! name or whose `beside` is empty). [`LocationError`]: neither the

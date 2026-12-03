@@ -42,6 +42,8 @@
 //! - `schedule`: reactions that run every so often, when one is due and in
 //!   which order a round hands orders on ([`Schedule`], [`Schedule::due`],
 //!   [`Schedule::order`], [`RoundOrders::of`], [`ScheduleRounds`]).
+//! - `time_of_day`: a time of day with its offset from UTC, for a schedule that
+//!   runs once a day ([`TimeOfDay`], [`Cadence`]).
 //! - `quiet`: whether the machine is quiet, and if not why
 //!   ([`Quietness::of`], [`BusyWhy`]).
 //! - `state`: where one level stands, and the one function that moves it
@@ -108,6 +110,7 @@ mod schedule;
 mod state;
 mod subject;
 mod terms;
+mod time_of_day;
 mod view;
 
 pub use amount::{Amount, InvalidPercent, Measured, Percent, Unit};
@@ -136,8 +139,8 @@ pub use rule::{
 };
 pub(crate) use schedule::RefusedStep;
 pub use schedule::{
-    Due, InvalidSchedule, InvalidScheduleName, Offer, RoundOrders, Schedule, ScheduleName,
-    ScheduleRecord, ScheduleRounds, ScheduledOrder, ScheduledReaction,
+    Cadence, Due, InvalidSchedule, InvalidScheduleName, Offer, RoundOrders, Schedule,
+    ScheduleName, ScheduleRecord, ScheduleRounds, ScheduledOrder, ScheduledReaction,
 };
 pub use state::{Assessed, GaugeState};
 pub use subject::{InvalidSubject, Subject};
@@ -145,4 +148,5 @@ pub use terms::{
     Admission, Admitted, Conditioned, Doing, Episode, Limit, Notice, ReactionKey, ReactionRecord,
     ReactionTerms, SkipKind, Waiting, When,
 };
+pub use time_of_day::{InvalidTimeOfDay, TimeOfDay};
 pub use view::{GaugeView, ProbeView};

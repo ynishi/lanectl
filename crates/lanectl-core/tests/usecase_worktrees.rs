@@ -37,7 +37,7 @@ use lanectl_core::app::{
 use lanectl_core::domain::cleanup::{CleanMode, DeclaredKeep, KeepPath, KeepRef, KeepRelation};
 use lanectl_core::domain::guard::{Command, GuardMode, NoPlace, ProcessOwner, ProcessSeen};
 use lanectl_core::domain::guard::{Cwd, TableName, Whereabouts};
-use lanectl_core::domain::health::{ScheduleName, ScheduledReaction, When};
+use lanectl_core::domain::health::{Cadence, ScheduleName, ScheduledReaction, When};
 use lanectl_core::domain::ids::{KeepId, WorkspaceKey};
 use lanectl_core::domain::job::Signal;
 use lanectl_core::domain::owner::ProcessIdentity;
@@ -824,7 +824,7 @@ async fn a_cancel_stops_between_two_worktrees_and_the_one_being_removed_is_finis
 fn trees_schedule(project: Option<&str>, timeout: u64) -> PartialSchedule {
     PartialSchedule {
         name: ScheduleName::new("trees").unwrap(),
-        every: secs(1),
+        cadence: Cadence::Every(secs(1)),
         when: When::Always,
         timeout: secs(timeout),
         run: vec![ScheduledReaction::Worktrees(project.map(name))],
