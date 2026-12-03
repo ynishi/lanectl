@@ -1,0 +1,34 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796277864840,
+  "expires": null,
+  "frame": [
+    {
+      "address": "aae5a243cdc81a4f8aeac521ec24534e0dd6b44e",
+      "hash": "sha256:dd9b9ecc08e8d7c6a3e5e19a69610d52d9b94da8dbda1fb9374a5bdb59d3fb16",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "31"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a23a81-057e-73f1-84c0-5a2a8b454c24"
+    }
+  ],
+  "id": "01a23a81-0a75-7369-bbe2-99962421d1c1",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved on 2026-12-03 after reading it against the reaction code, the settings reader and the README; the README example loads with lanectl config show.",
+  "revision": "31666a93b9b3eba909f506617a57c80880060312",
+  "seen": "sha256:6bb7b4e26b650340448c874e462883197f5971d770de432b9f390b5ada62e436",
+  "seen_address": "dc3d09296395b81fbe132e707bdb8207fe9328b1",
+  "subject": "01a23a81-0640-7680-a4fb-94a82b266d32",
+  "v": 1,
+  "verb": "approve"
+}
