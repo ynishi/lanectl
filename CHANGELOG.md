@@ -278,6 +278,11 @@ and this project adheres to
   event with the detail `burst`. A running job is never stopped for it. A
   burst below the capacity of its class, or for a class with no capacity, is
   refused naming its key. With no burst written nothing changes.
+- `status` writes `burst` after the class of a lease granted above the
+  capacity, and its JSON gives such a lease `"slot":"burst"`.
+- The log line of a reaction that ran says how its command ended (`exited 0`,
+  `killed by signal 9`, or `could not start` and why); its JSON line has the
+  same as `outcome`.
 
 ### Changed
 

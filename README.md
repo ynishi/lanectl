@@ -321,8 +321,9 @@ The script must do these things itself:
   run, every other alert is skipped as `busy`, so keep the `timeout` short.
 
 lanectl records each run in its log (`lanectl log --kind <kind>`):
-`reaction_ran` when a command ends or cannot start, with the rule and the
-command (the event keeps the exit status); `reaction_timed_out` when its
+`reaction_ran` when a command ends or cannot start, with the rule, the
+command and how it ended (`exited 0`, `killed by signal 9`, or `could not
+start` and why); `reaction_timed_out` when its
 `timeout` came; and `reaction_skipped` with the reason when an entry was left
 out (for example too soon, or the machine was not quiet). A skip is recorded once for as
 long as its reason stays of one kind, and `lanectl status` lists the entries

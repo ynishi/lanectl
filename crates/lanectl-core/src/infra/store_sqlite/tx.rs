@@ -6,6 +6,7 @@
 //!   jobs_since / last_job_of_owner ──SELECT ... ORDER BY ... LIMIT──> jobs (the ones that ended since a time; the last queued of an owner)
 //!   job_events_since / watch_events_since ──SELECT ... ORDER BY at DESC, seq DESC LIMIT──> events, watch_events ──mapper──> event
 //!   last_burst_grant ──SELECT MAX(at) ... the grants above a capacity (index events_burst_grants)──> events
+//!   burst_grants ──SELECT job_id ... WHERE job_id IN (..), the grants above a capacity (index events_by_job)──> events
 //!   put_job / put_lease ──mapper──> row ──INSERT OR REPLACE──>
 //!   append_event ──mapper──> row ──INSERT──> events
 //!   watch_event / watch_events_after / newest_watch_seq ──SELECT ... WHERE seq ...──> watch_events (with their `seq`)
@@ -316,6 +317,33 @@ impl StoreTx for SqliteTx<'_> {
             .query_row(event_row::LAST_BURST_GRANT, [], |row| row.get(0))
             .map_err(query)?;
         Ok(last.map(codes::timestamp))
+    }
+
+    fn burst_grants(&self, jobs: &BTreeSet<JobId>) -> Result<BTreeSet<JobId>, StoreError> {
+        if jobs.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let marks: Vec<String> = (1..=jobs.len()).map(|n| format!("?{n}")).collect();
+        let sql = event_row::burst_grants_of(&marks.join(", "));
+        let params: Vec<Value> = jobs
+            .iter()
+            .map(|job| Value::Text(job.as_uuid().to_string()))
+            .collect();
+        let mut statement = self.conn.prepare(&sql).map_err(query)?;
+        let rows = statement
+            .query_map(rusqlite::params_from_iter(params), |row| {
+                row.get::<_, String>(0)
+            })
+            .map_err(query)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(query)?;
+        rows.into_iter()
+            .map(|job_id| {
+                codes::uuid(&job_id, "job_id")
+                    .map(JobId::new)
+                    .map_err(corrupt)
+            })
+            .collect()
     }
 
     fn watch_events_since(

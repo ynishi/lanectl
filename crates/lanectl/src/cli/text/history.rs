@@ -10,6 +10,7 @@
 //!   log      11-29 07:03:40  job    <job id>  job_queued
 //!            11-29 07:03:40  job    <job id>  job_waiting  no_free_slot ahead=0
 //!            11-29 07:04:02  watch            stray_seen   cargo pid 4411, in /opt/u/ws
+//!            11-29 07:04:30  watch            reaction_ran  schedule:free-disk: free-disk --now, exited 0
 //!   inbox    11-29 07:05:10Z  worktree_removed  webapp: /abs/path/trees/a (branch wt-a)
 //!            no notes for agent-a                                   (when there is none)
 //! ```
@@ -43,7 +44,8 @@ use lanectl::domain::event::Event;
 use lanectl::domain::health::SkipReason;
 use lanectl::domain::history::LogLine;
 use lanectl::domain::job::{
-    CancelReason, ChildExit, JobEnd, JobOutcome, RunOutcome, RunSpan, WaitSpan, WaiterExpiry, Work,
+    CancelReason, ChildExit, JobEnd, JobOutcome, RunOutcome, RunSpan, SpawnFailure, WaitSpan,
+    WaiterExpiry, Work,
 };
 use lanectl::domain::lane::Slot;
 use lanectl::domain::lease::LeaseExpiry;
@@ -411,10 +413,20 @@ pub fn watch_event_detail(event: &WatchEvent) -> String {
         WatchEvent::ReactionSkipped { owner, reason, .. } => {
             format!("{}: {}", owner.name(), skip_reason_detail(*reason))
         }
-        WatchEvent::ReactionRan { owner, command, .. } => {
+        WatchEvent::ReactionRan {
+            owner,
+            command,
+            outcome,
+            ..
+        } => {
             let mut words = vec![command.program().to_owned()];
             words.extend(command.args().iter().cloned());
-            format!("{}: {}", owner.name(), words.join(" "))
+            format!(
+                "{}: {}, {}",
+                owner.name(),
+                words.join(" "),
+                reaction_end_text(*outcome)
+            )
         }
         WatchEvent::ReactionTimedOut { owner, what, .. } => {
             let mut words = vec![what.name().to_owned()];
@@ -472,6 +484,24 @@ pub fn watch_event_detail(event: &WatchEvent) -> String {
         WatchEvent::PushFailed { seq, rule, why, .. } => {
             format!("{rule}: event {seq}, {}", push_failure_text(*why))
         }
+    }
+}
+
+/// How the command of a reaction ended, in a few words: `exited 0`, `killed by
+/// signal 9`, or `could not start` and why.
+fn reaction_end_text(outcome: RunOutcome) -> String {
+    match outcome {
+        RunOutcome::Completed(ChildExit::Exited(code)) => format!("exited {code}"),
+        RunOutcome::Completed(ChildExit::Signaled(signal)) => {
+            format!("killed by signal {}", signal.get())
+        }
+        RunOutcome::NotStarted(SpawnFailure::NotFound) => {
+            "could not start: the program was not found".to_owned()
+        }
+        RunOutcome::NotStarted(SpawnFailure::NotExecutable) => {
+            "could not start: the program cannot be executed".to_owned()
+        }
+        RunOutcome::NotStarted(SpawnFailure::Other) => "could not start".to_owned(),
     }
 }
 
@@ -808,6 +838,45 @@ mod tests {
         assert_eq!(
             json["lines"][0]["detail"],
             "caches: whether a build runs on the machine could not be told: the command of pid 9711 (rustc) could not be read"
+        );
+    }
+
+    #[test]
+    fn a_reaction_that_ran_says_how_its_command_ended() {
+        use lanectl::domain::health::{ReactionOwner, ScheduleName};
+        use lanectl::domain::job::{CommandLine, TerminationSignal};
+        let said = |outcome| {
+            watch_event_detail(&WatchEvent::ReactionRan {
+                at: testkit::at(1),
+                owner: ReactionOwner::Schedule(ScheduleName::new("free-disk").unwrap()),
+                command: CommandLine::new("free-disk", vec!["--now".into()]),
+                outcome,
+            })
+        };
+        assert_eq!(
+            said(RunOutcome::Completed(ChildExit::Exited(0))),
+            "schedule:free-disk: free-disk --now, exited 0"
+        );
+        assert_eq!(
+            said(RunOutcome::Completed(ChildExit::Exited(3))),
+            "schedule:free-disk: free-disk --now, exited 3"
+        );
+        let nine = TerminationSignal::new(9).unwrap();
+        assert_eq!(
+            said(RunOutcome::Completed(ChildExit::Signaled(nine))),
+            "schedule:free-disk: free-disk --now, killed by signal 9"
+        );
+        assert_eq!(
+            said(RunOutcome::NotStarted(SpawnFailure::NotFound)),
+            "schedule:free-disk: free-disk --now, could not start: the program was not found"
+        );
+        assert_eq!(
+            said(RunOutcome::NotStarted(SpawnFailure::NotExecutable)),
+            "schedule:free-disk: free-disk --now, could not start: the program cannot be executed"
+        );
+        assert_eq!(
+            said(RunOutcome::NotStarted(SpawnFailure::Other)),
+            "schedule:free-disk: free-disk --now, could not start"
         );
     }
 

@@ -1,0 +1,76 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "7fc073e73749d4f9790e0531fa67848356866903",
+      "hash": "sha256:b42c1326da6491b80826a4fe216696899121192da6a99f32f5d8722d9e64d2a5",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/guard/sighting/tests.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "d838703b5e4e9b1df1692cf255abfbd3c7926f7d",
+      "hash": "sha256:fa6ac7752e04518eda90d31eb657657490f5ed19179a9a56e3139a17c645c9ed",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/infra/store_sqlite/guard_enforce_tests.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "1626340cf5e4b04ce51d2721a06e148bd5e7ffa4",
+      "hash": "sha256:7ae2ed89242047df6f4df5a18bd6ca7b952b01d63900075a94b7bf037cc247dc",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/common/store.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "e5f6272271ebdccdd79f4ab59797d2dd15fcc7ed",
+      "hash": "sha256:34dbf2afc357af40b10127cd2b8349fbfa515776f98de872bc6f46559985f738",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_guard.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "b54475fa56d4324f5cbbddb15273fd0a78724402",
+      "hash": "sha256:993d31d9e064ebdbc4fa54a1239aeaf776fa735d314eac99162ccbb62a62d87d",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_guard_enforce.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796280946936,
+  "expires": null,
+  "frame": [
+    {
+      "address": "4e4fdc6ab2fff1aa0ce53b686f7c3ab01cf761a1",
+      "hash": "sha256:71a0a990246dc605d02df6ecbe97c127d8753b30424d2a06866c3be2ff4c37f5",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "31"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a238c7-09ee-757d-aecd-c62a067bcdf2"
+    }
+  ],
+  "id": "01a23ab0-1189-76f6-bb30-587484a944e9",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved again on 2026-12-03 after the diff was read: the log of a reaction now says how its command ended and status marks a lease granted above the capacity as burst; what the tests assert still holds and the full suite passed.",
+  "revision": "5ec3bf04732024c77c340a876d3c41a655fb74a1",
+  "seen": "sha256:d3b9a74940762a41a189f776ec65c380d92f906f664a7efc93290ad6433bbff4",
+  "seen_address": "3b7895d3fb4a1484fed2db42eb485f3bdb2f584c",
+  "subject": "01a238c7-09ee-757d-aecd-c62bd37f7110",
+  "v": 1,
+  "verb": "approve"
+}

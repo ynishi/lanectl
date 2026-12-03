@@ -13,7 +13,8 @@
 //!                       │                                         Queue::waiting() ──> each waiting job with its Placement
 //!                       └─> DaemonBeat::state(observations) ──> DaemonStatus
 //!
-//!   the same read: keeps ─ Keeps::in_force(now) ──> the keeps that count now (declared and from the settings)
+//!   the same read: burst_grants(the jobs of the leases that survive) ──> LaneStatus::burst_leases
+//!                  keeps ─ Keeps::in_force(now) ──> the keeps that count now (declared and from the settings)
 //!                  recent_sightings(RECENTLY_CLEARED), lease_loads ──> GuardStatus
 //!                  (the findings, flagged or being stopped, the last ended ones, and the counts of the leases that survive)
 //!                  gauge_states ──> HealthStatus (the resources with a rule, and where each stands)
@@ -43,6 +44,10 @@
 //!   not decided here. A job for a workspace held for a cleaning is shown
 //!   waiting with the reason that says so, and the holds themselves are the
 //!   queue's after the same reaping.
+//! - Whether a lease was granted above the capacity is what its grant event
+//!   says ([`StoreTx::burst_grants`](super::ports::StoreTx::burst_grants)),
+//!   the one record of the slot a grant took; the lease itself does not keep
+//!   it, so there is no second copy to disagree.
 //! - Whether the daemon runs is [`DaemonBeat::state`], which asks the owner's
 //!   test of life about the process that wrote the beat; the process is
 //!   observed outside any transaction, in the same call as the lease holders'.
@@ -91,7 +96,7 @@
 //!   without saying so. A daemon that is not running leaves no record to show:
 //!   what it recorded is not offered as what it last ran with.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use thiserror::Error;
@@ -105,7 +110,7 @@ use super::run_input::RunRecord;
 use super::settings::{Settings, SettingsError, SourcedSettings};
 use crate::domain::cleanup::{Keep, Keeps};
 use crate::domain::guard::{GuardMode, LeaseLoad, Sighting, Standing};
-use crate::domain::ids::{LaneName, LeaseId, OwnerName, ResourceClass};
+use crate::domain::ids::{JobId, LaneName, LeaseId, OwnerName, ResourceClass};
 use crate::domain::job::{Job, WorkKind};
 use crate::domain::lane::{Capacity, LaneKind};
 use crate::domain::lease::{ActiveLease, LeaseExpiry};
@@ -129,6 +134,9 @@ pub struct LaneStatus {
     pub bursts: BTreeMap<ResourceClass, Capacity>,
     /// The leases it holds that survive a reclaim.
     pub leases: Vec<ActiveLease>,
+    /// The leases of `leases` that were granted above the capacity (a burst),
+    /// as their grant events say. Empty when every one is within it.
+    pub burst_leases: BTreeSet<LeaseId>,
 }
 
 /// A lease that the next command will reclaim.
@@ -501,6 +509,7 @@ impl StatusReport {
         queue: &Queue,
         reaped: Reaped,
         now: Timestamp,
+        burst_jobs: &BTreeSet<JobId>,
         keeps: Vec<Keep>,
         daemon: DaemonStatus,
         from: SettingsFrom,
@@ -510,16 +519,25 @@ impl StatusReport {
         let lanes = queue
             .lanes()
             .iter()
-            .map(|lane| LaneStatus {
-                name: lane.name().clone(),
-                kind: lane.kind(),
-                capacities: lane.capacities().clone(),
-                bursts: lane.bursts().clone(),
-                leases: queue
+            .map(|lane| {
+                let leases: Vec<ActiveLease> = queue
                     .active_leases()
                     .filter(|lease| lease.lane() == lane.name())
                     .cloned()
-                    .collect(),
+                    .collect();
+                let burst_leases = leases
+                    .iter()
+                    .filter(|lease| burst_jobs.contains(&lease.job()))
+                    .map(ActiveLease::id)
+                    .collect();
+                LaneStatus {
+                    name: lane.name().clone(),
+                    kind: lane.kind(),
+                    capacities: lane.capacities().clone(),
+                    bursts: lane.bursts().clone(),
+                    leases,
+                    burst_leases,
+                }
             })
             .collect();
         let expiring = reaped
@@ -631,6 +649,8 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
             .read(move |tx| {
                 let now = reclaim.now;
                 let (queue, reaped) = reclaim.preview(tx)?;
+                let held: BTreeSet<JobId> = queue.active_leases().map(ActiveLease::job).collect();
+                let burst_jobs = tx.burst_grants(&held)?;
                 let sightings = tx.recent_sightings(RECENTLY_CLEARED)?;
                 let counted = tx.lease_loads()?;
                 let records = tx.gauge_states()?;
@@ -645,7 +665,15 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
                 };
                 let health = HealthStatus::of(&watched, &daemon, &records, &runs, &facts);
                 Ok(StatusReport::from_reaped(
-                    &queue, reaped, now, keeps, daemon, from, guard, health,
+                    &queue,
+                    reaped,
+                    now,
+                    &burst_jobs,
+                    keeps,
+                    daemon,
+                    from,
+                    guard,
+                    health,
                 ))
             })
             .await?;

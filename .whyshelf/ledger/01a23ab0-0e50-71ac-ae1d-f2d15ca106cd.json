@@ -1,0 +1,16 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796280946013,
+  "expires": null,
+  "frame": [],
+  "id": "01a23ab0-0e50-71ac-ae1d-f2d15ca106cd",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved again on 2026-12-03: one sentence appended saying the log shows how the restart command ended; the finding is unchanged.",
+  "revision": "5ec3bf04732024c77c340a876d3c41a655fb74a1",
+  "seen": "sha256:9a516204ae67fd4597f3a50c0d880cb411bc9baa655a8acc8f814e682225947d",
+  "seen_address": "b71fbad1b3a41154f03c2335818fcc3ee7a030fe",
+  "subject": "01a23a81-04a0-7176-8067-3949248e9bd6",
+  "v": 1,
+  "verb": "approve"
+}

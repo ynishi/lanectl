@@ -80,6 +80,21 @@ fn a_schedule_runs_its_command_every_interval_and_the_log_names_the_schedule() {
             .starts_with("schedule:free-disk: touch "),
         "{json_log:?}"
     );
+    assert!(
+        lines["lines"][0]["detail"]
+            .as_str()
+            .unwrap()
+            .ends_with(", exited 0"),
+        "{json_log:?}"
+    );
+    assert_eq!(
+        lines["lines"][0]["outcome"]["kind"], "completed",
+        "{json_log:?}"
+    );
+    assert_eq!(
+        lines["lines"][0]["outcome"]["child"]["code"], 0,
+        "{json_log:?}"
+    );
 }
 
 #[test]

@@ -1,0 +1,60 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "588bdb1fe6955eeebcbfee5bbeac0369a711b9e4",
+      "hash": "sha256:49b9a4f3e947c498ade2d859db25dddf8b588efeff4b8d8755e2ff254620d2bc",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/settings_health_schedule.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "f2967a8ff9ff2947fd4974f660f055ed53478733",
+      "hash": "sha256:1af54d39af4e31dbc8e5590c5d06903db08507925b64e150d5b0fec32eea2994",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_health_schedule.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "fba121f06078b03b0a1962d77981f6d018cdbb53",
+      "hash": "sha256:45f68d6f5d882a1e3d6c400ba7fe766bafbfe251aa60a45b0b49ba03d1b2fe94",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_health_schedule.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796280946517,
+  "expires": null,
+  "frame": [
+    {
+      "address": "71d1d71a288d58ea3bb7c022586b9d8d47352ce7",
+      "hash": "sha256:0eb07f34c226a9f4da71bef0e5da4dadfd5ad5a714d2f201c200e6d0d137da23",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "17"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a225c4-c3a4-72d2-a9b2-12ce7ff89000"
+    }
+  ],
+  "id": "01a23ab0-0fec-73e3-9c66-9c3d04cfd16b",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved again on 2026-12-03 after the diff was read: the log of a reaction now says how its command ended and status marks a lease granted above the capacity as burst; what the tests assert still holds and the full suite passed.",
+  "revision": "5ec3bf04732024c77c340a876d3c41a655fb74a1",
+  "seen": "sha256:4ed5414545fd332fce230e3448b242662e75a4fc92a2c23c03f2d4414dc55b81",
+  "seen_address": "c849ebb093ff341c28da512eebf24a0813e8c2d0",
+  "subject": "01a225c4-c3a4-72d2-a9b2-12cf1f18faf8",
+  "v": 1,
+  "verb": "approve"
+}

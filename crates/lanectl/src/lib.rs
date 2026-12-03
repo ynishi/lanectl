@@ -1034,7 +1034,9 @@
 //!
 //! `acquire` prints the lease id and nothing else on stdout. `run` prints
 //! nothing of its own. A lease that will be reclaimed is listed under
-//! `expiring`, with the reason and "the next command reclaims it".
+//! `expiring`, with the reason and "the next command reclaims it". A lease
+//! granted above its lane's capacity (a burst) has `burst` after its class, and
+//! `"slot":"burst"` in the JSON; one within the capacity has neither.
 //!
 //! `--json` prints one JSON object on one line instead. Its `"outcome"` field
 //! is the name of the result variant, and the other fields depend on it:
