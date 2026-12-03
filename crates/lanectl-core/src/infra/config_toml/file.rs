@@ -47,8 +47,8 @@ use crate::app::settings::{
 use crate::domain::cleanup::ArtifactRule;
 use crate::domain::guard::ProcessPattern;
 use crate::domain::health::{
-    Amount, Bytes, Conditioned, DiskName, DiskReaction, DiskSlot, DoKind, DoPlace, GaugeId,
-    GroupName, Level, Limit, NotHere, ReactionTerms, ScheduledReaction, When, alert_here,
+    Amount, Bytes, Cadence, Conditioned, DiskName, DiskReaction, DiskSlot, DoKind, DoPlace,
+    GaugeId, GroupName, Level, Limit, NotHere, ReactionTerms, ScheduledReaction, When, alert_here,
 };
 use crate::domain::ids::{EnvName, LaneName, RecipeName, ResourceClass, SweepName};
 use crate::domain::job::{CommandLine, Priority};
@@ -201,12 +201,14 @@ struct DiskActionDto {
 }
 
 /// One entry of `[[health.schedule]]`. A field that is missing is refused
-/// naming its key (`when` is `always` unless written).
+/// naming its key (`when` is `always` unless written), and so is an entry that
+/// has both `every` and `at` or neither.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ScheduleDto {
     name: Option<String>,
     every: Option<Seconds>,
+    at: Option<String>,
     when: Option<String>,
     timeout: Option<Seconds>,
     run: Option<Vec<RunActionDto>>,
@@ -828,12 +830,20 @@ fn schedule(index: usize, dto: ScheduleDto) -> Result<PartialSchedule, ValueErro
     let name = dto
         .name
         .ok_or_else(|| values::schedule_missing(at(ScheduleField::Name), "a `name`"))?;
-    let every = span(&at(ScheduleField::Every), dto.every)?.ok_or_else(|| {
-        values::schedule_missing(
-            at(ScheduleField::Every),
-            "`every`, how often it runs, in seconds",
-        )
-    })?;
+    let every = span(&at(ScheduleField::Every), dto.every)?;
+    let cadence = match (every, dto.at.as_deref()) {
+        (Some(_), Some(_)) => {
+            return Err(values::schedule_cadence_twice(at(ScheduleField::At)));
+        }
+        (Some(every), None) => Cadence::Every(every),
+        (None, Some(raw)) => Cadence::Daily(values::time_of_day(at(ScheduleField::At), raw)?),
+        (None, None) => {
+            return Err(values::schedule_missing(
+                at(ScheduleField::Every),
+                "`every`, how often it runs, in seconds, or `at`, the time of day it runs",
+            ));
+        }
+    };
     let timeout = span(&at(ScheduleField::Timeout), dto.timeout)?.ok_or_else(|| {
         values::schedule_missing(
             at(ScheduleField::Timeout),
@@ -874,7 +884,7 @@ fn schedule(index: usize, dto: ScheduleDto) -> Result<PartialSchedule, ValueErro
         .collect::<Result<Vec<_>, _>>()?;
     Ok(PartialSchedule {
         name: values::schedule_name(at(ScheduleField::Name), &name)?,
-        every,
+        cadence,
         when,
         timeout,
         run,

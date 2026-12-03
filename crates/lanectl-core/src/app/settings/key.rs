@@ -334,8 +334,10 @@ pub const HEALTH_SCHEDULES: &str = "health.schedule";
 pub enum ScheduleField {
     /// The schedule's name.
     Name,
-    /// How often it runs.
+    /// How often it runs, as an interval.
     Every,
+    /// The time of day it runs at, with its offset from UTC.
+    At,
     /// When it may run.
     When,
     /// How long each of its reactions may run.
@@ -350,6 +352,7 @@ impl ScheduleField {
         match self {
             Self::Name => "name",
             Self::Every => "every",
+            Self::At => "at",
             Self::When => "when",
             Self::Timeout => "timeout",
             Self::Run => "run",

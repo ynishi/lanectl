@@ -74,8 +74,8 @@ use lanectl::domain::guard::{
     NoPlace, Origin, Place, ProcessPattern, Sighting, SightingEnd, Stopping, Unsure, Whereabouts,
 };
 use lanectl::domain::health::{
-    Bytes, Doing, GaugeView, Level, Limit, ProbeView, ReactionTerms, ReactionWhat, Schedule,
-    SkipKind, Subject, When,
+    Bytes, Cadence, Doing, GaugeView, Level, Limit, ProbeView, ReactionTerms, ReactionWhat,
+    Schedule, SkipKind, Subject, When,
 };
 use lanectl::domain::inbox::PushRule;
 use lanectl::domain::job::{JobState, SpawnFailure, Work, WorkKind};
@@ -1303,10 +1303,13 @@ fn schedule_setting_text(schedule: &Schedule) -> String {
     } else {
         format!(", when = {:?}", schedule.when().name())
     };
+    let cadence = match schedule.cadence() {
+        Cadence::Every(every) => format!("every = {}", seconds(every)),
+        Cadence::Daily(time) => format!("at = \"{time}\""),
+    };
     format!(
-        "{{ name = {:?}, every = {}{when}, timeout = {}, run = [{}] }}",
+        "{{ name = {:?}, {cadence}{when}, timeout = {}, run = [{}] }}",
         schedule.name().as_str(),
-        seconds(schedule.every()),
         seconds(schedule.timeout()),
         run.join(", ")
     )

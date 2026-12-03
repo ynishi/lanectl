@@ -1,0 +1,76 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "39035da8103d58fbc17c8588cb1dcf835212d38c",
+      "hash": "sha256:c0d71c84bd6bbd37104be95fdbf26b56bf92d591a77612bbcacd34ac301dbc65",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/health/order.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "508ede3423f537584bcd45e0fcfa283482d2f95c",
+      "hash": "sha256:0a57b0f9119a6c713bbc75033bcd857f0e379101f11321839919f4bf7c7cd3ee",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/health/schedule.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "8ca0d176cbd7d4a5ba319377e6f4673f1b9b0023",
+      "hash": "sha256:fed317faefa2eda3b580575930f79da80feba2557accafe0f514668bc3a9a77d",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/job/spec.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "a5351193a3aadf1dbb6234fbfc08442c4ee06981",
+      "hash": "sha256:f2a7c1ae648f1853549ed97832586832c5878256754e572d8915438f57b5d49a",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/settings_health.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "588bdb1fe6955eeebcbfee5bbeac0369a711b9e4",
+      "hash": "sha256:49b9a4f3e947c498ade2d859db25dddf8b588efeff4b8d8755e2ff254620d2bc",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/settings_health_schedule.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796264849604,
+  "expires": null,
+  "frame": [
+    {
+      "address": "320f5fe317a505162fab85a47d07f6235a139b57",
+      "hash": "sha256:0336a4f17f9a7873bd8fa9ae05e6deeb1041cdf0a924f885ef20418c261e64db",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "29"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a2359f-7e36-74c8-b86c-507b37e186fd"
+    }
+  ],
+  "id": "01a239ba-716a-745d-80fe-27108427838e",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved again on 2026-12-03 after the diff was read: a schedule now holds a Cadence (every so many seconds, or daily at a time of day with a required offset). The tests named here build schedules with Cadence::Every or gained the tests of at; what the earlier tests assert is unchanged, and fmt, build, clippy and the hermetic tests pass.",
+  "revision": "23918f32d1d070f6004585c71bea65689454e740",
+  "seen": "sha256:891038bb486951afc92f0703d4e762395c6eb411e9e11c33179fcd82d0354afe",
+  "seen_address": "73679bb21877452ac24ddfb3afba9e97fbffa890",
+  "subject": "01a2359f-7e36-74c8-b86c-507ca42968d5",
+  "v": 1,
+  "verb": "approve"
+}

@@ -3,11 +3,11 @@
 //! R-S1 to R-S5, R-S7 and R-S8).
 //!
 //! ```text
-//!   Schedule { name, every, when, timeout, run: [ScheduledReaction] }
+//!   Schedule { name, cadence, when, timeout, run: [ScheduledReaction] }
 //!        │ due(record, now)                       record = first seen, and last started if ever
-//!        ▼
-//!   Due::Now { since }   origin + every is not after now   (origin = last started, else first seen)
-//!   Due::At(time)        origin + every is after now
+//!        ▼                                       next = origin + every, or the first time of day after origin
+//!   Due::Now { since }   next is not after now   (origin = last started, else first seen)
+//!   Due::At(time)        next is after now
 //!        │ ScheduleRounds::candidate(schedule, due, now) ──> Offer::Candidate { since } | Offer::Hold
 //!        │ Schedule::order(since)                         ──> ScheduledOrder   (a ReactionOrder::Scheduled)
 //!        ▼
@@ -23,16 +23,20 @@
 //! - A [`ScheduleName`] is not empty and holds no control character, `:` or
 //!   `/`, so the name of its owner and of its record cannot be taken for a
 //!   resource's.
-//! - A [`Schedule`] has an interval and a time limit longer than zero and at
+//! - A [`Schedule`] has a [`Cadence`]: an interval longer than zero, or a
+//!   [`TimeOfDay`] once a day. Its time limit is longer than zero and it has at
 //!   least one reaction: a schedule that could never run, or never end, is not
 //!   a value. Its reactions carry no terms of their own: the condition is one
 //!   for the whole schedule.
 //! - [`Schedule::due`] is the one place that says when a schedule is due. Its
 //!   origin is the time it was last started, or else the time it was first
-//!   seen, so a restart of the daemon does not move it. A clock that stepped
-//!   back puts the origin after now, and the schedule is due again when the
-//!   real time passes the origin plus the interval: it never runs sooner than
-//!   its interval after the origin, and a large step back stops it for as long.
+//!   seen, so a restart of the daemon does not move it. An interval schedule
+//!   is due at the origin plus the interval; a daily one at the first time of
+//!   day after the origin, so the days that were missed make one run and not
+//!   one for each. A clock that stepped back puts the origin after now, and
+//!   the schedule is due again when the real time passes that moment: it never
+//!   runs sooner than its interval after the origin, or before the first time
+//!   of day after it, and a large step back stops it for as long.
 //! - A [`ScheduledOrder`] is made by [`Schedule::order`] and by nothing else: its
 //!   fields are private to this module, so neither the use cases nor the tests
 //!   put one together. (The orders of an alert are still made by
@@ -47,7 +51,7 @@
 //! - [`ScheduleRounds`] remembers only what the round decided, and remembers it
 //!   only from a result: [`ScheduleRounds::candidate`] reads, [`ScheduleRounds::sent`]
 //!   and [`ScheduleRounds::busy`] write. A schedule is offered again no sooner
-//!   than [`ScheduleRounds::RETRY_AFTER`] (or its interval, when that is
+//!   than [`ScheduleRounds::RETRY_AFTER`] (or its period, when that is
 //!   shorter) after it was handed on, so one that cannot run now (the machine
 //!   is not quiet) does not make the loop read the queue and the process table
 //!   at every round. It forgets a schedule that is no longer due, and all of
@@ -64,6 +68,7 @@ use super::order::{
     clean_takes_no_words, command_of, project_of, worktrees_take_no_words,
 };
 use super::terms::{Conditioned, Limit, Notice, ReactionKey, ReactionTerms, When};
+use super::time_of_day::TimeOfDay;
 use crate::domain::cleanup::CleanScope;
 use crate::domain::job::CommandLine;
 use crate::domain::time::{Span, Timestamp};
@@ -235,11 +240,35 @@ pub enum InvalidSchedule {
     NothingToRun,
 }
 
+/// How often a schedule runs: at a fixed interval, or once a day at a time of
+/// day.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cadence {
+    /// Every so long after the origin.
+    Every(Span),
+    /// At this time of day, in its offset from UTC.
+    Daily(TimeOfDay),
+}
+
+impl Cadence {
+    /// The length of one run to the next, at the longest: the interval, or one
+    /// day.
+    pub const fn period(&self) -> Span {
+        match self {
+            Self::Every(every) => *every,
+            Self::Daily(_) => Span::from_secs(SECS_PER_DAY),
+        }
+    }
+}
+
+/// The length of a day, which is the period of a daily schedule.
+const SECS_PER_DAY: u64 = 86_400;
+
 /// A reaction that runs every so often.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Schedule {
     name: ScheduleName,
-    every: Span,
+    cadence: Cadence,
     when: When,
     timeout: Span,
     run: Vec<ScheduledReaction>,
@@ -260,7 +289,8 @@ pub struct ScheduleRecord {
 pub enum Due {
     /// It is due, and has been since `since`.
     Now {
-        /// The moment it fell due: its origin plus its interval.
+        /// The moment it fell due: its origin plus its interval, or the first
+        /// time of day after its origin.
         since: Timestamp,
     },
     /// It is not due before this moment.
@@ -268,21 +298,21 @@ pub enum Due {
 }
 
 impl Schedule {
-    /// A schedule that runs `run` every `every`, when `when` allows, each
+    /// A schedule that runs `run` as `cadence` says, when `when` allows, each
     /// reaction for at most `timeout`.
     ///
     /// # Errors
     ///
-    /// [`InvalidSchedule`] when `every` or `timeout` is zero or `run` is
-    /// empty.
+    /// [`InvalidSchedule`] when the interval of `cadence` or `timeout` is zero
+    /// or `run` is empty.
     pub fn new(
         name: ScheduleName,
-        every: Span,
+        cadence: Cadence,
         when: When,
         timeout: Span,
         run: Vec<ScheduledReaction>,
     ) -> Result<Self, InvalidSchedule> {
-        if every.as_micros() == 0 {
+        if matches!(cadence, Cadence::Every(every) if every.as_micros() == 0) {
             return Err(InvalidSchedule::NoInterval);
         }
         if timeout.as_micros() == 0 {
@@ -293,7 +323,7 @@ impl Schedule {
         }
         Ok(Self {
             name,
-            every,
+            cadence,
             when,
             timeout,
             run,
@@ -306,8 +336,8 @@ impl Schedule {
     }
 
     /// How often it runs.
-    pub const fn every(&self) -> Span {
-        self.every
+    pub const fn cadence(&self) -> Cadence {
+        self.cadence
     }
 
     /// When it may run.
@@ -333,7 +363,10 @@ impl Schedule {
     /// Whether it is due at `now`, as the module doc says.
     pub fn due(&self, record: &ScheduleRecord, now: Timestamp) -> Due {
         let origin = record.last_started_at.unwrap_or(record.first_seen_at);
-        let at = origin.saturating_add(self.every);
+        let at = match self.cadence {
+            Cadence::Every(every) => origin.saturating_add(every),
+            Cadence::Daily(time) => time.next_after(origin),
+        };
         if at <= now {
             Due::Now { since: at }
         } else {
@@ -512,7 +545,7 @@ impl ScheduleRounds {
         let Due::Now { since } = *due else {
             return Offer::Hold;
         };
-        let wait = Self::RETRY_AFTER.min(schedule.every());
+        let wait = Self::RETRY_AFTER.min(schedule.cadence().period());
         match self.offered.get(schedule.name()) {
             Some(Offered::Sent { since: offered, at })
                 if *offered == since && *at <= now && now.since(*at) < wait =>
@@ -573,7 +606,19 @@ mod tests {
     fn schedule(text: &str, every: u64) -> Schedule {
         Schedule::new(
             name(text),
-            secs(every),
+            Cadence::Every(secs(every)),
+            When::Always,
+            secs(60),
+            vec![command("free")],
+        )
+        .unwrap()
+    }
+
+    /// A schedule that runs daily at `hour`:00 at `offset_minutes` from UTC.
+    fn daily(text: &str, hour: u8, offset_minutes: i16) -> Schedule {
+        Schedule::new(
+            name(text),
+            Cadence::Daily(TimeOfDay::new(hour, 0, offset_minutes).unwrap()),
             When::Always,
             secs(60),
             vec![command("free")],
@@ -710,7 +755,13 @@ mod tests {
     #[test]
     fn a_schedule_needs_an_interval_a_limit_and_something_to_run() {
         let make = |every, timeout, run| {
-            Schedule::new(name("s"), secs(every), When::Quiet, secs(timeout), run)
+            Schedule::new(
+                name("s"),
+                Cadence::Every(secs(every)),
+                When::Quiet,
+                secs(timeout),
+                run,
+            )
         };
         assert!(make(1, 1, vec![ScheduledReaction::CleanAll]).is_ok());
         assert_eq!(
@@ -761,10 +812,108 @@ mod tests {
     }
 
     #[test]
+    fn a_daily_schedule_is_due_at_the_first_time_of_day_after_its_origin() {
+        const H: i64 = 3600;
+        const DAY: i64 = 24 * H;
+        let s = daily("s", 3, 0);
+        // First seen at 10:00 with the time at 03:00: tomorrow's 03:00.
+        assert_eq!(
+            s.due(&record(10 * H, None), at(10 * H)),
+            Due::At(at(DAY + 3 * H))
+        );
+        // Started yesterday at 03:00, now it is 05:00 today: due since 03:00.
+        assert_eq!(
+            s.due(&record(0, Some(3 * H)), at(DAY + 5 * H)),
+            Due::Now {
+                since: at(DAY + 3 * H)
+            }
+        );
+        // Not due before the time of day, and due at it.
+        assert_eq!(
+            s.due(&record(0, Some(3 * H)), at(DAY + 3 * H - 1)),
+            Due::At(at(DAY + 3 * H))
+        );
+        assert_eq!(
+            s.due(&record(0, Some(3 * H)), at(DAY + 3 * H)),
+            Due::Now {
+                since: at(DAY + 3 * H)
+            }
+        );
+    }
+
+    #[test]
+    fn a_daily_schedule_that_missed_days_is_due_once_since_the_first_time_after_its_origin() {
+        const H: i64 = 3600;
+        const DAY: i64 = 24 * H;
+        let s = daily("s", 3, 0);
+        // Last started on day 0 at 03:00, now it is day 3 at 05:00: one run,
+        // due since the 03:00 after the start.
+        assert_eq!(
+            s.due(&record(0, Some(3 * H)), at(3 * DAY + 5 * H)),
+            Due::Now {
+                since: at(DAY + 3 * H)
+            }
+        );
+    }
+
+    #[test]
+    fn a_daily_schedule_is_read_in_its_offset() {
+        // 03:00 at +09:00 is 18:00 UTC of the day before.
+        let s = daily("s", 3, 540);
+        assert_eq!(
+            s.due(&record(0, None), at(0)),
+            Due::At(at(18 * 3600)),
+            "0:00 UTC is 09:00 local: the time of day is tomorrow's, 18:00 UTC"
+        );
+        assert_eq!(
+            s.due(&record(0, None), at(18 * 3600)),
+            Due::Now {
+                since: at(18 * 3600)
+            }
+        );
+    }
+
+    #[test]
+    fn a_clock_that_stepped_back_does_not_make_a_daily_schedule_due_sooner() {
+        let s = daily("s", 3, 0);
+        let day = 86_400;
+        // Started on day 4 at 03:00, the clock is at day 1 now: due only once
+        // the time passes the 03:00 of day 5.
+        assert_eq!(
+            s.due(&record(0, Some(4 * day + 3 * 3600)), at(day)),
+            Due::At(at(5 * day + 3 * 3600))
+        );
+    }
+
+    #[test]
+    fn the_period_of_a_cadence_is_its_interval_or_one_day() {
+        assert_eq!(Cadence::Every(secs(300)).period(), secs(300));
+        let daily = Cadence::Daily(TimeOfDay::new(3, 0, 0).unwrap());
+        assert_eq!(daily.period(), secs(86_400));
+    }
+
+    #[test]
+    fn a_daily_schedule_is_offered_again_after_the_retry_time_not_after_a_day() {
+        let s = daily("s", 3, 0);
+        let due = Due::Now { since: at(100) };
+        let mut rounds = ScheduleRounds::new();
+        rounds.sent(s.name(), at(100), at(1000));
+        let retry = i64::try_from(ScheduleRounds::RETRY_AFTER.as_secs()).unwrap();
+        assert_eq!(
+            rounds.candidate(&s, &due, at(1000 + retry - 1)),
+            Offer::Hold
+        );
+        assert_eq!(
+            rounds.candidate(&s, &due, at(1000 + retry)),
+            Offer::Candidate { since: at(100) }
+        );
+    }
+
+    #[test]
     fn the_order_of_a_schedule_carries_its_name_and_due_moment_and_a_limit_on_every_step() {
         let s = Schedule::new(
             name("free-disk"),
-            secs(HOUR),
+            Cadence::Every(secs(HOUR)),
             When::Quiet,
             secs(1800),
             vec![command("free"), ScheduledReaction::CleanAll],

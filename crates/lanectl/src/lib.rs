@@ -565,18 +565,22 @@
 //! `reaction_timed_out` is recorded.
 //!
 //! The same loop runs `[[health.schedule]]`: reactions that run every so many
-//! seconds, with or without a rule. A schedule has a `name`, an `every`, a
+//! seconds or once a day, with or without a rule. A schedule has a `name`,
+//! an `every` or an `at` (one of the two, not both), a
 //! `when` (`always` or `quiet`, asked once for the whole schedule), a required
 //! `timeout` for each of its reactions, and a `run` list of commands,
 //! `{ do = "clean" }`, which cleans every volume, `{ do = "worktrees" }`, which
 //! removes the unused worktrees of every project (as `lanectl worktrees` does),
 //! and `{ do = "worktrees", project = "NAME" }`, which does so for one project.
-//! It is due `every` seconds
-//! after a daemon first saw it and then after it was last started, so a restart
-//! does not move it, and a schedule that fell due while the daemon was down
-//! runs once. The events of a schedule are the ones of an alert's reactions,
-//! named `schedule:<name>`. In a round with an alert, the alert's order goes
-//! first and a schedule waits for the next round, and schedules that are due
+//! With `every` it is due that many seconds
+//! after a daemon first saw it and then after it was last started. With `at`
+//! (`"03:00+09:00"`: `HH:MM`, then `Z`, `+HH:MM` or `-HH:MM`) it is due at the
+//! first such time of day after the time it was last started, or else first
+//! seen. The offset is required, because lanectl reads no time zone. A restart
+//! does not move either, and a schedule that fell due while the daemon was down
+//! runs once: the days an `at` missed make one run, not one each. The events
+//! of a schedule are the ones of an alert's reactions, named `schedule:<name>`.
+//! In a round with an alert, the alert's order goes first and a schedule waits for the next round, and schedules that are due
 //! together run one a round, the one due longest first; a schedule that cannot be
 //! handed on because a reaction runs is recorded once as skipped (`busy`) and
 //! stays due. The settings are described in [`infra::config_toml`].
@@ -1181,7 +1185,8 @@
 //! `why_since_micros` when it waits). In `config show --json` an `on_alert`
 //! entry has `when` (`quiet`) and `min_interval` and `timeout` (seconds) only
 //! when it has those, and `health.schedule` lists each schedule with its
-//! `name`, `every`, `when` (only when `quiet`), `timeout` and `run`.
+//! `name`, `every` (seconds) or `at` (the time of day and its offset; exactly
+//! one of the two), `when` (only when `quiet`), `timeout` and `run`.
 //!
 //! For `run`, the JSON follows the command's own output as the last line.
 //! Times in it are microseconds since the Unix epoch, in fields ending in
@@ -1507,8 +1512,8 @@
 //!   the budget of a tool, but a removal that has started runs until it
 //!   returns, and the loop is held until then (only the stop of the daemon
 //!   gives it up). A clock set back makes a schedule wait until the time has
-//!   passed the start of its last run plus `every` again; a large step back
-//!   stops it for as long.
+//!   passed the start of its last run plus `every` again (or the next `at`
+//!   after it); a large step back stops it for as long.
 //! - `[health.env]` reaches the commands of `on_alert` and of the schedules and
 //!   nothing else: not the tools a `{ do = "clean" }` runs, which start in the daemon's own
 //!   environment, and not the recipes' commands. Whether a build runs anywhere

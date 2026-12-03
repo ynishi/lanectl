@@ -68,7 +68,8 @@
 //! - `[[health.schedule]]` is a list that only a settings file writes and that
 //!   is replaced as a whole. It is refused, naming the key of the field, when a
 //!   name is used twice, or when [`Schedule::new`] says no: an `every` or a
-//!   `timeout` of zero, or an empty `run`. A schedule does not need a rule:
+//!   `timeout` of zero, or an empty `run`. An entry has an `every` or an `at`
+//!   and not both; the file's reader checks that. A schedule does not need a rule:
 //!   schedules are kept whether or not any resource is watched. The key
 //!   `health.schedule` is listed only when some layer wrote it, as a rule's
 //!   keys are.
@@ -559,7 +560,7 @@ fn merge_schedules(
         }
         let schedule = Schedule::new(
             entry.name.clone(),
-            entry.every,
+            entry.cadence,
             entry.when,
             entry.timeout,
             entry.run.clone(),

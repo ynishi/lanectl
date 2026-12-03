@@ -7,7 +7,7 @@ use lanectl::app::{Change, ConfigLine, ExpiringLease, LaneStatus, StatusReport, 
 use lanectl::domain::cleanup::{ArtifactRule, CleanTool, Sweep, TargetRule};
 use lanectl::domain::guard::ProcessPattern;
 use lanectl::domain::health::{
-    DiskReaction, DoKind, Limit, ReactionTerms, Schedule, ScheduledReaction, When,
+    Cadence, DiskReaction, DoKind, Limit, ReactionTerms, Schedule, ScheduledReaction, When,
 };
 use lanectl::domain::inbox::PushRule;
 use lanectl::domain::job::{CommandLine, JobState, Work, WorkKind};
@@ -268,11 +268,15 @@ impl ActionDto {
 }
 
 /// One schedule, as the settings file writes it. `when` is there only when it
-/// is not `always`.
+/// is not `always`, and exactly one of `every` (seconds) and `at` (a time of
+/// day with its offset) is there.
 #[derive(Debug, Serialize)]
 struct ScheduleDto {
     name: String,
-    every: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    every: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     when: Option<&'static str>,
     timeout: f64,
@@ -294,9 +298,14 @@ struct RunDto {
 impl From<&Schedule> for ScheduleDto {
     fn from(schedule: &Schedule) -> Self {
         let seconds = |span: Span| span.as_micros() as f64 / 1_000_000.0;
+        let (every, at) = match schedule.cadence() {
+            Cadence::Every(every) => (Some(seconds(every)), None),
+            Cadence::Daily(time) => (None, Some(time.to_string())),
+        };
         Self {
             name: schedule.name().as_str().to_owned(),
-            every: seconds(schedule.every()),
+            every,
+            at,
             when: (schedule.when() != When::Always).then(|| schedule.when().name()),
             timeout: seconds(schedule.timeout()),
             run: schedule

@@ -15,8 +15,8 @@ use std::error::Error;
 use lanectl_core::app::settings::{ConfigValue, Layer, PartialSettings, SettingsError};
 use lanectl_core::app::{Settings, SourcedSettings, config_show};
 use lanectl_core::domain::health::{
-    Conditioned, DiskReaction, Level, Limit, ReactionTerms, Reactions, Schedule, ScheduledReaction,
-    When,
+    Cadence, Conditioned, DiskReaction, Level, Limit, ReactionTerms, Reactions, Schedule,
+    ScheduledReaction, TimeOfDay, When,
 };
 use lanectl_core::domain::job::CommandLine;
 use lanectl_core::domain::time::Span;
@@ -90,7 +90,7 @@ async fn a_schedule_of_the_file_has_its_name_interval_condition_limit_and_list()
     assert_eq!(schedules.len(), 1);
     let schedule = &schedules[0];
     assert_eq!(schedule.name().as_str(), "free-disk");
-    assert_eq!(schedule.every(), secs(21_600));
+    assert_eq!(schedule.cadence(), Cadence::Every(secs(21_600)));
     assert_eq!(schedule.when(), When::Quiet);
     assert_eq!(schedule.timeout(), secs(1800));
     assert_eq!(
@@ -115,7 +115,36 @@ async fn the_condition_is_always_unless_written_and_the_list_keeps_its_order() {
     let names: Vec<&str> = schedules.iter().map(|s| s.name().as_str()).collect();
     assert_eq!(names, ["b", "a"], "as written, not sorted");
     assert_eq!(schedules[0].when(), When::Always);
-    assert_eq!(schedules[1].every(), Span::from_micros(500_000));
+    assert_eq!(
+        schedules[1].cadence(),
+        Cadence::Every(Span::from_micros(500_000))
+    );
+}
+
+#[tokio::test]
+async fn a_schedule_may_name_a_time_of_day_and_its_offset_instead_of_an_interval() {
+    let entry = |at: &str| {
+        format!(
+            "[[health.schedule]]\nname = \"a\"\nat = {at:?}\ntimeout = 1\nrun = [{{ do = \"clean\" }}]\n"
+        )
+    };
+    let cases = [
+        ("03:00+09:00", 3, 0, 540),
+        ("03:00Z", 3, 0, 0),
+        ("23:59-05:30", 23, 59, -330),
+        ("00:00+23:59", 0, 0, 1439),
+    ];
+    for (text, hour, minute, offset) in cases {
+        let sourced = settings_of(&entry(text)).await.unwrap();
+        let schedules = sourced.settings().health().schedules();
+        let expected = Cadence::Daily(TimeOfDay::new(hour, minute, offset).unwrap());
+        assert_eq!(schedules[0].cadence(), expected, "{text}");
+        assert_eq!(expected.period(), secs(86_400));
+        let Cadence::Daily(time) = schedules[0].cadence() else {
+            panic!("a daily schedule was expected");
+        };
+        assert_eq!(time.to_string(), text, "shown as it was written");
+    }
 }
 
 #[tokio::test]
@@ -162,6 +191,56 @@ async fn a_field_that_is_missing_is_refused_naming_its_key() {
     for (text, key) in cases {
         let cause = read_file(text).await.unwrap_err();
         assert!(cause.contains(key), "{key}: {cause}");
+    }
+}
+
+#[tokio::test]
+async fn an_entry_with_both_an_interval_and_a_time_of_day_or_neither_is_refused_naming_the_key() {
+    let both = "[[health.schedule]]\nname = \"a\"\nevery = 60\nat = \"03:00Z\"\ntimeout = 1\n\
+                run = [{ do = \"clean\" }]\n";
+    let cause = read_file(both).await.unwrap_err();
+    assert!(cause.contains("health.schedule[0].at: "), "{cause}");
+    assert!(cause.contains("not both"), "{cause}");
+
+    let neither = "[[health.schedule]]\nname = \"a\"\ntimeout = 1\nrun = [{ do = \"clean\" }]\n";
+    let cause = read_file(neither).await.unwrap_err();
+    assert!(cause.contains("health.schedule[0].every: "), "{cause}");
+    assert!(
+        cause.contains("`at`"),
+        "the cause names the other way too: {cause}"
+    );
+}
+
+#[tokio::test]
+async fn a_time_of_day_that_is_not_written_as_hh_mm_and_an_offset_is_refused_naming_the_key() {
+    let entry = |at: &str| {
+        format!(
+            "[[health.schedule]]\nname = \"a\"\nat = {at:?}\ntimeout = 1\nrun = [{{ do = \"clean\" }}]\n"
+        )
+    };
+    let bad = [
+        // The hour has two digits.
+        "3:00+09:00",
+        // The offset is required.
+        "03:00",
+        // The hour, the minute and the offset are in range.
+        "24:00Z",
+        "03:60Z",
+        "03:00+24:00",
+        "03:00-23:60",
+        // Another shape.
+        "03:00+0900",
+        "03:00 Z",
+        "03:00z",
+        "",
+        "noon",
+    ];
+    for text in bad {
+        let cause = read_file(&entry(text)).await.unwrap_err();
+        assert!(
+            cause.contains("health.schedule[0].at: "),
+            "{text:?}: {cause}"
+        );
     }
 }
 
@@ -406,7 +485,7 @@ async fn config_show_lists_the_schedules_and_the_limits_with_the_layer_that_wrot
     };
     let expected = Schedule::new(
         lanectl_core::domain::health::ScheduleName::new("free-disk").unwrap(),
-        secs(21_600),
+        Cadence::Every(secs(21_600)),
         When::Quiet,
         secs(1800),
         vec![

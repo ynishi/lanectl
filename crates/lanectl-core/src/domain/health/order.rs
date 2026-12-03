@@ -689,10 +689,10 @@ mod tests {
     }
 
     fn scheduled(when: When) -> ReactionOrder {
-        use super::super::schedule::{Schedule, ScheduleName, ScheduledReaction};
+        use super::super::schedule::{Cadence, Schedule, ScheduleName, ScheduledReaction};
         Schedule::new(
             ScheduleName::new("free").unwrap(),
-            secs(3600),
+            Cadence::Every(secs(3600)),
             when,
             secs(60),
             vec![

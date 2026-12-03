@@ -152,6 +152,7 @@ pushed = true             # every commit is on a remote
 [[health.schedule]]       # optional: have the daemon run it every five minutes
 name = "worktrees"
 every = 300
+# or: at = "03:00+09:00"   # daily at that time (offset required) instead of every
 when = "quiet"
 timeout = 120
 run = [{ do = "worktrees" }]
