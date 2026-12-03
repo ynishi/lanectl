@@ -140,6 +140,7 @@ impl JobCourse {
 mod tests {
     use super::*;
     use crate::domain::job::{ChildExit, RunOutcome};
+    use crate::domain::lane::Slot;
     use crate::domain::testkit::{at, dropped_job, lease_id, queued_job, secs, waiting_job};
 
     fn course_of(job: &Job, now: i64) -> JobCourse {
@@ -162,7 +163,7 @@ mod tests {
     #[test]
     fn a_job_that_runs_has_a_finished_wait_and_a_run_so_far() {
         let (queued, _) = queued_job(1, at(1));
-        let (running, _) = queued.start(lease_id(1), at(4));
+        let (running, _) = queued.start(lease_id(1), at(4), Slot::Capacity);
         assert_eq!(
             course_of(running.job(), 10),
             JobCourse {
@@ -176,7 +177,7 @@ mod tests {
     #[test]
     fn a_job_that_finished_has_both_lengths_and_its_end() {
         let (queued, _) = queued_job(1, at(1));
-        let (running, _) = queued.start(lease_id(1), at(4));
+        let (running, _) = queued.start(lease_id(1), at(4), Slot::Capacity);
         let end = JobEnd::Ran(RunOutcome::Completed(ChildExit::Exited(0)));
         let (finished, _) = running.finish(at(9), end.clone());
         assert_eq!(
@@ -220,7 +221,7 @@ mod tests {
     #[test]
     fn a_job_whose_slot_was_taken_away_ran_until_then() {
         let (queued, _) = queued_job(1, at(2));
-        let (running, _) = queued.start(lease_id(1), at(3));
+        let (running, _) = queued.start(lease_id(1), at(3), Slot::Capacity);
         let (expired, _) = running.expire(at(9), LeaseExpiry::OwnerGone);
         assert_eq!(
             course_of(&expired, 1_000),

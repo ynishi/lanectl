@@ -312,6 +312,7 @@ mod tests {
         Event::LeaseGranted {
             job: job_id(job),
             at: at(secs),
+            slot: crate::domain::lane::Slot::Capacity,
         }
     }
 

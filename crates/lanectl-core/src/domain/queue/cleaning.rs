@@ -491,7 +491,11 @@ mod tests {
         work_in(&mut queue, 1, "/w/a/b");
         work_in(&mut queue, 2, "/w/other");
         work_in(&mut queue, 3, "/w/other");
-        let placements: Vec<_> = queue.waiting().into_iter().map(|(_, p)| p).collect();
+        let placements: Vec<_> = queue
+            .waiting(at(5))
+            .into_iter()
+            .map(|(_, p)| p)
+            .collect();
         assert_eq!(
             placements,
             vec![
@@ -799,7 +803,11 @@ mod tests {
             work_in(&mut queue, n, workspace);
         }
         work_in(&mut queue, 9, "/w/free");
-        let placements: Vec<_> = queue.waiting().into_iter().map(|(_, p)| p).collect();
+        let placements: Vec<_> = queue
+            .waiting(at(5))
+            .into_iter()
+            .map(|(_, p)| p)
+            .collect();
         let waits = Placement::Waiting {
             ahead: 0,
             reason: WaitReason::WorkspaceBeingCleaned,
@@ -811,7 +819,11 @@ mod tests {
         );
         assert_eq!(queue.release_held(&holds[0]), Some(holds[0].clone()));
         assert!(queue.cleanings().is_empty());
-        let placements: Vec<_> = queue.waiting().into_iter().map(|(_, p)| p).collect();
+        let placements: Vec<_> = queue
+            .waiting(at(5))
+            .into_iter()
+            .map(|(_, p)| p)
+            .collect();
         assert!(
             placements
                 .iter()

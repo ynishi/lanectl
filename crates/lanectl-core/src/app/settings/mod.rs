@@ -42,6 +42,11 @@
 //! - Every lane is a local lane. A lane of another kind is refused, because
 //!   nothing here can run work off the machine.
 //! - Every length of time is greater than zero and every capacity is at least 1.
+//! - A burst (`lanes.<name>.burst.<class>`) is written only for a class that
+//!   has a capacity on that lane, and is at least that capacity; it is checked
+//!   after the layers are merged, like every other value. No burst is written
+//!   by default, so a lane gives no slot above its capacity unless a layer
+//!   asks for it.
 //! - `guard.confirm_after` is at least twice `timing.guard_tick`, so a build
 //!   is read as a stray at two rounds, at least, before it is flagged, and a
 //!   workspace first used between two rounds cannot be flagged by one. A

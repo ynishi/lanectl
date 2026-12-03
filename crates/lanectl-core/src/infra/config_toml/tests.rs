@@ -83,16 +83,19 @@ fn expected_full() -> PartialSettings {
             guard_tick: None,
             probe_timeout: None,
             wait_notice_every: None,
+            burst_settle: None,
         },
         ..PartialSettings::default()
     };
     let local = PartialLane {
         kind: Some(LaneKind::Local),
         capacities: [(class("build"), 2), (class("test"), 4)].into(),
+        bursts: [].into(),
     };
     let remote = PartialLane {
         kind: Some(LaneKind::Ssh),
         capacities: [].into(),
+        bursts: [].into(),
     };
     layer.lanes = [
         (LaneName::new("local").unwrap(), local),
@@ -189,6 +192,32 @@ async fn out_of_range_values_are_left_for_the_layering_to_refuse() {
     let local = LaneName::new("local").unwrap();
     let build = ResourceClass::new("build").unwrap();
     assert_eq!(layers.file.lanes[&local].capacities[&build], 0);
+}
+
+#[tokio::test]
+async fn a_burst_is_read_next_to_the_capacity_and_burst_settle_under_timing() {
+    let (_dir, layers) = read_text(
+        "[timing]\nburst_settle = 90\n\
+         [lanes.local]\ncapacity = { build = 2 }\nburst = { build = 3 }",
+    )
+    .await;
+    let layers = layers.unwrap();
+    assert_eq!(layers.file.timing.burst_settle, Some(Span::from_secs(90)));
+    let local = LaneName::new("local").unwrap();
+    let build = ResourceClass::new("build").unwrap();
+    assert_eq!(layers.file.lanes[&local].capacities[&build], 2);
+    assert_eq!(layers.file.lanes[&local].bursts[&build], 3);
+
+    // A burst below its capacity is still read; the layering refuses it.
+    let (_dir, below) = read_text("[lanes.local]\ncapacity = { build = 2 }\nburst = { build = 1 }").await;
+    assert_eq!(below.unwrap().file.lanes[&local].bursts[&build], 1);
+    let (_dir, negative) = read_text("[lanes.local]\nburst = { build = -1 }").await;
+    assert!(negative.is_err(), "{negative:?}");
+
+    let env = env_of(&[("LANECTL_TIMING_BURST_SETTLE", "120")]);
+    let dir = tempfile::tempdir().unwrap();
+    let layers = read_layers(&env, &no_file(&dir)).await.unwrap();
+    assert_eq!(layers.env.timing.burst_settle, Some(Span::from_secs(120)));
 }
 
 #[tokio::test]

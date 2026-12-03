@@ -32,7 +32,7 @@ use crate::domain::cleanup::{ArtifactRule, CleanMeans, OutputClock};
 use crate::domain::guard::{GuardMode, ProcessPattern, StopScope, check_value_flags};
 use crate::domain::ids::{EnvName, LaneName, RecipeName, ResourceClass};
 use crate::domain::job::Priority;
-use crate::domain::lane::{Capacity, Lane, LaneKind};
+use crate::domain::lane::{Capacity, InvalidBurst, Lane, LaneKind};
 use crate::domain::recipe::{Recipe, Recipes};
 use crate::domain::time::Span;
 
@@ -107,7 +107,8 @@ impl Settings {
     /// # Errors
     ///
     /// [`SettingsError::Invalid`] for a value that is out of range (a zero
-    /// length of time, a capacity of zero, a `timing.waiter_stale_after` or
+    /// length of time, a capacity of zero, a burst below the capacity of its
+    /// class or for a class with no capacity, a `timing.waiter_stale_after` or
     /// `timing.heartbeat_within` not longer than the interval it is checked
     /// at) or missing (a lane without a kind, a
     /// new recipe without a class); [`SettingsError::UnsupportedLaneKind`] for a
@@ -364,7 +365,73 @@ fn merge_lane(
     }
     add(entries, key, ConfigValue::Kind(kind_value), kind.layer);
     let capacities = merge_capacities(stack, entries, name, builtin)?;
-    Ok(Lane::new(name.clone(), kind_value, capacities, true))
+    let bursts = merge_bursts(stack, entries, name, &capacities)?;
+    Lane::new(name.clone(), kind_value, capacities, true)
+        .with_bursts(bursts)
+        .map_err(|error| burst_refused(name, &error))
+}
+
+/// The error of a burst the lane refused, at the key of that burst. The
+/// checks are made in [`merge_bursts`] first with the same words, so this is
+/// reached only if the two ever disagree.
+fn burst_refused(name: &LaneName, error: &InvalidBurst) -> SettingsError {
+    let class = match error {
+        InvalidBurst::NoCapacity { class } | InvalidBurst::BelowCapacity { class, .. } => class,
+    };
+    invalid(key::lane_burst(name, class), error.to_string())
+}
+
+/// The bursts of lane `name`, each checked against the capacity of its class
+/// in `capacities`: a burst is written only for a class with a capacity, and
+/// it is at least that capacity. A burst equal to the capacity is allowed and
+/// gives no slot above it.
+fn merge_bursts(
+    stack: &Stack<'_>,
+    entries: &mut Vec<SettingEntry>,
+    name: &LaneName,
+    capacities: &[(ResourceClass, Capacity)],
+) -> Result<Vec<(ResourceClass, Capacity)>, SettingsError> {
+    let classes: BTreeSet<ResourceClass> = stack
+        .partials()
+        .filter_map(|partial| partial.lanes.get(name))
+        .flat_map(|lane| lane.bursts.keys().cloned())
+        .collect();
+    let mut bursts = Vec::new();
+    for class in classes {
+        let picked = stack.pick_opt(None, |p| {
+            p.lanes
+                .get(name)
+                .and_then(|lane| lane.bursts.get(&class))
+                .copied()
+        });
+        let Some(slots) = picked.value else { continue };
+        let key = key::lane_burst(name, &class);
+        let capacity_key = key::lane_capacity(name, &class);
+        let Some(capacity) = capacities
+            .iter()
+            .find(|(written, _)| *written == class)
+            .map(|(_, capacity)| *capacity)
+        else {
+            return Err(invalid(
+                key,
+                format!("a burst needs a capacity of the same class ({capacity_key})"),
+            ));
+        };
+        if slots < capacity.get() {
+            return Err(invalid(
+                key,
+                format!(
+                    "a burst must be at least the capacity ({capacity_key} = {})",
+                    capacity.get()
+                ),
+            ));
+        }
+        let burst = Capacity::new(slots)
+            .map_err(|_| invalid(key.clone(), "a burst must be at least 1"))?;
+        add(entries, key, ConfigValue::Capacity(burst), picked.layer);
+        bursts.push((class, burst));
+    }
+    Ok(bursts)
 }
 
 fn merge_capacities(

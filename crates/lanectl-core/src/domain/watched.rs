@@ -155,6 +155,7 @@ impl WatchSet {
 mod tests {
     use super::*;
     use crate::domain::job::{CancelReason, JobEnd, RunOutcome};
+    use crate::domain::lane::Slot;
     use crate::domain::testkit::{
         at, dropped_job, job_id, lease_id, owner_query, queued_job, waiting_job,
     };
@@ -162,7 +163,7 @@ mod tests {
     fn running(n: u8, queued: i64) -> Job {
         let (queued, _) = queued_job(n, at(queued));
         queued
-            .start(lease_id(n), at(queued_after(n)))
+            .start(lease_id(n), at(queued_after(n)), Slot::Capacity)
             .0
             .job()
             .clone()
@@ -174,7 +175,7 @@ mod tests {
 
     fn finished(n: u8, queued: i64) -> Job {
         let (queued, _) = queued_job(n, at(queued));
-        let (running, _) = queued.start(lease_id(n), at(queued_after(n)));
+        let (running, _) = queued.start(lease_id(n), at(queued_after(n)), Slot::Capacity);
         let end = JobEnd::Ran(RunOutcome::Completed(
             crate::domain::job::ChildExit::Exited(1),
         ));

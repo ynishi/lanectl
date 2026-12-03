@@ -321,7 +321,11 @@ mod tests {
         assert_eq!(queued.job().last_activity(), at(100));
         queued.seen(at(125));
         assert_eq!(queued.job().last_activity(), at(125));
-        let (running, _) = queued.start(crate::domain::testkit::lease_id(1), at(130));
+        let (running, _) = queued.start(
+            crate::domain::testkit::lease_id(1),
+            at(130),
+            crate::domain::lane::Slot::Capacity,
+        );
         assert_eq!(running.job().last_activity(), at(130));
         let (cancelled, _) = queued_job(2, at(10)).0.cancel(at(40), CancelReason::NoWait);
         assert_eq!(cancelled.last_activity(), at(40));
@@ -332,7 +336,11 @@ mod tests {
     #[test]
     fn a_job_that_is_not_waiting_has_no_waiter_to_drop() {
         let (job, _) = queued_job(1, at(0));
-        let (running, _) = job.start(crate::domain::testkit::lease_id(1), at(5));
+        let (running, _) = job.start(
+            crate::domain::testkit::lease_id(1),
+            at(5),
+            crate::domain::lane::Slot::Capacity,
+        );
         assert_eq!(
             running
                 .job()

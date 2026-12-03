@@ -41,6 +41,7 @@ fn two_more_lanes() -> lanectl_core::app::SourcedSettings {
                 PartialLane {
                     kind: Some(LaneKind::Local),
                     capacities: BTreeMap::from([(ResourceClass::new("build").unwrap(), 1)]),
+                    bursts: BTreeMap::new(),
                 },
             );
         }

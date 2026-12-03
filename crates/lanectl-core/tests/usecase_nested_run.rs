@@ -53,6 +53,7 @@ fn two_classes() -> Harness {
                     (ResourceClass::new("test").unwrap(), 1),
                 ]
                 .into(),
+                bursts: [].into(),
             },
         );
     }))

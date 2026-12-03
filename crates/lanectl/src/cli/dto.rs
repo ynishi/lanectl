@@ -239,6 +239,9 @@ enum WaitReasonDto {
     NoCapableLane,
     LaneOff,
     WorkspaceBeingCleaned,
+    ResourcesShort,
+    ResourcesUnknown,
+    BurstSettling { until_micros: i64 },
 }
 
 impl From<&WaitReason> for WaitReasonDto {
@@ -251,6 +254,11 @@ impl From<&WaitReason> for WaitReasonDto {
             WaitReason::NoCapableLane => Self::NoCapableLane,
             WaitReason::LaneOff => Self::LaneOff,
             WaitReason::WorkspaceBeingCleaned => Self::WorkspaceBeingCleaned,
+            WaitReason::ResourcesShort => Self::ResourcesShort,
+            WaitReason::ResourcesUnknown => Self::ResourcesUnknown,
+            WaitReason::BurstSettling { until } => Self::BurstSettling {
+                until_micros: until.as_micros(),
+            },
         }
     }
 }
@@ -263,6 +271,23 @@ mod tests {
     pub(super) fn json_of(outcome: CliOutcome) -> serde_json::Value {
         let text = to_json(&outcome).unwrap().unwrap();
         serde_json::from_str(&text).unwrap()
+    }
+
+    #[test]
+    fn a_wait_for_memory_or_swap_is_written_by_its_kind() {
+        let short = serde_json::to_value(WaitReasonDto::from(&WaitReason::ResourcesShort)).unwrap();
+        assert_eq!(short, serde_json::json!({ "kind": "resources_short" }));
+        let unknown =
+            serde_json::to_value(WaitReasonDto::from(&WaitReason::ResourcesUnknown)).unwrap();
+        assert_eq!(unknown, serde_json::json!({ "kind": "resources_unknown" }));
+        let settling = serde_json::to_value(WaitReasonDto::from(&WaitReason::BurstSettling {
+            until: lanectl::domain::time::Timestamp::from_micros(1_700_000_060_000_000),
+        }))
+        .unwrap();
+        assert_eq!(
+            settling,
+            serde_json::json!({ "kind": "burst_settling", "until_micros": 1_700_000_060_000_000_i64 })
+        );
     }
 
     #[test]

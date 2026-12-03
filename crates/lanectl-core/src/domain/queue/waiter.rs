@@ -18,8 +18,10 @@
 //! # Invariants
 //!
 //! - [`Waiter::try_grant`] is the only way to take a slot. It asks
-//!   [`Queue::place`] and grants only when the answer is `Open`, so no grant
-//!   bypasses the capacity rule.
+//!   [`Queue::place`] and grants only when the answer is `Open` or `Burst`,
+//!   so no grant bypasses the capacity rule or the burst gate. The
+//!   `LeaseGranted` event says which of the two it was
+//!   ([`Slot`](crate::domain::lane::Slot)).
 //! - Every way out of the line returns the job's new state and its event
 //!   together.
 //! - A wait that another process dropped stays reported as `Dropped`; it is
@@ -29,6 +31,7 @@ use super::{Held, Placement, Queue, WaitReason};
 use crate::domain::event::Event;
 use crate::domain::ids::{JobId, LeaseId};
 use crate::domain::job::{CancelReason, Job, JobSpec, QueuedJob, WaiterExpiry};
+use crate::domain::lane::Slot;
 use crate::domain::lease::{ActiveLease, LeaseTerms};
 use crate::domain::owner::Owner;
 use crate::domain::time::Timestamp;
@@ -150,9 +153,9 @@ impl<'q> Waiter<'q> {
     /// Takes a slot if one is free for this job, else says why not.
     ///
     /// The slot is the one the queue's placement rule names (see
-    /// [`Queue::waiting`], which shows the same answer). On a grant the job leaves
-    /// the line, becomes running, and gets a lease held by `holder` under
-    /// `terms`.
+    /// [`Queue::waiting`], which shows the same answer at the same `now`). On a
+    /// grant the job leaves the line, becomes running, and gets a lease held by
+    /// `holder` under `terms`.
     pub fn try_grant(
         self,
         lease_id: LeaseId,
@@ -160,26 +163,31 @@ impl<'q> Waiter<'q> {
         holder: Owner,
         terms: LeaseTerms,
     ) -> GrantDecision<'q> {
-        match self.queue.place(&self.entry) {
-            Placement::Open { lane } => {
-                let Self { queue, entry } = self;
-                let id = entry.id();
-                queue.waiting.retain(|queued| queued.id() != id);
-                let lease = ActiveLease::grant(lease_id, entry.job(), lane, holder, now, terms);
-                let (running, event) = entry.start(lease_id, now);
-                let job = running.job().clone();
-                queue.held.push(Held {
-                    lease: lease.clone(),
-                    job: running,
-                });
-                GrantDecision::Granted { job, lease, event }
+        let (lane, slot) = match self.queue.place(&self.entry, now) {
+            Placement::Open { lane } => (lane, Slot::Capacity),
+            Placement::Burst { lane } => (lane, Slot::Burst),
+            Placement::Waiting { ahead, reason } => {
+                return GrantDecision::Waiting {
+                    waiter: self,
+                    ahead,
+                    reason,
+                };
             }
-            Placement::Waiting { ahead, reason } => GrantDecision::Waiting {
-                waiter: self,
-                ahead,
-                reason,
-            },
+        };
+        let Self { queue, entry } = self;
+        let id = entry.id();
+        queue.waiting.retain(|queued| queued.id() != id);
+        if slot == Slot::Burst {
+            queue.burst = queue.burst.after_burst(now);
         }
+        let lease = ActiveLease::grant(lease_id, entry.job(), lane, holder, now, terms);
+        let (running, event) = entry.start(lease_id, now, slot);
+        let job = running.job().clone();
+        queue.held.push(Held {
+            lease: lease.clone(),
+            job: running,
+        });
+        GrantDecision::Granted { job, lease, event }
     }
 
     /// Gives up the wait: the job leaves the line, cancelled for `reason`.
@@ -226,7 +234,11 @@ mod tests {
     fn a_job_that_is_enqueued_shows_in_the_waiting_list() {
         let mut queue = queue_of(&[("local", &[("build", 1)])]);
         enqueue_job(&mut queue, 1, Priority::default(), "build", at(1));
-        let listed: Vec<_> = queue.waiting().into_iter().map(|(j, _)| j.id()).collect();
+        let listed: Vec<_> = queue
+            .waiting(at(2))
+            .into_iter()
+            .map(|(j, _)| j.id())
+            .collect();
         assert_eq!(listed, vec![job_id(1)]);
     }
 
@@ -259,12 +271,56 @@ mod tests {
             event,
             Event::LeaseGranted {
                 job: job_id(1),
-                at: at(4)
+                at: at(4),
+                slot: Slot::Capacity
             }
         );
         // The job left the line and the lease holds the slot.
-        assert!(queue.waiting().is_empty());
+        assert!(queue.waiting(at(4)).is_empty());
         assert_eq!(queue.active_leases().count(), 1);
+    }
+
+    #[test]
+    fn try_grant_through_an_open_burst_gate_marks_the_grant_as_a_burst() {
+        use crate::domain::lane::Capacity;
+        use crate::domain::queue::{BurstGate, Headroom};
+        let local = crate::domain::testkit::lane("local", &[("build", 1)], true)
+            .with_bursts([(class("build"), Capacity::new(3).unwrap())])
+            .unwrap();
+        let gate = BurstGate::new(Headroom::Open, None, crate::domain::testkit::secs(60));
+        let mut queue = crate::domain::testkit::queue_with(vec![local]).with_burst(gate);
+        enqueue_job(&mut queue, 1, Priority::default(), "build", at(1));
+        crate::domain::testkit::grant_next(&mut queue, 1, at(2));
+        let queued = queue.enqueue(spec_with(Priority::default(), "build"), job_id(2), at(3));
+        let decision = queued
+            .waiter
+            .try_grant(lease_id(2), at(4), owner_named("o"), terms(60));
+        let GrantDecision::Granted { lease, event, .. } = decision else {
+            panic!("expected a burst grant, got {decision:?}");
+        };
+        assert_eq!(lease.lane().as_str(), "local");
+        assert_eq!(
+            event,
+            Event::LeaseGranted {
+                job: job_id(2),
+                at: at(4),
+                slot: Slot::Burst
+            }
+        );
+        assert_eq!(queue.active_leases().count(), 2);
+        // The same queue gives no second slot above the capacity before
+        // `burst_settle` has passed, though the ceiling has room for one.
+        enqueue_job(&mut queue, 3, Priority::default(), "build", at(5));
+        let placed: Vec<_> = queue.waiting(at(30)).into_iter().map(|(_, p)| p).collect();
+        assert_eq!(
+            placed,
+            vec![Placement::Waiting {
+                ahead: 0,
+                reason: WaitReason::BurstSettling { until: at(64) }
+            }]
+        );
+        let placed: Vec<_> = queue.waiting(at(64)).into_iter().map(|(_, p)| p).collect();
+        assert!(matches!(placed.as_slice(), [Placement::Burst { .. }]));
     }
 
     #[test]
@@ -289,7 +345,7 @@ mod tests {
         assert!(matches!(reason, WaitReason::NoFreeSlot { .. }));
         // Still one lease only; the capacity was not exceeded.
         assert_eq!(queue.active_leases().count(), 1);
-        assert_eq!(queue.waiting().len(), 1);
+        assert_eq!(queue.waiting(at(4)).len(), 1);
     }
 
     #[test]
@@ -306,7 +362,7 @@ mod tests {
                 .try_grant(lease_id(n), at(10), owner_named("o"), terms(60));
         }
         assert_eq!(queue.active_leases().count(), 2);
-        assert_eq!(queue.waiting().len(), 3);
+        assert_eq!(queue.waiting(at(10)).len(), 3);
     }
 
     #[test]
@@ -340,7 +396,7 @@ mod tests {
             }
         );
         // The line itself was updated, not only the handle.
-        let (listed, _) = queue.waiting().remove(0);
+        let (listed, _) = queue.waiting(at(20)).remove(0);
         assert_eq!(
             listed.state(),
             &JobState::Queued {
@@ -387,7 +443,7 @@ mod tests {
                 reason: CancelReason::NoWait
             }
         );
-        assert!(queue.waiting().is_empty());
+        assert!(queue.waiting(at(9)).is_empty());
         assert!(matches!(
             queue.keep_waiting(job_id(1), at(10)),
             WaiterLookup::NotFound

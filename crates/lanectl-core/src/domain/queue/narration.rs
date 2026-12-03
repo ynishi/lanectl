@@ -159,7 +159,10 @@ fn holders(reason: &WaitReason) -> BTreeSet<&OwnerName> {
         WaitReason::BehindOthers
         | WaitReason::NoCapableLane
         | WaitReason::LaneOff
-        | WaitReason::WorkspaceBeingCleaned => BTreeSet::new(),
+        | WaitReason::WorkspaceBeingCleaned
+        | WaitReason::ResourcesShort
+        | WaitReason::ResourcesUnknown
+        | WaitReason::BurstSettling { .. } => BTreeSet::new(),
     }
 }
 

@@ -201,11 +201,13 @@ The settings file:
 
       [lanes.local]
       capacity = {{ build = 2 }}            # two builds at a time
+      burst = {{ build = 3 }}               # optional: a third while memory and swap have room; at least the capacity
 
       [timing]
       wait_timeout = 600                  # seconds
       probe_timeout = 10                  # seconds the daemon waits for one read of disk, memory or swap
       wait_notice_every = 60              # seconds between \"still waiting\" lines of a wait that has nothing new to say
+      burst_settle = 60                   # seconds after a slot above the capacity before the next one
 
       [recipes.cargo]                     # applies where Cargo.toml is found
       env = {{ CARGO_BUILD_JOBS = \"4\" }}    # added to the command `run` starts

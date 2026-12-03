@@ -218,7 +218,8 @@ fn timing_reader(key: TimingKey) -> Option<Reader> {
         | TimingKey::DaemonTick
         | TimingKey::GuardTick
         | TimingKey::ProbeTimeout
-        | TimingKey::WaitNoticeEvery => {
+        | TimingKey::WaitNoticeEvery
+        | TimingKey::BurstSettle => {
             seconds(key.key(), move |layer| key.slot(&mut layer.timing))
         }
     }

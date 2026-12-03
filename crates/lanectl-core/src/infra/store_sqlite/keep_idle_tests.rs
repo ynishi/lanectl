@@ -177,7 +177,10 @@ async fn a_store_made_by_the_fifteenth_migration_opens_with_its_keeps_intact_and
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 16);
+    assert!(
+        version >= 16,
+        "the sixteenth migration was not applied: {version}"
+    );
     // The check came with the table that was made again, and so did the
     // pair of path and owner.
     let both = conn.execute(

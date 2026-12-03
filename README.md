@@ -53,6 +53,16 @@ cannot tell an end-to-end test from another test, so `--class` (on `run` or
 list is refused at once with exit 3. `lanectl config show --origin` shows
 `lanes.local.capacity.e2e` once the file has it.
 
+A class can also have a burst, next to its capacity: `burst = { build = 3 }`
+under `[lanes.local]`. When every slot within the capacity is held, one more
+job may start, up to the burst, but only while the daemon's health check finds
+memory and swap normal, readable and read recently (both need a rule under
+`[health]`), and only one such job each `timing.burst_settle` (60 s by
+default). When memory or swap is short or not known, or the last such job
+started less than `timing.burst_settle` ago, jobs wait at the capacity and
+`status` says which of these it is. A running job is never stopped for this. A burst below
+the capacity, or for a class with no capacity, is refused.
+
 `lanectl wait` is for the end of a job that another session runs: it follows a
 job, the job of a lease, or the jobs of an owner (`--job ID`, `--lease ID`,
 `--owner NAME`), takes no slot, and exits 0 when they have ended, whatever

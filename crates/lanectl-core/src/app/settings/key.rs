@@ -11,7 +11,8 @@
 //!        │                                       │
 //!        │                                       └─> the LANECTL_* variable (derived by the environment reader)
 //!        └─ of / slot ──> the field of PartialTiming and Timing it names
-//!   lane / recipe ... ──format──> "lanes.<name>.capacity.<class>", "recipes.<name>.env.<VAR>"
+//!   lane / recipe ... ──format──> "lanes.<name>.capacity.<class>", "lanes.<name>.burst.<class>",
+//!                                 "recipes.<name>.env.<VAR>"
 //!   health_rule(gauge, level, field) ──> "health.disk.below", "health.disk.critical.below", "health.disks.data.path",
 //!                                         "health.swap.recover_below", "health.memory.on_alert"
 //! ```
@@ -58,6 +59,8 @@ named! {
         ProbeTimeout => "timing.probe_timeout",
         /// See [`Timing::wait_notice_every`].
         WaitNoticeEvery => "timing.wait_notice_every",
+        /// See [`Timing::burst_settle`].
+        BurstSettle => "timing.burst_settle",
     }
 }
 
@@ -81,6 +84,7 @@ impl TimingKey {
             Self::GuardTick => timing.guard_tick,
             Self::ProbeTimeout => timing.probe_timeout,
             Self::WaitNoticeEvery => timing.wait_notice_every,
+            Self::BurstSettle => timing.burst_settle,
         }
     }
 
@@ -98,6 +102,7 @@ impl TimingKey {
             Self::GuardTick => &mut timing.guard_tick,
             Self::ProbeTimeout => &mut timing.probe_timeout,
             Self::WaitNoticeEvery => &mut timing.wait_notice_every,
+            Self::BurstSettle => &mut timing.burst_settle,
         }
     }
 
@@ -115,6 +120,7 @@ impl TimingKey {
             Self::GuardTick => timing.guard_tick,
             Self::ProbeTimeout => timing.probe_timeout,
             Self::WaitNoticeEvery => timing.wait_notice_every,
+            Self::BurstSettle => timing.burst_settle,
         }
     }
 
@@ -132,6 +138,7 @@ impl TimingKey {
             Self::GuardTick => &mut timing.guard_tick,
             Self::ProbeTimeout => &mut timing.probe_timeout,
             Self::WaitNoticeEvery => &mut timing.wait_notice_every,
+            Self::BurstSettle => &mut timing.burst_settle,
         }
     }
 }
@@ -712,6 +719,12 @@ pub fn lane_capacity(name: impl Display, class: impl Display) -> String {
     format!("{}.capacity.{class}", lane(name))
 }
 
+/// The key of a lane's burst for one class: how many slots it may hold at
+/// most while memory and swap have room, a sibling of its capacity.
+pub fn lane_burst(name: impl Display, class: impl Display) -> String {
+    format!("{}.burst.{class}", lane(name))
+}
+
 /// The key of a recipe's table.
 pub fn recipe(name: impl Display) -> String {
     format!("recipes.{name}")
@@ -954,8 +967,14 @@ mod tests {
 
     #[test]
     fn the_names_of_a_family_are_its_keys() {
-        assert_eq!(TimingKey::ALL.len(), 11);
+        assert_eq!(TimingKey::ALL.len(), 12);
         assert_eq!(TimingKey::PollInterval.key(), "timing.poll_interval");
+        assert_eq!(TimingKey::BurstSettle.key(), "timing.burst_settle");
+        assert_eq!(lane_burst("local", "build"), "lanes.local.burst.build");
+        assert_eq!(
+            lane_capacity("local", "build"),
+            "lanes.local.capacity.build"
+        );
         assert_eq!(GuardKey::StopScope.name(), "guard.stop_scope");
         assert_eq!(
             CleanupKey::from_name("cleanup.keep"),

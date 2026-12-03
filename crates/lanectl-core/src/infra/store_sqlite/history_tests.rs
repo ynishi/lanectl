@@ -308,6 +308,7 @@ fn granted(job: u128, secs: i64) -> Event {
     Event::LeaseGranted {
         job: job_id(job),
         at: at(secs),
+        slot: crate::domain::lane::Slot::Capacity,
     }
 }
 

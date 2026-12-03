@@ -11,10 +11,24 @@
 //!                                                      └─ some:
 //!                                                           ahead = earlier waiting jobs of this
 //!                                                                   class that share one of the lanes
-//!                                                           free  = sum of Lane::room over them
-//!                                                           free == 0      ─> NoFreeSlot { holders }
+//!                                                           free  = sum of Room::base over them
+//!                                                           above = the first of them, in name order,
+//!                                                                   with Room::burst > 0
 //!                                                           free > ahead   ─> Open { lane }
-//!                                                           otherwise      ─> BehindOthers
+//!                                                           no above:
+//!                                                             free == 0    ─> NoFreeSlot { holders }
+//!                                                             otherwise    ─> BehindOthers
+//!                                                           above, and the burst gate at `now`:
+//!                                                             open, free == 0, ahead == 0 ─> Burst { lane: above }
+//!                                                             open otherwise              ─> BehindOthers
+//!                                                             shut, free > 0              ─> BehindOthers
+//!                                                             shut, free == 0             ─> the reason the gate gives
+//!
+//!   the burst gate at `now`:  Headroom::Short                                  ─> shut: ResourcesShort
+//!                             Headroom::Unknown                                ─> shut: ResourcesUnknown
+//!                             Headroom::Open, now < last burst + burst_settle  ─> shut: BurstSettling { until }
+//!                                               (until = last burst + burst_settle)
+//!                             Headroom::Open otherwise                         ─> open
 //! ```
 //!
 //! # Invariants
@@ -32,12 +46,33 @@
 //!   name order, free slots counted from the first, skipping one slot for each
 //!   job ahead. The job takes the next free slot, so two jobs never get the
 //!   same slot.
-//! - Room is counted only through [`Lane::room`](crate::domain::lane::Lane::room).
+//! - A slot above a capacity (`Burst`) is given only when every slot within
+//!   the capacities is held, only to the next job in line (none ahead),
+//!   and only while the burst gate is open: the machine has headroom
+//!   ([`Headroom::Open`]) and the last such slot was given at least
+//!   `burst_settle` before `now`. So at most one is given per `burst_settle`,
+//!   and the jobs in line keep their order: a job never takes a slot above a
+//!   capacity while one ahead of it waits for one. A lane without a burst has
+//!   no room above its capacity, so with no burst written the placements are
+//!   the ones a queue without the gate gives.
+//! - While the gate is shut and no slot within a capacity is free, the job
+//!   waits for the gate (`ResourcesShort`, `ResourcesUnknown`,
+//!   `BurstSettling`) instead of for a slot: a slot above a capacity is there,
+//!   and the gate decides when it opens. The reason says what keeps the gate
+//!   shut: memory or swap short beats not known, and only a machine with
+//!   headroom waits for `burst_settle`, so `BurstSettling` is said only when
+//!   memory and swap are known to have room.
+//! - Nothing here stops what runs: a shut gate only keeps a new job from a
+//!   slot above a capacity.
+//! - Room is counted only through
+//!   [`Lane::rooms`](crate::domain::lane::Lane::rooms).
 
 use super::Queue;
+use super::burst::Headroom;
 use crate::domain::ids::{LaneName, OwnerName};
 use crate::domain::job::{Job, QueuedJob};
 use crate::domain::lane::Lane;
+use crate::domain::time::Timestamp;
 
 /// Why a waiting job has no slot yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,13 +91,36 @@ pub enum WaitReason {
     /// The workspace is held for a cleaning that removes its output; the job
     /// waits until the hold ends.
     WorkspaceBeingCleaned,
+    /// Every slot within the capacities is held; a lane has room above its
+    /// capacity, but memory or swap is short.
+    ResourcesShort,
+    /// Every slot within the capacities is held; a lane has room above its
+    /// capacity, but it is not known that memory and swap have room: they are
+    /// not watched, cannot be read, or were not read recently.
+    ResourcesUnknown,
+    /// Every slot within the capacities is held; a lane has room above its
+    /// capacity and memory and swap have room, but the last slot above a
+    /// capacity was given less than `burst_settle` ago, so what it uses is not
+    /// measured yet.
+    BurstSettling {
+        /// When `burst_settle` has passed since the last slot above a
+        /// capacity: the first moment the job can take one, if memory and
+        /// swap still have room then.
+        until: Timestamp,
+    },
 }
 
 /// Where a waiting job stands with regard to a slot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Placement {
-    /// A slot is free for it now, on this lane.
+    /// A slot within the capacity is free for it now, on this lane.
     Open {
+        /// The lane whose slot it would take.
+        lane: LaneName,
+    },
+    /// A slot above the capacity, up to the burst ceiling, is free for it now,
+    /// on this lane: the burst gate is open.
+    Burst {
         /// The lane whose slot it would take.
         lane: LaneName,
     },
@@ -77,9 +135,9 @@ pub enum Placement {
 }
 
 impl Queue {
-    /// Decides whether `entry` can take a slot now. `entry` is a waiting job of
-    /// this queue.
-    pub(in crate::domain) fn place(&self, entry: &QueuedJob) -> Placement {
+    /// Decides whether `entry` can take a slot at `now`. `entry` is a waiting
+    /// job of this queue.
+    pub(in crate::domain) fn place(&self, entry: &QueuedJob, now: Timestamp) -> Placement {
         if self.is_being_cleaned(entry.job().workspace()) {
             return Placement::Waiting {
                 ahead: 0,
@@ -108,10 +166,10 @@ impl Queue {
             })
             .count();
 
-        let (mut skip, mut free, mut chosen) = (ahead, 0_usize, None);
+        let (mut skip, mut free, mut chosen, mut above) = (ahead, 0_usize, None, None);
         for lane in &candidates {
-            let room =
-                usize::try_from(lane.room(class, self.active_leases())).unwrap_or(usize::MAX);
+            let rooms = lane.rooms(class, self.active_leases());
+            let room = usize::try_from(rooms.base).unwrap_or(usize::MAX);
             free = free.saturating_add(room);
             if chosen.is_none() {
                 if skip < room {
@@ -120,29 +178,56 @@ impl Queue {
                     skip -= room;
                 }
             }
+            if above.is_none() && rooms.burst > 0 {
+                above = Some(lane.name().clone());
+            }
         }
-        match chosen {
-            Some(lane) => Placement::Open { lane },
-            None if free == 0 => Placement::Waiting {
-                ahead,
-                reason: WaitReason::NoFreeSlot {
-                    holders: self.holders_on(&candidates, entry),
-                },
+        if let Some(lane) = chosen {
+            return Placement::Open { lane };
+        }
+        // Every slot within the capacities is held or goes to a job ahead. A
+        // slot above a capacity goes only to the head of the line, and only
+        // when no slot within a capacity is left for anyone.
+        let reason = match (above, self.burst_shut(now)) {
+            (None, _) if free == 0 => WaitReason::NoFreeSlot {
+                holders: self.holders_on(&candidates, entry),
             },
-            None => Placement::Waiting {
-                ahead,
-                reason: WaitReason::BehindOthers,
-            },
+            (None, _) => WaitReason::BehindOthers,
+            (Some(lane), None) if free == 0 && ahead == 0 => return Placement::Burst { lane },
+            (Some(_), Some(shut)) if free == 0 => shut,
+            (Some(_), _) => WaitReason::BehindOthers,
+        };
+        Placement::Waiting { ahead, reason }
+    }
+
+    /// Why the burst gate does not let a slot above a capacity be given at
+    /// `now`, or `None` when it does.
+    fn burst_shut(&self, now: Timestamp) -> Option<WaitReason> {
+        match self.burst.headroom() {
+            Headroom::Short => Some(WaitReason::ResourcesShort),
+            Headroom::Unknown => Some(WaitReason::ResourcesUnknown),
+            Headroom::Open => {
+                let until = self
+                    .burst
+                    .last_burst()?
+                    .saturating_add(self.burst.settle());
+                (now < until).then_some(WaitReason::BurstSettling { until })
+            }
         }
     }
 
-    /// The waiting jobs in line order, each with where it stands. The status
-    /// listing is this value and nothing else.
-    pub fn waiting(&self) -> Vec<(&Job, Placement)> {
+    /// The waiting jobs in line order, each with where it stands at `now`.
+    /// The status listing is this value and nothing else.
+    pub fn waiting(&self, now: Timestamp) -> Vec<(&Job, Placement)> {
         self.waiting
             .iter()
-            .map(|entry| (entry.job(), self.place(entry)))
+            .map(|entry| (entry.job(), self.place(entry, now)))
             .collect()
+    }
+
+    /// How many jobs wait in the line, without placing them.
+    pub fn waiting_len(&self) -> usize {
+        self.waiting.len()
     }
 
     /// The lanes that run `class` and may be used, in name order.
@@ -179,13 +264,19 @@ impl Queue {
 mod tests {
     use super::*;
     use crate::domain::job::Priority;
+    use crate::domain::lane::Capacity;
+    use crate::domain::queue::BurstGate;
     use crate::domain::testkit::{
-        at, enqueue_job, grant_next, lane, lane_name, owner_named, queue_of, queue_with,
-        remote_lane,
+        at, class, enqueue_job, grant_next, lane, lane_name, owner_named, queue_of, queue_with,
+        remote_lane, secs,
     };
 
     fn placements(queue: &Queue) -> Vec<Placement> {
-        queue.waiting().into_iter().map(|(_, p)| p).collect()
+        placements_at(queue, at(100))
+    }
+
+    fn placements_at(queue: &Queue, now: Timestamp) -> Vec<Placement> {
+        queue.waiting(now).into_iter().map(|(_, p)| p).collect()
     }
 
     fn open(lane: &str) -> Placement {
@@ -201,7 +292,7 @@ mod tests {
         enqueue_job(&mut queue, 2, Priority::new(0), "build", at(2));
         enqueue_job(&mut queue, 3, Priority::new(5), "build", at(3));
         let order: Vec<_> = queue
-            .waiting()
+            .waiting(at(100))
             .into_iter()
             .map(|(job, _)| job.id())
             .collect();
@@ -441,7 +532,7 @@ mod tests {
         let before = placements(&queue);
         let order = |queue: &Queue| -> Vec<_> {
             queue
-                .waiting()
+                .waiting(at(100))
                 .into_iter()
                 .map(|(job, _)| job.id())
                 .collect()
@@ -473,5 +564,159 @@ mod tests {
         let key = crate::domain::ids::WorkspaceKey::new("/w/a").unwrap();
         assert!(queue.release_cleaning(&key).is_some());
         assert_eq!(placements(&queue), vec![open("local")]);
+    }
+
+    /// A queue of the lane `local` with capacity 1 and burst 2 for `build`,
+    /// told `gate`, where job 1 already holds the one slot within the
+    /// capacity.
+    fn burst_queue(gate: BurstGate) -> Queue {
+        let local = lane("local", &[("build", 1)], true)
+            .with_bursts([(class("build"), Capacity::new(2).unwrap())])
+            .unwrap();
+        let mut queue = queue_with(vec![local]).with_burst(gate);
+        enqueue_job(&mut queue, 1, Priority::default(), "build", at(1));
+        grant_next(&mut queue, 1, at(2));
+        queue
+    }
+
+    fn open_gate() -> BurstGate {
+        BurstGate::new(Headroom::Open, None, secs(60))
+    }
+
+    fn burst(lane: &str) -> Placement {
+        Placement::Burst {
+            lane: lane_name(lane),
+        }
+    }
+
+    fn waits(ahead: usize, reason: WaitReason) -> Placement {
+        Placement::Waiting { ahead, reason }
+    }
+
+    #[test]
+    fn a_lane_without_a_burst_never_gives_a_slot_above_its_capacity() {
+        let mut queue = queue_of(&[("local", &[("build", 1)])]).with_burst(open_gate());
+        enqueue_job(&mut queue, 1, Priority::default(), "build", at(1));
+        grant_next(&mut queue, 1, at(2));
+        enqueue_job(&mut queue, 2, Priority::default(), "build", at(3));
+        let holders = vec![owner_named("agent").name().clone()];
+        assert_eq!(
+            placements(&queue),
+            vec![waits(0, WaitReason::NoFreeSlot { holders })]
+        );
+    }
+
+    #[test]
+    fn open_headroom_gives_the_head_a_slot_above_the_capacity() {
+        let mut queue = burst_queue(open_gate());
+        enqueue_job(&mut queue, 2, Priority::default(), "build", at(3));
+        assert_eq!(placements(&queue), vec![burst("local")]);
+    }
+
+    #[test]
+    fn a_slot_within_the_capacity_comes_before_one_above_it() {
+        let local = lane("local", &[("build", 1)], true)
+            .with_bursts([(class("build"), Capacity::new(2).unwrap())])
+            .unwrap();
+        let mut queue = queue_with(vec![local]).with_burst(open_gate());
+        enqueue_job(&mut queue, 1, Priority::default(), "build", at(1));
+        enqueue_job(&mut queue, 2, Priority::default(), "build", at(2));
+        // Job 1 is offered the slot within the capacity; job 2 is behind it
+        // and does not take the slot above while that one is still free.
+        assert_eq!(
+            placements(&queue),
+            vec![open("local"), waits(1, WaitReason::BehindOthers)]
+        );
+    }
+
+    #[test]
+    fn short_or_unknown_headroom_keeps_the_lane_at_its_capacity() {
+        for (headroom, reason) in [
+            (Headroom::Short, WaitReason::ResourcesShort),
+            (Headroom::Unknown, WaitReason::ResourcesUnknown),
+        ] {
+            let mut queue = burst_queue(BurstGate::new(headroom, None, secs(60)));
+            enqueue_job(&mut queue, 2, Priority::default(), "build", at(3));
+            assert_eq!(placements(&queue), vec![waits(0, reason)]);
+        }
+    }
+
+    #[test]
+    fn a_queue_told_nothing_keeps_the_lane_at_its_capacity() {
+        let mut queue = burst_queue(BurstGate::closed());
+        enqueue_job(&mut queue, 2, Priority::default(), "build", at(3));
+        assert_eq!(
+            placements(&queue),
+            vec![waits(0, WaitReason::ResourcesUnknown)]
+        );
+    }
+
+    #[test]
+    fn a_wait_for_burst_settle_is_told_only_when_memory_and_swap_have_room() {
+        // A recent slot above the capacity does not hide that the machine is
+        // short, or that it is not known.
+        for (headroom, reason) in [
+            (Headroom::Short, WaitReason::ResourcesShort),
+            (Headroom::Unknown, WaitReason::ResourcesUnknown),
+        ] {
+            let mut queue = burst_queue(BurstGate::new(headroom, Some(at(90)), secs(60)));
+            enqueue_job(&mut queue, 2, Priority::default(), "build", at(3));
+            assert_eq!(placements_at(&queue, at(100)), vec![waits(0, reason)]);
+        }
+    }
+
+    #[test]
+    fn the_next_slot_above_the_capacity_waits_for_burst_settle_after_the_last() {
+        let gate = BurstGate::new(Headroom::Open, Some(at(90)), secs(60));
+        let mut queue = burst_queue(gate);
+        enqueue_job(&mut queue, 2, Priority::default(), "build", at(3));
+        let settling = waits(0, WaitReason::BurstSettling { until: at(150) });
+        assert_eq!(placements_at(&queue, at(100)), vec![settling.clone()]);
+        assert_eq!(placements_at(&queue, at(149)), vec![settling]);
+        // Exactly `burst_settle` after the last is enough.
+        assert_eq!(placements_at(&queue, at(150)), vec![burst("local")]);
+        assert_eq!(placements_at(&queue, at(200)), vec![burst("local")]);
+    }
+
+    #[test]
+    fn the_burst_ceiling_is_never_passed() {
+        let mut queue = burst_queue(open_gate());
+        enqueue_job(&mut queue, 2, Priority::default(), "build", at(3));
+        grant_next(&mut queue, 2, at(4));
+        enqueue_job(&mut queue, 3, Priority::default(), "build", at(5));
+        let holders = vec![
+            owner_named("agent").name().clone(),
+            owner_named("agent").name().clone(),
+        ];
+        assert_eq!(
+            placements(&queue),
+            vec![waits(0, WaitReason::NoFreeSlot { holders })]
+        );
+    }
+
+    #[test]
+    fn only_the_head_of_the_line_is_offered_a_slot_above_the_capacity() {
+        let mut queue = burst_queue(open_gate());
+        enqueue_job(&mut queue, 2, Priority::new(0), "build", at(3));
+        enqueue_job(&mut queue, 3, Priority::new(5), "build", at(4));
+        // Job 3 has the higher priority, so it is the head; job 2 waits behind.
+        assert_eq!(
+            placements(&queue),
+            vec![burst("local"), waits(1, WaitReason::BehindOthers)]
+        );
+    }
+
+    #[test]
+    fn a_shut_gate_names_the_resources_also_for_jobs_behind_the_head() {
+        let mut queue = burst_queue(BurstGate::new(Headroom::Short, None, secs(60)));
+        enqueue_job(&mut queue, 2, Priority::default(), "build", at(3));
+        enqueue_job(&mut queue, 3, Priority::default(), "build", at(4));
+        assert_eq!(
+            placements(&queue),
+            vec![
+                waits(0, WaitReason::ResourcesShort),
+                waits(1, WaitReason::ResourcesShort)
+            ]
+        );
     }
 }

@@ -24,6 +24,7 @@ use std::cmp::Reverse;
 
 use super::super::event::Event;
 use super::super::ids::{JobId, LeaseId};
+use super::super::lane::Slot;
 use super::super::lease::LeaseExpiry;
 use super::super::time::Timestamp;
 use super::{CancelReason, Job, JobEnd, JobSpec, JobState, Priority, WaiterExpiry};
@@ -130,8 +131,13 @@ impl QueuedJob {
         };
     }
 
-    /// Starts the job on `lease`.
-    pub(in crate::domain) fn start(self, lease: LeaseId, now: Timestamp) -> (RunningJob, Event) {
+    /// Starts the job on `lease`, which takes a slot of the kind `slot`.
+    pub(in crate::domain) fn start(
+        self,
+        lease: LeaseId,
+        now: Timestamp,
+        slot: Slot,
+    ) -> (RunningJob, Event) {
         let id = self.job.id;
         let mut job = self.job;
         job.state = JobState::Running {
@@ -145,7 +151,14 @@ impl QueuedJob {
             started_at: now,
             lease,
         };
-        (running, Event::LeaseGranted { job: id, at: now })
+        (
+            running,
+            Event::LeaseGranted {
+                job: id,
+                at: now,
+                slot,
+            },
+        )
     }
 
     /// The requester stopped waiting.
@@ -273,7 +286,7 @@ mod tests {
     #[test]
     fn starting_moves_to_running_with_the_lease_and_the_granted_event() {
         let (queued, _) = queued_job(1, at(10));
-        let (running, event) = queued.start(lease_id(9), at(25));
+        let (running, event) = queued.clone().start(lease_id(9), at(25), Slot::Capacity);
         assert_eq!(
             running.job().state(),
             &JobState::Running {
@@ -287,7 +300,19 @@ mod tests {
             event,
             Event::LeaseGranted {
                 job: job_id(1),
-                at: at(25)
+                at: at(25),
+                slot: Slot::Capacity
+            }
+        );
+        // A slot above the capacity is named in the event, and nowhere else.
+        let (burst, event) = queued.start(lease_id(9), at(25), Slot::Burst);
+        assert_eq!(burst.job().state(), running.job().state());
+        assert_eq!(
+            event,
+            Event::LeaseGranted {
+                job: job_id(1),
+                at: at(25),
+                slot: Slot::Burst
             }
         );
     }
@@ -295,7 +320,7 @@ mod tests {
     #[test]
     fn finishing_keeps_when_it_queued_and_started_and_records_how_it_ended() {
         let (queued, _) = queued_job(1, at(10));
-        let (running, _) = queued.start(lease_id(9), at(25));
+        let (running, _) = queued.start(lease_id(9), at(25), Slot::Capacity);
         let end = JobEnd::Ran(RunOutcome::NotStarted(SpawnFailure::NotFound));
         let (job, event) = running.finish(at(40), end.clone());
         assert_eq!(
@@ -320,7 +345,7 @@ mod tests {
     #[test]
     fn expiring_a_running_job_records_the_reason_and_the_expired_event() {
         let (queued, _) = queued_job(1, at(10));
-        let (running, _) = queued.start(lease_id(9), at(25));
+        let (running, _) = queued.start(lease_id(9), at(25), Slot::Capacity);
         let (job, event) = running.expire(at(90), LeaseExpiry::HeartbeatOverdue);
         assert_eq!(
             job.state(),
@@ -396,13 +421,15 @@ mod tests {
     #[test]
     fn a_stored_job_is_sorted_into_the_stage_its_state_names() {
         let (queued, _) = queued_job(1, at(10));
-        let (running, _) = queued_job(2, at(10)).0.start(lease_id(2), at(11));
+        let (running, _) = queued_job(2, at(10))
+            .0
+            .start(lease_id(2), at(11), Slot::Capacity);
         let (dropped, _) = queued_job(3, at(10))
             .0
             .drop_stale(at(12), WaiterExpiry::OwnerGone);
         let (finished, _) = queued_job(4, at(10))
             .0
-            .start(lease_id(4), at(11))
+            .start(lease_id(4), at(11), Slot::Capacity)
             .0
             .finish(at(13), JobEnd::Released { result: None });
 

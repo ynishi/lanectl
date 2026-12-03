@@ -204,6 +204,16 @@ pub trait StoreTx {
         limit: RecordLimit,
     ) -> Result<Vec<Event>, StoreError>;
 
+    /// When the last slot above a lane's capacity was granted: the latest
+    /// time of the `LeaseGranted` events whose slot is
+    /// [`Slot::Burst`](crate::domain::lane::Slot::Burst), or `None` when no
+    /// such slot was ever granted.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the read fails.
+    fn last_burst_grant(&self) -> Result<Option<Timestamp>, StoreError>;
+
     /// The events of the daemon that happened at or after `since`, each with
     /// its [`Seq`], the one appended last first, at most `limit` of them,
     /// among those `filter` admits. None when `filter` is on one job: the

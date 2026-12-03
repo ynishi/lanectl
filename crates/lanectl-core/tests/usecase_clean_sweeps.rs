@@ -292,6 +292,7 @@ async fn it_runs_when_nothing_builds_with_every_known_workspace_held_and_release
                     4,
                 )]
                 .into(),
+                bursts: [].into(),
             },
         );
     });

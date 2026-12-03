@@ -418,7 +418,7 @@ mod tests {
                 reason: WaiterExpiry::OwnerGone
             }]
         );
-        assert!(queue.waiting().is_empty());
+        assert!(queue.waiting(at(5)).is_empty());
         assert!(matches!(
             queue.keep_waiting(job_id(1), at(6)),
             WaiterLookup::Dropped(WaiterExpiry::OwnerGone)
@@ -487,7 +487,7 @@ mod tests {
         ]);
         // Before reaping, the tail is behind the head.
         assert!(matches!(
-            queue.waiting().get(1).map(|(_, p)| p),
+            queue.waiting(at(40)).get(1).map(|(_, p)| p),
             Some(Placement::Waiting { .. })
         ));
 
@@ -496,7 +496,7 @@ mod tests {
         assert_eq!(reaped.dropped.len(), 1);
         assert_eq!(reaped.dropped[0].0.id(), job_id(1));
         assert_eq!(reaped.dropped[0].1, WaiterExpiry::SeenStale);
-        let listing = queue.waiting();
+        let listing = queue.waiting(at(45));
         assert_eq!(listing.len(), 1);
         assert_eq!(listing[0].0.id(), job_id(2));
         assert_eq!(
@@ -514,7 +514,7 @@ mod tests {
         enqueue_job_as(&mut queue, 1, owner, Priority::default(), at(100));
         let reaped = queue.reap(at(130), &HashMap::new(), TIMING);
         assert!(reaped.dropped.is_empty());
-        assert_eq!(queue.waiting().len(), 1);
+        assert_eq!(queue.waiting_len(), 1);
         let reaped = queue.reap(at(131), &HashMap::new(), TIMING);
         assert_eq!(reaped.dropped.len(), 1);
         assert_eq!(reaped.dropped[0].1, WaiterExpiry::SeenStale);

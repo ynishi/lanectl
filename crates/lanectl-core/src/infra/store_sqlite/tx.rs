@@ -5,6 +5,7 @@
 //!   live_jobs / active_leases / job / lease ──SELECT──> row ──mapper──> domain value
 //!   jobs_since / last_job_of_owner ──SELECT ... ORDER BY ... LIMIT──> jobs (the ones that ended since a time; the last queued of an owner)
 //!   job_events_since / watch_events_since ──SELECT ... ORDER BY at DESC, seq DESC LIMIT──> events, watch_events ──mapper──> event
+//!   last_burst_grant ──SELECT MAX(at) ... the grants above a capacity (index events_burst_grants)──> events
 //!   put_job / put_lease ──mapper──> row ──INSERT OR REPLACE──>
 //!   append_event ──mapper──> row ──INSERT──> events
 //!   watch_event / watch_events_after / newest_watch_seq ──SELECT ... WHERE seq ...──> watch_events (with their `seq`)
@@ -305,6 +306,16 @@ impl StoreTx for SqliteTx<'_> {
                 event_row::read::event(&job_id, at, &kind, detail.as_deref()).map_err(corrupt)
             })
             .collect()
+    }
+
+    fn last_burst_grant(&self) -> Result<Option<Timestamp>, StoreError> {
+        // Literals, not parameters: SQLite uses the partial index
+        // `events_burst_grants` only when the query names its condition.
+        let last: Option<i64> = self
+            .conn
+            .query_row(event_row::LAST_BURST_GRANT, [], |row| row.get(0))
+            .map_err(query)?;
+        Ok(last.map(codes::timestamp))
     }
 
     fn watch_events_since(

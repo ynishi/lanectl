@@ -26,7 +26,7 @@ use lanectl_core::domain::history::{JobFilter, LogFilter, RecordLimit};
 use lanectl_core::domain::ids::{JobId, KeepId, LeaseId, OwnerName, OwnerQuery, WorkspaceKey};
 use lanectl_core::domain::inbox::{Letter, LetterId, Read, Used};
 use lanectl_core::domain::job::{Job, JobState};
-use lanectl_core::domain::lane::Lane;
+use lanectl_core::domain::lane::{Lane, Slot};
 use lanectl_core::domain::lease::Lease;
 use lanectl_core::domain::owner::{OwnerObservation, ProcessIdentity};
 use lanectl_core::domain::queue::{Cleaning, Queue, ReapTiming};
@@ -209,6 +209,22 @@ impl StoreTx for Tx {
             .take(limit.get())
             .map(|(_, event)| event.clone())
             .collect())
+    }
+
+    fn last_burst_grant(&self) -> Result<Option<Timestamp>, StoreError> {
+        Ok(self
+            .data
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                Event::LeaseGranted {
+                    at,
+                    slot: Slot::Burst,
+                    ..
+                } => Some(*at),
+                _ => None,
+            })
+            .max())
     }
 
     fn watch_events_since(
