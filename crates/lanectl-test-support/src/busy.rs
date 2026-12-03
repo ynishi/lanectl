@@ -7,11 +7,13 @@
 //! first test runs the script in that moment, Linux refuses with `ETXTBSY`
 //! (`ExecutableFileBusy`). The refusal ends as soon as the other child has
 //! made its `exec`, so the remedy is to try again for a short time (see
-//! rust-lang/rust issue 114554). macOS has no such refusal. Use [`output`] for
-//! a program a test wrote and runs itself, not for a program that is installed.
+//! rust-lang/rust issue 114554). macOS has no such refusal. Use [`output`] to
+//! run a program a test wrote (or copied) to its end, and [`spawn`] to start
+//! one and go on. The sandbox starts every lanectl through [`spawn`], since a
+//! test may hand it a copy of lanectl it has just written.
 
 use std::io;
-use std::process::{Command, Output};
+use std::process::{Child, Command, Output};
 use std::time::{Duration, Instant};
 
 /// How long a run is tried again while the file is busy.
@@ -26,6 +28,13 @@ const PAUSE: Duration = Duration::from_millis(10);
 /// over, is returned as it is.
 pub fn output(command: &mut Command) -> io::Result<Output> {
     retry_for(LIMIT, || command.output())
+}
+
+/// Starts `command` and returns the child, as [`Command::spawn`] does, but
+/// tries again for up to two seconds while the program file is busy. Any other
+/// error, and the busy error once the time is over, is returned as it is.
+pub fn spawn(command: &mut Command) -> io::Result<Child> {
+    retry_for(LIMIT, || command.spawn())
 }
 
 /// Calls `attempt` until it gives anything but `ExecutableFileBusy`, or until
@@ -66,6 +75,20 @@ mod tests {
         let out = output(Command::new("echo").arg("hello")).unwrap();
         assert!(out.status.success());
         assert_eq!(out.stdout, b"hello\n");
+    }
+
+    #[test]
+    fn a_program_that_is_started_can_be_waited_for() {
+        let mut child = spawn(Command::new("true").stdout(std::process::Stdio::null())).unwrap();
+        assert!(child.wait().unwrap().success());
+    }
+
+    #[test]
+    fn a_program_that_cannot_be_started_is_reported_at_once() {
+        let started = Instant::now();
+        let error = spawn(&mut Command::new("lanectl-test-no-such-program")).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert!(started.elapsed() < LIMIT, "{:?}", started.elapsed());
     }
 
     #[test]

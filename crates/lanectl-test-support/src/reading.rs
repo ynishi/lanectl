@@ -21,7 +21,7 @@ pub struct Reading {
 impl Reading {
     /// Starts lanectl with `args` in `sandbox`.
     pub fn start(sandbox: &Sandbox, args: &[&str]) -> Self {
-        let mut child = sandbox.command(args).spawn().unwrap();
+        let mut child = super::busy::spawn(&mut sandbox.command(args)).unwrap();
         let mut stderr = BufReader::new(child.stderr.take().unwrap());
         let (send, lines) = channel();
         std::thread::spawn(move || {
