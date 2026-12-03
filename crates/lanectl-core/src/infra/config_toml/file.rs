@@ -47,8 +47,8 @@ use crate::app::settings::{
 use crate::domain::cleanup::ArtifactRule;
 use crate::domain::guard::ProcessPattern;
 use crate::domain::health::{
-    Amount, Bytes, Cadence, Conditioned, DiskName, DiskReaction, DiskSlot, DoKind, DoPlace, GaugeId,
-    GroupName, Level, Limit, NotHere, ReactionTerms, ScheduledReaction, When, alert_here,
+    Amount, Bytes, Cadence, Conditioned, DiskName, DiskReaction, DiskSlot, DoKind, DoPlace,
+    GaugeId, GroupName, Level, Limit, NotHere, ReactionTerms, ScheduledReaction, When, alert_here,
 };
 use crate::domain::ids::{EnvName, LaneName, RecipeName, ResourceClass, SweepName};
 use crate::domain::job::{CommandLine, Priority};

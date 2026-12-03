@@ -899,7 +899,10 @@ mod tests {
         let mut rounds = ScheduleRounds::new();
         rounds.sent(s.name(), at(100), at(1000));
         let retry = i64::try_from(ScheduleRounds::RETRY_AFTER.as_secs()).unwrap();
-        assert_eq!(rounds.candidate(&s, &due, at(1000 + retry - 1)), Offer::Hold);
+        assert_eq!(
+            rounds.candidate(&s, &due, at(1000 + retry - 1)),
+            Offer::Hold
+        );
         assert_eq!(
             rounds.candidate(&s, &due, at(1000 + retry)),
             Offer::Candidate { since: at(100) }

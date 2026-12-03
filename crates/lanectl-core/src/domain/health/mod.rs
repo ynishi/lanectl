@@ -139,8 +139,8 @@ pub use rule::{
 };
 pub(crate) use schedule::RefusedStep;
 pub use schedule::{
-    Cadence, Due, InvalidSchedule, InvalidScheduleName, Offer, RoundOrders, Schedule,
-    ScheduleName, ScheduleRecord, ScheduleRounds, ScheduledOrder, ScheduledReaction,
+    Cadence, Due, InvalidSchedule, InvalidScheduleName, Offer, RoundOrders, Schedule, ScheduleName,
+    ScheduleRecord, ScheduleRounds, ScheduledOrder, ScheduledReaction,
 };
 pub use state::{Assessed, GaugeState};
 pub use subject::{InvalidSubject, Subject};

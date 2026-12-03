@@ -80,7 +80,9 @@ impl TimeOfDay {
             return Err(InvalidTimeOfDay::Offset);
         }
         Ok(Self {
-            minute_of_day: u16::from(hour).saturating_mul(60).saturating_add(u16::from(minute)),
+            minute_of_day: u16::from(hour)
+                .saturating_mul(60)
+                .saturating_add(u16::from(minute)),
             offset_minutes,
         })
     }
@@ -186,7 +188,10 @@ mod tests {
         // A time just before midnight local is reached from the evening.
         let late = time(23, 59, 540);
         assert_eq!(late.next_after(at(14 * HOUR)), at(15 * HOUR - 60));
-        assert_eq!(late.next_after(at(15 * HOUR - 60)), at(DAY + 15 * HOUR - 60));
+        assert_eq!(
+            late.next_after(at(15 * HOUR - 60)),
+            at(DAY + 15 * HOUR - 60)
+        );
     }
 
     #[test]

@@ -205,7 +205,10 @@ async fn an_entry_with_both_an_interval_and_a_time_of_day_or_neither_is_refused_
     let neither = "[[health.schedule]]\nname = \"a\"\ntimeout = 1\nrun = [{ do = \"clean\" }]\n";
     let cause = read_file(neither).await.unwrap_err();
     assert!(cause.contains("health.schedule[0].every: "), "{cause}");
-    assert!(cause.contains("`at`"), "the cause names the other way too: {cause}");
+    assert!(
+        cause.contains("`at`"),
+        "the cause names the other way too: {cause}"
+    );
 }
 
 #[tokio::test]
@@ -234,7 +237,10 @@ async fn a_time_of_day_that_is_not_written_as_hh_mm_and_an_offset_is_refused_nam
     ];
     for text in bad {
         let cause = read_file(&entry(text)).await.unwrap_err();
-        assert!(cause.contains("health.schedule[0].at: "), "{text:?}: {cause}");
+        assert!(
+            cause.contains("health.schedule[0].at: "),
+            "{text:?}: {cause}"
+        );
     }
 }
 
