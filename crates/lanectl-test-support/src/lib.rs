@@ -167,7 +167,7 @@ impl Sandbox {
 
     /// Runs lanectl to its end and returns what it printed and returned.
     pub fn lanectl(&self, args: &[&str]) -> Ran {
-        finish(self.command(args).spawn().unwrap())
+        finish(busy::spawn(&mut self.command(args)).unwrap())
     }
 
     /// Starts lanectl and returns at once; the process is killed when the
@@ -180,7 +180,7 @@ impl Sandbox {
     /// [`Self::command_of`] and changed, and returns at once; the process is
     /// killed when the guard is dropped.
     pub fn spawn(&self, mut command: Command) -> Guard {
-        Guard(Some(command.spawn().unwrap()))
+        Guard(Some(busy::spawn(&mut command).unwrap()))
     }
 
     /// Takes a manual slot held for 10 minutes and returns the lease id.
