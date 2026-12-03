@@ -1,0 +1,60 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "588bdb1fe6955eeebcbfee5bbeac0369a711b9e4",
+      "hash": "sha256:49b9a4f3e947c498ade2d859db25dddf8b588efeff4b8d8755e2ff254620d2bc",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/settings_health_schedule.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "f2967a8ff9ff2947fd4974f660f055ed53478733",
+      "hash": "sha256:1af54d39af4e31dbc8e5590c5d06903db08507925b64e150d5b0fec32eea2994",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_health_schedule.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "2b0fd03dc8a807153e0e9bb4167a7cd1a24a27dc",
+      "hash": "sha256:165ed3000b03c898f07d4460a6941f3a48cd1fbfc24395936c5d5f76b9ab06e9",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_health_schedule.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796264848256,
+  "expires": null,
+  "frame": [
+    {
+      "address": "71d1d71a288d58ea3bb7c022586b9d8d47352ce7",
+      "hash": "sha256:0eb07f34c226a9f4da71bef0e5da4dadfd5ad5a714d2f201c200e6d0d137da23",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "17"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a225c4-c3a4-72d2-a9b2-12ce7ff89000"
+    }
+  ],
+  "id": "01a239ba-6c52-7428-8fe6-8e2b060c5b79",
+  "kind": "decision",
+  "ran_by": "coding-agent",
+  "reason": "Approved again on 2026-12-03 after the diff was read: a schedule now holds a Cadence (every so many seconds, or daily at a time of day with a required offset). The tests named here build schedules with Cadence::Every or gained the tests of at; what the earlier tests assert is unchanged, and fmt, build, clippy and the hermetic tests pass.",
+  "revision": "23918f32d1d070f6004585c71bea65689454e740",
+  "seen": "sha256:4ed5414545fd332fce230e3448b242662e75a4fc92a2c23c03f2d4414dc55b81",
+  "seen_address": "c849ebb093ff341c28da512eebf24a0813e8c2d0",
+  "subject": "01a225c4-c3a4-72d2-a9b2-12cf1f18faf8",
+  "v": 1,
+  "verb": "approve"
+}
