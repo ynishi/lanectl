@@ -24,8 +24,12 @@
 //! the text of `log` uses; an event of a job has its parts as fields. An event
 //! of the daemon also has its place in the record (`seq`, which `log --watch-seq`
 //! takes) and the owners whose inbox holds a note about it (`to`, empty when
-//! none does). A note of an inbox is the event as `log` shows it, with
-//! `read_at_micros`: null for a note that was unread when it was listed.
+//! none does). A `reaction_ran` event also has how its command ended as fields
+//! (`outcome`, the same object as a job's `outcome`: `{"kind":"completed",
+//! "child":{"state":"exited","code":0}}` or `{"kind":"not_started",
+//! "failure":"not_found"}`); any other event leaves it out. A note of an inbox
+//! is the event as `log` shows it, with `read_at_micros`: null for a note that
+//! was unread when it was listed.
 
 use std::collections::BTreeSet;
 
@@ -337,6 +341,10 @@ pub(super) struct WatchLineDto {
     origin: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     root_pid: Option<u32>,
+    /// How the command of a reaction ended, as `run --json` and a job's end
+    /// say it: set for `reaction_ran` and left out for any other event.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    outcome: Option<RunOutcomeDto>,
 }
 
 impl WatchLineDto {
@@ -357,6 +365,10 @@ impl WatchLineDto {
                 .origin()
                 .and_then(|origin| origin.root())
                 .map(|root| root.pid()),
+            outcome: match event {
+                WatchEvent::ReactionRan { outcome, .. } => Some((*outcome).into()),
+                _ => None,
+            },
         }
     }
 }
@@ -645,6 +657,47 @@ mod tests {
             json!({"source": "watch", "seq": 3, "at_micros": 12_000_000, "kind": "daemon_started",
                    "detail": "", "to": []})
         );
+    }
+
+    #[test]
+    fn a_reaction_that_ran_has_how_its_command_ended_and_no_other_event_has_it() {
+        use lanectl::domain::health::{ReactionOwner, ScheduleName};
+        use lanectl::domain::job::{ChildExit, CommandLine, RunOutcome, SpawnFailure};
+        let ran = |seq, outcome| {
+            LogLine::Watch(WatchLine::new(
+                Seq::new(seq),
+                WatchEvent::ReactionRan {
+                    at: testkit::at(5),
+                    owner: ReactionOwner::Schedule(ScheduleName::new("free-disk").unwrap()),
+                    command: CommandLine::new("free-disk", Vec::new()),
+                    outcome,
+                },
+            ))
+        };
+        let report = LogReport {
+            lines: vec![
+                ran(1, RunOutcome::Completed(ChildExit::Exited(3))),
+                ran(2, RunOutcome::NotStarted(SpawnFailure::NotFound)),
+                LogLine::Watch(WatchLine::new(
+                    Seq::new(3),
+                    WatchEvent::DaemonStarted { at: testkit::at(6) },
+                )),
+            ],
+        };
+
+        let json = json_of(CliOutcome::Log(report));
+
+        assert_eq!(
+            json["lines"][0],
+            json!({"source": "watch", "seq": 1, "at_micros": 5_000_000, "kind": "reaction_ran",
+                   "detail": "schedule:free-disk: free-disk, exited 3", "to": [],
+                   "outcome": {"kind": "completed", "child": {"state": "exited", "code": 3}}})
+        );
+        assert_eq!(
+            json["lines"][1]["outcome"],
+            json!({"kind": "not_started", "failure": "not_found"})
+        );
+        assert!(json["lines"][2].get("outcome").is_none());
     }
 
     #[test]

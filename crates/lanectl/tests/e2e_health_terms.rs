@@ -232,10 +232,8 @@ fn without_a_path_in_health_env_the_same_command_is_not_found() {
 
     let daemon = sandbox.start(&["daemon"]);
     wait_until("the log to say the command could not start", || {
-        sandbox
-            .lanectl(&["log", "--kind", "reaction_ran"])
-            .stdout
-            .contains("free-the-disk")
+        let stdout = sandbox.lanectl(&["log", "--kind", "reaction_ran"]).stdout;
+        stdout.contains("free-the-disk") && stdout.contains("could not start")
     });
 
     assert!(!marker.exists());

@@ -205,7 +205,7 @@ fn log_says_whose_order_each_reaction_event_is_and_what_was_stopped() {
         [
             (
                 "reaction_ran",
-                "schedule:free-disk: /opt/tools/bin/free-disk --now"
+                "schedule:free-disk: /opt/tools/bin/free-disk --now, exited 0"
             ),
             ("reaction_skipped", "schedule:free-disk: busy"),
             ("reaction_abandoned", "schedule:free-disk"),
