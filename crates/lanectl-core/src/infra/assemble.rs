@@ -5,7 +5,9 @@
 //!   assemble(settings, locations, purpose)
 //!       state dir ──create if missing, and the parents it lacks, mode 0700──> <state dir>/lanectl.db
 //!                 ──store_sqlite::open (the file is made 0600)──> StoreHandle + StoreDriver
-//!       TokioClock  UuidIds  SysinfoProcesses  LocalRunner  TokioSignals::install()  FsWorkspaces  SysinfoProbe  FsCleaner  NixStopper
+//!       TokioClock  UuidIds  SysinfoProcesses  LocalRunner  TokioSignals::install()  FsWorkspaces  NixStopper
+//!       MachineProbe    (SysinfoProbe for Probe, DiskLedgerFs for DiskLedgerProbe)
+//!       MachineCleaner  (FsCleaner for Cleaner, OutputClockReader and CleanTools, ContainerEngineCli for ContainerEngine)
 //!       GitWorktrees (the `git` of worktrees.git, each read under timing.probe_timeout)
 //!       FsPrograms (the program files, for `status` and for the daemon's record of its program)
 //!       Purpose::Daemon ──> placement: the directory, the database, its -wal and -shm
@@ -58,14 +60,18 @@
 //! migrated. [`AssembleError::Signals`]: the signal handlers could not be
 //! registered.
 
+use core::num::NonZeroU16;
 use std::io;
 use std::path::PathBuf;
 
 use thiserror::Error;
 
+use super::clean_tools::ToolChild;
 use super::cleaner_fs::FsCleaner;
 use super::clock_tokio::TokioClock;
 use super::config_toml::{Environment, Locations};
+use super::container_engine::ContainerEngineCli;
+use super::disk_ledger_fs::DiskLedgerFs;
 use super::id_uuid::UuidIds;
 use super::placement::{self, Placed};
 use super::probe_sysinfo::SysinfoProbe;
@@ -86,9 +92,23 @@ use super::store_sqlite::{self, StoreDriver, StoreHandle};
 use super::workspace_fs::FsWorkspaces;
 use super::worktrees_git::GitWorktrees;
 use crate::app::Ports;
-use crate::app::ports::StoreError;
+use crate::app::ports::{
+    CleanTools, Cleaner, CleanerError, ContainerEngine, DiskLedgerProbe, OutputClockReader, Probe,
+    ProbeError, RunnerError, StoreError,
+};
 use crate::app::settings::Settings;
+use crate::domain::census::{CensusRoot, DirPath, Snapshot};
+use crate::domain::cleanup::{
+    ArtifactCandidate, ArtifactDir, ArtifactRule, Boundaries, BoundaryAnswer, Keep, KeepRelation,
+    OutputSeen, PlaceDir, PlaceRecipe, Places, ToolProgram, VolumeAnswer,
+};
+use crate::domain::health::{Bytes, Reading, VolumeName};
+use crate::domain::holding::{Busy, HoldingRoot, LastWritten, Volumes};
+use crate::domain::ids::{HoldingName, RecipeName, WorkspaceKey};
+use crate::domain::job::CommandLine;
+use crate::domain::time::Timestamp;
 use crate::domain::watch::Withheld;
+use crate::domain::worktree::Read;
 
 /// The service manager of this platform.
 #[cfg(lanectl_platform = "macos")]
@@ -111,11 +131,160 @@ pub type LocalPorts = Ports<
     LocalRunner,
     TokioSignals,
     FsWorkspaces,
-    SysinfoProbe,
-    FsCleaner,
+    MachineProbe,
+    MachineCleaner,
     NixStopper,
     GitWorktrees,
 >;
+
+/// What reads the machine: the disk, memory and swap, and the file system for
+/// the ledger. [`Probe`] is answered by the adapter of the process table's
+/// library, [`DiskLedgerProbe`] by the walk of the file system, each as it is
+/// alone.
+#[derive(Debug, Clone, Default)]
+pub struct MachineProbe {
+    /// Answers [`Probe`].
+    pub sysinfo: SysinfoProbe,
+    /// Answers [`DiskLedgerProbe`].
+    pub ledger: DiskLedgerFs,
+}
+
+impl Probe for MachineProbe {
+    async fn disk_free(&self, path: &std::path::Path) -> Result<Reading, ProbeError> {
+        self.sysinfo.disk_free(path).await
+    }
+
+    async fn memory_available(&self) -> Result<Reading, ProbeError> {
+        self.sysinfo.memory_available().await
+    }
+
+    async fn swap_used(&self) -> Result<Reading, ProbeError> {
+        self.sysinfo.swap_used().await
+    }
+
+    async fn same_volume(&self, workspace: &WorkspaceKey, volume: &VolumeName) -> VolumeAnswer {
+        self.sysinfo.same_volume(workspace, volume).await
+    }
+}
+
+impl DiskLedgerProbe for MachineProbe {
+    async fn measure(&self, root: &HoldingRoot) -> Read<Bytes> {
+        self.ledger.measure(root).await
+    }
+
+    async fn last_written(&self, root: &HoldingRoot) -> Read<LastWritten> {
+        self.ledger.last_written(root).await
+    }
+
+    async fn keep_relation(&self, root: &HoldingRoot, keeps: &[Keep]) -> Vec<KeepRelation> {
+        self.ledger.keep_relation(root, keeps).await
+    }
+
+    async fn survey(
+        &self,
+        scan: &[CensusRoot],
+        holdings: &[(HoldingName, HoldingRoot)],
+        top: NonZeroU16,
+        reported: &[DirPath],
+        at: Timestamp,
+    ) -> Snapshot {
+        self.ledger.survey(scan, holdings, top, reported, at).await
+    }
+}
+
+/// What looks at and removes what a cleaning removes: the build output of a
+/// workspace (the file system), the tools that remove it (a child of this
+/// process), and the container engine that says which volumes are in use. Each
+/// port is answered by the adapter that is the port's own.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MachineCleaner {
+    /// Answers [`Cleaner`], [`OutputClockReader`] and [`CleanTools`].
+    pub files: FsCleaner,
+    /// Answers [`ContainerEngine`].
+    pub engine: ContainerEngineCli,
+}
+
+impl Cleaner for MachineCleaner {
+    async fn places(
+        &self,
+        workspace: &WorkspaceKey,
+        recipes: &[PlaceRecipe],
+        boundaries: &Boundaries,
+    ) -> Places {
+        self.files.places(workspace, recipes, boundaries).await
+    }
+
+    async fn inspect(
+        &self,
+        workspace: &WorkspaceKey,
+        place: &PlaceDir,
+        rules: &[(RecipeName, ArtifactRule)],
+        boundaries: &Boundaries,
+    ) -> Vec<ArtifactCandidate> {
+        self.files
+            .inspect(workspace, place, rules, boundaries)
+            .await
+    }
+
+    async fn holds_boundary(
+        &self,
+        workspace: &WorkspaceKey,
+        place: &PlaceDir,
+        boundaries: &Boundaries,
+        outputs: &[ArtifactDir],
+    ) -> BoundaryAnswer {
+        self.files
+            .holds_boundary(workspace, place, boundaries, outputs)
+            .await
+    }
+
+    async fn measure(
+        &self,
+        workspace: &WorkspaceKey,
+        place: &PlaceDir,
+        dir: &ArtifactDir,
+    ) -> Result<u64, CleanerError> {
+        self.files.measure(workspace, place, dir).await
+    }
+
+    async fn remove(
+        &self,
+        workspace: &WorkspaceKey,
+        place: &PlaceDir,
+        dir: &ArtifactDir,
+    ) -> Result<(), CleanerError> {
+        self.files.remove(workspace, place, dir).await
+    }
+}
+
+impl OutputClockReader for MachineCleaner {
+    async fn written(
+        &self,
+        workspace: &WorkspaceKey,
+        outputs: &[(PlaceDir, ArtifactDir)],
+    ) -> OutputSeen {
+        self.files.written(workspace, outputs).await
+    }
+}
+
+impl CleanTools for MachineCleaner {
+    type Child = ToolChild;
+
+    async fn start(
+        &self,
+        command: &CommandLine,
+        workspace: &WorkspaceKey,
+        place: &PlaceDir,
+    ) -> Result<ToolChild, RunnerError> {
+        self.files.start(command, workspace, place).await
+    }
+}
+
+impl ContainerEngine for MachineCleaner {
+    async fn volumes_in_use(&self, engine: &ToolProgram, volumes: &Volumes) -> Read<Busy> {
+        self.engine.volumes_in_use(engine, volumes).await
+    }
+}
 
 /// The service manager of this platform, for the user of this process: the
 /// choice of the adapter that depends on the platform (the platforms are
@@ -303,8 +472,8 @@ pub async fn assemble(
             runner: LocalRunner,
             signals,
             workspaces: FsWorkspaces,
-            probe: SysinfoProbe::default(),
-            cleaner: FsCleaner,
+            probe: MachineProbe::default(),
+            cleaner: MachineCleaner::default(),
             stopper: NixStopper,
             trees: GitWorktrees::new(
                 settings.trees().git().to_path_buf(),

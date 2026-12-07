@@ -11,7 +11,7 @@
 //!   domain impure, so the application obtains ids from a port and passes them
 //!   in.
 //! - [`OwnerName`], [`OwnerQuery`], [`ResourceClass`], [`LaneName`], [`RecipeName`],
-//!   [`EnvName`], [`SweepName`] and [`PushName`] are 1 to 64 characters of ASCII letters, digits, `-`, `_` and
+//!   [`EnvName`], [`SweepName`], [`PushName`] and [`HoldingName`] are 1 to 64 characters of ASCII letters, digits, `-`, `_` and
 //!   `.`. The set is closed on purpose: these names appear in file names,
 //!   command lines and environment variables, and a name that needs quoting
 //!   somewhere is a name that breaks somewhere.
@@ -413,6 +413,12 @@ name_type! {
     /// The name of a push rule (`notify.push`), unique among the rules of the
     /// settings. It is how the record says which rule failed.
     PushName, "push rule name"
+}
+
+name_type! {
+    /// The name of a holding (`[[holdings]]`), unique in the ledger. How the
+    /// record, the report and `status` say which holding.
+    HoldingName, "holding name"
 }
 
 /// The normalized name of a workspace.

@@ -88,7 +88,11 @@
 //!   the key of the field (`cleanup.sweeps[0].frees`). The list is replaced as a
 //!   whole by the layer that writes it, it is written in the settings file, and
 //!   it is empty by default: a sweep is never configured unless the user writes
-//!   one.
+//!   one. An argument with `{volume}` makes a sweep that runs only for the
+//!   volumes of a container store ([`ParsedSweep::parse`] judges the marker),
+//!   and the sweeps are not kept here: `merge_cleanup` gives them back for
+//!   the ledger to assign, so the one way to them is
+//!   [`Settings::ledger`](super::Settings::ledger).
 //! - `sweep_budget` is how long a sweep may take once the workspaces are held
 //!   for it. It is picked and checked by the same function as `work_budget`:
 //!   the same default, longer than zero, and with `timing.signal_grace` shorter
@@ -111,7 +115,8 @@ use super::{
 };
 use crate::app::keep::keep_path;
 use crate::domain::cleanup::{
-    CleanMode, CleanTool, KeepPath, ScanDir, Sweep, SweepDir, TargetDir, TargetRule, ToolProgram,
+    CleanMode, CleanTool, KeepPath, ParsedSweep, ScanDir, SweepDir, TargetDir, TargetRule,
+    ToolProgram,
 };
 use crate::domain::ids::RecipeName;
 use crate::domain::recipe::Recipes;
@@ -135,7 +140,6 @@ pub struct CleanupSettings {
     keep: Vec<KeepPath>,
     roots: Vec<ScanDir>,
     targets: Vec<TargetRule>,
-    sweeps: Vec<Sweep>,
 }
 
 impl CleanupSettings {
@@ -176,12 +180,6 @@ impl CleanupSettings {
         &self.targets
     }
 
-    /// The programs that clean what belongs to no workspace, in the order
-    /// written; each name once. None by default.
-    pub fn sweeps(&self) -> &[Sweep] {
-        &self.sweeps
-    }
-
     /// The places whose build output is never removed, each once, in the
     /// order written. They are the lines of the settings, which
     /// [`Keeps::new`](crate::domain::cleanup::Keeps::new) puts beside the keeps
@@ -197,13 +195,15 @@ impl CleanupSettings {
     }
 }
 
-/// Puts the cleanup keys of the layers together.
+/// Puts the cleanup keys of the layers together. The sweeps are given back
+/// beside the settings: they are the ledger's to assign (see
+/// [`ledger`](super::holdings::ledger)), so the cleanup keeps none.
 pub(super) fn merge_cleanup(
     stack: &Stack<'_>,
     entries: &mut Vec<SettingEntry>,
     timing: &Timing,
     recipes: &Recipes,
-) -> Result<CleanupSettings, SettingsError> {
+) -> Result<(CleanupSettings, Vec<ParsedSweep>), SettingsError> {
     let mode = stack.pick(CleanMode::DryRun, |p| p.cleanup.mode);
     add(
         entries,
@@ -290,7 +290,7 @@ pub(super) fn merge_cleanup(
         ConfigValue::Sweeps(sweeps.clone()),
         written_sweeps.layer,
     );
-    Ok(CleanupSettings {
+    let settings = CleanupSettings {
         mode: mode.value,
         idle_after: idle.value,
         max_hold: hold.value,
@@ -299,8 +299,8 @@ pub(super) fn merge_cleanup(
         keep,
         roots,
         targets,
-        sweeps,
-    })
+    };
+    Ok((settings, sweeps))
 }
 
 /// A budget (`cleanup.work_budget`, `cleanup.sweep_budget`) of the layers put
@@ -409,8 +409,9 @@ pub(super) fn clean_tool(
 /// UTF-8 text (a bare name would be looked up through `PATH`, which the daemon
 /// and a shell resolve differently, and a relative path through the directory
 /// it is started in). `key` is the key of the program, which the refusal
-/// names. This is the one check of a program, for a tool and for a sweep.
-fn tool_program(key: String, written: &Path) -> Result<ToolProgram, SettingsError> {
+/// names. This is the one check of a program, for a tool, for a sweep and for
+/// the engine of a container store.
+pub(super) fn tool_program(key: String, written: &Path) -> Result<ToolProgram, SettingsError> {
     if !written.is_absolute() {
         return Err(invalid(
             key,
@@ -432,8 +433,8 @@ fn tool_program(key: String, written: &Path) -> Result<ToolProgram, SettingsErro
 /// least one recipe and only recipes there are (a name that is not one is
 /// refused, because a typo would otherwise leave the sweep blocked by nothing
 /// it was meant to wait for). Each refusal names the key of the field.
-fn sweeps(written: &[PartialSweep], recipes: &Recipes) -> Result<Vec<Sweep>, SettingsError> {
-    let mut sweeps: Vec<Sweep> = Vec::new();
+fn sweeps(written: &[PartialSweep], recipes: &Recipes) -> Result<Vec<ParsedSweep>, SettingsError> {
+    let mut sweeps: Vec<ParsedSweep> = Vec::new();
     for (index, entry) in written.iter().enumerate() {
         let at = |field| key::cleanup_sweep_field(index, field);
         if sweeps.iter().any(|sweep| *sweep.name() == entry.name) {
@@ -453,7 +454,7 @@ fn sweeps(written: &[PartialSweep], recipes: &Recipes) -> Result<Vec<Sweep>, Set
         let frees =
             SweepDir::new(spelled.as_str()).map_err(|error| refused_frees(error.to_string()))?;
         let blocked_by = blocked_by(index, entry.blocked_by.as_deref(), recipes)?;
-        let sweep = Sweep::new(
+        let sweep = ParsedSweep::parse(
             entry.name.clone(),
             program,
             entry.args.clone(),

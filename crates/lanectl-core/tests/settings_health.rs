@@ -721,7 +721,10 @@ async fn clean_is_something_only_the_alert_of_the_disk_can_do() {
     let (_, cause) = read_file("[health.disk]\non_alert = [{ do = \"reboot\" }]")
         .await
         .unwrap_err();
-    assert!(cause.contains("\"command\" and \"clean\""), "{cause}");
+    assert!(
+        cause.contains("\"command\", \"clean\" and \"census\""),
+        "{cause}"
+    );
 }
 
 #[tokio::test]
@@ -733,7 +736,7 @@ async fn an_unknown_do_is_refused_with_the_full_text_of_the_place() {
         ),
         (
             "[health.disk]\non_alert = [{ do = \"x\" }]",
-            "health.disk.on_alert[0].do: \"x\" is not something to do on an alert of the disk; the ones are \"command\" and \"clean\"",
+            "health.disk.on_alert[0].do: \"x\" is not something to do on an alert of the disk; the ones are \"command\", \"clean\" and \"census\"",
         ),
     ];
     for (text, shown) in cases {

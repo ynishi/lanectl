@@ -12,6 +12,7 @@ use lanectl_core::domain::watch::{Mark, ProgramSeen};
 
 use super::cleaner::ScriptedCleaner;
 use super::clock::ManualClock;
+use super::holding::{ScriptedEngine, ScriptedLedger};
 use super::ids::FixedIds;
 use super::probe::ScriptedProbe;
 use super::process::ScriptedProcessTable;
@@ -124,6 +125,10 @@ pub struct Harness {
     pub probe: ScriptedProbe,
     /// The cleaner, shared with every process of the test.
     pub cleaner: ScriptedCleaner,
+    /// The disk of the ledger, which the probe of this process answers for.
+    pub ledger: ScriptedLedger,
+    /// The container engine, which the cleaner answers for.
+    pub engine: ScriptedEngine,
     /// The stopper of this process.
     pub stopper: ScriptedStopper,
     /// The worktrees port, shared with every process of the test.
@@ -196,6 +201,8 @@ impl Harness {
         let runner = ScriptedRunner::new(clock.clone());
         let signals = ScriptedSignals::new(clock.clone());
         let probe = ScriptedProbe::default();
+        let ledger = probe.ledger();
+        let engine = cleaner.engine();
         let stopper = ScriptedStopper::default();
         stopper.watch(&store);
         let ports = Ports {
@@ -220,6 +227,8 @@ impl Harness {
             runner,
             signals,
             workspaces,
+            ledger,
+            engine,
             probe,
             cleaner,
             stopper,

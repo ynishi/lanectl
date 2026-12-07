@@ -1,7 +1,7 @@
 //! A watch event as a row of `watch_events`.
 //!
 //! ```text
-//!   WatchEvent ──WatchRow::from_event──> (at, kind, detail) ──> INSERT (seq is assigned)
+//!   WatchEvent ──WatchRow::from_event──> (at, kind, detail, sweep_path, sweep_holding) ──> INSERT (seq is assigned)
 //! ```
 //!
 //! `kind` names the variant. `detail` is NULL for `daemon_started` and
@@ -30,6 +30,17 @@
 //! | `workspace_unkept` | the place and whose declaration was removed (`by`), and `lapsed`, the idle span in microseconds, only when the daemon removed it because its place went unused that long (left out when its owner took it back, as in every row written before) |
 //! | `worktree_removed` | the project, the path git showed and the branch it had (left out when none) |
 //! | `push_failed` | the `seq` of the event the command was run for, the rule's name, and why: `not_started` with its `failure`, `failed` or `timed_out` with the `end` (`exited` with its code, or `signaled`), or `end_unknown` |
+//! | `disk_unaccounted` | the directory, its `residual` in bytes, and `reported_before`, the residual it was last reported at (left out when it is new) |
+//! | `holding_warned` | the holding, the `change` (`entered` or `left`), the `size` that was read and the `high` and `low` marks of the cap, in bytes |
+//!
+//! The columns `sweep_path` and `sweep_holding` of the row say by which path a
+//! sweep ran, for `sweep_ran` and `sweep_skipped` only: `sweep_path` is `free`
+//! (no holding names the sweep, `sweep_holding` is NULL) or `holding` (and
+//! `sweep_holding` is the name of the holding). A row written before the
+//! columns existed has neither and reads as `free`. A `free` row with a holding,
+//! a `holding` row without one, a holding with no path, a path that is neither,
+//! and any of the two columns on a row of another kind are refused when the
+//! row is read.
 //!
 //! Whose order a reaction event answers is one of two fields, never both and
 //! never neither: `resource` for a watched resource (as it always was), or
@@ -73,13 +84,14 @@ use crate::domain::guard::{
     MisfitColumn, Origin, OriginKind, Place, PlaceKind, TableName, Unsure, Unsures,
 };
 use crate::domain::health::{
-    Alarm, BusyWhy, OwnerFields, ReactionOwner, ReadingNote, SkipKind, SkipLabel, SkipReason,
+    Alarm, BusyWhy, Bytes, OwnerFields, ReactionOwner, ReadingNote, SkipKind, SkipLabel, SkipReason,
 };
-use crate::domain::ids::{SweepName, WorkspaceKey};
+use crate::domain::holding::{SizeCap, WarnChange};
+use crate::domain::ids::{HoldingName, SweepName, WorkspaceKey};
 use crate::domain::job::{ChildExit, RunOutcome, SpawnFailure};
 use crate::domain::owner::ProcessIdentity;
 use crate::domain::queue::InUse;
-use crate::domain::watch::{PushFailure, SkipRecord, WatchEvent};
+use crate::domain::watch::{PushFailure, SkipRecord, SweepPath, WatchEvent};
 
 /// What a `stray_seen` row says: which process, and the recipe it matched.
 #[derive(Debug, Serialize, Deserialize)]
@@ -418,6 +430,82 @@ struct WorktreeRemovedDetail {
     path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     branch: Option<String>,
+}
+
+/// What a `disk_unaccounted` row says.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UnaccountedDetail {
+    dir: String,
+    residual: u64,
+    /// What the directory was when it was last reported; left out when it is
+    /// new.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reported_before: Option<u64>,
+}
+
+/// What a `holding_warned` row says: the holding, whether the warning entered
+/// or left (`change`), the size that was read and the two marks of the cap.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WarnedDetail {
+    holding: String,
+    change: WarnChangeDto,
+    size: u64,
+    high: u64,
+    low: u64,
+}
+
+/// Whether a warning entered or left, as a document.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum WarnChangeDto {
+    Entered,
+    Left,
+}
+
+impl WarnedDetail {
+    fn of(holding: &HoldingName, change: &WarnChange) -> Self {
+        let (kind, size, cap) = match change {
+            WarnChange::Entered { size, cap } => (WarnChangeDto::Entered, size, cap),
+            WarnChange::Left { size, cap } => (WarnChangeDto::Left, size, cap),
+        };
+        Self {
+            holding: holding.as_str().to_owned(),
+            change: kind,
+            size: size.get(),
+            high: cap.high().get(),
+            low: cap.low().get(),
+        }
+    }
+
+    /// The holding and the change this document says; marks that are not a cap
+    /// are a row no census writes.
+    fn into_domain(self) -> Result<(HoldingName, WarnChange), RowError> {
+        let holding = name(self.holding, "detail", HoldingName::new)?;
+        let cap = SizeCap::new(Bytes::new(self.high), Bytes::new(self.low)).map_err(|error| {
+            RowError::Shape {
+                column: "detail",
+                state: error.to_string(),
+            }
+        })?;
+        let size = Bytes::new(self.size);
+        let change = match self.change {
+            WarnChangeDto::Entered => WarnChange::Entered { size, cap },
+            WarnChangeDto::Left => WarnChange::Left { size, cap },
+        };
+        Ok((holding, change))
+    }
+}
+
+/// The two columns that say by which path a sweep ran: `sweep_path` is the
+/// name of its [`SweepPathKind`], and `sweep_holding` the holding when there is
+/// one. An event that is not about a sweep has neither.
+fn sweep_columns(path: &SweepPath) -> (Option<&'static str>, Option<String>) {
+    (
+        Some(path.kind().name()),
+        path.holding().map(|holding| holding.as_str().to_owned()),
+    )
 }
 
 /// How a child that a push rule started ended, as a document.
@@ -1186,6 +1274,11 @@ pub(super) struct WatchRow {
     pub(super) at: i64,
     pub(super) kind: &'static str,
     pub(super) detail: Option<String>,
+    /// The name of the [`SweepPathKind`](crate::domain::watch::SweepPathKind),
+    /// for the events of a sweep only.
+    pub(super) sweep_path: Option<&'static str>,
+    /// The holding that names the sweep, for a sweep run by a holding only.
+    pub(super) sweep_holding: Option<String>,
 }
 
 impl WatchRow {
@@ -1389,6 +1482,22 @@ impl WatchRow {
                 };
                 Some(to_json(&detail, "detail")?)
             }
+            WatchEvent::DiskUnaccounted {
+                dir,
+                residual,
+                reported_before,
+                ..
+            } => {
+                let detail = UnaccountedDetail {
+                    dir: dir.as_str().to_owned(),
+                    residual: residual.get(),
+                    reported_before: reported_before.map(Bytes::get),
+                };
+                Some(to_json(&detail, "detail")?)
+            }
+            WatchEvent::HoldingWarned {
+                holding, change, ..
+            } => Some(to_json(&WarnedDetail::of(holding, change), "detail")?),
             WatchEvent::ArtifactsPurged {
                 workspace,
                 removed,
@@ -1458,10 +1567,18 @@ impl WatchRow {
                 Some(to_json(&detail, "detail")?)
             }
         };
+        let (sweep_path, sweep_holding) = match event {
+            WatchEvent::SweepRan { path, .. } | WatchEvent::SweepSkipped { path, .. } => {
+                sweep_columns(path)
+            }
+            _ => (None, None),
+        };
         Ok(Self {
             at: time(event.at()),
             kind: event.kind().name(),
             detail,
+            sweep_path,
+            sweep_holding,
         })
     }
 }
@@ -1474,17 +1591,21 @@ pub(super) mod read {
         AbandonedDetail, AlertDetail, ClearedDetail, KeepDetail, KeptDetail, OriginDto, PlaceDto,
         ProbeDetail, PurgedDetail, PushFailedDetail, RanDetail, RecoveredDetail, SeenDetail,
         SkippedDetail, StopDetail, StoppedDetail, SweepRanDetail, SweepSkippedDetail,
-        TimedOutDetail, ToolRanDetail, UnkeepDetail, WorktreeRemovedDetail,
+        TimedOutDetail, ToolRanDetail, UnaccountedDetail, UnkeepDetail, WarnedDetail,
+        WorktreeRemovedDetail,
     };
+    use crate::domain::census::DirPath;
     use crate::domain::cleanup::{ArtifactDir, KeepPath, PlaceDir, Removed, ToolProgram};
     use crate::domain::guard::{SightingEnd, StopKind};
     use crate::domain::health::{
         Alarm, Bytes, GaugeId, InvalidAlarmFields, InvalidOwnerFields, ReactionOwner, ReactionWhat,
     };
-    use crate::domain::ids::{OwnerName, PushName, RecipeName, SweepName, WorkspaceKey};
+    use crate::domain::ids::{
+        HoldingName, OwnerName, PushName, RecipeName, SweepName, WorkspaceKey,
+    };
     use crate::domain::job::CommandLine;
     use crate::domain::owner::ProcessIdentity;
-    use crate::domain::watch::{Seq, WatchEvent, WatchKind};
+    use crate::domain::watch::{Seq, SweepPath, SweepPathKind, WatchEvent, WatchKind};
     use crate::domain::worktree::{BranchName, ProjectName};
 
     /// A stored project name; a text that is not one is a row that does not
@@ -1554,11 +1675,59 @@ pub(super) mod read {
         })
     }
 
-    /// The event a stored row of any kind holds, with its `detail`.
+    /// The path a sweep ran by, from the two columns that say it. A row written
+    /// before the columns existed has neither, and a sweep no holding names ran
+    /// by the cleanup's own list. A path that is `free` with a holding, a
+    /// `holding` without one, a holding with no path and a path that is no kind
+    /// are rows no census or cleaning writes.
+    fn sweep_path_of(path: Option<&str>, holding: Option<&str>) -> Result<SweepPath, RowError> {
+        let shape = |state: &str| RowError::Shape {
+            column: "sweep_holding",
+            state: state.to_owned(),
+        };
+        let Some(path) = path else {
+            return match holding {
+                None => Ok(SweepPath::Free),
+                Some(_) => Err(shape("a holding without a path")),
+            };
+        };
+        let kind = SweepPathKind::from_name(path).ok_or_else(|| RowError::Tag {
+            column: "sweep_path",
+            value: path.to_owned(),
+        })?;
+        match (kind, holding) {
+            (SweepPathKind::Free, None) => Ok(SweepPath::Free),
+            (SweepPathKind::Free, Some(_)) => Err(shape("a free sweep with a holding")),
+            (SweepPathKind::Holding, None) => Err(shape("a holding path without a holding")),
+            (SweepPathKind::Holding, Some(holding)) => Ok(SweepPath::Holding(name(
+                holding.to_owned(),
+                "sweep_holding",
+                HoldingName::new,
+            )?)),
+        }
+    }
+
+    /// The event a stored row of any kind holds, with its `detail`, for a row
+    /// that has no sweep columns (every row written before they existed): a
+    /// sweep it holds ran by the cleanup's own list.
+    #[cfg(test)]
     pub(in crate::infra::store_sqlite) fn event_with_detail(
         at: i64,
         kind: &str,
         detail: Option<&str>,
+    ) -> Result<WatchEvent, RowError> {
+        event_of_row(at, kind, detail, None, None)
+    }
+
+    /// The event a stored row of any kind holds, with its `detail` and the two
+    /// columns that say by which path a sweep ran. A row that is not about a
+    /// sweep has neither column.
+    pub(in crate::infra::store_sqlite) fn event_of_row(
+        at: i64,
+        kind: &str,
+        detail: Option<&str>,
+        sweep_path: Option<&str>,
+        sweep_holding: Option<&str>,
     ) -> Result<WatchEvent, RowError> {
         let document = || {
             detail.ok_or(RowError::Shape {
@@ -1573,6 +1742,14 @@ pub(super) mod read {
                 value: kind.to_owned(),
             });
         };
+        if !matches!(kind, WatchKind::SweepRan | WatchKind::SweepSkipped)
+            && (sweep_path.is_some() || sweep_holding.is_some())
+        {
+            return Err(RowError::Shape {
+                column: "sweep_path",
+                state: kind.name().to_owned(),
+            });
+        }
         match kind {
             WatchKind::DaemonStarted => Ok(WatchEvent::DaemonStarted { at: when }),
             WatchKind::DaemonStopped => Ok(WatchEvent::DaemonStopped { at: when }),
@@ -1800,6 +1977,7 @@ pub(super) mod read {
                 Ok(WatchEvent::SweepRan {
                     at: when,
                     name: name(ran.sweep, "detail", SweepName::new)?,
+                    path: sweep_path_of(sweep_path, sweep_holding)?,
                     end: ran.end.into_domain()?,
                 })
             }
@@ -1809,7 +1987,26 @@ pub(super) mod read {
                 Ok(WatchEvent::SweepSkipped {
                     at: when,
                     name: sweep,
+                    path: sweep_path_of(sweep_path, sweep_holding)?,
                     why: skipped.into_domain()?,
+                })
+            }
+            WatchKind::DiskUnaccounted => {
+                let found: UnaccountedDetail = from_json(document()?, "detail")?;
+                Ok(WatchEvent::DiskUnaccounted {
+                    at: when,
+                    dir: name(found.dir, "detail", DirPath::new)?,
+                    residual: Bytes::new(found.residual),
+                    reported_before: found.reported_before.map(Bytes::new),
+                })
+            }
+            WatchKind::HoldingWarned => {
+                let warned: WarnedDetail = from_json(document()?, "detail")?;
+                let (holding, change) = warned.into_domain()?;
+                Ok(WatchEvent::HoldingWarned {
+                    at: when,
+                    holding,
+                    change,
                 })
             }
             WatchKind::WorkspaceKept => {

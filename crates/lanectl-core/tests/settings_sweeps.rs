@@ -68,7 +68,7 @@ fn refused_key(result: Result<SourcedSettings, SettingsError>) -> String {
 #[test]
 fn there_is_no_sweep_by_default_and_the_key_says_so_in_config_show() {
     let sourced = file_only(PartialSettings::default()).unwrap();
-    assert!(sourced.settings().cleanup().sweeps().is_empty());
+    assert!(sourced.settings().ledger().free_sweeps().is_empty());
     assert_eq!(sourced.layer_of("cleanup.sweeps"), Some(Layer::Default));
     let value = sourced
         .entries()
@@ -84,7 +84,7 @@ fn a_sweep_that_is_written_is_a_sweep_with_what_was_written_and_comes_from_the_f
     written.blocked_by = Some(vec![recipe("gradle"), recipe("node"), recipe("gradle")]);
     let sourced = file_only(with_sweeps(vec![written, sweep("more")])).unwrap();
 
-    let sweeps = sourced.settings().cleanup().sweeps();
+    let sweeps = sourced.settings().ledger().free_sweeps();
     assert_eq!(sweeps.len(), 2);
     assert_eq!(sweeps[0].name().as_str(), "caches");
     assert_eq!(sweeps[0].program().as_str(), PROGRAM);
@@ -109,7 +109,9 @@ fn the_directory_a_sweep_frees_space_on_is_written_the_way_a_keep_is() {
     written.frees = PathBuf::from("/work/");
     let sourced = file_only(with_sweeps(vec![written])).unwrap();
     assert_eq!(
-        sourced.settings().cleanup().sweeps()[0].frees().as_str(),
+        sourced.settings().ledger().free_sweeps()[0]
+            .frees()
+            .as_str(),
         "/work"
     );
 }
@@ -237,8 +239,8 @@ fn the_last_layer_that_writes_the_list_replaces_the_whole_list() {
     let sourced = layered(file, PartialSettings::default(), args).unwrap();
     let names: Vec<_> = sourced
         .settings()
-        .cleanup()
-        .sweeps()
+        .ledger()
+        .free_sweeps()
         .iter()
         .map(|sweep| sweep.name().to_string())
         .collect();

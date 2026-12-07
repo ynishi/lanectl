@@ -282,7 +282,26 @@ The settings file:
       frees = \"/\"                         # absolute; the volume it frees space on, and where it starts
       blocked_by = [\"gradle\"]             # recipes whose heavy processes stop it (default: every recipe)
 
-      [recipes.cargo]                     # the directories a recipe's build writes output to
+      [[holdings]]                        # what holds disk space; read from this file only (none by default)
+      name = \"claude-transcripts\"         # used once
+      kind = \"transcript\"                 # build_output | work_copy | transcript | cache | container_store | log
+      root = \"/home/me/.claude/projects\"  # absolute; used once
+      warn_above = {{ high = \"30GiB\", low = \"20GiB\" }}   # transcript and log only: `holding_warned` above high, and when back to low
+
+      [[holdings]]
+      name = \"gradle-cache\"
+      kind = \"cache\"                      # reclaimed by `lanectl clean` through the sweep it names
+      root = \"/home/me/.gradle/caches\"
+      sweep = \"gradle-caches\"             # a [[cleanup.sweeps]] entry that no other holding names
+      reclaim_when = {{ above = {{ high = \"15GiB\", low = \"8GiB\" }} }}   # or {{ idle_for = 604800 }}
+
+      [census]                            # without it the census does not run
+      scan = [\"/home/me\"]                 # absolute directories to walk
+      top = 30                            # how many of the largest directories (1 to 1000)
+      min_size = \"2GiB\"                   # what no holding accounts for, below this, is not reported
+      min_growth = \"1GiB\"                 # a reported directory is reported again when it grew this much
+
+      [recipes.cargo]                    # the directories a recipe's build writes output to
       artifacts = [{{ dir = \"target\", beside = [\"Cargo.toml\"], cachedir_tag = true }}]
       output_clock = \"trusted\"            # their time shows a build (default \"untrusted\"; written with `artifacts`)
 
@@ -299,6 +318,12 @@ The settings file:
   This example does not list every key. A key that is not here is in the output of
   `config show` and in the crate documentation; so are the tables `[defaults]`,
   `[[health.schedule]]`, `[worktrees.projects.NAME]` and `[[notify.push]]`.
+  A `[[holdings]]` entry takes only the fields its kind allows (a `container_store`
+  also has `engine`, `volumes`, `sweep` and `reclaim_when`, and its sweep has
+  `{{volume}}` in its `args`, run once for each volume that no container uses; a
+  `work_copy` has `owner`, `\"job\"` or `\"session:NAME\"`, and `grace`); a field
+  the kind does not take is refused naming its key. A disk alert's `on_alert`
+  and a `[[health.schedule]]` run also take `{{ do = \"census\" }}`.
   A `[[health.schedule]]` entry has an `every` (seconds) or an `at` (daily, as in
   `at = \"03:00+09:00\"`; the offset from UTC is required), not both.
 
@@ -720,7 +745,8 @@ recorded as skipped. They come only from your own settings file, never \
 from a repository.
 
 It runs the `[[health.schedule]]` entries of the settings, each every \
-`every` seconds or daily at its `at`: commands, `{{ do = \"clean\" }}` and `{{ do = \"worktrees\" }}`. \
+`every` seconds or daily at its `at`: commands, `{{ do = \"clean\" }}`, `{{ do = \"worktrees\" }}` and `{{ do = \"census\" }}` \
+(the census walks the disk and only records what no holding of the ledger accounts for). \
 It also runs, for each event of the daemon that a `[[notify.push]]` rule \
 names, that rule's command (every `notify.every` seconds, one at a time; \
 the command reads the event with `lanectl log --watch-seq`); with no rule \

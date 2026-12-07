@@ -67,7 +67,12 @@
 //!              is gone around; the work trees under `cleanup.roots` are
 //!              looked at too; then each sweep (a program for what belongs
 //!              to no workspace) that nothing stops: no build anywhere,
-//!              every known workspace held                                 ──> CleanReport
+//!              every known workspace held; between the two, the holdings of
+//!              the ledger that may be reclaimed (caches, container stores),
+//!              each through the sweep it names                            ──> CleanReport
+//!   census     walk the disk, record what no holding of the ledger accounts
+//!              for, and warn about the transcripts and logs over their caps;
+//!              it reads and removes nothing                               ──> CensusReport
 //!   remove_worktrees  remove the git worktrees of the projects in the settings
 //!              that are no longer used, holding each while it is removed (or
 //!              say what would be removed); a worktree that holds another work
@@ -110,13 +115,14 @@
 //!
 //! One enum per use case ([`RunError`], [`AcquireError`], [`ReleaseError`],
 //! [`HeartbeatError`], [`StatusError`], [`DaemonError`], [`GuardError`],
-//! [`HealthError`], [`CleanError`], [`KeepError`], [`UnkeepError`], [`KeepRoundError`], [`InboxError`]), keeping the failure of the port or the
+//! [`HealthError`], [`CleanError`], [`CensusError`], [`KeepError`], [`UnkeepError`], [`KeepRoundError`], [`InboxError`]), keeping the failure of the port or the
 //! domain value that caused it as its source. The service use cases have nothing
 //! to fail with but the port, so they return its [`ports::ServiceError`]. A
 //! warning that a store failure did not stop a command is logged through
 //! `tracing`, never swallowed.
 
 mod acquire;
+mod census;
 mod clean;
 mod clean_cancel;
 mod clean_tool;
@@ -156,7 +162,8 @@ mod watch;
 mod worktrees;
 
 pub use acquire::{AcquireHolder, AcquireRequest, WaitMode};
-pub use clean::{CleanEnd, CleanReport, CleanRequest, WorkspaceReport};
+pub use census::{CensusError, CensusReport};
+pub use clean::{CleanEnd, CleanReport, CleanRequest, HoldingRun, WorkspaceReport};
 pub use clean_cancel::{CancelSwitch, CleanCancel};
 pub use config_show::{Change, ConfigLine, Drift, config_show};
 pub use context::{App, Ports};
@@ -168,7 +175,7 @@ pub use error::{
 };
 pub use guard::KEPT_CLEARED_SIGHTINGS;
 pub use health_status::{
-    HealthStatus, ScheduleStatus, ScheduleView, WaitingReaction, WatchedStatus,
+    CensusView, HealthStatus, ScheduleStatus, ScheduleView, WaitingReaction, WatchedStatus,
 };
 pub use history::{HistoryReport, HistoryRequest, HistoryRow, LogReport, LogRequest};
 pub use inbox::{ALL_LIMIT, InboxMode, InboxReport, InboxRequest};

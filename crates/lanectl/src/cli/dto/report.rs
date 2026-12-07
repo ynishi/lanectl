@@ -4,11 +4,12 @@ use std::collections::BTreeMap;
 
 use lanectl::app::settings::ConfigValue;
 use lanectl::app::{Change, ConfigLine, ExpiringLease, LaneStatus, StatusReport, WaitingEntry};
-use lanectl::domain::cleanup::{ArtifactRule, CleanTool, Sweep, TargetRule};
+use lanectl::domain::cleanup::{ArtifactRule, CleanTool, ParsedSweep, TargetRule};
 use lanectl::domain::guard::ProcessPattern;
 use lanectl::domain::health::{
     Cadence, DiskReaction, DoKind, Limit, ReactionTerms, Schedule, ScheduledReaction, When,
 };
+use lanectl::domain::holding::Holding;
 use lanectl::domain::inbox::PushRule;
 use lanectl::domain::job::{CommandLine, JobState, Work, WorkKind};
 use lanectl::domain::lane::{LaneKind, Slot};
@@ -355,7 +356,9 @@ impl From<&Schedule> for ScheduleDto {
                 .map(|step| {
                     let (argv, project) = match step {
                         ScheduledReaction::Command(line) => (line.words(), None),
-                        ScheduledReaction::CleanAll => (Vec::new(), None),
+                        ScheduledReaction::CleanAll | ScheduledReaction::Census => {
+                            (Vec::new(), None)
+                        }
                         ScheduledReaction::Worktrees(project) => {
                             (Vec::new(), project.as_ref().map(ToString::to_string))
                         }
@@ -435,14 +438,32 @@ struct SweepDto {
     blocked_by: Vec<String>,
 }
 
-impl From<&Sweep> for SweepDto {
-    fn from(sweep: &Sweep) -> Self {
+impl From<&ParsedSweep> for SweepDto {
+    fn from(sweep: &ParsedSweep) -> Self {
         Self {
             name: sweep.name().to_string(),
             program: sweep.program().to_string(),
             args: sweep.args().to_vec(),
             frees: sweep.frees().to_string(),
             blocked_by: sweep.blocked_by().iter().map(ToString::to_string).collect(),
+        }
+    }
+}
+
+/// One entry of `holdings`: what holds the space, and where.
+#[derive(Debug, Serialize)]
+struct HoldingDto {
+    name: String,
+    kind: &'static str,
+    root: String,
+}
+
+impl From<&Holding> for HoldingDto {
+    fn from(holding: &Holding) -> Self {
+        Self {
+            name: holding.name().to_string(),
+            kind: holding.kind().name(),
+            root: holding.root().to_string(),
         }
     }
 }
@@ -461,6 +482,7 @@ enum ValueDto {
     Tool(Option<ToolDto>),
     Targets(Vec<TargetDto>),
     Sweeps(Vec<SweepDto>),
+    Holdings(Vec<HoldingDto>),
     Schedules(Vec<ScheduleDto>),
     Pushes(Vec<PushDto>),
 }
@@ -529,7 +551,7 @@ impl From<&ConfigValue> for ValueDto {
                     .map(|step| {
                         let argv = match &step.what {
                             DiskReaction::Command(line) => line.words(),
-                            DiskReaction::Clean => Vec::new(),
+                            DiskReaction::Clean | DiskReaction::Census => Vec::new(),
                         };
                         ActionDto::with_terms(step.what.kind(), argv, &step.terms, step.limit)
                     })
@@ -550,6 +572,10 @@ impl From<&ConfigValue> for ValueDto {
             ConfigValue::Sweeps(sweeps) => {
                 Self::Sweeps(sweeps.iter().map(SweepDto::from).collect())
             }
+            ConfigValue::Holdings(holdings) => {
+                Self::Holdings(holdings.iter().map(HoldingDto::from).collect())
+            }
+            ConfigValue::Count(count) => Self::Integer(i64::from(*count)),
         }
     }
 }

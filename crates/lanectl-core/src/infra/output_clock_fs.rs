@@ -161,7 +161,7 @@ fn read_one(root: &super::cleaner_fs::Root, place: &PlaceDir, dir: &ArtifactDir)
 }
 
 /// A time as microseconds since the epoch; a time before it is negative.
-fn timestamp(time: SystemTime) -> Timestamp {
+pub(super) fn timestamp(time: SystemTime) -> Timestamp {
     let micros = match time.duration_since(UNIX_EPOCH) {
         Ok(after) => i64::try_from(after.as_micros()).unwrap_or(i64::MAX),
         Err(before) => {

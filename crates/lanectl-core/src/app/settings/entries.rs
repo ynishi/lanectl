@@ -25,7 +25,11 @@
 //!   `guard.stop_grace`, `guard.exempt_ancestors`, `cleanup.mode`, `cleanup.idle_after`,
 //!   `cleanup.max_hold`, `cleanup.keep`, `cleanup.roots`, `cleanup.work_budget`,
 //!   `cleanup.targets`, `cleanup.sweep_budget`, `cleanup.sweeps`,
-//!   `notify.lookback`, `notify.every`, `notify.push`,
+//!   `holdings` (a [`ConfigValue::Holdings`], always listed, empty unless the
+//!   settings file wrote `[[holdings]]`), and, only when the settings file wrote
+//!   `[census]`, `census.scan` (a [`ConfigValue::Paths`]), `census.top` (a
+//!   [`ConfigValue::Count`]), `census.min_size` and `census.min_growth` (each a
+//!   [`ConfigValue::Size`]), `notify.lookback`, `notify.every`, `notify.push`,
 //!   `health.repeat_after`, `health.schedule`, `health.env.<VARIABLE>` and, for each resource with
 //!   a rule, `health.<disk|memory|swap>.<field>`, and for each group of
 //!   processes `health.processes.<name>.<field>` (see [`key`](super::key)).
@@ -37,9 +41,12 @@
 use std::path::PathBuf;
 
 use super::Layer;
-use crate::domain::cleanup::{ArtifactRule, CleanMode, CleanTool, OutputClock, Sweep, TargetRule};
+use crate::domain::cleanup::{
+    ArtifactRule, CleanMode, CleanTool, OutputClock, ParsedSweep, TargetRule,
+};
 use crate::domain::guard::{GuardMode, ProcessPattern, StopScope};
 use crate::domain::health::{Amount, Bytes, Conditioned, DiskReaction, Schedule};
+use crate::domain::holding::Holding;
 use crate::domain::ids::ResourceClass;
 use crate::domain::inbox::PushRule;
 use crate::domain::job::{CommandLine, Priority};
@@ -97,8 +104,14 @@ pub enum ConfigValue {
     /// written.
     Targets(Vec<TargetRule>),
     /// The programs that clean what belongs to no workspace, in the order
+    /// written: the sweeps that run as written, and the ones that run for each
+    /// volume of a container store.
+    Sweeps(Vec<ParsedSweep>),
+    /// The holders of disk space the settings file wrote down, in the order
     /// written.
-    Sweeps(Vec<Sweep>),
+    Holdings(Vec<Holding>),
+    /// A whole number, such as how many directories the census lists.
+    Count(u16),
     /// Whether the time of a recipe's output directories shows a build.
     OutputClock(OutputClock),
     /// A switch, such as the `pushed` of a project of worktrees.

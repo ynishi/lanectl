@@ -191,6 +191,7 @@ impl Doing for DiskReaction {
         match self {
             Self::Command(line) => ReactionWhat::Command(line.clone()),
             Self::Clean => ReactionWhat::Clean,
+            Self::Census => ReactionWhat::Census,
         }
     }
 }
@@ -207,6 +208,7 @@ impl Doing for ScheduledReaction {
             Self::Command(line) => ReactionWhat::Command(line.clone()),
             Self::CleanAll => ReactionWhat::Clean,
             Self::Worktrees(project) => ReactionWhat::Worktrees(project.clone()),
+            Self::Census => ReactionWhat::Census,
         }
     }
 }

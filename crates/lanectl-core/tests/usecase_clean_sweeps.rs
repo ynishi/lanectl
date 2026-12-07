@@ -49,7 +49,7 @@ use lanectl_core::domain::job::SpawnFailure;
 use lanectl_core::domain::owner::ProcessIdentity;
 use lanectl_core::domain::queue::{Cleaning, HoldDecision, InUse, Queue, WaitReason};
 use lanectl_core::domain::time::{Span, Timestamp};
-use lanectl_core::domain::watch::{SkipRecord, WatchEvent};
+use lanectl_core::domain::watch::{SkipRecord, SweepPath, WatchEvent};
 
 const A: &str = "/work/a";
 const B: &str = "/work/b";
@@ -348,6 +348,7 @@ async fn it_runs_when_nothing_builds_with_every_known_workspace_held_and_release
         [WatchEvent::SweepRan {
             at: h.clock.now(),
             name: caches(),
+            path: SweepPath::Free,
             end: ToolEnd::Exited(0),
         }]
     );
@@ -393,6 +394,7 @@ async fn the_holds_are_released_whatever_came_of_the_program() {
             [WatchEvent::SweepRan {
                 at: h.clock.now(),
                 name: caches(),
+                path: SweepPath::Free,
                 end
             }],
             "{end:?}"
@@ -1014,6 +1016,7 @@ async fn a_program_that_outlasts_its_budget_is_asked_to_end_and_the_holds_are_re
         [WatchEvent::SweepRan {
             at: h.clock.now(),
             name: caches(),
+            path: SweepPath::Free,
             end: ToolEnd::Stopped(StopCause::Budget),
         }]
     );

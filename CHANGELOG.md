@@ -283,6 +283,29 @@ and this project adheres to
 - The log line of a reaction that ran says how its command ended (`exited 0`,
   `killed by signal 9`, or `could not start` and why); its JSON line has the
   same as `outcome`.
+- A ledger of what holds disk space, written by the user in `[[holdings]]` of
+  the settings file (never from the environment or a repository), and a census
+  of what no holding accounts for. A holding has a `kind` (`build_output`,
+  `work_copy`, `transcript`, `cache`, `container_store`, `log`) that fixes what
+  it may carry; a combination it does not allow, a cap whose `high` is not above
+  its `low`, or a length of time of zero is refused naming the key (for example
+  `holdings[1].reclaim_when.idle_for`). A `cache` is reclaimed through the sweep
+  it names when its `reclaim_when` says so (`above = { high, low }` or
+  `idle_for`); a `container_store` runs a sweep with `{volume}` in its
+  arguments once for each volume it names that no container uses; a doubt (a
+  keep, a size or a time that could not be read, a volume in use) keeps the
+  holding. A sweep that a holding names no longer runs as one of the cleanup's
+  own; a sweep with `{volume}` that no container store names is refused.
+- `[census]` (`scan`, `top`, `min_size`, `min_growth`) and `do = "census"` in a
+  `[[health.schedule]]` run or a disk alert: the largest directories under the
+  scan roots are measured, and a directory under no root of the ledger is
+  recorded as `disk_unaccounted` when it is new or has grown by `min_growth`
+  since it was last reported. The census only reads. A transcript or a log with
+  `warn_above` is recorded as `holding_warned` when it goes above `high` and when
+  it is back to `low` or under; a size that cannot be read changes nothing.
+  `status` shows the last census.
+- `sweep_ran` and `sweep_skipped` say by which path the sweep ran: the cleanup's
+  own, or the holding that names it.
 
 ### Changed
 

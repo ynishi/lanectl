@@ -179,6 +179,7 @@ pub fn nothing_watched() -> HealthStatus {
         watched: Vec::new(),
         waiting: Vec::new(),
         schedules: Vec::new(),
+        census: None,
     }
 }
 

@@ -65,7 +65,7 @@ use thiserror::Error;
 
 use super::order::{
     DoKind, InvalidDo, NotHere, ProjectWithoutWorktrees, Reaction, ReactionOrder, SkipReason,
-    clean_takes_no_words, command_of, project_of, worktrees_take_no_words,
+    census_takes_no_words, clean_takes_no_words, command_of, project_of, worktrees_take_no_words,
 };
 use super::terms::{Conditioned, Limit, Notice, ReactionKey, ReactionTerms, When};
 use super::time_of_day::TimeOfDay;
@@ -143,6 +143,10 @@ pub enum ScheduledReaction {
     /// `lanectl worktrees` does, in each project's own mode. A project that
     /// the settings do not have is refused when the settings are read.
     Worktrees(Option<ProjectName>),
+    /// Take a census of the disk: what no holding of the ledger accounts for is
+    /// recorded, and the transcripts and logs that are over their caps are
+    /// warned about. It only reads.
+    Census,
 }
 
 impl ScheduledReaction {
@@ -169,6 +173,11 @@ impl ScheduledReaction {
                     .map_err(RefusedStep::ProjectName)?;
                 Ok(Self::Worktrees(project))
             })),
+            DoKind::Census => Ok(PendingStep::new(|argv, project| {
+                project_of(DoKind::Census, project).map_err(RefusedStep::Project)?;
+                census_takes_no_words(argv).map_err(RefusedStep::Words)?;
+                Ok(Self::Census)
+            })),
         }
     }
 
@@ -178,6 +187,7 @@ impl ScheduledReaction {
             Self::Command(_) => DoKind::Command,
             Self::CleanAll => DoKind::Clean,
             Self::Worktrees(_) => DoKind::Worktrees,
+            Self::Census => DoKind::Census,
         }
     }
 }
@@ -415,7 +425,9 @@ impl ScheduledOrder {
             .iter()
             .filter_map(|step| match step {
                 ScheduledReaction::Command(line) => Some(line),
-                ScheduledReaction::CleanAll | ScheduledReaction::Worktrees(_) => None,
+                ScheduledReaction::CleanAll
+                | ScheduledReaction::Worktrees(_)
+                | ScheduledReaction::Census => None,
             })
             .collect()
     }
@@ -430,6 +442,7 @@ impl ScheduledOrder {
                     ScheduledReaction::Command(line) => Reaction::Command(line),
                     ScheduledReaction::CleanAll => Reaction::Clean(CleanScope::All),
                     ScheduledReaction::Worktrees(project) => Reaction::Worktrees(project.as_ref()),
+                    ScheduledReaction::Census => Reaction::Census,
                 };
                 Conditioned::limited(what, ReactionTerms::ALWAYS, Limit::Within(self.timeout))
             })
@@ -676,6 +689,11 @@ mod tests {
                 step(DoKind::Worktrees).build(None, project()),
                 ScheduledReaction::Worktrees(Some(ProjectName::new("web").unwrap())),
             ),
+            (
+                DoKind::Census,
+                step(DoKind::Census).build(None, None),
+                ScheduledReaction::Census,
+            ),
         ];
         for (kind, built, expected) in made {
             let built = built.unwrap();
@@ -703,6 +721,14 @@ mod tests {
         assert_eq!(
             refused(DoKind::Worktrees, words(&["x"]), None),
             Err(RefusedStep::Words(InvalidDo::WorktreesWithArgv))
+        );
+        assert_eq!(
+            refused(DoKind::Census, words(&["x"]), None),
+            Err(RefusedStep::Words(InvalidDo::CensusWithArgv))
+        );
+        assert_eq!(
+            refused(DoKind::Census, None, Some("web")),
+            Err(RefusedStep::Project(ProjectWithoutWorktrees))
         );
         assert_eq!(
             refused(DoKind::Command, words(&["x"]), Some("web")),

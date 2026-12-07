@@ -1,11 +1,12 @@
 //! The JSON of `clean`, and of the holds in `status`.
 
-use lanectl::app::{CleanEnd, CleanReport, WorkspaceReport};
+use lanectl::app::{CleanEnd, CleanReport, HoldingRun, WorkspaceReport};
 use lanectl::domain::cleanup::{
-    KeepReason, Kept, PlaceDir, Removed, SkipReason, SweepResult, SweepRun, SweepSkip, ToolBy,
-    ToolEnd, ToolResult, ToolRun,
+    KeepReason, KeepRef, Kept, PlaceDir, Removed, SkipReason, SweepResult, SweepRun, SweepSkip,
+    ToolBy, ToolEnd, ToolResult, ToolRun,
 };
 use lanectl::domain::guard::Unsure;
+use lanectl::domain::holding::{Action, KeepWhy, ReclaimDecision};
 use lanectl::domain::job::SpawnFailure;
 use lanectl::domain::queue::{Cleaning, InUse};
 use serde::Serialize;
@@ -355,6 +356,142 @@ impl From<&SweepRun> for SweepRunDto {
     }
 }
 
+/// A keep that kept a holding, as the path of the line of the settings or the
+/// id of the declaration.
+fn keep_ref_name(keep: &KeepRef) -> String {
+    match keep {
+        KeepRef::Settings(path) => path.to_string(),
+        KeepRef::Declared(id) => id.to_string(),
+    }
+}
+
+/// Why a holding of the ledger was kept, tagged by the kind of reason.
+#[derive(Debug, Serialize)]
+#[serde(tag = "why", rename_all = "snake_case")]
+enum HoldingKeptDto {
+    Kept {
+        keep: String,
+    },
+    KeepInside {
+        keeps: Vec<String>,
+    },
+    KeepUnknown {
+        keep: String,
+    },
+    NotRead {
+        fact: &'static str,
+    },
+    Unreadable {
+        fact: &'static str,
+    },
+    Busy {
+        in_use: Vec<String>,
+    },
+    RecentlyWritten {
+        at_micros: i64,
+        idle_until_micros: i64,
+    },
+    NothingWritten,
+    UnderCap {
+        size_bytes: u64,
+        high_bytes: u64,
+    },
+}
+
+impl From<&KeepWhy> for HoldingKeptDto {
+    fn from(why: &KeepWhy) -> Self {
+        match why {
+            KeepWhy::Kept(keep) => Self::Kept {
+                keep: keep_ref_name(keep),
+            },
+            KeepWhy::KeepInside(keeps) => Self::KeepInside {
+                keeps: keeps.iter().map(keep_ref_name).collect(),
+            },
+            KeepWhy::KeepUnknown(keep) => Self::KeepUnknown {
+                keep: keep_ref_name(keep),
+            },
+            KeepWhy::NotRead(fact) => Self::NotRead { fact: fact.name() },
+            KeepWhy::Unreadable(fact) => Self::Unreadable { fact: fact.name() },
+            KeepWhy::Busy(volumes) => Self::Busy {
+                in_use: volumes.iter().map(ToString::to_string).collect(),
+            },
+            KeepWhy::RecentlyWritten { at, idle_until } => Self::RecentlyWritten {
+                at_micros: at.as_micros(),
+                idle_until_micros: idle_until.as_micros(),
+            },
+            KeepWhy::NothingWritten => Self::NothingWritten,
+            KeepWhy::UnderCap { size, high } => Self::UnderCap {
+                size_bytes: size.get(),
+                high_bytes: high.get(),
+            },
+        }
+    }
+}
+
+/// One holding of the ledger that may be reclaimed, and what came of it.
+#[derive(Debug, Serialize)]
+pub(super) struct HoldingRunDto {
+    holding: String,
+    /// `keep` or `reclaim`.
+    decision: &'static str,
+    /// Only for a holding that was kept.
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    kept: Option<HoldingKeptDto>,
+    /// The volumes of a container store that run, only for one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    volumes: Vec<String>,
+    /// The volumes of a container store that were left because a container
+    /// uses them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    held_back: Vec<String>,
+    /// The sweep that reclaims it: its name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sweep: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    sweeps: Vec<SweepRunDto>,
+}
+
+impl From<&HoldingRun> for HoldingRunDto {
+    fn from(run: &HoldingRun) -> Self {
+        let (decision, kept, volumes, held_back, sweep) = match &run.decision {
+            ReclaimDecision::Keep(why) => (
+                "keep",
+                Some(HoldingKeptDto::from(why)),
+                Vec::new(),
+                Vec::new(),
+                None,
+            ),
+            ReclaimDecision::Reclaim(Action::Sweep(sweep)) => (
+                "reclaim",
+                None,
+                Vec::new(),
+                Vec::new(),
+                Some(sweep.to_string()),
+            ),
+            ReclaimDecision::Reclaim(Action::SweepVolumes {
+                sweep,
+                volumes,
+                held_back,
+            }) => (
+                "reclaim",
+                None,
+                volumes.iter().map(ToString::to_string).collect(),
+                held_back.iter().map(ToString::to_string).collect(),
+                Some(sweep.to_string()),
+            ),
+        };
+        Self {
+            holding: run.holding.to_string(),
+            decision,
+            kept,
+            volumes,
+            held_back,
+            sweep,
+            sweeps: run.swept.iter().map(SweepRunDto::from).collect(),
+        }
+    }
+}
+
 /// One directory removed, or that would be.
 #[derive(Debug, Serialize)]
 struct RemovedDto {
@@ -409,7 +546,10 @@ pub(super) enum CleanDto {
         mode: &'static str,
         workspaces: Vec<WorkspaceDto>,
         unreadable: Vec<String>,
-        /// Only there when the settings name a sweep.
+        /// Only there when the ledger has a cache or a container store.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        holdings: Vec<HoldingRunDto>,
+        /// Only there when the settings name a sweep that no holding names.
         #[serde(skip_serializing_if = "Vec::is_empty")]
         sweeps: Vec<SweepRunDto>,
         /// Only there when a signal cancelled the cleaning.
@@ -424,6 +564,7 @@ impl From<&CleanReport> for CleanDto {
             mode: report.mode.name(),
             workspaces: report.workspaces.iter().map(WorkspaceDto::from).collect(),
             unreadable: report.unreadable.iter().map(ToString::to_string).collect(),
+            holdings: report.holdings.iter().map(HoldingRunDto::from).collect(),
             sweeps: report.sweeps.iter().map(SweepRunDto::from).collect(),
             cancelled: match report.end {
                 CleanEnd::Finished => None,
@@ -471,11 +612,12 @@ impl From<&Cleaning> for CleaningDto {
 mod tests {
     use super::super::tests::json_of;
     use crate::cli::exit::CliOutcome;
-    use lanectl::app::{CleanReport, WorkspaceReport};
+    use lanectl::app::{CleanReport, HoldingRun, WorkspaceReport};
     use lanectl::domain::cleanup::{
         ArtifactDir, CleanMode, KeepReason, Keeps, Kept, PlaceDir, Removed, ScanDir, SkipReason,
     };
     use lanectl::domain::health::Bytes;
+    use lanectl::domain::holding::{KeepWhy, ReclaimDecision};
     use lanectl::domain::ids::{KeepId, RecipeName, WorkspaceKey};
     use lanectl::domain::queue::InUse;
     use serde_json::json;
@@ -533,6 +675,7 @@ mod tests {
             mode: CleanMode::DryRun,
             workspaces: vec![kept],
             unreadable: Vec::new(),
+            holdings: Vec::new(),
             sweeps: Vec::new(),
             end: lanectl::app::CleanEnd::Finished,
         };
@@ -616,6 +759,7 @@ mod tests {
                 ),
             ],
             unreadable: Vec::new(),
+            holdings: Vec::new(),
             sweeps: Vec::new(),
             end: lanectl::app::CleanEnd::Finished,
         };
@@ -668,6 +812,7 @@ mod tests {
             mode: CleanMode::On,
             workspaces: vec![reported],
             unreadable: Vec::new(),
+            holdings: Vec::new(),
             sweeps: Vec::new(),
             end: lanectl::app::CleanEnd::Finished,
         };
@@ -712,6 +857,7 @@ mod tests {
             mode: CleanMode::On,
             workspaces: Vec::new(),
             unreadable: Vec::new(),
+            holdings: Vec::new(),
             sweeps,
             end: lanectl::app::CleanEnd::Finished,
         };
@@ -843,6 +989,7 @@ mod tests {
             mode: CleanMode::On,
             workspaces: Vec::new(),
             unreadable: Vec::new(),
+            holdings: Vec::new(),
             sweeps: Vec::new(),
             end: lanectl::app::CleanEnd::Finished,
         };
@@ -880,6 +1027,7 @@ mod tests {
                 ],
             )],
             unreadable: vec![ScanDir::new("/w/secret").unwrap()],
+            holdings: Vec::new(),
             sweeps: Vec::new(),
             end: lanectl::app::CleanEnd::Finished,
         };
@@ -900,6 +1048,40 @@ mod tests {
                     ],
                 }],
             })
+        );
+    }
+
+    #[test]
+    fn a_holding_that_was_kept_says_why_and_one_that_was_reclaimed_says_which_volumes() {
+        use lanectl::domain::holding::{ContainerVolume, FactKind};
+        use lanectl::domain::ids::HoldingName;
+        let kept = HoldingRun {
+            holding: HoldingName::new("gradle-cache").unwrap(),
+            decision: ReclaimDecision::Keep(KeepWhy::Unreadable(FactKind::Size)),
+            swept: Vec::new(),
+        };
+        let busy = HoldingRun {
+            holding: HoldingName::new("docker").unwrap(),
+            decision: ReclaimDecision::Keep(KeepWhy::Busy(vec![
+                ContainerVolume::new("a").unwrap(),
+            ])),
+            swept: Vec::new(),
+        };
+        let report = CleanReport {
+            mode: CleanMode::On,
+            workspaces: Vec::new(),
+            unreadable: Vec::new(),
+            holdings: vec![kept, busy],
+            sweeps: Vec::new(),
+            end: lanectl::app::CleanEnd::Finished,
+        };
+        let json = json_of(CliOutcome::Clean(report));
+        assert_eq!(
+            json["holdings"],
+            json!([
+                {"holding": "gradle-cache", "decision": "keep", "why": "unreadable", "fact": "size"},
+                {"holding": "docker", "decision": "keep", "why": "busy", "in_use": ["a"]},
+            ])
         );
     }
 }

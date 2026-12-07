@@ -12,7 +12,7 @@ use crate::domain::job::SpawnFailure;
 use crate::domain::owner::ProcessIdentity;
 use crate::domain::queue::{AllHold, InUse, Queue};
 use crate::domain::time::Span;
-use crate::domain::watch::{SkipRecord, WatchEvent};
+use crate::domain::watch::{SkipRecord, SweepPath, WatchEvent};
 
 const BUSY: Span = Span::from_secs(5);
 
@@ -24,6 +24,7 @@ fn ran(at_secs: i64, end: ToolEnd) -> WatchEvent {
     WatchEvent::SweepRan {
         at: at(at_secs),
         name: sweep("caches"),
+        path: SweepPath::Free,
         end,
     }
 }
@@ -32,6 +33,7 @@ fn skipped(at_secs: i64, why: SkipRecord) -> WatchEvent {
     WatchEvent::SweepSkipped {
         at: at(at_secs),
         name: sweep("caches"),
+        path: SweepPath::Free,
         why,
     }
 }

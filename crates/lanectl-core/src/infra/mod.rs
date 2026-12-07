@@ -33,6 +33,8 @@
 //!   ProcessStopper       stopper_nix             StopKind -> SIGTERM/SIGKILL for one process; start time checked first
 //!   WorkspaceInspector   workspace_fs            directory -> WorkspaceKey, detected recipes, overlapping workspaces
 //!   WorkspaceFinder      workspace_find          directories under the roots -> the git work tree roots (Discovery)
+//!   DiskLedgerProbe      disk_ledger_fs          a root -> its blocks, its newest write; keeps by path components; the census walk -> Snapshot
+//!   ContainerEngine      container_engine        the engine's `ps --filter volume=..` -> Busy (the only place its words are read)
 //!   Cleaner              cleaner_fs              directory -> Places, ArtifactCandidate; measures and removes build output
 //!   CleanTools           clean_tools             ToolStep -> a child of this process in its own group (ToolChild); a dropped one signals its group once
 //!   Worktrees            worktrees_git           the `git` of the settings, a few of its files -> Listed, WorktreeFacts; `worktree remove` without force
@@ -69,6 +71,8 @@ pub mod clean_tools;
 pub mod cleaner_fs;
 pub mod clock_tokio;
 pub mod config_toml;
+pub mod container_engine;
+pub mod disk_ledger_fs;
 pub mod id_uuid;
 pub mod instance_lock;
 pub mod output_clock_fs;

@@ -34,15 +34,15 @@ use serde::Deserialize;
 use super::values::{self, ValueError};
 use super::{ConfigOrigin, ConfigReadError};
 use crate::app::settings::key::{
-    self, CleanupKey, DefaultsKey, GuardKey, HealthKey, ProjectField, PushField, ReactionEntry,
-    ReactionField, ReactionList, RuleField, ScheduleField, StepEntry, StepField, SweepField,
-    TimingKey, ToolAt, ToolField, health_rule,
+    self, CensusKey, CleanupKey, DefaultsKey, GuardKey, HealthKey, ProjectField, PushField,
+    ReactionEntry, ReactionField, ReactionList, RuleField, ScheduleField, StepEntry, StepField,
+    SweepField, TimingKey, ToolAt, ToolField, health_rule, holding_key,
 };
 use crate::app::settings::{
-    PartialCleanup, PartialDisk, PartialGuard, PartialHealth, PartialLane, PartialLevel,
-    PartialMemory, PartialNotify, PartialProcesses, PartialProject, PartialPush, PartialRecipe,
-    PartialSchedule, PartialSettings, PartialSwap, PartialSweep, PartialTarget, PartialTiming,
-    PartialTool, PartialWorktrees,
+    PartialCensus, PartialCleanup, PartialDisk, PartialGuard, PartialHealth, PartialHolding,
+    PartialLane, PartialLevel, PartialMemory, PartialNotify, PartialProcesses, PartialProject,
+    PartialPush, PartialRecipe, PartialSchedule, PartialSettings, PartialSwap, PartialSweep,
+    PartialTarget, PartialTiming, PartialTool, PartialWorktrees,
 };
 use crate::domain::cleanup::ArtifactRule;
 use crate::domain::guard::ProcessPattern;
@@ -50,7 +50,10 @@ use crate::domain::health::{
     Amount, Bytes, Cadence, Conditioned, DiskName, DiskReaction, DiskSlot, DoKind, DoPlace,
     GaugeId, GroupName, Level, Limit, NotHere, ReactionTerms, ScheduledReaction, When, alert_here,
 };
-use crate::domain::ids::{EnvName, LaneName, RecipeName, ResourceClass, SweepName};
+use crate::domain::holding::{
+    CapParts, ContainerVolume, HoldingKeyPath, HoldingPart, ReclaimWhenPart, SizeCapPart, WhenParts,
+};
+use crate::domain::ids::{EnvName, HoldingName, LaneName, RecipeName, ResourceClass, SweepName};
 use crate::domain::job::{CommandLine, Priority};
 use crate::domain::time::Span;
 
@@ -76,6 +79,59 @@ struct FileDto {
     trees: WorktreesDto,
     #[serde(default)]
     notify: NotifyDto,
+    holdings: Option<Vec<HoldingDto>>,
+    census: Option<CensusDto>,
+}
+
+/// One entry of `[[holdings]]`. The field names are the ones of
+/// [`HoldingPart`]; a test holds the two together. `name`, `kind` and `root`
+/// are required, and a field that the kind of the entry does not take is not
+/// refused here: that is [`Holding::from_parts`](crate::domain::holding::Holding::from_parts)'s
+/// judgement, which names the key.
+///
+/// `owner` is `"job"`, or `"session:"` and the name of a session.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HoldingDto {
+    name: Option<String>,
+    kind: Option<String>,
+    root: Option<String>,
+    owner: Option<String>,
+    grace: Option<Seconds>,
+    warn_above: Option<SizeCapDto>,
+    reclaim_when: Option<ReclaimWhenDto>,
+    sweep: Option<String>,
+    engine: Option<String>,
+    volumes: Option<Vec<String>>,
+}
+
+/// A size cap as the file writes it: `{ high = "30GiB", low = "20GiB" }`. The
+/// field names are the ones of [`SizeCapPart`].
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SizeCapDto {
+    high: Option<SizeDto>,
+    low: Option<SizeDto>,
+}
+
+/// `reclaim_when`: `{ above = { high, low } }` or `{ idle_for = 604800 }`, one
+/// of them. The field names are the ones of [`ReclaimWhenPart`].
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReclaimWhenDto {
+    above: Option<SizeCapDto>,
+    idle_for: Option<Seconds>,
+}
+
+/// `[census]`. Every key is required, and its name is the last part of the key
+/// of [`CensusKey`].
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CensusDto {
+    scan: Option<Vec<String>>,
+    top: Option<u16>,
+    min_size: Option<SizeDto>,
+    min_growth: Option<SizeDto>,
 }
 
 /// `[notify]`: how far back a use counts, how often the push loop runs, and
@@ -486,6 +542,118 @@ fn layer(dto: FileDto) -> Result<PartialSettings, ValueError> {
         cleanup: cleanup(dto.cleanup)?,
         trees: worktrees(dto.trees)?,
         notify: notify(dto.notify)?,
+        holdings: dto
+            .holdings
+            .map(|entries| {
+                entries
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, entry)| holding(index, entry))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose()?,
+        census: dto.census.map(census).transpose()?,
+    })
+}
+
+/// One entry of `[[holdings]]`, named by its position. A field that is missing
+/// and a text that is no kind, owner, name or volume are refused here, naming
+/// the key. Whether the kind takes the field, whether the paths are absolute
+/// and whether the caps and lengths are in order are the layering's checks.
+fn holding(index: usize, dto: HoldingDto) -> Result<PartialHolding, ValueError> {
+    let at = |path| holding_key(index, path);
+    let field = |part| at(HoldingKeyPath::Field(part));
+    let name = dto
+        .name
+        .ok_or_else(|| values::holding_missing(field(HoldingPart::Name), HoldingPart::Name))?;
+    let kind = dto
+        .kind
+        .ok_or_else(|| values::holding_missing(field(HoldingPart::Kind), HoldingPart::Kind))?;
+    let root = dto
+        .root
+        .ok_or_else(|| values::holding_missing(field(HoldingPart::Root), HoldingPart::Root))?;
+    let volumes = dto
+        .volumes
+        .map(|names| {
+            names
+                .iter()
+                .map(|raw| values::container_volume(field(HoldingPart::Volumes), raw))
+                .collect::<Result<Vec<ContainerVolume>, _>>()
+        })
+        .transpose()?;
+    let warn_above = dto
+        .warn_above
+        .map(|cap| cap_parts(cap, |part| at(HoldingKeyPath::WarnAbove(part))))
+        .transpose()?;
+    Ok(PartialHolding {
+        name: values::name(field(HoldingPart::Name), &name, HoldingName::new)?,
+        kind: values::holding_kind(field(HoldingPart::Kind), &kind)?,
+        root: PathBuf::from(root),
+        owner: dto
+            .owner
+            .map(|raw| values::work_owner(field(HoldingPart::Owner), &raw))
+            .transpose()?,
+        grace: span(&field(HoldingPart::Grace), dto.grace)?,
+        warn_above,
+        when: dto
+            .reclaim_when
+            .map(|when| when_parts(index, when))
+            .transpose()?,
+        sweep: dto
+            .sweep
+            .map(|raw| values::name(field(HoldingPart::Sweep), &raw, SweepName::new))
+            .transpose()?,
+        engine: dto.engine.map(PathBuf::from),
+        volumes,
+    })
+}
+
+/// A size cap; `key` names one of its marks. A cap needs both marks.
+fn cap_parts(dto: SizeCapDto, key: impl Fn(SizeCapPart) -> String) -> Result<CapParts, ValueError> {
+    let mark = |part: SizeCapPart, written: Option<SizeDto>| {
+        size(&key(part), written)?.ok_or_else(|| values::cap_missing(key(part), part))
+    };
+    Ok(CapParts {
+        high: mark(SizeCapPart::High, dto.high)?,
+        low: mark(SizeCapPart::Low, dto.low)?,
+    })
+}
+
+/// The `reclaim_when` of the entry at `index`: one of `above` and `idle_for`.
+/// Both or neither is refused naming `reclaim_when`.
+fn when_parts(index: usize, dto: ReclaimWhenDto) -> Result<WhenParts, ValueError> {
+    let at = |path| holding_key(index, path);
+    match (dto.above, dto.idle_for) {
+        (Some(cap), None) => Ok(WhenParts::Above(cap_parts(cap, |part| {
+            at(HoldingKeyPath::ReclaimAbove(part))
+        })?)),
+        (None, Some(idle)) => Ok(WhenParts::IdleFor(seconds(
+            &at(HoldingKeyPath::ReclaimWhen(ReclaimWhenPart::IdleFor)),
+            idle,
+        )?)),
+        (Some(_), Some(_)) | (None, None) => Err(values::when_forms(at(HoldingKeyPath::Field(
+            HoldingPart::When,
+        )))),
+    }
+}
+
+/// `[census]`. Every key is required.
+fn census(dto: CensusDto) -> Result<PartialCensus, ValueError> {
+    let scan = dto
+        .scan
+        .ok_or_else(|| values::census_missing(CensusKey::Scan.key()))?;
+    let top = dto
+        .top
+        .ok_or_else(|| values::census_missing(CensusKey::Top.key()))?;
+    let min_size = size(CensusKey::MinSize.key(), dto.min_size)?
+        .ok_or_else(|| values::census_missing(CensusKey::MinSize.key()))?;
+    let min_growth = size(CensusKey::MinGrowth.key(), dto.min_growth)?
+        .ok_or_else(|| values::census_missing(CensusKey::MinGrowth.key()))?;
+    Ok(PartialCensus {
+        scan: scan.into_iter().map(PathBuf::from).collect(),
+        top,
+        min_size,
+        min_growth,
     })
 }
 
@@ -1198,13 +1366,16 @@ fn guard(dto: GuardDto) -> Result<PartialGuard, ValueError> {
     })
 }
 
-fn span(key: &str, seconds: Option<Seconds>) -> Result<Option<Span>, ValueError> {
-    seconds
-        .map(|seconds| match seconds {
-            Seconds::Whole(secs) => values::whole_seconds(key, secs),
-            Seconds::Fraction(secs) => values::fractional_seconds(key, secs),
-        })
-        .transpose()
+/// One length of time of the value at `key`.
+fn seconds(key: &str, written: Seconds) -> Result<Span, ValueError> {
+    match written {
+        Seconds::Whole(secs) => values::whole_seconds(key, secs),
+        Seconds::Fraction(secs) => values::fractional_seconds(key, secs),
+    }
+}
+
+fn span(key: &str, written: Option<Seconds>) -> Result<Option<Span>, ValueError> {
+    written.map(|written| seconds(key, written)).transpose()
 }
 
 fn timing(dto: TimingDto) -> Result<PartialTiming, ValueError> {
@@ -1323,4 +1494,70 @@ fn recipes(
             Ok((name, recipe))
         })
         .collect()
+}
+
+/// The keys of the DTOs of a holding are the names the domain declares, so that
+/// a key is spelled once ([`HoldingPart`], [`SizeCapPart`], [`ReclaimWhenPart`]
+/// and [`CensusKey`]).
+#[cfg(test)]
+mod key_tests {
+    use super::*;
+
+    /// The keys a DTO says it has: what the refusal of a key it does not have
+    /// lists as the ones expected.
+    fn keys_of(text: &str) -> Vec<String> {
+        let error = toml::from_str::<FileDto>(text).unwrap_err();
+        let message = error.message();
+        let (_, expected) = message
+            .split_once("expected ")
+            .unwrap_or_else(|| panic!("no list of keys in {message:?}"));
+        let mut keys: Vec<String> = expected
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .map(str::to_owned)
+            .collect();
+        keys.sort_unstable();
+        keys
+    }
+
+    fn sorted(names: &[&str]) -> Vec<String> {
+        let mut names: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
+        names.sort_unstable();
+        names
+    }
+
+    #[test]
+    fn the_keys_of_a_holding_are_the_parts_the_domain_names() {
+        assert_eq!(
+            keys_of("[[holdings]]\nbogus = 0\n"),
+            sorted(&HoldingPart::NAMES)
+        );
+    }
+
+    #[test]
+    fn the_keys_of_a_cap_are_the_parts_the_domain_names() {
+        assert_eq!(
+            keys_of("[[holdings]]\nwarn_above = { bogus = 0 }\n"),
+            sorted(&SizeCapPart::NAMES)
+        );
+    }
+
+    #[test]
+    fn the_forms_of_reclaim_when_are_the_parts_the_domain_names() {
+        assert_eq!(
+            keys_of("[[holdings]]\nreclaim_when = { bogus = 0 }\n"),
+            sorted(&ReclaimWhenPart::NAMES)
+        );
+    }
+
+    #[test]
+    fn the_keys_of_the_census_end_the_keys_the_settings_name() {
+        let tails: Vec<&str> = CensusKey::ALL
+            .iter()
+            .filter_map(|key| key.key().strip_prefix("census."))
+            .collect();
+        assert_eq!(tails.len(), CensusKey::ALL.len());
+        assert_eq!(keys_of("[census]\nbogus = 0\n"), sorted(&tails));
+    }
 }

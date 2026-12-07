@@ -170,6 +170,52 @@
 //! frees = "/"              # required, absolute: the volume it frees space on, and where it starts
 //! blocked_by = ["gradle"]  # recipes whose heavy processes stop it (not written: every recipe)
 //!
+//! # A sweep with `{volume}` in an argument runs once for each volume a container store names, and
+//! # only then; it is named by that holding and by no other.
+//! [[cleanup.sweeps]]
+//! name = "docker-volumes"
+//! program = "/usr/local/bin/docker"
+//! args = ["volume", "rm", "{volume}"]
+//! frees = "/Users/me/Library/Containers/com.docker.docker/Data"
+//!
+//! # What holds disk space, one entry for each holder. Nothing is held unless written.
+//! [[holdings]]
+//! name = "claude-transcripts"   # required, used once
+//! kind = "transcript"           # required: build_output | work_copy | transcript | cache | container_store | log
+//! root = "/Users/me/.claude/projects"   # required, absolute
+//! warn_above = { high = "30GiB", low = "20GiB" }   # transcript and log: warned above `high`, until at or under `low`
+//!
+//! [[holdings]]
+//! name = "gradle-cache"
+//! kind = "cache"
+//! root = "/Users/me/.gradle/caches"
+//! sweep = "gradle-caches"       # cache and container_store: the `[[cleanup.sweeps]]` entry that reclaims it, named by this holding alone
+//! reclaim_when = { above = { high = "15GiB", low = "8GiB" } }   # or { idle_for = 604800 } (seconds); exactly one of the two
+//!
+//! [[holdings]]
+//! name = "docker"
+//! kind = "container_store"
+//! root = "/Users/me/Library/Containers/com.docker.docker/Data/vms/0/data"   # the engine's disk image, for the census
+//! engine = "/usr/local/bin/docker"      # container_store: absolute; asked which volumes are in use
+//! volumes = ["lanectl-verify-target"]   # container_store: the only volumes that are removed, each once
+//! sweep = "docker-volumes"
+//! reclaim_when = { idle_for = 86400 }
+//!
+//! [[holdings]]
+//! name = "agent-copy"
+//! kind = "work_copy"
+//! root = "/work/copies"
+//! owner = "session:agent-1"     # work_copy: "job", or "session:" and the name of the session
+//! grace = 600                   # work_copy: seconds, longer than zero
+//!
+//! # The census walks these directories for what no holding accounts for. It runs only when a
+//! # schedule says `{ do = "census" }` (or a disk alert's `on_alert`). It only reads. All four keys are required.
+//! [census]
+//! scan = ["/Users/me"]      # absolute directories
+//! top = 30                  # 1 to 1000 directories listed
+//! min_size = "2GiB"         # what remains of a directory below this is not reported
+//! min_growth = "1GiB"       # a reported directory is reported again when it grew this much
+//!
 //! [health.memory]          # the memory available to programs
 //! below = "2GiB"
 //! recover_above = "3GiB"
@@ -407,6 +453,17 @@
 //! runs only when no build runs anywhere and every known workspace could be held.
 //! It is read from the user's own settings file, never a repository.
 //!
+//! A holding, a `[[holdings]]` entry, and `[census]` are read from the user's own
+//! settings file only: neither a `LANECTL_*` variable nor a repository can add
+//! one. The file reader checks the shape (a `name`, `kind` and `root` are
+//! required, an owner, a size and a volume are spelt as above, and
+//! `reclaim_when` has `above` or `idle_for`, not both) and each refusal names its
+//! key (`holdings[1].reclaim_when.idle_for`); which kind takes which field, that
+//! a cap's `high` is above its `low`, that a root and an engine are absolute, and
+//! which sweep a holding may name are checked when the layers are put together.
+//! A layer that writes `[[holdings]]` or `[census]` replaces the whole list or
+//! table of the layers below it.
+//!
 //! A recipe's `output_clock` is `"trusted"` or `"untrusted"` (the default). A
 //! cleaning counts the time a trusted recipe's `artifacts` were last written as
 //! a use of the workspace (a person may build there without lanectl), and does
@@ -476,6 +533,8 @@ mod file;
 mod locations;
 mod values;
 
+#[cfg(test)]
+mod holding_tests;
 #[cfg(test)]
 mod sweep_tests;
 #[cfg(test)]

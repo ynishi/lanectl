@@ -13,6 +13,8 @@
 //!            ──> ProcessStopper       asks one process to stop (outside any transaction; the mode enforce)
 //!            ──> ProgramFiles         what an executable looks like, and which one this process runs (an argument of `status`, not a part of the `App`)
 //!            ──> Probe                disk, memory and swap readings (outside any transaction)
+//!            ──> DiskLedgerProbe      what the roots of the ledger take, when they were last written, the census walk (outside any transaction)
+//!            ──> ContainerEngine      which volumes of a container store are in use (outside any transaction)
 //!            ──> Runner / RunningChild   the command a `run` starts
 //!            ──> Signals              signals lanectl receives
 //!            ──> WaitNotices          what a call says while it waits, or when it runs inside a slot (a plain method: no future)
@@ -52,6 +54,7 @@ mod clean_tools;
 mod cleaner;
 mod clock;
 mod finder;
+mod holding;
 mod ids;
 mod later;
 mod notices;
@@ -71,6 +74,7 @@ pub use clean_tools::CleanTools;
 pub use cleaner::{Cleaner, CleanerError};
 pub use clock::Clock;
 pub use finder::WorkspaceFinder;
+pub use holding::{ContainerEngine, DiskLedgerProbe};
 pub use ids::IdSource;
 pub use later::{HarnessEvents, Notifier, RemoteLane};
 pub use notices::{Silent, WaitNote, WaitNotices};
@@ -88,7 +92,7 @@ pub use service::{
 };
 pub use signals::Signals;
 pub use stopper::{ProcessStopper, StopError};
-pub use store::{Store, StoreError, StoreTx, Which};
+pub use store::{CensusState, Store, StoreError, StoreTx, Which};
 pub use workspace::{Located, WorkspaceError, WorkspaceInspector, WorkspaceLocation};
 pub use worktrees::{Listing, RemoveError, Worktrees, WorktreesError};
 

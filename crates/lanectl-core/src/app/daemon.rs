@@ -147,8 +147,9 @@ use super::context::App;
 use super::error::DaemonError;
 use super::own::Own;
 use super::ports::{
-    CleanTools, Cleaner, Clock, OutputClockReader, Probe, ProcessStopper, ProcessTable, Runner,
-    Signals, Store, StoreError, WorkspaceFinder, WorkspaceInspector, Worktrees,
+    CleanTools, Cleaner, Clock, ContainerEngine, DiskLedgerProbe, OutputClockReader, Probe,
+    ProcessStopper, ProcessTable, Runner, Signals, Store, StoreError, WorkspaceFinder,
+    WorkspaceInspector, Worktrees,
 };
 use super::push::start_push_cursor;
 use super::reclaim::Scope;
@@ -204,8 +205,8 @@ where
     R: Runner,
     G: Signals,
     W: WorkspaceInspector + WorkspaceFinder,
-    H: Probe,
-    L: Cleaner + OutputClockReader + CleanTools,
+    H: Probe + DiskLedgerProbe,
+    L: Cleaner + OutputClockReader + CleanTools + ContainerEngine,
     K: ProcessStopper,
     T: Worktrees,
 {

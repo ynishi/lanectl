@@ -49,7 +49,13 @@
 //!   7      write: Queue::release_held ─> delete_cleaning (mode On, a hold was taken)
 //!                 ArtifactsPurged / ArtifactKept appended (a Kept that is_recorded only)
 //!
-//!   then, when the run was not cancelled, each sweep in order, one at a time:
+//!   then, when the run was not cancelled, each holding of the ledger that may be reclaimed (a cache, a
+//!   container store), one at a time (the `holdings` module):
+//!          the facts plan_reclaim needs ─> plan_reclaim ─ Reclaim ─> the sweep the ledger attached to it,
+//!          for a container store once for each volume that is not in use: steps 8 and 9 below,
+//!          recorded as the sweep of the holding (SweepPath::Holding)
+//!
+//!   then, when the run was not cancelled, each sweep that no holding names, in order, one at a time:
 //!   8      Sweep::decide(SweepFacts) ─ Ask ─> the volume of the directory it frees space on (Probe::same_volume;
 //!                                              a scope over a volume only)
 //!                                          ─> Queue::hold_all of every known workspace (one transaction, the
@@ -209,6 +215,12 @@
 //! - A dry run decides a sweep on the same facts by the same function and starts
 //!   nothing: the hold is made on the queue that is not stored, and the report
 //!   says the sweep would run.
+//! - A sweep runs by one path. The holdings of the ledger are cleaned through
+//!   the sweeps they name, by `plan_reclaim` and the gates of the sweep; the
+//!   sweeps that no holding names are the ledger's free sweeps. A sweep a
+//!   holding names is not run again by the free ones, and the record of a sweep
+//!   says which path ran it ([`SweepPath`]). A cleaning never warns: the size of
+//!   a transcript or a log is the census's.
 //!
 //! # Errors
 //!
@@ -221,7 +233,10 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+mod holdings;
 mod sweep;
+
+pub use holdings::HoldingRun;
 
 use super::clean_cancel::CleanCancel;
 use super::context::App;
@@ -229,8 +244,8 @@ use super::error::CleanError;
 use super::guard::{classify_listing, locations_of};
 use super::own::Own;
 use super::ports::{
-    CleanTools, Cleaner, Clock, OutputClockReader, Probe, ProcessTable, Store, StoreError,
-    WorkspaceFinder, WorkspaceInspector,
+    CleanTools, Cleaner, Clock, ContainerEngine, DiskLedgerProbe, OutputClockReader, Probe,
+    ProcessTable, Store, StoreError, WorkspaceFinder, WorkspaceInspector,
 };
 use crate::domain::cleanup::{
     Activity, ArtifactDir, ArtifactRule, Boundaries, CleanMode, CleanScope, CleanTarget, ClockRead,
@@ -249,7 +264,7 @@ use crate::domain::inbox::Recorded;
 use crate::domain::owner::ProcessIdentity;
 use crate::domain::queue::{Cleaning, HoldDecision};
 use crate::domain::time::Timestamp;
-use crate::domain::watch::WatchEvent;
+use crate::domain::watch::{SweepPath, WatchEvent};
 
 /// The name a cleaning holds a workspace under.
 const HOLDER_NAME: &str = "lanectl-clean";
@@ -318,7 +333,13 @@ pub struct CleanReport {
     /// workspace a job was run in is known from its record and was judged on
     /// its own, also when it lies in one of them.
     pub unreadable: Vec<ScanDir>,
-    /// What came of each sweep the settings name (`cleanup.sweeps`), in the
+    /// What came of each holding of the ledger that may be reclaimed (a cache,
+    /// a container store), in the order written: why it was kept, or the sweeps
+    /// that ran for it. Empty when no such holding is written, for a mode that
+    /// does not inspect, and for a holding that came after a cancel, which is
+    /// not looked at and not listed.
+    pub holdings: Vec<HoldingRun>,
+    /// What came of each sweep that no holding names (`cleanup.sweeps`), in the
     /// order written: that it ran and how it ended, that it would run in a dry
     /// run, or why it did not. Empty when none is named, and for a sweep that
     /// came after a cancel, which is not started and not listed.
@@ -487,10 +508,11 @@ where
     C: Clock,
     P: ProcessTable,
     W: WorkspaceInspector + WorkspaceFinder,
-    H: Probe,
-    L: Cleaner + OutputClockReader + CleanTools,
+    H: Probe + DiskLedgerProbe,
+    L: Cleaner + OutputClockReader + CleanTools + ContainerEngine,
 {
-    /// Cleans the workspaces `request` names, as the module doc says.
+    /// Cleans the workspaces `request` names, then the holdings of the ledger,
+    /// then the free sweeps, as the module doc says.
     ///
     /// # Errors
     ///
@@ -535,14 +557,17 @@ where
             }
             workspaces.extend(self.clean_workspace(&run, entry, &first).await?);
         }
-        // The sweeps come after the workspaces of the run, one at a time, and
-        // only while the run is not cancelled: one that was cancelled is closed.
+        // The holdings of the ledger come after the workspaces, one at a time,
+        // each through the sweep the ledger attached to it.
+        let holdings = self.holdings(&run).await?;
+        // The sweeps no holding names come after them, one at a time, and only
+        // while the run is not cancelled: one that was cancelled is closed.
         let mut sweeps = Vec::new();
-        for sweep in self.settings.cleanup().sweeps() {
+        for sweep in self.settings.ledger().free_sweeps() {
             if let Standing::Stop(_) = Standing::of_run(run.cancel.state()) {
                 break;
             }
-            sweeps.push(self.sweep(&run, sweep).await?);
+            sweeps.push(self.sweep(&run, sweep, &SweepPath::Free).await?);
         }
         let end = match Standing::of_run(run.cancel.state()) {
             Standing::Go => CleanEnd::Finished,
@@ -552,11 +577,22 @@ where
             mode,
             workspaces,
             unreadable: run.discovery.unreadable,
+            holdings,
             sweeps,
             end,
         })
     }
+}
 
+impl<S, C, I, P, R, G, W, H, L, K, T> App<S, C, I, P, R, G, W, H, L, K, T>
+where
+    S: Store,
+    C: Clock,
+    P: ProcessTable,
+    W: WorkspaceInspector + WorkspaceFinder,
+    H: Probe,
+    L: Cleaner + OutputClockReader + CleanTools,
+{
     /// The recipes that say how their output is taken away, each with its
     /// marker file patterns and its means. A recipe with no directory rule and
     /// no tool has nothing to remove and no output to read the time of.

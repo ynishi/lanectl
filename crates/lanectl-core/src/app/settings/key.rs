@@ -15,6 +15,8 @@
 //!                                 "recipes.<name>.env.<VAR>"
 //!   health_rule(gauge, level, field) ──> "health.disk.below", "health.disk.critical.below", "health.disks.data.path",
 //!                                         "health.swap.recover_below", "health.memory.on_alert"
+//!   holding_key(index, HoldingKeyPath) ──> "holdings[1].sweep", "holdings[1].reclaim_when.above.high"
+//!   CensusKey ──key()──> "census.scan", "census.top", "census.min_size", "census.min_growth"
 //! ```
 //!
 //! # Invariants
@@ -23,11 +25,16 @@
 //!   [`TimingKey::key`], [`DefaultsKey::key`], [`GuardKey::key`],
 //!   [`HealthKey::key`], [`CleanupKey::key`] or a builder of this module.
 //! - [`TimingKey::ALL`] lists every field of [`Timing`] once, in field order.
+//! - [`holding_key`] is the one function that spells a key of a holding: the
+//!   names below `holdings[i]` come from the declared sets of the domain
+//!   ([`HoldingKeyPath`]), so a refusal of a holding names a key that no string
+//!   of this crate spells by hand.
 
 use core::fmt::Display;
 
 use super::timing::{PartialTiming, Timing};
 use crate::domain::health::{Direction, DiskSlot, GaugeId, GaugeKind, Level};
+use crate::domain::holding::HoldingKeyPath;
 use crate::domain::ids::RecipeName;
 use crate::domain::names::named;
 use crate::domain::time::Span;
@@ -469,6 +476,41 @@ pub fn notify_push_field(index: usize, field: PushField) -> String {
     format!("{}.{}", notify_push(index), field.name())
 }
 
+/// The key of the list of holdings (`[[holdings]]`).
+pub const HOLDINGS: &str = "holdings";
+
+/// The key of one value of the entry at `index` of `holdings`: `holdings[<index>].`
+/// followed by the names of `path`, joined with `.`. This is the one function
+/// that spells a key of a holding; the names come from the declared sets of
+/// the domain ([`HoldingKeyPath`]), so no field name is written here.
+pub fn holding_key(index: usize, path: HoldingKeyPath) -> String {
+    let names: Vec<&str> = path.names().collect();
+    format!("{HOLDINGS}[{index}].{}", names.join("."))
+}
+
+named! {
+    lists(pub)
+    /// A key under `census`: how the census walks the disk.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum CensusKey {
+        /// The directories the census walks from.
+        Scan => "census.scan",
+        /// How many of the largest directories are listed.
+        Top => "census.top",
+        /// What remains of a directory below this size is not reported.
+        MinSize => "census.min_size",
+        /// A reported directory is reported again when it grew this much.
+        MinGrowth => "census.min_growth",
+    }
+}
+
+impl CensusKey {
+    /// The key as the user sees it, such as `census.scan`.
+    pub const fn key(self) -> &'static str {
+        self.name()
+    }
+}
+
 /// A field of the rule of one resource, under `health.<disk|memory|swap>` or
 /// `health.processes.<name>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -792,6 +834,62 @@ pub fn recipe_env(name: impl Display, variable: impl Display) -> String {
 mod tests {
     use super::*;
     use crate::domain::health::{DiskName, GroupName};
+    use crate::domain::holding::{HoldingPart, ReclaimWhenPart, SizeCapPart};
+
+    #[test]
+    fn every_key_path_of_a_holding_is_spelled_by_its_names_under_the_entry() {
+        let cases = [
+            (
+                HoldingKeyPath::Field(HoldingPart::Sweep),
+                "holdings[2].sweep",
+            ),
+            (
+                HoldingKeyPath::Field(HoldingPart::When),
+                "holdings[2].reclaim_when",
+            ),
+            (
+                HoldingKeyPath::WarnAbove(SizeCapPart::High),
+                "holdings[2].warn_above.high",
+            ),
+            (
+                HoldingKeyPath::WarnAbove(SizeCapPart::Low),
+                "holdings[2].warn_above.low",
+            ),
+            (
+                HoldingKeyPath::ReclaimWhen(ReclaimWhenPart::IdleFor),
+                "holdings[2].reclaim_when.idle_for",
+            ),
+            (
+                HoldingKeyPath::ReclaimWhen(ReclaimWhenPart::Above),
+                "holdings[2].reclaim_when.above",
+            ),
+            (
+                HoldingKeyPath::ReclaimAbove(SizeCapPart::High),
+                "holdings[2].reclaim_when.above.high",
+            ),
+            (
+                HoldingKeyPath::ReclaimAbove(SizeCapPart::Low),
+                "holdings[2].reclaim_when.above.low",
+            ),
+        ];
+        for (path, expected) in cases {
+            assert_eq!(holding_key(2, path), expected, "{path:?}");
+        }
+    }
+
+    #[test]
+    fn the_keys_of_the_census_are_spelled_once() {
+        let keys: Vec<&str> = CensusKey::ALL.iter().map(|key| key.key()).collect();
+        assert_eq!(
+            keys,
+            [
+                "census.scan",
+                "census.top",
+                "census.min_size",
+                "census.min_growth"
+            ]
+        );
+    }
 
     fn data() -> GaugeId {
         GaugeId::Disk(DiskSlot::Named(DiskName::new("data").unwrap()))

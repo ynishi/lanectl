@@ -104,7 +104,7 @@ use thiserror::Error;
 use super::config_show::{Drift, config_show};
 use super::context::App;
 use super::error::StatusError;
-use super::health_status::{HealthStatus, ScheduleFacts};
+use super::health_status::{CensusView, HealthStatus, ScheduleFacts};
 use super::ports::{Clock, ProcessTable, ProgramFiles, SourceError, Store};
 use super::run_input::RunRecord;
 use super::settings::{Settings, SettingsError, SourcedSettings};
@@ -641,6 +641,13 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
         let effective = Effective::of(&daemon, &self.settings);
         let mode = effective.settings.guard().mode();
         let watched = effective.settings.health().clone();
+        // What the last census found is classified again against the ledger
+        // and the terms of the same settings; with no `[census]` there is
+        // nothing to show, and the store is not asked.
+        let census = effective
+            .settings
+            .census()
+            .map(|settings| (effective.settings.ledger().clone(), *settings.terms()));
         let from = effective.from;
         let lines = self.settings.cleanup().keep().to_vec();
         let report = self
@@ -663,7 +670,12 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
                     runs: &runs,
                     now,
                 };
-                let health = HealthStatus::of(&watched, &daemon, &records, &runs, &facts);
+                let census_view = match &census {
+                    Some((ledger, terms)) => CensusView::of(ledger, terms, &tx.census_state()?),
+                    None => None,
+                };
+                let health =
+                    HealthStatus::of(&watched, &daemon, &records, &runs, &facts, census_view);
                 Ok(StatusReport::from_reaped(
                     &queue,
                     reaped,

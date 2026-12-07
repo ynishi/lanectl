@@ -367,8 +367,9 @@ impl WorkspaceInspector for FsWorkspaces {
 }
 
 /// How the keep at `keep` stands to the workspace at `workspace` (a canonical
-/// path, as a key is). Blocks.
-fn keep_relation_of(workspace: &Path, keep: &Path) -> KeepRelation {
+/// path, as a key is). Blocks. The adapter of the ledger's roots answers the
+/// same question for a root with it.
+pub(super) fn keep_relation_of(workspace: &Path, keep: &Path) -> KeepRelation {
     match resolved(keep) {
         Err(_) => KeepRelation::Unknown,
         Ok(keep) if workspace.starts_with(&keep) => KeepRelation::Covers,

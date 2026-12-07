@@ -28,7 +28,7 @@ use crate::domain::watch::Seq;
 
 /// The columns a note is read with: its own, then the event's.
 pub(super) const COLUMNS: &str = "i.id, i.owner, i.event_seq, i.at, i.read_at, \
-     w.at, w.kind, w.detail";
+     w.at, w.kind, w.detail, w.sweep_path, w.sweep_holding";
 
 /// The condition that a note is unread.
 pub(super) const UNREAD: &str = "i.read_at IS NULL";
@@ -43,6 +43,8 @@ pub(super) struct LetterRow {
     event_at: i64,
     event_kind: String,
     event_detail: Option<String>,
+    event_sweep_path: Option<String>,
+    event_sweep_holding: Option<String>,
 }
 
 impl LetterRow {
@@ -57,15 +59,19 @@ impl LetterRow {
             event_at: row.get(5)?,
             event_kind: row.get(6)?,
             event_detail: row.get(7)?,
+            event_sweep_path: row.get(8)?,
+            event_sweep_holding: row.get(9)?,
         })
     }
 
     /// The note this row holds.
     pub(super) fn into_letter(self) -> Result<Letter, RowError> {
-        let event = watch_row::read::event_with_detail(
+        let event = watch_row::read::event_of_row(
             self.event_at,
             &self.event_kind,
             self.event_detail.as_deref(),
+            self.event_sweep_path.as_deref(),
+            self.event_sweep_holding.as_deref(),
         )?;
         Ok(Letter {
             id: LetterId::new(self.id),
