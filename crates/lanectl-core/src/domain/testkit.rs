@@ -26,7 +26,7 @@ use super::time::{Span, Timestamp};
 /// Unwraps a value a test knows to be valid, failing the test with the error
 /// otherwise. A match, not `unwrap`, so the architecture check (which reads
 /// files by name and does not see that this one is test-only) stays quiet.
-fn must<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
+pub(in crate::domain) fn must<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
     match result {
         Ok(value) => value,
         Err(err) => panic!("test fixture is invalid: {err:?}"),

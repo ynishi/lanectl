@@ -65,6 +65,28 @@
 //!   shares). It runs after the workspaces, only when no build runs anywhere on
 //!   the machine and every known workspace is held for it, and it is given no
 //!   workspace.
+//! - **Holding**: a holder of disk space the user wrote down in a `[[holdings]]`
+//!   entry of their own settings file: a name, a kind and a root. The kind is
+//!   one of `build_output`, `work_copy`, `transcript`, `cache`,
+//!   `container_store` and `log`, and fixes what the entry may carry: a
+//!   `transcript` or a `log` is measured and may warn (`warn_above`), and
+//!   lanectl never removes it; a `cache` is reclaimed by a sweep; a
+//!   `container_store` is reclaimed by a sweep for the volumes it names, each
+//!   once and only when no container uses it. A combination a kind does not
+//!   allow is refused naming its key.
+//! - **Ledger**: the holdings of the settings together with the sweeps: a sweep
+//!   that a holding names runs for that holding only, the others are the sweeps
+//!   `lanectl clean` runs as before. A sweep with `{volume}` in its arguments
+//!   runs only for a container store's volumes, once for each.
+//! - **Census**: the walk of the disk, a `do = "census"` of a `[[health.schedule]]`
+//!   or a disk alert, that measures the roots of the ledger and the largest
+//!   directories under `census.scan`. A directory under no root of the ledger
+//!   that holds `census.min_size` or more is recorded as `disk_unaccounted`,
+//!   again only when it has grown by `census.min_growth` since. The census only
+//!   reads; it removes nothing. A transcript or a log that goes above
+//!   `warn_above.high` is recorded as `holding_warned` (entered), and when it is
+//!   back to `warn_above.low` or under, as left; a size that cannot be read
+//!   changes no warning.
 //! - **Root**: a directory named in `cleanup.roots` (none by default) under
 //!   which `lanectl clean` looks for git work trees (a directory that holds a
 //!   `.git`), so that it can clean work trees no job of lanectl was run in.
@@ -841,6 +863,64 @@
 //! starts nothing. A sweep is not a tool of a workspace: it is given no directory
 //! and no workspace, and it takes no slot of a lane.
 //!
+//! **Holdings.** What holds disk space is written as a ledger, one
+//! `[[holdings]]` entry for each holder, in the user's own settings file only:
+//! never in the environment, never in a repository. The `kind` of an entry fixes
+//! which other fields it takes, and an entry that carries one its kind does not
+//! take, lacks one it needs, has a length of time of zero or a cap whose `high`
+//! is not above its `low` is refused naming the key of the field (for example
+//! `holdings[1].reclaim_when.idle_for`):
+//!
+//! | kind | needs | may have | reclaimed by |
+//! | --- | --- | --- | --- |
+//! | `transcript`, `log` | | `warn_above` | nothing: measured and warned about |
+//! | `build_output` | | | the cleanup of workspaces: only accounted for |
+//! | `cache` | `sweep`, `reclaim_when` | | its sweep, run once |
+//! | `container_store` | `sweep`, `reclaim_when`, `engine`, `volumes` | | its sweep, once for each volume that is not in use |
+//! | `work_copy` | `owner` (`"job"` or `"session:NAME"`), `grace` | | nothing: only accounted for |
+//!
+//! ```toml
+//! [[holdings]]
+//! name = "gradle-cache"                     # used once
+//! kind = "cache"
+//! root = "/Users/me/.gradle/caches"         # absolute; used once
+//! sweep = "gradle-caches"                   # a [[cleanup.sweeps]] entry that no other holding names
+//! reclaim_when = { above = { high = "15GiB", low = "8GiB" } }   # or { idle_for = 604800 }
+//! ```
+//!
+//! A sweep that a holding names is that holding's and no one else's: it is not
+//! run with the sweeps of the cleanup, and a sweep is named by one holding at
+//! most. A sweep with `{volume}` in an argument runs only for the volumes of a
+//! `container_store`, with the marker replaced by the name of the volume, once for
+//! each volume that no container uses (the `engine` is asked); it is refused when
+//! no container store names it, also when no `[[holdings]]` is written.
+//!
+//! `lanectl clean` (and a disk alert's `{ do = "clean" }`) goes through the
+//! workspaces, then the holdings that can be reclaimed, then the other sweeps.
+//! Whether a holding is reclaimed is decided from what was read of it, and a
+//! doubt keeps it: a keep over its root (or inside it), a size or a time that
+//! could not be read, every volume in use. A holding that is reclaimed passes
+//! the checks of any sweep: the mode, the hold of every workspace, no build
+//! running, and the volume of a disk alert. The report has a line `holding NAME:
+//! kept: <why>` or `holding NAME: reclaim ...` with the sweeps that ran, and the
+//! record says by which path a sweep ran (`sweep_ran`, `sweep_skipped`). A
+//! transcript or a log is never reclaimed, and a `clean` never warns about one.
+//!
+//! **The census.** `[census]` (`scan`, `top`, `min_size`, `min_growth`, all
+//! written) and `{ do = "census" }` in a `[[health.schedule]]` run, or in a disk
+//! alert's `on_alert`, make the daemon walk the disk and read what each holding
+//! takes. A directory under no root of the ledger that holds `min_size` or more
+//! beyond what the listed directories and the roots in it take is recorded as
+//! `disk_unaccounted`, once, and again when it has grown by `min_growth` since it
+//! was last recorded. A transcript or a log with `warn_above` is recorded as
+//! `holding_warned` when it goes above `high`, and again when it is back to `low`
+//! or under; a keep does not silence it, because a keep is a word about what is
+//! removed and a warning removes nothing. What could not be told (a directory
+//! that could not be read, a root whose size could not be read, a path that could
+//! not be placed) is not said to be under no root and not said to be gone; sizes
+//! that do not add up are shown as a mismatch. The census only reads: nothing is
+//! removed for it. `status` shows the last census.
+//!
 //! ```text
 //! lanectl clean --dry-run
 //! dry run: nothing was removed; set cleanup.mode = "on" ...   (stderr)
@@ -1147,7 +1227,18 @@
 //! `name`, the name the process table gives it, or `null`, which is shown and
 //! never decides anything, or `listing`, that the processes could not be
 //! listed), or one of `mode_off`, `discovery_incomplete`, `other_volume`,
-//! `volume_unknown` and `own_process_unreadable` (no other field). The object has `cancelled: true` when a
+//! `volume_unknown` and `own_process_unreadable` (no other field). When the
+//! ledger has a cache or a container store, the object has `holdings`, before
+//! `sweeps`, one entry for each with its `holding` name and a `decision`, `keep`
+//! (with a `why` that carries only what its reason has: `kept`, `keep_inside`,
+//! `keep_unknown`, `not_read` and `unreadable` with the `fact` that was not
+//! read, `busy` with the volumes `in_use`, `recently_written`, `nothing_written`
+//! or `under_cap`) or `reclaim` (with the `sweep` and, for a container store, the
+//! `volumes` that run and the ones `held_back`), and `sweeps`, what came of each
+//! sweep run for it, as above. `status --json` has `health.census` when a census
+//! has run: `at_micros`, `unaccounted` (`dir`, `residual_bytes`), `warned`
+//! (`holding`, `since_micros`) and, when there are any, `stale`, `incomplete` and
+//! `mismatch`. The object has `cancelled: true` when a
 //! signal cancelled the cleaning, and no such field otherwise. The `reason` of a
 //! `workspace` item is one of `mode_off`, `declared`, `keep_unknown`,
 //! `activity_unknown` (a directory, or the time of the output, could not be
@@ -1790,6 +1881,20 @@
 //! - A request no lane can run (a class no lane has) is not waited for: `run`
 //!   and `acquire` end with 3 and say why. The way out is a capacity for the
 //!   class in the settings.
+//! - The census lists directories to a fixed depth below the scan roots, and
+//!   the time of the last write below a root is looked at to a fixed depth too:
+//!   what lies deeper counts in the size of the directory that holds it, and a
+//!   write deeper is not seen. A size is what the blocks of a tree take, links
+//!   not followed, so a file with several hard links in one tree counts once and a
+//!   mount point inside a tree counts what the mount holds.
+//! - Which volumes of a container store are in use is what `ps --filter
+//!   volume=NAME` of the engine says about the containers that run. A stopped
+//!   container that holds a volume is not asked about: the program of the sweep
+//!   (`volume rm`) refuses it. An engine that is not there, or does not answer in
+//!   time, keeps the holding.
+//! - A holding is reclaimed only by `lanectl clean` and a disk alert's
+//!   `{ do = "clean" }`: nothing reclaims it at the moment a warning enters, and
+//!   a `work_copy` or a `build_output` holding is only accounted for.
 #![warn(missing_docs)]
 
 pub use lanectl_core::*;

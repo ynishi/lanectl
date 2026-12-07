@@ -61,6 +61,7 @@ fn waiting_health() -> HealthStatus {
             },
         ],
         schedules: Vec::new(),
+        census: None,
     }
 }
 

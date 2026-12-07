@@ -21,6 +21,7 @@ use std::collections::BTreeSet;
 
 use super::cleanup::{clean_tool, merge_cleanup};
 use super::health::merge_health;
+use super::holdings::merge_holdings;
 use super::key::{self, DefaultsKey, GuardKey, TimingKey, ToolAt};
 use super::notify::merge_notify;
 use super::worktrees::merge_worktrees;
@@ -131,7 +132,8 @@ impl Settings {
         let guard = merge_guard(&stack, &mut entries, &timing)?;
         let worktrees = merge_worktrees(&stack, &mut entries)?;
         let health = merge_health(&stack, &mut entries, &worktrees.names())?;
-        let cleanup = merge_cleanup(&stack, &mut entries, &timing, &recipes)?;
+        let (cleanup, sweeps) = merge_cleanup(&stack, &mut entries, &timing, &recipes)?;
+        let (ledger, census) = merge_holdings(&stack, &mut entries, sweeps)?;
         let notify = merge_notify(&stack, &mut entries)?;
         entries.sort_by(|a, b| a.key.cmp(&b.key));
         Ok(SourcedSettings {
@@ -146,6 +148,8 @@ impl Settings {
                 cleanup,
                 trees: worktrees,
                 notify,
+                ledger,
+                census,
             },
             entries,
         })

@@ -22,6 +22,8 @@
 //!           cleanings (one row per workspace held for a cleaning)
 //!           keeps (one row per keep that `lanectl keep` declared)
 //!           inbox (one row per note: an owner and an event of the daemon)  push_cursor (one row)
+//!           census_runs (one row)  census_dirs  census_held  census_unreadable  (the last census, replaced whole)
+//!           census_reported (one row per directory reported)  holding_warnings (one row per holding warned about)
 //! ```
 //!
 //! # The tables
@@ -86,7 +88,20 @@
 //! partial index `events_burst_grants` on the `lease_granted` rows whose
 //! `detail` is `burst` (a grant above a lane's capacity), and changes no row;
 //! like every migration, it keeps a lanectl from before it from opening the
-//! store. The workspaces
+//! store. The eighteenth migration adds what the census keeps between runs:
+//! `census_runs` holds at most one row, the time of the last census, with its
+//! findings in `census_dirs` (the largest directories, each with its placement
+//! against the ledger and the listed directory it lies in), `census_held` (the
+//! size of the root of each holding, empty when it could not be read, and the
+//! listed directory it lies in) and `census_unreadable` (the directories that
+//! could not be read all of); the next census replaces all of them.
+//! `census_reported` holds the directories already reported with the residual
+//! each was last reported at, and `holding_warnings` the holdings warned about
+//! with when each warning entered; every census replaces both whole. The same
+//! migration gives `watch_events` the columns `sweep_path` (`free` or
+//! `holding`) and `sweep_holding` (the holding that names the sweep), which only
+//! the events of a sweep have: a row written before it has neither and reads as
+//! a sweep that no holding names. The workspaces
 //! lanectl knows are the
 //! distinct `workspace` values of `jobs`, and when each was last used is the
 //! newest time any of its jobs records.
@@ -137,6 +152,7 @@
 //!   the next open.
 
 mod beat_row;
+mod census_row;
 mod cleaning_row;
 #[macro_use]
 mod codes;
@@ -158,6 +174,8 @@ mod watch_row;
 
 #[cfg(test)]
 mod burst_tests;
+#[cfg(test)]
+mod census_tests;
 #[cfg(test)]
 mod cleanup_tests;
 #[cfg(test)]

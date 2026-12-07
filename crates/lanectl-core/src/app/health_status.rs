@@ -5,7 +5,9 @@
 //!   settings.health().watches()  ─┐
 //!   Store::gauge_states()        ─┤
 //!   Store::reaction_runs()       ─┤
-//!   Store::schedules()           ─┴─ HealthStatus::of(.., daemon) ──> HealthStatus { current, watched: [WatchedStatus], waiting: [WaitingReaction], schedules: [ScheduleStatus] }
+//!   Store::schedules()           ─┤
+//!   Store::census_state()        ─┴─ HealthStatus::of(.., daemon) ──> HealthStatus { current, watched: [WatchedStatus], waiting: [WaitingReaction], schedules: [ScheduleStatus], census: Option<CensusView> }
+//!                                                                    (CensusView: the last census's snapshot classified again, classify(ledger, snapshot, terms))
 //!
 //!   per resource   subject  Subject    Disk { slot, path } | Memory | Swap
 //!                  gauge    GaugeView  NotRead | Ok | Short { level, since, reported }   ── GaugeRecord::gauge_view
@@ -47,17 +49,28 @@
 //!   the states are those of its last round and may no longer be true, which
 //!   [`HealthStatus::is_stale`] says (not when nothing was read yet and no
 //!   schedule was seen: there is no round to be as of). These two decide it; the command only words it.
+//! - The census is shown only when `[census]` is written in the settings of
+//!   this call and a census has run: it is what the last one kept, classified
+//!   again by [`classify`] against the ledger and the terms of these settings, so
+//!   a holding removed since shows its directory as stale. Where a directory
+//!   lies was placed by that census and is kept as it was: a holding added since
+//!   does not change it until the next census places it. Nothing is measured and
+//!   no port is asked.
 //! - What is shown is what the daemon stored, as the record itself says it
 //!   ([`GaugeRecord::gauge_view`], [`GaugeRecord::probe_view`]). Whether a
 //!   resource is short is the domain's decision ([`GaugeRecord::assess`]) and
 //!   is not made again here.
 
+use super::ports::CensusState;
 use super::settings::HealthSettings;
 use super::status::DaemonStatus;
+use crate::domain::census::{CensusTerms, DirPath, Mismatch, Unaccounted, classify};
 use crate::domain::health::{
     Alarm, Due, GaugeRecord, GaugeView, ProbeView, ReactionKey, ReactionRecord, ReactionWhat,
     Schedule, ScheduleName, ScheduleRecord, SkipKind, Subject, Waiting, Watched,
 };
+use crate::domain::holding::Ledger;
+use crate::domain::ids::HoldingName;
 use crate::domain::time::Timestamp;
 
 /// One watched resource.
@@ -112,6 +125,47 @@ pub struct ScheduleStatus {
     pub view: ScheduleView,
 }
 
+/// What the last census found, as `status` shows it: classified again from the
+/// snapshot the census kept, against the ledger and the terms of this call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CensusView {
+    /// When the last census was made.
+    pub at: Timestamp,
+    /// The directories under no root of the ledger with their residuals, in the
+    /// order the census listed them (the largest first).
+    pub unaccounted: Vec<Unaccounted>,
+    /// Holdings that a listed directory is placed in and the ledger does not
+    /// have.
+    pub stale: Vec<HoldingName>,
+    /// Directories the census could not tell.
+    pub incomplete: Vec<DirPath>,
+    /// Directories whose sizes did not add up.
+    pub mismatch: Vec<Mismatch>,
+    /// The holdings warned about now, and since when.
+    pub warned: Vec<(HoldingName, Timestamp)>,
+}
+
+impl CensusView {
+    /// What the last census says, as of the ledger and the terms given. `None`
+    /// when no census has run yet: there is nothing to show.
+    pub(super) fn of(ledger: &Ledger, terms: &CensusTerms, state: &CensusState) -> Option<Self> {
+        let last = state.last.as_ref()?;
+        let findings = classify(ledger, last, terms);
+        Some(Self {
+            at: last.at,
+            unaccounted: findings.unaccounted,
+            stale: findings.stale,
+            incomplete: findings.incomplete,
+            mismatch: findings.mismatch,
+            warned: state
+                .warnings
+                .entries()
+                .map(|(name, since)| (name.clone(), since))
+                .collect(),
+        })
+    }
+}
+
 /// What `status` reports about the health check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HealthStatus {
@@ -130,6 +184,9 @@ pub struct HealthStatus {
     /// The schedules written in the settings of this call, in the order
     /// written. Empty when none is written.
     pub schedules: Vec<ScheduleStatus>,
+    /// What the last census found. `None` when `[census]` is not written in the
+    /// settings of this call, and when no census has run yet.
+    pub census: Option<CensusView>,
 }
 
 /// What `status` reads of the store for the schedules: when each was first
@@ -170,6 +227,7 @@ impl HealthStatus {
         records: &[GaugeRecord],
         runs: &[(ReactionKey, ReactionRecord)],
         schedule_facts: &ScheduleFacts<'_>,
+        census: Option<CensusView>,
     ) -> Self {
         // Each watch with the record kept for it, as the rule says it stands
         // now: the one place a stored record is read for a report.
@@ -240,6 +298,7 @@ impl HealthStatus {
             watched,
             waiting,
             schedules,
+            census,
         }
     }
 }

@@ -17,7 +17,9 @@
 //! `resource` of a waiting reaction is the name of the resource, and of its
 //! level when that is not the first.
 
-use lanectl::app::{HealthStatus, ScheduleStatus, ScheduleView, WaitingReaction, WatchedStatus};
+use lanectl::app::{
+    CensusView, HealthStatus, ScheduleStatus, ScheduleView, WaitingReaction, WatchedStatus,
+};
 use lanectl::domain::health::{DiskSlot, GaugeView, Level, ProbeView, ReactionWhat, Subject};
 use serde::Serialize;
 
@@ -165,7 +167,7 @@ impl From<&WaitingReaction> for WaitingDto {
     fn from(waiting: &WaitingReaction) -> Self {
         let argv = match &waiting.what {
             ReactionWhat::Command(line) => line.words(),
-            ReactionWhat::Clean | ReactionWhat::Worktrees(_) => Vec::new(),
+            ReactionWhat::Clean | ReactionWhat::Census | ReactionWhat::Worktrees(_) => Vec::new(),
         };
         Self {
             resource: waiting.alarm.name(),
@@ -244,6 +246,87 @@ pub(super) struct HealthDto {
     /// The schedules of the settings; left out when there are none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     schedules: Vec<ScheduleDto>,
+    /// What the last census found; left out when `[census]` is not written or
+    /// no census has run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    census: Option<CensusDto>,
+}
+
+/// What the last census found, as `status` shows it.
+#[derive(Debug, Serialize)]
+struct CensusDto {
+    at_micros: i64,
+    /// Directories under no root of the ledger, the largest first.
+    unaccounted: Vec<UnaccountedDto>,
+    /// Holdings a listed directory is placed in that the ledger does not have.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    stale: Vec<String>,
+    /// Directories the census could not tell.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    incomplete: Vec<String>,
+    /// Directories whose sizes did not add up.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    mismatch: Vec<MismatchDto>,
+    /// The holdings warned about now.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    warned: Vec<WarnedDto>,
+}
+
+/// A directory under no root of the ledger.
+#[derive(Debug, Serialize)]
+struct UnaccountedDto {
+    dir: String,
+    residual_bytes: u64,
+}
+
+/// A directory whose sizes did not add up.
+#[derive(Debug, Serialize)]
+struct MismatchDto {
+    dir: String,
+    size_bytes: u64,
+    explained_bytes: u64,
+}
+
+/// A holding warned about, and since when.
+#[derive(Debug, Serialize)]
+struct WarnedDto {
+    holding: String,
+    since_micros: i64,
+}
+
+impl From<&CensusView> for CensusDto {
+    fn from(census: &CensusView) -> Self {
+        Self {
+            at_micros: census.at.as_micros(),
+            unaccounted: census
+                .unaccounted
+                .iter()
+                .map(|found| UnaccountedDto {
+                    dir: found.dir.to_string(),
+                    residual_bytes: found.residual.get(),
+                })
+                .collect(),
+            stale: census.stale.iter().map(ToString::to_string).collect(),
+            incomplete: census.incomplete.iter().map(ToString::to_string).collect(),
+            mismatch: census
+                .mismatch
+                .iter()
+                .map(|found| MismatchDto {
+                    dir: found.dir.to_string(),
+                    size_bytes: found.size.get(),
+                    explained_bytes: found.explained.get(),
+                })
+                .collect(),
+            warned: census
+                .warned
+                .iter()
+                .map(|(holding, since)| WarnedDto {
+                    holding: holding.to_string(),
+                    since_micros: since.as_micros(),
+                })
+                .collect(),
+        }
+    }
 }
 
 impl From<&HealthStatus> for HealthDto {
@@ -253,6 +336,7 @@ impl From<&HealthStatus> for HealthDto {
             watched: health.watched.iter().map(WatchedDto::from).collect(),
             waiting: health.waiting.iter().map(WaitingDto::from).collect(),
             schedules: health.schedules.iter().map(ScheduleDto::from).collect(),
+            census: health.census.as_ref().map(CensusDto::from),
         }
     }
 }

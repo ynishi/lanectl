@@ -450,6 +450,7 @@ mod tests {
             mode: CleanMode::DryRun,
             workspaces: Vec::new(),
             unreadable: Vec::new(),
+            holdings: Vec::new(),
             sweeps: Vec::new(),
             end: lanectl::app::CleanEnd::Finished,
         };

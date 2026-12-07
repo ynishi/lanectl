@@ -43,6 +43,8 @@ use lanectl::app::{HistoryReport, HistoryRow, InboxReport, LogReport, signal_nam
 use lanectl::domain::event::Event;
 use lanectl::domain::health::SkipReason;
 use lanectl::domain::history::LogLine;
+use lanectl::domain::holding::WarnChange;
+use lanectl::domain::ids::SweepName;
 use lanectl::domain::job::{
     CancelReason, ChildExit, JobEnd, JobOutcome, RunOutcome, RunSpan, SpawnFailure, WaitSpan,
     WaiterExpiry, Work,
@@ -50,7 +52,7 @@ use lanectl::domain::job::{
 use lanectl::domain::lane::Slot;
 use lanectl::domain::lease::LeaseExpiry;
 use lanectl::domain::time::Timestamp;
-use lanectl::domain::watch::{PushFailure, SkipRecord, WatchEvent};
+use lanectl::domain::watch::{PushFailure, SkipRecord, SweepPath, WatchEvent};
 use lanectl::domain::watched::Watched;
 
 use super::{BUILDS_UNKNOWN_TEXT, origin_text, place_text, sweep_skip_text, utc};
@@ -453,8 +455,12 @@ pub fn watch_event_detail(event: &WatchEvent) -> String {
         WatchEvent::CleanToolRan {
             workspace, program, ..
         } => format!("{workspace}: {}", program.as_str()),
-        WatchEvent::SweepRan { name, .. } => name.to_string(),
-        WatchEvent::SweepSkipped { name, why, .. } => format!("{name}: {}", skip_record_text(why)),
+        WatchEvent::SweepRan { name, path, .. } => sweep_label(name, path),
+        WatchEvent::SweepSkipped {
+            name, path, why, ..
+        } => {
+            format!("{}: {}", sweep_label(name, path), skip_record_text(why))
+        }
         WatchEvent::WorkspaceKept { path, by, .. }
         | WatchEvent::WorkspaceUnkept {
             path,
@@ -484,6 +490,35 @@ pub fn watch_event_detail(event: &WatchEvent) -> String {
         WatchEvent::PushFailed { seq, rule, why, .. } => {
             format!("{rule}: event {seq}, {}", push_failure_text(*why))
         }
+        WatchEvent::DiskUnaccounted {
+            dir,
+            residual,
+            reported_before,
+            ..
+        } => match reported_before {
+            Some(before) => format!(
+                "{dir}: {residual} that no holding accounts for, {before} when last reported"
+            ),
+            None => format!("{dir}: {residual} that no holding accounts for"),
+        },
+        WatchEvent::HoldingWarned {
+            holding, change, ..
+        } => match change {
+            WarnChange::Entered { size, cap } => {
+                format!("{holding}: {size} is above {}", cap.high())
+            }
+            WarnChange::Left { size, cap } => {
+                format!("{holding}: {size} is back to {} or under", cap.low())
+            }
+        },
+    }
+}
+
+/// A sweep by its name, and by the holding that names it when one does.
+fn sweep_label(name: &SweepName, path: &SweepPath) -> String {
+    match path.holding() {
+        Some(holding) => format!("{name} (holding {holding})"),
+        None => name.to_string(),
     }
 }
 
@@ -804,6 +839,7 @@ mod tests {
         let skipped = |why| WatchEvent::SweepSkipped {
             at: testkit::at(1),
             name: SweepName::new("caches").unwrap(),
+            path: SweepPath::Free,
             why,
         };
         let known = skipped(SkipRecord::Known(SweepSkip::BuildsUnknown(
@@ -838,6 +874,62 @@ mod tests {
         assert_eq!(
             json["lines"][0]["detail"],
             "caches: whether a build runs on the machine could not be told: the command of pid 9711 (rustc) could not be read"
+        );
+    }
+
+    #[test]
+    fn a_sweep_of_a_holding_says_which_holding_names_it() {
+        use lanectl::domain::cleanup::ToolEnd;
+        use lanectl::domain::ids::HoldingName;
+        let ran = WatchEvent::SweepRan {
+            at: testkit::at(1),
+            name: SweepName::new("docker-volumes").unwrap(),
+            path: SweepPath::Holding(HoldingName::new("docker").unwrap()),
+            end: ToolEnd::Exited(0),
+        };
+        assert_eq!(watch_event_detail(&ran), "docker-volumes (holding docker)");
+    }
+
+    #[test]
+    fn what_the_census_found_and_the_warnings_are_worded_with_their_sizes() {
+        use lanectl::domain::census::DirPath;
+        use lanectl::domain::health::Bytes;
+        use lanectl::domain::holding::SizeCap;
+        use lanectl::domain::ids::HoldingName;
+        const GIB: u64 = 1024 * 1024 * 1024;
+        let found = |reported_before| WatchEvent::DiskUnaccounted {
+            at: testkit::at(1),
+            dir: DirPath::new("/home/me/.cache").unwrap(),
+            residual: Bytes::new(3 * GIB),
+            reported_before,
+        };
+        assert_eq!(
+            watch_event_detail(&found(None)),
+            "/home/me/.cache: 3 GiB that no holding accounts for"
+        );
+        assert_eq!(
+            watch_event_detail(&found(Some(Bytes::new(2 * GIB)))),
+            "/home/me/.cache: 3 GiB that no holding accounts for, 2 GiB when last reported"
+        );
+        let cap = SizeCap::new(Bytes::new(30 * GIB), Bytes::new(20 * GIB)).unwrap();
+        let warned = |change| WatchEvent::HoldingWarned {
+            at: testkit::at(1),
+            holding: HoldingName::new("claude").unwrap(),
+            change,
+        };
+        assert_eq!(
+            watch_event_detail(&warned(WarnChange::Entered {
+                size: Bytes::new(31 * GIB),
+                cap
+            })),
+            "claude: 31 GiB is above 30 GiB"
+        );
+        assert_eq!(
+            watch_event_detail(&warned(WarnChange::Left {
+                size: Bytes::new(19 * GIB),
+                cap
+            })),
+            "claude: 19 GiB is back to 20 GiB or under"
         );
     }
 

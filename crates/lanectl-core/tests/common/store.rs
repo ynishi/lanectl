@@ -15,7 +15,8 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use lanectl_core::app::RunRecord;
-use lanectl_core::app::ports::{Store, StoreError, StoreTx, Which};
+use lanectl_core::app::ports::{CensusState, Store, StoreError, StoreTx, Which};
+use lanectl_core::domain::census::{Reported, Snapshot};
 use lanectl_core::domain::cleanup::{DeclaredKeep, WorkspaceUse};
 use lanectl_core::domain::event::Event;
 use lanectl_core::domain::guard::{LeaseLoad, Sighting, Standing};
@@ -23,6 +24,7 @@ use lanectl_core::domain::health::{
     GaugeId, GaugeRecord, ReactionKey, ReactionRecord, ScheduleName,
 };
 use lanectl_core::domain::history::{JobFilter, LogFilter, RecordLimit};
+use lanectl_core::domain::holding::Warnings;
 use lanectl_core::domain::ids::{JobId, KeepId, LeaseId, OwnerName, OwnerQuery, WorkspaceKey};
 use lanectl_core::domain::inbox::{Letter, LetterId, Read, Used};
 use lanectl_core::domain::job::{Job, JobState};
@@ -50,6 +52,7 @@ struct Data {
     keeps: BTreeMap<KeepId, DeclaredKeep>,
     letters: Vec<Letter>,
     push_cursor: Option<Seq>,
+    census: CensusState,
 }
 
 /// The place of the watch event at `index` of the list, as the real store
@@ -694,6 +697,29 @@ impl StoreTx for Tx {
         self.data.keeps.remove(&id);
         Ok(())
     }
+
+    fn census_state(&self) -> Result<CensusState, StoreError> {
+        Ok(self.data.census.clone())
+    }
+
+    fn put_census(
+        &mut self,
+        snapshot: &Snapshot,
+        reported: &Reported,
+        warnings: &Warnings,
+    ) -> Result<(), StoreError> {
+        // As the real store keeps it: what was asked of the reported
+        // directories is the answer of one run and is not kept.
+        self.data.census = CensusState {
+            last: Some(Snapshot {
+                reported: Vec::new(),
+                ..snapshot.clone()
+            }),
+            reported: reported.clone(),
+            warnings: warnings.clone(),
+        };
+        Ok(())
+    }
 }
 
 impl MemoryStore {
@@ -822,6 +848,17 @@ impl MemoryStore {
     /// The keeps that were declared, in order of their path and owner.
     pub fn keeps(&self) -> Vec<DeclaredKeep> {
         self.state().data.keeps_in_order()
+    }
+
+    /// What the census keeps between runs: the last snapshot, the directories
+    /// reported and the holdings warned about.
+    pub fn census(&self) -> CensusState {
+        self.state().data.census.clone()
+    }
+
+    /// Plants what the census keeps, as an earlier census would have left it.
+    pub fn plant_census(&self, census: CensusState) {
+        self.state().data.census = census;
     }
 
     /// Plants a keep, as another lanectl process would have declared it.

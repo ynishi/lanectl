@@ -21,6 +21,8 @@
 //!                                       stop flag set, or the deadline comes, while it runs
 //!                                          ──> pass_on(Terminate), then kill after timing.signal_grace
 //!                                          (the deadline: ReactionTimedOut first)
+//!            Census:  App::census (a walk that only reads; what it found is written in one transaction at
+//!                     its end); a time limit lets it finish, a stop gives it timing.signal_grace
 //!            Clean:   App::clean over the scope of the order, with a CleanCancel
 //!                     select! { clean ends ──> go on
 //!                               deadline comes ──> raise the cancel, ReactionTimedOut once the clean
@@ -139,9 +141,9 @@ use super::clean_cancel::CleanCancel;
 use super::context::App;
 use super::daemon::DaemonEnd;
 use super::ports::{
-    CleanTools, Cleaner, Clock, OutputClockReader, Probe, ProcessTable, Runner, RunnerError,
-    RunningChild, Store, StoreError, WorkspaceFinder, WorkspaceInspector, WorkspaceLocation,
-    Worktrees,
+    CleanTools, Cleaner, Clock, ContainerEngine, DiskLedgerProbe, OutputClockReader, Probe,
+    ProcessTable, Runner, RunnerError, RunningChild, Store, StoreError, WorkspaceFinder,
+    WorkspaceInspector, WorkspaceLocation, Worktrees,
 };
 use super::stop_child::Grace;
 use super::worktrees::WorktreeRequest;
@@ -225,8 +227,8 @@ where
     P: ProcessTable,
     R: Runner,
     W: WorkspaceInspector + WorkspaceFinder,
-    H: Probe,
-    L: Cleaner + OutputClockReader + CleanTools,
+    H: Probe + DiskLedgerProbe,
+    L: Cleaner + OutputClockReader + CleanTools + ContainerEngine,
     T: Worktrees,
 {
     /// Takes the orders as they come and runs each to its end, until the
@@ -340,6 +342,13 @@ where
                     if self
                         .run_worktrees(&owner, what, project, stopped, deadline)
                         .await
+                        == DaemonEnd::Abandoned
+                    {
+                        return DaemonEnd::Abandoned;
+                    }
+                }
+                Reaction::Census => {
+                    if self.run_census(&owner, what, stopped, deadline).await
                         == DaemonEnd::Abandoned
                     {
                         return DaemonEnd::Abandoned;
@@ -533,6 +542,52 @@ where
         }
     }
 
+    /// Takes a census and waits for it, as [`run_clean`](Self::run_clean) does a
+    /// cleaning. A census has nothing to cancel in the middle: its walk only
+    /// reads, and what it found is written in one transaction at its end, so a
+    /// time limit that comes lets it finish, and one that is still going when the
+    /// daemon's stop has been waited for is given up without leaving anything
+    /// behind.
+    async fn run_census(
+        &self,
+        owner: &ReactionOwner,
+        what: ReactionWhat,
+        stopped: &mut watch::Receiver<bool>,
+        deadline: Deadline,
+    ) -> DaemonEnd {
+        let finished = self
+            .run_until_done(owner, what, stopped, deadline, |_cancel| self.census())
+            .await;
+        match finished {
+            Some(Ok(report)) => {
+                tracing::debug!(recorded = report.recorded, "a census of a reaction ended");
+                DaemonEnd::Finished
+            }
+            Some(Err(error)) => {
+                tracing::warn!(?error, "a census of a schedule or a disk alert failed");
+                DaemonEnd::Finished
+            }
+            None => {
+                tracing::warn!(
+                    "a census was still running when the daemon stopped; it was given up"
+                );
+                DaemonEnd::Abandoned
+            }
+        }
+    }
+}
+
+impl<S, C, I, P, R, G, W, H, L, K, T> App<S, C, I, P, R, G, W, H, L, K, T>
+where
+    S: Store,
+    C: Clock,
+    P: ProcessTable,
+    R: Runner,
+    W: WorkspaceInspector + WorkspaceFinder,
+    H: Probe,
+    L: Cleaner + OutputClockReader + CleanTools,
+    T: Worktrees,
+{
     /// Runs the work `start` begins, given the cancel it must watch, and waits
     /// for it: a `deadline` that comes raises the cancel and the wait goes on
     /// (`ReactionTimedOut` is recorded once it has ended), and a stop of the

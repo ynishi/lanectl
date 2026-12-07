@@ -55,6 +55,11 @@
 //!   workspace, and another workspace inside it, are boundaries the rest of the
 //!   workspace is cleaned around. A keep that has expired is as if it were not
 //!   there (cleanup).
+//! - What holds disk space is a ledger the user wrote: a holding's kind fixes
+//!   what it may carry, a holding that may be reclaimed is reclaimed only when
+//!   one decision says so and a doubt keeps it, a transcript or a log is only
+//!   measured and warned about, and the census of what no holding accounts for
+//!   only reads (holding, census).
 //! - A workspace is cleaned only when it has been idle for a set time (by its
 //!   jobs and, for a recipe whose output time is trusted, by when its output
 //!   was last written) and no process that may write is inside it or an
@@ -102,6 +107,14 @@
 //!   inbox   Addressees::of ─────────────> BTreeSet<OwnerName> (whom a note about an event of a group is written for)
 //!           PushRules::for_event ───────> the rules to run for an event of the daemon
 //!           WatchKind::push_standing ───> PushStanding      (whether a rule may name a kind)
+//!   holding Holding::from_parts ────────> Holding           (which kind takes which field; every refusal names its HoldingKeyPath)
+//!           ParsedSweep::parse ─────────> ParsedSweep       (the one place a marker in a sweep's arguments is judged)
+//!           Ledger::new ────────────────> Ledger            (the holdings against each other; each sweep assigned; reclaimable, warnable, free_sweeps)
+//!           plan_reclaim ───────────────> ReclaimDecision   (Reclaim(Action) or Keep(KeepWhy); uses KeepAnswer)
+//!           plan_warn ──────────────────> WarnVerdict       (from the size alone)
+//!           Warnings::step ─────────────> (Warnings, Option<WarnChange>)   (when a warning enters and leaves)
+//!   census  classify ───────────────────> CensusFindings    (what no root accounts for; paths are compared by the adapter)
+//!           CensusFindings::to_report ──> CensusReportStep  (what is recorded, and the Reported that stays)
 //!   worktree plan ──────────────────────> WorktreePlan      (Candidate, or Keep with why; protection_of, Shield::of_inner, WorktreeGroup::of)
 //!   watched Watched::begin ─────────────> Begun             (whether there is anything to follow)
 //!           WatchSet::step ─────────────> WatchStep         (whether what is followed has ended)
@@ -113,11 +126,13 @@
 //! clock or serializes a value: ids and times come in as arguments, and storing
 //! is the job of the adapters that use these types.
 
+pub mod census;
 pub mod cleanup;
 pub mod event;
 pub mod guard;
 pub mod health;
 pub mod history;
+pub mod holding;
 pub mod ids;
 pub mod inbox;
 pub mod job;

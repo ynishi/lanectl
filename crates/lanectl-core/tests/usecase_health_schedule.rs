@@ -25,12 +25,13 @@ mod common;
 
 use std::path::PathBuf;
 
+use common::holding::{Survey, outside};
 use common::process::Gate;
 use common::{
     ChildScript, EARLIER, Failure, Harness, START, acquire_request, run_request, secs, settings,
     signaled,
 };
-use lanectl_core::app::settings::{PartialDisk, PartialHealth, PartialSchedule};
+use lanectl_core::app::settings::{PartialCensus, PartialDisk, PartialHealth, PartialSchedule};
 use lanectl_core::app::{AcquireHolder, AcquireReport, DaemonEnd, ScheduleView, WaitMode};
 use lanectl_core::domain::cleanup::CleanMode;
 use lanectl_core::domain::guard::GuardMode;
@@ -1134,4 +1135,77 @@ async fn a_waiting_said_for_an_earlier_due_moment_is_not_shown_for_this_one() {
             waiting: None
         }
     );
+}
+
+// ── a census ───────────────────────────────────────────────────────────────
+
+/// A daemon whose settings write `[census]` and these schedules.
+fn watching_with_census(schedules: Vec<PartialSchedule>) -> Harness {
+    let h = Harness::with_settings(settings(|args| {
+        args.timing.daemon_tick = Some(TICK);
+        args.timing.signal_grace = Some(GRACE);
+        args.timing.probe_timeout = Some(secs(3));
+        args.timing.waiter_stale_after = Some(secs(100_000));
+        args.guard.mode = Some(GuardMode::Off);
+        args.health.repeat_after = Some(TICK);
+        args.health.schedules = Some(schedules);
+        args.census = Some(PartialCensus {
+            scan: vec![PathBuf::from("/home/me")],
+            top: 30,
+            min_size: Bytes::new(2 * GIB),
+            min_growth: Bytes::new(GIB),
+        });
+    }));
+    h.clock.set_auto(false);
+    h
+}
+
+#[tokio::test]
+async fn a_schedule_with_a_census_runs_the_census_when_it_is_due_and_removes_nothing() {
+    let h = watching_with_census(vec![schedule(
+        "survey",
+        1,
+        When::Always,
+        3600,
+        vec![ScheduledReaction::Census],
+    )]);
+    h.ledger.script_survey(Survey {
+        top: vec![outside("/home/me/Library", 5 * GIB, None)],
+        ..Survey::default()
+    });
+    h.store.plant_schedule(name("survey"), EARLIER);
+
+    daemon_rounds(&h, 1).await;
+
+    assert_eq!(h.ledger.surveys().len(), 1, "the census walked the disk");
+    assert!(spawned(&h).is_empty(), "no command was run for it");
+    assert!(h.cleaner.removal_calls().is_empty());
+    assert!(h.cleaner.tools_started().is_empty());
+    assert_eq!(h.engine.calls(), 0);
+    let found: Vec<WatchEvent> = h
+        .store
+        .watch_events()
+        .into_iter()
+        .filter(|event| matches!(event, WatchEvent::DiskUnaccounted { .. }))
+        .collect();
+    assert_eq!(found.len(), 1);
+    assert!(
+        record_of(&h, "survey").is_some_and(|record| record.last_attempt_at.is_some()),
+        "the schedule keeps its record as for any reaction"
+    );
+}
+
+#[tokio::test]
+async fn a_schedule_with_a_census_that_is_not_due_does_not_walk_the_disk() {
+    let h = watching_with_census(vec![schedule(
+        "survey",
+        3600,
+        When::Always,
+        3600,
+        vec![ScheduledReaction::Census],
+    )]);
+
+    daemon_rounds(&h, 2).await;
+
+    assert!(h.ledger.surveys().is_empty());
 }

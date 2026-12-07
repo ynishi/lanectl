@@ -8,7 +8,10 @@
 //! builds on the machine and every known workspace could be held for it.
 //!
 //! ```text
-//!   settings [[cleanup.sweeps]] ──> Sweep { name, program, args, frees, blocked_by }
+//!   settings [[cleanup.sweeps]] ──> ParsedSweep::parse ──> Plain(Sweep { name, program, args, frees, blocked_by })
+//!                                                     └──> PerVolume(VolumeSweep)   `{volume}` in an argument:
+//!                                                            VolumeSweep::for_volume(volume) ──> Sweep, one per volume a
+//!                                                            container store of the ledger names
 //!
 //!   Sweep::decide(&SweepFacts) ──> SweepStep
 //!        Skip(SweepSkip)      it does not run, and this is why (the first reason below that holds)
@@ -66,6 +69,13 @@
 //!   `{place}`): a sweep is given no workspace, and the settings refuse one
 //!   ([`InvalidSweep::Marker`]). Its program is an absolute path, which the
 //!   entry checks before it makes a [`ToolProgram`], as for a tool.
+//! - [`ParsedSweep::parse`] is the one place a marker in a sweep's arguments is
+//!   judged, and a [`Sweep`] has no other constructor than it and
+//!   [`VolumeSweep::for_volume`]. A sweep with `{volume}` in an argument is a
+//!   [`VolumeSweep`], which has no command and no [`Sweep::decide`]: what runs
+//!   is the [`Sweep`] it makes for one volume, so a sweep that holds a marker
+//!   is never started as written. Which holding may name which of the two is the
+//!   ledger's ([`Ledger::new`](crate::domain::holding::Ledger::new)).
 //! - A sweep is started as the program of a tool is, with the environment of
 //!   the process that runs it, in its own process group, in the directory
 //!   `frees`; what it removes is its own promise, which lanectl does not check.
@@ -93,6 +103,7 @@ use super::{
 };
 use crate::domain::guard::{BuildsAnywhere, Unsures};
 use crate::domain::health::VolumeName;
+use crate::domain::holding::ContainerVolume;
 use crate::domain::ids::{InvalidName, RecipeName, SweepName};
 use crate::domain::job::CommandLine;
 use crate::domain::names::named;
@@ -147,25 +158,62 @@ pub enum InvalidSweep {
     },
 }
 
-/// A program the user named for what belongs to no workspace.
+/// The marker of a volume in the arguments of a sweep.
+const VOLUME_MARKER: &str = "{volume}";
+
+/// What a sweep written in the settings is, once its arguments are read. This
+/// is the one place a marker in a sweep's arguments is judged.
+///
+/// A [`Sweep`] has no public constructor: it comes from [`ParsedSweep::parse`]
+/// or from [`VolumeSweep::for_volume`], so a sweep whose arguments hold
+/// `{workspace}` or `{place}` does not exist, and one that holds `{volume}` is
+/// not a [`Sweep`] but a [`VolumeSweep`], which cannot be run as written.
+///
+/// A [`VolumeSweep`] cannot be given where a [`Sweep`] is taken:
+///
+/// ```compile_fail
+/// use lanectl_core::domain::cleanup::{Sweep, VolumeSweep};
+///
+/// fn runs(_: &Sweep) {}
+/// fn tries(per_volume: &VolumeSweep) {
+///     runs(per_volume)
+/// }
+/// ```
+///
+/// A [`Sweep`] cannot be made outside this module, because its fields are
+/// private and it has no public constructor:
+///
+/// ```compile_fail
+/// use lanectl_core::domain::cleanup::{Sweep, SweepDir, ToolProgram};
+/// use lanectl_core::domain::ids::SweepName;
+///
+/// let _ = Sweep {
+///     name: SweepName::new("caches").unwrap(),
+///     program: ToolProgram::new("/opt/bin/free").unwrap(),
+///     args: Vec::new(),
+///     frees: SweepDir::new("/").unwrap(),
+///     blocked_by: Vec::new(),
+/// };
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Sweep {
-    name: SweepName,
-    program: ToolProgram,
-    args: Vec<String>,
-    frees: SweepDir,
-    blocked_by: Vec<RecipeName>,
+pub enum ParsedSweep {
+    /// No marker: a sweep that runs as written.
+    Plain(Sweep),
+    /// `{volume}` in at least one argument: not runnable by itself. It runs
+    /// only as the sweeps [`VolumeSweep::for_volume`] makes, one per volume a
+    /// container store names.
+    PerVolume(VolumeSweep),
 }
 
-impl Sweep {
-    /// A sweep. `blocked_by` are the recipes whose heavy processes stop it
-    /// from running; none named means every recipe.
+impl ParsedSweep {
+    /// Reads the arguments of a sweep. `blocked_by` are the recipes whose
+    /// heavy processes stop it from running; none named means every recipe.
     ///
     /// # Errors
     ///
-    /// [`InvalidSweep::Marker`] when an argument holds the marker of a tool's
-    /// scope.
-    pub fn new(
+    /// [`InvalidSweep::Marker`] when an argument holds `{workspace}` or
+    /// `{place}`, the markers of a tool's scope.
+    pub fn parse(
         name: SweepName,
         program: ToolProgram,
         args: Vec<String>,
@@ -179,13 +227,145 @@ impl Sweep {
                 });
             }
         }
-        Ok(Self {
+        if args.iter().any(|arg| arg.contains(VOLUME_MARKER)) {
+            return Ok(Self::PerVolume(VolumeSweep {
+                name,
+                program,
+                args,
+                frees,
+                blocked_by,
+            }));
+        }
+        Ok(Self::Plain(Sweep::assemble(
+            name, program, args, frees, blocked_by,
+        )))
+    }
+
+    /// The name, unique among the sweeps.
+    pub fn name(&self) -> &SweepName {
+        match self {
+            Self::Plain(sweep) => sweep.name(),
+            Self::PerVolume(sweep) => sweep.name(),
+        }
+    }
+
+    /// The program.
+    pub fn program(&self) -> &ToolProgram {
+        match self {
+            Self::Plain(sweep) => sweep.program(),
+            Self::PerVolume(sweep) => sweep.program(),
+        }
+    }
+
+    /// The arguments, as written.
+    pub fn args(&self) -> &[String] {
+        match self {
+            Self::Plain(sweep) => sweep.args(),
+            Self::PerVolume(sweep) => sweep.args(),
+        }
+    }
+
+    /// The directory the sweep frees space on, and starts in.
+    pub fn frees(&self) -> &SweepDir {
+        match self {
+            Self::Plain(sweep) => sweep.frees(),
+            Self::PerVolume(sweep) => sweep.frees(),
+        }
+    }
+
+    /// The recipes whose heavy processes stop it; empty means every recipe.
+    pub fn blocked_by(&self) -> &[RecipeName] {
+        match self {
+            Self::Plain(sweep) => sweep.blocked_by(),
+            Self::PerVolume(sweep) => sweep.blocked_by(),
+        }
+    }
+}
+
+/// A sweep whose arguments hold `{volume}`. It has no command and no
+/// [`decide`](Sweep::decide); the use case that runs a sweep takes a
+/// [`Sweep`], so this cannot be run as written (see [`ParsedSweep`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VolumeSweep {
+    name: SweepName,
+    program: ToolProgram,
+    args: Vec<String>,
+    frees: SweepDir,
+    blocked_by: Vec<RecipeName>,
+}
+
+impl VolumeSweep {
+    /// The name, unique among the sweeps.
+    pub fn name(&self) -> &SweepName {
+        &self.name
+    }
+
+    /// The program.
+    pub fn program(&self) -> &ToolProgram {
+        &self.program
+    }
+
+    /// The arguments, as written, with the marker in them.
+    pub fn args(&self) -> &[String] {
+        &self.args
+    }
+
+    /// The directory the sweep frees space on, and starts in.
+    pub fn frees(&self) -> &SweepDir {
+        &self.frees
+    }
+
+    /// The recipes whose heavy processes stop it; empty means every recipe.
+    pub fn blocked_by(&self) -> &[RecipeName] {
+        &self.blocked_by
+    }
+
+    /// The sweep for one volume: the marker replaced by its name. Always a
+    /// plain sweep, because a [`ContainerVolume`] holds no marker.
+    pub fn for_volume(&self, volume: &ContainerVolume) -> Sweep {
+        let args = self
+            .args
+            .iter()
+            .map(|arg| arg.replace(VOLUME_MARKER, volume.as_str()))
+            .collect();
+        Sweep::assemble(
+            self.name.clone(),
+            self.program.clone(),
+            args,
+            self.frees.clone(),
+            self.blocked_by.clone(),
+        )
+    }
+}
+
+/// A program the user named for what belongs to no workspace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sweep {
+    name: SweepName,
+    program: ToolProgram,
+    args: Vec<String>,
+    frees: SweepDir,
+    blocked_by: Vec<RecipeName>,
+}
+
+impl Sweep {
+    /// A sweep, from what [`ParsedSweep::parse`] or [`VolumeSweep::for_volume`]
+    /// has already read. It is not public: those two are the only ways to make
+    /// one.
+    fn assemble(
+        name: SweepName,
+        program: ToolProgram,
+        args: Vec<String>,
+        frees: SweepDir,
+        blocked_by: Vec<RecipeName>,
+    ) -> Self {
+        Self {
             name,
             program,
             args,
             frees,
             blocked_by,
-        })
+        }
     }
 
     /// The name, unique among the sweeps.
@@ -512,15 +692,21 @@ mod tests {
     use crate::domain::queue::Queue;
     use crate::domain::testkit::{at, name, pid, queue_of, recipe_name};
 
-    fn sweep(blocked_by: &[&str]) -> Sweep {
-        Sweep::new(
+    fn parse(args: &[&str], blocked_by: &[&str]) -> Result<ParsedSweep, InvalidSweep> {
+        ParsedSweep::parse(
             SweepName::new("caches").unwrap(),
             ToolProgram::new("/opt/tools/bin/free-caches").unwrap(),
-            vec!["--all".to_owned()],
+            args.iter().map(|arg| (*arg).to_owned()).collect(),
             SweepDir::new("/work").unwrap(),
             blocked_by.iter().map(|raw| recipe_name(raw)).collect(),
         )
-        .unwrap()
+    }
+
+    fn sweep(blocked_by: &[&str]) -> Sweep {
+        match parse(&["--all"], blocked_by).unwrap() {
+            ParsedSweep::Plain(sweep) => sweep,
+            other => panic!("a sweep without a marker is not plain: {other:?}"),
+        }
     }
 
     fn disk_scope() -> CleanScope {
@@ -566,17 +752,49 @@ mod tests {
     #[test]
     fn a_sweep_is_given_no_workspace_or_place() {
         for marker in ["{workspace}", "{place}"] {
-            let refused = Sweep::new(
-                SweepName::new("caches").unwrap(),
-                ToolProgram::new("/opt/tools/bin/free-caches").unwrap(),
-                vec!["--dir".to_owned(), format!("x{marker}")],
-                SweepDir::new("/work").unwrap(),
-                Vec::new(),
-            );
+            let refused = parse(&["--dir", &format!("x{marker}")], &[]);
             assert_eq!(refused, Err(InvalidSweep::Marker { marker }));
         }
         assert!(SweepDir::new("").is_err());
         assert_eq!(SweepDir::new("/work").unwrap().to_string(), "/work");
+    }
+
+    #[test]
+    fn arguments_without_a_marker_are_a_plain_sweep() {
+        assert!(matches!(
+            parse(&["--all"], &[]),
+            Ok(ParsedSweep::Plain(sweep)) if sweep.args() == ["--all"]
+        ));
+    }
+
+    #[test]
+    fn a_volume_marker_makes_a_sweep_that_runs_only_for_a_volume() {
+        let parsed = parse(&["volume", "rm", "{volume}"], &["gradle"]).unwrap();
+        let ParsedSweep::PerVolume(per_volume) = parsed.clone() else {
+            panic!("a {{volume}} sweep is not per volume: {parsed:?}");
+        };
+        assert_eq!(parsed.args(), ["volume", "rm", "{volume}"]);
+        assert_eq!(parsed.name(), per_volume.name());
+        let volume = ContainerVolume::new("lanectl-verify-target").unwrap();
+        let sweep = per_volume.for_volume(&volume);
+        assert_eq!(sweep.name().as_str(), "caches");
+        assert_eq!(
+            sweep.command().args(),
+            ["volume", "rm", "lanectl-verify-target"]
+        );
+        assert!(sweep.args().iter().all(|arg| !arg.contains("{volume}")));
+        assert_eq!(sweep.blocked_by(), [recipe_name("gradle")]);
+        assert_eq!(sweep.frees().as_str(), "/work");
+    }
+
+    #[test]
+    fn a_marker_inside_an_argument_is_replaced_where_it_stands() {
+        let ParsedSweep::PerVolume(per_volume) = parse(&["--filter=name={volume}"], &[]).unwrap()
+        else {
+            panic!("not per volume");
+        };
+        let sweep = per_volume.for_volume(&ContainerVolume::new("a.b_c").unwrap());
+        assert_eq!(sweep.args(), ["--filter=name=a.b_c"]);
     }
 
     #[test]

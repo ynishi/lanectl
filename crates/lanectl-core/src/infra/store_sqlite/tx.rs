@@ -27,6 +27,7 @@
 //!   put_keep / keeps / delete_keep ──mapper──> keeps (one row per declaration; one per path and owner)
 //!   put_reaction_run / reaction_run / reaction_runs ──mapper──> reaction_runs (one row per reaction)
 //!   put_schedule / schedules ──mapper──> schedules (one row per schedule; the first sighting stays)
+//!   put_census / census_state ──census_row──> census_runs, census_dirs, census_held, census_unreadable, census_reported and holding_warnings (all six replaced together)
 //! ```
 //!
 //! # Invariants
@@ -46,6 +47,7 @@ use rusqlite::types::Value;
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Params};
 
 use super::beat_row::{self, BeatRow};
+use super::census_row::{self, CensusRows, DirRow, HeldRow};
 use super::cleaning_row::{self, CleaningRow};
 use super::codes::{self, RowError};
 use super::event_row::{self, EventRow};
@@ -61,12 +63,14 @@ use super::schedule_row::{self, ScheduleRow};
 use super::sighting_row::{self, SightingRow};
 use super::watch_row::{self, WatchRow};
 use crate::app::RunRecord;
-use crate::app::ports::{SourceError, StoreError, StoreTx, Which};
+use crate::app::ports::{CensusState, SourceError, StoreError, StoreTx, Which};
+use crate::domain::census::{Reported, Snapshot};
 use crate::domain::cleanup::{DeclaredKeep, WorkspaceUse};
 use crate::domain::event::Event;
 use crate::domain::guard::{LeaseLoad, Sighting, Standing};
 use crate::domain::health::{GaugeId, GaugeRecord, ReactionKey, ReactionRecord, ScheduleName};
 use crate::domain::history::{JobFilter, LogFilter, RecordLimit};
+use crate::domain::holding::Warnings;
 use crate::domain::ids::{JobId, KeepId, LeaseId, OwnerName, OwnerQuery, WorkspaceKey};
 use crate::domain::inbox::{Letter, LetterId, Used};
 use crate::domain::job::Job;
@@ -168,7 +172,8 @@ impl<'c> SqliteTx<'c> {
     }
 
     /// Events of the daemon, read with their place: `sql` selects `seq`, `at`,
-    /// `kind` and `detail` of `watch_events`, in that order.
+    /// `kind`, `detail`, `sweep_path` and `sweep_holding` of `watch_events`, in
+    /// that order.
     fn watch_rows(
         &self,
         sql: &str,
@@ -182,16 +187,24 @@ impl<'c> SqliteTx<'c> {
                     row.get::<_, i64>(1)?,
                     row.get::<_, String>(2)?,
                     row.get::<_, Option<String>>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, Option<String>>(5)?,
                 ))
             })
             .map_err(query)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(query)?;
         rows.into_iter()
-            .map(|(seq, at, kind, detail)| {
-                watch_row::read::event_with_detail(at, &kind, detail.as_deref())
-                    .map(|event| (Seq::new(seq), event))
-                    .map_err(corrupt)
+            .map(|(seq, at, kind, detail, sweep_path, sweep_holding)| {
+                watch_row::read::event_of_row(
+                    at,
+                    &kind,
+                    detail.as_deref(),
+                    sweep_path.as_deref(),
+                    sweep_holding.as_deref(),
+                )
+                .map(|event| (Seq::new(seq), event))
+                .map_err(corrupt)
             })
             .collect()
     }
@@ -357,7 +370,8 @@ impl StoreTx for SqliteTx<'_> {
         }
         let (kinds, values) = kind_condition(filter, 3);
         let sql = format!(
-            "SELECT seq, at, kind, detail FROM watch_events WHERE at >= ?1 {kinds} \
+            "SELECT seq, at, kind, detail, sweep_path, sweep_holding \
+             FROM watch_events WHERE at >= ?1 {kinds} \
              ORDER BY at DESC, seq DESC LIMIT ?2"
         );
         let mut params = vec![
@@ -370,7 +384,8 @@ impl StoreTx for SqliteTx<'_> {
 
     fn watch_event(&self, seq: Seq) -> Result<Option<(Seq, WatchEvent)>, StoreError> {
         let found = self.watch_rows(
-            "SELECT seq, at, kind, detail FROM watch_events WHERE seq = ?1",
+            "SELECT seq, at, kind, detail, sweep_path, sweep_holding \
+             FROM watch_events WHERE seq = ?1",
             vec![Value::Integer(seq.get())],
         )?;
         Ok(found.into_iter().next())
@@ -382,8 +397,8 @@ impl StoreTx for SqliteTx<'_> {
         limit: usize,
     ) -> Result<Vec<(Seq, WatchEvent)>, StoreError> {
         self.watch_rows(
-            "SELECT seq, at, kind, detail FROM watch_events WHERE seq > ?1 \
-             ORDER BY seq LIMIT ?2",
+            "SELECT seq, at, kind, detail, sweep_path, sweep_holding \
+             FROM watch_events WHERE seq > ?1 ORDER BY seq LIMIT ?2",
             vec![
                 Value::Integer(seq.get()),
                 Value::Integer(i64::try_from(limit).unwrap_or(i64::MAX)),
@@ -637,10 +652,19 @@ impl StoreTx for SqliteTx<'_> {
         let r = WatchRow::from_event(event).map_err(unstorable)?;
         let mut statement = self
             .conn
-            .prepare("INSERT INTO watch_events (at, kind, detail) VALUES (?1, ?2, ?3)")
+            .prepare(
+                "INSERT INTO watch_events (at, kind, detail, sweep_path, sweep_holding) \
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+            )
             .map_err(query)?;
         statement
-            .execute(rusqlite::params![r.at, r.kind, r.detail])
+            .execute(rusqlite::params![
+                r.at,
+                r.kind,
+                r.detail,
+                r.sweep_path,
+                r.sweep_holding
+            ])
             .map_err(query)?;
         Ok(Seq::new(self.conn.last_insert_rowid()))
     }
@@ -866,6 +890,170 @@ impl StoreTx for SqliteTx<'_> {
         statement
             .execute([id.as_uuid().to_string()])
             .map_err(query)?;
+        Ok(())
+    }
+
+    fn census_state(&self) -> Result<CensusState, StoreError> {
+        let at: Option<i64> = self
+            .conn
+            .query_row("SELECT at FROM census_runs WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .optional()
+            .map_err(query)?;
+        let dirs_sql = format!(
+            "SELECT {} FROM census_dirs ORDER BY rowid",
+            census_row::DIR_COLUMNS
+        );
+        let dirs = self
+            .conn
+            .prepare(&dirs_sql)
+            .map_err(query)?
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                ))
+            })
+            .map_err(query)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(query)?
+            .into_iter()
+            .map(|(dir, size, placement, holding, parent)| {
+                DirRow::from_columns(dir, size, placement, holding, parent).map_err(corrupt)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let held_sql = format!(
+            "SELECT {} FROM census_held ORDER BY rowid",
+            census_row::HELD_COLUMNS
+        );
+        let held = self
+            .conn
+            .prepare(&held_sql)
+            .map_err(query)?
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<i64>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            })
+            .map_err(query)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(query)?
+            .into_iter()
+            .map(|(holding, size, within)| {
+                HeldRow::from_columns(holding, size, within).map_err(corrupt)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let unreadable = self
+            .conn
+            .prepare("SELECT dir FROM census_unreadable ORDER BY rowid")
+            .map_err(query)?
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(query)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(query)?;
+        let reported = self
+            .conn
+            .prepare("SELECT dir, residual FROM census_reported ORDER BY dir")
+            .map_err(query)?
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .map_err(query)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(query)?;
+        let warnings = self
+            .conn
+            .prepare("SELECT holding, since FROM holding_warnings ORDER BY holding")
+            .map_err(query)?
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })
+            .map_err(query)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(query)?;
+        census_row::state_of(at, dirs, held, unreadable, reported, warnings).map_err(corrupt)
+    }
+
+    fn put_census(
+        &mut self,
+        snapshot: &Snapshot,
+        reported: &Reported,
+        warnings: &Warnings,
+    ) -> Result<(), StoreError> {
+        let rows = CensusRows::from_domain(snapshot, reported, warnings).map_err(unstorable)?;
+        for table in [
+            "census_runs",
+            "census_dirs",
+            "census_held",
+            "census_unreadable",
+            "census_reported",
+            "holding_warnings",
+        ] {
+            self.conn
+                .execute(&format!("DELETE FROM {table}"), [])
+                .map_err(query)?;
+        }
+        self.conn
+            .execute("INSERT INTO census_runs (id, at) VALUES (1, ?1)", [rows.at])
+            .map_err(query)?;
+        let mut dir = self
+            .conn
+            .prepare(&format!(
+                "INSERT INTO census_dirs ({}) VALUES (?1, ?2, ?3, ?4, ?5)",
+                census_row::DIR_COLUMNS
+            ))
+            .map_err(query)?;
+        for row in &rows.dirs {
+            dir.execute(rusqlite::params![
+                row.dir,
+                row.size,
+                row.placement,
+                row.holding,
+                row.parent
+            ])
+            .map_err(query)?;
+        }
+        let mut held = self
+            .conn
+            .prepare(&format!(
+                "INSERT INTO census_held ({}) VALUES (?1, ?2, ?3)",
+                census_row::HELD_COLUMNS
+            ))
+            .map_err(query)?;
+        for row in &rows.held {
+            held.execute(rusqlite::params![row.holding, row.size, row.within])
+                .map_err(query)?;
+        }
+        let mut unreadable = self
+            .conn
+            .prepare("INSERT INTO census_unreadable (dir) VALUES (?1)")
+            .map_err(query)?;
+        for dir in &rows.unreadable {
+            unreadable.execute([dir]).map_err(query)?;
+        }
+        let mut kept = self
+            .conn
+            .prepare("INSERT INTO census_reported (dir, residual) VALUES (?1, ?2)")
+            .map_err(query)?;
+        for (dir, residual) in &rows.reported {
+            kept.execute(rusqlite::params![dir, residual])
+                .map_err(query)?;
+        }
+        let mut warned = self
+            .conn
+            .prepare("INSERT INTO holding_warnings (holding, since) VALUES (?1, ?2)")
+            .map_err(query)?;
+        for (holding, since) in &rows.warnings {
+            warned
+                .execute(rusqlite::params![holding, since])
+                .map_err(query)?;
+        }
         Ok(())
     }
 

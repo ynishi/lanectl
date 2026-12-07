@@ -27,6 +27,10 @@
 //!                      │    | CleanToolRan (a tool run for a workspace, and how it ended)
 //!                      │    | SweepRan (a sweep's program, and how it ended)
 //!                      │    | SweepSkipped (a sweep that did not run, and why; not for a mode that is off)
+//!                      │      (both say by which path: the cleanup's own list of sweeps, or the holding that names the sweep)
+//!                      │ the census, for what it found
+//!                      ├──> DiskUnaccounted (a directory under no root of the ledger, new or grown)
+//!                      │    | HoldingWarned (a transcript or a log went above its cap, or came back)
 //!                      │ `lanectl keep` and `lanectl unkeep`, and the keep round of the slow loop
 //!                      │ `lanectl worktrees`, and a schedule's `{ do = "worktrees" }`
 //!                      ├──> WorktreeRemoved (a git worktree that was removed; never a dry run, a
@@ -85,12 +89,14 @@
 use std::collections::HashMap;
 use std::fmt;
 
+use super::census::DirPath;
 use super::cleanup::{
     KeepEnd, KeepPath, Kept, PlaceDir, Removed, SweepSkip, SweepSkipKind, ToolEnd, ToolProgram,
 };
 use super::guard::{Origin, Place, SightingEnd, StopKind};
-use super::health::{Alarm, GaugeId, ReactionOwner, ReactionWhat, ReadingNote, SkipReason};
-use super::ids::{OwnerName, PushName, RecipeName, SweepName, WorkspaceKey};
+use super::health::{Alarm, Bytes, GaugeId, ReactionOwner, ReactionWhat, ReadingNote, SkipReason};
+use super::holding::WarnChange;
+use super::ids::{HoldingName, OwnerName, PushName, RecipeName, SweepName, WorkspaceKey};
 use super::job::{ChildExit, CommandLine, RunOutcome, SpawnFailure};
 use super::names::named;
 use super::owner::{Evidence, Owner, OwnerObservation, OwnerState, ProcessIdentity};
@@ -310,6 +316,8 @@ pub enum WatchEvent {
         at: Timestamp,
         /// The sweep.
         name: SweepName,
+        /// Which path ran it: the cleanup's own, or the holding that names it.
+        path: SweepPath,
         /// How it ended.
         end: ToolEnd,
     },
@@ -321,6 +329,9 @@ pub enum WatchEvent {
         at: Timestamp,
         /// The sweep.
         name: SweepName,
+        /// Which path would have run it: the cleanup's own, or the holding that
+        /// names it.
+        path: SweepPath,
         /// Why it did not run.
         why: SkipRecord,
     },
@@ -378,6 +389,70 @@ pub enum WatchEvent {
         /// What went wrong.
         why: PushFailure,
     },
+    /// The census found a directory under no root of the ledger, new or grown
+    /// by the census's `min_growth` since it was last reported. The census only
+    /// reads: nothing is removed for it.
+    DiskUnaccounted {
+        /// When the census was made.
+        at: Timestamp,
+        /// The directory.
+        dir: DirPath,
+        /// What no holding accounts for in it.
+        residual: Bytes,
+        /// What it was when it was last reported; none when it is new.
+        reported_before: Option<Bytes>,
+    },
+    /// A warning about a holding began or ended: a transcript or a log went above
+    /// its high mark, or came back to its low mark. The cap and the size are in
+    /// the change.
+    HoldingWarned {
+        /// When the census was made.
+        at: Timestamp,
+        /// The holding.
+        holding: HoldingName,
+        /// Whether the warning entered or left, with the size and the cap.
+        change: WarnChange,
+    },
+}
+
+/// Which path ran a sweep: the cleanup's own list of sweeps, or the holding
+/// that names it. A sweep runs by one path only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SweepPath {
+    /// No holding names it: the cleanup runs it as it is.
+    Free,
+    /// This holding names it.
+    Holding(HoldingName),
+}
+
+named! {
+    /// The kinds of [`SweepPath`], without the holding. The name is the one the
+    /// record keeps in its `sweep_path` column.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum SweepPathKind {
+        /// [`SweepPath::Free`].
+        Free => "free",
+        /// [`SweepPath::Holding`].
+        Holding => "holding",
+    }
+}
+
+impl SweepPath {
+    /// The kind, without the holding.
+    pub const fn kind(&self) -> SweepPathKind {
+        match self {
+            Self::Free => SweepPathKind::Free,
+            Self::Holding(_) => SweepPathKind::Holding,
+        }
+    }
+
+    /// The holding that names the sweep, if one does.
+    pub const fn holding(&self) -> Option<&HoldingName> {
+        match self {
+            Self::Free => None,
+            Self::Holding(name) => Some(name),
+        }
+    }
 }
 
 /// Why a sweep did not run, as the record keeps it.
@@ -519,6 +594,10 @@ named! {
         WorktreeRemoved => "worktree_removed",
         /// [`WatchEvent::PushFailed`].
         PushFailed => "push_failed",
+        /// [`WatchEvent::DiskUnaccounted`].
+        DiskUnaccounted => "disk_unaccounted",
+        /// [`WatchEvent::HoldingWarned`].
+        HoldingWarned => "holding_warned",
     }
 }
 
@@ -551,7 +630,9 @@ impl WatchKind {
             | Self::SweepSkipped
             | Self::WorkspaceKept
             | Self::WorkspaceUnkept
-            | Self::WorktreeRemoved => PushStanding::Pushable,
+            | Self::WorktreeRemoved
+            | Self::DiskUnaccounted
+            | Self::HoldingWarned => PushStanding::Pushable,
         }
     }
 }
@@ -584,6 +665,8 @@ impl WatchEvent {
             Self::WorkspaceUnkept { .. } => WatchKind::WorkspaceUnkept,
             Self::WorktreeRemoved { .. } => WatchKind::WorktreeRemoved,
             Self::PushFailed { .. } => WatchKind::PushFailed,
+            Self::DiskUnaccounted { .. } => WatchKind::DiskUnaccounted,
+            Self::HoldingWarned { .. } => WatchKind::HoldingWarned,
         }
     }
 
@@ -639,7 +722,9 @@ impl WatchEvent {
             | Self::WorkspaceKept { at, .. }
             | Self::WorkspaceUnkept { at, .. }
             | Self::WorktreeRemoved { at, .. }
-            | Self::PushFailed { at, .. } => *at,
+            | Self::PushFailed { at, .. }
+            | Self::DiskUnaccounted { at, .. }
+            | Self::HoldingWarned { at, .. } => *at,
         }
     }
 }
@@ -869,7 +954,8 @@ impl DaemonRun {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::health::{Bytes, DiskSlot, Level};
+    use crate::domain::health::{DiskSlot, Level};
+    use crate::domain::holding::SizeCap;
     use crate::domain::job::ChildExit;
     use crate::domain::testkit::{at, name, pid};
 
@@ -990,11 +1076,13 @@ mod tests {
             WatchEvent::SweepRan {
                 at: at(18),
                 name: SweepName::new("caches").unwrap(),
+                path: SweepPath::Free,
                 end: ToolEnd::Exited(0),
             },
             WatchEvent::SweepSkipped {
                 at: at(19),
                 name: SweepName::new("caches").unwrap(),
+                path: SweepPath::Holding(HoldingName::new("gradle-cache").unwrap()),
                 why: SkipRecord::BuildsUnknownUnrecorded,
             },
         ];
@@ -1035,6 +1123,22 @@ mod tests {
             why: PushFailure::EndUnknown,
         };
         assert_eq!(push_failed.at(), at(24));
+        let unaccounted = WatchEvent::DiskUnaccounted {
+            at: at(25),
+            dir: DirPath::new("/home/me/.cache").unwrap(),
+            residual: Bytes::new(3 << 30),
+            reported_before: None,
+        };
+        assert_eq!(unaccounted.at(), at(25));
+        let warned = WatchEvent::HoldingWarned {
+            at: at(26),
+            holding: HoldingName::new("claude-transcripts").unwrap(),
+            change: WarnChange::Entered {
+                size: Bytes::new(31 << 30),
+                cap: SizeCap::new(Bytes::new(30 << 30), Bytes::new(20 << 30)).unwrap(),
+            },
+        };
+        assert_eq!(warned.at(), at(26));
         let mut every: Vec<&WatchEvent> = events
             .iter()
             .chain([
@@ -1047,6 +1151,8 @@ mod tests {
                 &timed_out,
                 &removed,
                 &push_failed,
+                &unaccounted,
+                &warned,
             ])
             .collect();
         every.sort_by_key(|event| event.at());
@@ -1079,6 +1185,8 @@ mod tests {
                 WatchKind::ReactionTimedOut,
                 WatchKind::WorktreeRemoved,
                 WatchKind::PushFailed,
+                WatchKind::DiskUnaccounted,
+                WatchKind::HoldingWarned,
             ]
         );
         let mut sorted = kinds;
@@ -1131,6 +1239,26 @@ mod tests {
     fn the_24th_kind_is_the_push_that_failed() {
         assert_eq!(WatchKind::ALL[23], WatchKind::PushFailed);
         assert_eq!(WatchKind::PushFailed.name(), "push_failed");
+    }
+
+    #[test]
+    fn the_kinds_of_the_census_are_the_25th_and_the_26th() {
+        assert_eq!(WatchKind::ALL[24], WatchKind::DiskUnaccounted);
+        assert_eq!(WatchKind::DiskUnaccounted.name(), "disk_unaccounted");
+        assert_eq!(WatchKind::ALL[25], WatchKind::HoldingWarned);
+        assert_eq!(WatchKind::HoldingWarned.name(), "holding_warned");
+    }
+
+    #[test]
+    fn a_sweep_path_is_free_or_a_holding_and_the_names_are_the_ones_the_record_keeps() {
+        let held = SweepPath::Holding(HoldingName::new("docker").unwrap());
+        assert_eq!(SweepPath::Free.kind().name(), "free");
+        assert_eq!(held.kind().name(), "holding");
+        assert_eq!(SweepPath::Free.holding(), None);
+        assert_eq!(held.holding().map(HoldingName::as_str), Some("docker"));
+        for kind in SweepPathKind::ALL {
+            assert_eq!(SweepPathKind::from_name(kind.name()), Some(kind));
+        }
     }
 
     #[test]

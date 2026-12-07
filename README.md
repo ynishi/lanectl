@@ -149,6 +149,64 @@ program = "/opt/tools/bin/free-caches"
 frees = "/"   # the volume it frees space on, and where it starts
 ```
 
+### Know what holds the disk
+
+Write what holds disk space as holdings in your settings file (they are read
+from nowhere else), and lanectl measures them, warns about the ones it never
+removes, reclaims the ones you let it, and tells you about space that no holding
+accounts for. A holding's `kind` fixes what it may carry; a combination it does
+not allow is refused naming its key.
+
+```toml
+[[holdings]]
+name = "claude-transcripts"
+kind = "transcript"           # measured and warned about; never removed by lanectl
+root = "/Users/me/.claude/projects"
+warn_above = { high = "30GiB", low = "20GiB" }
+
+[[holdings]]
+name = "gradle-cache"
+kind = "cache"                # reclaimed through the sweep it names, when it is above `high`
+root = "/Users/me/.gradle/caches"
+sweep = "gradle-caches"       # a [[cleanup.sweeps]] entry that no other holding names
+reclaim_when = { above = { high = "15GiB", low = "8GiB" } }   # or { idle_for = 604800 }
+
+[[holdings]]
+name = "docker"
+kind = "container_store"      # only the volumes named here, and only when no container uses them
+root = "/Users/me/Library/Containers/com.docker.docker/Data/vms/0/data"
+engine = "/usr/local/bin/docker"
+volumes = ["lanectl-verify-target"]
+sweep = "docker-volumes"
+reclaim_when = { idle_for = 86400 }
+
+[[cleanup.sweeps]]
+name = "docker-volumes"
+program = "/usr/local/bin/docker"
+args = ["volume", "rm", "{volume}"]   # runs once for each volume that is not in use
+frees = "/Users/me/Library/Containers/com.docker.docker/Data"
+
+[census]                      # without it the census does not run
+scan = ["/Users/me"]
+top = 30
+min_size = "2GiB"             # what no holding accounts for, below this, is not reported
+min_growth = "1GiB"           # a directory reported before is reported again when it grew this much
+
+[[health.schedule]]
+name = "census"
+every = 21600
+when = "quiet"
+timeout = 900
+run = [{ do = "census" }]
+```
+
+A holding is reclaimed by `lanectl clean` (and so by a disk alert's `{ do =
+"clean" }`) after the workspaces, through the same checks as a sweep; a keep
+over its root, a size or a time that could not be read, and a volume in use keep
+it. The census only reads: `lanectl log --kind disk_unaccounted` lists the
+directories under no holding, `--kind holding_warned` the warnings, and `status`
+shows the last census.
+
 ### Remove git worktrees nobody uses
 
 `lanectl worktrees` removes the git worktrees of the projects you name in your

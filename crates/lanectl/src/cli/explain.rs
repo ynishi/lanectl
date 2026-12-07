@@ -260,6 +260,7 @@ mod tests {
     fn a_clean_that_removes_nothing_by_design_says_how_to_have_it_remove() {
         let report = |mode| {
             CliOutcome::Clean(CleanReport {
+                holdings: Vec::new(),
                 sweeps: Vec::new(),
                 end: lanectl::app::CleanEnd::Finished,
                 mode,
@@ -283,6 +284,7 @@ mod tests {
         use lanectl::domain::job::Signal;
         let cancelled = CliOutcome::CleanCancelled {
             report: CleanReport {
+                holdings: Vec::new(),
                 sweeps: Vec::new(),
                 end: lanectl::app::CleanEnd::Cancelled,
                 mode: CleanMode::On,

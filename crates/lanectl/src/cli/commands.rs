@@ -74,8 +74,9 @@
 use std::path::Path;
 
 use lanectl::app::ports::{
-    CleanTools, Cleaner, Clock, IdSource, OutputClockReader, Probe, ProcessStopper, ProcessTable,
-    ProgramFiles, Runner, Signals, Store, WorkspaceFinder, WorkspaceInspector, Worktrees,
+    CleanTools, Cleaner, Clock, ContainerEngine, DiskLedgerProbe, IdSource, OutputClockReader,
+    Probe, ProcessStopper, ProcessTable, ProgramFiles, Runner, Signals, Store, WorkspaceFinder,
+    WorkspaceInspector, Worktrees,
 };
 use lanectl::app::settings::{PartialSettings, Settings, SettingsError, SourcedSettings};
 use lanectl::app::{
@@ -294,8 +295,8 @@ where
     R: Runner,
     G: Signals,
     W: WorkspaceInspector + WorkspaceFinder,
-    H: Probe,
-    L: Cleaner + OutputClockReader + CleanTools,
+    H: Probe + DiskLedgerProbe,
+    L: Cleaner + OutputClockReader + CleanTools + ContainerEngine,
     K: ProcessStopper,
     T: Worktrees,
 {
@@ -398,8 +399,8 @@ where
     P: ProcessTable,
     G: Signals,
     W: WorkspaceInspector + WorkspaceFinder,
-    H: Probe,
-    L: Cleaner + OutputClockReader + CleanTools,
+    H: Probe + DiskLedgerProbe,
+    L: Cleaner + OutputClockReader + CleanTools + ContainerEngine,
 {
     let (switch, cancel) = CleanCancel::new();
     let clean = app.clean(CleanRequest {
@@ -526,8 +527,8 @@ where
     R: Runner,
     G: Signals,
     W: WorkspaceInspector + WorkspaceFinder,
-    H: Probe,
-    L: Cleaner + OutputClockReader + CleanTools,
+    H: Probe + DiskLedgerProbe,
+    L: Cleaner + OutputClockReader + CleanTools + ContainerEngine,
     K: ProcessStopper,
     T: Worktrees,
 {
@@ -550,8 +551,8 @@ where
     R: Runner,
     G: Signals,
     W: WorkspaceInspector + WorkspaceFinder,
-    H: Probe,
-    L: Cleaner + OutputClockReader + CleanTools,
+    H: Probe + DiskLedgerProbe,
+    L: Cleaner + OutputClockReader + CleanTools + ContainerEngine,
     K: ProcessStopper,
     T: Worktrees,
 {

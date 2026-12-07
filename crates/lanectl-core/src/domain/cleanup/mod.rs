@@ -141,8 +141,8 @@ pub use rule::{
     PlainDir, Selection, SkipReason, TagState,
 };
 pub use sweep::{
-    Fact, Holder, InvalidSweep, Sweep, SweepAsk, SweepDir, SweepFacts, SweepResult, SweepRun,
-    SweepSkip, SweepSkipKind, SweepStep,
+    Fact, Holder, InvalidSweep, ParsedSweep, Sweep, SweepAsk, SweepDir, SweepFacts, SweepResult,
+    SweepRun, SweepSkip, SweepSkipKind, SweepStep, VolumeSweep,
 };
 pub use target::{CleanTarget, Discovery, KnownSet, KnownWorkspace, ScanDir, WorkspaceUse};
 pub use tool_run::{ToolEnd, ToolResult, ToolRun};

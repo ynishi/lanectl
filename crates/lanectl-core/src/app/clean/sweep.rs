@@ -3,7 +3,7 @@
 //! R-U13 of the cleanup).
 //!
 //! ```text
-//!   sweep(run, sweep)
+//!   sweep(run, sweep, path)       path: SweepPath::Free (the cleanup's own list) | Holding(name) (a holding's sweep)
 //!        facts = SweepFacts::at_start(mode, scope, discovery, the process lanectl runs as)
 //!        loop { Sweep::decide(facts) ──>
 //!             Ask(Volume(v))  Probe::same_volume(the directory it frees space on, v)      ─> facts.volume
@@ -19,7 +19,7 @@
 //!                                  mode On:   run_program in the directory it frees space on ─> Ran(end)
 //!        }
 //!        one transaction: every hold of the facts released (Queue::release_held ─> delete_cleaning),
-//!                         SweepRan | SweepSkipped appended (SweepSkip::is_recorded)
+//!                         SweepRan | SweepSkipped appended (SweepSkip::is_recorded), each saying its path
 //! ```
 //!
 //! # Invariants
@@ -51,7 +51,7 @@ use crate::domain::inbox::Recorded;
 use crate::domain::owner::ProcessIdentity;
 use crate::domain::queue::{AllHold, Cleaning};
 use crate::domain::time::Timestamp;
-use crate::domain::watch::{SkipRecord, WatchEvent};
+use crate::domain::watch::{SkipRecord, SweepPath, WatchEvent};
 
 impl<S, C, I, P, R, G, W, H, L, K, T> App<S, C, I, P, R, G, W, H, L, K, T>
 where
@@ -69,7 +69,12 @@ where
     ///
     /// [`CleanError::Store`] when the store fails before the workspaces were
     /// held (nothing is held then).
-    pub(super) async fn sweep(&self, run: &Run, sweep: &Sweep) -> Result<SweepRun, CleanError> {
+    pub(super) async fn sweep(
+        &self,
+        run: &Run,
+        sweep: &Sweep,
+        path: &SweepPath,
+    ) -> Result<SweepRun, CleanError> {
         // The directory it frees space on is spelt as a key for the probe and
         // for the port that starts the program, which take the text of one.
         let frees = WorkspaceKey::new(sweep.frees().as_str())?;
@@ -101,7 +106,8 @@ where
             }
         };
         let swept = SweepRun::of(sweep, result);
-        self.close_sweep(run, facts.holds().to_vec(), &swept).await;
+        self.close_sweep(run, facts.holds().to_vec(), &swept, path)
+            .await;
         Ok(swept)
     }
 
@@ -160,9 +166,15 @@ where
     /// came of it (a skip only if [`SweepSkip::is_recorded`]; a dry run starts
     /// nothing, so records nothing of a sweep that would run). A failure is a
     /// warning, and a hold that is not released ends at its time limit.
-    async fn close_sweep(&self, run: &Run, held: Vec<Cleaning>, swept: &SweepRun) {
+    async fn close_sweep(
+        &self,
+        run: &Run,
+        held: Vec<Cleaning>,
+        swept: &SweepRun,
+        path: &SweepPath,
+    ) {
         let release = if run.mode.removes() { held } else { Vec::new() };
-        let events = sweep_event(self.ports.clock.now(), swept)
+        let events = sweep_event(self.ports.clock.now(), swept, path)
             .into_iter()
             .map(Recorded::nobody)
             .collect();
@@ -172,16 +184,18 @@ where
 
 /// The record of one sweep: how its program ended, or why it did not run; none
 /// for a dry run that would run it, and for a skip that is not recorded.
-fn sweep_event(at: Timestamp, swept: &SweepRun) -> Option<WatchEvent> {
+fn sweep_event(at: Timestamp, swept: &SweepRun, path: &SweepPath) -> Option<WatchEvent> {
     match &swept.result {
         SweepResult::Ran(end) => Some(WatchEvent::SweepRan {
             at,
             name: swept.name.clone(),
+            path: path.clone(),
             end: *end,
         }),
         SweepResult::Skipped(why) if why.is_recorded() => Some(WatchEvent::SweepSkipped {
             at,
             name: swept.name.clone(),
+            path: path.clone(),
             why: SkipRecord::of(why),
         }),
         SweepResult::Skipped(_) | SweepResult::WouldRun => None,

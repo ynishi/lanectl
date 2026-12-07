@@ -20,6 +20,10 @@
 //!   other limit takes a `%`.
 //! - A pattern of a group of processes is made of `program`, `any_arg` and
 //!   `no_arg` alone ([`group_pattern`]).
+//! - The owner of a work copy is `job`, or `session:` and a name
+//!   ([`work_owner`]); a kind of holding is one of the names of the domain's
+//!   table, which the refusal lists. A volume is checked by the domain's own
+//!   rule ([`container_volume`]).
 //! - A command is the words of `argv`: the first is the program. An empty
 //!   `argv` or none is refused naming the key.
 //! - A time of day is `HH:MM` and then `Z`, `+HH:MM` or `-HH:MM`, each number
@@ -44,7 +48,11 @@ use crate::domain::health::{
     RefusedStep, ScheduleName, TimeOfDay, When,
 };
 use crate::domain::history::LogKind;
-use crate::domain::ids::{InvalidName, PushName};
+use crate::domain::holding::{
+    ContainerVolume, HoldingKind, HoldingPart, InvalidContainerVolume, ReclaimWhenPart,
+    SizeCapPart, WorkOwner,
+};
+use crate::domain::ids::{InvalidName, OwnerName, PushName};
 use crate::domain::lane::LaneKind;
 use crate::domain::names::listed;
 use crate::domain::time::Span;
@@ -138,12 +146,30 @@ pub(super) enum Problem {
     BranchName(#[source] InvalidBranchName),
     #[error("a removal of worktrees takes no argv: write `{{ do = \"worktrees\" }}`")]
     WorktreesWithArgv,
+    #[error("a census takes no argv: write `{{ do = \"census\" }}`")]
+    CensusWithArgv,
     #[error(transparent)]
     ProjectWithoutWorktrees(ProjectWithoutWorktrees),
     #[error("a push rule needs {0}")]
     PushMissing(&'static str),
     #[error("{0:?} is not a kind of event")]
     PushKind(String),
+    #[error("a holding needs `{0}`")]
+    HoldingMissing(&'static str),
+    #[error("{text:?} is not a kind of holding; the kinds are {kinds}")]
+    HoldingKind { text: String, kinds: String },
+    #[error("{0:?} is not an owner; write \"job\", or \"session:\" and the name of the session")]
+    WorkOwner(String),
+    #[error("not a valid name of a session")]
+    WorkOwnerName(#[source] InvalidName),
+    #[error("not a valid name of a volume")]
+    Volume(#[source] InvalidContainerVolume),
+    #[error("a size cap needs a `{0}` mark")]
+    CapMissing(&'static str),
+    #[error("write one of {forms}, and not both")]
+    WhenForms { forms: String },
+    #[error("the census needs this key")]
+    CensusMissing,
 }
 
 impl Problem {
@@ -290,6 +316,7 @@ pub(super) fn invalid_do(key: &str, error: InvalidDo) -> ValueError {
         InvalidDo::CommandWithEmptyArgv => Problem::EmptyArgv,
         InvalidDo::CleanWithArgv => Problem::CleanWithArgv,
         InvalidDo::WorktreesWithArgv => Problem::WorktreesWithArgv,
+        InvalidDo::CensusWithArgv => Problem::CensusWithArgv,
     };
     problem.at(key)
 }
@@ -491,6 +518,70 @@ pub(super) fn push_missing(key: impl Into<String>, what: &'static str) -> ValueE
 /// kind may be pushed is the layering's check.
 pub(super) fn push_kind(key: impl Into<String>, raw: &str) -> Result<LogKind, ValueError> {
     LogKind::parse(raw).map_err(|_| Problem::PushKind(raw.to_owned()).at(key))
+}
+
+/// The error for a field an entry of `[[holdings]]` needs and does not have.
+pub(super) fn holding_missing(key: impl Into<String>, part: HoldingPart) -> ValueError {
+    Problem::HoldingMissing(part.name()).at(key)
+}
+
+/// The kind of holding a setting names. The refusal lists the kinds from the
+/// domain's own table.
+pub(super) fn holding_kind(key: impl Into<String>, raw: &str) -> Result<HoldingKind, ValueError> {
+    HoldingKind::from_name(raw).ok_or_else(|| {
+        let names: Vec<&'static str> = HoldingKind::ALL.iter().map(|kind| kind.name()).collect();
+        Problem::HoldingKind {
+            text: raw.to_owned(),
+            kinds: listed(&names),
+        }
+        .at(key)
+    })
+}
+
+/// Who a work copy belongs to: `job`, or `session:` and the name of the
+/// session. This is the one place that spells the two.
+pub(super) fn work_owner(key: impl Into<String>, raw: &str) -> Result<WorkOwner, ValueError> {
+    if raw == WORK_OWNER_JOB {
+        return Ok(WorkOwner::Job);
+    }
+    match raw.strip_prefix(WORK_OWNER_SESSION) {
+        Some(session) => OwnerName::new(session)
+            .map(WorkOwner::Session)
+            .map_err(|error| Problem::WorkOwnerName(error).at(key)),
+        None => Err(Problem::WorkOwner(raw.to_owned()).at(key)),
+    }
+}
+
+/// The spelling of the owner of a work copy that is a job.
+const WORK_OWNER_JOB: &str = "job";
+
+/// The spelling that a session's name follows, for the owner of a work copy.
+const WORK_OWNER_SESSION: &str = "session:";
+
+/// A checked name of a volume, or the error naming `key`.
+pub(super) fn container_volume(
+    key: impl Into<String>,
+    raw: &str,
+) -> Result<ContainerVolume, ValueError> {
+    ContainerVolume::new(raw).map_err(|error| Problem::Volume(error).at(key))
+}
+
+/// The error for a size cap that lacks a mark.
+pub(super) fn cap_missing(key: impl Into<String>, part: SizeCapPart) -> ValueError {
+    Problem::CapMissing(part.name()).at(key)
+}
+
+/// The error for a `reclaim_when` that has both forms or neither.
+pub(super) fn when_forms(key: impl Into<String>) -> ValueError {
+    Problem::WhenForms {
+        forms: listed(&ReclaimWhenPart::NAMES),
+    }
+    .at(key)
+}
+
+/// The error for a key of `[census]` that is missing.
+pub(super) fn census_missing(key: impl Into<String>) -> ValueError {
+    Problem::CensusMissing.at(key)
 }
 
 /// A checked project name, or the error naming `key`.

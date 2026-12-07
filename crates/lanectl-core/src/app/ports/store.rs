@@ -77,11 +77,13 @@ use thiserror::Error;
 
 use super::SourceError;
 use crate::app::RunRecord;
+use crate::domain::census::{Reported, Snapshot};
 use crate::domain::cleanup::{DeclaredKeep, WorkspaceUse};
 use crate::domain::event::Event;
 use crate::domain::guard::{LeaseLoad, Sighting};
 use crate::domain::health::{GaugeId, GaugeRecord, ReactionKey, ReactionRecord, ScheduleName};
 use crate::domain::history::{JobFilter, LogFilter, RecordLimit};
+use crate::domain::holding::Warnings;
 use crate::domain::ids::{JobId, KeepId, LeaseId, OwnerName, OwnerQuery, WorkspaceKey};
 use crate::domain::inbox::{Letter, LetterId, Used};
 use crate::domain::job::Job;
@@ -657,6 +659,44 @@ pub trait StoreTx {
     ///
     /// A [`StoreError`] when the write fails.
     fn delete_keep(&mut self, id: KeepId) -> Result<(), StoreError>;
+
+    /// What the census keeps between runs: the last snapshot, the directories
+    /// already reported and the holdings warned about now. All empty before the
+    /// first census.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the read fails, or [`StoreError::Corrupt`] when a
+    /// row does not map to a value of the census.
+    fn census_state(&self) -> Result<CensusState, StoreError>;
+
+    /// Replaces what the census keeps with these: the snapshot of the last run
+    /// (the one before it is dropped), the directories reported and the
+    /// holdings warned about. The states of the directories of
+    /// `Snapshot::reported` are not kept: they answer a question of one run.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the write fails.
+    fn put_census(
+        &mut self,
+        snapshot: &Snapshot,
+        reported: &Reported,
+        warnings: &Warnings,
+    ) -> Result<(), StoreError>;
+}
+
+/// What the census keeps between runs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CensusState {
+    /// The snapshot of the last census; none before the first. Its `reported`
+    /// is empty: what was asked of the reported directories is not kept.
+    pub last: Option<Snapshot>,
+    /// The directories already reported, each with the residual it was last
+    /// reported at.
+    pub reported: Reported,
+    /// The holdings warned about now.
+    pub warnings: Warnings,
 }
 
 /// A durable store that runs closures inside transactions.

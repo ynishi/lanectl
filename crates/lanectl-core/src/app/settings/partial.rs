@@ -24,7 +24,8 @@ use crate::domain::health::{
     Amount, Bytes, Cadence, Conditioned, DiskName, DiskReaction, GroupName, ScheduleName,
     ScheduledReaction, When,
 };
-use crate::domain::ids::{EnvName, LaneName, RecipeName, ResourceClass, SweepName};
+use crate::domain::holding::{CapParts, ContainerVolume, HoldingKind, WhenParts, WorkOwner};
+use crate::domain::ids::{EnvName, HoldingName, LaneName, RecipeName, ResourceClass, SweepName};
 use crate::domain::job::{CommandLine, Priority};
 use crate::domain::lane::LaneKind;
 use crate::domain::time::Span;
@@ -350,6 +351,49 @@ pub struct PartialWorktrees {
     pub projects: BTreeMap<ProjectName, PartialProject>,
 }
 
+/// One entry of `[[holdings]]` as one layer wrote it, before it is checked: the
+/// root and the engine are paths as written, which
+/// [`Settings::layered`](super::Settings::layered) refuses unless they are
+/// absolute. Which kind takes which field is not decided here: it is
+/// [`Holding::from_parts`](crate::domain::holding::Holding::from_parts)'s.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartialHolding {
+    /// The holding's name, unique among the entries.
+    pub name: HoldingName,
+    /// What holds the space.
+    pub kind: HoldingKind,
+    /// The root it accounts for, as written.
+    pub root: PathBuf,
+    /// Who a work copy belongs to.
+    pub owner: Option<WorkOwner>,
+    /// How long a work copy is left alone after its owner has ended.
+    pub grace: Option<Span>,
+    /// The marks a transcript or a log is warned at.
+    pub warn_above: Option<CapParts>,
+    /// When a cache or a container store is reclaimed.
+    pub when: Option<WhenParts>,
+    /// The sweep that reclaims a cache or a container store.
+    pub sweep: Option<SweepName>,
+    /// The container engine, as written.
+    pub engine: Option<PathBuf>,
+    /// The volumes of a container store.
+    pub volumes: Option<Vec<ContainerVolume>>,
+}
+
+/// The `[census]` table as one layer wrote it, before it is checked: `scan`
+/// holds paths as written, and `top` is the number as written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartialCensus {
+    /// The directories the census walks from, as written.
+    pub scan: Vec<PathBuf>,
+    /// How many of the largest directories are listed.
+    pub top: u16,
+    /// What remains of a directory below this size is not reported.
+    pub min_size: Bytes,
+    /// A reported directory is reported again when it grew this much.
+    pub min_growth: Bytes,
+}
+
 /// What one layer wrote.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PartialSettings {
@@ -373,4 +417,12 @@ pub struct PartialSettings {
     pub trees: PartialWorktrees,
     /// Telling owners and pushing events.
     pub notify: PartialNotify,
+    /// The holdings, as written. `None` is not written; a layer that writes the
+    /// list replaces the whole list of the layers below it. Only the settings
+    /// file writes it.
+    pub holdings: Option<Vec<PartialHolding>>,
+    /// The census, as written. `None` is not written; a layer that writes the
+    /// table replaces the whole table of the layers below it. Only the settings
+    /// file writes it.
+    pub census: Option<PartialCensus>,
 }

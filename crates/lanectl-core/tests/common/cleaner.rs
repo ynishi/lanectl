@@ -20,16 +20,21 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use lanectl_core::app::ports::{
-    CleanTools, Cleaner, CleanerError, OutputClockReader, Runner, RunnerError, WorkspaceLocation,
+    CleanTools, Cleaner, CleanerError, ContainerEngine, OutputClockReader, Runner, RunnerError,
+    WorkspaceLocation,
 };
 use lanectl_core::domain::cleanup::{
     ArtifactCandidate, ArtifactDir, ArtifactRule, Boundaries, BoundaryAnswer, DirState, Form,
     FoundPlace, MarkerState, OutputSeen, PlaceDir, PlaceRecipe, Places, PlainDir, TagState,
+    ToolProgram,
 };
+use lanectl_core::domain::holding::{Busy, Volumes};
 use lanectl_core::domain::ids::{RecipeName, WorkspaceKey};
 use lanectl_core::domain::job::CommandLine;
+use lanectl_core::domain::worktree::Read;
 
 use super::clock::ManualClock;
+use super::holding::ScriptedEngine;
 use super::process::Gate;
 use super::runner::{
     ChildHandle, ChildScript, ScriptedChild, ScriptedRunner, Spawned, StartFailure,
@@ -69,6 +74,8 @@ struct State {
     /// What runs once, while the nth boundary question (counting from 1) is
     /// being answered: what happens during a look that takes time.
     boundary_hooks: Vec<(usize, Box<dyn FnOnce() + Send>)>,
+    /// What the container engine answers, which `Harness::engine` hands out.
+    engine: ScriptedEngine,
 }
 
 /// The cleaner the use cases run on in a test.
@@ -85,6 +92,11 @@ impl ScriptedCleaner {
 
     fn state(&self) -> MutexGuard<'_, State> {
         self.0.lock().unwrap()
+    }
+
+    /// The container engine this cleaner answers for.
+    pub fn engine(&self) -> ScriptedEngine {
+        self.state().engine.clone()
     }
 
     fn tools(&self) -> ScriptedRunner {
@@ -510,6 +522,17 @@ impl Cleaner for ScriptedCleaner {
             this.state().removed.push(at);
             Ok(())
         }
+    }
+}
+
+impl ContainerEngine for ScriptedCleaner {
+    fn volumes_in_use(
+        &self,
+        engine: &ToolProgram,
+        volumes: &Volumes,
+    ) -> impl Future<Output = Read<Busy>> + Send {
+        let answer = self.engine().volumes_in_use_now(engine, volumes);
+        std::future::ready(answer)
     }
 }
 

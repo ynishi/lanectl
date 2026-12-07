@@ -102,6 +102,20 @@
 //!   exist, or the settings are refused naming the key of the field;
 //!   `cleanup.sweep_budget` is held to the same limit as `cleanup.work_budget`.
 //!
+//! - Nothing is held unless written. The ledger has no holding unless the
+//!   settings file writes `[[holdings]]`, and no census runs unless it writes
+//!   `[census]`; both are read from the settings file only, never from the
+//!   environment or from a repository. The ledger is made after every layer is
+//!   put together, from the holdings and the sweeps of `cleanup.sweeps`, and
+//!   also when no holding is written, so a sweep with `{volume}` in its
+//!   arguments that no container store names is refused. A holding's root and a
+//!   container store's engine are absolute paths, a kind takes only the fields
+//!   it allows, a cap's high mark is above its low mark and a length of time is
+//!   longer than zero, or the settings are refused naming the key of the field
+//!   (`holdings[1].reclaim_when.idle_for`). `census.scan` names at least one
+//!   absolute directory, `census.top` is from 1 to 1000, and `census.min_size`
+//!   and `census.min_growth` are more than zero. The list of holdings and the
+//!   `[census]` table are replaced as a whole by the layer that writes them.
 //! - Nothing is pushed unless a rule is written. `notify.lookback` (7 days) and
 //!   `notify.every` (5 seconds) are longer than zero; each `[[notify.push]]`
 //!   entry has a name used once, kinds of events of the daemon that may be
@@ -121,6 +135,7 @@ mod cleanup;
 mod entries;
 mod error;
 mod health;
+mod holdings;
 pub mod key;
 mod layered;
 mod notify;
@@ -132,19 +147,22 @@ pub use cleanup::CleanupSettings;
 pub use entries::{ConfigValue, SettingEntry};
 pub use error::SettingsError;
 pub use health::HealthSettings;
+pub use holdings::CensusSettings;
 pub use layered::DEFAULT_CONFIRM_AFTER;
 pub use notify::{
     DEFAULT_LOOKBACK, DEFAULT_PUSH_TIMEOUT, NotifySettings, PartialNotify, PartialPush,
 };
 pub use partial::{
-    PartialCleanup, PartialDisk, PartialGuard, PartialHealth, PartialLane, PartialLevel,
-    PartialMemory, PartialProcesses, PartialProject, PartialRecipe, PartialSchedule,
-    PartialSettings, PartialSwap, PartialSweep, PartialTarget, PartialTool, PartialWorktrees,
+    PartialCensus, PartialCleanup, PartialDisk, PartialGuard, PartialHealth, PartialHolding,
+    PartialLane, PartialLevel, PartialMemory, PartialProcesses, PartialProject, PartialRecipe,
+    PartialSchedule, PartialSettings, PartialSwap, PartialSweep, PartialTarget, PartialTool,
+    PartialWorktrees,
 };
 pub use timing::{PartialTiming, Timing};
 pub use worktrees::{DEFAULT_GIT, DEFAULT_GRACE, WorktreesSettings};
 
 use crate::domain::guard::{GuardMode, GuardPolicy, ProcessPattern, StopScope};
+use crate::domain::holding::Ledger;
 use crate::domain::ids::ResourceClass;
 use crate::domain::job::Priority;
 use crate::domain::lane::Lane;
@@ -250,6 +268,8 @@ pub struct Settings {
     cleanup: CleanupSettings,
     trees: WorktreesSettings,
     notify: NotifySettings,
+    ledger: Ledger,
+    census: Option<CensusSettings>,
 }
 
 impl Settings {
@@ -302,6 +322,20 @@ impl Settings {
     /// commands events are pushed to.
     pub fn notify(&self) -> &NotifySettings {
         &self.notify
+    }
+
+    /// What holds disk space, with the sweeps of the cleanup assigned: the
+    /// holdings that may be reclaimed or warned about, and the sweeps no holding
+    /// names, which the cleanup runs as they are. Empty unless the settings file
+    /// writes `[[holdings]]` or `[[cleanup.sweeps]]`.
+    pub fn ledger(&self) -> &Ledger {
+        &self.ledger
+    }
+
+    /// The census of what no holding accounts for; `None` unless the settings
+    /// file writes `[census]`.
+    pub fn census(&self) -> Option<&CensusSettings> {
+        self.census.as_ref()
     }
 }
 

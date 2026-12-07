@@ -10,13 +10,20 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use lanectl_core::app::ports::{Probe, ProbeError};
-use lanectl_core::domain::cleanup::VolumeAnswer;
+use lanectl_core::app::ports::{DiskLedgerProbe, Probe, ProbeError};
+use lanectl_core::domain::census::{CensusRoot, DirPath, Snapshot};
+use lanectl_core::domain::cleanup::{Keep, KeepRelation, VolumeAnswer};
 use lanectl_core::domain::health::{Bytes, GaugeKind, Reading, VolumeName};
-use lanectl_core::domain::ids::WorkspaceKey;
+use lanectl_core::domain::holding::{HoldingRoot, LastWritten};
+use lanectl_core::domain::ids::{HoldingName, WorkspaceKey};
+use lanectl_core::domain::time::Timestamp;
+use lanectl_core::domain::worktree::Read;
+
+use super::holding::ScriptedLedger;
 
 /// The total memory a read gives when the test set none: more than any test
 /// puts available.
@@ -49,6 +56,8 @@ struct State {
     disk_paths: Vec<PathBuf>,
     volumes: BTreeMap<WorkspaceKey, VolumeAnswer>,
     volume_asked: Vec<(WorkspaceKey, VolumeName)>,
+    /// What the disk of the ledger answers, which `Harness::ledger` hands out.
+    ledger: ScriptedLedger,
 }
 
 /// The probe the use cases run on in a test.
@@ -67,6 +76,7 @@ impl Default for ScriptedProbe {
             disk_paths: Vec::new(),
             volumes: BTreeMap::new(),
             volume_asked: Vec::new(),
+            ledger: ScriptedLedger::default(),
         })))
     }
 }
@@ -74,6 +84,12 @@ impl Default for ScriptedProbe {
 impl ScriptedProbe {
     fn state(&self) -> MutexGuard<'_, State> {
         self.0.lock().unwrap()
+    }
+
+    /// The disk of the ledger this probe answers for: what the roots of the
+    /// ledger take, and the census walk.
+    pub fn ledger(&self) -> ScriptedLedger {
+        self.state().ledger.clone()
     }
 
     /// The disk reads as `free` bytes free on the volume `/`, from now on.
@@ -243,5 +259,38 @@ impl Probe for ScriptedProbe {
             .copied()
             .unwrap_or(VolumeAnswer::Unknown);
         std::future::ready(found)
+    }
+}
+
+impl DiskLedgerProbe for ScriptedProbe {
+    fn measure(&self, root: &HoldingRoot) -> impl Future<Output = Read<Bytes>> + Send {
+        let ledger = self.ledger();
+        std::future::ready(ledger.measure_now(root))
+    }
+
+    fn last_written(&self, root: &HoldingRoot) -> impl Future<Output = Read<LastWritten>> + Send {
+        let ledger = self.ledger();
+        std::future::ready(ledger.last_written_now(root))
+    }
+
+    fn keep_relation(
+        &self,
+        root: &HoldingRoot,
+        keeps: &[Keep],
+    ) -> impl Future<Output = Vec<KeepRelation>> + Send {
+        let ledger = self.ledger();
+        std::future::ready(ledger.keep_relation_now(root, keeps))
+    }
+
+    fn survey(
+        &self,
+        scan: &[CensusRoot],
+        holdings: &[(HoldingName, HoldingRoot)],
+        top: NonZeroU16,
+        reported: &[DirPath],
+        at: Timestamp,
+    ) -> impl Future<Output = Snapshot> + Send {
+        let ledger = self.ledger();
+        std::future::ready(ledger.survey_now(scan, holdings, top, reported, at))
     }
 }

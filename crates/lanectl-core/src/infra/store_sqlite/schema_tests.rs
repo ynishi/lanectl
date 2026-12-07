@@ -25,12 +25,18 @@ async fn a_fresh_store_has_exactly_these_tables() {
     assert_eq!(
         tables,
         [
+            "census_dirs",
+            "census_held",
+            "census_reported",
+            "census_runs",
+            "census_unreadable",
             "cleanings",
             "daemon_beat",
             "daemon_run",
             "events",
             "gauge_levels",
             "gauge_states",
+            "holding_warnings",
             "inbox",
             "jobs",
             "keeps",

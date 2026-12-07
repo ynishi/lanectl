@@ -63,13 +63,14 @@ use std::fmt::Write as _;
 use lanectl::app::settings::ConfigValue;
 use lanectl::app::settings::key::CleanupKey;
 use lanectl::app::{
-    AcquireReport, CleanReport, ConfigLine, DaemonStatus, ExpiringLease, GuardStatus, HealthStatus,
-    LaneStatus, LoadStatus, Record, RecordedSettings, ScheduleStatus, ScheduleView, SettingsFrom,
-    StatusReport, WaitingEntry, WaitingReaction, WatchReport, WatchedStatus, Why, WorkspaceReport,
+    AcquireReport, CensusView, CleanReport, ConfigLine, DaemonStatus, ExpiringLease, GuardStatus,
+    HealthStatus, HoldingRun, LaneStatus, LoadStatus, Record, RecordedSettings, ScheduleStatus,
+    ScheduleView, SettingsFrom, StatusReport, WaitingEntry, WaitingReaction, WatchReport,
+    WatchedStatus, Why, WorkspaceReport,
 };
 use lanectl::domain::cleanup::{
-    ArtifactRule, CleanMode, CleanTool, Kept, ScanDir, SkipReason, StopCause, Sweep, SweepResult,
-    SweepRun, SweepSkip, ToolBy, ToolEnd, ToolResult, ToolRun,
+    ArtifactRule, CleanMode, CleanTool, KeepRef, Kept, ParsedSweep, ScanDir, SkipReason, StopCause,
+    SweepResult, SweepRun, SweepSkip, ToolBy, ToolEnd, ToolResult, ToolRun,
 };
 use lanectl::domain::guard::{
     NoPlace, Origin, Place, ProcessPattern, Sighting, SightingEnd, Stopping, Unsure, Whereabouts,
@@ -78,6 +79,7 @@ use lanectl::domain::health::{
     Bytes, Cadence, Doing, GaugeView, Level, Limit, ProbeView, ReactionTerms, ReactionWhat,
     Schedule, SkipKind, Subject, When,
 };
+use lanectl::domain::holding::{Action, ContainerVolume, KeepWhy, ReclaimDecision};
 use lanectl::domain::inbox::PushRule;
 use lanectl::domain::job::{JobState, SpawnFailure, Work, WorkKind};
 use lanectl::domain::lane::{LaneKind, Slot};
@@ -349,6 +351,16 @@ fn clean_text(report: &CleanReport) -> String {
         let _ = writeln!(text, "{}", unreadable_text(dir));
     }
     let mut sweeps = 0_usize;
+    for holding in &report.holdings {
+        for line in holding_lines(holding) {
+            let _ = writeln!(text, "{line}");
+        }
+        for run in &holding.swept {
+            if let SweepResult::Ran(_) | SweepResult::WouldRun = run.result {
+                sweeps += 1;
+            }
+        }
+    }
     for run in &report.sweeps {
         let _ = writeln!(text, "{}", sweep_text(run));
         if let SweepResult::Ran(_) | SweepResult::WouldRun = run.result {
@@ -371,6 +383,84 @@ fn clean_text(report: &CleanReport) -> String {
         let _ = writeln!(text, "{what} {sweeps} sweeps");
     }
     text
+}
+
+/// What came of a holding of the ledger in a cleaning, in lines: why it was
+/// kept, or what is reclaimed and how each sweep ended.
+fn holding_lines(run: &HoldingRun) -> Vec<String> {
+    let mut lines = match &run.decision {
+        ReclaimDecision::Keep(why) => vec![format!(
+            "holding {}: kept: {}",
+            run.holding,
+            keep_why_text(why)
+        )],
+        ReclaimDecision::Reclaim(Action::Sweep(sweep)) => {
+            vec![format!(
+                "holding {}: reclaim through sweep {sweep}",
+                run.holding
+            )]
+        }
+        ReclaimDecision::Reclaim(Action::SweepVolumes {
+            sweep,
+            volumes,
+            held_back,
+        }) => {
+            let mut lines = vec![format!(
+                "holding {}: reclaim {} through sweep {sweep}",
+                run.holding,
+                volume_list(volumes.as_slice())
+            )];
+            if !held_back.is_empty() {
+                lines.push(format!("  left, in use: {}", volume_list(held_back)));
+            }
+            lines
+        }
+    };
+    lines.extend(
+        run.swept
+            .iter()
+            .map(|swept| format!("  {}", sweep_text(swept))),
+    );
+    lines
+}
+
+/// Volumes as a list of names.
+fn volume_list(volumes: &[ContainerVolume]) -> String {
+    let names: Vec<&str> = volumes.iter().map(ContainerVolume::as_str).collect();
+    names.join(", ")
+}
+
+/// Why a holding was kept, in words.
+fn keep_why_text(why: &KeepWhy) -> String {
+    let keep = |keep: &KeepRef| match keep {
+        KeepRef::Settings(path) => path.to_string(),
+        KeepRef::Declared(id) => format!("declared keep {id}"),
+    };
+    match why {
+        KeepWhy::Kept(by) => format!("a keep covers its root ({})", keep(by)),
+        KeepWhy::KeepInside(inside) => format!(
+            "a keep is inside it ({})",
+            inside.iter().map(keep).collect::<Vec<_>>().join(", ")
+        ),
+        KeepWhy::KeepUnknown(by) => {
+            format!(
+                "whether a keep covers its root could not be told ({})",
+                keep(by)
+            )
+        }
+        KeepWhy::NotRead(fact) => format!("{} was not read", fact.name()),
+        KeepWhy::Unreadable(fact) => format!("{} could not be read", fact.name()),
+        KeepWhy::Busy(volumes) => {
+            format!("every volume it names is in use ({})", volume_list(volumes))
+        }
+        KeepWhy::RecentlyWritten { at, idle_until } => format!(
+            "something in it was written at {}, and it is left alone until {}",
+            utc(*at),
+            utc(*idle_until)
+        ),
+        KeepWhy::NothingWritten => "nothing in it has a time, so it cannot be told idle".to_owned(),
+        KeepWhy::UnderCap { size, high } => format!("it takes {size}, not above {high}"),
+    }
 }
 
 /// Why a sweep did not run, in words. The names of the settings are the key
@@ -574,7 +664,51 @@ fn status_text(report: &StatusReport) -> String {
     record_text(&mut text, report);
     guard_text(&mut text, &report.guard);
     health_text(&mut text, &report.health);
+    if let Some(census) = &report.health.census {
+        census_text(&mut text, census);
+    }
     text
+}
+
+/// How many unaccounted directories `status` lists; the rest are counted.
+const CENSUS_LISTED: usize = 5;
+
+/// The block of the last census, which follows the health block: when it was
+/// made, the largest directories under no root of the ledger, the holdings
+/// that are warned about, and what the census could not tell. Which of them
+/// there are is decided in [`CensusView`]; this only words it.
+fn census_text(text: &mut String, census: &CensusView) {
+    let _ = writeln!(text, "census: as of {}", utc(census.at));
+    for unaccounted in census.unaccounted.iter().take(CENSUS_LISTED) {
+        let _ = writeln!(
+            text,
+            "  under no holding: {}: {}",
+            unaccounted.dir, unaccounted.residual
+        );
+    }
+    let more = census.unaccounted.len().saturating_sub(CENSUS_LISTED);
+    if more > 0 {
+        let _ = writeln!(text, "  under no holding: and {more} more");
+    }
+    for (holding, since) in &census.warned {
+        let _ = writeln!(text, "  warned: {holding} since {}", utc(*since));
+    }
+    for holding in &census.stale {
+        let _ = writeln!(
+            text,
+            "  stale: a directory is placed in {holding}, which is not in the ledger"
+        );
+    }
+    for dir in &census.incomplete {
+        let _ = writeln!(text, "  could not tell: {dir}");
+    }
+    for mismatch in &census.mismatch {
+        let _ = writeln!(
+            text,
+            "  sizes do not add up: {} takes {}, what is in it takes {}",
+            mismatch.dir, mismatch.size, mismatch.explained
+        );
+    }
 }
 
 /// What one watched resource is called on a line: its name, and for a disk the
@@ -693,7 +827,9 @@ fn waiting_reaction_text(waiting: &WaitingReaction) -> String {
             words.extend(line.args().iter().map(|arg| format!("{arg:?}")));
             format!("{} {}", waiting.what.name(), words.join(" "))
         }
-        ReactionWhat::Clean | ReactionWhat::Worktrees(_) => waiting.what.name().to_owned(),
+        ReactionWhat::Clean | ReactionWhat::Census | ReactionWhat::Worktrees(_) => {
+            waiting.what.name().to_owned()
+        }
     };
     format!(
         "{}: {what} waits: {} (since {})",
@@ -1235,12 +1371,27 @@ fn value_text(value: &ConfigValue) -> String {
             let shown: Vec<String> = sweeps.iter().map(sweep_setting_text).collect();
             format!("[{}]", shown.join(", "))
         }
+        ConfigValue::Holdings(holdings) => {
+            let shown: Vec<String> = holdings
+                .iter()
+                .map(|holding| {
+                    format!(
+                        "{{ name = {:?}, kind = {:?}, root = {:?} }}",
+                        holding.name().as_str(),
+                        holding.kind().name(),
+                        holding.root().as_str()
+                    )
+                })
+                .collect();
+            format!("[{}]", shown.join(", "))
+        }
+        ConfigValue::Count(count) => count.to_string(),
     }
 }
 
 /// A sweep as the settings file writes it. `blocked_by` is left out when it is
 /// every recipe, as the file leaves it out.
-fn sweep_setting_text(sweep: &Sweep) -> String {
+fn sweep_setting_text(sweep: &ParsedSweep) -> String {
     let args: Vec<String> = sweep.args().iter().map(|arg| format!("{arg:?}")).collect();
     let mut text = format!(
         "{{ name = {:?}, program = {:?}, args = [{}], frees = {:?}",
@@ -1301,7 +1452,7 @@ fn action_text(what: &ReactionWhat, tail: &str) -> String {
                 words.join(", ")
             )
         }
-        ReactionWhat::Clean | ReactionWhat::Worktrees(None) => {
+        ReactionWhat::Clean | ReactionWhat::Census | ReactionWhat::Worktrees(None) => {
             format!("{{ do = {:?}{tail} }}", what.name())
         }
         ReactionWhat::Worktrees(Some(project)) => format!(
@@ -1608,6 +1759,7 @@ mod tests {
                 workspace("/w/c", Vec::new(), Vec::new()),
             ],
             unreadable: Vec::new(),
+            holdings: Vec::new(),
             sweeps: Vec::new(),
             end: lanectl::app::CleanEnd::Finished,
         };
@@ -1641,6 +1793,7 @@ mod tests {
             mode,
             workspaces: Vec::new(),
             unreadable: Vec::new(),
+            holdings: Vec::new(),
             sweeps,
             end: lanectl::app::CleanEnd::Finished,
         };
@@ -1774,7 +1927,7 @@ mod tests {
     #[test]
     fn a_sweep_in_the_settings_is_shown_as_the_file_writes_it() {
         let sweep = |blocked: &[&str]| {
-            lanectl::domain::cleanup::Sweep::new(
+            lanectl::domain::cleanup::ParsedSweep::parse(
                 lanectl::domain::ids::SweepName::new("caches").unwrap(),
                 lanectl::domain::cleanup::ToolProgram::new("/opt/tools/bin/free-caches").unwrap(),
                 vec!["--all".to_owned()],
@@ -1819,6 +1972,7 @@ mod tests {
             mode: CleanMode::On,
             workspaces: vec![workspace("/w/a", Vec::new(), vec![Kept::MeansUnknown])],
             unreadable: Vec::new(),
+            holdings: Vec::new(),
             sweeps: Vec::new(),
             end: lanectl::app::CleanEnd::Finished,
         };
@@ -1848,6 +2002,7 @@ mod tests {
                 ],
             )],
             unreadable: Vec::new(),
+            holdings: Vec::new(),
             sweeps: Vec::new(),
             end: lanectl::app::CleanEnd::Finished,
         };
@@ -1875,6 +2030,7 @@ mod tests {
                 }],
             )],
             unreadable: Vec::new(),
+            holdings: Vec::new(),
             sweeps: Vec::new(),
             end: lanectl::app::CleanEnd::Finished,
         };
@@ -1901,6 +2057,7 @@ mod tests {
                 ],
             )],
             unreadable: vec![ScanDir::new("/w/secret").unwrap()],
+            holdings: Vec::new(),
             sweeps: Vec::new(),
             end: lanectl::app::CleanEnd::Finished,
         };
@@ -2005,5 +2162,62 @@ mod tests {
         assert_eq!(without, "timing.poll_interval = 2s\n");
         let with = stdout_text(&CliOutcome::ConfigShow(vec![line(Some(Layer::Env))]));
         assert_eq!(with, "timing.poll_interval = 2s  (env)\n");
+    }
+
+    #[test]
+    fn clean_says_why_a_holding_was_kept_and_which_volumes_it_left() {
+        use lanectl::domain::ids::HoldingName;
+        let kept = HoldingRun {
+            holding: HoldingName::new("gradle-cache").unwrap(),
+            decision: ReclaimDecision::Keep(KeepWhy::UnderCap {
+                size: Bytes::new(10 << 30),
+                high: Bytes::new(15 << 30),
+            }),
+            swept: Vec::new(),
+        };
+        assert_eq!(
+            holding_lines(&kept),
+            ["holding gradle-cache: kept: it takes 10 GiB, not above 15 GiB"]
+        );
+        let busy = HoldingRun {
+            holding: HoldingName::new("docker").unwrap(),
+            decision: ReclaimDecision::Keep(KeepWhy::Busy(vec![
+                ContainerVolume::new("a").unwrap(),
+            ])),
+            swept: Vec::new(),
+        };
+        assert_eq!(
+            holding_lines(&busy),
+            ["holding docker: kept: every volume it names is in use (a)"]
+        );
+    }
+
+    #[test]
+    fn status_lists_what_the_last_census_found() {
+        use lanectl::domain::census::{DirPath, Unaccounted};
+        use lanectl::domain::ids::HoldingName;
+        let mut report = testkit::empty_status();
+        report.health.census = Some(CensusView {
+            at: testkit::at(100),
+            unaccounted: vec![Unaccounted {
+                dir: DirPath::new("/home/me/.cache").unwrap(),
+                residual: Bytes::new(3 << 30),
+            }],
+            stale: Vec::new(),
+            incomplete: vec![DirPath::new("/home/me/odd").unwrap()],
+            mismatch: Vec::new(),
+            warned: vec![(HoldingName::new("claude").unwrap(), testkit::at(50))],
+        });
+        let text = stdout_text(&CliOutcome::Status(report));
+        assert!(
+            text.ends_with(
+                "health: nothing watched\n\
+                 census: as of 1970-01-01T00:01:40Z\n\
+                 \x20 under no holding: /home/me/.cache: 3 GiB\n\
+                 \x20 warned: claude since 1970-01-01T00:00:50Z\n\
+                 \x20 could not tell: /home/me/odd\n"
+            ),
+            "{text}"
+        );
     }
 }
