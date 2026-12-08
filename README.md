@@ -377,10 +377,15 @@ that asks is not compared with the one the service was installed with.
 service is given and when it is started again.
 
 A daemon reads its settings once, when it starts. While it runs, `lanectl
-status` says which program it runs, whether that file has been replaced since,
-and which of its settings differ from the ones you would run with now
-(`lanectl config show --daemon` prints the ones it started with); start it again
+status` asks it and shows its answer: which program it runs and whether that
+file has been replaced since. `lanectl config show --daemon` prints the settings
+it started with, to compare with `lanectl config show`; start it again
 (`lanectl service install`) to apply a change.
+
+The daemon answers on a loopback address (`[daemon] listen`, by default
+`127.0.0.1:0`, a free port) that it writes to `daemon.addr` in its state
+directory; `GET /schema` there lists what it serves. Any local process can read
+it, so do not run it on a machine you share with users you do not trust.
 
 ### Restart build daemons or a database when memory runs short
 

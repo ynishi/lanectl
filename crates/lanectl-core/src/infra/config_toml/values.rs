@@ -29,6 +29,9 @@
 //! - A time of day is `HH:MM` and then `Z`, `+HH:MM` or `-HH:MM`, each number
 //!   of two digits ([`time_of_day`]); a text of another shape is refused
 //!   naming the key, and so is a number out of range (the domain's check).
+//! - The address of the daemon's server is read by the domain's
+//!   [`ListenAddr::parse`] ([`listen_addr`]); a refusal names the key and
+//!   carries the domain's reason.
 //!
 //! # Errors
 //!
@@ -54,6 +57,7 @@ use crate::domain::holding::{
 };
 use crate::domain::ids::{InvalidName, OwnerName, PushName};
 use crate::domain::lane::LaneKind;
+use crate::domain::listen::{ListenAddr, ListenAddrError};
 use crate::domain::names::listed;
 use crate::domain::time::Span;
 use crate::domain::worktree::{BranchName, InvalidBranchName, InvalidProjectName, ProjectName};
@@ -170,6 +174,8 @@ pub(super) enum Problem {
     WhenForms { forms: String },
     #[error("the census needs this key")]
     CensusMissing,
+    #[error(transparent)]
+    Listen(ListenAddrError),
 }
 
 impl Problem {
@@ -582,6 +588,12 @@ pub(super) fn when_forms(key: impl Into<String>) -> ValueError {
 /// The error for a key of `[census]` that is missing.
 pub(super) fn census_missing(key: impl Into<String>) -> ValueError {
     Problem::CensusMissing.at(key)
+}
+
+/// The address the daemon's server listens on, or the error naming `key`.
+/// Which hosts are accepted is [`ListenAddr::parse`]'s rule.
+pub(super) fn listen_addr(key: impl Into<String>, raw: &str) -> Result<ListenAddr, ValueError> {
+    ListenAddr::parse(raw).map_err(|error| Problem::Listen(error).at(key))
 }
 
 /// A checked project name, or the error naming `key`.

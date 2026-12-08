@@ -1,36 +1,69 @@
 //! The JSON of `status` and `config show`.
+//!
+//! ```text
+//!   StatusReport ──From──> StatusDto ──serde──> the JSON of `status --json`
+//!                              │  ^
+//!                              │  └──serde── the JSON a client reads back
+//!                              └──> text::status_text ──> the text of `status`
+//! ```
+//!
+//! [`StatusDto`] is the one form `status` is shown from: the JSON is it
+//! written, and the text is drawn from it (by the command that made the report,
+//! or by one that read the JSON back). So it is read back as well as written,
+//! and it carries what the text says that the use case decided, not only the
+//! values the decision was made from:
+//!
+//! - a setting that differs between the daemon and this call has
+//!   `daemon_text` and `here_text` beside `daemon` and `here`: the value as
+//!   `config show` writes it in text, left out for a side that has none (the
+//!   value form of `--json` cannot always tell; `null` is both a cleaning tool
+//!   of `none` and a side with no setting);
+//! - see the modules of the daemon's, the guard's and the health check's parts
+//!   for theirs (`root_started_at_micros`, `stale`).
+//!
+//! # Invariants
+//!
+//! - What `status --json` prints for a report is the same before and after the
+//!   keys above were added, but for them; each is left out where it says
+//!   nothing.
+//! - Writing a [`StatusDto`], reading it back and writing it again gives the
+//!   same text, and the text drawn from what was read back is the text drawn
+//!   from what was written.
 
 use std::collections::BTreeMap;
 
 use lanectl::app::settings::ConfigValue;
 use lanectl::app::{Change, ConfigLine, ExpiringLease, LaneStatus, StatusReport, WaitingEntry};
-use lanectl::domain::cleanup::{ArtifactRule, CleanTool, ParsedSweep, TargetRule};
+use lanectl::domain::cleanup::{ArtifactRule, CleanTool, ParsedSweep, TargetRule, ToolScope};
 use lanectl::domain::guard::ProcessPattern;
 use lanectl::domain::health::{
     Cadence, DiskReaction, DoKind, Limit, ReactionTerms, Schedule, ScheduledReaction, When,
 };
-use lanectl::domain::holding::Holding;
+use lanectl::domain::holding::{Holding, HoldingKind};
 use lanectl::domain::inbox::PushRule;
 use lanectl::domain::job::{CommandLine, JobState, Work, WorkKind};
 use lanectl::domain::lane::{LaneKind, Slot};
 use lanectl::domain::lease::ActiveLease;
 use lanectl::domain::queue::Placement;
 use lanectl::domain::time::Span;
-use serde::Serialize;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
 use super::clean::{CleaningDto, SweepActionDto, top_level_program};
 use super::daemon::{DaemonStateDto, WhyDto};
 use super::guard::GuardDto;
-use super::health::HealthDto;
+use super::health::{DoKindDto, HealthDto};
 use super::keep::KeepDto;
 use super::{LeaseExpiryDto, WaitReasonDto};
 use crate::cli::error::causes;
 use crate::cli::exit::DaemonConfig;
-use crate::cli::text::lane_kind;
+use crate::cli::text::{lane_kind, value_text};
 
-#[derive(Debug, Serialize)]
+/// Whether lanectl runs the work of a job (`command`) or its requester does
+/// (`manual`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-enum WorkKindDto {
+pub(in crate::cli) enum WorkKindDto {
     Command,
     Manual,
 }
@@ -44,9 +77,9 @@ impl From<WorkKind> for WorkKindDto {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub(super) enum WorkDto {
+pub(in crate::cli) enum WorkDto {
     Command { program: String, args: Vec<String> },
     Manual { what: String },
 }
@@ -63,18 +96,26 @@ impl From<&Work> for WorkDto {
     }
 }
 
-#[derive(Debug, Serialize)]
-struct LeaseDto {
-    lease: String,
-    owner: String,
-    class: String,
-    work: WorkKindDto,
-    granted_at_micros: i64,
-    heartbeat_at_micros: i64,
+/// The slot of a lease granted above the capacity: `burst`. A lease within the
+/// capacity has no slot written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(in crate::cli) enum SlotDto {
+    Burst,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub(in crate::cli) struct LeaseDto {
+    pub(in crate::cli) lease: String,
+    pub(in crate::cli) owner: String,
+    pub(in crate::cli) class: String,
+    pub(in crate::cli) work: WorkKindDto,
+    pub(in crate::cli) granted_at_micros: i64,
+    pub(in crate::cli) heartbeat_at_micros: i64,
     /// `burst` for a lease granted above the capacity; left out for one
     /// within it, so such a lease is written as it always was.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    slot: Option<&'static str>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::cli) slot: Option<SlotDto>,
 }
 
 impl LeaseDto {
@@ -89,7 +130,7 @@ impl LeaseDto {
             heartbeat_at_micros: lease.heartbeat_at().as_micros(),
             slot: match slot {
                 Slot::Capacity => None,
-                Slot::Burst => Some(slot.name()),
+                Slot::Burst => Some(SlotDto::Burst),
             },
         }
     }
@@ -103,9 +144,9 @@ impl From<&ActiveLease> for LeaseDto {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-enum LaneKindDto {
+pub(in crate::cli) enum LaneKindDto {
     Local,
     Ssh,
     CiRunner,
@@ -123,16 +164,16 @@ impl From<LaneKind> for LaneKindDto {
     }
 }
 
-#[derive(Debug, Serialize)]
-pub(super) struct LaneDto {
-    name: String,
-    kind: LaneKindDto,
-    capacities: BTreeMap<String, u32>,
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub(in crate::cli) struct LaneDto {
+    pub(in crate::cli) name: String,
+    pub(in crate::cli) kind: LaneKindDto,
+    pub(in crate::cli) capacities: BTreeMap<String, u32>,
     /// Left out when no burst is written, so a lane without one is written as
     /// it always was.
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    bursts: BTreeMap<String, u32>,
-    leases: Vec<LeaseDto>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(in crate::cli) bursts: BTreeMap<String, u32>,
+    pub(in crate::cli) leases: Vec<LeaseDto>,
 }
 
 impl From<&LaneStatus> for LaneDto {
@@ -166,12 +207,12 @@ impl From<&LaneStatus> for LaneDto {
     }
 }
 
-#[derive(Debug, Serialize)]
-pub(super) struct ExpiringDto {
-    lane: String,
-    reason: LeaseExpiryDto,
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub(in crate::cli) struct ExpiringDto {
+    pub(in crate::cli) lane: String,
+    pub(in crate::cli) reason: LeaseExpiryDto,
     #[serde(flatten)]
-    lease: LeaseDto,
+    pub(in crate::cli) lease: LeaseDto,
 }
 
 impl From<&ExpiringLease> for ExpiringDto {
@@ -184,9 +225,9 @@ impl From<&ExpiringLease> for ExpiringDto {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-enum PlacementDto {
+pub(in crate::cli) enum PlacementDto {
     Open { lane: String },
     Burst { lane: String },
     Waiting { ahead: usize, reason: WaitReasonDto },
@@ -209,15 +250,15 @@ impl From<&Placement> for PlacementDto {
     }
 }
 
-#[derive(Debug, Serialize)]
-pub(super) struct WaitingDto {
-    job: String,
-    owner: String,
-    class: String,
-    priority: i8,
-    work: WorkDto,
-    queued_at_micros: Option<i64>,
-    placement: PlacementDto,
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub(in crate::cli) struct WaitingDto {
+    pub(in crate::cli) job: String,
+    pub(in crate::cli) owner: String,
+    pub(in crate::cli) class: String,
+    pub(in crate::cli) priority: i8,
+    pub(in crate::cli) work: WorkDto,
+    pub(in crate::cli) queued_at_micros: Option<i64>,
+    pub(in crate::cli) placement: PlacementDto,
 }
 
 impl From<&WaitingEntry> for WaitingDto {
@@ -239,10 +280,12 @@ impl From<&WaitingEntry> for WaitingDto {
     }
 }
 
-/// The JSON of `status`.
-#[derive(Debug, Serialize)]
+/// The JSON of `status`, and the one form its text is drawn from
+/// ([`status_text`](crate::cli::text::status_text)). It is read back from the
+/// JSON as well as written to it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
-pub(super) enum StatusDto {
+pub(in crate::cli) enum StatusDto {
     Status {
         lanes: Vec<LaneDto>,
         expiring: Vec<ExpiringDto>,
@@ -270,21 +313,39 @@ impl From<&StatusReport> for StatusDto {
     }
 }
 
+/// When a reaction or a schedule runs, as the settings name it. `always` is
+/// not written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(in crate::cli) enum WhenDto {
+    Always,
+    Quiet,
+}
+
+impl From<When> for WhenDto {
+    fn from(when: When) -> Self {
+        match when {
+            When::Always => Self::Always,
+            When::Quiet => Self::Quiet,
+        }
+    }
+}
+
 /// What an alert does, as the settings file writes it. A cleaning has no
 /// `argv`, and a command always has at least its program. `when` and
 /// `min_interval` (seconds) are there only when the entry has terms, so an
 /// entry without any is the document it always was.
-#[derive(Debug, Serialize)]
-struct ActionDto {
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub(in crate::cli) struct ActionDto {
     #[serde(rename = "do")]
-    action: &'static str,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    action: DoKindDto,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     argv: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    when: Option<&'static str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    when: Option<WhenDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     min_interval: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     timeout: Option<f64>,
 }
 
@@ -295,9 +356,9 @@ impl ActionDto {
 
     fn with_terms(action: DoKind, argv: Vec<String>, terms: &ReactionTerms, limit: Limit) -> Self {
         Self {
-            action: action.name(),
+            action: action.into(),
             argv,
-            when: (terms.when != When::Always).then(|| terms.when.name()),
+            when: (terms.when != When::Always).then(|| terms.when.into()),
             min_interval: terms
                 .min_interval
                 .map(|interval| interval.as_micros() as f64 / 1_000_000.0),
@@ -312,28 +373,28 @@ impl ActionDto {
 /// One schedule, as the settings file writes it. `when` is there only when it
 /// is not `always`, and exactly one of `every` (seconds) and `at` (a time of
 /// day with its offset) is there.
-#[derive(Debug, Serialize)]
-struct ScheduleDto {
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub(in crate::cli) struct ScheduleDto {
     name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     every: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     at: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    when: Option<&'static str>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    when: Option<WhenDto>,
     timeout: f64,
     run: Vec<RunDto>,
 }
 
 /// One entry of a schedule's `run`: a cleaning has no `argv`.
-#[derive(Debug, Serialize)]
-struct RunDto {
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub(in crate::cli) struct RunDto {
     #[serde(rename = "do")]
-    action: &'static str,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    action: DoKindDto,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     argv: Vec<String>,
     /// The project a removal of worktrees is for; every project when left out.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     project: Option<String>,
 }
 
@@ -348,7 +409,7 @@ impl From<&Schedule> for ScheduleDto {
             name: schedule.name().as_str().to_owned(),
             every,
             at,
-            when: (schedule.when() != When::Always).then(|| schedule.when().name()),
+            when: (schedule.when() != When::Always).then(|| schedule.when().into()),
             timeout: seconds(schedule.timeout()),
             run: schedule
                 .run()
@@ -364,7 +425,7 @@ impl From<&Schedule> for ScheduleDto {
                         }
                     };
                     RunDto {
-                        action: step.kind().name(),
+                        action: step.kind().into(),
                         argv,
                         project,
                     }
@@ -375,8 +436,8 @@ impl From<&Schedule> for ScheduleDto {
 }
 
 /// One output directory of a recipe, as the settings file writes it.
-#[derive(Debug, Serialize)]
-struct ArtifactDto {
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub(in crate::cli) struct ArtifactDto {
     dir: String,
     beside: Vec<String>,
     cachedir_tag: bool,
@@ -392,12 +453,29 @@ impl From<&ArtifactRule> for ArtifactDto {
     }
 }
 
+/// Where a tool runs, as the settings name it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(in crate::cli) enum ToolScopeDto {
+    Workspace,
+    Place,
+}
+
+impl From<ToolScope> for ToolScopeDto {
+    fn from(scope: ToolScope) -> Self {
+        match scope {
+            ToolScope::Workspace => Self::Workspace,
+            ToolScope::Place => Self::Place,
+        }
+    }
+}
+
 /// A tool, as the settings file writes it.
-#[derive(Debug, Serialize)]
-struct ToolDto {
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub(in crate::cli) struct ToolDto {
     program: String,
     args: Vec<String>,
-    scope: &'static str,
+    scope: ToolScopeDto,
 }
 
 impl From<&CleanTool> for ToolDto {
@@ -405,14 +483,14 @@ impl From<&CleanTool> for ToolDto {
         Self {
             program: tool.program().to_string(),
             args: tool.args().to_vec(),
-            scope: tool.scope().name(),
+            scope: tool.scope().into(),
         }
     }
 }
 
 /// One entry of `cleanup.targets`, as the settings file writes it.
-#[derive(Debug, Serialize)]
-struct TargetDto {
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub(in crate::cli) struct TargetDto {
     under: String,
     tool: ToolDto,
 }
@@ -431,16 +509,16 @@ impl From<&TargetRule> for TargetDto {
 /// and `args` at the top, as before the action was there; a future version will
 /// have them in the action only. A sweep that is blocked by every recipe has no
 /// `blocked_by`, as in the file.
-#[derive(Debug, Serialize)]
-struct SweepDto {
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub(in crate::cli) struct SweepDto {
     name: String,
     action: SweepActionDto,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     program: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     args: Option<Vec<String>>,
     frees: String,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     blocked_by: Vec<String>,
 }
 
@@ -459,11 +537,36 @@ impl From<&ParsedSweep> for SweepDto {
     }
 }
 
+/// What a holding of the ledger holds, as the settings name it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(in crate::cli) enum HoldingKindDto {
+    BuildOutput,
+    WorkCopy,
+    Transcript,
+    Cache,
+    ContainerStore,
+    Log,
+}
+
+impl From<HoldingKind> for HoldingKindDto {
+    fn from(kind: HoldingKind) -> Self {
+        match kind {
+            HoldingKind::BuildOutput => Self::BuildOutput,
+            HoldingKind::WorkCopy => Self::WorkCopy,
+            HoldingKind::Transcript => Self::Transcript,
+            HoldingKind::Cache => Self::Cache,
+            HoldingKind::ContainerStore => Self::ContainerStore,
+            HoldingKind::Log => Self::Log,
+        }
+    }
+}
+
 /// One entry of `holdings`: what holds the space, and where.
-#[derive(Debug, Serialize)]
-struct HoldingDto {
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub(in crate::cli) struct HoldingDto {
     name: String,
-    kind: &'static str,
+    kind: HoldingKindDto,
     root: String,
 }
 
@@ -471,15 +574,19 @@ impl From<&Holding> for HoldingDto {
     fn from(holding: &Holding) -> Self {
         Self {
             name: holding.name().to_string(),
-            kind: holding.kind().name(),
+            kind: holding.kind().into(),
             root: holding.root().to_string(),
         }
     }
 }
 
-#[derive(Debug, Serialize)]
+/// A value of a setting, in the form `config show --json` writes it. A value
+/// is told by its shape alone (`untagged`), so it is read back as the first
+/// variant its shape fits; what the text of a value says is carried beside it
+/// where that matters ([`ChangeDto`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
-enum ValueDto {
+pub(in crate::cli) enum ValueDto {
     Text(String),
     Bool(bool),
     Integer(i64),
@@ -496,11 +603,12 @@ enum ValueDto {
     Pushes(Vec<PushDto>),
 }
 
-/// One push rule, as the settings file writes it.
-#[derive(Debug, Serialize)]
-struct PushDto {
+/// One push rule, as the settings file writes it. `kinds` are the names the
+/// record gives the kinds of events.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub(in crate::cli) struct PushDto {
     name: String,
-    kinds: Vec<&'static str>,
+    kinds: Vec<String>,
     argv: Vec<String>,
     timeout: f64,
 }
@@ -514,7 +622,7 @@ impl From<&PushRule> for PushDto {
             kinds: rule
                 .kinds()
                 .iter()
-                .map(|kind| kind.log_kind().name())
+                .map(|kind| kind.log_kind().name().to_owned())
                 .collect(),
             argv,
             timeout: rule.timeout().as_micros() as f64 / 1_000_000.0,
@@ -590,8 +698,8 @@ impl From<&ConfigValue> for ValueDto {
 }
 
 /// A process pattern, as the settings file writes it.
-#[derive(Debug, Serialize)]
-struct PatternDto {
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub(in crate::cli) struct PatternDto {
     program: Vec<String>,
     any_arg: Vec<String>,
     no_arg: Vec<String>,
@@ -643,12 +751,19 @@ impl From<&[ConfigLine]> for ConfigDto {
 
 /// A setting that differs between the daemon and this call, with its value on
 /// each side in the form `config show --json` gives (`null` when that side has
-/// none).
-#[derive(Debug, Serialize)]
-pub(super) struct ChangeDto {
-    key: String,
-    daemon: Option<ValueDto>,
-    here: Option<ValueDto>,
+/// none), and the same value as `config show` writes it in text
+/// (`daemon_text`, `here_text`; left out when that side has none).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub(in crate::cli) struct ChangeDto {
+    pub(in crate::cli) key: String,
+    pub(in crate::cli) daemon: Option<ValueDto>,
+    pub(in crate::cli) here: Option<ValueDto>,
+    /// The daemon's value as `config show` writes it in text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::cli) daemon_text: Option<String>,
+    /// This call's value as `config show` writes it in text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::cli) here_text: Option<String>,
 }
 
 impl From<&Change> for ChangeDto {
@@ -657,6 +772,8 @@ impl From<&Change> for ChangeDto {
             key: change.key.clone(),
             daemon: change.daemon.as_ref().map(ValueDto::from),
             here: change.here.as_ref().map(ValueDto::from),
+            daemon_text: change.daemon.as_ref().map(value_text),
+            here_text: change.here.as_ref().map(value_text),
         }
     }
 }
@@ -702,19 +819,43 @@ impl From<&DaemonConfig> for DaemonConfigDto {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::super::tests::json_of;
     use super::*;
     use crate::cli::exit::CliOutcome;
     use crate::cli::testkit;
-    use lanectl::app::Layer;
+    use crate::cli::text::status_text;
+    use lanectl::app::settings::{PartialSettings, Settings, SettingsError};
+    use lanectl::app::{
+        CensusView, DaemonStatus, Drift, HealthStatus, Layer, ProgramCheck, Record,
+        RecordedSettings, ScheduleStatus, ScheduleView, SettingsFrom, Unreadable, WaitingReaction,
+        WatchedStatus, Why,
+    };
+    use lanectl::domain::census::{
+        DirPath, Mismatch, Unaccounted, Withheld as CensusWithheld, WithheldWhy,
+    };
+    use lanectl::domain::cleanup::{DeclaredKeep, Keep, KeepEnd, KeepPath};
+    use lanectl::domain::guard::{
+        ActiveMode, CommandSummary, GuardMode, LeaseLoad, NoPlace, Origin, Place, Sighting,
+        SightingEnd, SightingState, StopKind, Subject as GuardSubject, Whereabouts,
+    };
+    use lanectl::domain::health::{
+        Alarm, Bytes, DiskName, DiskSlot, GaugeId, GaugeView, GroupName, Level, ProbeView,
+        ReactionWhat, ScheduleName, SelectionMark, SkipKind, Subject, Waiting,
+    };
+    use lanectl::domain::ids::{HoldingName, KeepId, OwnerName, RecipeName};
+    use lanectl::domain::lease::LeaseExpiry;
+    use lanectl::domain::owner::ProcessIdentity;
     use lanectl::domain::queue::WaitReason;
-    use lanectl::domain::time::Span;
+    use lanectl::domain::time::{Span, Timestamp};
+    use lanectl::domain::watch::{Caller, DaemonRun, Mark, ProgramMatch, ProgramSeen, Withheld};
     use serde_json::json;
 
     #[test]
     fn status_lists_each_lane_with_its_leases() {
         let (_, lease) = testkit::granted();
-        let status = json_of(CliOutcome::Status(testkit::status_holding(lease.clone())));
+        let status = json_of(CliOutcome::status(&testkit::status_holding(lease.clone())));
         assert_eq!(
             status,
             json!({
@@ -752,7 +893,7 @@ mod tests {
     #[test]
     fn a_lease_granted_above_the_capacity_says_its_slot_and_one_within_it_does_not() {
         let (_, lease) = testkit::granted();
-        let within = json_of(CliOutcome::Status(testkit::status_holding(lease.clone())));
+        let within = json_of(CliOutcome::status(&testkit::status_holding(lease.clone())));
         assert!(within["lanes"][0]["leases"][0].get("slot").is_none());
 
         let mut report = testkit::status_holding(lease.clone());
@@ -762,7 +903,7 @@ mod tests {
             .unwrap()
             .burst_leases
             .insert(lease.id());
-        let above = json_of(CliOutcome::Status(report));
+        let above = json_of(CliOutcome::status(&report));
         assert_eq!(
             above["lanes"][0]["leases"][0],
             json!({
@@ -785,7 +926,7 @@ mod tests {
         let class = lane.capacities.keys().next().unwrap().clone();
         lane.bursts
             .insert(class, lanectl::domain::lane::Capacity::new(3).unwrap());
-        let status = json_of(CliOutcome::Status(report));
+        let status = json_of(CliOutcome::status(&report));
         assert_eq!(status["lanes"][0]["bursts"], json!({"build": 3}));
         assert_eq!(status["lanes"][0]["capacities"], json!({"build": 1}));
 
@@ -820,7 +961,7 @@ mod tests {
         let mut report = testkit::empty_status();
         report.waiting.push(entry);
         assert_eq!(
-            json_of(CliOutcome::Status(report)),
+            json_of(CliOutcome::status(&report)),
             json!({
                 "outcome": "status",
                 "lanes": [],
@@ -873,5 +1014,490 @@ mod tests {
                 "settings": [{"key": "timing.poll_interval", "value": 0.5, "origin": "file"}],
             })
         );
+    }
+
+    // -- reading the JSON of status back ---------------------------------------
+
+    /// Writes `report` as `status --json` does, reads it back, and checks that
+    /// it is written again to the same text and that the text of `status`
+    /// drawn from it is the same. Returns the JSON. (What is read back need not
+    /// be equal as a value: a setting's `null` is read as no value, which is
+    /// written as the same `null`.)
+    fn round_trip(report: &StatusReport) -> serde_json::Value {
+        let dto = StatusDto::from(report);
+        let written = serde_json::to_string(&dto).unwrap();
+        assert_eq!(
+            crate::cli::dto::to_json(&CliOutcome::status(report))
+                .unwrap()
+                .unwrap(),
+            written,
+            "status --json prints the DTO as it is"
+        );
+        let read: StatusDto = serde_json::from_str(&written).unwrap();
+        assert_eq!(serde_json::to_string(&read).unwrap(), written);
+        assert_eq!(status_text(&read), status_text(&dto), "{written}");
+        serde_json::from_str(&written).unwrap()
+    }
+
+    fn at(secs: i64) -> Timestamp {
+        Timestamp::from_micros(secs * 1_000_000)
+    }
+
+    fn defaults() -> Settings {
+        match Settings::layered(
+            PartialSettings::default(),
+            PartialSettings::default(),
+            PartialSettings::default(),
+        ) {
+            Ok(sourced) => sourced.into_settings(),
+            Err(error) => panic!("the defaults are refused: {error:?}"),
+        }
+    }
+
+    fn running(record: Record) -> DaemonStatus {
+        DaemonStatus::Running {
+            beat: testkit::beat(100),
+            record,
+        }
+    }
+
+    fn found(matched: ProgramMatch, caller: Caller, settings: RecordedSettings) -> Record {
+        let beat = testkit::beat(100);
+        Record::Found {
+            run: Box::new(DaemonRun::of_beat(
+                &beat,
+                "0.1.0".to_owned(),
+                ProgramSeen {
+                    shown: "/abs/path/bin/lanectl".to_owned(),
+                    mark: Mark::Read("1:2".to_owned()),
+                },
+            )),
+            program: ProgramCheck { matched, caller },
+            settings,
+        }
+    }
+
+    /// A drift of every shape a value's text and JSON can take that matters
+    /// here: a length of time, a list, a flag, a count, a side with no value
+    /// and a cleaning tool of `none`, whose JSON is `null` as a side without a
+    /// value is.
+    fn drift() -> RecordedSettings {
+        let change = |key: &str, daemon, here| lanectl::app::Change {
+            key: key.to_owned(),
+            daemon,
+            here,
+        };
+        RecordedSettings::Read {
+            settings: Box::new(defaults()),
+            drift: Drift {
+                changes: vec![
+                    change(
+                        "timing.guard_tick",
+                        Some(ConfigValue::Span(Span::from_micros(1_500_000))),
+                        Some(ConfigValue::Span(Span::from_secs(2))),
+                    ),
+                    change(
+                        "guard.exempt",
+                        Some(ConfigValue::Patterns(vec!["a b".to_owned()])),
+                        Some(ConfigValue::Patterns(Vec::new())),
+                    ),
+                    change("x.flag", Some(ConfigValue::Bool(true)), None),
+                    change("x.count", None, Some(ConfigValue::Count(7))),
+                    change("recipes.x.tool", Some(ConfigValue::Tool(None)), None),
+                ],
+            },
+        }
+    }
+
+    fn declared(n: u128, end: KeepEnd) -> Keep {
+        Keep::Declared(DeclaredKeep {
+            id: KeepId::new(uuid::Uuid::from_u128(n)),
+            path: KeepPath::new("/w/a").unwrap(),
+            owner: OwnerName::new("alpha").unwrap(),
+            at: at(1_000),
+            end,
+        })
+    }
+
+    /// The sighting of `java -jar server.jar` as process `pid`, flagged at
+    /// second 115, below the stray that is process `root` started at second
+    /// `root_started`.
+    fn below(pid: u32, root: u32, root_started: i64) -> Sighting {
+        let subject = GuardSubject {
+            process: ProcessIdentity::new(pid, at(1)),
+            recipe: RecipeName::new("cargo").unwrap(),
+            command: CommandSummary {
+                program: "java".into(),
+                args: vec!["-jar".into(), "server.jar".into()],
+            },
+            place: Place::Recorded(Whereabouts::Unknown(NoPlace::NotRead)),
+            origin: Origin::Below {
+                root: ProcessIdentity::new(root, at(root_started)),
+                since: at(100),
+            },
+        };
+        Sighting::from_parts(
+            subject,
+            at(100),
+            SightingState::Flagged {
+                at: at(115),
+                under: ActiveMode::Shadow,
+            },
+        )
+    }
+
+    /// A report with something in every part of `status`.
+    fn full() -> StatusReport {
+        let (mut queue, lease) = testkit::granted();
+        let job = testkit::waiting_behind(&mut queue);
+        let mut report = testkit::status_holding(lease.clone());
+        let lane = report.lanes.first_mut().unwrap();
+        lane.burst_leases.insert(lease.id());
+        let class = lane.capacities.keys().next().unwrap().clone();
+        lane.bursts
+            .insert(class, lanectl::domain::lane::Capacity::new(3).unwrap());
+        report.expiring.push(ExpiringLease {
+            lease: lease.clone(),
+            reason: LeaseExpiry::HeartbeatOverdue,
+        });
+        report.waiting.push(WaitingEntry {
+            job: job.clone(),
+            placement: Placement::Waiting {
+                ahead: 1,
+                reason: WaitReason::NoFreeSlot {
+                    holders: vec![lease.holder().name().clone()],
+                },
+            },
+        });
+        report.waiting.push(WaitingEntry {
+            job: job.clone(),
+            placement: Placement::Waiting {
+                ahead: 0,
+                reason: WaitReason::BurstSettling { until: at(200) },
+            },
+        });
+        report.waiting.push(WaitingEntry {
+            job,
+            placement: Placement::Burst {
+                lane: lanectl::domain::ids::LaneName::new("local").unwrap(),
+            },
+        });
+        report.cleanings.push(testkit::held_workspace());
+        report.keeps = vec![
+            Keep::Settings {
+                path: KeepPath::new("/w").unwrap(),
+            },
+            declared(1, KeepEnd::Never),
+            declared(2, KeepEnd::At(at(9_000))),
+            declared(3, KeepEnd::Idle(Span::from_secs(3_600))),
+        ];
+        report.daemon = running(found(ProgramMatch::Replaced, Caller::Another, drift()));
+        report.from = SettingsFrom::Daemon {
+            rebuilt_by: Caller::Another,
+        };
+
+        let mut guard = testkit::quiet_guard();
+        guard.mode = GuardMode::Enforce;
+        guard.current = false;
+        guard.strays.push(below(124, 123, 1));
+        guard.strays.push(testkit::flagged(123, 100, 115));
+        guard.strays.push(testkit::sighting_in(
+            200,
+            100,
+            SightingState::StopPending {
+                kind: StopKind::Graceful,
+            },
+        ));
+        guard.strays.push(testkit::sighting_in(
+            201,
+            100,
+            SightingState::Killing {
+                asked_at: at(130),
+                seen_since: true,
+            },
+        ));
+        guard.strays.push(testkit::sighting_in(
+            202,
+            100,
+            SightingState::Refused {
+                kind: StopKind::Forced,
+                at: at(140),
+            },
+        ));
+        // Below a process that has the pid of a stray and started at another
+        // time: not below that stray.
+        guard.strays.push(below(125, 123, 2));
+        guard.recently_cleared.push(testkit::ended(
+            300,
+            100,
+            150,
+            SightingEnd::Stopped {
+                by: StopKind::Forced,
+            },
+        ));
+        guard
+            .recently_cleared
+            .push(testkit::ended(301, 100, 151, SightingEnd::CoveredLater));
+        guard.loads.push(testkit::load_of(
+            &lease,
+            LeaseLoad {
+                lease: lease.id(),
+                ticks_with_entries: 12,
+                ticks_shared: 3,
+                max_entries: 4,
+            },
+        ));
+        report.guard = guard;
+
+        let alarm = Alarm {
+            gauge: GaugeId::Disk(DiskSlot::Main),
+            level: Level::Critical,
+        };
+        report.health = HealthStatus {
+            current: false,
+            watched: vec![
+                WatchedStatus {
+                    subject: Subject::Disk {
+                        slot: DiskSlot::Main,
+                        path: "/".into(),
+                    },
+                    gauge: GaugeView::Ok,
+                    probe: ProbeView::Readable,
+                },
+                WatchedStatus {
+                    subject: Subject::Disk {
+                        slot: DiskSlot::Named(DiskName::new("data").unwrap()),
+                        path: "/data".into(),
+                    },
+                    gauge: GaugeView::Short {
+                        level: Level::Critical,
+                        since: at(100),
+                        reported: true,
+                    },
+                    probe: ProbeView::Failing { since: at(150) },
+                },
+                WatchedStatus {
+                    subject: Subject::Memory,
+                    gauge: GaugeView::Short {
+                        level: Level::Warning,
+                        since: at(100),
+                        reported: false,
+                    },
+                    probe: ProbeView::Readable,
+                },
+                WatchedStatus {
+                    subject: Subject::Swap,
+                    gauge: GaugeView::NotRead,
+                    probe: ProbeView::Failing { since: at(10) },
+                },
+                WatchedStatus {
+                    subject: Subject::Processes {
+                        name: GroupName::new("java").unwrap(),
+                        selection: SelectionMark::from_stored("a mark nobody reads".into()),
+                    },
+                    gauge: GaugeView::Ok,
+                    probe: ProbeView::Failing { since: at(20) },
+                },
+            ],
+            waiting: vec![
+                WaitingReaction {
+                    alarm: alarm.clone(),
+                    what: ReactionWhat::Command(CommandLine::new(
+                        "/opt/tools/bin/free disk",
+                        vec!["--now".into()],
+                    )),
+                    why: SkipKind::Leases,
+                    since: at(100),
+                },
+                WaitingReaction {
+                    alarm,
+                    what: ReactionWhat::Clean,
+                    why: SkipKind::BuildsUnknown,
+                    since: at(200),
+                },
+            ],
+            schedules: vec![
+                ScheduleStatus {
+                    name: ScheduleName::new("unseen").unwrap(),
+                    view: ScheduleView::NotSeen,
+                },
+                ScheduleStatus {
+                    name: ScheduleName::new("nightly").unwrap(),
+                    view: ScheduleView::Next(at(3_600)),
+                },
+                ScheduleStatus {
+                    name: ScheduleName::new("waits").unwrap(),
+                    view: ScheduleView::Overdue {
+                        since: at(100),
+                        waiting: Some(Waiting {
+                            kind: SkipKind::TooSoon,
+                            since: at(200),
+                        }),
+                    },
+                },
+            ],
+            census: Some(CensusView {
+                at: at(100),
+                unaccounted: (0..7)
+                    .map(|n| Unaccounted {
+                        dir: DirPath::new(format!("/home/me/d{n}")).unwrap(),
+                        residual: Bytes::new((3 << 30) + n),
+                    })
+                    .collect(),
+                stale: vec![HoldingName::new("gone").unwrap()],
+                incomplete: vec![DirPath::new("/home/me/odd").unwrap()],
+                withheld: vec![CensusWithheld {
+                    dir: DirPath::new("/home/me/Documents").unwrap(),
+                    why: WithheldWhy::Protected,
+                }],
+                mismatch: vec![Mismatch {
+                    dir: DirPath::new("/home/me/m").unwrap(),
+                    size: Bytes::new(5 << 20),
+                    explained: Bytes::new(1536),
+                }],
+                warned: vec![(HoldingName::new("claude").unwrap(), at(50))],
+            }),
+        };
+        report
+    }
+
+    #[test]
+    fn the_json_of_status_reads_back_to_the_same_json_and_the_same_text() {
+        let mut reports = vec![testkit::empty_status(), full()];
+
+        let (_, lease) = testkit::granted();
+        reports.push(testkit::status_holding(lease));
+
+        for daemon in [
+            DaemonStatus::NotRunning {
+                beat: testkit::beat(100),
+            },
+            DaemonStatus::Unknown {
+                beat: testkit::beat(100),
+            },
+        ] {
+            let mut report = testkit::empty_status();
+            report.daemon = daemon;
+            reports.push(report);
+        }
+        let mut no_record = testkit::empty_status();
+        no_record.daemon = running(Record::None);
+        no_record.from = SettingsFrom::ThisCall(Why::NoRecord);
+        reports.push(no_record);
+        let mut withheld = testkit::empty_status();
+        withheld.daemon = running(found(
+            ProgramMatch::Gone,
+            Caller::Unknown,
+            RecordedSettings::Withheld(Withheld::CouldNotTighten),
+        ));
+        withheld.from = SettingsFrom::ThisCall(Why::Withheld(Withheld::CouldNotTighten));
+        reports.push(withheld);
+        let why = Arc::new(Unreadable::Settings(SettingsError::Invalid {
+            key: "guard.mode".to_owned(),
+            reason: "not a mode".to_owned(),
+        }));
+        let mut unreadable = testkit::empty_status();
+        unreadable.daemon = running(found(
+            ProgramMatch::Unknown,
+            Caller::SameFile,
+            RecordedSettings::Unreadable(Arc::clone(&why)),
+        ));
+        unreadable.from = SettingsFrom::ThisCall(Why::Unreadable(why));
+        reports.push(unreadable);
+        let mut same = testkit::empty_status();
+        same.daemon = running(found(
+            ProgramMatch::Same,
+            Caller::SameFile,
+            RecordedSettings::Read {
+                settings: Box::new(defaults()),
+                drift: Drift::default(),
+            },
+        ));
+        same.from = SettingsFrom::Daemon {
+            rebuilt_by: Caller::SameFile,
+        };
+        reports.push(same);
+        let mut off = testkit::empty_status();
+        off.guard.mode = GuardMode::Off;
+        reports.push(off);
+
+        for report in &reports {
+            round_trip(report);
+        }
+    }
+
+    #[test]
+    fn a_process_below_a_stray_says_when_its_stray_started_and_is_listed_under_it_only_if_it_is_that_process()
+     {
+        let json = round_trip(&full());
+        let strays = json["guard"]["strays"].as_array().unwrap();
+        assert_eq!(strays[0]["root_pid"], json!(123));
+        assert_eq!(strays[0]["root_started_at_micros"], json!(1_000_000));
+        assert_eq!(strays[5]["root_started_at_micros"], json!(2_000_000));
+        assert!(strays[1].get("root_started_at_micros").is_none());
+
+        let text = status_text(&StatusDto::from(&full()));
+        let lines: Vec<&str> = text.lines().collect();
+        let first = lines
+            .iter()
+            .position(|line| line.starts_with("  pid 123 "))
+            .unwrap();
+        assert!(lines[first + 1].starts_with("    pid 124 "), "{text}");
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with("  pid 125 ") && line.contains("below pid 123, ")),
+            "a process whose root has the pid of a stray but not its start time is not under it: {text}"
+        );
+    }
+
+    #[test]
+    fn a_setting_that_differs_carries_its_text_on_each_side_that_has_one() {
+        let json = round_trip(&full());
+        let differs = &json["daemon"]["settings"]["differs"];
+        assert_eq!(
+            differs[0],
+            json!({
+                "key": "timing.guard_tick",
+                "daemon": 1.5,
+                "here": 2.0,
+                "daemon_text": "1.5s",
+                "here_text": "2s",
+            })
+        );
+        assert_eq!(differs[2]["here"], json!(null));
+        assert!(differs[2].get("here_text").is_none());
+        assert_eq!(
+            differs[4],
+            json!({"key": "recipes.x.tool", "daemon": null, "here": null, "daemon_text": "none"})
+        );
+        let text = status_text(&StatusDto::from(&full()));
+        assert!(
+            text.contains("    recipes.x.tool = none  (this call: (not set))\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("    timing.guard_tick = 1.5s  (this call: 2s)\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_health_part_says_it_is_stale_only_when_it_is() {
+        let json = round_trip(&full());
+        assert_eq!(json["health"]["stale"], json!(true));
+        assert_eq!(json["health"]["current"], json!(false));
+        let text = status_text(&StatusDto::from(&full()));
+        assert!(
+            text.contains("health: as of the daemon's last round (the daemon is not running)\n"),
+            "{text}"
+        );
+
+        let json = round_trip(&testkit::empty_status());
+        assert!(json["health"].get("stale").is_none());
+        // Not current, and nothing read: not stale.
+        let mut unread = testkit::empty_status();
+        unread.health.current = false;
+        assert!(round_trip(&unread)["health"].get("stale").is_none());
     }
 }

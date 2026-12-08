@@ -12,7 +12,11 @@
 //!                                                        └─ exit::exit_code ─> the process's exit code (of the outcome alone)
 //!
 //!   args     the clap definition: the one description of the commands
-//!   commands settings layers, `assemble`, one use case, shutdown (`daemon` also takes the instance lock)
+//!   commands settings layers, `assemble`, one use case, shutdown (`daemon` also takes the instance lock
+//!            and runs the server; `status` asks the daemon first)
+//!   api      the endpoints of the daemon's server and the types of their answers
+//!   server   the daemon's HTTP server (axum, on a loopback address)
+//!   client   a command asking that server (reqwest)
 //!   exit     CliOutcome and `exit_code`
 //!   dto      the shape of `--json`
 //!   text     the text of stdout
@@ -48,7 +52,9 @@
 //!
 //! See [`error::CliError`]. Whatever the failure, the exit code is 125.
 
+mod api;
 mod args;
+mod client;
 mod commands;
 mod dto;
 mod error;
@@ -57,6 +63,7 @@ mod explain;
 mod help;
 mod notices;
 mod output;
+mod server;
 mod text;
 mod trailer;
 mod until;

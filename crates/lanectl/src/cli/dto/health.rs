@@ -5,6 +5,7 @@
 //!   WaitingReaction ──> { "resource", "do", ["argv"], "why", "since_micros" }   (listed under "waiting", only when some wait)
 //!   ScheduleStatus  ──> { "name", "state", ... ──ScheduleView── }               (listed under "schedules", only when some is written)
 //!                       not_seen | scheduled + "next_micros" | due + "since_micros", ["why", "why_since_micros"]
+//!   HealthStatus    ──> { "current", ["stale"], "watched", ["waiting"], ["schedules"], ["census"] }
 //! ```
 //!
 //! Each field that only some resources have is a field of a variant, so it is
@@ -16,18 +17,28 @@
 //! watched before disks could be added and levels existed has no new field.
 //! `resource` of a waiting reaction is the name of the resource, and of its
 //! level when that is not the first.
+//!
+//! The part is read back as well as written: the text of `status` is drawn
+//! from it. So it also carries `stale`, true when the states are from the
+//! daemon's last round and not current
+//! ([`HealthStatus::is_stale`](lanectl::app::HealthStatus::is_stale) decides
+//! it); it is left out when false, so a report that is not stale is written as
+//! it was before.
 
 use lanectl::app::{
     CensusView, HealthStatus, ScheduleStatus, ScheduleView, WaitingReaction, WatchedStatus,
 };
 use lanectl::domain::census::WithheldWhy;
-use lanectl::domain::health::{DiskSlot, GaugeView, Level, ProbeView, ReactionWhat, Subject};
-use serde::Serialize;
+use lanectl::domain::health::{
+    DiskSlot, DoKind, GaugeKind, GaugeView, Level, ProbeView, ReactionWhat, SkipKind, Subject,
+};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
 /// Whether a resource can be read.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "state", rename_all = "snake_case")]
-enum ProbeDto {
+pub(in crate::cli) enum ProbeDto {
     Readable,
     Failing { since_micros: i64 },
 }
@@ -43,29 +54,46 @@ impl From<ProbeView> for ProbeDto {
     }
 }
 
-/// The name of the level a shortage is shown at, left out for the first level,
-/// so what was shown before levels existed is shown as it was.
-fn level_name(level: Level) -> Option<&'static str> {
-    (!level.is_first()).then(|| level.name())
+/// A level of a rule, as the settings name it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(in crate::cli) enum LevelDto {
+    Warning,
+    Critical,
+}
+
+impl From<Level> for LevelDto {
+    fn from(level: Level) -> Self {
+        match level {
+            Level::Warning => Self::Warning,
+            Level::Critical => Self::Critical,
+        }
+    }
+}
+
+/// The level a shortage is shown at, left out for the first level, so what
+/// was shown before levels existed is shown as it was.
+fn level_of(level: Level) -> Option<LevelDto> {
+    (!level.is_first()).then(|| level.into())
 }
 
 /// Where a resource stands: `not_read`, `ok`, `pending` (short, not yet
 /// reported) or `alerting` (short, reported), with the level when it is not
 /// the first.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "state", rename_all = "snake_case")]
-enum GaugeDto {
+pub(in crate::cli) enum GaugeDto {
     NotRead,
     Ok,
     Pending {
         since_micros: i64,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        level: Option<&'static str>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        level: Option<LevelDto>,
     },
     Alerting {
         since_micros: i64,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        level: Option<&'static str>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        level: Option<LevelDto>,
     },
 }
 
@@ -80,7 +108,7 @@ impl From<GaugeView> for GaugeDto {
                 reported: false,
             } => Self::Pending {
                 since_micros: since.as_micros(),
-                level: level_name(level),
+                level: level_of(level),
             },
             GaugeView::Short {
                 level,
@@ -88,19 +116,21 @@ impl From<GaugeView> for GaugeDto {
                 reported: true,
             } => Self::Alerting {
                 since_micros: since.as_micros(),
-                level: level_name(level),
+                level: level_of(level),
             },
         }
     }
 }
 
 /// What is watched, beyond its kind: the disk's path, and its name when it
-/// was added, and nothing for the others.
-#[derive(Debug, Serialize)]
+/// was added, the name of a group, and nothing for the others. `name` is the
+/// whole name of the resource (`disk:data`, `processes:java`); a resource
+/// without one is named by its kind.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
-enum SubjectDto {
+pub(in crate::cli) enum SubjectDto {
     Disk {
-        #[serde(skip_serializing_if = "Option::is_none")]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
         path: String,
     },
@@ -128,21 +158,42 @@ impl From<&Subject> for SubjectDto {
     }
 }
 
+/// The kind of a watched resource, as the settings name it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(in crate::cli) enum GaugeKindDto {
+    Disk,
+    Memory,
+    Swap,
+    Processes,
+}
+
+impl From<GaugeKind> for GaugeKindDto {
+    fn from(kind: GaugeKind) -> Self {
+        match kind {
+            GaugeKind::DiskFree => Self::Disk,
+            GaugeKind::MemoryAvailable => Self::Memory,
+            GaugeKind::SwapUsed => Self::Swap,
+            GaugeKind::ProcessMemory => Self::Processes,
+        }
+    }
+}
+
 /// One watched resource.
-#[derive(Debug, Serialize)]
-struct WatchedDto {
-    kind: &'static str,
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub(in crate::cli) struct WatchedDto {
+    pub(in crate::cli) kind: GaugeKindDto,
     #[serde(flatten)]
-    subject: SubjectDto,
+    pub(in crate::cli) subject: SubjectDto,
     #[serde(flatten)]
-    gauge: GaugeDto,
-    probe: ProbeDto,
+    pub(in crate::cli) gauge: GaugeDto,
+    pub(in crate::cli) probe: ProbeDto,
 }
 
 impl From<&WatchedStatus> for WatchedDto {
     fn from(watched: &WatchedStatus) -> Self {
         Self {
-            kind: watched.subject.id().kind().name(),
+            kind: watched.subject.id().kind().into(),
             subject: (&watched.subject).into(),
             gauge: watched.gauge.into(),
             probe: watched.probe.into(),
@@ -150,18 +201,65 @@ impl From<&WatchedStatus> for WatchedDto {
     }
 }
 
+/// What a reaction does, as the settings name it: `command`, `clean`,
+/// `worktrees` or `census`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(in crate::cli) enum DoKindDto {
+    Command,
+    Clean,
+    Worktrees,
+    Census,
+}
+
+impl From<DoKind> for DoKindDto {
+    fn from(kind: DoKind) -> Self {
+        match kind {
+            DoKind::Command => Self::Command,
+            DoKind::Clean => Self::Clean,
+            DoKind::Worktrees => Self::Worktrees,
+            DoKind::Census => Self::Census,
+        }
+    }
+}
+
+/// The kind of reason that keeps a reaction from running (`SkipKind`'s name).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(in crate::cli) enum SkipKindDto {
+    TooSoon,
+    Leases,
+    Waiting,
+    Cleaning,
+    BuildsRunning,
+    BuildsUnknown,
+}
+
+impl From<SkipKind> for SkipKindDto {
+    fn from(kind: SkipKind) -> Self {
+        match kind {
+            SkipKind::TooSoon => Self::TooSoon,
+            SkipKind::Leases => Self::Leases,
+            SkipKind::Waiting => Self::Waiting,
+            SkipKind::Cleaning => Self::Cleaning,
+            SkipKind::BuildsRunning => Self::BuildsRunning,
+            SkipKind::BuildsUnknown => Self::BuildsUnknown,
+        }
+    }
+}
+
 /// A reaction of an alert that waits: the resource, what it does (`do` is
 /// `command` with its `argv`, or `clean` without one), the kind of reason that
 /// keeps it (`SkipKind`'s name) and since when.
-#[derive(Debug, Serialize)]
-struct WaitingDto {
-    resource: String,
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub(in crate::cli) struct WaitingDto {
+    pub(in crate::cli) resource: String,
     #[serde(rename = "do")]
-    action: &'static str,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    argv: Vec<String>,
-    why: &'static str,
-    since_micros: i64,
+    pub(in crate::cli) action: DoKindDto,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(in crate::cli) argv: Vec<String>,
+    pub(in crate::cli) why: SkipKindDto,
+    pub(in crate::cli) since_micros: i64,
 }
 
 impl From<&WaitingReaction> for WaitingDto {
@@ -172,9 +270,9 @@ impl From<&WaitingReaction> for WaitingDto {
         };
         Self {
             resource: waiting.alarm.name(),
-            action: waiting.what.name(),
+            action: waiting.what.kind().into(),
             argv,
-            why: waiting.why.name(),
+            why: waiting.why.into(),
             since_micros: waiting.since.as_micros(),
         }
     }
@@ -185,18 +283,18 @@ impl From<&WaitingReaction> for WaitingDto {
 /// `since_micros` and not started; `why` is the kind of reason that keeps it,
 /// `SkipKind`'s name, and `why_since_micros` since when, when its record says
 /// so).
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "state", rename_all = "snake_case")]
-enum ScheduleStateDto {
+pub(in crate::cli) enum ScheduleStateDto {
     NotSeen,
     Scheduled {
         next_micros: i64,
     },
     Due {
         since_micros: i64,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        why: Option<&'static str>,
-        #[serde(skip_serializing_if = "Option::is_none")]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<SkipKindDto>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         why_since_micros: Option<i64>,
     },
 }
@@ -210,7 +308,7 @@ impl From<ScheduleView> for ScheduleStateDto {
             },
             ScheduleView::Overdue { since, waiting } => Self::Due {
                 since_micros: since.as_micros(),
-                why: waiting.map(|waiting| waiting.kind.name()),
+                why: waiting.map(|waiting| waiting.kind.into()),
                 why_since_micros: waiting.map(|waiting| waiting.since.as_micros()),
             },
         }
@@ -218,11 +316,11 @@ impl From<ScheduleView> for ScheduleStateDto {
 }
 
 /// One schedule of the settings and where it stands.
-#[derive(Debug, Serialize)]
-struct ScheduleDto {
-    name: String,
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub(in crate::cli) struct ScheduleDto {
+    pub(in crate::cli) name: String,
     #[serde(flatten)]
-    state: ScheduleStateDto,
+    pub(in crate::cli) state: ScheduleStateDto,
 }
 
 impl From<&ScheduleStatus> for ScheduleDto {
@@ -234,70 +332,78 @@ impl From<&ScheduleStatus> for ScheduleDto {
     }
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// The health check's part of `status`.
-#[derive(Debug, Serialize)]
-pub(super) struct HealthDto {
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub(in crate::cli) struct HealthDto {
     /// False when the daemon is not running (or not known to be), so the
     /// states are from its last round.
-    current: bool,
-    watched: Vec<WatchedDto>,
+    pub(in crate::cli) current: bool,
+    /// True when the states shown are from the daemon's last round: it is not
+    /// running and something was read. Left out when false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub(in crate::cli) stale: bool,
+    pub(in crate::cli) watched: Vec<WatchedDto>,
     /// The reactions of an alert that wait; left out when none does.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    waiting: Vec<WaitingDto>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(in crate::cli) waiting: Vec<WaitingDto>,
     /// The schedules of the settings; left out when there are none.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    schedules: Vec<ScheduleDto>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(in crate::cli) schedules: Vec<ScheduleDto>,
     /// What the last census found; left out when `[census]` is not written or
     /// no census has run.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    census: Option<CensusDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::cli) census: Option<CensusDto>,
 }
 
 /// What the last census found, as `status` shows it.
-#[derive(Debug, Serialize)]
-struct CensusDto {
-    at_micros: i64,
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub(in crate::cli) struct CensusDto {
+    pub(in crate::cli) at_micros: i64,
     /// Directories under no root of the ledger, the largest first.
-    unaccounted: Vec<UnaccountedDto>,
+    pub(in crate::cli) unaccounted: Vec<UnaccountedDto>,
     /// Holdings a listed directory is placed in that the ledger does not have.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    stale: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(in crate::cli) stale: Vec<String>,
     /// Directories the census could not tell.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    incomplete: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(in crate::cli) incomplete: Vec<String>,
     /// Directories the census did not look at, or not at all of, because it
     /// must not; not a read that failed.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    withheld: Vec<WithheldDto>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(in crate::cli) withheld: Vec<WithheldDto>,
     /// Directories whose sizes did not add up.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    mismatch: Vec<MismatchDto>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(in crate::cli) mismatch: Vec<MismatchDto>,
     /// The holdings warned about now.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    warned: Vec<WarnedDto>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(in crate::cli) warned: Vec<WarnedDto>,
 }
 
 /// A directory under no root of the ledger.
-#[derive(Debug, Serialize)]
-struct UnaccountedDto {
-    dir: String,
-    residual_bytes: u64,
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub(in crate::cli) struct UnaccountedDto {
+    pub(in crate::cli) dir: String,
+    pub(in crate::cli) residual_bytes: u64,
 }
 
 /// A directory the census did not look at, or not at all of, and why.
-#[derive(Debug, Serialize)]
-struct WithheldDto {
-    dir: String,
-    why: WithheldWhyDto,
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub(in crate::cli) struct WithheldDto {
+    pub(in crate::cli) dir: String,
+    pub(in crate::cli) why: WithheldWhyDto,
 }
 
 /// Why the census did not look: `protected` (a place the operating system
 /// protects, not entered), `short_of_protected` (a protected place is in it, so
 /// its size leaves that out) or `home_unknown` (a scan root not walked, as the
 /// home directory is not known).
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-enum WithheldWhyDto {
+pub(in crate::cli) enum WithheldWhyDto {
     Protected,
     ShortOfProtected,
     HomeUnknown,
@@ -314,18 +420,18 @@ impl From<WithheldWhy> for WithheldWhyDto {
 }
 
 /// A directory whose sizes did not add up.
-#[derive(Debug, Serialize)]
-struct MismatchDto {
-    dir: String,
-    size_bytes: u64,
-    explained_bytes: u64,
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub(in crate::cli) struct MismatchDto {
+    pub(in crate::cli) dir: String,
+    pub(in crate::cli) size_bytes: u64,
+    pub(in crate::cli) explained_bytes: u64,
 }
 
 /// A holding warned about, and since when.
-#[derive(Debug, Serialize)]
-struct WarnedDto {
-    holding: String,
-    since_micros: i64,
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub(in crate::cli) struct WarnedDto {
+    pub(in crate::cli) holding: String,
+    pub(in crate::cli) since_micros: i64,
 }
 
 impl From<&CensusView> for CensusDto {
@@ -375,6 +481,7 @@ impl From<&HealthStatus> for HealthDto {
     fn from(health: &HealthStatus) -> Self {
         Self {
             current: health.current,
+            stale: health.is_stale(),
             watched: health.watched.iter().map(WatchedDto::from).collect(),
             waiting: health.waiting.iter().map(WaitingDto::from).collect(),
             schedules: health.schedules.iter().map(ScheduleDto::from).collect(),

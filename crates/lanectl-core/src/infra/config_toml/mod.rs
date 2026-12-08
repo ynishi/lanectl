@@ -302,6 +302,11 @@
 //! kinds = ["worktree_removed"]            # one or more kinds of event of the daemon (`log --help`)
 //! argv = ["/abs/path/to/notify-agent"]    # an absolute program, and its arguments
 //! timeout = 30                            # seconds, longer than zero; 30 unless written
+//!
+//! # How commands reach the daemon: the address of its local server.
+//! [daemon]
+//! listen = "127.0.0.1:0"       # 127.0.0.1:PORT or [::1]:PORT, nothing else; port 0 (the default)
+//!                              # lets the system choose a free one
 //! ```
 //!
 //! Each key is the dotted key `config show` prints: `lanes.local.capacity.build`
@@ -413,6 +418,15 @@
 //! #!/bin/sh
 //! "$LANECTL_PUSH_EXE" log --watch-seq "$LANECTL_PUSH_SEQ" --json >> /abs/path/to/pushed.jsonl
 //! ```
+//!
+//! `daemon.listen` is the address the daemon's local server listens on,
+//! `127.0.0.1:0` unless written, in the file or as `LANECTL_DAEMON_LISTEN`.
+//! Its host is `127.0.0.1` or `[::1]` and nothing else: the server has no access
+//! control, so a host name, a wildcard and any other address are refused naming
+//! the key (the rule is [`ListenAddr`](crate::domain::listen::ListenAddr)'s).
+//! With port 0 the system chooses a free port; either way the daemon writes the
+//! address it got to `daemon.addr` in the state directory, where the commands
+//! read it ([`daemon_addr`](crate::infra::daemon_addr)).
 //!
 //! `[health.env]` names variables for the commands of every alert: they are laid
 //! over the environment of the daemon, a name already there is replaced, and the
@@ -545,8 +559,9 @@
 //! with both, with an `at` that is not a time of day with its offset, or
 //! whose `run` entry's `do` is not `command` or `clean`, a `cleanup.mode` that is not
 //! `off`, `dry_run` or `on`, an `output_clock` that is not `trusted` or
-//! `untrusted`, and an `artifacts` entry whose `dir` is not one
-//! name or whose `beside` is empty). [`LocationError`]: neither the
+//! `untrusted`, an `artifacts` entry whose `dir` is not one
+//! name or whose `beside` is empty, and a `daemon.listen` whose host is not
+//! 127.0.0.1 or ::1). [`LocationError`]: neither the
 //! `LANECTL_*` variable, the XDG variable nor `HOME` places a file; set one.
 
 mod env;

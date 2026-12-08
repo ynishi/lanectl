@@ -38,6 +38,12 @@
 //! - [`CliError::Lock`]: the daemon's lock file in the state directory could not
 //!   be made or locked. A lock that another daemon holds is not an error: it is
 //!   an outcome that exits 0.
+//! - [`CliError::Serve`]: the daemon's server could not bind `daemon.listen`,
+//!   or the file that says where it listens could not be written; the daemon
+//!   does not start (see the `server` module).
+//! - [`CliError::Client`]: a command asked the daemon, reached it, and got an
+//!   error or no answer; the command does not read the store in its place (see
+//!   the `client` module).
 //! - [`CliError::Name`]: a name made by the command was refused by the domain.
 //! - [`CliError::Runtime`]: the async runtime could not be started.
 //! - [`CliError::Output`]: the result could not be written to stdout.
@@ -53,6 +59,9 @@ use lanectl::app::{
 use lanectl::domain::ids::InvalidName;
 use lanectl::infra::{AssembleError, ConfigReadError, InstanceLockError, LocationError};
 use thiserror::Error;
+
+use super::client::ClientError;
+use super::server::ServeError;
 
 /// Why the command failed, as opposed to what became of the work.
 #[derive(Debug, Error)]
@@ -124,6 +133,12 @@ pub enum CliError {
     /// daemon holding it.
     #[error(transparent)]
     Lock(#[from] InstanceLockError),
+    /// The daemon's server could not start.
+    #[error(transparent)]
+    Serve(#[from] ServeError),
+    /// A daemon that was reached gave no answer.
+    #[error(transparent)]
+    Client(#[from] ClientError),
     /// A name the command made was refused by the domain.
     #[error(transparent)]
     Name(#[from] InvalidName),

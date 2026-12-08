@@ -66,6 +66,8 @@
 //!   overlapping workspace, and it is held in the queue while it is cleaned: no
 //!   job for it, or for one that overlaps it, is given a slot, and the hold ends
 //!   when its holder is gone or at its time limit (queue, cleanup).
+//! - The daemon's local server listens on a loopback host of this machine
+//!   only, 127.0.0.1 or ::1 (listen).
 //!
 //! # Where each decision lives
 //!
@@ -118,6 +120,7 @@
 //!   worktree plan ──────────────────────> WorktreePlan      (Candidate, or Keep with why; protection_of, Shield::of_inner, WorktreeGroup::of)
 //!   watched Watched::begin ─────────────> Begun             (whether there is anything to follow)
 //!           WatchSet::step ─────────────> WatchStep         (whether what is followed has ended)
+//!   listen  ListenAddr::parse ──────────> ListenAddr        (127.0.0.1 or ::1 and a port; any other host refused)
 //!   restore the way back from stored fields (crate-private)
 //! ```
 //!
@@ -138,6 +141,7 @@ pub mod inbox;
 pub mod job;
 pub mod lane;
 pub mod lease;
+pub mod listen;
 pub(crate) mod names;
 pub mod owner;
 pub mod queue;

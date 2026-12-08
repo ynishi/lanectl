@@ -128,6 +128,8 @@
 //!   `[worktrees.projects.<name>]` with `mode = "on"`, and nothing runs by
 //!   itself unless a schedule is written (see the worktrees module). Those
 //!   keys are merged by project name and by field.
+//! - `daemon.listen` is `127.0.0.1:0` unless written, and its host is
+//!   127.0.0.1 or ::1 and nothing else (see the daemon module).
 //!
 //! # Errors
 //!
@@ -135,6 +137,7 @@
 //! the lane that has an unsupported kind.
 
 mod cleanup;
+mod daemon;
 mod entries;
 mod error;
 mod health;
@@ -147,6 +150,7 @@ mod timing;
 mod worktrees;
 
 pub use cleanup::CleanupSettings;
+pub use daemon::{DEFAULT_LISTEN, DaemonSettings, PartialDaemon};
 pub use entries::{ConfigValue, SettingEntry};
 pub use error::SettingsError;
 pub use health::HealthSettings;
@@ -271,6 +275,7 @@ pub struct Settings {
     cleanup: CleanupSettings,
     trees: WorktreesSettings,
     notify: NotifySettings,
+    daemon: DaemonSettings,
     ledger: Ledger,
     census: Option<CensusSettings>,
 }
@@ -325,6 +330,11 @@ impl Settings {
     /// commands events are pushed to.
     pub fn notify(&self) -> &NotifySettings {
         &self.notify
+    }
+
+    /// How the daemon is reached: the address its local server listens on.
+    pub fn daemon(&self) -> &DaemonSettings {
+        &self.daemon
     }
 
     /// What holds disk space, with the sweeps of the cleanup assigned: the

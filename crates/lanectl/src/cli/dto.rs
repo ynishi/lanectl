@@ -2,8 +2,14 @@
 //! use case's result.
 //!
 //! The domain's types carry no serde. What a script reads is these types, so
-//! changing the JSON is a change here and the domain is untouched. The name of
-//! the variant of a result is the value of its `"outcome"` field:
+//! changing the JSON is a change here and the domain is untouched. The result
+//! of `status` is held as its type, [`StatusDto`], from the moment it is made:
+//! the JSON is it written, its text is drawn from it
+//! ([`status_text`](super::text::status_text)), and it is also read back from
+//! the JSON (it derives `Deserialize` and `JsonSchema`), so the text a JSON
+//! that was read back gives is the text of the report it was written from (see
+//! [`report`] for the keys that carry what the text says). The name of the
+//! variant of a result is the value of its `"outcome"` field:
 //!
 //! ```text
 //!   {"outcome":"granted","lease":"<uuid>"}
@@ -56,14 +62,16 @@
 //! - The JSON describes the result only. The exit code is not part of it: it
 //!   is decided by [`exit_code`](super::exit::exit_code) and given to the
 //!   shell.
+//! - The JSON of `status` read back and written again is the same text, and
+//!   the text drawn from it is the same.
 
-mod clean;
-mod daemon;
-mod guard;
-mod health;
+pub(in crate::cli) mod clean;
+pub(in crate::cli) mod daemon;
+pub(in crate::cli) mod guard;
+pub(in crate::cli) mod health;
 mod history;
-mod keep;
-mod report;
+pub(in crate::cli) mod keep;
+pub(in crate::cli) mod report;
 mod results;
 mod service;
 mod worktrees;
@@ -72,13 +80,15 @@ use lanectl::app::{WaitEnd, WaiterGone};
 use lanectl::domain::job::{Signal, WaiterExpiry};
 use lanectl::domain::lease::{LeaseEnd, LeaseExpiry};
 use lanectl::domain::queue::WaitReason;
-use serde::Serialize;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
 use self::clean::CleanDto;
 use self::daemon::DaemonDto;
 use self::history::{HistoryDto, InboxDto, LogDto, NoSuchEventDto, WaitDto};
 use self::keep::{KeptDto, UnkeptDto};
-use self::report::{ConfigDto, DaemonConfigDto, StatusDto};
+pub(in crate::cli) use self::report::StatusDto;
+use self::report::{ConfigDto, DaemonConfigDto};
 use self::results::{AcquireDto, HeartbeatDto, ReleaseDto, RunDto};
 use self::service::{ServiceInstallDto, ServiceStatusDto, ServiceUninstallDto};
 use self::worktrees::WorktreesDto;
@@ -97,7 +107,7 @@ pub fn to_json(outcome: &CliOutcome) -> Result<Option<String>, serde_json::Error
         CliOutcome::Acquire(report) => serde_json::to_string(&AcquireDto::from(report)),
         CliOutcome::Release(decision) => serde_json::to_string(&ReleaseDto::from(decision)),
         CliOutcome::Heartbeat(decision) => serde_json::to_string(&HeartbeatDto::from(decision)),
-        CliOutcome::Status(report) => serde_json::to_string(&StatusDto::from(report)),
+        CliOutcome::Status(status) => serde_json::to_string(status),
         CliOutcome::History(report) => serde_json::to_string(&HistoryDto::from(report)),
         CliOutcome::Log(report) => serde_json::to_string(&LogDto::from(report)),
         CliOutcome::NoSuchWatchEvent(seq) => serde_json::to_string(&NoSuchEventDto::from(*seq)),
@@ -195,9 +205,9 @@ impl From<WaiterGone> for GoneDto {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-enum LeaseExpiryDto {
+pub(in crate::cli) enum LeaseExpiryDto {
     OwnerGone,
     OwnerReplaced,
     HeartbeatOverdue,
@@ -231,9 +241,9 @@ impl From<LeaseEnd> for LeaseEndDto {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-enum WaitReasonDto {
+pub(in crate::cli) enum WaitReasonDto {
     NoFreeSlot { holders: Vec<String> },
     BehindOthers,
     NoCapableLane,

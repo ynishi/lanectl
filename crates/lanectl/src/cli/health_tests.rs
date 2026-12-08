@@ -25,7 +25,7 @@ fn at(secs: i64) -> Timestamp {
 fn status_with(health: HealthStatus) -> CliOutcome {
     let mut report = testkit::empty_status();
     report.health = health;
-    CliOutcome::Status(report)
+    CliOutcome::status(&report)
 }
 
 fn json_of(outcome: &CliOutcome) -> serde_json::Value {

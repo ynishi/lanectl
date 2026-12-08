@@ -15,7 +15,8 @@ use lanectl::domain::holding::{
 use lanectl::domain::job::SpawnFailure;
 use lanectl::domain::queue::{Cleaning, InUse};
 use lanectl::domain::worktree::Inner;
-use serde::Serialize;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
 use super::keep::KeepDto;
 
@@ -376,9 +377,9 @@ impl From<&PlaceProblem> for PlaceProblemDto {
 /// What a sweep does, tagged by its kind. A program sweep also keeps `program`
 /// and `args` at the top of the sweep, as before `remove` and `empty` were
 /// there; a future version will have them in the action only.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub(super) enum SweepActionDto {
+pub(in crate::cli) enum SweepActionDto {
     Program { program: String, args: Vec<String> },
     Remove { entries: Vec<String> },
     Empty,
@@ -1025,14 +1026,14 @@ impl From<&CleanReport> for CleanDto {
 }
 
 /// A workspace held for a cleaning, as `status` shows it.
-#[derive(Debug, Serialize)]
-pub(super) struct CleaningDto {
-    workspace: String,
-    overlapping: Vec<String>,
-    holder: String,
-    pid: Option<u32>,
-    began_at_micros: i64,
-    until_micros: i64,
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub(in crate::cli) struct CleaningDto {
+    pub(in crate::cli) workspace: String,
+    pub(in crate::cli) overlapping: Vec<String>,
+    pub(in crate::cli) holder: String,
+    pub(in crate::cli) pid: Option<u32>,
+    pub(in crate::cli) began_at_micros: i64,
+    pub(in crate::cli) until_micros: i64,
 }
 
 impl From<&Cleaning> for CleaningDto {

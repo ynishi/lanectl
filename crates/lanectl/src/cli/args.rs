@@ -137,6 +137,11 @@ pub enum Command {
     /// call reads; the lines say which settings differ. A daemon that left no
     /// record (one of an older lanectl, or one that could not keep its record
     /// private) is shown with the settings of this call, and the line says so.
+    ///
+    /// A running daemon is asked first, and its answer is shown: it is built
+    /// with the daemon's settings and reading, so no setting differs; `config
+    /// show --daemon` shows what the daemon runs with. With no daemon to reach,
+    /// the store is read here.
     Status,
     /// List the jobs, with how long each waited and ran, oldest queued first.
     #[command(long_about = help::history())]
@@ -864,6 +869,8 @@ mod tests {
             "[recipes.cargo]",
             "[health.disk]",
             "[health.swap]",
+            "[daemon]",
+            "listen = \"127.0.0.1:0\"",
             "LANECTL_",
             "come only from this file",
         ] {

@@ -5,11 +5,16 @@
 //! the same file; left out when the daemon left no record) and `settings`: which
 //! settings the guard and health parts of `status` are built with (`from`:
 //! `daemon` or `this_call`), and for the daemon's own all the settings that differ
-//! from this call's, in the value form of `config show --json`.
+//! from this call's, in the value form of `config show --json`, each with the
+//! text `status` shows for it.
+//!
+//! The daemon's part of `status` is read back as well as written: the text of
+//! `status` is drawn from it, so every word that text has is in it.
 
 use lanectl::app::{DaemonEnd, DaemonStatus, Record, RecordedSettings, SettingsFrom, Why};
 use lanectl::domain::watch::{Caller, DaemonBeat, ProgramMatch, Withheld};
-use serde::Serialize;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
 use super::report::ChangeDto;
 use crate::cli::error::causes;
@@ -40,11 +45,11 @@ impl From<&DaemonOutcome> for DaemonDto {
 }
 
 /// What the daemon last wrote: its process and its times.
-#[derive(Debug, Serialize)]
-pub(super) struct BeatDto {
-    pid: Option<u32>,
-    started_at_micros: i64,
-    beat_at_micros: i64,
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub(in crate::cli) struct BeatDto {
+    pub(in crate::cli) pid: Option<u32>,
+    pub(in crate::cli) started_at_micros: i64,
+    pub(in crate::cli) beat_at_micros: i64,
 }
 
 impl From<&DaemonBeat> for BeatDto {
@@ -57,41 +62,66 @@ impl From<&DaemonBeat> for BeatDto {
     }
 }
 
+/// How the daemon's program file compares with the file there is now, as
+/// JSON names it: `same`, `replaced`, `gone` or `unknown`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(in crate::cli) enum MatchDto {
+    Same,
+    Replaced,
+    Gone,
+    Unknown,
+}
+
+impl From<ProgramMatch> for MatchDto {
+    fn from(matched: ProgramMatch) -> Self {
+        match matched {
+            ProgramMatch::Same => Self::Same,
+            ProgramMatch::Replaced => Self::Replaced,
+            ProgramMatch::Gone => Self::Gone,
+            ProgramMatch::Unknown => Self::Unknown,
+        }
+    }
+}
+
+/// Whether the lanectl that asks is the daemon's file, as JSON names it:
+/// `same_file`, `another` or `unknown`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(in crate::cli) enum CallerDto {
+    SameFile,
+    Another,
+    Unknown,
+}
+
+impl From<Caller> for CallerDto {
+    fn from(caller: Caller) -> Self {
+        match caller {
+            Caller::SameFile => Self::SameFile,
+            Caller::Another => Self::Another,
+            Caller::Unknown => Self::Unknown,
+        }
+    }
+}
+
 /// The program a daemon runs, and how it compares with the files there are now.
-#[derive(Debug, Serialize)]
-pub(super) struct ProgramDto {
-    version: String,
-    path: String,
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub(in crate::cli) struct ProgramDto {
+    pub(in crate::cli) version: String,
+    pub(in crate::cli) path: String,
     /// `same`, `replaced`, `gone` or `unknown`.
     #[serde(rename = "match")]
-    matched: &'static str,
+    pub(in crate::cli) matched: MatchDto,
     /// `same_file` or `another`: whether the lanectl that asks is the daemon's
     /// file.
-    caller: &'static str,
-}
-
-fn match_name(matched: ProgramMatch) -> &'static str {
-    match matched {
-        ProgramMatch::Same => "same",
-        ProgramMatch::Replaced => "replaced",
-        ProgramMatch::Gone => "gone",
-        ProgramMatch::Unknown => "unknown",
-    }
-}
-
-fn caller_name(caller: Caller) -> &'static str {
-    match caller {
-        Caller::SameFile => "same_file",
-        Caller::Another => "another",
-        Caller::Unknown => "unknown",
-    }
+    pub(in crate::cli) caller: CallerDto,
 }
 
 /// Why a daemon did not record its settings, as JSON names it: the one place
 /// the names are written.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum WithheldDto {
+pub(in crate::cli) enum WithheldDto {
     NotOwner,
     CouldNotTighten,
 }
@@ -108,9 +138,9 @@ impl From<Withheld> for WithheldDto {
 /// Why settings are not the daemon's, as JSON names it (`why`, with what each
 /// kind carries): the one place the names are written, for `status` and for
 /// `config show --daemon`.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "why", rename_all = "snake_case")]
-pub(super) enum WhyDto {
+pub(in crate::cli) enum WhyDto {
     /// The daemon is not running, or not known to be.
     NotRunning,
     /// The daemon left no record that is its own.
@@ -138,12 +168,12 @@ impl From<&Why> for WhyDto {
 }
 
 /// Which settings the daemon's part of `status` is built with, and why.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "from", rename_all = "snake_case")]
-pub(super) enum SettingsDto {
+pub(in crate::cli) enum SettingsDto {
     /// The daemon's own.
     Daemon {
-        rebuilt_by: &'static str,
+        rebuilt_by: CallerDto,
         /// Whether this lanectl's defaults can have changed the settings built
         /// again from the record.
         defaults_may_differ: bool,
@@ -173,7 +203,7 @@ impl SettingsDto {
                     _ => (Vec::new(), false),
                 };
                 Self::Daemon {
-                    rebuilt_by: caller_name(*rebuilt_by),
+                    rebuilt_by: (*rebuilt_by).into(),
                     defaults_may_differ,
                     differs,
                 }
@@ -186,14 +216,14 @@ impl SettingsDto {
 /// Whether the daemon runs, as `status` shows it in JSON. A running daemon
 /// also says which program it runs and which settings its part of the report is
 /// built with.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "state", rename_all = "snake_case")]
-pub(super) enum DaemonStateDto {
+pub(in crate::cli) enum DaemonStateDto {
     NeverRan,
     Running {
         #[serde(flatten)]
         beat: BeatDto,
-        #[serde(skip_serializing_if = "Option::is_none")]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         program: Option<ProgramDto>,
         settings: SettingsDto,
     },
@@ -220,8 +250,8 @@ impl DaemonStateDto {
                     Record::Found { run, program, .. } => Some(ProgramDto {
                         version: run.version.clone(),
                         path: run.program.shown.clone(),
-                        matched: match_name(program.matched),
-                        caller: caller_name(program.caller),
+                        matched: program.matched.into(),
+                        caller: program.caller.into(),
                     }),
                 },
                 settings: SettingsDto::of(from, record),

@@ -17,13 +17,15 @@
 //!                                         "health.swap.recover_below", "health.memory.on_alert"
 //!   holding_key(index, HoldingKeyPath) ──> "holdings[1].sweep", "holdings[1].reclaim_when.above.high"
 //!   CensusKey ──key()──> "census.scan", "census.top", "census.min_size", "census.min_growth"
+//!   DaemonKey ──key()──> "daemon.listen"
 //! ```
 //!
 //! # Invariants
 //!
 //! - A key has no other spelling in the crate: the places that need one call
 //!   [`TimingKey::key`], [`DefaultsKey::key`], [`GuardKey::key`],
-//!   [`HealthKey::key`], [`CleanupKey::key`] or a builder of this module.
+//!   [`HealthKey::key`], [`CleanupKey::key`], [`CensusKey::key`],
+//!   [`DaemonKey::key`] or a builder of this module.
 //! - [`TimingKey::ALL`] lists every field of [`Timing`] once, in field order.
 //! - [`holding_key`] is the one function that spells a key of a holding: the
 //!   names below `holdings[i]` come from the declared sets of the domain
@@ -521,6 +523,23 @@ named! {
 
 impl CensusKey {
     /// The key as the user sees it, such as `census.scan`.
+    pub const fn key(self) -> &'static str {
+        self.name()
+    }
+}
+
+named! {
+    lists(pub)
+    /// A key under `daemon`: how the daemon is reached.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum DaemonKey {
+        /// The address the daemon's local server listens on.
+        Listen => "daemon.listen",
+    }
+}
+
+impl DaemonKey {
+    /// The key as the user sees it, such as `daemon.listen`.
     pub const fn key(self) -> &'static str {
         self.name()
     }
@@ -1094,6 +1113,8 @@ mod tests {
             Some(CleanupKey::Keep)
         );
         assert_eq!(HealthKey::from_name("repeat_after"), None);
+        assert_eq!(DaemonKey::ALL, [DaemonKey::Listen]);
+        assert_eq!(DaemonKey::Listen.key(), "daemon.listen");
         for key in DefaultsKey::ALL {
             assert_eq!(key.key(), key.name());
         }
