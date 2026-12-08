@@ -149,6 +149,28 @@ program = "/opt/tools/bin/free-caches"
 frees = "/"   # the volume it frees space on, and where it starts
 ```
 
+A sweep that only removes is not written with a shell: name what goes, and
+lanectl removes it itself, under the same hold and the same conditions, never
+following a link or crossing onto another volume. `remove` lists paths relative
+to `frees`; `empty = true` removes everything directly in `frees` (not `frees`
+itself). Exactly one of `program`, `remove` and `empty` is written. A
+directory that is not a plain directory apart from every holding's root, the
+home, the settings and the state, or a read-only directory, is not removed
+(`clean` says why); `frees` may not hold or lie inside a workspace lanectl
+knows.
+
+```toml
+[[cleanup.sweeps]]
+name = "gradle-old"
+frees = "/home/me/.gradle/caches"
+remove = ["8.12/transforms", "build-cache-1"]
+
+[[cleanup.sweeps]]
+name = "go-build"
+frees = "/home/me/.cache/go-build"
+empty = true
+```
+
 ### Know what holds the disk
 
 Write what holds disk space as holdings in your settings file (they are read

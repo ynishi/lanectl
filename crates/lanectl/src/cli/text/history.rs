@@ -455,7 +455,9 @@ pub fn watch_event_detail(event: &WatchEvent) -> String {
         WatchEvent::CleanToolRan {
             workspace, program, ..
         } => format!("{workspace}: {}", program.as_str()),
-        WatchEvent::SweepRan { name, path, .. } => sweep_label(name, path),
+        WatchEvent::SweepRan { name, path, .. } | WatchEvent::SweepRemoved { name, path, .. } => {
+            sweep_label(name, path)
+        }
         WatchEvent::SweepSkipped {
             name, path, why, ..
         } => {
@@ -894,6 +896,32 @@ mod tests {
             end: ToolEnd::Exited(0),
         };
         assert_eq!(watch_event_detail(&ran), "docker-volumes (holding docker)");
+    }
+
+    #[test]
+    fn a_sweep_that_removed_itself_is_named_like_one_that_ran_and_one_not_placed_says_why() {
+        use lanectl::domain::cleanup::{RemovalEnd, RemovalStop, SweepSkip};
+        use lanectl::domain::holding::PlaceProblem;
+        let removed = WatchEvent::SweepRemoved {
+            at: testkit::at(1),
+            name: SweepName::new("gradle").unwrap(),
+            path: SweepPath::Free,
+            end: RemovalEnd::Stopped {
+                why: RemovalStop::NoRoom,
+                removed: 0,
+            },
+        };
+        assert_eq!(watch_event_detail(&removed), "gradle");
+        let unplaced = WatchEvent::SweepSkipped {
+            at: testkit::at(2),
+            name: SweepName::new("gradle").unwrap(),
+            path: SweepPath::Free,
+            why: SkipRecord::Known(SweepSkip::Unplaced(PlaceProblem::Missing)),
+        };
+        assert_eq!(
+            watch_event_detail(&unplaced),
+            "gradle: nothing is at the directory it frees space on"
+        );
     }
 
     #[test]

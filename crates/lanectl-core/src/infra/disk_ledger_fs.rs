@@ -5,8 +5,9 @@
 //!   measure(root)            ──> Read<Bytes>          blocks of everything below, links not followed
 //!   last_written(root)       ──> Read<LastWritten>    newest mtime of the entries to LAST_WRITTEN_DEPTH levels
 //!   keep_relation(root, keeps) ──> Vec<KeepRelation>  by path components, as the workspace adapter does
-//!   root_place(root, others) ──> RootPlace           Missing | NotPlainDir (a link, a file) | Overlaps(another root, or a
-//!                                                    guarded directory) | Unknown | Plain; the paths made canonical first
+//!   root_place(root, others, workspaces) ──> RootPlace  Missing | NotPlainDir (a link, a file) | Overlaps(another root, a
+//!                                                    known workspace, or a guarded directory) | Unknown | Plain; the paths
+//!                                                    made canonical first
 //!   survey(scan, holdings, top, reported, at)
 //!       scan roots ──resolve──> one walk each ──> a node for each directory down to SURVEY_DEPTH
 //!                                 (the bytes of deeper directories and of files are the node they lie in)
@@ -42,13 +43,14 @@
 //!   is [`Placement::Unknown`].
 //! - Where the root of a work copy stands is told the same way: the root as it is
 //!   written must be a directory and not a link (`symlink_metadata`), and it and
-//!   every other root, and the guarded directories the adapter was built with
-//!   ([`GuardedDirs`]: the home, and the settings and state of lanectl), are made
-//!   canonical and compared by components, so a root written through a link is the
-//!   place it leads to. A root that is, contains, or lies inside another root
-//!   overlaps it; it also overlaps a guarded directory it is or contains, and one
-//!   it lies inside unless that directory allows it (the home does). It reads no
-//!   file below the root.
+//!   every other root, every known workspace it is asked against, and the guarded
+//!   directories the adapter was built with ([`GuardedDirs`]: the home, and the
+//!   settings and state of lanectl), are made canonical and compared by
+//!   components, so a root written through a link is the place it leads to. A
+//!   root that is, contains, or lies inside another root or a known workspace
+//!   overlaps it (a workspace that is gone is passed over); it also overlaps a
+//!   guarded directory it is or contains, and one it lies inside unless that
+//!   directory allows it (the home does). It reads no file below the root.
 //! - A listed directory under a root, when the root itself is not listed, has no
 //!   `parent`, and a root inside another root has no `within`: what lies inside
 //!   a root is counted in that root's size, and is not taken from the directory
@@ -75,7 +77,7 @@ use crate::domain::census::{CensusRoot, DirPath, DirState, HeldSize, Placement, 
 use crate::domain::cleanup::{Keep, KeepRelation};
 use crate::domain::health::Bytes;
 use crate::domain::holding::{GuardedDir, HoldingRoot, LastWritten, OverlapWith, RootPlace};
-use crate::domain::ids::HoldingName;
+use crate::domain::ids::{HoldingName, WorkspaceKey};
 use crate::domain::time::Timestamp;
 use crate::domain::worktree::Read;
 
@@ -405,13 +407,16 @@ fn placement_of(dir: &Path, roots: &[RootAt], all_known: bool) -> Placement {
 }
 
 /// Where the root `root` stands: there and a plain directory, and apart from
-/// every one of `others` (by name and canonical path) and from the guarded
-/// directories. Blocks.
+/// every one of `others` (by name and canonical path), from every one of
+/// `workspaces` (by key and canonical path) and from the guarded directories.
+/// Blocks.
 ///
 /// The root, and each path it is compared with, is made canonical the way a
 /// keep is (as far as it exists), so a root written through a link is compared
 /// as the place the link leads to. A root and another overlap when one path is
-/// the other or contains it, by components. A guarded directory the root is or
+/// the other or contains it, by components; so do a root and a workspace, and a
+/// workspace that is gone (its path cannot be resolved because nothing of it is
+/// there) is passed over, since there is nothing of it to remove. A guarded directory the root is or
 /// contains is overlapped; so is one the root lies inside, unless the
 /// directory allows that ([`GuardedDir::allows_inside`]: the home does, since
 /// that is where work copies are, and so does a guarded directory that is the
@@ -420,6 +425,7 @@ fn placement_of(dir: &Path, roots: &[RootAt], all_known: bool) -> Placement {
 fn root_place_blocking(
     root: &Path,
     others: &[(HoldingName, PathBuf)],
+    workspaces: &[(WorkspaceKey, PathBuf)],
     guarded: &[(GuardedDir, PathBuf)],
 ) -> RootPlace {
     // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in root_place)"
@@ -441,6 +447,17 @@ fn root_place_blocking(
         };
         if real.starts_with(&other) || other.starts_with(&real) {
             return RootPlace::Overlaps(OverlapWith::Holding(name.clone()));
+        }
+    }
+    for (key, workspace) in workspaces {
+        let workspace = match resolved(workspace) {
+            Ok(workspace) => workspace,
+            // Nothing of the workspace is there to be removed with the root.
+            Err(error) if is_absent(&error) => continue,
+            Err(_) => return RootPlace::Unknown,
+        };
+        if real.starts_with(&workspace) || workspace.starts_with(&real) {
+            return RootPlace::Overlaps(OverlapWith::Workspace(key.clone()));
         }
     }
     let mut homes = Vec::new();
@@ -607,13 +624,14 @@ fn survey_blocking(
 }
 
 impl DiskLedgerFs {
-    /// Where `root` stands among `others` and the `guarded` directories, as
-    /// [`DiskLedgerProbe::root_place`] says it. A task that did not finish
-    /// answers [`RootPlace::Unknown`].
+    /// Where `root` stands among `others`, the known `workspaces` and the
+    /// `guarded` directories, as [`DiskLedgerProbe::root_place`] says it. A task
+    /// that did not finish answers [`RootPlace::Unknown`].
     pub async fn root_place_with(
         &self,
         root: &HoldingRoot,
         others: &[(HoldingName, HoldingRoot)],
+        workspaces: &[WorkspaceKey],
         guarded: &GuardedDirs,
     ) -> RootPlace {
         let root = PathBuf::from(root.as_str());
@@ -621,10 +639,15 @@ impl DiskLedgerFs {
             .iter()
             .map(|(name, other)| (name.clone(), PathBuf::from(other.as_str())))
             .collect();
+        let workspaces: Vec<(WorkspaceKey, PathBuf)> = workspaces
+            .iter()
+            .map(|key| (key.clone(), PathBuf::from(key.as_str())))
+            .collect();
         let guarded = guarded.0.clone();
-        let placed =
-            tokio::task::spawn_blocking(move || root_place_blocking(&root, &others, &guarded))
-                .await;
+        let placed = tokio::task::spawn_blocking(move || {
+            root_place_blocking(&root, &others, &workspaces, &guarded)
+        })
+        .await;
         match placed {
             Ok(place) => place,
             Err(error) => {
@@ -640,8 +663,9 @@ impl DiskLedgerProbe for DiskLedgerFs {
         &self,
         root: &HoldingRoot,
         others: &[(HoldingName, HoldingRoot)],
+        workspaces: &[WorkspaceKey],
     ) -> RootPlace {
-        self.root_place_with(root, others, &GuardedDirs::default())
+        self.root_place_with(root, others, workspaces, &GuardedDirs::default())
             .await
     }
 

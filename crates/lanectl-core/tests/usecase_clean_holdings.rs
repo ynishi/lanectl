@@ -30,8 +30,8 @@ use common::{ChildScript, Harness, START, secs, settings};
 use lanectl_core::app::settings::{PartialHolding, PartialSettings, PartialSweep};
 use lanectl_core::app::{CleanCancel, CleanReport, CleanRequest};
 use lanectl_core::domain::cleanup::{
-    CleanMode, CleanScope, KeepPath, KeepRef, KeepRelation, SweepResult, SweepSkip, ToolEnd,
-    VolumeAnswer,
+    CleanMode, CleanScope, KeepPath, KeepRef, KeepRelation, SweepAction, SweepResult, SweepSkip,
+    ToolEnd, VolumeAnswer,
 };
 use lanectl_core::domain::health::{
     Alarm, Bytes, Conditioned, DiskReaction, DiskSlot, GaugeId, Level, Reaction, ReactionOrder,
@@ -55,10 +55,12 @@ const DAY: i64 = 86_400;
 fn sweep_of(name: &str, args: &[&str]) -> PartialSweep {
     PartialSweep {
         name: SweepName::new(name).unwrap(),
-        program: PathBuf::from(PROGRAM),
+        program: Some(PathBuf::from(PROGRAM)),
         args: args.iter().map(|arg| (*arg).to_owned()).collect(),
         frees: PathBuf::from(FREES),
         blocked_by: None,
+        remove: None,
+        empty: None,
     }
 }
 
@@ -255,7 +257,11 @@ async fn a_cache_over_its_cap_is_reclaimed_through_its_sweep_and_recorded_under_
     );
     assert_eq!(run.swept.len(), 1);
     assert_eq!(run.swept[0].result, SweepResult::Ran(ToolEnd::Exited(0)));
-    assert_eq!(run.swept[0].args, ["--all"]);
+    assert!(
+        matches!(&run.swept[0].action, SweepAction::Program { args, .. } if args == &["--all"]),
+        "{:?}",
+        run.swept[0].action
+    );
     // The holding's sweep ran once, by its holding; the free one by the cleanup.
     assert_eq!(started_args(&h), [vec!["--all"], vec!["--other"]]);
     assert_eq!(

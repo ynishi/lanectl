@@ -63,14 +63,21 @@
 //!   then, when the run was not cancelled, each sweep that no holding names, in order, one at a time:
 //!   8      Sweep::decide(SweepFacts) ─ Ask ─> the volume of the directory it frees space on (Probe::same_volume;
 //!                                              a scope over a volume only)
+//!                                          ─> where that directory stands (DiskLedgerProbe::root_place against the
+//!                                              other holdings' roots and the known workspaces of the run; a sweep
+//!                                              that removes only)
 //!                                          ─> Queue::hold_all of every known workspace (one transaction, the
-//!                                              preview queue in a dry run; the uses read in that transaction)
+//!                                              preview queue in a dry run; the uses read in that transaction;
+//!                                              take_all_hold: mode On gives an AllHoldReceipt)
 //!                                          ─> the process table once more: list ─> classify_all ─> builds_anywhere
 //!                                              (looked at again while Unknown, as a workspace's look is)
 //!             Skip(why) ──────────────────────────────────────────────────────────────> 9
-//!             Run: a dry run says it would run; mode On starts the program (run_program, in the directory it
-//!                  frees space on) inside a WorkBudget of cleanup.sweep_budget counted from the hold
-//!   9      write: every hold released in one transaction (mode On), SweepRan / SweepSkipped appended
+//!             Run(Program): a dry run says it would run; mode On starts the program (run_program, in the
+//!                  directory it frees space on) inside a WorkBudget of cleanup.sweep_budget counted from the hold
+//!             Run(Remove): a dry run says it would remove; mode On: RemovalPlan::confirm(&receipt) ─> SweepRemoval,
+//!                  then Cleaner::remove_item / list_contents item by item, each answer fed back to the witness,
+//!                  inside the same WorkBudget ─> RemovalEnd
+//!   9      write: every hold released in one transaction (mode On), SweepRan / SweepRemoved / SweepSkipped appended
 //! ```
 //!
 //! # Invariants
@@ -217,9 +224,17 @@
 //!   ([`SweepSkip::Stopped`](crate::domain::cleanup::SweepSkip::Stopped)), also with every hold
 //!   released. A sweep that fails does not stop the next, and a cancel that is
 //!   raised closes the run: no sweep after it is started.
+//! - A sweep that removes (`remove` or `empty`) is carried out by lanectl, not by
+//!   a program: only under the stored hold ([`AllHoldReceipt`](crate::domain::queue::AllHoldReceipt))
+//!   that `take_all_hold` gives, through the `SweepRemoval` that
+//!   `RemovalPlan::confirm` makes of it, one item at a time. When it goes on,
+//!   how it ended and what it counts are the witness's; the use case only feeds
+//!   it what the port answered. It is the same budget and the same cancel as a
+//!   program's, looked at between two items, and the hold is released after it
+//!   whatever came of it.
 //! - A dry run decides a sweep on the same facts by the same function and starts
 //!   nothing: the hold is made on the queue that is not stored, and the report
-//!   says the sweep would run.
+//!   says the sweep would run (or would remove).
 //! - A sweep runs by one path. The holdings of the ledger are cleaned through
 //!   the sweeps they name, by `plan_reclaim` and the gates of the sweep; the
 //!   sweeps that no holding names are the ledger's free sweeps. A sweep a
@@ -585,12 +600,16 @@ where
         let work_copies = self.work_copies(&run).await?;
         // The sweeps no holding names come after them, one at a time, and only
         // while the run is not cancelled: one that was cancelled is closed.
+        // A sweep that removes is asked where its directory stands against the
+        // root of every holding (`Ledger::all_roots`), which no holding's own
+        // sweep is.
         let mut sweeps = Vec::new();
+        let others = self.settings.ledger().all_roots();
         for sweep in self.settings.ledger().free_sweeps() {
             if let Standing::Stop(_) = Standing::of_run(run.cancel.state()) {
                 break;
             }
-            sweeps.push(self.sweep(&run, sweep, &SweepPath::Free).await?);
+            sweeps.push(self.sweep(&run, sweep, &SweepPath::Free, &others).await?);
         }
         let end = match Standing::of_run(run.cancel.state()) {
             Standing::Go => CleanEnd::Finished,

@@ -169,8 +169,9 @@ struct CleanupDto {
     sweeps: Option<Vec<SweepDto>>,
 }
 
-/// One entry of `[[cleanup.sweeps]]`. A field that is missing is refused naming
-/// its key.
+/// One entry of `[[cleanup.sweeps]]`. A `name` or `frees` that is missing is
+/// refused naming its key. Which of `program`, `remove` and `empty` is written
+/// (exactly one) is the layering's check, not this reader's.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SweepDto {
@@ -179,6 +180,8 @@ struct SweepDto {
     args: Option<Vec<String>>,
     frees: Option<String>,
     blocked_by: Option<Vec<String>>,
+    remove: Option<Vec<String>>,
+    empty: Option<bool>,
 }
 
 /// A tool as the file writes it. A field that is missing is refused naming the
@@ -777,17 +780,16 @@ fn cleanup(dto: CleanupDto) -> Result<PartialCleanup, ValueError> {
     })
 }
 
-/// One entry of `[[cleanup.sweeps]]`, named by its position. Whether the
-/// program and the directory are absolute, and whether `blocked_by` names
-/// recipes that exist, are the layering's checks.
+/// One entry of `[[cleanup.sweeps]]`, named by its position. Whether exactly
+/// one of `program`, `remove` and `empty` is written, whether the program and
+/// the directory are absolute, whether the entries are plain relative paths,
+/// and whether `blocked_by` names recipes that exist, are the layering's
+/// checks.
 fn sweep(index: usize, dto: SweepDto) -> Result<PartialSweep, ValueError> {
     let at = |field| key::cleanup_sweep_field(index, field);
     let name = dto
         .name
         .ok_or_else(|| values::sweep_missing(at(SweepField::Name), "a `name`"))?;
-    let program = dto
-        .program
-        .ok_or_else(|| values::sweep_missing(at(SweepField::Program), "a `program`"))?;
     let frees = dto.frees.ok_or_else(|| {
         values::sweep_missing(
             at(SweepField::Frees),
@@ -805,10 +807,12 @@ fn sweep(index: usize, dto: SweepDto) -> Result<PartialSweep, ValueError> {
         .transpose()?;
     Ok(PartialSweep {
         name: values::name(at(SweepField::Name), &name, SweepName::new)?,
-        program: PathBuf::from(program),
+        program: dto.program.map(PathBuf::from),
         args: dto.args.unwrap_or_default(),
         frees: PathBuf::from(frees),
         blocked_by,
+        remove: dto.remove,
+        empty: dto.empty,
     })
 }
 

@@ -86,7 +86,8 @@ use std::collections::BTreeSet;
 
 pub use burst::{BurstGate, Headroom};
 pub use cleaning::{
-    AllHold, Cleaning, CleaningExpiry, CleaningLiveness, HoldDecision, HoldReceipt, InUse,
+    AllHold, AllHoldReceipt, Cleaning, CleaningExpiry, CleaningLiveness, HoldDecision, HoldReceipt,
+    InUse,
 };
 pub use ending::{FinishDecision, ReleaseDecision};
 pub use lease_ops::{AttachDecision, HeartbeatDecision, LeaseLookup};

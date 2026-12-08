@@ -96,7 +96,7 @@ pub use holding::{
 };
 pub use kind::{FactKind, HoldingKeyPath, HoldingKind, HoldingPart, ReclaimWhenPart, SizeCapPart};
 pub use ledger::{InvalidLedger, Ledger, Reclaimable, ReclaimableKind, Removable, Warnable};
-pub use place::{GuardedDir, OverlapWith, RootPlace};
+pub use place::{GuardedDir, OverlapWith, PlaceProblem, RootPlace};
 pub use plan::{
     Action, Busy, KeepWhy, LastWritten, ReclaimDecision, ReclaimFacts, WarnDoubt, WarnFacts,
     WarnVerdict, plan_reclaim, plan_warn,

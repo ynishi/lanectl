@@ -36,8 +36,8 @@ use lanectl_core::app::{
     AcquireHolder, AcquireReport, CleanCancel, CleanEnd, CleanReport, CleanRequest, WaitMode,
 };
 use lanectl_core::domain::cleanup::{
-    CleanMode, CleanScope, KeepRelation, StopCause, SweepResult, SweepRun, SweepSkip, ToolEnd,
-    ToolProgram, VolumeAnswer, WorkspaceGroup,
+    CleanMode, CleanScope, KeepRelation, StopCause, SweepAction, SweepResult, SweepRun, SweepSkip,
+    ToolEnd, ToolProgram, VolumeAnswer, WorkspaceGroup,
 };
 use lanectl_core::domain::guard::{TableName, Unsure, Unsures};
 use lanectl_core::domain::health::{
@@ -71,9 +71,11 @@ fn recipe(raw: &str) -> RecipeName {
 fn sweep_named(name: &str, args: &[&str], blocked_by: Option<&[&str]>) -> PartialSweep {
     PartialSweep {
         name: SweepName::new(name).unwrap(),
-        program: PathBuf::from(PROGRAM),
+        program: Some(PathBuf::from(PROGRAM)),
         args: args.iter().map(|arg| (*arg).to_owned()).collect(),
         frees: PathBuf::from(FREES),
+        remove: None,
+        empty: None,
         blocked_by: blocked_by.map(|names| names.iter().map(|name| recipe(name)).collect()),
     }
 }
@@ -164,6 +166,14 @@ async fn until(what: &str, done: impl Fn() -> bool) {
 fn the_sweep(report: &CleanReport) -> &SweepRun {
     assert_eq!(report.sweeps.len(), 1, "{report:?}");
     &report.sweeps[0]
+}
+
+/// The arguments of the program of a sweep that runs one.
+fn args_of(sweep: &SweepRun) -> Vec<String> {
+    match &sweep.action {
+        SweepAction::Program { args, .. } => args.clone(),
+        other => panic!("not a program sweep: {other:?}"),
+    }
 }
 
 fn result_of(report: &CleanReport) -> SweepResult {
@@ -332,8 +342,13 @@ async fn it_runs_when_nothing_builds_with_every_known_workspace_held_and_release
     assert_eq!(report.end, CleanEnd::Finished);
     let sweep = the_sweep(&report);
     assert_eq!(sweep.name, caches());
-    assert_eq!(sweep.program, ToolProgram::new(PROGRAM).unwrap());
-    assert_eq!(sweep.args, ["--all"]);
+    assert_eq!(
+        sweep.action,
+        SweepAction::Program {
+            program: ToolProgram::new(PROGRAM).unwrap(),
+            args: vec!["--all".to_owned()],
+        }
+    );
     assert_eq!(sweep.result, ran(ToolEnd::Exited(0)));
     let started = h.cleaner.tools_started();
     assert_eq!(started[0].command.program(), PROGRAM);
@@ -468,13 +483,7 @@ async fn sweeps_run_one_at_a_time_in_order_and_a_failure_does_not_stop_the_next(
     let results: Vec<_> = report
         .sweeps
         .iter()
-        .map(|sweep| {
-            (
-                sweep.name.to_string(),
-                sweep.args.clone(),
-                sweep.result.clone(),
-            )
-        })
+        .map(|sweep| (sweep.name.to_string(), args_of(sweep), sweep.result.clone()))
         .collect();
     assert_eq!(
         results,
@@ -550,7 +559,7 @@ async fn a_dry_run_says_it_would_run_with_the_decisions_of_a_real_run_and_starts
             .unwrap();
 
         assert_eq!(result_of(&report), SweepResult::WouldRun, "{mode:?}");
-        assert_eq!(the_sweep(&report).args, ["--all"]);
+        assert_eq!(args_of(the_sweep(&report)), ["--all"]);
         assert!(h.cleaner.tools_started().is_empty(), "{mode:?}");
         assert!(h.store.cleanings().is_empty(), "{mode:?}");
         assert!(recorded(&h).is_empty(), "nothing ran: {mode:?}");

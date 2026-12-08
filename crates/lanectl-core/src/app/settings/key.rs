@@ -222,6 +222,10 @@ pub enum SweepField {
     Frees,
     /// The recipes whose heavy processes stop it.
     BlockedBy,
+    /// The entries lanectl removes itself.
+    Remove,
+    /// That lanectl empties the directory itself.
+    Empty,
 }
 
 impl SweepField {
@@ -233,6 +237,8 @@ impl SweepField {
             Self::Args => "args",
             Self::Frees => "frees",
             Self::BlockedBy => "blocked_by",
+            Self::Remove => "remove",
+            Self::Empty => "empty",
         }
     }
 }
@@ -245,6 +251,15 @@ pub fn cleanup_sweep(index: usize) -> String {
 /// The key of one field of one entry of `cleanup.sweeps`.
 pub fn cleanup_sweep_field(index: usize, field: SweepField) -> String {
     format!("{}.{}", cleanup_sweep(index), field.name())
+}
+
+/// The key of one entry of the `remove` list of one entry of `cleanup.sweeps`,
+/// by their positions (`cleanup.sweeps[0].remove[1]`).
+pub fn cleanup_sweep_remove_entry(index: usize, entry: usize) -> String {
+    format!(
+        "{}[{entry}]",
+        cleanup_sweep_field(index, SweepField::Remove)
+    )
 }
 
 /// The key of one entry of `cleanup.targets`, by its position.

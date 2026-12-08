@@ -10,6 +10,24 @@ and this project adheres to
 
 ### Added
 
+- Sweeps that remove by themselves: a `[[cleanup.sweeps]]` entry may name
+  `remove = [relative paths]` or `empty = true` in place of `program`, and
+  lanectl removes it itself, only under a stored hold, walking by file
+  descriptor from `frees` without following a link or crossing onto another
+  volume (a mount inside what is removed is left), one entry at a time, so that
+  the budget or a cancel stops it between two entries. A sweep that removes is
+  first asked where `frees` stands (a plain directory apart from every holding's
+  root, every workspace lanectl knows (a work tree under `cleanup.roots` or a
+  directory a job was run in: `frees` may neither hold one nor lie inside one,
+  so a workspace and its sources are never removed) and the home, settings and
+  state directories, or it is skipped as `unplaced`; the JSON of that skip says
+  `"with": "workspace"` and the workspace). The record has a `sweep_removed` event, and `clean --json` has,
+  for each sweep, an `action` (`program`, `remove` or `empty`) and, for one that
+  removes, the end (`removed`, `unlisted`, `refused`, `failed` or `stopped`).
+  A program sweep keeps `program` and `args` at the top of its JSON as before;
+  a future version will have them in `action` only. `config show --json` has
+  the `action` of each sweep as well.
+
 - The queue and the leases: `lanectl run` takes a slot of a lane, runs a
   command and gives the slot back; `acquire`, `release` and `heartbeat` do the
   same in steps; `status` shows the leases, the waiting jobs and why each

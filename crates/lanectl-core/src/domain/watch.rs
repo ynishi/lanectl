@@ -26,8 +26,9 @@
 //!                      │      no clue to the use, another volume or a boundary: Kept::is_recorded)
 //!                      │    | CleanToolRan (a tool run for a workspace, and how it ended)
 //!                      │    | SweepRan (a sweep's program, and how it ended)
+//!                      │    | SweepRemoved (what a sweep that removes did itself, and how it ended)
 //!                      │    | SweepSkipped (a sweep that did not run, and why; not for a mode that is off)
-//!                      │      (both say by which path: the cleanup's own list of sweeps, or the holding that names the sweep)
+//!                      │      (all say by which path: the cleanup's own list of sweeps, or the holding that names the sweep)
 //!                      │ the census, for what it found
 //!                      ├──> DiskUnaccounted (a directory under no root of the ledger, new or grown)
 //!                      │    | HoldingWarned (a transcript or a log went above its cap, or came back)
@@ -94,7 +95,8 @@ use std::fmt;
 
 use super::census::DirPath;
 use super::cleanup::{
-    KeepEnd, KeepPath, Kept, PlaceDir, Removed, SweepSkip, SweepSkipKind, ToolEnd, ToolProgram,
+    KeepEnd, KeepPath, Kept, PlaceDir, RemovalEnd, Removed, SweepSkip, SweepSkipKind, ToolEnd,
+    ToolProgram,
 };
 use super::guard::{Origin, Place, SightingEnd, StopKind};
 use super::health::{Alarm, Bytes, GaugeId, ReactionOwner, ReactionWhat, ReadingNote, SkipReason};
@@ -323,6 +325,20 @@ pub enum WatchEvent {
         path: SweepPath,
         /// How it ended.
         end: ToolEnd,
+    },
+    /// A cleaning carried out a sweep that removes (`remove` or `empty`) itself,
+    /// and this is how it ended. One event for each run that was started under a
+    /// stored hold, also when it was stopped before the first item; a dry run
+    /// removes nothing, so it has none.
+    SweepRemoved {
+        /// When it ended.
+        at: Timestamp,
+        /// The sweep.
+        name: SweepName,
+        /// Which path ran it: the cleanup's own, or the holding that names it.
+        path: SweepPath,
+        /// How it ended.
+        end: RemovalEnd,
     },
     /// A cleaning did not run a sweep, and this is why. Not recorded for a mode
     /// that is off ([`SweepSkip::is_recorded`]): that is said at every run and
@@ -616,6 +632,8 @@ named! {
         HoldingWarned => "holding_warned",
         /// [`WatchEvent::WorkCopyRemoved`].
         WorkCopyRemoved => "work_copy_removed",
+        /// [`WatchEvent::SweepRemoved`].
+        SweepRemoved => "sweep_removed",
     }
 }
 
@@ -645,6 +663,7 @@ impl WatchKind {
             | Self::ArtifactKept
             | Self::CleanToolRan
             | Self::SweepRan
+            | Self::SweepRemoved
             | Self::SweepSkipped
             | Self::WorkspaceKept
             | Self::WorkspaceUnkept
@@ -679,6 +698,7 @@ impl WatchEvent {
             Self::ArtifactKept { .. } => WatchKind::ArtifactKept,
             Self::CleanToolRan { .. } => WatchKind::CleanToolRan,
             Self::SweepRan { .. } => WatchKind::SweepRan,
+            Self::SweepRemoved { .. } => WatchKind::SweepRemoved,
             Self::SweepSkipped { .. } => WatchKind::SweepSkipped,
             Self::WorkspaceKept { .. } => WatchKind::WorkspaceKept,
             Self::WorkspaceUnkept { .. } => WatchKind::WorkspaceUnkept,
@@ -738,6 +758,7 @@ impl WatchEvent {
             | Self::ArtifactKept { at, .. }
             | Self::CleanToolRan { at, .. }
             | Self::SweepRan { at, .. }
+            | Self::SweepRemoved { at, .. }
             | Self::SweepSkipped { at, .. }
             | Self::WorkspaceKept { at, .. }
             | Self::WorkspaceUnkept { at, .. }
@@ -975,6 +996,7 @@ impl DaemonRun {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::cleanup::RemovalStop;
     use crate::domain::health::{DiskSlot, Level};
     use crate::domain::holding::SizeCap;
     use crate::domain::job::ChildExit;
@@ -1167,6 +1189,16 @@ mod tests {
             size: Bytes::new(3 << 30),
         };
         assert_eq!(copy_removed.at(), at(27));
+        let sweep_removed = WatchEvent::SweepRemoved {
+            at: at(28),
+            name: SweepName::new("caches").unwrap(),
+            path: SweepPath::Free,
+            end: RemovalEnd::Stopped {
+                why: RemovalStop::NoRoom,
+                removed: 0,
+            },
+        };
+        assert_eq!(sweep_removed.at(), at(28));
         let mut every: Vec<&WatchEvent> = events
             .iter()
             .chain([
@@ -1182,11 +1214,12 @@ mod tests {
                 &unaccounted,
                 &warned,
                 &copy_removed,
+                &sweep_removed,
             ])
             .collect();
         every.sort_by_key(|event| event.at());
         let kinds: Vec<WatchKind> = every.into_iter().map(WatchEvent::kind).collect();
-        // The events above are one of each variant, by their times 1 to 27.
+        // The events above are one of each variant, by their times 1 to 28.
         assert_eq!(
             kinds,
             [
@@ -1217,6 +1250,7 @@ mod tests {
                 WatchKind::DiskUnaccounted,
                 WatchKind::HoldingWarned,
                 WatchKind::WorkCopyRemoved,
+                WatchKind::SweepRemoved,
             ]
         );
         let mut sorted = kinds;
@@ -1285,6 +1319,16 @@ mod tests {
         assert_eq!(WatchKind::WorkCopyRemoved.name(), "work_copy_removed");
         assert_eq!(
             WatchKind::WorkCopyRemoved.push_standing(),
+            PushStanding::Pushable
+        );
+    }
+
+    #[test]
+    fn the_28th_kind_is_the_sweep_that_removed_itself() {
+        assert_eq!(WatchKind::ALL[27], WatchKind::SweepRemoved);
+        assert_eq!(WatchKind::SweepRemoved.name(), "sweep_removed");
+        assert_eq!(
+            WatchKind::SweepRemoved.push_standing(),
             PushStanding::Pushable
         );
     }

@@ -279,10 +279,12 @@ async fn a_sweep_writes_its_event_for_nobody() {
         args.cleanup.idle_after = Some(secs(0));
         args.cleanup.sweeps = Some(vec![PartialSweep {
             name: SweepName::new("caches").unwrap(),
-            program: PathBuf::from("/abs/path/free-caches"),
+            program: Some(PathBuf::from("/abs/path/free-caches")),
             args: Vec::new(),
             frees: PathBuf::from("/abs/path/work"),
             blocked_by: None,
+            remove: None,
+            empty: None,
         }]);
     }));
     ran_as(&h, name("agent-a"), A, 4001).await;

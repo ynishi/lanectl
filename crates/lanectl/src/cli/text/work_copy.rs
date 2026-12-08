@@ -54,6 +54,9 @@ pub(super) fn stay_why_text(why: &StayWhy) -> String {
         StayWhy::Overlaps(OverlapWith::Holding(other)) => {
             format!("its root overlaps the root of the holding {other}")
         }
+        StayWhy::Overlaps(OverlapWith::Workspace(key)) => {
+            format!("its root overlaps the workspace {key}")
+        }
         StayWhy::Overlaps(OverlapWith::Guarded(dir)) => format!(
             "its root overlaps the {} directory, which is never removed",
             dir.name()
@@ -175,7 +178,7 @@ mod tests {
     use super::*;
     use lanectl::domain::health::Bytes;
     use lanectl::domain::holding::{GuardedDir, HoldingRoot};
-    use lanectl::domain::ids::HoldingName;
+    use lanectl::domain::ids::{HoldingName, WorkspaceKey};
     use lanectl::domain::queue::InUse;
     use lanectl::domain::time::Timestamp;
 
@@ -270,6 +273,12 @@ mod tests {
                 HoldingName::new("cache").unwrap()
             ))),
             "its root overlaps the root of the holding cache"
+        );
+        assert_eq!(
+            stay_why_text(&StayWhy::Overlaps(OverlapWith::Workspace(
+                WorkspaceKey::new("/work/a").unwrap()
+            ))),
+            "its root overlaps the workspace /work/a"
         );
         assert_eq!(
             stay_why_text(&StayWhy::Overlaps(OverlapWith::Guarded(GuardedDir::Home))),

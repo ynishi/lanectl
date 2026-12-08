@@ -637,7 +637,8 @@
 //! which a command can call so that it does not depend on a `PATH` that holds
 //! another lanectl; it is not given when the daemon could not name its own
 //! program file by an absolute path). It reads the event with `"$LANECTL_PUSH_EXE" log --watch-seq
-//! "$LANECTL_PUSH_SEQ" --json`. The `detail` of a `sweep_skipped` event is
+//! "$LANECTL_PUSH_SEQ" --json`. The `detail` of a `sweep_removed` event is the
+//! sweep's name (and the holding that names it), as for `sweep_ran`. The `detail` of a `sweep_skipped` event is
 //! `<name>: <why it did not run>`, the sweep's name and the reason in the words
 //! `clean` uses (for a build that could not be told, the processes whose command
 //! could not be read, or that the processes could not be listed). A command that could not be started, ended with
@@ -853,6 +854,30 @@
 //! record keeps how each ended and every reason it did not run but a mode that is
 //! off.
 //!
+//! What a sweep removes can also be written, and then lanectl removes it itself
+//! and not a program (use this for a cache that is only to be removed, rather
+//! than a shell with `rm`):
+//!
+//! ```toml
+//! [[cleanup.sweeps]]
+//! name = "gradle-old"
+//! frees = "/home/me/.gradle/caches"           # the entries are relative to it
+//! remove = ["8.12/transforms", "build-cache-1"]
+//!
+//! [[cleanup.sweeps]]
+//! name = "go-build"
+//! frees = "/home/me/.cache/go-build"
+//! empty = true                                # everything directly in `frees`, not `frees` itself
+//! ```
+//!
+//! Exactly one of `program`, `remove` and `empty = true` is written (`args` goes
+//! with `program` only). The line for it says `sweep gradle-old  remove
+//! 8.12/transforms, build-cache-1: removed 2, 0 absent`, `sweep go-build  empty:
+//! removed 14, left 1 (link)`, or in a dry run `would remove ..` / `would empty`;
+//! an entry that was refused (`refused 8.12/transforms: 8.12 is a link`) or failed
+//! (`failed build-cache-1: permission denied ..`) ends it, and the record keeps it
+//! as a `sweep_removed` event.
+//!
 //! While the sweep runs, a job for any known workspace waits (`status` shows the
 //! workspace as held), for at most `cleanup.sweep_budget`, which is half of
 //! `cleanup.max_hold` unless written and obeys the same limit as `cleanup.work_budget`.
@@ -906,7 +931,7 @@
 //! the checks of any sweep: the mode, the hold of every workspace, no build
 //! running, and the volume of a disk alert. The report has a line `holding NAME:
 //! kept: <why>` or `holding NAME: reclaim ...` with the sweeps that ran, and the
-//! record says by which path a sweep ran (`sweep_ran`, `sweep_skipped`). A
+//! record says by which path a sweep ran (`sweep_ran`, `sweep_removed`, `sweep_skipped`). A
 //! transcript or a log is never reclaimed, and a `clean` never warns about one.
 //!
 //! **Work copies.** The `root` of a `work_copy` is the copy itself: the one
@@ -1253,8 +1278,16 @@
 //! `signaled` with its `signal`, `stopped` with its `cause`, `not_started`
 //! with its `failure` (`not_found`, `not_executable` or `other`) or
 //! `end_unknown`. When the settings name sweeps, the object has `sweeps`, one
-//! entry for each with its `name`, `program` and `args`, and what came of it:
-//! the same `end` fields as a tool's, `would_run: true` (a dry run), or
+//! entry for each with its `name`, its `action` (`kind`: `program` with its
+//! `program` and `args`, `remove` with its `entries`, or `empty`; a program sweep
+//! also keeps `program` and `args` at the top of the entry, which a future
+//! version will drop in favour of `action`), and what came of it:
+//! the same `end` fields as a tool's, for one that removes itself an `end` of
+//! `removed` (with `removed`, `absent`, `left`, the `count` of names left and
+//! the `first` of them with their `why`, and `kept_mounts`), `unlisted` (with the
+//! `refusal`), `refused` (with the `entry`, the `refusal` and `removed`), `failed`
+//! (with the `entry`, the `failure` and `removed`) or `stopped` (with the `cause`:
+//! `budget`, `cancelled` or `no_room`, and `removed`), `would_run: true` (a dry run), or
 //! `skipped`, an object whose `why` says why it did not run and that carries
 //! only what that reason has: `in_use` (with `in_use`: `leased`, `waiting` or
 //! `already_held`, what in the queue uses a workspace), `builds_running` (with
@@ -1266,7 +1299,10 @@
 //! command could not be read, with its `pid`, its `started_at_micros` and
 //! `name`, the name the process table gives it, or `null`, which is shown and
 //! never decides anything, or `listing`, that the processes could not be
-//! listed), or one of `mode_off`, `discovery_incomplete`, `other_volume`,
+//! listed), `unplaced` (a sweep that removes, with `place`: its `problem`,
+//! `missing`, `not_plain_dir`, `overlaps` (with `with`: `holding`, `home`,
+//! `config` or `state`, and the `holding` for the first) or `unknown`), or one of
+//! `mode_off`, `discovery_incomplete`, `other_volume`,
 //! `volume_unknown` and `own_process_unreadable` (no other field). When the
 //! ledger has a cache or a container store, the object has `holdings`, before
 //! `sweeps`, one entry for each with its `holding` name and a `decision`, `keep`
@@ -1564,6 +1600,21 @@
 //! no argument but the ones written, and stops it with its budget or a cancel;
 //! what it removes, and whether it stops build daemons, is its own and is not
 //! checked.
+//!
+//! A sweep that only removes (`remove` or `empty`, in place of `program`) is not
+//! a program, and lanectl does the removing itself, so what it removes is
+//! checked and not promised. It is run under the same conditions and a stored
+//! hold only (never in a dry run), and only where `frees` stands as a plain
+//! directory (not a link) that overlaps no holding's root and none of the
+//! home, settings or state directory. Each entry is a relative path of plain
+//! names (no `..`, no absolute path, no marker), walked from `frees` by file
+//! descriptor without following a link, so a link on the way, an entry outside
+//! `frees` or on another volume is refused, and a mount inside what is removed is
+//! left. It does not change the permissions of a read-only directory to remove it:
+//! that entry fails. It is stopped between two entries by the budget, a cancel or
+//! a hold that has too little time left. It runs as the user lanectl runs as, and
+//! whoever can write the user's settings file can name what it removes, as they
+//! could with a program.
 //!
 //! # Compatibility
 //!

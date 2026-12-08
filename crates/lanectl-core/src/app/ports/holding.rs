@@ -6,9 +6,10 @@
 //!     measure(root)        ──> Read<Bytes>          what the root takes (blocks, links not followed)
 //!     last_written(root)   ──> Read<LastWritten>    the newest write below the root, to a depth the adapter limits
 //!     keep_relation(root, keeps) ──> Vec<KeepRelation>   one per keep, by path components
-//!     root_place(root, others) ──> RootPlace             where the root of a work copy stands: there and a plain
-//!         directory, apart from `others` and from the guarded directories the adapter was built with (the
-//!         home, lanectl's settings and state); a classification only, the key of the root is not made here
+//!     root_place(root, others, workspaces) ──> RootPlace  where a root stands (a work copy's, or the directory a
+//!         sweep that removes frees): there and a plain directory, apart from `others`, from the known
+//!         `workspaces` and from the guarded directories the adapter was built with (the home, lanectl's
+//!         settings and state); a classification only, the key of the root is not made here
 //!     survey(scan, holdings, top, reported, at) ──> Snapshot
 //!         the largest directories under the scan roots, each placed against the roots of the
 //!         holdings (the deepest wins) with the listed directory it lies in; the size of each
@@ -33,7 +34,8 @@
 //!   sparse disk image counts what it takes. Links are not followed.
 //! - Where a root stands ([`DiskLedgerProbe::root_place`]) is compared by the
 //!   adapter too, after it has made the paths canonical (a root written through
-//!   a link is the place the link leads to), by components and never by text.
+//!   a link is the place the link leads to), by components and never by text,
+//!   against the other roots, the known workspaces and the guarded directories.
 //!   What could not be told is [`RootPlace::Unknown`], never
 //!   [`RootPlace::Plain`]. The key a hold and a removal use for the root is not
 //!   made here: it is `WorkspaceInspector::resolve_dir`'s alone.
@@ -53,7 +55,7 @@ use crate::domain::census::{CensusRoot, DirPath, Snapshot};
 use crate::domain::cleanup::{Keep, KeepRelation, ToolProgram};
 use crate::domain::health::Bytes;
 use crate::domain::holding::{Busy, HoldingRoot, LastWritten, RootPlace, Volumes};
-use crate::domain::ids::HoldingName;
+use crate::domain::ids::{HoldingName, WorkspaceKey};
 use crate::domain::time::Timestamp;
 use crate::domain::worktree::Read;
 
@@ -80,20 +82,23 @@ pub trait DiskLedgerProbe: Send + Sync {
     ) -> impl Future<Output = Vec<KeepRelation>> + Send;
 
     /// Where `root` stands: present and a plain directory (not a link), and
-    /// apart from each of `others` (the name and root of every other holding)
-    /// and from the guarded directories (the home, lanectl's settings and its
-    /// state) the adapter was built with. The paths are made canonical and
-    /// compared by components here, never in the domain.
+    /// apart from each of `others` (the name and root of every other holding),
+    /// from each of `workspaces` (the workspaces lanectl knows, which a root
+    /// must not hold or lie inside) and from the guarded directories (the home,
+    /// lanectl's settings and its state) the adapter was built with. The paths
+    /// are made canonical and compared by components here, never in the domain.
     /// [`RootPlace::Missing`] when nothing is there, [`RootPlace::NotPlainDir`]
     /// for a link or anything else that is not a directory,
     /// [`RootPlace::Overlaps`] when the root is, contains or lies inside another
-    /// root, or is or contains a guarded directory (or, for the settings and the
-    /// state, lies inside one), and [`RootPlace::Unknown`] when it could not be
-    /// told. It says nothing of the key of the root.
+    /// root or a workspace, or is or contains a guarded directory (or, for the
+    /// settings and the state, lies inside one), and [`RootPlace::Unknown`] when
+    /// it could not be told. A workspace that is gone is passed over. It says
+    /// nothing of the key of the root.
     fn root_place(
         &self,
         root: &HoldingRoot,
         others: &[(HoldingName, HoldingRoot)],
+        workspaces: &[WorkspaceKey],
     ) -> impl Future<Output = RootPlace> + Send;
 
     /// The census walk: the `top` largest directories under `scan`, to the depth

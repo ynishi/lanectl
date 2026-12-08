@@ -100,8 +100,9 @@ use crate::app::ports::{
 use crate::app::settings::Settings;
 use crate::domain::census::{CensusRoot, DirPath, Snapshot};
 use crate::domain::cleanup::{
-    ArtifactCandidate, ArtifactDir, ArtifactRule, Boundaries, BoundaryAnswer, Keep, KeepRelation,
-    OutputSeen, PlaceDir, PlaceRecipe, Places, ToolProgram, VolumeAnswer,
+    ArtifactCandidate, ArtifactDir, ArtifactRule, Boundaries, BoundaryAnswer, EntryRefusal,
+    ItemOutcome, Keep, KeepRelation, ListRequest, ListedName, OutputSeen, PlaceDir, PlaceRecipe,
+    Places, RemovalItem, ToolProgram, VolumeAnswer,
 };
 use crate::domain::health::{Bytes, Reading, VolumeName};
 use crate::domain::holding::{
@@ -179,9 +180,10 @@ impl DiskLedgerProbe for MachineProbe {
         &self,
         root: &HoldingRoot,
         others: &[(HoldingName, HoldingRoot)],
+        workspaces: &[WorkspaceKey],
     ) -> RootPlace {
         self.ledger
-            .root_place_with(root, others, &self.guarded)
+            .root_place_with(root, others, workspaces, &self.guarded)
             .await
     }
 
@@ -275,6 +277,14 @@ impl Cleaner for MachineCleaner {
 
     async fn remove_whole(&self, removal: WholeRemoval) -> Result<(), CleanerError> {
         self.files.remove_whole(removal).await
+    }
+
+    async fn list_contents(&self, request: &ListRequest) -> Result<Vec<ListedName>, EntryRefusal> {
+        self.files.list_contents(request).await
+    }
+
+    async fn remove_item(&self, item: RemovalItem) -> ItemOutcome {
+        self.files.remove_item(item).await
     }
 }
 

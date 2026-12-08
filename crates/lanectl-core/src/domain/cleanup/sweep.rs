@@ -1,6 +1,7 @@
 //! A sweep: a program the user named for what belongs to no workspace, such as
-//! a cache that every build system of the machine shares, and whether it runs
-//! now (rules R-U7 to R-U12 of the cleanup, decision DEC-12).
+//! a cache that every build system of the machine shares, or what lanectl
+//! itself removes in such a directory, and whether it runs now (rules R-U7 to
+//! R-U12 of the cleanup, decision DEC-12; requirement REQ-37, decision DEC-35).
 //!
 //! A workspace is cleaned under the hold of that workspace. A sweep has no
 //! workspace to hold and what it removes can be in use by a build anywhere, so
@@ -8,15 +9,20 @@
 //! builds on the machine and every known workspace could be held for it.
 //!
 //! ```text
-//!   settings [[cleanup.sweeps]] ──> ParsedSweep::parse ──> Plain(Sweep { name, program, args, frees, blocked_by })
-//!                                                     └──> PerVolume(VolumeSweep)   `{volume}` in an argument:
-//!                                                            VolumeSweep::for_volume(volume) ──> Sweep, one per volume a
-//!                                                            container store of the ledger names
+//!   settings [[cleanup.sweeps]] ──> ParsedSweep::parse(name, SweepAction, frees, blocked_by)
+//!        SweepAction::Program { program, args }   a program that is started, and removes what it chooses
+//!        SweepAction::Remove(RemovalSpec)         lanectl removes: `remove = [..]` (Entries, relative to `frees`)
+//!                                                 or `empty = true` (Contents: all that is in `frees`)
+//!        ──> Plain(Sweep { name, action, frees, blocked_by })
+//!        └─> PerVolume(VolumeSweep)   `{volume}` in an argument of a Program:
+//!               VolumeSweep::for_volume(volume) ──> Sweep, one per volume a
+//!               container store of the ledger names
 //!
 //!   Sweep::decide(&SweepFacts) ──> SweepStep
 //!        Skip(SweepSkip)      it does not run, and this is why (the first reason below that holds)
 //!        Ask(SweepAsk)        the facts so far do not decide it: this is what is needed next
-//!        Run                  it runs
+//!        Run(SweepLaunch)     it runs: Program(CommandLine) is started, Remove(RemovalPlan) is carried out
+//!                             under a stored hold (the `sweep_removal` module)
 //!
 //!   the reasons, in order, and what is asked when none of the earlier ones holds:
 //!        mode off                                         Skip(ModeOff)
@@ -24,6 +30,11 @@
 //!        scope over a volume:   volume not asked yet      Ask(Volume(the volume of the disk alert))
 //!                               `frees` on another volume Skip(OtherVolume)
 //!                               `frees` volume not known  Skip(VolumeUnknown)
+//!        a sweep that removes only:
+//!                               place not asked yet       Ask(Place)
+//!                               PlaceProblem::of(place)   Skip(Unplaced(why))   (not there, not a plain directory,
+//!                                                          overlapping a holding's root, a workspace lanectl knows or a
+//!                                                          guarded directory, not known)
 //!        the process lanectl runs as could not be read    Skip(OwnProcessUnreadable)  (it holds nothing)
 //!        every known workspace: not held yet              Ask(Hold(the process lanectl runs as))
 //!                               refused                   Skip(InUse(why))
@@ -31,20 +42,22 @@
 //!                               not looked at yet         Ask(Builds)
 //!                               some run                  Skip(BuildsRunning(n))
 //!                               not known                 Skip(BuildsUnknown(why it is not known))
-//!                               none                      Run
+//!                               none                      Run(launch)
 //!
 //!   the use case:  loop { match decide(facts) { Ask(a) => ask it, put the answer in the facts;
 //!                                               Skip | Run => stop } }
-//!   a sweep that ran or did not ──> SweepRun { name, program, args, result: SweepResult }
+//!   a sweep that ran or did not ──> SweepRun { name, action, result: SweepResult }
+//!        SweepResult::{ Skipped(why) | WouldRun | Ran(ToolEnd) | Removed(RemovalEnd) }
 //! ```
 //!
 //! # Invariants
 //!
 //! - [`Sweep::decide`] is the one place that decides whether a sweep runs, and
 //!   in what order the reasons are looked at: the mode, whether the walk of the
-//!   roots was complete, the volume, the hold, the builds. A caller matches on
-//!   the [`SweepStep`] it gives and never on a reason: it does not compare the
-//!   mode, the volume, the hold or the builds itself.
+//!   roots was complete, the volume, the place (a sweep that removes), the hold,
+//!   the builds. A caller matches on the [`SweepStep`] it gives and never on a
+//!   reason: it does not compare the mode, the volume, the place, the hold or
+//!   the builds itself.
 //! - What is asked is what the reasons that came before did not already
 //!   decide. A sweep that the mode, an unreadable root or the volume rules out
 //!   never has its workspaces held and never has the process table looked at,
@@ -65,22 +78,41 @@
 //!   says which volume the sweep frees space on, and where the program starts.
 //! - Not knowing is not a go: a volume, a process or a hold that is not known
 //!   is a reason not to run.
-//! - A sweep's arguments hold no marker of a tool's scope (`{workspace}`,
-//!   `{place}`): a sweep is given no workspace, and the settings refuse one
-//!   ([`InvalidSweep::Marker`]). Its program is an absolute path, which the
-//!   entry checks before it makes a [`ToolProgram`], as for a tool.
-//! - [`ParsedSweep::parse`] is the one place a marker in a sweep's arguments is
-//!   judged, and a [`Sweep`] has no other constructor than it and
-//!   [`VolumeSweep::for_volume`]. A sweep with `{volume}` in an argument is a
-//!   [`VolumeSweep`], which has no command and no [`Sweep::decide`]: what runs
-//!   is the [`Sweep`] it makes for one volume, so a sweep that holds a marker
-//!   is never started as written. Which holding may name which of the two is the
-//!   ledger's ([`Ledger::new`](crate::domain::holding::Ledger::new)).
-//! - A sweep is started as the program of a tool is, with the environment of
-//!   the process that runs it, in its own process group, in the directory
-//!   `frees`; what it removes is its own promise, which lanectl does not check.
-//!   Whether it stops build daemons is up to whoever wrote it; a daemon does not
-//!   stop it from running ([`builds_anywhere`](crate::domain::guard::builds_anywhere)).
+//! - A sweep's arguments and entries hold no marker of a tool's scope
+//!   (`{workspace}`, `{place}`): a sweep is given no workspace, and the settings
+//!   refuse one ([`InvalidSweep::Marker`]); `{volume}` is for the arguments of a
+//!   program only. Its program is an absolute path, which the entry checks
+//!   before it makes a [`ToolProgram`], as for a tool.
+//! - [`ParsedSweep::parse`] is the one place a marker in a sweep's arguments or
+//!   entries is judged (with one table of markers), and a [`Sweep`] has no other
+//!   constructor than it and [`VolumeSweep::for_volume`]. A sweep with `{volume}`
+//!   in an argument is a [`VolumeSweep`], which has no command and no
+//!   [`Sweep::decide`]: what runs is the [`Sweep`] it makes for one volume, so a
+//!   sweep that holds a marker is never started as written. Which holding may
+//!   name which of the two is the ledger's
+//!   ([`Ledger::new`](crate::domain::holding::Ledger::new)).
+//! - What an entry may look like is [`SweepEntry::parse`] alone; whether the set
+//!   of entries may stand (not none, none twice, none inside another) is
+//!   [`RemovalSpec::entries`] alone; whether the entries are program, entries or
+//!   `empty` is the settings'.
+//! - A sweep that is a program is started as the program of a tool is, with the
+//!   environment of the process that runs it, in its own process group, in the
+//!   directory `frees`; what it removes is its own promise, which lanectl does
+//!   not check. Whether it stops build daemons is up to whoever wrote it; a
+//!   daemon does not stop it from running
+//!   ([`builds_anywhere`](crate::domain::guard::builds_anywhere)).
+//! - A sweep that removes is carried out by lanectl: only under a hold that was
+//!   written to the store ([`RemovalPlan::confirm`] takes the
+//!   [`AllHoldReceipt`](crate::domain::queue::AllHoldReceipt) of one), one
+//!   entry at a time, and each entry only through the checks of the adapter that
+//!   removes (no link on the way or at the top, nothing outside `frees` or on
+//!   another volume, no directory so near the top that it would take a home).
+//!   Where `frees` stands is asked before the hold ([`SweepAsk::Place`]) and a
+//!   place with a problem is [`SweepSkip::Unplaced`], by the same question a
+//!   work copy asks ([`PlaceProblem::of`]). Unlike a work copy, `frees` is also
+//!   told apart from the workspaces lanectl knows (it may neither hold one nor
+//!   lie inside one); the answer is the adapter's, an
+//!   [`OverlapWith::Workspace`](crate::domain::holding::OverlapWith::Workspace).
 //! - [`SweepSkip::is_recorded`] is the one place that decides which skips go to
 //!   the record: a skip that every run repeats for as long as the settings
 //!   stay as they are (a mode that is off) is in the report and is not
@@ -91,19 +123,20 @@
 //!
 //! # Errors
 //!
-//! [`InvalidSweep`] names what is wrong with the arguments of a sweep written
-//! in the settings.
+//! [`InvalidSweep`] names what is wrong with the arguments or the entries of a
+//! sweep written in the settings, and [`InvalidSweepEntry`] with one entry.
 
 use core::fmt;
 
 use thiserror::Error;
 
 use super::{
-    CleanMode, CleanScope, Discovery, StopCause, ToolEnd, ToolProgram, ToolScope, VolumeAnswer,
+    CleanMode, CleanScope, Discovery, RemovalEnd, RemovalPlan, StopCause, ToolEnd, ToolProgram,
+    ToolScope, VolumeAnswer,
 };
 use crate::domain::guard::{BuildsAnywhere, Unsures};
 use crate::domain::health::VolumeName;
-use crate::domain::holding::ContainerVolume;
+use crate::domain::holding::{ContainerVolume, PlaceProblem, RootPlace};
 use crate::domain::ids::{InvalidName, RecipeName, SweepName};
 use crate::domain::job::CommandLine;
 use crate::domain::names::named;
@@ -145,24 +178,213 @@ impl fmt::Display for SweepDir {
     }
 }
 
+/// Why a name written to be removed in the settings was refused.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum InvalidSweepEntry {
+    /// The entry is empty.
+    #[error("must not be empty")]
+    Empty,
+    /// The entry starts with a separator: it is relative to the directory the
+    /// sweep frees space on.
+    #[error("must be relative to the directory the sweep frees space on, not absolute")]
+    Absolute,
+    /// A part of the entry is not a plain name: it is empty, `.`, `..`, or holds
+    /// a NUL.
+    #[error("{part:?} is not a plain name (no empty part, `.`, `..` or NUL)")]
+    NotPlain {
+        /// The part.
+        part: String,
+    },
+}
+
+/// One thing a sweep removes: a path relative to the directory the sweep frees
+/// space on, of plain names only. [`SweepEntry::parse`] is the one place the
+/// form of such a path is judged, for an entry written in the settings and for
+/// a name that a listing found ([`SweepRemoval::listed`](super::SweepRemoval::listed)).
+/// What the path leads to is the adapter's.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SweepEntry(String);
+
+impl SweepEntry {
+    /// An entry from text: not empty, not starting with `/`, every part a plain
+    /// name (no empty part, `.` or `..`), and no NUL. A marker is not looked
+    /// for: that is [`ParsedSweep::parse`]'s.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidSweepEntry`], naming what is wrong.
+    pub fn parse(raw: &str) -> Result<Self, InvalidSweepEntry> {
+        if raw.is_empty() {
+            return Err(InvalidSweepEntry::Empty);
+        }
+        if raw.starts_with('/') {
+            return Err(InvalidSweepEntry::Absolute);
+        }
+        for part in raw.split('/') {
+            if part.is_empty() || part == "." || part == ".." || part.contains('\0') {
+                return Err(InvalidSweepEntry::NotPlain {
+                    part: part.to_owned(),
+                });
+            }
+        }
+        Ok(Self(raw.to_owned()))
+    }
+
+    /// The path as text.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The parts of the path, in order.
+    pub fn parts(&self) -> impl Iterator<Item = &str> {
+        self.0.split('/')
+    }
+}
+
+impl fmt::Display for SweepEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// The entries of a sweep that removes named things: not none, none twice, and
+/// none inside another. Only [`RemovalSpec::entries`] makes one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entries(Vec<SweepEntry>);
+
+impl Entries {
+    /// The entries, in the order written.
+    pub fn as_slice(&self) -> &[SweepEntry] {
+        &self.0
+    }
+
+    /// The entries, given up, in the order written.
+    pub(super) fn into_vec(self) -> Vec<SweepEntry> {
+        self.0
+    }
+}
+
+/// What a sweep that removes removes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemovalSpec {
+    /// These entries, relative to the directory the sweep frees space on.
+    Entries(Entries),
+    /// Everything in that directory (`empty = true`), but not the directory
+    /// itself.
+    Contents,
+}
+
+impl RemovalSpec {
+    /// The spec of named entries, the one place their set is judged: there is
+    /// at least one, none is written twice, and none lies inside another
+    /// (`a` and `a/b`).
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidSweep::NoEntries`], [`InvalidSweep::Duplicate`] or
+    /// [`InvalidSweep::Nested`].
+    pub fn entries(entries: Vec<SweepEntry>) -> Result<Self, InvalidSweep> {
+        if entries.is_empty() {
+            return Err(InvalidSweep::NoEntries);
+        }
+        for (at, entry) in entries.iter().enumerate() {
+            for other in entries.iter().skip(at + 1) {
+                if other == entry {
+                    return Err(InvalidSweep::Duplicate {
+                        entry: entry.to_string(),
+                    });
+                }
+                let (outer, inner) = if inside(entry, other) {
+                    (other, entry)
+                } else if inside(other, entry) {
+                    (entry, other)
+                } else {
+                    continue;
+                };
+                return Err(InvalidSweep::Nested {
+                    outer: outer.to_string(),
+                    inner: inner.to_string(),
+                });
+            }
+        }
+        Ok(Self::Entries(Entries(entries)))
+    }
+}
+
+/// Whether `inner` lies below `outer`, by parts.
+fn inside(inner: &SweepEntry, outer: &SweepEntry) -> bool {
+    let mut outer_parts = outer.parts();
+    let mut inner_parts = inner.parts();
+    loop {
+        match (outer_parts.next(), inner_parts.next()) {
+            (None, Some(_)) => return true,
+            (Some(a), Some(b)) if a == b => {}
+            _ => return false,
+        }
+    }
+}
+
+/// What a sweep does: starts a program, or removes itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SweepAction {
+    /// Starts this program with these arguments, in the directory it frees
+    /// space on. What it removes is its own promise.
+    Program {
+        /// The program, an absolute path.
+        program: ToolProgram,
+        /// Its arguments, as written.
+        args: Vec<String>,
+    },
+    /// Removes what the spec says, in the directory it frees space on, itself.
+    Remove(RemovalSpec),
+}
+
 /// Why a sweep written in the settings was refused.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum InvalidSweep {
-    /// The arguments hold the marker of a tool's scope.
-    #[error(
-        "the arguments must not hold {marker}: a sweep is given no directory, only the arguments written"
-    )]
+    /// The arguments or the entries hold a marker: of a tool's scope, or of a
+    /// volume where it has no place.
+    #[error("must not hold {marker}: a sweep is given no directory, only what is written")]
     Marker {
         /// The marker that was found.
         marker: &'static str,
+    },
+    /// A sweep that removes names no entry.
+    #[error("must name at least one entry (use `empty = true` to empty the directory)")]
+    NoEntries,
+    /// An entry is written twice.
+    #[error("{entry}: is written twice")]
+    Duplicate {
+        /// The entry.
+        entry: String,
+    },
+    /// An entry lies inside another, so one removal would take the other.
+    #[error("{inner}: is inside {outer}, which is removed too")]
+    Nested {
+        /// The entry that holds the other.
+        outer: String,
+        /// The entry that lies inside.
+        inner: String,
     },
 }
 
 /// The marker of a volume in the arguments of a sweep.
 const VOLUME_MARKER: &str = "{volume}";
 
-/// What a sweep written in the settings is, once its arguments are read. This
-/// is the one place a marker in a sweep's arguments is judged.
+/// The marker in `text`, if there is one: the one table of the markers, those
+/// of a tool's scope ([`ToolScope::ALL`]) first and then `{volume}`. The
+/// arguments of a program and the entries of a removal are both looked at with
+/// it.
+fn marker_in(text: &str) -> Option<&'static str> {
+    ToolScope::ALL
+        .into_iter()
+        .map(ToolScope::marker)
+        .chain(std::iter::once(VOLUME_MARKER))
+        .find(|marker| text.contains(marker))
+}
+
+/// What a sweep written in the settings is, once its action is read. This is
+/// the one place a marker in a sweep's arguments or entries is judged.
 ///
 /// A [`Sweep`] has no public constructor: it comes from [`ParsedSweep::parse`]
 /// or from [`VolumeSweep::for_volume`], so a sweep whose arguments hold
@@ -206,39 +428,66 @@ pub enum ParsedSweep {
 }
 
 impl ParsedSweep {
-    /// Reads the arguments of a sweep. `blocked_by` are the recipes whose
-    /// heavy processes stop it from running; none named means every recipe.
+    /// Reads the action of a sweep. `blocked_by` are the recipes whose heavy
+    /// processes stop it from running; none named means every recipe.
+    ///
+    /// A program's arguments and the entries of a removal are looked at with
+    /// the one table of markers ([`marker_in`]): the markers of a tool's scope
+    /// are refused in both; `{volume}` makes a program a [`VolumeSweep`] and is
+    /// refused in an entry, which is no argument to be filled in for a volume.
     ///
     /// # Errors
     ///
     /// [`InvalidSweep::Marker`] when an argument holds `{workspace}` or
-    /// `{place}`, the markers of a tool's scope.
+    /// `{place}`, or an entry holds a marker.
     pub fn parse(
         name: SweepName,
-        program: ToolProgram,
-        args: Vec<String>,
+        action: SweepAction,
         frees: SweepDir,
         blocked_by: Vec<RecipeName>,
     ) -> Result<Self, InvalidSweep> {
-        for scope in ToolScope::ALL {
-            if args.iter().any(|arg| arg.contains(scope.marker())) {
-                return Err(InvalidSweep::Marker {
-                    marker: scope.marker(),
-                });
+        match action {
+            SweepAction::Program { program, args } => {
+                let markers: Vec<&'static str> =
+                    args.iter().filter_map(|arg| marker_in(arg)).collect();
+                if let Some(marker) = markers.iter().find(|marker| **marker != VOLUME_MARKER) {
+                    return Err(InvalidSweep::Marker { marker });
+                }
+                if !markers.is_empty() {
+                    return Ok(Self::PerVolume(VolumeSweep {
+                        name,
+                        program,
+                        args,
+                        frees,
+                        blocked_by,
+                    }));
+                }
+                Ok(Self::Plain(Sweep::assemble(
+                    name,
+                    SweepAction::Program { program, args },
+                    frees,
+                    blocked_by,
+                )))
+            }
+            SweepAction::Remove(spec) => {
+                let marker = match &spec {
+                    RemovalSpec::Entries(entries) => entries
+                        .as_slice()
+                        .iter()
+                        .find_map(|entry| marker_in(entry.as_str())),
+                    RemovalSpec::Contents => None,
+                };
+                if let Some(marker) = marker {
+                    return Err(InvalidSweep::Marker { marker });
+                }
+                Ok(Self::Plain(Sweep::assemble(
+                    name,
+                    SweepAction::Remove(spec),
+                    frees,
+                    blocked_by,
+                )))
             }
         }
-        if args.iter().any(|arg| arg.contains(VOLUME_MARKER)) {
-            return Ok(Self::PerVolume(VolumeSweep {
-                name,
-                program,
-                args,
-                frees,
-                blocked_by,
-            }));
-        }
-        Ok(Self::Plain(Sweep::assemble(
-            name, program, args, frees, blocked_by,
-        )))
     }
 
     /// The name, unique among the sweeps.
@@ -249,19 +498,15 @@ impl ParsedSweep {
         }
     }
 
-    /// The program.
-    pub fn program(&self) -> &ToolProgram {
+    /// What it does, as written: for a sweep with `{volume}` in its arguments,
+    /// with the marker in them.
+    pub fn action(&self) -> SweepAction {
         match self {
-            Self::Plain(sweep) => sweep.program(),
-            Self::PerVolume(sweep) => sweep.program(),
-        }
-    }
-
-    /// The arguments, as written.
-    pub fn args(&self) -> &[String] {
-        match self {
-            Self::Plain(sweep) => sweep.args(),
-            Self::PerVolume(sweep) => sweep.args(),
+            Self::Plain(sweep) => sweep.action().clone(),
+            Self::PerVolume(sweep) => SweepAction::Program {
+                program: sweep.program().clone(),
+                args: sweep.args().to_vec(),
+            },
         }
     }
 
@@ -330,20 +575,22 @@ impl VolumeSweep {
             .collect();
         Sweep::assemble(
             self.name.clone(),
-            self.program.clone(),
-            args,
+            SweepAction::Program {
+                program: self.program.clone(),
+                args,
+            },
             self.frees.clone(),
             self.blocked_by.clone(),
         )
     }
 }
 
-/// A program the user named for what belongs to no workspace.
+/// What the user named for what belongs to no workspace: a program to start,
+/// or what to remove in a directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sweep {
     name: SweepName,
-    program: ToolProgram,
-    args: Vec<String>,
+    action: SweepAction,
     frees: SweepDir,
     blocked_by: Vec<RecipeName>,
 }
@@ -354,15 +601,13 @@ impl Sweep {
     /// one.
     fn assemble(
         name: SweepName,
-        program: ToolProgram,
-        args: Vec<String>,
+        action: SweepAction,
         frees: SweepDir,
         blocked_by: Vec<RecipeName>,
     ) -> Self {
         Self {
             name,
-            program,
-            args,
+            action,
             frees,
             blocked_by,
         }
@@ -373,14 +618,9 @@ impl Sweep {
         &self.name
     }
 
-    /// The program.
-    pub fn program(&self) -> &ToolProgram {
-        &self.program
-    }
-
-    /// The arguments, as written.
-    pub fn args(&self) -> &[String] {
-        &self.args
+    /// What it does.
+    pub fn action(&self) -> &SweepAction {
+        &self.action
     }
 
     /// The directory the sweep frees space on, and starts in.
@@ -393,9 +633,17 @@ impl Sweep {
         &self.blocked_by
     }
 
-    /// The program with its arguments, as a command to start.
-    pub fn command(&self) -> CommandLine {
-        CommandLine::new(self.program.as_str().to_owned(), self.args.clone())
+    /// What `decide` says runs: the program with its arguments, as a command
+    /// to start, or the plan of what is removed.
+    fn launch(&self) -> SweepLaunch {
+        match &self.action {
+            SweepAction::Program { program, args } => {
+                SweepLaunch::Program(CommandLine::new(program.as_str().to_owned(), args.clone()))
+            }
+            SweepAction::Remove(spec) => {
+                SweepLaunch::Remove(RemovalPlan::new(self.frees.clone(), spec.clone()))
+            }
+        }
     }
 
     /// Whether the sweep runs, from what is known so far (rule R-U10 and, for
@@ -422,6 +670,18 @@ impl Sweep {
                 }
             }
         }
+        // A sweep that removes itself is asked where `frees` stands, as a work
+        // copy is; a program is its own promise and is not asked.
+        if let SweepAction::Remove(_) = &self.action {
+            match &facts.place {
+                Fact::NotYet => return SweepStep::Ask(SweepAsk::Place),
+                Fact::Known(place) => {
+                    if let Err(problem) = PlaceProblem::of(place.clone()) {
+                        return SweepStep::Skip(SweepSkip::Unplaced(problem));
+                    }
+                }
+            }
+        }
         match &facts.hold {
             Fact::NotYet => {
                 return match facts.holder {
@@ -442,7 +702,7 @@ impl Sweep {
             Fact::Known(BuildsAnywhere::Unknown(unsures)) => {
                 SweepStep::Skip(SweepSkip::BuildsUnknown(unsures.clone()))
             }
-            Fact::Known(BuildsAnywhere::None) => SweepStep::Run,
+            Fact::Known(BuildsAnywhere::None) => SweepStep::Run(self.launch()),
         }
     }
 }
@@ -482,6 +742,8 @@ pub struct SweepFacts<'a> {
     /// Whether `frees` is on the volume of the scope. Not read for a scope that
     /// has no volume.
     pub volume: Fact<VolumeAnswer>,
+    /// Where `frees` stands, which only a sweep that removes asks.
+    pub place: Fact<RootPlace>,
     /// What came of holding every known workspace.
     pub hold: Fact<AllHold>,
     /// Whether a build runs anywhere, looked at after the hold.
@@ -502,6 +764,7 @@ impl<'a> SweepFacts<'a> {
             discovery,
             holder,
             volume: Fact::NotYet,
+            place: Fact::NotYet,
             hold: Fact::NotYet,
             builds: Fact::NotYet,
         }
@@ -533,6 +796,9 @@ pub enum SweepAsk {
     /// Whether the directory the sweep frees space on is on this volume (the
     /// one of the disk alert).
     Volume(VolumeName),
+    /// Where the directory the sweep frees space on stands: a sweep that
+    /// removes asks it.
+    Place,
     /// To hold every known workspace, for this process.
     Hold(ProcessIdentity),
     /// To look at the process table, now that the workspaces are held, for
@@ -540,11 +806,20 @@ pub enum SweepAsk {
     Builds,
 }
 
+/// What a sweep that runs does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SweepLaunch {
+    /// Start this program, in the directory the sweep frees space on.
+    Program(CommandLine),
+    /// Remove what the plan says, itself, under the hold.
+    Remove(RemovalPlan),
+}
+
 /// What [`Sweep::decide`] says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SweepStep {
-    /// The sweep runs.
-    Run,
+    /// The sweep runs, this way.
+    Run(SweepLaunch),
     /// It does not, for this reason.
     Skip(SweepSkip),
     /// It is not decided yet: this is needed next.
@@ -565,6 +840,10 @@ pub enum SweepSkip {
     /// A disk alert on a volume asked, and which volume the sweep frees space
     /// on could not be told.
     VolumeUnknown,
+    /// A sweep that removes: the directory it frees space on is not a plain
+    /// directory apart from every holding's root, every workspace lanectl
+    /// knows and every guarded directory.
+    Unplaced(PlaceProblem),
     /// The process lanectl runs as could not be read, so nothing could be held.
     OwnProcessUnreadable,
     /// Not every known workspace could be held: something in the queue uses
@@ -593,6 +872,8 @@ named! {
         OtherVolume => "other_volume",
         /// [`SweepSkip::VolumeUnknown`].
         VolumeUnknown => "volume_unknown",
+        /// [`SweepSkip::Unplaced`].
+        Unplaced => "unplaced",
         /// [`SweepSkip::OwnProcessUnreadable`].
         OwnProcessUnreadable => "own_process_unreadable",
         /// [`SweepSkip::InUse`].
@@ -614,6 +895,7 @@ impl SweepSkip {
             Self::DiscoveryIncomplete => SweepSkipKind::DiscoveryIncomplete,
             Self::OtherVolume => SweepSkipKind::OtherVolume,
             Self::VolumeUnknown => SweepSkipKind::VolumeUnknown,
+            Self::Unplaced(_) => SweepSkipKind::Unplaced,
             Self::OwnProcessUnreadable => SweepSkipKind::OwnProcessUnreadable,
             Self::InUse(_) => SweepSkipKind::InUse,
             Self::BuildsRunning(_) => SweepSkipKind::BuildsRunning,
@@ -637,6 +919,7 @@ impl SweepSkip {
             Self::DiscoveryIncomplete
             | Self::OtherVolume
             | Self::VolumeUnknown
+            | Self::Unplaced(_)
             | Self::OwnProcessUnreadable
             | Self::InUse(_)
             | Self::BuildsRunning(_)
@@ -653,8 +936,10 @@ pub enum SweepResult {
     Skipped(SweepSkip),
     /// It would run, and was not started: a dry run.
     WouldRun,
-    /// It was started, and ended this way.
+    /// Its program was started, and ended this way.
     Ran(ToolEnd),
+    /// It removed what it names itself, and ended this way.
+    Removed(RemovalEnd),
 }
 
 /// One sweep, for the report: what it is and what came of it.
@@ -662,10 +947,8 @@ pub enum SweepResult {
 pub struct SweepRun {
     /// The sweep's name.
     pub name: SweepName,
-    /// The program.
-    pub program: ToolProgram,
-    /// Its arguments.
-    pub args: Vec<String>,
+    /// What it does: the program with its arguments, or what it removes.
+    pub action: SweepAction,
     /// What came of it.
     pub result: SweepResult,
 }
@@ -675,8 +958,7 @@ impl SweepRun {
     pub fn of(sweep: &Sweep, result: SweepResult) -> Self {
         Self {
             name: sweep.name().clone(),
-            program: sweep.program().clone(),
-            args: sweep.args().to_vec(),
+            action: sweep.action().clone(),
             result,
         }
     }
@@ -685,27 +967,79 @@ impl SweepRun {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::cleanup::LeftTally;
     use crate::domain::cleanup::ScanDir;
     use crate::domain::guard::Unsure;
     use crate::domain::health::{Conditioned, DiskReaction, Reaction, ReactionOrder};
-    use crate::domain::ids::WorkspaceKey;
+    use crate::domain::holding::OverlapWith;
+    use crate::domain::ids::{HoldingName, WorkspaceKey};
     use crate::domain::queue::Queue;
     use crate::domain::testkit::{at, name, pid, queue_of, recipe_name};
 
+    fn program_action(args: &[&str]) -> SweepAction {
+        SweepAction::Program {
+            program: ToolProgram::new("/opt/tools/bin/free-caches").unwrap(),
+            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+        }
+    }
+
     fn parse(args: &[&str], blocked_by: &[&str]) -> Result<ParsedSweep, InvalidSweep> {
+        parse_action(program_action(args), blocked_by)
+    }
+
+    fn parse_action(action: SweepAction, blocked_by: &[&str]) -> Result<ParsedSweep, InvalidSweep> {
         ParsedSweep::parse(
             SweepName::new("caches").unwrap(),
-            ToolProgram::new("/opt/tools/bin/free-caches").unwrap(),
-            args.iter().map(|arg| (*arg).to_owned()).collect(),
+            action,
             SweepDir::new("/work").unwrap(),
             blocked_by.iter().map(|raw| recipe_name(raw)).collect(),
         )
+    }
+
+    fn entry(raw: &str) -> SweepEntry {
+        SweepEntry::parse(raw).unwrap()
+    }
+
+    fn entries(raws: &[&str]) -> Result<RemovalSpec, InvalidSweep> {
+        RemovalSpec::entries(raws.iter().map(|raw| entry(raw)).collect())
     }
 
     fn sweep(blocked_by: &[&str]) -> Sweep {
         match parse(&["--all"], blocked_by).unwrap() {
             ParsedSweep::Plain(sweep) => sweep,
             other => panic!("a sweep without a marker is not plain: {other:?}"),
+        }
+    }
+
+    /// A sweep that removes these entries, in `/work`.
+    fn remover(raws: &[&str]) -> Sweep {
+        let action = SweepAction::Remove(entries(raws).unwrap());
+        match parse_action(action, &[]).unwrap() {
+            ParsedSweep::Plain(sweep) => sweep,
+            other => panic!("a sweep that removes is not plain: {other:?}"),
+        }
+    }
+
+    /// A sweep that empties `/work`.
+    fn emptier() -> Sweep {
+        match parse_action(SweepAction::Remove(RemovalSpec::Contents), &[]).unwrap() {
+            ParsedSweep::Plain(sweep) => sweep,
+            other => panic!("a sweep that empties is not plain: {other:?}"),
+        }
+    }
+
+    /// What `decide` says runs a program sweep.
+    fn runs(args: &[&str]) -> SweepStep {
+        SweepStep::Run(SweepLaunch::Program(CommandLine::new(
+            "/opt/tools/bin/free-caches".to_owned(),
+            args.iter().map(|arg| (*arg).to_owned()).collect(),
+        )))
+    }
+
+    fn launch(sweep: &Sweep, facts: &SweepFacts<'_>) -> SweepLaunch {
+        match sweep.decide(facts) {
+            SweepStep::Run(launch) => launch,
+            other => panic!("it does not run: {other:?}"),
         }
     }
 
@@ -763,7 +1097,7 @@ mod tests {
     fn arguments_without_a_marker_are_a_plain_sweep() {
         assert!(matches!(
             parse(&["--all"], &[]),
-            Ok(ParsedSweep::Plain(sweep)) if sweep.args() == ["--all"]
+            Ok(ParsedSweep::Plain(sweep)) if *sweep.action() == program_action(&["--all"])
         ));
     }
 
@@ -773,16 +1107,18 @@ mod tests {
         let ParsedSweep::PerVolume(per_volume) = parsed.clone() else {
             panic!("a {{volume}} sweep is not per volume: {parsed:?}");
         };
-        assert_eq!(parsed.args(), ["volume", "rm", "{volume}"]);
+        assert_eq!(
+            parsed.action(),
+            program_action(&["volume", "rm", "{volume}"])
+        );
         assert_eq!(parsed.name(), per_volume.name());
         let volume = ContainerVolume::new("lanectl-verify-target").unwrap();
         let sweep = per_volume.for_volume(&volume);
         assert_eq!(sweep.name().as_str(), "caches");
         assert_eq!(
-            sweep.command().args(),
-            ["volume", "rm", "lanectl-verify-target"]
+            *sweep.action(),
+            program_action(&["volume", "rm", "lanectl-verify-target"])
         );
-        assert!(sweep.args().iter().all(|arg| !arg.contains("{volume}")));
         assert_eq!(sweep.blocked_by(), [recipe_name("gradle")]);
         assert_eq!(sweep.frees().as_str(), "/work");
     }
@@ -794,7 +1130,15 @@ mod tests {
             panic!("not per volume");
         };
         let sweep = per_volume.for_volume(&ContainerVolume::new("a.b_c").unwrap());
-        assert_eq!(sweep.args(), ["--filter=name=a.b_c"]);
+        assert_eq!(*sweep.action(), program_action(&["--filter=name=a.b_c"]));
+    }
+
+    #[test]
+    fn a_marker_of_a_tool_wins_over_a_volume_marker_in_the_arguments() {
+        assert_eq!(
+            parse(&["{volume}", "x{place}"], &[]),
+            Err(InvalidSweep::Marker { marker: "{place}" })
+        );
     }
 
     #[test]
@@ -803,9 +1147,123 @@ mod tests {
         assert_eq!(sweep.name().as_str(), "caches");
         assert_eq!(sweep.frees().as_str(), "/work");
         assert_eq!(sweep.blocked_by(), [recipe_name("gradle")]);
-        let command = sweep.command();
-        assert_eq!(command.program(), "/opt/tools/bin/free-caches");
-        assert_eq!(command.args(), ["--all"]);
+        let (scope, discovery) = (CleanScope::All, Discovery::default());
+        let mut facts = start(CleanMode::On, &scope, &discovery);
+        facts.hold = Fact::Known(all_held());
+        facts.builds = Fact::Known(BuildsAnywhere::None);
+        assert_eq!(
+            launch(&sweep, &facts),
+            SweepLaunch::Program(CommandLine::new(
+                "/opt/tools/bin/free-caches".to_owned(),
+                vec!["--all".to_owned()]
+            ))
+        );
+    }
+
+    // ── what is written to be removed ────────────────────────────────────────
+
+    #[test]
+    fn an_entry_is_a_relative_path_of_plain_names() {
+        for good in [
+            "a",
+            "8.12/transforms",
+            "build-cache-1",
+            "a/b/c",
+            ".hidden",
+            "a b",
+        ] {
+            assert_eq!(SweepEntry::parse(good).unwrap().as_str(), good, "{good}");
+        }
+        assert_eq!(SweepEntry::parse(""), Err(InvalidSweepEntry::Empty));
+        assert_eq!(SweepEntry::parse("/etc"), Err(InvalidSweepEntry::Absolute));
+        let bad_part = |raw: &str, part: &str| {
+            assert_eq!(
+                SweepEntry::parse(raw),
+                Err(InvalidSweepEntry::NotPlain {
+                    part: part.to_owned()
+                }),
+                "{raw:?}"
+            );
+        };
+        bad_part("..", "..");
+        bad_part("a/../b", "..");
+        bad_part(".", ".");
+        bad_part("a/./b", ".");
+        bad_part("a//b", "");
+        bad_part("a/", "");
+        bad_part("a\0b", "a\0b");
+        assert_eq!(SweepEntry::parse("a/b").unwrap().parts().count(), 2);
+        assert_eq!(SweepEntry::parse("a/b").unwrap().to_string(), "a/b");
+    }
+
+    #[test]
+    fn a_set_of_entries_is_not_empty_has_none_twice_and_none_inside_another() {
+        assert_eq!(entries(&[]), Err(InvalidSweep::NoEntries));
+        assert_eq!(
+            entries(&["a", "b", "a"]),
+            Err(InvalidSweep::Duplicate {
+                entry: "a".to_owned()
+            })
+        );
+        for (first, second) in [("a", "a/b"), ("a/b", "a")] {
+            assert_eq!(
+                entries(&[first, "z", second]),
+                Err(InvalidSweep::Nested {
+                    outer: "a".to_owned(),
+                    inner: "a/b".to_owned()
+                }),
+                "{first} {second}"
+            );
+        }
+        assert!(
+            entries(&["a/b", "a/c", "ab"]).is_ok(),
+            "siblings, and a longer name"
+        );
+        let Ok(RemovalSpec::Entries(kept)) = entries(&["b", "a"]) else {
+            panic!("not entries");
+        };
+        assert_eq!(
+            kept.as_slice()
+                .iter()
+                .map(SweepEntry::as_str)
+                .collect::<Vec<_>>(),
+            ["b", "a"],
+            "in the order written"
+        );
+    }
+
+    #[test]
+    fn a_marker_in_an_entry_is_refused_by_the_one_table_of_markers() {
+        for marker in ["{workspace}", "{place}", "{volume}"] {
+            let action = SweepAction::Remove(entries(&["a", &format!("b/{marker}")]).unwrap());
+            assert_eq!(
+                parse_action(action, &[]),
+                Err(InvalidSweep::Marker { marker }),
+                "{marker}"
+            );
+        }
+        let plain = SweepAction::Remove(entries(&["a/b"]).unwrap());
+        assert!(matches!(
+            parse_action(plain, &[]),
+            Ok(ParsedSweep::Plain(_))
+        ));
+        assert!(matches!(
+            parse_action(SweepAction::Remove(RemovalSpec::Contents), &[]),
+            Ok(ParsedSweep::Plain(_))
+        ));
+    }
+
+    #[test]
+    fn the_action_of_a_parsed_sweep_is_what_was_written() {
+        let removes = SweepAction::Remove(entries(&["a"]).unwrap());
+        assert_eq!(
+            parse_action(removes.clone(), &[]).unwrap().action(),
+            removes
+        );
+        assert_eq!(
+            parse(&["--all"], &[]).unwrap().action(),
+            program_action(&["--all"])
+        );
     }
 
     #[test]
@@ -911,7 +1369,7 @@ mod tests {
         assert_eq!(facts.holds().len(), 1);
         assert_eq!(sweep(&[]).decide(&facts), SweepStep::Ask(SweepAsk::Builds));
         let cases = [
-            (BuildsAnywhere::None, SweepStep::Run),
+            (BuildsAnywhere::None, runs(&["--all"])),
             (
                 BuildsAnywhere::Running(2),
                 SweepStep::Skip(SweepSkip::BuildsRunning(2)),
@@ -935,7 +1393,7 @@ mod tests {
         let mut facts = start(CleanMode::DryRun, &scope, &discovery);
         facts.hold = Fact::Known(AllHold::AllHeld(Vec::new()));
         facts.builds = Fact::Known(BuildsAnywhere::None);
-        assert_eq!(sweep(&[]).decide(&facts), SweepStep::Run);
+        assert_eq!(sweep(&[]).decide(&facts), runs(&["--all"]));
     }
 
     #[test]
@@ -978,6 +1436,7 @@ mod tests {
                 SweepStep::Ask(ask) => {
                     match &ask {
                         SweepAsk::Volume(_) => facts.volume = Fact::Known(VolumeAnswer::Same),
+                        SweepAsk::Place => facts.place = Fact::Known(RootPlace::Plain),
                         SweepAsk::Hold(_) => facts.hold = Fact::Known(all_held()),
                         SweepAsk::Builds => facts.builds = Fact::Known(BuildsAnywhere::None),
                     }
@@ -986,15 +1445,124 @@ mod tests {
                 done => break done,
             }
         };
-        assert_eq!(step, SweepStep::Run);
+        assert_eq!(step, runs(&["--all"]));
         assert_eq!(
             asked,
             [
                 SweepAsk::Volume(VolumeName::new("/").unwrap()),
                 SweepAsk::Hold(pid(7, 1)),
                 SweepAsk::Builds
+            ],
+            "a program is not asked where it stands"
+        );
+    }
+
+    #[test]
+    fn a_sweep_that_removes_is_asked_where_it_stands_after_the_volume_and_before_the_hold() {
+        let (scope, discovery) = (disk_scope(), Discovery::default());
+        let sweep = remover(&["a"]);
+        let mut facts = start(CleanMode::On, &scope, &discovery);
+        let mut asked = Vec::new();
+        let step = loop {
+            match sweep.decide(&facts) {
+                SweepStep::Ask(ask) => {
+                    match &ask {
+                        SweepAsk::Volume(_) => facts.volume = Fact::Known(VolumeAnswer::Same),
+                        SweepAsk::Place => facts.place = Fact::Known(RootPlace::Plain),
+                        SweepAsk::Hold(_) => facts.hold = Fact::Known(all_held()),
+                        SweepAsk::Builds => facts.builds = Fact::Known(BuildsAnywhere::None),
+                    }
+                    asked.push(ask);
+                }
+                done => break done,
+            }
+        };
+        assert_eq!(
+            asked,
+            [
+                SweepAsk::Volume(VolumeName::new("/").unwrap()),
+                SweepAsk::Place,
+                SweepAsk::Hold(pid(7, 1)),
+                SweepAsk::Builds
             ]
         );
+        assert!(
+            matches!(step, SweepStep::Run(SweepLaunch::Remove(_))),
+            "{step:?}"
+        );
+    }
+
+    #[test]
+    fn a_place_that_is_not_plain_skips_a_sweep_that_removes_before_anything_is_held() {
+        let (scope, discovery) = (CleanScope::All, Discovery::default());
+        let guarded = OverlapWith::Holding(HoldingName::new("copy").unwrap());
+        let cases = [
+            (RootPlace::Missing, PlaceProblem::Missing),
+            (RootPlace::NotPlainDir, PlaceProblem::NotPlainDir),
+            (
+                RootPlace::Overlaps(guarded.clone()),
+                PlaceProblem::Overlaps(guarded),
+            ),
+            (RootPlace::Unknown, PlaceProblem::Unknown),
+        ];
+        for (place, problem) in cases {
+            for sweep in [remover(&["a"]), emptier()] {
+                let mut facts = start(CleanMode::On, &scope, &discovery);
+                facts.place = Fact::Known(place.clone());
+                assert_eq!(
+                    sweep.decide(&facts),
+                    SweepStep::Skip(SweepSkip::Unplaced(problem.clone())),
+                    "{place:?}"
+                );
+                assert!(facts.holds().is_empty());
+            }
+        }
+        // The volume and an incomplete discovery come before the place; a
+        // program sweep does not look at it at all.
+        let mut facts = start(CleanMode::On, &scope, &discovery);
+        facts.place = Fact::Known(RootPlace::Missing);
+        facts.hold = Fact::Known(all_held());
+        facts.builds = Fact::Known(BuildsAnywhere::None);
+        assert_eq!(sweep(&[]).decide(&facts), runs(&["--all"]));
+        let blind = unreadable();
+        facts.discovery = &blind;
+        assert_eq!(
+            remover(&["a"]).decide(&facts),
+            SweepStep::Skip(SweepSkip::DiscoveryIncomplete)
+        );
+        let off = start(CleanMode::Off, &scope, &discovery);
+        assert_eq!(
+            remover(&["a"]).decide(&off),
+            SweepStep::Skip(SweepSkip::ModeOff)
+        );
+    }
+
+    #[test]
+    fn a_sweep_that_removes_runs_as_the_plan_of_what_it_frees_and_what_it_names() {
+        let (scope, discovery) = (CleanScope::All, Discovery::default());
+        let mut facts = start(CleanMode::On, &scope, &discovery);
+        facts.place = Fact::Known(RootPlace::Plain);
+        facts.hold = Fact::Known(all_held());
+        facts.builds = Fact::Known(BuildsAnywhere::None);
+        let SweepLaunch::Remove(plan) = launch(&remover(&["a", "b/c"]), &facts) else {
+            panic!("not a plan to remove");
+        };
+        assert_eq!(plan.frees().as_str(), "/work");
+        let RemovalSpec::Entries(entries) = plan.spec() else {
+            panic!("not entries");
+        };
+        assert_eq!(
+            entries
+                .as_slice()
+                .iter()
+                .map(SweepEntry::as_str)
+                .collect::<Vec<_>>(),
+            ["a", "b/c"]
+        );
+        let SweepLaunch::Remove(plan) = launch(&emptier(), &facts) else {
+            panic!("not a plan to remove");
+        };
+        assert_eq!(*plan.spec(), RemovalSpec::Contents);
     }
 
     #[test]
@@ -1004,6 +1572,7 @@ mod tests {
             (SweepSkip::DiscoveryIncomplete, true),
             (SweepSkip::OtherVolume, true),
             (SweepSkip::VolumeUnknown, true),
+            (SweepSkip::Unplaced(PlaceProblem::Missing), true),
             (SweepSkip::OwnProcessUnreadable, true),
             (SweepSkip::InUse(InUse::Leased), true),
             (SweepSkip::BuildsRunning(1), true),
@@ -1040,8 +1609,17 @@ mod tests {
     fn a_report_of_a_sweep_has_what_it_is_and_what_came_of_it() {
         let run = SweepRun::of(&sweep(&[]), SweepResult::Ran(ToolEnd::Exited(0)));
         assert_eq!(run.name.as_str(), "caches");
-        assert_eq!(run.program.as_str(), "/opt/tools/bin/free-caches");
-        assert_eq!(run.args, ["--all"]);
+        assert_eq!(run.action, program_action(&["--all"]));
         assert_eq!(run.result, SweepResult::Ran(ToolEnd::Exited(0)));
+        let run = SweepRun::of(
+            &remover(&["a"]),
+            SweepResult::Removed(RemovalEnd::Done {
+                removed: 1,
+                absent: 0,
+                left: LeftTally::default(),
+                kept_mounts: 0,
+            }),
+        );
+        assert!(matches!(run.action, SweepAction::Remove(_)));
     }
 }

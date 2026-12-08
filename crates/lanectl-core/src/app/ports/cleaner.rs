@@ -10,6 +10,10 @@
 //!   remove(workspace, place, dir)                 ──> the directory is gone               Result<(), CleanerError>
 //!   remove_whole(removal)                         ──> the root of a work copy is gone     Result<(), CleanerError>
 //!        takes a WholeRemoval, which only RemoveCandidate::confirm makes, under a hold, and consumes it
+//!   list_contents(&request)                       ──> the names in a directory, each with what it is   Result<Vec<ListedName>, EntryRefusal>
+//!        takes a ListRequest, which only SweepRemoval::next makes
+//!   remove_item(item)                             ──> one entry of a sweep is gone, or why not         ItemOutcome
+//!        takes a RemovalItem, which only SweepRemoval::next makes under a stored hold, and consumes it
 //! ```
 //!
 //! # Invariants
@@ -53,9 +57,17 @@
 //!   removes once. What the adapter adds is its own: it removes only a plain
 //!   directory (there, and not a link), and refuses a path of fewer than three
 //!   parts (`/`, `/Users`, `/Users/me`), whatever it was told.
+//! - [`Cleaner::remove_item`] and [`Cleaner::list_contents`] answer in the types
+//!   of the domain ([`ItemOutcome`], [`EntryRefusal`], [`ListedName`]): what is
+//!   refused, failed or left behind is said there, and the use case feeds the
+//!   answer to the [`SweepRemoval`](crate::domain::cleanup::SweepRemoval) as it
+//!   is. Whether an entry may be removed (a link on the way, outside the
+//!   directory, on another volume, too shallow) is the adapter's, from the file
+//!   system, once for each entry.
 //! - Every method is `async` and does not block the polling thread; an adapter
 //!   moves its file system work to a thread meant for blocking. Dropping the
-//!   future of [`Cleaner::remove`] or [`Cleaner::remove_whole`] does not stop a
+//!   future of [`Cleaner::remove`], [`Cleaner::remove_whole`] or
+//!   [`Cleaner::remove_item`] does not stop a
 //!   removal that has started: it goes on on its thread and may be left half
 //!   done, which is why the use case holds the workspace in the queue while it
 //!   runs. Dropping the others loses nothing, since they only read.
@@ -76,8 +88,8 @@ use thiserror::Error;
 
 use super::SourceError;
 use crate::domain::cleanup::{
-    ArtifactCandidate, ArtifactDir, ArtifactRule, Boundaries, BoundaryAnswer, PlaceDir,
-    PlaceRecipe, Places,
+    ArtifactCandidate, ArtifactDir, ArtifactRule, Boundaries, BoundaryAnswer, EntryRefusal,
+    ItemOutcome, ListRequest, ListedName, PlaceDir, PlaceRecipe, Places, RemovalItem,
 };
 use crate::domain::holding::WholeRemoval;
 use crate::domain::ids::{RecipeName, WorkspaceKey};
@@ -196,4 +208,34 @@ pub trait Cleaner: Send + Sync {
         &self,
         removal: WholeRemoval,
     ) -> impl Future<Output = Result<(), CleanerError>> + Send;
+
+    /// The names directly in the directory `request` is for (what a sweep that
+    /// `empty`s lists), each with what it is, found without following a link:
+    /// a link is listed as a link, a name that is not UTF-8 as
+    /// [`ListedName::NotUtf8`]. The directory is checked as
+    /// [`Cleaner::remove_item`] checks it (still where it was, deep enough, a
+    /// directory), and what is wrong is an [`EntryRefusal`]. Nothing is
+    /// removed. Only a [`ListRequest`] made by
+    /// [`SweepRemoval::next`](crate::domain::cleanup::SweepRemoval::next) can
+    /// be passed.
+    ///
+    /// # Errors
+    ///
+    /// The [`EntryRefusal`] that says why the directory cannot be listed
+    /// ([`EntryRefusal::Unreadable`] when the file system would not say more).
+    fn list_contents(
+        &self,
+        request: &ListRequest,
+    ) -> impl Future<Output = Result<Vec<ListedName>, EntryRefusal>> + Send;
+
+    /// Removes one entry of a sweep: the path `item` names, relative to the
+    /// directory the sweep frees space on, and everything below it. Only a
+    /// [`RemovalItem`] made by
+    /// [`SweepRemoval::next`](crate::domain::cleanup::SweepRemoval::next) under
+    /// a stored hold can be passed, and it is consumed, so one entry is removed
+    /// once. The adapter walks from the directory by file descriptor and takes
+    /// no link on the way, nothing outside it and no other volume, and says
+    /// what it did as the [`ItemOutcome`] of the domain; nothing is removed for
+    /// a [`ItemOutcome::Refused`].
+    fn remove_item(&self, item: RemovalItem) -> impl Future<Output = ItemOutcome> + Send;
 }

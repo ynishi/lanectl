@@ -206,6 +206,28 @@ impl Ledger {
         &self.holdings
     }
 
+    /// The name and the root of every holding but `except` (every one when
+    /// `None`), of whatever kind, in the order written, for the adapter to say
+    /// whether a root is, contains or lies inside one of them
+    /// (`DiskLedgerProbe::root_place`). This is the one place that lists the
+    /// other roots: [`Removable::other_roots`], [`Reclaimable::other_roots`] and
+    /// [`all_roots`](Self::all_roots) are it. The ledger compares no root with
+    /// another itself: a root is not made canonical until it is looked at, and
+    /// only the adapter can do that.
+    pub fn roots_besides(&self, except: Option<&HoldingName>) -> Vec<(HoldingName, HoldingRoot)> {
+        self.holdings
+            .iter()
+            .filter(|holding| except != Some(holding.name()))
+            .map(|holding| (holding.name().clone(), holding.root().clone()))
+            .collect()
+    }
+
+    /// The root of every holding: what a sweep no holding names is placed
+    /// against.
+    pub fn all_roots(&self) -> Vec<(HoldingName, HoldingRoot)> {
+        self.roots_besides(None)
+    }
+
     /// The holdings that may be reclaimed, each with the sweep the ledger
     /// attached to it, in the order written.
     pub fn reclaimable(&self) -> Vec<Reclaimable<'_>> {
@@ -218,6 +240,7 @@ impl Ledger {
                         ReclaimableKind::ContainerStore { holding, sweep }
                     }
                 },
+                ledger: self,
             })
             .collect()
     }
@@ -255,7 +278,7 @@ impl Ledger {
             .filter_map(|holding| match holding {
                 Holding::WorkCopy(work_copy) => Some(Removable {
                     work_copy,
-                    holdings: &self.holdings,
+                    ledger: self,
                 }),
                 Holding::Transcript(_)
                 | Holding::Cache(_)
@@ -300,6 +323,7 @@ impl Ledger {
 #[derive(Debug, Clone)]
 pub struct Reclaimable<'a> {
     kind: ReclaimableKind<'a>,
+    ledger: &'a Ledger,
 }
 
 /// A read-only view of a [`Reclaimable`], to match on. Building one does not
@@ -351,6 +375,12 @@ impl<'a> Reclaimable<'a> {
             ReclaimableKind::Cache { holding, .. } => holding.when(),
             ReclaimableKind::ContainerStore { holding, .. } => holding.when(),
         }
+    }
+
+    /// The name and the root of every other holding of the ledger, which the
+    /// sweep of this one is placed against ([`Ledger::roots_besides`]).
+    pub fn other_roots(&self) -> Vec<(HoldingName, HoldingRoot)> {
+        self.ledger.roots_besides(Some(self.name()))
     }
 
     /// The facts [`plan_reclaim`](super::plan_reclaim) needs to decide: a cache
@@ -409,16 +439,16 @@ impl<'a> Warnable<'a> {
 /// private: only [`Ledger::removable`] makes one.
 ///
 /// ```compile_fail
-/// use lanectl_core::domain::holding::{Holding, Removable, WorkCopy};
+/// use lanectl_core::domain::holding::{Ledger, Removable, WorkCopy};
 ///
-/// fn forge<'a>(work_copy: &'a WorkCopy, holdings: &'a [Holding]) -> Removable<'a> {
-///     Removable { work_copy, holdings }
+/// fn forge<'a>(work_copy: &'a WorkCopy, ledger: &'a Ledger) -> Removable<'a> {
+///     Removable { work_copy, ledger }
 /// }
 /// ```
 #[derive(Debug, Clone, Copy)]
 pub struct Removable<'a> {
     work_copy: &'a WorkCopy,
-    holdings: &'a [Holding],
+    ledger: &'a Ledger,
 }
 
 impl<'a> Removable<'a> {
@@ -452,11 +482,7 @@ impl<'a> Removable<'a> {
     /// (`DiskLedgerProbe::root_place`). The ledger compares no root with another itself: a root is not made
     /// canonical until a copy is looked at, and only the adapter can do that.
     pub fn other_roots(&self) -> Vec<(HoldingName, HoldingRoot)> {
-        self.holdings
-            .iter()
-            .filter(|holding| holding.name() != self.work_copy.name())
-            .map(|holding| (holding.name().clone(), holding.root().clone()))
-            .collect()
+        self.ledger.roots_besides(Some(self.work_copy.name()))
     }
 }
 
@@ -489,12 +515,14 @@ pub(crate) fn volume_sweep(name: &str) -> ParsedSweep {
 
 #[cfg(test)]
 fn parsed_sweep(name: &str, args: &[&str]) -> ParsedSweep {
-    use crate::domain::cleanup::{SweepDir, ToolProgram};
+    use crate::domain::cleanup::{SweepAction, SweepDir, ToolProgram};
     use crate::domain::testkit::must;
     must(ParsedSweep::parse(
         must(SweepName::new(name)),
-        must(ToolProgram::new("/opt/bin/free")),
-        args.iter().map(|arg| (*arg).to_owned()).collect(),
+        SweepAction::Program {
+            program: must(ToolProgram::new("/opt/bin/free")),
+            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+        },
         must(SweepDir::new("/work")),
         Vec::new(),
     ))
@@ -773,6 +801,39 @@ mod tests {
                 (holding_name("first"), root("/w/one")),
                 (holding_name("c"), root("/a"))
             ]
+        );
+    }
+
+    #[test]
+    fn the_roots_besides_one_holding_are_every_other_root_and_all_roots_is_every_root() {
+        let ledger = ledger_of(
+            vec![
+                work_copy("first", "/w/one", WorkOwner::Job),
+                cache("c", "/a", "s"),
+                cache("d", "/b", "t"),
+            ],
+            vec![plain_sweep("s"), plain_sweep("t")],
+        );
+        assert_eq!(
+            ledger.roots_besides(Some(&holding_name("c"))),
+            [
+                (holding_name("first"), root("/w/one")),
+                (holding_name("d"), root("/b"))
+            ]
+        );
+        assert_eq!(ledger.roots_besides(None), ledger.all_roots());
+        assert_eq!(ledger.all_roots().len(), 3);
+        assert_eq!(
+            ledger.reclaimable()[1].other_roots(),
+            [
+                (holding_name("first"), root("/w/one")),
+                (holding_name("c"), root("/a"))
+            ],
+            "a cache's sweep is placed against every holding but the cache"
+        );
+        assert_eq!(
+            ledger.removable()[0].other_roots(),
+            ledger.roots_besides(Some(&holding_name("first")))
         );
     }
 

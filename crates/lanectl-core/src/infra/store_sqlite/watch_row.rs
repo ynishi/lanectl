@@ -25,7 +25,8 @@
 //! | `artifact_kept` | the workspace and what was left alone: the workspace and why, a refused hold and why, one directory (with its place) and why, or one directory that failed; never a workspace kept for the mode being off, for a recent use, for a keep, for no clue to its use or for another volume, and never a directory kept for a boundary (a reason the record does not keep, [`KeepReason::recorded`], is refused when it is written; a row of `other_volume`, which an earlier version wrote, is still read) |
 //! | `clean_tool_ran` | the workspace, the place the tool was run for (left out for the workspace itself), the program, and how it ended (`exited` with its code, `signaled`, `stopped` with its cause `budget` or `cancelled`, `not_started`, `end_unknown`); a dry run starts no tool and has no row. A cleaning cut short is an `artifact_kept` of kind `stopped` with the same cause names |
 //! | `sweep_ran` | the sweep and how its program ended (the same document as a tool's `end`); a dry run starts nothing and has no row |
-//! | `sweep_skipped` | the sweep and why it did not run: the kind of reason (`SweepSkipKind`'s name), with what it carries (the `in_use` tag, the number of builds that run, or the `cause` of a stop); never a mode that is off (a reason that is not recorded is refused when it is written) |
+//! | `sweep_removed` | the sweep and `end`, how its own removal ended, tagged by `how`: `done` (`removed`, `absent`, and, when there are any, `kept_mounts` and `left`: the `count` of names a listing left and the first of them as `first`, each with its `name` and `why`), `unlisted` (with the `refusal`), `refused` (the `entry`, the `refusal` and how many were `removed` before), `failed` (the `entry`, the `failure` and `removed`) or `stopped` (`stop`: `budget`, `cancelled` or `no_room`, and `removed`); a refusal is tagged by `kind` (`moved`, `not_a_directory`, `too_shallow`, `link` or `other_volume` with the `part`, `unreadable`); a dry run removes nothing and has no row |
+//! | `sweep_skipped` | the sweep and why it did not run: the kind of reason (`SweepSkipKind`'s name), with what it carries (the `in_use` tag, the number of builds that run, the `cause` of a stop, or for `unplaced` the `place`: the `problem` (`missing`, `not_plain_dir`, `unknown`, or `overlaps` with the `other` it overlaps: a `holding` with its `name`, or a `guarded` directory with its `dir`)); never a mode that is off (a reason that is not recorded is refused when it is written) |
 //! | `workspace_kept` | the place, who asked (`by`) and how it ends: `until` (empty when it does not end at a time), and `idle`, the span in microseconds the place may go unused, only for a keep that lapses so (a row written before such keeps has none; a row with both is refused when it is read) |
 //! | `workspace_unkept` | the place and whose declaration was removed (`by`), and `lapsed`, the idle span in microseconds, only when the daemon removed it because its place went unused that long (left out when its owner took it back, as in every row written before) |
 //! | `worktree_removed` | the project, the path git showed and the branch it had (left out when none) |
@@ -35,7 +36,7 @@
 //! | `work_copy_removed` | the holding, the `root` that was removed (as the holding writes it) and its `size` in bytes; never a dry run |
 //!
 //! The columns `sweep_path` and `sweep_holding` of the row say by which path a
-//! sweep ran, for `sweep_ran` and `sweep_skipped` only: `sweep_path` is `free`
+//! sweep ran, for `sweep_ran`, `sweep_removed` and `sweep_skipped` only: `sweep_path` is `free`
 //! (no holding names the sweep, `sweep_holding` is NULL) or `holding` (and
 //! `sweep_holding` is the name of the holding). A row written before the
 //! columns existed has neither and reads as `free`. A `free` row with a holding,
@@ -73,13 +74,17 @@
 //!   A document with a field it does not know is refused when it is read; the
 //!   one exception is the `sweep_skipped` document, whose reason is flattened
 //!   into it (serde cannot refuse unknown fields there).
+//! - A `sweep_removed` document that could not have been written (more names
+//!   kept than the cap or than were counted, an entry that is not a plain
+//!   relative path) is refused when it is read, as an unknown tag is.
 
 use serde::{Deserialize, Serialize};
 
 use super::codes::{RowError, SpawnFailureDto, Tag, name, span_column, time, timestamp, to_json};
 use super::keep_row::end_columns;
 use crate::domain::cleanup::{
-    KeepReason, Kept, RecordedKeep, Removed, SkipReason as DirSkip, SweepSkip, ToolEnd,
+    EntryRefusal, KeepReason, Kept, LeftBehind, LeftTally, LeftWhy, RecordedKeep, RemovalEnd,
+    RemovalFailure, RemovalStop, Removed, SkipReason as DirSkip, SweepEntry, SweepSkip, ToolEnd,
 };
 use crate::domain::guard::{
     MisfitColumn, Origin, OriginKind, Place, PlaceKind, TableName, Unsure, Unsures,
@@ -87,7 +92,7 @@ use crate::domain::guard::{
 use crate::domain::health::{
     Alarm, BusyWhy, Bytes, OwnerFields, ReactionOwner, ReadingNote, SkipKind, SkipLabel, SkipReason,
 };
-use crate::domain::holding::{SizeCap, WarnChange};
+use crate::domain::holding::{GuardedDir, OverlapWith, PlaceProblem, SizeCap, WarnChange};
 use crate::domain::ids::{HoldingName, SweepName, WorkspaceKey};
 use crate::domain::job::{ChildExit, RunOutcome, SpawnFailure};
 use crate::domain::owner::ProcessIdentity;
@@ -904,6 +909,257 @@ struct SweepRanDetail {
     end: ToolEndDto,
 }
 
+/// What a `sweep_removed` row says.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SweepRemovedDetail {
+    sweep: String,
+    end: RemovalEndDto,
+}
+
+/// How the removal of a sweep ended, as a document tagged by `how`.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "how", rename_all = "snake_case", deny_unknown_fields)]
+enum RemovalEndDto {
+    Done {
+        removed: u32,
+        absent: u32,
+        #[serde(default, skip_serializing_if = "is_zero_count")]
+        kept_mounts: u32,
+        #[serde(default, skip_serializing_if = "LeftDto::is_none")]
+        left: LeftDto,
+    },
+    Unlisted {
+        refusal: EntryRefusalDto,
+    },
+    Refused {
+        entry: String,
+        refusal: EntryRefusalDto,
+        removed: u32,
+    },
+    Failed {
+        entry: String,
+        failure: String,
+        removed: u32,
+    },
+    Stopped {
+        stop: String,
+        removed: u32,
+    },
+}
+
+fn is_zero_count(count: &u32) -> bool {
+    *count == 0
+}
+
+/// What a listing left behind: how many, and the first of them.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LeftDto {
+    count: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    first: Vec<LeftBehindDto>,
+}
+
+impl LeftDto {
+    fn is_none(&self) -> bool {
+        self.count == 0 && self.first.is_empty()
+    }
+}
+
+/// One name a listing left behind, and why (the name of [`LeftWhy`]).
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LeftBehindDto {
+    name: String,
+    why: String,
+}
+
+/// Why an entry was not removed, as a document tagged by `kind`.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum EntryRefusalDto {
+    Moved,
+    NotADirectory,
+    TooShallow,
+    Link { part: String },
+    OtherVolume { part: String },
+    Unreadable,
+}
+
+impl EntryRefusalDto {
+    fn from_domain(why: &EntryRefusal) -> Self {
+        match why {
+            EntryRefusal::Moved => Self::Moved,
+            EntryRefusal::NotADirectory => Self::NotADirectory,
+            EntryRefusal::TooShallow => Self::TooShallow,
+            EntryRefusal::Link { part } => Self::Link { part: part.clone() },
+            EntryRefusal::OtherVolume { part } => Self::OtherVolume { part: part.clone() },
+            EntryRefusal::Unreadable => Self::Unreadable,
+        }
+    }
+
+    fn into_domain(self) -> EntryRefusal {
+        match self {
+            Self::Moved => EntryRefusal::Moved,
+            Self::NotADirectory => EntryRefusal::NotADirectory,
+            Self::TooShallow => EntryRefusal::TooShallow,
+            Self::Link { part } => EntryRefusal::Link { part },
+            Self::OtherVolume { part } => EntryRefusal::OtherVolume { part },
+            Self::Unreadable => EntryRefusal::Unreadable,
+        }
+    }
+}
+
+/// The word of a stop that is not a cleaning's own: the hold has too little
+/// time left.
+const NO_ROOM: &str = "no_room";
+
+/// An entry as a stored document spells it: a text that is not a plain
+/// relative path is a row that could not have been written.
+fn entry_of(raw: &str) -> Result<SweepEntry, RowError> {
+    SweepEntry::parse(raw).map_err(|error| RowError::Shape {
+        column: "detail",
+        state: format!("a sweep entry that is not a plain relative path: {error}"),
+    })
+}
+
+impl RemovalEndDto {
+    fn from_domain(end: &RemovalEnd) -> Self {
+        match end {
+            RemovalEnd::Done {
+                removed,
+                absent,
+                left,
+                kept_mounts,
+            } => Self::Done {
+                removed: *removed,
+                absent: *absent,
+                kept_mounts: *kept_mounts,
+                left: LeftDto {
+                    count: left.count(),
+                    first: left
+                        .first()
+                        .iter()
+                        .map(|behind| LeftBehindDto {
+                            name: behind.name.clone(),
+                            why: behind.why.name().to_owned(),
+                        })
+                        .collect(),
+                },
+            },
+            RemovalEnd::Unlisted(why) => Self::Unlisted {
+                refusal: EntryRefusalDto::from_domain(why),
+            },
+            RemovalEnd::Refused {
+                entry,
+                why,
+                removed,
+            } => Self::Refused {
+                entry: entry.as_str().to_owned(),
+                refusal: EntryRefusalDto::from_domain(why),
+                removed: *removed,
+            },
+            RemovalEnd::Failed {
+                entry,
+                kind,
+                removed,
+            } => Self::Failed {
+                entry: entry.as_str().to_owned(),
+                failure: kind.name().to_owned(),
+                removed: *removed,
+            },
+            RemovalEnd::Stopped { why, removed } => Self::Stopped {
+                stop: match why {
+                    RemovalStop::Stopped(cause) => cause.name().to_owned(),
+                    RemovalStop::NoRoom => NO_ROOM.to_owned(),
+                },
+                removed: *removed,
+            },
+        }
+    }
+
+    fn into_domain(self) -> Result<RemovalEnd, RowError> {
+        use crate::domain::cleanup::StopCause;
+        Ok(match self {
+            Self::Done {
+                removed,
+                absent,
+                kept_mounts,
+                left,
+            } => {
+                let first = left
+                    .first
+                    .into_iter()
+                    .map(|behind| {
+                        let why = LeftWhy::from_name(&behind.why).ok_or(RowError::Tag {
+                            column: "detail",
+                            value: behind.why,
+                        })?;
+                        Ok(LeftBehind {
+                            name: behind.name,
+                            why,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, RowError>>()?;
+                let left = LeftTally::recorded(left.count, first).ok_or(RowError::Shape {
+                    column: "detail",
+                    state: "sweep_removed that keeps more names than it counted or than it may"
+                        .to_owned(),
+                })?;
+                RemovalEnd::Done {
+                    removed,
+                    absent,
+                    left,
+                    kept_mounts,
+                }
+            }
+            Self::Unlisted { refusal } => RemovalEnd::Unlisted(refusal.into_domain()),
+            Self::Refused {
+                entry,
+                refusal,
+                removed,
+            } => RemovalEnd::Refused {
+                entry: entry_of(&entry)?,
+                why: refusal.into_domain(),
+                removed,
+            },
+            Self::Failed {
+                entry,
+                failure,
+                removed,
+            } => RemovalEnd::Failed {
+                entry: entry_of(&entry)?,
+                kind: RemovalFailure::from_name(&failure).ok_or(RowError::Tag {
+                    column: "detail",
+                    value: failure,
+                })?,
+                removed,
+            },
+            Self::Stopped { stop, removed } => RemovalEnd::Stopped {
+                why: if stop == NO_ROOM {
+                    RemovalStop::NoRoom
+                } else {
+                    RemovalStop::Stopped(StopCause::from_name(&stop).ok_or(RowError::Tag {
+                        column: "detail",
+                        value: stop,
+                    })?)
+                },
+                removed,
+            },
+        })
+    }
+}
+
+impl SweepRemovedDetail {
+    fn of(sweep: &SweepName, end: &RemovalEnd) -> Self {
+        Self {
+            sweep: sweep.as_str().to_owned(),
+            end: RemovalEndDto::from_domain(end),
+        }
+    }
+}
+
 /// What a `sweep_skipped` row says: the sweep, and the reason it did not run
 /// as one flat document (the reason's own fields beside `sweep`).
 ///
@@ -927,6 +1183,11 @@ enum SweepSkippedWhy {
     DiscoveryIncomplete,
     OtherVolume,
     VolumeUnknown,
+    /// A sweep that removes was not started on a directory that is not a
+    /// plain one apart from every other root.
+    Unplaced {
+        place: PlaceProblemDto,
+    },
     OwnProcessUnreadable,
     InUse {
         in_use: String,
@@ -948,6 +1209,81 @@ enum SweepSkippedWhy {
 
 fn is_zero(count: &usize) -> bool {
     *count == 0
+}
+
+/// What is wrong with where the directory of a sweep that removes stands, as a
+/// document tagged by `problem`.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "problem", rename_all = "snake_case", deny_unknown_fields)]
+enum PlaceProblemDto {
+    Missing,
+    NotPlainDir,
+    Overlaps { other: OverlapDto },
+    Unknown,
+}
+
+/// What the directory overlaps, as a document tagged by `kind`.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum OverlapDto {
+    Holding { name: String },
+    Workspace { key: String },
+    Guarded { dir: String },
+}
+
+impl PlaceProblemDto {
+    fn from_domain(problem: &PlaceProblem) -> Self {
+        match problem {
+            PlaceProblem::Missing => Self::Missing,
+            PlaceProblem::NotPlainDir => Self::NotPlainDir,
+            PlaceProblem::Overlaps(OverlapWith::Holding(holding)) => Self::Overlaps {
+                other: OverlapDto::Holding {
+                    name: holding.as_str().to_owned(),
+                },
+            },
+            PlaceProblem::Overlaps(OverlapWith::Workspace(key)) => Self::Overlaps {
+                other: OverlapDto::Workspace {
+                    key: key.as_str().to_owned(),
+                },
+            },
+            PlaceProblem::Overlaps(OverlapWith::Guarded(dir)) => Self::Overlaps {
+                other: OverlapDto::Guarded {
+                    dir: dir.name().to_owned(),
+                },
+            },
+            PlaceProblem::Unknown => Self::Unknown,
+        }
+    }
+
+    fn into_domain(self) -> Result<PlaceProblem, RowError> {
+        Ok(match self {
+            Self::Missing => PlaceProblem::Missing,
+            Self::NotPlainDir => PlaceProblem::NotPlainDir,
+            Self::Overlaps {
+                other: OverlapDto::Holding { name: holding },
+            } => PlaceProblem::Overlaps(OverlapWith::Holding(name(
+                holding,
+                "detail",
+                HoldingName::new,
+            )?)),
+            Self::Overlaps {
+                other: OverlapDto::Workspace { key },
+            } => PlaceProblem::Overlaps(OverlapWith::Workspace(name(
+                key,
+                "detail",
+                WorkspaceKey::new,
+            )?)),
+            Self::Overlaps {
+                other: OverlapDto::Guarded { dir },
+            } => PlaceProblem::Overlaps(OverlapWith::Guarded(GuardedDir::from_name(&dir).ok_or(
+                RowError::Tag {
+                    column: "detail",
+                    value: dir,
+                },
+            )?)),
+            Self::Unknown => PlaceProblem::Unknown,
+        })
+    }
 }
 
 /// One doubt of a `builds_unknown` reason, as a document tagged by its kind.
@@ -1010,6 +1346,9 @@ impl SweepSkippedWhy {
             SweepSkip::DiscoveryIncomplete => Self::DiscoveryIncomplete,
             SweepSkip::OtherVolume => Self::OtherVolume,
             SweepSkip::VolumeUnknown => Self::VolumeUnknown,
+            SweepSkip::Unplaced(problem) => Self::Unplaced {
+                place: PlaceProblemDto::from_domain(problem),
+            },
             SweepSkip::OwnProcessUnreadable => Self::OwnProcessUnreadable,
             SweepSkip::InUse(reason) => Self::InUse {
                 in_use: reason.tag().to_owned(),
@@ -1034,6 +1373,7 @@ impl SweepSkippedWhy {
             Self::DiscoveryIncomplete => SweepSkip::DiscoveryIncomplete,
             Self::OtherVolume => SweepSkip::OtherVolume,
             Self::VolumeUnknown => SweepSkip::VolumeUnknown,
+            Self::Unplaced { place } => SweepSkip::Unplaced(place.into_domain()?),
             Self::OwnProcessUnreadable => SweepSkip::OwnProcessUnreadable,
             Self::InUse { in_use } => SweepSkip::InUse(InUse::from_tag("detail", &in_use)?),
             Self::BuildsRunning { builds } => SweepSkip::BuildsRunning(
@@ -1566,6 +1906,10 @@ impl WatchRow {
                 };
                 Some(to_json(&detail, "detail")?)
             }
+            WatchEvent::SweepRemoved { name, end, .. } => {
+                let detail = SweepRemovedDetail::of(name, end);
+                Some(to_json(&detail, "detail")?)
+            }
             WatchEvent::SweepSkipped { name, why, .. } => {
                 let detail = SweepSkippedDetail::of(name, why)?;
                 Some(to_json(&detail, "detail")?)
@@ -1592,9 +1936,9 @@ impl WatchRow {
             }
         };
         let (sweep_path, sweep_holding) = match event {
-            WatchEvent::SweepRan { path, .. } | WatchEvent::SweepSkipped { path, .. } => {
-                sweep_columns(path)
-            }
+            WatchEvent::SweepRan { path, .. }
+            | WatchEvent::SweepRemoved { path, .. }
+            | WatchEvent::SweepSkipped { path, .. } => sweep_columns(path),
             _ => (None, None),
         };
         Ok(Self {
@@ -1614,9 +1958,9 @@ pub(super) mod read {
     use super::{
         AbandonedDetail, AlertDetail, ClearedDetail, KeepDetail, KeptDetail, OriginDto, PlaceDto,
         ProbeDetail, PurgedDetail, PushFailedDetail, RanDetail, RecoveredDetail, SeenDetail,
-        SkippedDetail, StopDetail, StoppedDetail, SweepRanDetail, SweepSkippedDetail,
-        TimedOutDetail, ToolRanDetail, UnaccountedDetail, UnkeepDetail, WarnedDetail,
-        WorkCopyRemovedDetail, WorktreeRemovedDetail,
+        SkippedDetail, StopDetail, StoppedDetail, SweepRanDetail, SweepRemovedDetail,
+        SweepSkippedDetail, TimedOutDetail, ToolRanDetail, UnaccountedDetail, UnkeepDetail,
+        WarnedDetail, WorkCopyRemovedDetail, WorktreeRemovedDetail,
     };
     use crate::domain::census::DirPath;
     use crate::domain::cleanup::{ArtifactDir, KeepPath, PlaceDir, Removed, ToolProgram};
@@ -1767,8 +2111,10 @@ pub(super) mod read {
                 value: kind.to_owned(),
             });
         };
-        if !matches!(kind, WatchKind::SweepRan | WatchKind::SweepSkipped)
-            && (sweep_path.is_some() || sweep_holding.is_some())
+        if !matches!(
+            kind,
+            WatchKind::SweepRan | WatchKind::SweepRemoved | WatchKind::SweepSkipped
+        ) && (sweep_path.is_some() || sweep_holding.is_some())
         {
             return Err(RowError::Shape {
                 column: "sweep_path",
@@ -2006,6 +2352,15 @@ pub(super) mod read {
                     end: ran.end.into_domain()?,
                 })
             }
+            WatchKind::SweepRemoved => {
+                let removed: SweepRemovedDetail = from_json(document()?, "detail")?;
+                Ok(WatchEvent::SweepRemoved {
+                    at: when,
+                    name: name(removed.sweep, "detail", SweepName::new)?,
+                    path: sweep_path_of(sweep_path, sweep_holding)?,
+                    end: removed.end.into_domain()?,
+                })
+            }
             WatchKind::SweepSkipped => {
                 let skipped: SweepSkippedDetail = from_json(document()?, "detail")?;
                 let sweep = name(skipped.sweep.clone(), "detail", SweepName::new)?;
@@ -2130,6 +2485,7 @@ mod sweep_why_tests {
             SweepSkipKind::DiscoveryIncomplete => SweepSkip::DiscoveryIncomplete,
             SweepSkipKind::OtherVolume => SweepSkip::OtherVolume,
             SweepSkipKind::VolumeUnknown => SweepSkip::VolumeUnknown,
+            SweepSkipKind::Unplaced => SweepSkip::Unplaced(PlaceProblem::NotPlainDir),
             SweepSkipKind::OwnProcessUnreadable => SweepSkip::OwnProcessUnreadable,
             SweepSkipKind::InUse => SweepSkip::InUse(InUse::Waiting),
             SweepSkipKind::BuildsRunning => SweepSkip::BuildsRunning(2),

@@ -15,6 +15,7 @@ use lanectl_core::app::settings::{
     ConfigValue, Layer, PartialRecipe, PartialSettings, PartialSweep, Settings, SettingsError,
     SourcedSettings,
 };
+use lanectl_core::domain::cleanup::{RemovalSpec, SweepAction, SweepEntry, ToolProgram};
 use lanectl_core::domain::ids::{RecipeName, SweepName};
 use lanectl_core::domain::time::Span;
 
@@ -27,10 +28,32 @@ fn recipe(name: &str) -> RecipeName {
 fn sweep(name: &str) -> PartialSweep {
     PartialSweep {
         name: SweepName::new(name).unwrap(),
-        program: PathBuf::from(PROGRAM),
+        program: Some(PathBuf::from(PROGRAM)),
         args: vec!["--all".to_owned()],
         frees: PathBuf::from("/work"),
         blocked_by: None,
+        remove: None,
+        empty: None,
+    }
+}
+
+/// A sweep that removes these entries itself.
+fn remover(name: &str, entries: &[&str]) -> PartialSweep {
+    PartialSweep {
+        program: None,
+        args: Vec::new(),
+        remove: Some(entries.iter().map(|entry| (*entry).to_owned()).collect()),
+        ..sweep(name)
+    }
+}
+
+/// A sweep that empties its directory itself.
+fn emptier(name: &str) -> PartialSweep {
+    PartialSweep {
+        program: None,
+        args: Vec::new(),
+        empty: Some(true),
+        ..sweep(name)
     }
 }
 
@@ -87,8 +110,13 @@ fn a_sweep_that_is_written_is_a_sweep_with_what_was_written_and_comes_from_the_f
     let sweeps = sourced.settings().ledger().free_sweeps();
     assert_eq!(sweeps.len(), 2);
     assert_eq!(sweeps[0].name().as_str(), "caches");
-    assert_eq!(sweeps[0].program().as_str(), PROGRAM);
-    assert_eq!(sweeps[0].args(), ["--all"]);
+    assert_eq!(
+        *sweeps[0].action(),
+        SweepAction::Program {
+            program: ToolProgram::new(PROGRAM).unwrap(),
+            args: vec!["--all".to_owned()],
+        }
+    );
     assert_eq!(sweeps[0].frees().as_str(), "/work");
     assert_eq!(
         sweeps[0].blocked_by(),
@@ -100,7 +128,124 @@ fn a_sweep_that_is_written_is_a_sweep_with_what_was_written_and_comes_from_the_f
         "not written: every recipe"
     );
     assert_eq!(sourced.layer_of("cleanup.sweeps"), Some(Layer::File));
-    assert_eq!(sweeps[0].command().program(), PROGRAM);
+}
+
+#[test]
+fn a_sweep_that_removes_is_a_sweep_with_what_was_written_in_the_order_written() {
+    let sourced = file_only(with_sweeps(vec![
+        remover("gradle", &["8.12/transforms", "build-cache-1"]),
+        emptier("go-build"),
+    ]))
+    .unwrap();
+    let sweeps = sourced.settings().ledger().free_sweeps();
+    assert_eq!(sweeps.len(), 2);
+    let SweepAction::Remove(RemovalSpec::Entries(entries)) = sweeps[0].action() else {
+        panic!("not entries: {:?}", sweeps[0].action());
+    };
+    let written: Vec<&str> = entries.as_slice().iter().map(SweepEntry::as_str).collect();
+    assert_eq!(written, ["8.12/transforms", "build-cache-1"]);
+    assert_eq!(
+        *sweeps[1].action(),
+        SweepAction::Remove(RemovalSpec::Contents)
+    );
+    assert_eq!(sweeps[1].frees().as_str(), "/work");
+}
+
+// ── which of program, remove and empty a sweep is: exactly one ─────────────
+
+#[test]
+fn a_sweep_that_writes_none_or_more_than_one_of_program_remove_and_empty_is_refused_naming_the_entry()
+ {
+    let mut none = sweep("caches");
+    none.program = None;
+    let mut two = remover("caches", &["a"]);
+    two.program = Some(PathBuf::from(PROGRAM));
+    let mut three = emptier("caches");
+    three.remove = Some(vec!["a".to_owned()]);
+    three.program = Some(PathBuf::from(PROGRAM));
+    let mut remove_and_empty = remover("caches", &["a"]);
+    remove_and_empty.empty = Some(true);
+    for bad in [none, two, three, remove_and_empty] {
+        let (key, reason) = refusal(file_only(with_sweeps(vec![sweep("first"), bad.clone()])));
+        assert_eq!(key, "cleanup.sweeps[1]", "{bad:?}");
+        assert!(reason.contains("exactly one"), "{reason}");
+    }
+}
+
+#[test]
+fn empty_false_is_refused_naming_empty() {
+    let mut off = emptier("caches");
+    off.empty = Some(false);
+    let (key, reason) = refusal(file_only(with_sweeps(vec![off])));
+    assert_eq!(key, "cleanup.sweeps[0].empty");
+    assert!(reason.contains("true"), "{reason}");
+    let mut beside_a_program = sweep("caches");
+    beside_a_program.empty = Some(false);
+    let (key, _) = refusal(file_only(with_sweeps(vec![beside_a_program])));
+    assert_eq!(key, "cleanup.sweeps[0].empty", "whatever else is written");
+}
+
+#[test]
+fn arguments_beside_remove_or_empty_are_refused_naming_the_arguments() {
+    for mut bad in [remover("caches", &["a"]), emptier("caches")] {
+        bad.args = vec!["--all".to_owned()];
+        assert_eq!(
+            refused_key(file_only(with_sweeps(vec![sweep("first"), bad]))),
+            "cleanup.sweeps[1].args"
+        );
+    }
+}
+
+#[test]
+fn an_entry_that_is_not_a_plain_relative_path_is_refused_naming_its_place_in_the_list() {
+    for raw in ["", "/etc", "..", "a/../b", "a//b", "a/", "./a"] {
+        let bad = remover("caches", &["fine", raw]);
+        let (key, _) = refusal(file_only(with_sweeps(vec![sweep("first"), bad])));
+        assert_eq!(key, "cleanup.sweeps[1].remove[1]", "{raw:?}");
+    }
+}
+
+#[test]
+fn a_list_that_is_empty_has_a_name_twice_or_one_inside_another_is_refused_naming_the_list() {
+    for entries in [
+        &[][..],
+        &["a", "b", "a"][..],
+        &["a", "a/b"][..],
+        &["x/y", "x"][..],
+    ] {
+        let bad = remover("caches", entries);
+        assert_eq!(
+            refused_key(file_only(with_sweeps(vec![bad]))),
+            "cleanup.sweeps[0].remove",
+            "{entries:?}"
+        );
+    }
+}
+
+#[test]
+fn a_marker_in_an_entry_is_refused_naming_the_list() {
+    for marker in ["{workspace}", "{place}", "{volume}"] {
+        let bad = remover("caches", &["fine", &format!("a/{marker}")]);
+        let (key, reason) = refusal(file_only(with_sweeps(vec![bad])));
+        assert_eq!(key, "cleanup.sweeps[0].remove", "{marker}");
+        assert!(reason.contains(marker), "{reason}");
+    }
+}
+
+#[test]
+fn the_directory_of_a_sweep_that_removes_is_checked_as_a_program_s_is() {
+    let mut relative = remover("caches", &["a"]);
+    relative.frees = PathBuf::from("work");
+    assert_eq!(
+        refused_key(file_only(with_sweeps(vec![relative]))),
+        "cleanup.sweeps[0].frees"
+    );
+    let mut typo = emptier("caches");
+    typo.blocked_by = Some(vec![recipe("gradel")]);
+    assert_eq!(
+        refused_key(file_only(with_sweeps(vec![typo]))),
+        "cleanup.sweeps[0].blocked_by"
+    );
 }
 
 #[test]
@@ -143,7 +288,7 @@ fn a_program_that_is_not_an_absolute_path_is_refused_naming_its_key() {
         "../free-caches",
     ] {
         let mut bad = sweep("caches");
-        bad.program = PathBuf::from(program);
+        bad.program = Some(PathBuf::from(program));
         let (key, reason) = refusal(file_only(with_sweeps(vec![sweep("first"), bad])));
         assert_eq!(key, "cleanup.sweeps[1].program", "{program}");
         assert!(reason.contains("absolute path"), "{reason}");
@@ -156,7 +301,9 @@ fn a_program_that_is_not_text_is_refused_naming_its_key() {
     use std::ffi::OsString;
     use std::os::unix::ffi::OsStringExt;
     let mut bad = sweep("caches");
-    bad.program = PathBuf::from(OsString::from_vec(b"/opt/tools/\xff".to_vec()));
+    bad.program = Some(PathBuf::from(OsString::from_vec(
+        b"/opt/tools/\xff".to_vec(),
+    )));
     let (key, reason) = refusal(file_only(with_sweeps(vec![bad])));
     assert_eq!(key, "cleanup.sweeps[0].program");
     assert!(reason.contains("UTF-8"), "{reason}");
