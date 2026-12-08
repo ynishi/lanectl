@@ -10,6 +10,19 @@ and this project adheres to
 
 ### Added
 
+- The daemon runs an HTTP server on a loopback address: `[daemon] listen`
+  (`LANECTL_DAEMON_LISTEN`, by default `127.0.0.1:0`; a host other than
+  `127.0.0.1` or `[::1]` is refused). It writes the address it got to
+  `daemon.addr` in the state directory and removes it when it stops; a daemon
+  that cannot listen does not start (exit 125). `GET /status` answers the JSON
+  of `status --json`, and `GET /schema` lists the endpoints with the JSON
+  Schema of their answers.
+- `status` asks the running daemon and shows its answer; with no daemon to
+  reach it reads the store itself as before. Answered by the daemon, the
+  settings line says `settings: the daemon's, the same as this call reads`;
+  `config show --daemon` shows the settings the daemon runs with. A daemon that
+  answers with an error makes `status` fail (exit 125) instead of reading the
+  store.
 - Sweeps that remove by themselves: a `[[cleanup.sweeps]]` entry may name
   `remove = [relative paths]` or `empty = true` in place of `program`, and
   lanectl removes it itself, only under a stored hold, walking by file
