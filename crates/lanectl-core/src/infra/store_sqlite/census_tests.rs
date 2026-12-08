@@ -1,13 +1,15 @@
 //! What the census keeps in the store (the last snapshot, the directories
 //! reported, the holdings warned about), the events it records, the path a
-//! sweep ran by, and the eighteenth migration that makes the tables and the
-//! columns.
+//! sweep ran by, and the eighteenth and nineteenth migrations that make the
+//! tables and the columns.
 
 use super::census_row::DirRow;
 use super::test_fixtures::{at, opened, raw};
 use super::watch_row;
 use crate::app::ports::{CensusState, Store, StoreError};
-use crate::domain::census::{DirPath, DirState, HeldSize, Placement, Reported, Snapshot, TopDir};
+use crate::domain::census::{
+    DirPath, DirState, HeldSize, Placement, Reported, Snapshot, TopDir, Withheld, WithheldWhy,
+};
 use crate::domain::cleanup::ToolEnd;
 use crate::domain::health::Bytes;
 use crate::domain::holding::{SizeCap, WarnChange, Warnings};
@@ -62,6 +64,20 @@ fn snapshot() -> Snapshot {
             },
         ],
         unreadable: vec![dir("/home/locked"), dir("/another")],
+        withheld: vec![
+            Withheld {
+                dir: dir("/home/Documents"),
+                why: WithheldWhy::Protected,
+            },
+            Withheld {
+                dir: dir("/home"),
+                why: WithheldWhy::ShortOfProtected,
+            },
+            Withheld {
+                dir: dir("/scan"),
+                why: WithheldWhy::HomeUnknown,
+            },
+        ],
         reported: vec![(dir("/gone"), DirState::Gone)],
     }
 }
@@ -127,6 +143,7 @@ async fn the_next_census_replaces_every_table_and_does_not_add_to_it() {
             parent: None,
         }],
         unreadable: Vec::new(),
+        withheld: Vec::new(),
         reported: Vec::new(),
     };
     put(
@@ -148,6 +165,7 @@ async fn the_next_census_replaces_every_table_and_does_not_add_to_it() {
         "census_dirs",
         "census_held",
         "census_unreadable",
+        "census_withheld",
         "census_reported",
         "holding_warnings",
     ] {
@@ -240,6 +258,21 @@ async fn directories_of_a_census_that_has_no_run_are_corrupt() {
     put(&store, snapshot(), reported(), warnings()).await;
     raw(&store.db())
         .execute("DELETE FROM census_runs", [])
+        .unwrap();
+    let refused = store.handle.read(|tx| tx.census_state()).await;
+    assert!(matches!(refused, Err(StoreError::Corrupt(_))));
+    store.driver.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_reason_the_census_never_gave_is_corrupt_and_not_skipped() {
+    let store = opened(BUSY).await;
+    put(&store, snapshot(), reported(), warnings()).await;
+    raw(&store.db())
+        .execute(
+            "INSERT INTO census_withheld (dir, why) VALUES ('/bad', 'unreadable')",
+            [],
+        )
         .unwrap();
     let refused = store.handle.read(|tx| tx.census_state()).await;
     assert!(matches!(refused, Err(StoreError::Corrupt(_))));

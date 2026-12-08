@@ -70,6 +70,7 @@ fn migrations() -> Migrations<'static> {
         M::up(include_str!("migrations/0016_keep_idle.sql")),
         M::up(include_str!("migrations/0017_burst_grants.sql")),
         M::up(include_str!("migrations/0018_census.sql")),
+        M::up(include_str!("migrations/0019_census_withheld.sql")),
     ])
 }
 

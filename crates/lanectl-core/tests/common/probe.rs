@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use lanectl_core::app::ports::{DiskLedgerProbe, Probe, ProbeError};
-use lanectl_core::domain::census::{CensusRoot, DirPath, Snapshot};
+use lanectl_core::domain::census::{CensusRoot, DirPath, Protection, Snapshot};
 use lanectl_core::domain::cleanup::{Keep, KeepRelation, VolumeAnswer};
 use lanectl_core::domain::health::{Bytes, GaugeKind, Reading, VolumeName};
 use lanectl_core::domain::holding::{HoldingRoot, LastWritten, RootPlace};
@@ -295,12 +295,14 @@ impl DiskLedgerProbe for ScriptedProbe {
     fn survey(
         &self,
         scan: &[CensusRoot],
+        protection: &Protection,
         holdings: &[(HoldingName, HoldingRoot)],
         top: NonZeroU16,
         reported: &[DirPath],
         at: Timestamp,
     ) -> impl Future<Output = Snapshot> + Send {
         let ledger = self.ledger();
-        std::future::ready(ledger.survey_now(scan, holdings, top, reported, at))
+        let snapshot = ledger.survey_now(scan, protection, holdings, top, reported, at);
+        std::future::ready(snapshot)
     }
 }

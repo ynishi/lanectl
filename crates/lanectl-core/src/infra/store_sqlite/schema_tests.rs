@@ -30,6 +30,7 @@ async fn a_fresh_store_has_exactly_these_tables() {
             "census_reported",
             "census_runs",
             "census_unreadable",
+            "census_withheld",
             "cleanings",
             "daemon_beat",
             "daemon_run",

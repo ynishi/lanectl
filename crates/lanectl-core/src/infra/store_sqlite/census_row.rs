@@ -7,6 +7,7 @@
 //!       census_dirs(dir, size, placement, holding, parent)      the listed directories, in the order given
 //!       census_held(holding, size, within)            the root of each holding; size NULL when it could not be read
 //!       census_unreadable(dir)                        the directories the adapter could not read all of
+//!       census_withheld(dir, why)                     the directories the census did not look at, or not at all of
 //!       census_reported(dir, residual)                Reported
 //!       holding_warnings(holding, since)              Warnings
 //!   census_state ──SELECT──> rows ──state_of──> CensusState { last, reported, warnings }
@@ -14,8 +15,12 @@
 //!
 //! # Invariants
 //!
-//! - Every census replaces all six tables as one: the snapshot of the run before
-//!   it is not kept beside the new one.
+//! - Every census replaces all seven tables as one: the snapshot of the run
+//!   before it is not kept beside the new one.
+//! - A directory the census did not look at has a `why` that is `protected`,
+//!   `short_of_protected` or `home_unknown`; any other tag is a [`RowError`],
+//!   never a skipped row. It is not a row of `census_unreadable`: that a read
+//!   failed and that the census chose not to look stay apart.
 //! - A directory has a `placement` that is `held`, `outside` or `unknown`, and a
 //!   `holding` exactly when it is `held`. A row that says otherwise is a
 //!   [`RowError`], never a skipped row.
@@ -28,7 +33,9 @@
 
 use super::codes::{RowError, name, time, timestamp};
 use crate::app::ports::CensusState;
-use crate::domain::census::{DirPath, HeldSize, Placement, Reported, Snapshot, TopDir};
+use crate::domain::census::{
+    DirPath, HeldSize, Placement, Reported, Snapshot, TopDir, Withheld, WithheldWhy,
+};
 use crate::domain::health::Bytes;
 use crate::domain::holding::Warnings;
 use crate::domain::ids::HoldingName;
@@ -41,6 +48,13 @@ const HELD: &str = "held";
 const OUTSIDE: &str = "outside";
 /// The tag of a directory the adapter could not place.
 const UNKNOWN: &str = "unknown";
+
+/// The tag of a directory the census did not enter.
+const PROTECTED: &str = "protected";
+/// The tag of a listed directory that has a protected place in it.
+const SHORT_OF_PROTECTED: &str = "short_of_protected";
+/// The tag of a scan root that was not walked, as the home is not known.
+const HOME_UNKNOWN: &str = "home_unknown";
 
 /// The columns of `census_dirs`, in the order [`DirRow::from_columns`] reads.
 pub(super) const DIR_COLUMNS: &str = "dir, size, placement, holding, parent";
@@ -167,12 +181,41 @@ impl HeldRow {
     }
 }
 
+/// The tag of a reason the census did not look.
+const fn why_tag(why: WithheldWhy) -> &'static str {
+    match why {
+        WithheldWhy::Protected => PROTECTED,
+        WithheldWhy::ShortOfProtected => SHORT_OF_PROTECTED,
+        WithheldWhy::HomeUnknown => HOME_UNKNOWN,
+    }
+}
+
+/// A directory the census did not look at, as its columns were read.
+fn withheld_of(dir: String, why: &str) -> Result<Withheld, RowError> {
+    let why = match why {
+        PROTECTED => WithheldWhy::Protected,
+        SHORT_OF_PROTECTED => WithheldWhy::ShortOfProtected,
+        HOME_UNKNOWN => WithheldWhy::HomeUnknown,
+        _ => {
+            return Err(RowError::Tag {
+                column: "why",
+                value: why.to_owned(),
+            });
+        }
+    };
+    Ok(Withheld {
+        dir: dir_path(dir, "dir")?,
+        why,
+    })
+}
+
 /// Everything a census writes, as columns.
 pub(super) struct CensusRows {
     pub(super) at: i64,
     pub(super) dirs: Vec<DirRow>,
     pub(super) held: Vec<HeldRow>,
     pub(super) unreadable: Vec<String>,
+    pub(super) withheld: Vec<(String, &'static str)>,
     pub(super) reported: Vec<(String, i64)>,
     pub(super) warnings: Vec<(String, i64)>,
 }
@@ -202,6 +245,11 @@ impl CensusRows {
                 .iter()
                 .map(|dir| dir.as_str().to_owned())
                 .collect(),
+            withheld: snapshot
+                .withheld
+                .iter()
+                .map(|kept| (kept.dir.as_str().to_owned(), why_tag(kept.why)))
+                .collect(),
             reported: reported
                 .entries()
                 .map(|(dir, residual)| {
@@ -216,15 +264,18 @@ impl CensusRows {
     }
 }
 
-/// What the census kept, from the rows of the six tables.
+/// What the census kept, from the rows of the seven tables.
 pub(super) fn state_of(
     at: Option<i64>,
     dirs: Vec<TopDir>,
     held: Vec<HeldSize>,
     unreadable: Vec<String>,
+    withheld: Vec<(String, String)>,
     reported: Vec<(String, i64)>,
     warnings: Vec<(String, i64)>,
 ) -> Result<CensusState, RowError> {
+    let no_directories =
+        dirs.is_empty() && held.is_empty() && unreadable.is_empty() && withheld.is_empty();
     let last = match at {
         Some(at) => Some(Snapshot {
             at: timestamp(at),
@@ -234,9 +285,13 @@ pub(super) fn state_of(
                 .into_iter()
                 .map(|dir| dir_path(dir, "dir"))
                 .collect::<Result<_, _>>()?,
+            withheld: withheld
+                .into_iter()
+                .map(|(dir, why)| withheld_of(dir, &why))
+                .collect::<Result<_, _>>()?,
             reported: Vec::new(),
         }),
-        None if dirs.is_empty() && held.is_empty() && unreadable.is_empty() => None,
+        None if no_directories => None,
         None => {
             return Err(RowError::Shape {
                 column: "at",

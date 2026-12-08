@@ -10,10 +10,11 @@
 //!         sweep that removes frees): there and a plain directory, apart from `others`, from the known
 //!         `workspaces` and from the guarded directories the adapter was built with (the home, lanectl's
 //!         settings and state); a classification only, the key of the root is not made here
-//!     survey(scan, holdings, top, reported, at) ──> Snapshot
+//!     survey(scan, protection, holdings, top, reported, at) ──> Snapshot
 //!         the largest directories under the scan roots, each placed against the roots of the
 //!         holdings (the deepest wins) with the listed directory it lies in; the size of each
-//!         root; a DirState for each directory already reported
+//!         root; what it did not look at because `protection` says it must not; a DirState for
+//!         each directory already reported
 //!
 //!   ContainerEngine
 //!     volumes_in_use(engine, volumes) ──> Read<Busy>   which of the named volumes a container uses
@@ -30,6 +31,13 @@
 //! - An error that stops one directory from being read does not stop the walk:
 //!   the directory is put in the snapshot's `unreadable`, so the census says it
 //!   could not tell, instead of being short of it.
+//! - A directory the census must not enter is never opened, listed or read: the
+//!   adapter asks the one judgement of the domain
+//!   ([`entrance`](crate::domain::census::entrance)) before it enters a directory
+//!   and looks at nothing of a protected place but the directory itself. It is a
+//!   [`Withheld`](crate::domain::census::Withheld) of the snapshot, apart from
+//!   `unreadable`, which is for what was tried and failed. With
+//!   [`Protection::HomeUnknown`] no scan root is walked, and each is withheld.
 //! - A size counts the blocks a root takes, not the length of its files, so a
 //!   sparse disk image counts what it takes. Links are not followed.
 //! - Where a root stands ([`DiskLedgerProbe::root_place`]) is compared by the
@@ -51,7 +59,7 @@
 use core::num::NonZeroU16;
 use std::future::Future;
 
-use crate::domain::census::{CensusRoot, DirPath, Snapshot};
+use crate::domain::census::{CensusRoot, DirPath, Protection, Snapshot};
 use crate::domain::cleanup::{Keep, KeepRelation, ToolProgram};
 use crate::domain::health::Bytes;
 use crate::domain::holding::{Busy, HoldingRoot, LastWritten, RootPlace, Volumes};
@@ -105,12 +113,15 @@ pub trait DiskLedgerProbe: Send + Sync {
     /// the adapter limits, each placed against `holdings` (the deepest root wins)
     /// with the nearest listed directory it lies in; the size of each root of
     /// `holdings` and the listed directory it lies in (none when the root is
-    /// itself listed); the directories that could not be read; and a
-    /// [`DirState`](crate::domain::census::DirState) for each directory of
-    /// `reported`. The snapshot is stamped `at`.
+    /// itself listed); the directories that could not be read; the directories
+    /// it did not look at because `protection` says it must not (each a
+    /// [`Withheld`](crate::domain::census::Withheld), which is not an unreadable
+    /// one); and a [`DirState`](crate::domain::census::DirState) for each
+    /// directory of `reported`. The snapshot is stamped `at`.
     fn survey(
         &self,
         scan: &[CensusRoot],
+        protection: &Protection,
         holdings: &[(HoldingName, HoldingRoot)],
         top: NonZeroU16,
         reported: &[DirPath],

@@ -8,9 +8,11 @@
 //!   root_place(root, others, workspaces) ──> RootPlace  Missing | NotPlainDir (a link, a file) | Overlaps(another root, a
 //!                                                    known workspace, or a guarded directory) | Unknown | Plain; the paths
 //!                                                    made canonical first
-//!   survey(scan, holdings, top, reported, at)
+//!   survey(scan, protection, holdings, top, reported, at)
 //!       scan roots ──resolve──> one walk each ──> a node for each directory down to SURVEY_DEPTH
 //!                                 (the bytes of deeper directories and of files are the node they lie in)
+//!       before a root or a directory is entered: entrance(protection.standing_of(path)), the domain's
+//!                                 judgement; a place it keeps out of is not entered, and is a Withheld
 //!       nodes ──fold sizes up──> the `top` largest ──> TopDir { size, Placement, nearest listed ancestor }
 //!       each holding ──measure──> HeldSize { size, the listed directory its root lies in }
 //!       each reported directory ──symlink_metadata──> DirState
@@ -36,6 +38,23 @@
 //! - The census walk does not stop at a directory it cannot read: the directory
 //!   it lies in (down to the depth that is listed) is put in `unreadable`, and
 //!   so are the ones above it, because their sizes are then not all there.
+//! - The census walk does not enter a place the domain keeps it out of
+//!   ([`entrance`]): the walk asks, for the scan root as written, for the place
+//!   it leads to, and for each directory before it is listed, and keeps no
+//!   names of its own. A place that is kept out is looked at as an entry of the
+//!   directory it lies in (its own blocks are counted there) and is not
+//!   listed, opened or measured, so nothing in it is counted. It is a
+//!   [`Withheld`] of the snapshot with the reason
+//!   [`WithheldWhy::Protected`], and the listed directory it lies in, and the
+//!   ones above it, are [`WithheldWhy::ShortOfProtected`]: that is a choice not
+//!   to look, and it is not put in `unreadable`, which is for a read that
+//!   failed. A scan root that is, or leads to, such a place is not walked.
+//!   With the home not known on a platform that has such places
+//!   ([`Protection::HomeUnknown`]), or one that cannot be made canonical, no
+//!   scan root is walked and each is [`WithheldWhy::HomeUnknown`]. The home is
+//!   made canonical, like a scan root, before paths are compared with it. A
+//!   platform that has no such place ([`Protection::NoPlaces`]) walks as it
+//!   always did.
 //! - Paths are compared here, by components and not by text: which listed
 //!   directory lies in which, which root a directory is under (the deepest wins),
 //!   which listed directory a root lies in. The domain gets values for it.
@@ -73,7 +92,10 @@ use std::time::SystemTime;
 use super::output_clock_fs::timestamp;
 use super::workspace_fs::{is_absent, keep_relation_of, resolved};
 use crate::app::ports::DiskLedgerProbe;
-use crate::domain::census::{CensusRoot, DirPath, DirState, HeldSize, Placement, Snapshot, TopDir};
+use crate::domain::census::{
+    CensusRoot, DirPath, DirState, Entrance, HeldSize, HomeDir, Placement, Protection, Snapshot,
+    TopDir, Withheld, WithheldWhy, entrance,
+};
 use crate::domain::cleanup::{Keep, KeepRelation};
 use crate::domain::health::Bytes;
 use crate::domain::holding::{GuardedDir, HoldingRoot, LastWritten, OverlapWith, RootPlace};
@@ -236,12 +258,50 @@ struct Node {
     size: u64,
     /// Whether something in it, or below it, could not be read.
     unread: bool,
+    /// Whether a protected place is in it, or below it, and was not entered.
+    short: bool,
 }
 
 fn mark_unread(nodes: &mut [Node], index: usize) {
     if let Some(node) = nodes.get_mut(index) {
         node.unread = true;
     }
+}
+
+fn mark_short(nodes: &mut [Node], index: usize) {
+    if let Some(node) = nodes.get_mut(index) {
+        node.short = true;
+    }
+}
+
+/// Why the census does not enter a directory the domain judged, or `None` when
+/// it may. The judgement itself is the domain's ([`entrance`]); this only turns
+/// its answer into the reason a snapshot keeps.
+fn why_not_entered(judged: Entrance) -> Option<WithheldWhy> {
+    match judged {
+        Entrance::Open => None,
+        Entrance::Protected(_) => Some(WithheldWhy::Protected),
+        Entrance::HomeUnknown => Some(WithheldWhy::HomeUnknown),
+    }
+}
+
+/// Why the census does not enter `path`, asking the domain where it stands
+/// against the home.
+fn kept_out(protection: &Protection, path: &Path) -> Option<WithheldWhy> {
+    why_not_entered(entrance(&protection.standing_of(path)))
+}
+
+/// The protection with its home made canonical, the way the paths of the walk
+/// are, so that a home reached through a link compares with them. A home that
+/// cannot be made canonical cannot be compared with anything: it is not known.
+fn made_canonical(protection: &Protection) -> Protection {
+    let Protection::InHome(home) = protection else {
+        return protection.clone();
+    };
+    let real = resolved(Path::new(home.as_str()))
+        .ok()
+        .and_then(|real| real.to_str().and_then(|text| HomeDir::new(text).ok()));
+    real.map_or(Protection::HomeUnknown, Protection::InHome)
 }
 
 fn add_bytes(nodes: &mut [Node], index: usize, bytes: u64) {
@@ -251,13 +311,21 @@ fn add_bytes(nodes: &mut [Node], index: usize, bytes: u64) {
 }
 
 /// Walks below `scan` (a canonical directory) and makes a node of it and of each
-/// directory down to [`SURVEY_DEPTH`]. Blocks.
+/// directory down to [`SURVEY_DEPTH`]. A directory the domain says the census
+/// must not enter ([`entrance`]) is looked at as an entry of its directory, for
+/// the blocks it takes itself, and no more: it is not listed or opened, and
+/// goes into `withheld`. Blocks.
 ///
 /// # Errors
 ///
 /// What the file system said when `scan` itself could not be looked at, or is
 /// not a directory.
-fn walk_into(scan: &Path, nodes: &mut Vec<Node>) -> io::Result<()> {
+fn walk_into(
+    scan: &Path,
+    protection: &Protection,
+    nodes: &mut Vec<Node>,
+    withheld: &mut Vec<Withheld>,
+) -> io::Result<()> {
     // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in survey)"
     let own = std::fs::symlink_metadata(scan)?;
     // arch-lint: allow(no-sync-io) reason="is_dir of a Metadata already read; no I/O"
@@ -270,6 +338,7 @@ fn walk_into(scan: &Path, nodes: &mut Vec<Node>) -> io::Result<()> {
         parent: None,
         size: blocks_of(&own),
         unread: false,
+        short: false,
     });
     // A file with more than one link is counted once in the walk, as `measure`
     // counts it, so that a root and the directory it lies in agree.
@@ -307,6 +376,17 @@ fn walk_into(scan: &Path, nodes: &mut Vec<Node>) -> io::Result<()> {
                 continue;
             }
             let path = entry.path();
+            if let Some(why) = kept_out(protection, &path) {
+                // Not entered: the directory is counted as the entry it is, and
+                // what is in it is not counted, which the directory it lies in
+                // is told.
+                add_bytes(nodes, owner, bytes);
+                mark_short(nodes, owner);
+                if let Some(dir) = dir_path(&path) {
+                    withheld.push(Withheld { dir, why });
+                }
+                continue;
+            }
             let below = level + 1;
             if below <= SURVEY_DEPTH && path.to_str().is_some() {
                 let index = nodes.len();
@@ -315,6 +395,7 @@ fn walk_into(scan: &Path, nodes: &mut Vec<Node>) -> io::Result<()> {
                     parent: Some(owner),
                     size: bytes,
                     unread: false,
+                    short: false,
                 });
                 pending.push((path, index, below));
             } else {
@@ -326,17 +407,19 @@ fn walk_into(scan: &Path, nodes: &mut Vec<Node>) -> io::Result<()> {
     Ok(())
 }
 
-/// Adds the size and the doubt of each node to the node it lies in. A node comes
+/// Adds the size and the doubts of each node (that something could not be read,
+/// that a protected place was not entered) to the node it lies in. A node comes
 /// after the one it lies in, so the last is folded first.
 fn fold_up(nodes: &mut [Node]) {
     for index in (0..nodes.len()).rev() {
         let Some(node) = nodes.get(index) else {
             continue;
         };
-        let (size, unread, parent) = (node.size, node.unread, node.parent);
+        let (size, unread, short, parent) = (node.size, node.unread, node.short, node.parent);
         if let Some(above) = parent.and_then(|parent| nodes.get_mut(parent)) {
             above.size = above.size.saturating_add(size);
             above.unread |= unread;
+            above.short |= short;
         }
     }
 }
@@ -496,19 +579,56 @@ fn state_of(dir: &DirPath) -> DirState {
     }
 }
 
+/// Walks one scan root, unless the domain says it must not be entered: the root
+/// as written is asked, so that a root in a protected place is not even looked
+/// up, and then the place it leads to, so that a link into one is not followed.
+/// A root that is not entered is a [`Withheld`] and not an error. Blocks.
+///
+/// # Errors
+///
+/// What the file system said when the root could not be made canonical or
+/// looked at.
+fn walk_root(
+    root: &CensusRoot,
+    protection: &Protection,
+    nodes: &mut Vec<Node>,
+    withheld: &mut Vec<Withheld>,
+) -> io::Result<()> {
+    let spelled = Path::new(root.as_str());
+    if let Some(why) = kept_out(protection, spelled) {
+        withhold_root(spelled, why, withheld);
+        return Ok(());
+    }
+    let real = resolved(spelled)?;
+    if let Some(why) = kept_out(protection, &real) {
+        withhold_root(spelled, why, withheld);
+        return Ok(());
+    }
+    walk_into(&real, protection, nodes, withheld)
+}
+
+/// Records that the scan root as written was not entered, and why.
+fn withhold_root(root: &Path, why: WithheldWhy, withheld: &mut Vec<Withheld>) {
+    if let Some(dir) = dir_path(root) {
+        withheld.push(Withheld { dir, why });
+    }
+}
+
 /// Everything `survey` does. Blocks.
 fn survey_blocking(
     scan: &[CensusRoot],
+    protection: &Protection,
     holdings: &[(HoldingName, HoldingRoot)],
     top: NonZeroU16,
     reported: &[DirPath],
     at: Timestamp,
 ) -> Snapshot {
+    let protection = made_canonical(protection);
     let mut unreadable: Vec<DirPath> = Vec::new();
+    let mut withheld: Vec<Withheld> = Vec::new();
     let mut nodes: Vec<Node> = Vec::new();
     for root in scan {
-        let walked =
-            resolved(Path::new(root.as_str())).and_then(|real| walk_into(&real, &mut nodes));
+        let walked = walk_root(root, &protection, &mut nodes, &mut withheld);
         if let Err(error) = walked {
             tracing::warn!(root = %root, %error, "a scan root of the census could not be read");
             if let Some(path) = dir_path(Path::new(root.as_str())) {
@@ -566,6 +686,12 @@ fn survey_blocking(
         if node.unread {
             unreadable.push(dir.clone());
         }
+        if node.short {
+            withheld.push(Withheld {
+                dir: dir.clone(),
+                why: WithheldWhy::ShortOfProtected,
+            });
+        }
         tops.push(TopDir {
             dir,
             size: Bytes::new(node.size),
@@ -611,11 +737,14 @@ fn survey_blocking(
 
     unreadable.sort();
     unreadable.dedup();
+    withheld.sort();
+    withheld.dedup();
     Snapshot {
         at,
         held,
         top: tops,
         unreadable,
+        withheld,
         reported: reported
             .iter()
             .map(|dir| (dir.clone(), state_of(dir)))
@@ -733,6 +862,7 @@ impl DiskLedgerProbe for DiskLedgerFs {
     async fn survey(
         &self,
         scan: &[CensusRoot],
+        protection: &Protection,
         holdings: &[(HoldingName, HoldingRoot)],
         top: NonZeroU16,
         reported: &[DirPath],
@@ -740,8 +870,16 @@ impl DiskLedgerProbe for DiskLedgerFs {
     ) -> Snapshot {
         let (scan_owned, holdings_owned, reported_owned) =
             (scan.to_vec(), holdings.to_vec(), reported.to_vec());
+        let protection_owned = protection.clone();
         let walked = tokio::task::spawn_blocking(move || {
-            survey_blocking(&scan_owned, &holdings_owned, top, &reported_owned, at)
+            survey_blocking(
+                &scan_owned,
+                &protection_owned,
+                &holdings_owned,
+                top,
+                &reported_owned,
+                at,
+            )
         })
         .await;
         match walked {
@@ -763,6 +901,7 @@ impl DiskLedgerProbe for DiskLedgerFs {
                         .iter()
                         .filter_map(|root| dir_path(Path::new(root.as_str())))
                         .collect(),
+                    withheld: Vec::new(),
                     reported: reported
                         .iter()
                         .map(|dir| (dir.clone(), DirState::Unreadable))

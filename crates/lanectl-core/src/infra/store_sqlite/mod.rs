@@ -22,7 +22,7 @@
 //!           cleanings (one row per workspace held for a cleaning)
 //!           keeps (one row per keep that `lanectl keep` declared)
 //!           inbox (one row per note: an owner and an event of the daemon)  push_cursor (one row)
-//!           census_runs (one row)  census_dirs  census_held  census_unreadable  (the last census, replaced whole)
+//!           census_runs (one row)  census_dirs  census_held  census_unreadable  census_withheld  (the last census, replaced whole)
 //!           census_reported (one row per directory reported)  holding_warnings (one row per holding warned about)
 //! ```
 //!
@@ -101,7 +101,11 @@
 //! migration gives `watch_events` the columns `sweep_path` (`free` or
 //! `holding`) and `sweep_holding` (the holding that names the sweep), which only
 //! the events of a sweep have: a row written before it has neither and reads as
-//! a sweep that no holding names. The workspaces
+//! a sweep that no holding names. The nineteenth migration adds
+//! `census_withheld`, the directories the census did not look at, or not at all
+//! of, each with why (`protected`, `short_of_protected` or `home_unknown`); it
+//! is replaced whole with the other tables of the census, and it is not
+//! `census_unreadable`, which holds the reads that failed. The workspaces
 //! lanectl knows are the
 //! distinct `workspace` values of `jobs`, and when each was last used is the
 //! newest time any of its jobs records.

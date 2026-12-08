@@ -229,6 +229,17 @@ it. The census only reads: `lanectl log --kind disk_unaccounted` lists the
 directories under no holding, `--kind holding_warned` the warnings, and `status`
 shows the last census.
 
+On macOS the census never opens the places the system protects in the home
+directory (`Documents`, `Desktop`, `Downloads`, `Pictures`, `Movies`, `Music`,
+`Public`, and in `Library`: `Mobile Documents`, `CloudStorage`, `Mail`,
+`Messages`, `Safari`, `Calendars`, `Containers`, `Group Containers`,
+`Application Support/AddressBook` and `Photos`), so a scan root in the home does
+not make macOS ask for permission. Such a directory is counted as the entry it
+is, and `status` lists it as "not looked at (protected place)", and the
+directories above it as "not all counted". A scan root that is, or lies in, one
+of them is refused in the settings. When the home directory is not known, no
+scan root is walked and `status` says so. Linux has no such places.
+
 ### Remove a work copy once its owner has ended
 
 A `work_copy` holding is one copy of a work tree that an agent or a job made, and

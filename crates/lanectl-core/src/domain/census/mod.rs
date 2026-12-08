@@ -6,14 +6,18 @@
 //! recorded. It never removes anything and has no way to ask for it.
 //!
 //! ```text
-//!   adapter (DiskLedgerProbe::survey) ──> Snapshot { held, top, unreadable, reported }
+//!   adapter (DiskLedgerProbe::survey) ──> Snapshot { held, top, unreadable, withheld, reported }
 //!        the adapter compares the paths: each listed directory says its Placement
 //!        (Held(holding) | Outside | Unknown) and the listed directory it lies in
+//!        before it enters a directory it asks entrance(&Protection::standing_of(path)):
+//!        a protected place is not entered, and is a Withheld, not an unreadable
 //!
 //!   classify(&Ledger, &Snapshot, &CensusTerms) ──> CensusFindings
 //!        unaccounted   under no root, with a residual of min_size or more
 //!        small / held / gone   leave the reported ones
 //!        incomplete    could not be told: not "under no root", not "gone"
+//!        withheld      not looked at (a protected place, a directory with one in it, a scan root
+//!                      the home being unknown): each with its reason
 //!        stale         placed in a holding the ledger does not have
 //!        mismatch      the sizes do not add up
 //!
@@ -37,6 +41,15 @@
 //!   so that is no guess. Sizes that do not add up
 //!   are a [`Mismatch`], recorded; the adapter's way of counting and this
 //!   module's assumption disagree, and no residual is made up from them.
+//! - What the census must not look at is not read and counted as less. A place
+//!   the operating system protects ([`entrance`], the one judgement of it) is
+//!   never entered: the directory is a [`Withheld`] with the reason
+//!   [`WithheldWhy::Protected`], and a listed directory with one in it is
+//!   [`WithheldWhy::ShortOfProtected`], which keeps it from being `small` as an
+//!   unreadable one is kept, and is said with its own reason: a directory that
+//!   was not looked at by choice is not one that could not be read. With the
+//!   home unknown on a platform that has such places, no scan root is walked
+//!   ([`WithheldWhy::HomeUnknown`]).
 //! - [`CensusFindings::to_report`] is the one place that decides whether a
 //!   directory is recorded: once when it is first unaccounted, and again when it
 //!   has grown by the terms' `min_growth` since it was last reported. A
@@ -49,12 +62,14 @@
 //! [`InvalidCensusTerms`] says which of `min_size` and `min_growth` is zero.
 
 mod classify;
+mod protected;
 mod report;
 mod snapshot;
 
 pub use classify::{CensusFindings, Mismatch, Unaccounted, classify};
+pub use protected::{Entrance, HomeDir, ProtectedPlace, Protection, Standing, entrance};
 pub use report::{CensusReportStep, Reported};
 pub use snapshot::{
     CensusRoot, CensusTerms, DirPath, DirState, HeldSize, InvalidCensusTerms, Placement, Snapshot,
-    TopDir,
+    TopDir, Withheld, WithheldWhy,
 };

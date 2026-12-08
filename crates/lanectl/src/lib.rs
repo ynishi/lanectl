@@ -997,6 +997,20 @@
 //! that do not add up are shown as a mismatch. The census only reads: nothing is
 //! removed for it. `status` shows the last census.
 //!
+//! On macOS the census does not enter the places the system protects in the home
+//! directory: `Desktop`, `Documents`, `Downloads`, `Pictures`, `Movies`, `Music`
+//! and `Public`, and in `Library` `Mobile Documents`, `CloudStorage`, `Mail`,
+//! `Messages`, `Safari`, `Calendars`, `Containers`, `Group Containers`,
+//! `Application Support/AddressBook` and `Photos`, so that walking a scan root in
+//! the home does not make macOS ask for permission. Such a directory is counted
+//! as the entry it is and is never opened; `status` lists it as "not looked at
+//! (protected place)", which is not "could not tell", and the directories above
+//! it as "not all counted". A `census.scan` root that is, or lies in, one of
+//! them is refused naming the root and the place. The home directory is read
+//! from `HOME`; when it is not an absolute path, no scan root is walked (the
+//! census cannot tell which are protected) and `status` says "not looked at (the
+//! home directory is not known)". Linux has no such places.
+//!
 //! ```text
 //! lanectl clean --dry-run
 //! dry run: nothing was removed; set cleanup.mode = "on" ...   (stderr)
@@ -1339,8 +1353,9 @@
 //! `in_grace` with `ended_micros` and `until_micros`, `key_unread`, `not_held`,
 //! `root_moved` and `no_room`). `status --json` has `health.census` when a census
 //! has run: `at_micros`, `unaccounted` (`dir`, `residual_bytes`), `warned`
-//! (`holding`, `since_micros`) and, when there are any, `stale`, `incomplete` and
-//! `mismatch`. The object has `cancelled: true` when a
+//! (`holding`, `since_micros`) and, when there are any, `stale`, `incomplete`,
+//! `withheld` (`dir` and `why`: `protected`, `short_of_protected` or
+//! `home_unknown`) and `mismatch`. The object has `cancelled: true` when a
 //! signal cancelled the cleaning, and no such field otherwise. The `reason` of a
 //! `workspace` item is one of `mode_off`, `declared`, `keep_unknown`,
 //! `activity_unknown` (a directory, or the time of the output, could not be
@@ -2006,6 +2021,11 @@
 //!   write deeper is not seen. A size is what the blocks of a tree take, links
 //!   not followed, so a file with several hard links in one tree counts once and a
 //!   mount point inside a tree counts what the mount holds.
+//! - A place the system protects is told by its name below the home directory,
+//!   as `HOME` gives it, without regard to the case of the letters. What is in a
+//!   protected place is not in any size the census lists, but the root of a
+//!   holding that lies in one is still measured, as before, since the ledger
+//!   asks for it.
 //! - Which volumes of a container store are in use is what `ps --filter
 //!   volume=NAME` of the engine says about the containers that run. A stopped
 //!   container that holds a volume is not asked about: the program of the sweep

@@ -21,7 +21,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
 use lanectl_core::app::ports::DiskLedgerProbe;
-use lanectl_core::domain::census::{CensusRoot, DirPath, DirState, Placement, Snapshot, TopDir};
+use lanectl_core::domain::census::{
+    CensusRoot, DirPath, DirState, HomeDir, Placement, Protection, Snapshot, TopDir, Withheld,
+    WithheldWhy,
+};
 use lanectl_core::domain::cleanup::{Keep, KeepPath, KeepRelation};
 use lanectl_core::domain::health::Bytes;
 use lanectl_core::domain::holding::{GuardedDir, HoldingRoot, LastWritten, OverlapWith, RootPlace};
@@ -396,6 +399,7 @@ async fn survey(scan: &Path, holdings: &[(&str, &Path)], top: u16, reported: &[&
     DiskLedgerFs
         .survey(
             &scan_of(scan),
+            &Protection::NoPlaces,
             &holdings,
             top_n(top),
             &reported,
@@ -470,7 +474,14 @@ async fn a_scan_root_inside_another_gives_each_listed_directory_its_nearest_list
     ];
 
     let snapshot = DiskLedgerFs
-        .survey(&scans, &[], top_n(100), &[], Timestamp::from_micros(7))
+        .survey(
+            &scans,
+            &Protection::NoPlaces,
+            &[],
+            top_n(100),
+            &[],
+            Timestamp::from_micros(7),
+        )
         .await;
 
     assert_eq!(
@@ -743,6 +754,184 @@ async fn a_link_in_the_tree_is_counted_as_a_link_and_not_entered() {
 
     assert!(listed(&snapshot, &scan).size.get() < 100 * 1024);
     assert_eq!(snapshot.top.len(), 1, "the link is not a directory");
+}
+
+// ---- the places the census keeps out of ----
+
+/// What the census is told to keep out of when `home` is the home directory.
+fn home_of(home: &Path) -> Protection {
+    Protection::InHome(HomeDir::new(home.to_str().unwrap()).unwrap())
+}
+
+async fn survey_keeping_out(scan: &Path, protection: &Protection) -> Snapshot {
+    DiskLedgerFs
+        .survey(
+            &scan_of(scan),
+            protection,
+            &[],
+            top_n(100),
+            &[],
+            Timestamp::from_micros(7),
+        )
+        .await
+}
+
+fn withheld_of(path: &Path, why: WithheldWhy) -> Withheld {
+    Withheld {
+        dir: dir_at(path),
+        why,
+    }
+}
+
+#[tokio::test]
+async fn the_places_the_system_protects_are_not_entered_and_what_is_in_them_is_not_counted() {
+    let area = Area::new();
+    let home = area.dir("home");
+    area.file("home/work/a.bin", 100);
+    area.file("home/Documents/secret.bin", 400);
+    area.file("home/Downloads/big.bin", 400);
+    area.file("home/Library/Mail/mbox.bin", 400);
+    area.file("home/Library/Application Support/AddressBook/a.bin", 400);
+    area.file("home/Library/Caches/cache.bin", 100);
+
+    let snapshot = survey_keeping_out(&home, &home_of(&home)).await;
+
+    let dirs: Vec<&DirPath> = snapshot.top.iter().map(|top| &top.dir).collect();
+    for place in [
+        "home/Documents",
+        "home/Downloads",
+        "home/Library/Mail",
+        "home/Library/Application Support/AddressBook",
+    ] {
+        let protected = withheld_of(&area.at(place), WithheldWhy::Protected);
+        assert!(snapshot.withheld.contains(&protected), "{place}");
+        let place_dir = dir_at(&area.at(place));
+        assert!(!dirs.contains(&&place_dir), "{place} is listed");
+    }
+    let walked = listed(&snapshot, &home).size.get();
+    assert!(walked < 400 * 1024, "{walked} counts a place");
+    assert!(snapshot.unreadable.is_empty(), "{:?}", snapshot.unreadable);
+}
+
+#[tokio::test]
+async fn a_directory_with_a_protected_place_in_it_is_told_it_is_short_and_one_without_is_not() {
+    let area = Area::new();
+    let home = area.dir("home");
+    area.file("home/Library/Mail/mbox.bin", 400);
+    area.file("home/Library/Caches/cache.bin", 100);
+    let caches = area.at("home/Library/Caches");
+    let library = area.at("home/Library");
+
+    let snapshot = survey_keeping_out(&home, &home_of(&home)).await;
+
+    for short in [&home, &library] {
+        let told = withheld_of(short, WithheldWhy::ShortOfProtected);
+        assert!(snapshot.withheld.contains(&told), "{}", short.display());
+    }
+    let open = withheld_of(&caches, WithheldWhy::ShortOfProtected);
+    assert!(!snapshot.withheld.contains(&open));
+    assert!(snapshot.unreadable.is_empty());
+}
+
+#[tokio::test]
+async fn a_protected_place_is_not_opened_at_all() {
+    if as_root() {
+        return;
+    }
+    let area = Area::new();
+    let home = area.dir("home");
+    area.file("home/work/a.bin", 100);
+    let documents = area.dir("home/Documents");
+    area.file("home/Documents/secret.bin", 4);
+    let _restore = locked(&documents);
+
+    let kept_out = survey_keeping_out(&home, &home_of(&home)).await;
+    let entered = survey_keeping_out(&home, &Protection::NoPlaces).await;
+
+    assert!(kept_out.unreadable.is_empty(), "{:?}", kept_out.unreadable);
+    let protected = withheld_of(&documents, WithheldWhy::Protected);
+    assert!(kept_out.withheld.contains(&protected));
+    assert!(
+        entered.unreadable.contains(&dir_at(&documents)),
+        "with no place to keep out of, the same directory is opened"
+    );
+    assert!(entered.withheld.is_empty());
+}
+
+#[tokio::test]
+async fn a_scan_root_that_is_or_lies_in_a_protected_place_is_not_walked_and_says_so() {
+    let area = Area::new();
+    let home = area.dir("home");
+    area.file("home/Documents/project/a.bin", 100);
+    let documents = area.at("home/Documents");
+    let inside = area.at("home/Documents/project");
+
+    for root in [&documents, &inside] {
+        let snapshot = survey_keeping_out(root, &home_of(&home)).await;
+
+        assert!(snapshot.top.is_empty(), "{}", root.display());
+        let expected = vec![withheld_of(root, WithheldWhy::Protected)];
+        assert_eq!(snapshot.withheld, expected);
+        assert!(snapshot.unreadable.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_scan_root_that_is_a_link_into_a_protected_place_is_not_followed() {
+    let area = Area::new();
+    let home = area.dir("home");
+    area.file("home/Documents/a.bin", 100);
+    area.dir("home/work");
+    let link = area.at("home/work/docs");
+    symlink(area.at("home/Documents"), &link).unwrap();
+
+    let snapshot = survey_keeping_out(&link, &home_of(&home)).await;
+
+    assert!(snapshot.top.is_empty());
+    let expected = vec![withheld_of(&link, WithheldWhy::Protected)];
+    assert_eq!(snapshot.withheld, expected);
+}
+
+#[tokio::test]
+async fn a_place_with_a_protected_name_outside_the_home_is_walked_as_any_directory() {
+    let area = Area::new();
+    let home = area.dir("home");
+    let scan = area.dir("elsewhere");
+    area.file("elsewhere/Documents/a.bin", 100);
+    let documents = area.at("elsewhere/Documents");
+
+    let snapshot = survey_keeping_out(&scan, &home_of(&home)).await;
+
+    let size = listed(&snapshot, &documents).size.get();
+    assert!(size >= 100 * 1024, "{size}");
+    assert!(snapshot.withheld.is_empty(), "{:?}", snapshot.withheld);
+}
+
+#[tokio::test]
+async fn a_scan_root_is_not_walked_when_the_home_is_not_known_and_the_snapshot_says_why() {
+    let area = Area::new();
+    let scan = tree(&area);
+
+    let snapshot = survey_keeping_out(&scan, &Protection::HomeUnknown).await;
+
+    assert!(snapshot.top.is_empty());
+    let expected = vec![withheld_of(&scan, WithheldWhy::HomeUnknown)];
+    assert_eq!(snapshot.withheld, expected);
+    assert!(snapshot.unreadable.is_empty());
+}
+
+#[tokio::test]
+async fn a_platform_with_no_protected_place_walks_every_directory() {
+    let area = Area::new();
+    let home = area.dir("home");
+    area.file("home/Documents/a.bin", 100);
+    let documents = area.at("home/Documents");
+
+    let snapshot = survey_keeping_out(&home, &Protection::NoPlaces).await;
+
+    let size = listed(&snapshot, &documents).size.get();
+    assert!(size >= 100 * 1024, "{size}");
+    assert!(snapshot.withheld.is_empty());
 }
 
 // ---- where the root of a work copy stands ----

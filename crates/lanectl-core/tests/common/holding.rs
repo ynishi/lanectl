@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use lanectl_core::app::ports::{ContainerEngine, DiskLedgerProbe};
 use lanectl_core::domain::census::{
-    CensusRoot, DirPath, DirState, HeldSize, Placement, Snapshot, TopDir,
+    CensusRoot, DirPath, DirState, HeldSize, Placement, Protection, Snapshot, TopDir, Withheld,
 };
 use lanectl_core::domain::cleanup::{Keep, KeepRelation, ToolProgram};
 use lanectl_core::domain::health::Bytes;
@@ -68,6 +68,8 @@ pub struct Survey {
     pub held: Vec<HeldSize>,
     /// The directories that could not be read.
     pub unreadable: Vec<DirPath>,
+    /// The directories the walk did not look at, or not at all of, and why.
+    pub withheld: Vec<Withheld>,
     /// What each directory that was reported is found to be now; one not listed
     /// is present.
     pub states: Vec<(DirPath, DirState)>,
@@ -78,6 +80,8 @@ pub struct Survey {
 pub struct SurveyAsked {
     /// The roots of the walk.
     pub scan: Vec<String>,
+    /// What the walk was told to keep out of.
+    pub protection: Protection,
     /// The name and the root of each holding.
     pub holdings: Vec<(String, String)>,
     /// How many directories were asked for.
@@ -278,6 +282,7 @@ impl ScriptedLedger {
     pub fn survey_now(
         &self,
         scan: &[CensusRoot],
+        protection: &Protection,
         holdings: &[(HoldingName, HoldingRoot)],
         top: NonZeroU16,
         reported: &[DirPath],
@@ -286,6 +291,7 @@ impl ScriptedLedger {
         let mut state = self.state();
         state.surveys.push(SurveyAsked {
             scan: scan.iter().map(|root| root.as_str().to_owned()).collect(),
+            protection: protection.clone(),
             holdings: holdings
                 .iter()
                 .map(|(name, root)| (name.as_str().to_owned(), root.as_str().to_owned()))
@@ -299,6 +305,7 @@ impl ScriptedLedger {
             held: survey.held,
             top: survey.top,
             unreadable: survey.unreadable,
+            withheld: survey.withheld,
             reported: reported
                 .iter()
                 .map(|dir| {
@@ -343,12 +350,14 @@ impl DiskLedgerProbe for ScriptedLedger {
     fn survey(
         &self,
         scan: &[CensusRoot],
+        protection: &Protection,
         holdings: &[(HoldingName, HoldingRoot)],
         top: NonZeroU16,
         reported: &[DirPath],
         at: Timestamp,
     ) -> impl Future<Output = Snapshot> + Send {
-        ready(self.survey_now(scan, holdings, top, reported, at))
+        let snapshot = self.survey_now(scan, protection, holdings, top, reported, at);
+        ready(snapshot)
     }
 }
 

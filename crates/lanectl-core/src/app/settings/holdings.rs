@@ -33,8 +33,12 @@
 //!   Which holdings and sweeps do not fit together is [`Ledger::new`]'s; this
 //!   module only finds the entry the refusal is about.
 //! - `census.scan` names at least one absolute directory, written the way a keep
-//!   is, each once. `census.top` is from 1 to 1000. `census.min_size` and
-//!   `census.min_growth` are more than zero. Each refusal names its key.
+//!   is, each once. A root that is, or lies in, a place the operating system
+//!   protects ([`entrance`], asked with the [`Protection`] the adapter gave) is
+//!   refused, and the refusal says which root and which place. With the home
+//!   not known nothing is refused for it: the census does not walk then, and
+//!   says so in its result. `census.top` is from 1 to 1000. `census.min_size`
+//!   and `census.min_growth` are more than zero. Each refusal names its key.
 //! - The layer that writes `[[holdings]]` or `[census]` replaces the whole list
 //!   or table of the layers below it.
 //!
@@ -45,14 +49,16 @@
 //! `census.top`) and says what is wrong with it.
 
 use core::num::NonZeroU16;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::cleanup::tool_program;
 use super::key::{self, CensusKey, SweepField, holding_key};
 use super::layered::{Stack, add, invalid};
 use super::{ConfigValue, PartialCensus, PartialHolding, SettingEntry, SettingsError};
 use crate::app::keep::keep_path;
-use crate::domain::census::{CensusRoot, CensusTerms, InvalidCensusTerms};
+use crate::domain::census::{
+    CensusRoot, CensusTerms, Entrance, InvalidCensusTerms, Protection, entrance,
+};
 use crate::domain::cleanup::ParsedSweep;
 use crate::domain::holding::{
     Holding, HoldingKeyPath, HoldingPart, HoldingParts, HoldingRoot, InvalidHolding, InvalidLedger,
@@ -68,12 +74,19 @@ const MOST_TOP: u16 = 1000;
 pub struct CensusSettings {
     scan: Vec<CensusRoot>,
     terms: CensusTerms,
+    protection: Protection,
 }
 
 impl CensusSettings {
     /// The directories the walk starts from, each once, in the order written.
     pub fn scan(&self) -> &[CensusRoot] {
         &self.scan
+    }
+
+    /// What the walk must keep out of: the one value the scan roots were checked
+    /// against, and the walk is given.
+    pub fn protection(&self) -> &Protection {
+        &self.protection
     }
 
     /// How many directories are listed, and what is worth reporting.
@@ -195,9 +208,12 @@ pub(super) fn ledger(
     })
 }
 
-/// The census of the table `[census]`, if one is written.
+/// The census of the table `[census]`, if one is written. A scan root that is,
+/// or lies in, a place `protection` keeps the census out of is refused naming
+/// `census.scan`, the root and the place.
 pub(super) fn census(
     written: Option<&PartialCensus>,
+    protection: &Protection,
 ) -> Result<Option<CensusSettings>, SettingsError> {
     let Some(written) = written else {
         return Ok(None);
@@ -217,6 +233,13 @@ pub(super) fn census(
             )
         };
         let spelled = keep_path(path).map_err(|error| refused(error.to_string()))?;
+        let standing = protection.standing_of(Path::new(spelled.as_str()));
+        if let Entrance::Protected(place) = entrance(&standing) {
+            return Err(refused(format!(
+                "is or lies in {place} of the home directory, a place the operating system \
+                 protects: the census does not enter it, so a scan root may not be or lie in it"
+            )));
+        }
         let root = CensusRoot::new(spelled.as_str()).map_err(|error| refused(error.to_string()))?;
         if !scan.contains(&root) {
             scan.push(root);
@@ -237,16 +260,21 @@ pub(super) fn census(
         };
         invalid(key.key().into(), error.to_string())
     })?;
-    Ok(Some(CensusSettings { scan, terms }))
+    Ok(Some(CensusSettings {
+        scan,
+        terms,
+        protection: protection.clone(),
+    }))
 }
 
 /// Puts the holdings and the census of the layers together, and gives the
 /// ledger and the census back. `sweeps` are the sweeps of the cleanup, which the
-/// ledger assigns.
+/// ledger assigns; `protection` is what the scan roots are checked against.
 pub(super) fn merge_holdings(
     stack: &Stack<'_>,
     entries: &mut Vec<SettingEntry>,
     sweeps: Vec<ParsedSweep>,
+    protection: &Protection,
 ) -> Result<(Ledger, Option<CensusSettings>), SettingsError> {
     let written = stack.pick(Vec::new(), |p| p.holdings.clone());
     let ledger = ledger(&written.value, sweeps)?;
@@ -257,7 +285,7 @@ pub(super) fn merge_holdings(
         written.layer,
     );
     let written = stack.pick_opt(None, |p| p.census.clone());
-    let census = census(written.value.as_ref())?;
+    let census = census(written.value.as_ref(), protection)?;
     if let Some(census) = &census {
         let shown: Vec<PathBuf> = census
             .scan()

@@ -74,6 +74,7 @@ use lanectl::app::{
     ScheduleView, SettingsFrom, StatusReport, WaitingEntry, WaitingReaction, WatchReport,
     WatchedStatus, Why, WorkspaceReport,
 };
+use lanectl::domain::census::WithheldWhy;
 use lanectl::domain::cleanup::{
     ArtifactRule, CleanMode, CleanTool, EntryRefusal, KeepRef, Kept, LeftTally, LeftWhy,
     ParsedSweep, RemovalEnd, RemovalFailure, RemovalSpec, RemovalStop, ScanDir, SkipReason,
@@ -927,12 +928,26 @@ fn census_text(text: &mut String, census: &CensusView) {
     for dir in &census.incomplete {
         let _ = writeln!(text, "  could not tell: {dir}");
     }
+    for withheld in &census.withheld {
+        let words = withheld_words(withheld.why);
+        let _ = writeln!(text, "  {words}: {}", withheld.dir);
+    }
     for mismatch in &census.mismatch {
         let _ = writeln!(
             text,
             "  sizes do not add up: {} takes {}, what is in it takes {}",
             mismatch.dir, mismatch.size, mismatch.explained
         );
+    }
+}
+
+/// What the census says of a directory it did not look at, or not at all of. It
+/// is not "could not tell": the census chose not to look.
+fn withheld_words(why: WithheldWhy) -> &'static str {
+    match why {
+        WithheldWhy::Protected => "not looked at (protected place)",
+        WithheldWhy::ShortOfProtected => "not all counted (a protected place is in it)",
+        WithheldWhy::HomeUnknown => "not looked at (the home directory is not known)",
     }
 }
 
@@ -2745,6 +2760,7 @@ mod tests {
             }],
             stale: Vec::new(),
             incomplete: vec![DirPath::new("/home/me/odd").unwrap()],
+            withheld: Vec::new(),
             mismatch: Vec::new(),
             warned: vec![(HoldingName::new("claude").unwrap(), testkit::at(50))],
         });
@@ -2756,6 +2772,40 @@ mod tests {
                  \x20 under no holding: /home/me/.cache: 3 GiB\n\
                  \x20 warned: claude since 1970-01-01T00:00:50Z\n\
                  \x20 could not tell: /home/me/odd\n"
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn status_says_which_directories_the_census_did_not_look_at_and_why() {
+        use lanectl::domain::census::{DirPath, Withheld};
+        let withheld = |dir: &str, why| Withheld {
+            dir: DirPath::new(dir).unwrap(),
+            why,
+        };
+        let mut report = testkit::empty_status();
+        report.health.census = Some(CensusView {
+            at: testkit::at(100),
+            unaccounted: Vec::new(),
+            stale: Vec::new(),
+            incomplete: vec![DirPath::new("/home/me/odd").unwrap()],
+            withheld: vec![
+                withheld("/home/me", WithheldWhy::ShortOfProtected),
+                withheld("/home/me/Documents", WithheldWhy::Protected),
+                withheld("/data", WithheldWhy::HomeUnknown),
+            ],
+            mismatch: Vec::new(),
+            warned: Vec::new(),
+        });
+        let text = stdout_text(&CliOutcome::Status(report));
+        assert!(
+            text.ends_with(
+                "census: as of 1970-01-01T00:01:40Z\n\
+                 \x20 could not tell: /home/me/odd\n\
+                 \x20 not all counted (a protected place is in it): /home/me\n\
+                 \x20 not looked at (protected place): /home/me/Documents\n\
+                 \x20 not looked at (the home directory is not known): /data\n"
             ),
             "{text}"
         );

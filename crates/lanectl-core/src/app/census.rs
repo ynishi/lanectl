@@ -7,8 +7,9 @@
 //!
 //!   1  now = Clock::now()
 //!   2  Store::read          census_state ──> Reported, Warnings (and the last snapshot, which only `status` reads)
-//!   3  DiskLedgerProbe::survey(scan roots, the (name, root) of every holding, top, the reported directories, now)
-//!                           ──> Snapshot     (the adapter compares the paths and answers with values)
+//!   3  DiskLedgerProbe::survey(scan roots, protection, the (name, root) of every holding, top, the reported directories, now)
+//!                           ──> Snapshot     (the adapter compares the paths and answers with values;
+//!                                             a protected place is not entered and is in `withheld`)
 //!   4  classify(ledger, snapshot, terms) ──> CensusFindings ──to_report(Reported, terms, now)──> events, Reported'
 //!   5  Warnings::retain(ledger) ──> the warnings of holdings the ledger no longer warns about are dropped (no Left)
 //!   6  for each Ledger::warnable():
@@ -30,6 +31,13 @@
 //!   [`Warnings::step`](crate::domain::holding::Warnings::step), and what is
 //!   classified is [`classify`]: this use case passes values from one to the
 //!   next and compares no path, size or time itself.
+//! - The census does not decide what it must keep out of. The settings hold the
+//!   [`Protection`](crate::domain::census::Protection) that the scan roots were
+//!   checked against, this use case passes the same value to the walk, and the
+//!   walk asks [`entrance`](crate::domain::census::entrance) for each directory:
+//!   a protected place is not entered (it is neither read nor counted), and what
+//!   was not looked at is in the findings with its reason, apart from what could
+//!   not be read.
 //! - A warning is about a size, and the size is the one the snapshot already
 //!   holds for the root: the root is not measured twice, and a keep is not asked
 //!   (a keep is a word about what is removed, and a census removes nothing). A
@@ -133,7 +141,14 @@ where
         let snapshot = self
             .ports
             .probe
-            .survey(settings.scan(), &holdings, terms.top(), &reported_dirs, now)
+            .survey(
+                settings.scan(),
+                settings.protection(),
+                &holdings,
+                terms.top(),
+                &reported_dirs,
+                now,
+            )
             .await;
 
         let findings = classify(ledger, &snapshot, terms);
