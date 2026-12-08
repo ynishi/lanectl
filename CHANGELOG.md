@@ -345,6 +345,20 @@ and this project adheres to
 
 ### Changed
 
+- The reactions of the health check run in an order of rank. An alert's order
+  that finds the loop busy now waits and is run when the loop is free (a
+  critical one before a warning one) and no longer is skipped as `busy`, unless
+  its alert cleared meanwhile. An order of a `critical` alert stops the running
+  order of a schedule or of a lower level at once (SIGTERM, then SIGKILL after
+  `timing.signal_grace`), records `reaction_preempted` (JSON `detail`:
+  `by_resource` and `by_level` name the critical alert) and, when steps were
+  left, one `reaction_skipped` with the reason `preempted`, and runs in the next
+  round. A stopped alert's order comes back and runs after it; a stopped
+  schedule's waits for its next period. A schedule that cannot be handed on is
+  still skipped as `busy` once and stays due. The cleaning of a critical disk
+  alert no longer waits for the builds: it holds the workspaces nothing uses,
+  goes on around the others, and runs a sweep whatever builds run. The store
+  has no new migration.
 - The `root` of a `work_copy` holding is the copy itself, the one directory that
   `lanectl clean` removes whole, and not a directory of copies: write one holding
   for each copy (`root = "/work/copies/agent-1"`, not `"/work/copies"`). Before
@@ -422,6 +436,9 @@ and this project adheres to
 
 ### Fixed
 
+- A critical disk alert is no longer dropped while the reaction loop is busy
+  with a long command or schedule: it waits at the front of the line, stops a
+  lower order that runs, and its cleaning runs even while builds run.
 - `lanectl service install` on macOS, when the service is already registered,
   no longer fails with `launchctl bootstrap` exit status 5 and leaves the daemon
   stopped. It now waits until launchd says the old job is gone (up to 10 seconds)

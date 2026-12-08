@@ -167,6 +167,7 @@ async fn the_new_reasons_of_a_skipped_reaction_read_back_as_written() {
         skipped(SkipReason::Busy),
         skipped(SkipReason::ShuttingDown),
         skipped(SkipReason::Unchecked),
+        skipped(SkipReason::Preempted),
     ];
     let store = opened(BUSY).await;
     let to_write = events.clone();
@@ -218,6 +219,67 @@ async fn a_skipped_reaction_of_the_old_reasons_keeps_the_document_it_always_had(
         .unwrap();
     assert_eq!(detail, r#"{"resource":"swap","reason":"busy"}"#);
     store.driver.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_order_that_was_cut_short_reads_back_as_written_with_who_cut_it() {
+    use crate::domain::health::{Alarm, Level, ReactionOwner, ScheduleName};
+    let by = Alarm {
+        gauge: main_disk(),
+        level: Level::Critical,
+    };
+    let events = vec![
+        WatchEvent::ReactionPreempted {
+            at: at(7),
+            owner: ReactionOwner::Schedule(ScheduleName::new("worktrees").unwrap()),
+            by: by.clone(),
+        },
+        WatchEvent::ReactionPreempted {
+            at: at(8),
+            owner: owner_of(GaugeId::Swap),
+            by,
+        },
+    ];
+    let store = opened(BUSY).await;
+    let to_write = events.clone();
+    store
+        .handle
+        .write(move |tx| {
+            to_write
+                .iter()
+                .try_for_each(|e| tx.append_watch_event(e).map(drop))
+        })
+        .await
+        .unwrap();
+    let conn = raw(&store.db());
+    let mut statement = conn
+        .prepare("SELECT at, kind, detail FROM watch_events ORDER BY seq")
+        .unwrap();
+    let rows: Vec<(i64, String, Option<String>)> = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert!(rows.iter().all(|(_, kind, _)| kind == "reaction_preempted"));
+    assert_eq!(
+        rows[0].2.as_deref(),
+        Some(r#"{"schedule":"worktrees","by_resource":"disk","by_level":"critical"}"#)
+    );
+    let read: Vec<WatchEvent> = rows
+        .iter()
+        .map(|(at, kind, detail)| {
+            watch_row::read::event_with_detail(*at, kind, detail.as_deref()).unwrap()
+        })
+        .collect();
+    assert_eq!(read, events);
+    store.driver.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_row_of_a_cut_short_order_without_the_alarm_that_cut_it_is_corrupt() {
+    let detail = r#"{"resource":"swap"}"#;
+    assert!(watch_row::read::event_with_detail(1, "reaction_preempted", Some(detail)).is_err());
+    assert!(watch_row::read::event_with_detail(1, "reaction_preempted", None).is_err());
 }
 
 #[tokio::test]

@@ -68,9 +68,12 @@
 //!                                              that removes only)
 //!                                          ─> Queue::hold_all of every known workspace (one transaction, the
 //!                                              preview queue in a dry run; the uses read in that transaction;
-//!                                              take_all_hold: mode On gives an AllHoldReceipt)
+//!                                              take_all_hold: mode On gives an AllHoldReceipt); for a request
+//!                                              of Urgency::Critical, Queue::hold_idle instead: only the
+//!                                              workspaces nothing uses
 //!                                          ─> the process table once more: list ─> classify_all ─> builds_anywhere
-//!                                              (looked at again while Unknown, as a workspace's look is)
+//!                                              (looked at again while Unknown, as a workspace's look is; not
+//!                                              asked of a request of Urgency::Critical)
 //!             Skip(why) ──────────────────────────────────────────────────────────────> 9
 //!             Run(Program): a dry run says it would run; mode On starts the program (run_program, in the
 //!                  directory it frees space on) inside a WorkBudget of cleanup.sweep_budget counted from the hold
@@ -213,6 +216,14 @@
 //!   more while the answer is unknown, with the same function that repeats a
 //!   workspace's look. What runs below the process lanectl runs as is not a build
 //!   the sweep waits for. A keep does not stop a sweep.
+//! - A request of [`Urgency::Critical`] (the reaction to a critical shortage of
+//!   disk, which says so in [`CleanRequest::urgency`]) is carried to every sweep
+//!   of the run unread: it is [`Sweep::decide`] that holds only the workspaces
+//!   nothing uses ([`Queue::hold_idle`](crate::domain::queue::Queue::hold_idle))
+//!   and does not look at the builds, so the sweeps run while builds run, and a
+//!   workspace in use keeps what it has. The cleaning of the workspaces
+//!   themselves is the same for both urgencies: a workspace in use is kept by
+//!   its own look.
 //! - A sweep's program is started by the function that starts a tool
 //!   (`run_program`), so with the same port, in a process group of its own, and
 //!   stopped as a tool is: asked to end when its budget (`cleanup.sweep_budget`,
@@ -281,7 +292,8 @@ use crate::domain::cleanup::{
     DeclaredKeep, Discovery, Findings, Inspection, KeepAnswer, KeepRelation, Keeps, Kept, KnownSet,
     KnownWorkspace, OutputClock, OutputSeen, Passage, PlaceDir, PlaceRecipe, Places, Plan, Removed,
     ScanDir, Selection, Standing, Step, StopCause, SweepRun, ToolResult, ToolRun, ToolStep,
-    VolumeFinding, WorkBudget, WorkspaceGroup, WorkspaceMeans, WorkspaceUse, means_for, plan,
+    Urgency, VolumeFinding, WorkBudget, WorkspaceGroup, WorkspaceMeans, WorkspaceUse, means_for,
+    plan,
 };
 use crate::domain::guard::{
     BuildsAnywhere, Busy, Classified, Location, ProcessSeen, builds_anywhere, busy,
@@ -309,6 +321,10 @@ pub struct CleanRequest {
     /// What the caller raises to cancel the cleaning: the current workspace's
     /// work ends as the module doc says, and no workspace after it is started.
     pub cancel: CleanCancel,
+    /// How pressing the cleaning is, which only the sweeps of it read
+    /// ([`Sweep::decide`](crate::domain::cleanup::Sweep::decide)). A person's
+    /// `clean` is [`Urgency::Routine`].
+    pub urgency: Urgency,
 }
 
 /// What `clean` did to one workspace.
@@ -527,6 +543,8 @@ struct Run {
     scope: CleanScope,
     /// What the caller raises to cancel the cleaning.
     cancel: CleanCancel,
+    /// How pressing the run is, which its sweeps are decided by.
+    urgency: Urgency,
     /// What the walk of the roots found, once for the run.
     discovery: Discovery,
     /// The workspaces known at the start of the run.
@@ -571,6 +589,7 @@ where
             mode,
             scope: request.scope,
             cancel: request.cancel,
+            urgency: request.urgency,
             known: known.keys(),
             discovery,
             own: self.own_process().await,

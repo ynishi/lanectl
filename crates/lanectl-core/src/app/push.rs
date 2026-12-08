@@ -88,6 +88,7 @@ use std::path::PathBuf;
 use tokio::sync::watch;
 
 use super::context::App;
+use super::order_stop::OrderStop;
 use super::ports::{
     CleanTools, Cleaner, Clock, OutputClockReader, Probe, ProcessTable, Runner, Store, StoreError,
     StoreTx, WorkspaceFinder, WorkspaceInspector, WorkspaceLocation, Worktrees,
@@ -295,8 +296,10 @@ where
         };
         let location = WorkspaceLocation::new(PathBuf::from("."));
         let deadline = Limit::Within(rule.timeout()).deadline(self.ports.clock.now());
+        // No order preempts a push command: only the daemon's stop reaches it.
+        let mut stop = OrderStop::shutdown_only(stopped.clone());
         let end = self
-            .run_command(rule.argv(), &location, &env, stopped, deadline)
+            .run_command(rule.argv(), &location, &env, &mut stop, deadline)
             .await;
         outcome_of(end)
     }

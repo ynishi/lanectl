@@ -28,7 +28,9 @@
 //! lease covers, counts the builds below each lease and, in the mode `enforce`,
 //! asks the builds that stay outside a lease to stop. The commands an alert
 //! asks for run in the reaction loop, one order at a time, so a command that
-//! runs long delays neither check.
+//! runs long delays neither check. An alert's order that finds the loop busy
+//! waits for it and is not dropped, and the order of a critical alert cuts
+//! short a schedule's or a warning's that is running.
 //!
 //! # Use cases
 //!
@@ -67,7 +69,9 @@
 //!              is gone around; the work trees under `cleanup.roots` are
 //!              looked at too; then each sweep (a program for what belongs
 //!              to no workspace) that nothing stops: no build anywhere,
-//!              every known workspace held; between the two, the holdings of
+//!              every known workspace held (a cleaning that a critical alert
+//!              asks for is not stopped by a build: it holds the idle
+//!              workspaces only, and goes on around the others); between the two, the holdings of
 //!              the ledger that may be reclaimed (caches, container stores),
 //!              each through the sweep it names, and then the work copies
 //!              whose owner has ended, each removed whole under a hold     ──> CleanReport
@@ -143,6 +147,7 @@ mod jobs_read;
 mod keep;
 mod keep_round;
 mod nested;
+mod order_stop;
 mod own;
 pub mod ports;
 mod push;

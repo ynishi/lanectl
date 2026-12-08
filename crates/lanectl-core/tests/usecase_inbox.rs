@@ -257,6 +257,7 @@ async fn a_cleaning_writes_its_events_for_nobody() {
             scope: CleanScope::All,
             dry_run: false,
             cancel: CleanCancel::never(),
+            urgency: lanectl_core::domain::cleanup::Urgency::Routine,
         })
         .await
         .unwrap();
@@ -297,6 +298,7 @@ async fn a_sweep_writes_its_event_for_nobody() {
             scope: CleanScope::All,
             dry_run: false,
             cancel: CleanCancel::never(),
+            urgency: lanectl_core::domain::cleanup::Urgency::Routine,
         })
         .await
         .unwrap();

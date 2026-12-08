@@ -7,18 +7,20 @@
 //!                                     others: the roots of the holdings besides the sweep's own, for the place
 //!                                     run.known: the workspaces the run knows (KnownSet::of, once for the run),
 //!                                     which the place is told apart from too
-//!        facts = SweepFacts::at_start(mode, scope, discovery, the process lanectl runs as)
+//!        facts = SweepFacts::at_start(mode, scope, discovery, the process lanectl runs as, the run's Urgency)
 //!        loop { Sweep::decide(facts) ──>
 //!             Ask(Volume(v))  Probe::same_volume(the directory it frees space on, v)      ─> facts.volume
 //!             Ask(Place)      DiskLedgerProbe::root_place(the directory it frees space on, others, run.known)
 //!                             (a sweep that removes only)                                  ─> facts.place
-//!             Ask(Hold(p))    take_all_hold: one transaction: reclaim, KnownSet::of(the uses read there,
-//!                             the run's discovery), Queue::hold_all, put_cleaning     (mode On: AllTaken::Stored(receipt))
+//!             Ask(Hold(p, s)) take_all_hold: one transaction: reclaim, KnownSet::of(the uses read there,
+//!                             the run's discovery), Queue::hold_all (HoldScope::All) or Queue::hold_idle
+//!                             (HoldScope::Idle, a critical run), put_cleaning         (mode On: AllTaken::Stored(receipt))
 //!                             the same on the preview queue, nothing stored            (a dry run: AllTaken::Preview)
 //!                                                                                      ─> facts.hold = AllTaken::as_all_hold
 //!             Ask(Builds)     builds_now(blocked_by, own holders): list ─> classify_all ─>
 //!                             builds_anywhere, looked at again while Unknown (`settle`); the same
 //!                             function the reactions of an alert ask with neither       ─> facts.builds
+//!                             (never asked of a critical run)
 //!             Skip(why)       ──> SweepResult::Skipped(why)
 //!             Run(Program)    ──> budget from the hold, asked once more before the start
 //!                                  a dry run: WouldRun
@@ -115,7 +117,8 @@ where
             Own::Read(process) => Holder::Process(process),
             Own::Unreadable => Holder::Unreadable,
         };
-        let mut facts = SweepFacts::at_start(run.mode, &run.scope, &run.discovery, holder);
+        let mut facts =
+            SweepFacts::at_start(run.mode, &run.scope, &run.discovery, holder, run.urgency);
         let mut taken: Option<AllTaken> = None;
         let mut held_at = self.ports.clock.now();
         let result = loop {
@@ -129,9 +132,15 @@ where
                     let place = self.ports.probe.root_place(&root, others, &run.known).await;
                     facts.place = Fact::Known(place);
                 }
-                SweepStep::Ask(SweepAsk::Hold(process)) => {
+                SweepStep::Ask(SweepAsk::Hold(process, scope)) => {
                     let (hold, at) = self
-                        .take_all_hold(run.mode, run.holder.clone(), process, run.discovery.clone())
+                        .take_all_hold(
+                            run.mode,
+                            run.holder.clone(),
+                            process,
+                            run.discovery.clone(),
+                            scope,
+                        )
                         .await?;
                     facts.hold = Fact::Known(hold.as_all_hold());
                     taken = Some(hold);

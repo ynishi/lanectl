@@ -432,15 +432,25 @@ The script must do these things itself:
 - Exit with a status other than 0 when something failed, so that the run is
   recorded as failed.
 - Finish within its `timeout`. A command that is still running then is sent
-  SIGTERM and killed after `timing.signal_grace`. While one alert's commands
-  run, every other alert is skipped as `busy`, so keep the `timeout` short.
+  SIGTERM and killed after `timing.signal_grace`. The reactions run one order
+  at a time. An alert that comes while another order runs waits and is run
+  when the loop is free, unless its condition cleared meanwhile. An alert at a
+  `critical` level does not wait: it stops the running order of a schedule or
+  of a lower level (the same SIGTERM, then SIGKILL after the grace), the steps
+  of that order that were left out are recorded once as `preempted`, and the
+  critical order runs in the next round. The order of a lower level that was
+  stopped comes back and runs after it; a schedule's waits for its next
+  period. A cleaning that a critical alert of the disk asks for does not wait
+  for the builds either: it holds the workspaces nothing uses and goes on
+  around the others. Keep the `timeout` of an entry short all the same.
 
 lanectl records each run in its log (`lanectl log --kind <kind>`):
 `reaction_ran` when a command ends or cannot start, with the rule, the
 command and how it ended (`exited 0`, `killed by signal 9`, or `could not
 start` and why); `reaction_timed_out` when its
-`timeout` came; and `reaction_skipped` with the reason when an entry was left
-out (for example too soon, or the machine was not quiet). A skip is recorded once for as
+`timeout` came; `reaction_preempted` with the critical alert that stopped an
+order; and `reaction_skipped` with the reason when an entry was left
+out (for example too soon, the machine was not quiet, or `preempted`). A skip is recorded once for as
 long as its reason stays of one kind, and `lanectl status` lists the entries
 that wait. The script's own output goes where the daemon's output goes.
 
@@ -466,6 +476,10 @@ Windows is not supported: the code uses unix interfaces (`std::os::unix`,
 
 When `lanectl run` itself is killed with SIGKILL, its child is left running and
 is a stray for the guard. The crate documentation lists the rest.
+
+When a critical alert stops a cleaning of a lower alert's order that had already
+done all its work, that order counts as stopped and runs once more after the
+critical one; the entry's `min_interval` keeps that from being more than once.
 
 ## Crates
 

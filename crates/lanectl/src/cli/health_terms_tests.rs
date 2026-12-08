@@ -141,6 +141,7 @@ fn log_says_why_a_reaction_was_left_out_in_each_reason() {
             skipped(SkipReason::NotQuiet(BusyWhy::Leases(2))),
             skipped(SkipReason::NotQuiet(BusyWhy::BuildsUnknown)),
             skipped(SkipReason::Unchecked),
+            skipped(SkipReason::Preempted),
         ],
     };
     let text = stdout_text(&CliOutcome::Log(report));
@@ -157,8 +158,32 @@ fn log_says_why_a_reaction_was_left_out_in_each_reason() {
             "disk: not_quiet leases=2",
             "disk: not_quiet builds_unknown",
             "disk: unchecked",
+            "disk: preempted",
         ]
     );
+}
+
+#[test]
+fn log_says_which_critical_alert_cut_an_order_short() {
+    let report = LogReport {
+        lines: vec![LogLine::Watch(WatchLine::new(
+            Seq::new(1),
+            WatchEvent::ReactionPreempted {
+                at: at(5),
+                owner: ReactionOwner::Gauge(disk_alarm()),
+                by: Alarm {
+                    gauge: GaugeId::Swap,
+                    level: Level::Critical,
+                },
+            },
+        ))],
+    };
+    let text = stdout_text(&CliOutcome::Log(report));
+    let detail = text
+        .lines()
+        .map(|line| line.split("reaction_preempted").nth(1).unwrap().trim())
+        .collect::<Vec<_>>();
+    assert_eq!(detail, ["disk: cut short by swap critical"]);
 }
 
 fn line(key: &str, value: ConfigValue) -> ConfigLine {

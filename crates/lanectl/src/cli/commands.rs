@@ -84,7 +84,7 @@ use lanectl::app::{
     RunRecord, ServiceMode, ServiceRequest, Unreadable, WorktreeRequest, config_show,
     service_install, service_status, service_uninstall,
 };
-use lanectl::domain::cleanup::CleanScope;
+use lanectl::domain::cleanup::{CleanScope, Urgency};
 use lanectl::domain::history::LogLine;
 use lanectl::domain::ids::OwnerQuery;
 use lanectl::domain::job::Signal;
@@ -407,6 +407,7 @@ where
         scope: CleanScope::All,
         dry_run,
         cancel,
+        urgency: Urgency::Routine,
     });
     tokio::pin!(clean);
     let mut signalled: Option<Signal> = None;

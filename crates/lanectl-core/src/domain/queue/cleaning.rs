@@ -17,6 +17,11 @@
 //!             Held(cleaning)                            ──> AllHeld([cleaning])
 //!             InUse(why)                                ──> Refused(why)       (nothing is kept)
 //!
+//!   hold_idle(workspaces, name, process, now, until)    for a sweep of a critical shortage of disk
+//!        the workspaces a lease, a waiting job or another hold has are left out
+//!        then hold_all of the rest        ──> AllHeld([cleaning])  or  AllHeld([]) when none is left
+//!                                             (never Refused)
+//!
 //!   place(job)            a job for a workspace of a cleaning's group waits:
 //!                         Waiting { ahead: 0, reason: WorkspaceBeingCleaned }
 //!
@@ -68,6 +73,14 @@
 //!   [`target`](Cleaning::target) is the first workspace in key order, which
 //!   names it for the store and for [`Queue::release_held`]; the group is the
 //!   set that matters.
+//! - [`Queue::hold_idle`] is [`Queue::hold_all`] over the workspaces that are
+//!   not in use, and nothing else: a workspace that a lease runs a job in, that
+//!   a job waits for or that another hold covers is never in its group, so the
+//!   cleaning of a critical shortage cannot take a workspace from a build, and
+//!   cannot make a job wait that was not waiting. A workspace is in use by the
+//!   same three questions that refuse a hold in [`Queue::hold_for_cleaning`]. A
+//!   workspace that is idle when the hold is taken is held, so a job that comes
+//!   after waits for the cleaning as for any hold.
 
 use super::Queue;
 use crate::domain::cleanup::WorkspaceGroup;
@@ -446,6 +459,44 @@ impl Queue {
             HoldDecision::Held(cleaning) => AllHold::AllHeld(vec![cleaning]),
             HoldDecision::InUse(why) => AllHold::Refused(why),
         }
+    }
+
+    /// Holds those of `workspaces` that nothing uses, as one hold, for the
+    /// cleaning of a critical shortage of disk, which does not wait for the
+    /// workspaces in use (see the module doc).
+    ///
+    /// A workspace that a lease runs a job in, that a job waits for, or that
+    /// another hold covers is left out of the hold, so this is never refused:
+    /// what is left is held as [`Queue::hold_all`] holds it, and when nothing is
+    /// left there is nothing to hold, which counts as all held. `holder`,
+    /// `now` and `until` are as for [`Queue::hold_for_cleaning`].
+    pub fn hold_idle(
+        &mut self,
+        workspaces: &[WorkspaceKey],
+        holder_name: OwnerName,
+        holder: ProcessIdentity,
+        now: Timestamp,
+        until: Timestamp,
+    ) -> AllHold {
+        let idle: Vec<WorkspaceKey> = workspaces
+            .iter()
+            .filter(|workspace| !self.is_in_use(workspace))
+            .cloned()
+            .collect();
+        self.hold_all(&idle, holder_name, holder, now, until)
+    }
+
+    /// Whether a lease runs a job in `workspace`, a job waits for it, or a hold
+    /// in force covers it: the three things that refuse a hold of it.
+    fn is_in_use(&self, workspace: &WorkspaceKey) -> bool {
+        self.held
+            .iter()
+            .any(|held| held.job.job().workspace() == workspace)
+            || self
+                .waiting
+                .iter()
+                .any(|entry| entry.job().workspace() == workspace)
+            || self.is_being_cleaned(workspace)
     }
 
     /// Ends the hold whose target is `target`, and returns it; `None` when
@@ -973,6 +1024,115 @@ mod tests {
         let ended: Vec<_> = reaped.cleanings.iter().map(|(c, _)| c.clone()).collect();
         assert_eq!(ended, holds);
         assert!(queue.cleanings().is_empty());
+    }
+
+    fn hold_the_idle(queue: &mut Queue, raws: &[&str]) -> AllHold {
+        queue.hold_idle(
+            &keys(raws),
+            name("lanectl-clean"),
+            pid(7, 1),
+            at(10),
+            at(100),
+        )
+    }
+
+    fn members_of(holds: &[Cleaning]) -> Vec<&str> {
+        holds
+            .iter()
+            .flat_map(|hold| hold.group().members())
+            .map(WorkspaceKey::as_str)
+            .collect()
+    }
+
+    #[test]
+    fn the_idle_hold_leaves_out_what_a_lease_a_waiting_job_or_a_hold_uses_and_holds_the_rest() {
+        let all = ["/w/a", "/w/b", "/w/c", "/w/d"];
+        let mut queue = roomy();
+        lease_in(&mut queue, 1, "/w/a");
+        work_in(&mut queue, 2, "/w/b");
+        assert!(matches!(
+            hold(&mut queue, group("/w/c", &[])),
+            HoldDecision::Held(_)
+        ));
+        let AllHold::AllHeld(holds) = hold_the_idle(&mut queue, &all) else {
+            panic!("the idle hold is never refused");
+        };
+        assert_eq!(holds.len(), 1, "one hold for what is left");
+        assert_eq!(members_of(&holds), ["/w/d"]);
+        assert_eq!(holds[0].holder().name().as_str(), "lanectl-clean");
+        assert_eq!((holds[0].began_at(), holds[0].until()), (at(10), at(100)));
+        assert_eq!(
+            queue.cleanings().len(),
+            2,
+            "the hold that was there and this one"
+        );
+    }
+
+    #[test]
+    fn the_idle_hold_covers_every_idle_workspace_as_one_hold_whatever_the_nesting() {
+        let mut queue = roomy();
+        lease_in(&mut queue, 1, "/w/other");
+        let AllHold::AllHeld(holds) =
+            hold_the_idle(&mut queue, &["/w/b", "/w/a/b", "/w/a", "/w/other"])
+        else {
+            panic!("not held");
+        };
+        assert_eq!(members_of(&holds), ["/w/a", "/w/a/b", "/w/b"]);
+        assert_eq!(holds[0].target(), &key("/w/a"));
+    }
+
+    #[test]
+    fn with_every_workspace_in_use_the_idle_hold_is_empty_and_keeps_nothing() {
+        let all = ["/w/a", "/w/b", "/w/c"];
+        let mut queue = roomy();
+        lease_in(&mut queue, 1, "/w/a");
+        work_in(&mut queue, 2, "/w/b");
+        assert!(matches!(
+            hold(&mut queue, group("/w/c", &[])),
+            HoldDecision::Held(_)
+        ));
+        let before = queue.cleanings().len();
+        assert_eq!(
+            hold_the_idle(&mut queue, &all),
+            AllHold::AllHeld(Vec::new())
+        );
+        assert_eq!(queue.cleanings().len(), before);
+        assert_eq!(
+            hold_the_idle(&mut roomy(), &[]),
+            AllHold::AllHeld(Vec::new()),
+            "no workspace at all"
+        );
+    }
+
+    #[test]
+    fn a_job_for_a_workspace_that_was_idle_waits_for_the_idle_hold_and_one_that_was_in_use_does_not()
+     {
+        let mut queue = roomy();
+        lease_in(&mut queue, 1, "/w/busy");
+        let AllHold::AllHeld(holds) = hold_the_idle(&mut queue, &["/w/busy", "/w/idle"]) else {
+            panic!("not held");
+        };
+        work_in(&mut queue, 2, "/w/idle");
+        work_in(&mut queue, 3, "/w/busy");
+        let placements: Vec<_> = queue.waiting(at(5)).into_iter().map(|(_, p)| p).collect();
+        assert_eq!(
+            placements[0],
+            Placement::Waiting {
+                ahead: 0,
+                reason: WaitReason::WorkspaceBeingCleaned
+            }
+        );
+        assert!(
+            !matches!(
+                placements[1],
+                Placement::Waiting {
+                    reason: WaitReason::WorkspaceBeingCleaned,
+                    ..
+                }
+            ),
+            "a workspace left out of the hold is not held back: {placements:?}"
+        );
+        assert_eq!(queue.release_held(&holds[0]), Some(holds[0].clone()));
     }
 
     #[test]

@@ -6,7 +6,11 @@
 //! A workspace is cleaned under the hold of that workspace. A sweep has no
 //! workspace to hold and what it removes can be in use by a build anywhere, so
 //! it is the most disruptive kind of cleaning, and it runs only when nothing
-//! builds on the machine and every known workspace could be held for it.
+//! builds on the machine and every known workspace could be held for it. The
+//! one exception is the reaction to a critical shortage of disk
+//! ([`Urgency::Critical`]): the space is needed more than the builds are safe,
+//! so it runs while builds run, holds only the workspaces nothing uses and
+//! leaves the ones in use alone.
 //!
 //! ```text
 //!   settings [[cleanup.sweeps]] ──> ParsedSweep::parse(name, SweepAction, frees, blocked_by)
@@ -36,9 +40,12 @@
 //!                                                          overlapping a holding's root, a workspace lanectl knows or a
 //!                                                          guarded directory, not known)
 //!        the process lanectl runs as could not be read    Skip(OwnProcessUnreadable)  (it holds nothing)
-//!        every known workspace: not held yet              Ask(Hold(the process lanectl runs as))
-//!                               refused                   Skip(InUse(why))
-//!        builds anywhere (looked at after the hold):
+//!        the workspaces:       not held yet              Ask(Hold(the process lanectl runs as, HoldScope))
+//!                               (Routine: HoldScope::All, every known workspace;
+//!                                Critical: HoldScope::Idle, those nothing uses)
+//!                               refused                   Skip(InUse(why))    (never for HoldScope::Idle)
+//!        Critical:                                        Run(launch)         (the builds are not looked at)
+//!        builds anywhere, Routine only (looked at after the hold):
 //!                               not looked at yet         Ask(Builds)
 //!                               some run                  Skip(BuildsRunning(n))
 //!                               not known                 Skip(BuildsUnknown(why it is not known))
@@ -56,8 +63,17 @@
 //!   in what order the reasons are looked at: the mode, whether the walk of the
 //!   roots was complete, the volume, the place (a sweep that removes), the hold,
 //!   the builds. A caller matches on the [`SweepStep`] it gives and never on a
-//!   reason: it does not compare the mode, the volume, the place, the hold or
-//!   the builds itself.
+//!   reason: it does not compare the mode, the volume, the place, the hold, the
+//!   builds or the [`Urgency`] itself.
+//! - [`Urgency::Critical`] is read here and nowhere else in the cleanup: it
+//!   changes which workspaces are held ([`HoldScope::Idle`], which a hold
+//!   cannot refuse, and which leaves a workspace in use, a waiting one and one
+//!   another hold has out of the hold) and drops the question of the builds, so
+//!   `blocked_by` does not apply to it either. [`Urgency::Routine`] is what a
+//!   sweep always did. What a critical sweep that removes may touch is
+//!   unchanged: it is placed apart from every workspace and every other root
+//!   before anything is held ([`PlaceProblem::of`]), and a sweep that is a
+//!   program is its own promise, as ever.
 //! - What is asked is what the reasons that came before did not already
 //!   decide. A sweep that the mode, an unreadable root or the volume rules out
 //!   never has its workspaces held and never has the process table looked at,
@@ -131,8 +147,8 @@ use core::fmt;
 use thiserror::Error;
 
 use super::{
-    CleanMode, CleanScope, Discovery, RemovalEnd, RemovalPlan, StopCause, ToolEnd, ToolProgram,
-    ToolScope, VolumeAnswer,
+    CleanMode, CleanScope, Discovery, HoldScope, RemovalEnd, RemovalPlan, StopCause, ToolEnd,
+    ToolProgram, ToolScope, Urgency, VolumeAnswer,
 };
 use crate::domain::guard::{BuildsAnywhere, Unsures};
 use crate::domain::health::VolumeName;
@@ -432,7 +448,7 @@ impl ParsedSweep {
     /// processes stop it from running; none named means every recipe.
     ///
     /// A program's arguments and the entries of a removal are looked at with
-    /// the one table of markers ([`marker_in`]): the markers of a tool's scope
+    /// the one table of markers (`marker_in`): the markers of a tool's scope
     /// are refused in both; `{volume}` makes a program a [`VolumeSweep`] and is
     /// refused in an entry, which is no argument to be filled in for a volume.
     ///
@@ -684,8 +700,12 @@ impl Sweep {
         }
         match &facts.hold {
             Fact::NotYet => {
+                let scope = match facts.urgency {
+                    Urgency::Routine => HoldScope::All,
+                    Urgency::Critical => HoldScope::Idle,
+                };
                 return match facts.holder {
-                    Holder::Process(process) => SweepStep::Ask(SweepAsk::Hold(process)),
+                    Holder::Process(process) => SweepStep::Ask(SweepAsk::Hold(process, scope)),
                     Holder::Unreadable => SweepStep::Skip(SweepSkip::OwnProcessUnreadable),
                 };
             }
@@ -693,6 +713,12 @@ impl Sweep {
                 return SweepStep::Skip(SweepSkip::InUse(*why));
             }
             Fact::Known(AllHold::AllHeld(_)) => {}
+        }
+        // A critical cleaning does not wait for the builds: the space is needed
+        // more than they are safe, and what is in use was left out of the hold.
+        // `blocked_by` is a question about builds, so it is not asked either.
+        if facts.urgency == Urgency::Critical {
+            return SweepStep::Run(self.launch());
         }
         match &facts.builds {
             Fact::NotYet => SweepStep::Ask(SweepAsk::Builds),
@@ -739,6 +765,9 @@ pub struct SweepFacts<'a> {
     pub discovery: &'a Discovery,
     /// The process a hold is kept by, if it could be read.
     pub holder: Holder,
+    /// How pressing the run is: what a critical shortage of disk asked for is
+    /// not stopped by the builds.
+    pub urgency: Urgency,
     /// Whether `frees` is on the volume of the scope. Not read for a scope that
     /// has no volume.
     pub volume: Fact<VolumeAnswer>,
@@ -757,12 +786,14 @@ impl<'a> SweepFacts<'a> {
         scope: &'a CleanScope,
         discovery: &'a Discovery,
         holder: Holder,
+        urgency: Urgency,
     ) -> Self {
         Self {
             mode,
             scope,
             discovery,
             holder,
+            urgency,
             volume: Fact::NotYet,
             place: Fact::NotYet,
             hold: Fact::NotYet,
@@ -799,8 +830,9 @@ pub enum SweepAsk {
     /// Where the directory the sweep frees space on stands: a sweep that
     /// removes asks it.
     Place,
-    /// To hold every known workspace, for this process.
-    Hold(ProcessIdentity),
+    /// To hold the workspaces of the scope (every known one, or those nothing
+    /// uses), for this process.
+    Hold(ProcessIdentity, HoldScope),
     /// To look at the process table, now that the workspaces are held, for
     /// whether a build runs anywhere.
     Builds,
@@ -1073,7 +1105,28 @@ mod tests {
         scope: &'a CleanScope,
         discovery: &'a Discovery,
     ) -> SweepFacts<'a> {
-        SweepFacts::at_start(mode, scope, discovery, Holder::Process(pid(7, 1)))
+        SweepFacts::at_start(
+            mode,
+            scope,
+            discovery,
+            Holder::Process(pid(7, 1)),
+            Urgency::Routine,
+        )
+    }
+
+    /// Like [`start`], for a critical run.
+    fn start_critical<'a>(
+        mode: CleanMode,
+        scope: &'a CleanScope,
+        discovery: &'a Discovery,
+    ) -> SweepFacts<'a> {
+        SweepFacts::at_start(
+            mode,
+            scope,
+            discovery,
+            Holder::Process(pid(7, 1)),
+            Urgency::Critical,
+        )
     }
 
     fn unreadable() -> Discovery {
@@ -1315,7 +1368,7 @@ mod tests {
         facts.volume = Fact::Known(VolumeAnswer::Same);
         assert_eq!(
             sweep(&[]).decide(&facts),
-            SweepStep::Ask(SweepAsk::Hold(pid(7, 1)))
+            SweepStep::Ask(SweepAsk::Hold(pid(7, 1), HoldScope::All))
         );
     }
 
@@ -1323,7 +1376,7 @@ mod tests {
     fn a_scope_over_every_workspace_does_not_ask_the_volume_and_does_not_read_one() {
         let (scope, discovery) = (CleanScope::All, Discovery::default());
         let mut facts = start(CleanMode::On, &scope, &discovery);
-        let hold = SweepStep::Ask(SweepAsk::Hold(pid(7, 1)));
+        let hold = SweepStep::Ask(SweepAsk::Hold(pid(7, 1), HoldScope::All));
         assert_eq!(sweep(&[]).decide(&facts), hold);
         facts.volume = Fact::Known(VolumeAnswer::Other);
         assert_eq!(
@@ -1337,12 +1390,15 @@ mod tests {
     fn nothing_is_held_when_the_process_a_hold_is_kept_by_could_not_be_read() {
         let (scope, discovery) = (CleanScope::All, Discovery::default());
         for mode in [CleanMode::DryRun, CleanMode::On] {
-            let facts = SweepFacts::at_start(mode, &scope, &discovery, Holder::Unreadable);
-            assert_eq!(
-                sweep(&[]).decide(&facts),
-                SweepStep::Skip(SweepSkip::OwnProcessUnreadable),
-                "{mode:?}"
-            );
+            for urgency in [Urgency::Routine, Urgency::Critical] {
+                let facts =
+                    SweepFacts::at_start(mode, &scope, &discovery, Holder::Unreadable, urgency);
+                assert_eq!(
+                    sweep(&[]).decide(&facts),
+                    SweepStep::Skip(SweepSkip::OwnProcessUnreadable),
+                    "{mode:?} {urgency:?}"
+                );
+            }
         }
     }
 
@@ -1437,7 +1493,7 @@ mod tests {
                     match &ask {
                         SweepAsk::Volume(_) => facts.volume = Fact::Known(VolumeAnswer::Same),
                         SweepAsk::Place => facts.place = Fact::Known(RootPlace::Plain),
-                        SweepAsk::Hold(_) => facts.hold = Fact::Known(all_held()),
+                        SweepAsk::Hold(..) => facts.hold = Fact::Known(all_held()),
                         SweepAsk::Builds => facts.builds = Fact::Known(BuildsAnywhere::None),
                     }
                     asked.push(ask);
@@ -1450,10 +1506,89 @@ mod tests {
             asked,
             [
                 SweepAsk::Volume(VolumeName::new("/").unwrap()),
-                SweepAsk::Hold(pid(7, 1)),
+                SweepAsk::Hold(pid(7, 1), HoldScope::All),
                 SweepAsk::Builds
             ],
             "a program is not asked where it stands"
+        );
+    }
+
+    #[test]
+    fn a_critical_run_holds_only_what_is_idle_and_does_not_ask_the_builds() {
+        let (scope, discovery) = (disk_scope(), Discovery::default());
+        // `blocked_by` names a recipe: it is a question about builds, and a
+        // critical run asks none.
+        let sweep = sweep(&["gradle"]);
+        let mut facts = start_critical(CleanMode::On, &scope, &discovery);
+        let mut asked = Vec::new();
+        let step = loop {
+            match sweep.decide(&facts) {
+                SweepStep::Ask(ask) => {
+                    match &ask {
+                        SweepAsk::Volume(_) => facts.volume = Fact::Known(VolumeAnswer::Same),
+                        SweepAsk::Place => facts.place = Fact::Known(RootPlace::Plain),
+                        SweepAsk::Hold(..) => facts.hold = Fact::Known(all_held()),
+                        SweepAsk::Builds => facts.builds = Fact::Known(BuildsAnywhere::None),
+                    }
+                    asked.push(ask);
+                }
+                done => break done,
+            }
+        };
+        assert_eq!(step, runs(&["--all"]));
+        assert_eq!(
+            asked,
+            [
+                SweepAsk::Volume(VolumeName::new("/").unwrap()),
+                SweepAsk::Hold(pid(7, 1), HoldScope::Idle),
+            ],
+            "the builds are never asked"
+        );
+    }
+
+    #[test]
+    fn a_critical_run_goes_on_whatever_the_builds_are_and_a_routine_one_does_not() {
+        let (scope, discovery) = (CleanScope::All, Discovery::default());
+        for builds in [
+            BuildsAnywhere::Running(3),
+            BuildsAnywhere::unlisted(),
+            BuildsAnywhere::None,
+        ] {
+            let mut critical = start_critical(CleanMode::On, &scope, &discovery);
+            critical.hold = Fact::Known(all_held());
+            critical.builds = Fact::Known(builds.clone());
+            assert_eq!(sweep(&["gradle"]).decide(&critical), runs(&["--all"]));
+            let mut routine = start(CleanMode::On, &scope, &discovery);
+            routine.hold = Fact::Known(all_held());
+            routine.builds = Fact::Known(builds.clone());
+            assert_eq!(
+                sweep(&["gradle"]).decide(&routine) == runs(&["--all"]),
+                builds == BuildsAnywhere::None,
+                "{builds:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_critical_run_is_still_stopped_by_the_reasons_before_the_hold() {
+        let (scope, discovery) = (disk_scope(), unreadable());
+        let facts = start_critical(CleanMode::Off, &scope, &discovery);
+        assert_eq!(
+            sweep(&[]).decide(&facts),
+            SweepStep::Skip(SweepSkip::ModeOff)
+        );
+        let facts = start_critical(CleanMode::On, &scope, &discovery);
+        assert_eq!(
+            sweep(&[]).decide(&facts),
+            SweepStep::Skip(SweepSkip::DiscoveryIncomplete)
+        );
+        let (scope, discovery) = (CleanScope::All, Discovery::default());
+        let mut facts = start_critical(CleanMode::On, &scope, &discovery);
+        facts.place = Fact::Known(RootPlace::Missing);
+        assert_eq!(
+            remover(&["a"]).decide(&facts),
+            SweepStep::Skip(SweepSkip::Unplaced(PlaceProblem::Missing)),
+            "the place of a sweep that removes is checked before anything is held"
         );
     }
 
@@ -1469,7 +1604,7 @@ mod tests {
                     match &ask {
                         SweepAsk::Volume(_) => facts.volume = Fact::Known(VolumeAnswer::Same),
                         SweepAsk::Place => facts.place = Fact::Known(RootPlace::Plain),
-                        SweepAsk::Hold(_) => facts.hold = Fact::Known(all_held()),
+                        SweepAsk::Hold(..) => facts.hold = Fact::Known(all_held()),
                         SweepAsk::Builds => facts.builds = Fact::Known(BuildsAnywhere::None),
                     }
                     asked.push(ask);
@@ -1482,7 +1617,7 @@ mod tests {
             [
                 SweepAsk::Volume(VolumeName::new("/").unwrap()),
                 SweepAsk::Place,
-                SweepAsk::Hold(pid(7, 1)),
+                SweepAsk::Hold(pid(7, 1), HoldScope::All),
                 SweepAsk::Builds
             ]
         );
@@ -1601,7 +1736,13 @@ mod tests {
         let (scope, discovery) = (CleanScope::All, Discovery::default());
         let known = start(CleanMode::On, &scope, &discovery);
         assert_eq!(known.own_holders(), [pid(7, 1)]);
-        let blind = SweepFacts::at_start(CleanMode::On, &scope, &discovery, Holder::Unreadable);
+        let blind = SweepFacts::at_start(
+            CleanMode::On,
+            &scope,
+            &discovery,
+            Holder::Unreadable,
+            Urgency::Routine,
+        );
         assert!(blind.own_holders().is_empty());
     }
 

@@ -18,6 +18,7 @@
 //!                      ├──> ProbeFailing ... ProbeBack
 //!                      │ the reaction loop, for each order it takes (an alert's, or a schedule's)
 //!                      ├──> ReactionRan (a command, and how it ended) | ReactionSkipped (and why)
+//!                      │    | ReactionPreempted (an order cut short by a critical alert, and by which)
 //!                      │    | ReactionAbandoned (a cleaning left running at the stop)
 //!                      │    | ReactionTimedOut (a reaction stopped because its time limit came)
 //!                      │ the cleanup, for each workspace it looks at
@@ -99,7 +100,9 @@ use super::cleanup::{
     ToolProgram,
 };
 use super::guard::{Origin, Place, SightingEnd, StopKind};
-use super::health::{Alarm, Bytes, GaugeId, ReactionOwner, ReactionWhat, ReadingNote, SkipReason};
+use super::health::{
+    Alarm, Bytes, GaugeId, ReactionOwner, ReactionWhat, ReadingNote, ScheduleName, SkipReason,
+};
 use super::holding::{HoldingRoot, WarnChange};
 use super::ids::{HoldingName, OwnerName, PushName, RecipeName, SweepName, WorkspaceKey};
 use super::job::{ChildExit, CommandLine, RunOutcome, SpawnFailure};
@@ -246,6 +249,20 @@ pub enum WatchEvent {
         owner: ReactionOwner,
         /// Why.
         reason: SkipReason,
+    },
+    /// An order that was running was cut short because a critical alert is
+    /// waiting: what it was running was told to stop, and the steps it had not
+    /// started are left out (one [`ReactionSkipped`](WatchEvent::ReactionSkipped)
+    /// with [`SkipReason::Preempted`] says so, when there are any). An alert's
+    /// order comes back to be run after the one that cut it; a schedule's waits
+    /// for its next period.
+    ReactionPreempted {
+        /// When the order was found cut short.
+        at: Timestamp,
+        /// Whose order it was.
+        owner: ReactionOwner,
+        /// The critical alert whose order cut it short.
+        by: Alarm,
     },
     /// A cleaning that was running when the daemon was told to stop was given
     /// up, because the grace period was over. Its hold on the workspace is left
@@ -634,6 +651,8 @@ named! {
         WorkCopyRemoved => "work_copy_removed",
         /// [`WatchEvent::SweepRemoved`].
         SweepRemoved => "sweep_removed",
+        /// [`WatchEvent::ReactionPreempted`].
+        ReactionPreempted => "reaction_preempted",
     }
 }
 
@@ -657,6 +676,7 @@ impl WatchKind {
             | Self::ProbeBack
             | Self::ReactionRan
             | Self::ReactionSkipped
+            | Self::ReactionPreempted
             | Self::ReactionAbandoned
             | Self::ReactionTimedOut
             | Self::ArtifactsPurged
@@ -676,6 +696,18 @@ impl WatchKind {
 }
 
 impl WatchEvent {
+    /// A schedule's order that the reaction loop could not take, because it
+    /// was busy. The one place a [`SkipReason::Busy`] is made for an owner: an
+    /// alert's order is kept for the loop and never skipped for being busy, so
+    /// only a schedule has this.
+    pub fn schedule_busy(at: Timestamp, name: ScheduleName) -> Self {
+        Self::ReactionSkipped {
+            at,
+            owner: ReactionOwner::Schedule(name),
+            reason: SkipReason::Busy,
+        }
+    }
+
     /// The kind of this event.
     pub fn kind(&self) -> WatchKind {
         match self {
@@ -692,6 +724,7 @@ impl WatchEvent {
             Self::ProbeBack { .. } => WatchKind::ProbeBack,
             Self::ReactionRan { .. } => WatchKind::ReactionRan,
             Self::ReactionSkipped { .. } => WatchKind::ReactionSkipped,
+            Self::ReactionPreempted { .. } => WatchKind::ReactionPreempted,
             Self::ReactionAbandoned { .. } => WatchKind::ReactionAbandoned,
             Self::ReactionTimedOut { .. } => WatchKind::ReactionTimedOut,
             Self::ArtifactsPurged { .. } => WatchKind::ArtifactsPurged,
@@ -752,6 +785,7 @@ impl WatchEvent {
             | Self::ProbeBack { at, .. }
             | Self::ReactionRan { at, .. }
             | Self::ReactionSkipped { at, .. }
+            | Self::ReactionPreempted { at, .. }
             | Self::ReactionAbandoned { at, .. }
             | Self::ReactionTimedOut { at, .. }
             | Self::ArtifactsPurged { at, .. }
@@ -1199,6 +1233,12 @@ mod tests {
             },
         };
         assert_eq!(sweep_removed.at(), at(28));
+        let preempted = WatchEvent::ReactionPreempted {
+            at: at(29),
+            owner: disk_owner(),
+            by: warning(GaugeId::Swap),
+        };
+        assert_eq!(preempted.at(), at(29));
         let mut every: Vec<&WatchEvent> = events
             .iter()
             .chain([
@@ -1215,11 +1255,12 @@ mod tests {
                 &warned,
                 &copy_removed,
                 &sweep_removed,
+                &preempted,
             ])
             .collect();
         every.sort_by_key(|event| event.at());
         let kinds: Vec<WatchKind> = every.into_iter().map(WatchEvent::kind).collect();
-        // The events above are one of each variant, by their times 1 to 28.
+        // The events above are one of each variant, by their times 1 to 29.
         assert_eq!(
             kinds,
             [
@@ -1251,6 +1292,7 @@ mod tests {
                 WatchKind::HoldingWarned,
                 WatchKind::WorkCopyRemoved,
                 WatchKind::SweepRemoved,
+                WatchKind::ReactionPreempted,
             ]
         );
         let mut sorted = kinds;
@@ -1330,6 +1372,29 @@ mod tests {
         assert_eq!(
             WatchKind::SweepRemoved.push_standing(),
             PushStanding::Pushable
+        );
+    }
+
+    #[test]
+    fn the_29th_kind_is_the_order_that_was_cut_short() {
+        assert_eq!(WatchKind::ALL[28], WatchKind::ReactionPreempted);
+        assert_eq!(WatchKind::ReactionPreempted.name(), "reaction_preempted");
+        assert_eq!(
+            WatchKind::ReactionPreempted.push_standing(),
+            PushStanding::Pushable
+        );
+    }
+
+    #[test]
+    fn only_a_schedule_is_ever_skipped_for_being_busy() {
+        let name = ScheduleName::new("free").unwrap();
+        assert_eq!(
+            WatchEvent::schedule_busy(at(5), name.clone()),
+            WatchEvent::ReactionSkipped {
+                at: at(5),
+                owner: ReactionOwner::Schedule(name),
+                reason: SkipReason::Busy,
+            }
         );
     }
 

@@ -8,7 +8,7 @@
 //!   3. per schedule   Schedule::due(record, now)
 //!                       Now { since } ──> ScheduleRounds::candidate ──> Candidate ──> Schedule::order(since)
 //!                       At(_)         ──> nothing
-//!   the orders that came of it are the candidates RoundOrders::of puts after the alerts
+//!   the orders that came of it are the candidates RoundOrders::of ranks below every alert's
 //! ```
 //!
 //! # Invariants

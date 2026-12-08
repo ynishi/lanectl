@@ -18,7 +18,8 @@
 //! | `gauge_recovered` | the resource and what was read |
 //! | `probe_failing`, `probe_back` | the resource |
 //! | `reaction_ran` | whose order (the resource, or the schedule), the command and how it ended |
-//! | `reaction_skipped` | whose order and why (the name of [`SkipLabel`]: `busy`, `shutting_down`, `unchecked`, `too_soon` with `again_at`, or `not_quiet` with `busy`, the kind of reason, and its `count` when it has one) |
+//! | `reaction_skipped` | whose order and why (the name of [`SkipLabel`]: `busy` (a schedule's only), `shutting_down`, `unchecked`, `preempted`, `too_soon` with `again_at`, or `not_quiet` with `busy`, the kind of reason, and its `count` when it has one) |
+//! | `reaction_preempted` | whose order was cut short, and the alarm of the critical alert that cut it short (`by_resource`, and `by_level` when its level is not the first) |
 //! | `reaction_abandoned` | whose order |
 //! | `reaction_timed_out` | whose order, and what was stopped (`do`: `command` with its `program` and `args`, `clean`, or `worktrees` with its `project` when it was for one) |
 //! | `artifacts_purged` | the workspace, each directory removed with its recipe, its place (a path below the workspace, left out for the workspace itself) and bytes, and whether it was a dry run |
@@ -652,7 +653,10 @@ impl SkippedDetail {
             count: None,
         };
         match reason {
-            SkipReason::Busy | SkipReason::ShuttingDown | SkipReason::Unchecked => {}
+            SkipReason::Busy
+            | SkipReason::ShuttingDown
+            | SkipReason::Unchecked
+            | SkipReason::Preempted => {}
             SkipReason::TooSoon { again_at } => {
                 detail.again_at = Some(time(*again_at));
             }
@@ -683,6 +687,7 @@ impl SkippedDetail {
             SkipLabel::Busy => Ok(SkipReason::Busy),
             SkipLabel::ShuttingDown => Ok(SkipReason::ShuttingDown),
             SkipLabel::Unchecked => Ok(SkipReason::Unchecked),
+            SkipLabel::Preempted => Ok(SkipReason::Preempted),
             SkipLabel::TooSoon => Ok(SkipReason::TooSoon {
                 again_at: timestamp(self.again_at.ok_or_else(|| shape("again_at"))?),
             }),
@@ -811,6 +816,24 @@ struct AbandonedDetail {
     level: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     schedule: Option<String>,
+}
+
+/// What a `reaction_preempted` row says: whose order was cut short, and the
+/// critical alert whose order cut it short.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PreemptedDetail {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    resource: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    level: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    schedule: Option<String>,
+    /// The resource of the alarm that cut it short.
+    by_resource: String,
+    /// The level of that alarm, for a level that is not the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    by_level: Option<String>,
 }
 
 /// One directory a cleaning removed, as a document.
@@ -1779,6 +1802,22 @@ impl WatchRow {
                 let detail = SkippedDetail::of(owner, reason)?;
                 Some(to_json(&detail, "detail")?)
             }
+            WatchEvent::ReactionPreempted { owner, by, .. } => {
+                let OwnerFields {
+                    resource,
+                    level,
+                    schedule,
+                } = owner.to_fields();
+                let (by_resource, by_level) = alarm_fields(by);
+                let detail = PreemptedDetail {
+                    resource,
+                    level,
+                    schedule,
+                    by_resource,
+                    by_level,
+                };
+                Some(to_json(&detail, "detail")?)
+            }
             WatchEvent::ReactionAbandoned { owner, .. } => {
                 let OwnerFields {
                     resource,
@@ -1957,8 +1996,8 @@ pub(super) mod read {
     use super::super::keep_row::end_of;
     use super::{
         AbandonedDetail, AlertDetail, ClearedDetail, KeepDetail, KeptDetail, OriginDto, PlaceDto,
-        ProbeDetail, PurgedDetail, PushFailedDetail, RanDetail, RecoveredDetail, SeenDetail,
-        SkippedDetail, StopDetail, StoppedDetail, SweepRanDetail, SweepRemovedDetail,
+        PreemptedDetail, ProbeDetail, PurgedDetail, PushFailedDetail, RanDetail, RecoveredDetail,
+        SeenDetail, SkippedDetail, StopDetail, StoppedDetail, SweepRanDetail, SweepRemovedDetail,
         SweepSkippedDetail, TimedOutDetail, ToolRanDetail, UnaccountedDetail, UnkeepDetail,
         WarnedDetail, WorkCopyRemovedDetail, WorktreeRemovedDetail,
     };
@@ -2233,6 +2272,18 @@ pub(super) mod read {
                         skipped.schedule.as_deref(),
                     )?,
                     reason: skipped.into_reason()?,
+                })
+            }
+            WatchKind::ReactionPreempted => {
+                let preempted: PreemptedDetail = from_json(document()?, "detail")?;
+                Ok(WatchEvent::ReactionPreempted {
+                    at: when,
+                    owner: owner_of(
+                        preempted.resource.as_deref(),
+                        preempted.level.as_deref(),
+                        preempted.schedule.as_deref(),
+                    )?,
+                    by: alarm(&preempted.by_resource, preempted.by_level.as_deref())?,
                 })
             }
             WatchKind::ReactionAbandoned => {

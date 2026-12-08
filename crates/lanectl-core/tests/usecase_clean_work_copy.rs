@@ -200,6 +200,7 @@ async fn clean_scope(h: &Harness, scope: CleanScope, dry_run: bool) -> CleanRepo
             scope,
             dry_run,
             cancel: CleanCancel::never(),
+            urgency: lanectl_core::domain::cleanup::Urgency::Routine,
         })
         .await
         .unwrap()
@@ -960,6 +961,7 @@ async fn a_cancel_that_is_raised_closes_the_run_before_the_next_copy_is_looked_a
             scope: CleanScope::All,
             dry_run: false,
             cancel,
+            urgency: lanectl_core::domain::cleanup::Urgency::Routine,
         })
         .await
         .unwrap();

@@ -69,6 +69,7 @@ fn everywhere(dry_run: bool) -> CleanRequest {
         scope: CleanScope::All,
         dry_run,
         cancel: lanectl_core::app::CleanCancel::never(),
+        urgency: lanectl_core::domain::cleanup::Urgency::Routine,
     }
 }
 

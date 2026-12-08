@@ -762,9 +762,14 @@ up and counts as a read that failed, which is recorded once and leaves \
 the state as it was; a resource that was never read is shown as not read, \
 not as ok. The commands a rule lists in `on_alert` run as the user the \
 daemon runs as, from the daemon, one alert's commands at a time; an \
-alert that comes while another's commands still run is skipped and \
-recorded as skipped. They come only from your own settings file, never \
-from a repository.
+alert that comes while another's commands still run waits and is run \
+when they are over (unless it has cleared meanwhile). An alert at a \
+`critical` level does not wait: it stops the running order of a schedule \
+or of a lower level (SIGTERM, then SIGKILL after `timing.signal_grace`), \
+which is recorded as `reaction_preempted`, and runs next. A `clean` that a \
+critical disk alert asks for runs even while builds run: it holds the \
+workspaces nothing uses and goes on around the others. They come only \
+from your own settings file, never from a repository.
 
 It runs the `[[health.schedule]]` entries of the settings, each every \
 `every` seconds or daily at its `at`: commands, `{{ do = \"clean\" }}`, `{{ do = \"worktrees\" }}` and `{{ do = \"census\" }}` \

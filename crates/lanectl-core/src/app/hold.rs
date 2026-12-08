@@ -10,8 +10,9 @@
 //!                              mode removes, the write has returned Ok ─> Taken::Stored(HoldReceipt)  (the one place a receipt is made)
 //!                              a dry run, the preview ───────────────────> Taken::Preview(Cleaning)
 //!                              the queue says it is in use ──────────────> Taken::Refused(InUse)
-//!   take_all_hold(mode, name, process, discovery)
-//!                              take_hold with Queue::hold_all (every known workspace) as its question:
+//!   take_all_hold(mode, name, process, discovery, scope)
+//!                              take_hold with Queue::hold_all (every known workspace; HoldScope::All) or
+//!                              Queue::hold_idle (those nothing uses; HoldScope::Idle) as its question:
 //!                              mode removes, the write has returned Ok ─> AllTaken::Stored(AllHoldReceipt)  (the one place it is made)
 //!                              a dry run, the preview ───────────────────> AllTaken::Preview(holds)
 //!                              the queue says it is in use ──────────────> AllTaken::Refused(InUse)
@@ -73,7 +74,7 @@ use std::future::Future;
 use super::context::App;
 use super::ports::{Clock, ProcessTable, Store, StoreError, StoreTx};
 use super::reclaim::{Scope, load_queue};
-use crate::domain::cleanup::{CleanMode, Discovery, KnownSet, WorkspaceGroup};
+use crate::domain::cleanup::{CleanMode, Discovery, HoldScope, KnownSet, WorkspaceGroup};
 use crate::domain::ids::OwnerName;
 use crate::domain::inbox::{About, Addressees, Recorded};
 use crate::domain::owner::ProcessIdentity;
@@ -258,7 +259,9 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
     }
 
     /// The hold of a sweep: every known workspace as one hold
-    /// ([`Queue::hold_all`]), as [`App::take_hold`] holds it. The workspaces are
+    /// ([`Queue::hold_all`]), or, when the sweep's [`HoldScope`] says
+    /// [`Idle`](HoldScope::Idle), the known workspaces nothing uses
+    /// ([`Queue::hold_idle`]), as [`App::take_hold`] holds it. The workspaces are
     /// the uses read in the very transaction that holds them, put together with
     /// what the run found under the roots, so one first used since the run began
     /// is held too. Mode On stores the holds, and only after the write has
@@ -277,11 +280,15 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
         name: OwnerName,
         process: ProcessIdentity,
         discovery: Discovery,
+        scope: HoldScope,
     ) -> Result<(AllTaken, Timestamp), StoreError> {
         let ((hold, until), taken) = self
             .take_hold(mode, move |tx, queue, taken, until| {
                 let known = KnownSet::of(&tx.workspace_uses()?, &discovery).keys();
-                let hold = queue.hold_all(&known, name, process, taken, until);
+                let hold = match scope {
+                    HoldScope::All => queue.hold_all(&known, name, process, taken, until),
+                    HoldScope::Idle => queue.hold_idle(&known, name, process, taken, until),
+                };
                 let holds = hold.holds().to_vec();
                 Ok(((hold, until), holds))
             })

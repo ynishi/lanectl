@@ -329,7 +329,10 @@ fn skip_record_text(why: &SkipRecord) -> String {
 fn skip_reason_detail(reason: SkipReason) -> String {
     let name = reason.label().name();
     match reason {
-        SkipReason::Busy | SkipReason::ShuttingDown | SkipReason::Unchecked => name.to_owned(),
+        SkipReason::Busy
+        | SkipReason::ShuttingDown
+        | SkipReason::Unchecked
+        | SkipReason::Preempted => name.to_owned(),
         SkipReason::TooSoon { again_at } => format!("{name} until {}", utc(again_at)),
         SkipReason::NotQuiet(why) => match why.count() {
             Some(count) => format!("{name} {}={count}", why.kind().name()),
@@ -412,6 +415,9 @@ pub fn watch_event_detail(event: &WatchEvent) -> String {
             gauge.name()
         }
         WatchEvent::ReactionAbandoned { owner, .. } => owner.name(),
+        WatchEvent::ReactionPreempted { owner, by, .. } => {
+            format!("{}: cut short by {}", owner.name(), by.name())
+        }
         WatchEvent::ReactionSkipped { owner, reason, .. } => {
             format!("{}: {}", owner.name(), skip_reason_detail(*reason))
         }
