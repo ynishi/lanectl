@@ -30,6 +30,7 @@
 //!   `[census]`, `census.scan` (a [`ConfigValue::Paths`]), `census.top` (a
 //!   [`ConfigValue::Count`]), `census.min_size` and `census.min_growth` (each a
 //!   [`ConfigValue::Size`]), `notify.lookback`, `notify.every`, `notify.push`,
+//!   `daemon.listen` (a [`ConfigValue::Text`], `127.0.0.1:PORT` or `[::1]:PORT`),
 //!   `health.repeat_after`, `health.schedule`, `health.env.<VARIABLE>` and, for each resource with
 //!   a rule, `health.<disk|memory|swap>.<field>`, and for each group of
 //!   processes `health.processes.<name>.<field>` (see [`key`](super::key)).

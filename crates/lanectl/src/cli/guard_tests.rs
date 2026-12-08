@@ -26,7 +26,7 @@ fn guard_lines(outcome: &CliOutcome) -> String {
 fn status_with(guard: lanectl::app::GuardStatus) -> CliOutcome {
     let mut report = testkit::empty_status();
     report.guard = guard;
-    CliOutcome::Status(report)
+    CliOutcome::status(&report)
 }
 
 #[test]

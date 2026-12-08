@@ -16,6 +16,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use super::daemon::PartialDaemon;
 use super::notify::PartialNotify;
 use super::timing::PartialTiming;
 use crate::domain::cleanup::{ArtifactRule, CleanMode, OutputClock, ToolScope};
@@ -424,6 +425,8 @@ pub struct PartialSettings {
     pub trees: PartialWorktrees,
     /// Telling owners and pushing events.
     pub notify: PartialNotify,
+    /// How the daemon is reached.
+    pub daemon: PartialDaemon,
     /// The holdings, as written. `None` is not written; a layer that writes the
     /// list replaces the whole list of the layers below it. Only the settings
     /// file writes it.

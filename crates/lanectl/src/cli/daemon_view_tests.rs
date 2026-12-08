@@ -82,7 +82,7 @@ fn status_outcome(record: Record, from: SettingsFrom) -> CliOutcome {
         record,
     };
     report.from = from;
-    CliOutcome::Status(report)
+    CliOutcome::status(&report)
 }
 
 fn daemon_lines(text: &str) -> Vec<&str> {
@@ -293,7 +293,7 @@ fn a_daemon_that_is_not_running_has_no_lines_under_it() {
     report.daemon = DaemonStatus::NotRunning {
         beat: testkit::beat(100),
     };
-    let text = stdout_text(&CliOutcome::Status(report));
+    let text = stdout_text(&CliOutcome::status(&report));
     assert_eq!(
         daemon_lines(&text),
         ["daemon: not running (last round 1970-01-01T00:01:40Z)"]
@@ -385,8 +385,19 @@ fn the_json_of_a_running_daemon_has_its_program_and_every_setting_that_differs()
             "rebuilt_by": "another",
             "defaults_may_differ": true,
             "differs": [
-                {"key": "timing.guard_tick", "daemon": 5.0, "here": 2.0},
-                {"key": "timing.poll_interval", "daemon": null, "here": 3.0},
+                {
+                    "key": "timing.guard_tick",
+                    "daemon": 5.0,
+                    "here": 2.0,
+                    "daemon_text": "5s",
+                    "here_text": "2s",
+                },
+                {
+                    "key": "timing.poll_interval",
+                    "daemon": null,
+                    "here": 3.0,
+                    "here_text": "3s",
+                },
             ]
         })
     );

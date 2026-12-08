@@ -5,7 +5,8 @@ use lanectl::app::UnkeepReport;
 use lanectl::domain::cleanup::{
     Declaration, DeclaredKeep, Keep, KeepEnd, KeepLookup, KeepRef, Keeps,
 };
-use serde::Serialize;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
 /// A keep, by where it came from. A line of the settings has a path and
 /// nothing else; a declaration has its id, owner and times too: `until_micros`
@@ -16,9 +17,12 @@ use serde::Serialize;
 /// a declaration that a reason names and that is not among the keeps the
 /// workspace was judged against (the use case does not produce one): all there
 /// is of it is its id.
-#[derive(Debug, Serialize)]
+///
+/// `status` lists the keeps in force with it, and its text is drawn from it, so
+/// it is read back as well as written.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "origin", rename_all = "snake_case")]
-pub(super) enum KeepDto {
+pub(in crate::cli) enum KeepDto {
     Settings {
         path: String,
     },
@@ -28,9 +32,9 @@ pub(super) enum KeepDto {
         owner: String,
         at_micros: i64,
         until_micros: Option<i64>,
-        #[serde(skip_serializing_if = "Option::is_none")]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         idle_micros: Option<u64>,
-        #[serde(skip_serializing_if = "Option::is_none")]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         lapses_if_unused_micros: Option<i64>,
     },
     Unlisted {

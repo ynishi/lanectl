@@ -3,7 +3,7 @@
 //! `log`, and the schedules and the time limits in `config show`.
 
 use lanectl::app::settings::ConfigValue;
-use lanectl::app::{ConfigLine, LogReport, ScheduleStatus, ScheduleView};
+use lanectl::app::{ConfigLine, LogReport, ScheduleStatus, ScheduleView, StatusReport};
 use lanectl::domain::health::{
     Alarm, Cadence, Conditioned, DiskReaction, DiskSlot, GaugeId, Level, Limit, ReactionOwner,
     ReactionTerms, ReactionWhat, Schedule, ScheduleName, ScheduledReaction, SkipKind, SkipReason,
@@ -41,6 +41,10 @@ fn command() -> CommandLine {
 }
 
 fn status_with(schedules: Vec<(&str, ScheduleView)>) -> CliOutcome {
+    CliOutcome::status(&report_with(schedules))
+}
+
+fn report_with(schedules: Vec<(&str, ScheduleView)>) -> StatusReport {
     let mut health = testkit::nothing_watched();
     health.schedules = schedules
         .into_iter()
@@ -51,7 +55,7 @@ fn status_with(schedules: Vec<(&str, ScheduleView)>) -> CliOutcome {
         .collect();
     let mut report = testkit::empty_status();
     report.health = health;
-    CliOutcome::Status(report)
+    report
 }
 
 fn every_view() -> Vec<(&'static str, ScheduleView)> {
@@ -97,11 +101,9 @@ fn status_says_for_each_schedule_when_it_is_next_due_or_since_when_and_why_it_wa
 
 #[test]
 fn with_only_schedules_and_no_daemon_running_the_header_says_the_lines_are_from_its_last_round() {
-    let CliOutcome::Status(mut report) = status_with(every_view()) else {
-        panic!("a status was expected");
-    };
+    let mut report = report_with(every_view());
     report.health.current = false;
-    let outcome = CliOutcome::Status(report);
+    let outcome = CliOutcome::status(&report);
 
     let text = stdout_text(&outcome);
 

@@ -33,7 +33,9 @@ use std::path::PathBuf;
 use super::values::{self, Problem, ValueError};
 use super::{ConfigOrigin, ConfigReadError, locations};
 use crate::app::settings::PartialSettings;
-use crate::app::settings::key::{CleanupKey, DefaultsKey, GuardKey, HealthKey, TimingKey};
+use crate::app::settings::key::{
+    CleanupKey, DaemonKey, DefaultsKey, GuardKey, HealthKey, TimingKey,
+};
 use crate::domain::census::{HomeDir, Protection};
 use crate::domain::ids::ResourceClass;
 use crate::domain::job::Priority;
@@ -191,6 +193,7 @@ fn readers() -> impl Iterator<Item = (&'static str, Reader)> {
         .chain(family(GuardKey::ALL, GuardKey::key, guard_reader))
         .chain(family(HealthKey::ALL, HealthKey::key, health_reader))
         .chain(family(CleanupKey::ALL, CleanupKey::key, cleanup_reader))
+        .chain(family(DaemonKey::ALL, DaemonKey::key, daemon_reader))
 }
 
 /// The keys of one family that have a reader.
@@ -292,6 +295,16 @@ fn cleanup_reader(key: CleanupKey) -> Option<Reader> {
     }
 }
 
+fn daemon_reader(key: DaemonKey) -> Option<Reader> {
+    let name = key.key();
+    match key {
+        DaemonKey::Listen => reader(move |raw, layer| {
+            layer.daemon.listen = Some(values::listen_addr(name, raw)?);
+            Ok(())
+        }),
+    }
+}
+
 fn is_known(name: &str) -> bool {
     PLACES.contains(&name) || readers().any(|(key, _)| variable(key) == name)
 }
@@ -337,6 +350,7 @@ mod tests {
             "guard.mode" => "shadow",
             "guard.stop_scope" => "tree",
             "cleanup.mode" => "dry_run",
+            "daemon.listen" => "127.0.0.1:0",
             "timing.heartbeat_within"
             | "timing.waiter_stale_after"
             | "guard.confirm_after"
@@ -400,7 +414,7 @@ mod tests {
                 assert_ne!(one.variable, other.variable);
             }
         }
-        assert_eq!(listed.len(), 24);
+        assert_eq!(listed.len(), 25);
         assert_eq!(
             listed.first().map(|setting| setting.key),
             Some(DefaultsKey::Class.key())

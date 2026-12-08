@@ -62,6 +62,11 @@
 //! - A line is made from the values the use case returned. Which lease
 //!   expires, which job has a slot and why a job waits were decided by the
 //!   domain; this module words them.
+//! - The text of `status` is drawn from its DTO alone ([`status_text`] takes
+//!   a [`StatusDto`]), the same DTO its JSON is written from, so a report read
+//!   back from that JSON gives the same text. What the use case decided (a
+//!   stale block, which process a stray is below, how a differing setting is
+//!   written) is carried in the DTO and not decided again here.
 //! - Times are UTC to the second, `YYYY-MM-DDTHH:MM:SSZ`.
 
 use std::fmt::Write as _;
@@ -69,38 +74,45 @@ use std::fmt::Write as _;
 use lanectl::app::settings::ConfigValue;
 use lanectl::app::settings::key::CleanupKey;
 use lanectl::app::{
-    AcquireReport, CensusView, CleanReport, ConfigLine, DaemonStatus, ExpiringLease, GuardStatus,
-    HealthStatus, HoldingRun, LaneStatus, LoadStatus, Record, RecordedSettings, ScheduleStatus,
-    ScheduleView, SettingsFrom, StatusReport, WaitingEntry, WaitingReaction, WatchReport,
-    WatchedStatus, Why, WorkspaceReport,
+    AcquireReport, CleanReport, ConfigLine, HoldingRun, WatchReport, WorkspaceReport,
 };
-use lanectl::domain::census::WithheldWhy;
 use lanectl::domain::cleanup::{
     ArtifactRule, CleanMode, CleanTool, EntryRefusal, KeepRef, Kept, LeftTally, LeftWhy,
     ParsedSweep, RemovalEnd, RemovalFailure, RemovalSpec, RemovalStop, ScanDir, SkipReason,
     StopCause, SweepAction, SweepEntry, SweepResult, SweepRun, SweepSkip, ToolBy, ToolEnd,
     ToolResult, ToolRun,
 };
-use lanectl::domain::guard::{
-    NoPlace, Origin, Place, ProcessPattern, Sighting, SightingEnd, Stopping, Unsure, Whereabouts,
-};
+use lanectl::domain::guard::{Origin, Place, ProcessPattern, Unsure};
 use lanectl::domain::health::{
-    Bytes, Cadence, Doing, GaugeView, Level, Limit, ProbeView, ReactionTerms, ReactionWhat,
-    Schedule, SkipKind, Subject, When,
+    Bytes, Cadence, Doing, Limit, ReactionTerms, ReactionWhat, Schedule, When,
 };
 use lanectl::domain::holding::{
     Action, ContainerVolume, KeepWhy, OverlapWith, PlaceProblem, ReclaimDecision,
 };
 use lanectl::domain::inbox::PushRule;
-use lanectl::domain::job::{JobState, SpawnFailure, Work, WorkKind};
+use lanectl::domain::job::SpawnFailure;
 use lanectl::domain::lane::{LaneKind, Slot};
-use lanectl::domain::lease::{ActiveLease, LeaseExpiry};
-use lanectl::domain::queue::{
-    Cleaning, HeartbeatDecision, InUse, Placement, ReleaseDecision, WaitReason,
-};
+use lanectl::domain::lease::LeaseExpiry;
+use lanectl::domain::queue::{HeartbeatDecision, InUse, ReleaseDecision, WaitReason};
 use lanectl::domain::time::{Span, Timestamp};
-use lanectl::domain::watch::{Caller, ProgramMatch, Withheld};
 
+use super::dto::StatusDto;
+use super::dto::clean::CleaningDto;
+use super::dto::daemon::{CallerDto, DaemonStateDto, MatchDto, SettingsDto, WhyDto, WithheldDto};
+use super::dto::guard::{
+    GuardDto, GuardModeDto, LoadDto, PlaceDto, PlaceKindDto, SightingDto, SightingEndDto,
+    StopKindDto, StoppingDto,
+};
+use super::dto::health::{
+    CensusDto, DoKindDto, GaugeDto, GaugeKindDto, HealthDto, LevelDto, ProbeDto,
+    ScheduleDto as ScheduleStatusDto, ScheduleStateDto, SkipKindDto, SubjectDto,
+    WaitingDto as WaitingReactionDto, WatchedDto, WithheldWhyDto,
+};
+use super::dto::report::{
+    ExpiringDto, LaneDto, LaneKindDto, LeaseDto, PlacementDto, SlotDto, WaitingDto, WorkDto,
+    WorkKindDto,
+};
+use super::dto::{LeaseExpiryDto, WaitReasonDto};
 use super::error::causes;
 use super::exit::{CliOutcome, DaemonConfig};
 
@@ -139,7 +151,7 @@ pub fn stdout_text(outcome: &CliOutcome) -> String {
             format!("renewed {}\n", lease.id())
         }
         CliOutcome::Heartbeat(_) => String::new(),
-        CliOutcome::Status(report) => status_text(report),
+        CliOutcome::Status(status) => status_text(status),
         CliOutcome::History(report) => history::history_text(report),
         CliOutcome::Log(report) => history::log_text(report),
         CliOutcome::NoSuchWatchEvent(_) => String::new(),
@@ -165,31 +177,38 @@ pub fn lane_kind(kind: LaneKind) -> &'static str {
     kind.name()
 }
 
-/// Why a job has no slot, in words.
+/// Why a job has no slot, in words: the words of [`wait_reason_words`], which
+/// `status` says them with.
 pub fn wait_reason_text(reason: &WaitReason) -> String {
+    wait_reason_words(&WaitReasonDto::from(reason))
+}
+
+/// Why a job has no slot, in words, from the form `status` holds it in.
+fn wait_reason_words(reason: &WaitReasonDto) -> String {
     match reason {
-        WaitReason::NoFreeSlot { holders } if holders.is_empty() => "every slot is held".to_owned(),
-        WaitReason::NoFreeSlot { holders } => {
-            let names: Vec<String> = holders.iter().map(ToString::to_string).collect();
-            format!("every slot is held (by {})", names.join(", "))
+        WaitReasonDto::NoFreeSlot { holders } if holders.is_empty() => {
+            "every slot is held".to_owned()
         }
-        WaitReason::BehindOthers => "free slots are taken by the jobs ahead".to_owned(),
-        WaitReason::NoCapableLane => "no lane runs this class".to_owned(),
-        WaitReason::LaneOff => "every lane that runs this class is turned off".to_owned(),
-        WaitReason::WorkspaceBeingCleaned => {
+        WaitReasonDto::NoFreeSlot { holders } => {
+            format!("every slot is held (by {})", holders.join(", "))
+        }
+        WaitReasonDto::BehindOthers => "free slots are taken by the jobs ahead".to_owned(),
+        WaitReasonDto::NoCapableLane => "no lane runs this class".to_owned(),
+        WaitReasonDto::LaneOff => "every lane that runs this class is turned off".to_owned(),
+        WaitReasonDto::WorkspaceBeingCleaned => {
             "its workspace is held while build output is removed".to_owned()
         }
-        WaitReason::ResourcesShort => {
+        WaitReasonDto::ResourcesShort => {
             "every slot within the capacity is held, and memory or swap is short".to_owned()
         }
-        WaitReason::ResourcesUnknown => {
+        WaitReasonDto::ResourcesUnknown => {
             "every slot within the capacity is held, and memory and swap are not known to have room"
                 .to_owned()
         }
-        WaitReason::BurstSettling { until } => format!(
+        WaitReasonDto::BurstSettling { until_micros } => format!(
             "every slot within the capacity is held, and memory and swap have room; \
              a slot above the capacity was given just now, so the next one waits until {}",
-            utc(*until)
+            utc_micros(*until_micros)
         ),
     }
 }
@@ -819,78 +838,98 @@ fn place_problem_text(problem: &PlaceProblem) -> String {
 
 /// The hold of a cleaning, in words: the workspace, who holds it and until
 /// when.
-fn cleaning_text(cleaning: &Cleaning) -> String {
-    let overlapping = cleaning.group().overlapping();
-    let also = if overlapping.is_empty() {
+fn cleaning_text(cleaning: &CleaningDto) -> String {
+    let also = if cleaning.overlapping.is_empty() {
         String::new()
     } else {
-        let names: Vec<String> = overlapping.iter().map(ToString::to_string).collect();
-        format!(" (with {})", names.join(", "))
+        format!(" (with {})", cleaning.overlapping.join(", "))
     };
     let pid = cleaning
-        .holder()
-        .evidence()
-        .identities()
-        .next()
-        .map_or_else(String::new, |process| format!(" (pid {})", process.pid()));
+        .pid
+        .map_or_else(String::new, |pid| format!(" (pid {pid})"));
     format!(
         "{}{also}  held by {}{pid} since {}, at most until {}",
-        cleaning.target(),
-        cleaning.holder().name(),
-        utc(cleaning.began_at()),
-        utc(cleaning.until()),
+        cleaning.workspace,
+        cleaning.holder,
+        utc_micros(cleaning.began_at_micros),
+        utc_micros(cleaning.until_micros),
     )
 }
 
-/// Why a lease is about to be reclaimed, in words.
+/// Why a lease is about to be reclaimed, in words: the words `status` says
+/// them with.
 pub fn lease_expiry_text(reason: LeaseExpiry) -> &'static str {
+    lease_expiry_words(reason.into())
+}
+
+/// Why a lease is about to be reclaimed, in words, from the form `status`
+/// holds it in.
+fn lease_expiry_words(reason: LeaseExpiryDto) -> &'static str {
     match reason {
-        LeaseExpiry::OwnerGone => "its holder's process is gone",
-        LeaseExpiry::OwnerReplaced => "its holder's process id was taken by another process",
-        LeaseExpiry::HeartbeatOverdue => "its heartbeat is overdue",
+        LeaseExpiryDto::OwnerGone => "its holder's process is gone",
+        LeaseExpiryDto::OwnerReplaced => "its holder's process id was taken by another process",
+        LeaseExpiryDto::HeartbeatOverdue => "its heartbeat is overdue",
     }
 }
 
-fn work_kind(kind: WorkKind) -> &'static str {
-    kind.name()
+/// Whether lanectl runs the work or its requester does, as the settings and
+/// the JSON name it.
+fn work_kind(kind: WorkKindDto) -> &'static str {
+    match kind {
+        WorkKindDto::Command => "command",
+        WorkKindDto::Manual => "manual",
+    }
 }
 
-fn status_text(report: &StatusReport) -> String {
+/// The text of `status`, drawn from its DTO alone: the one way it is drawn,
+/// for a report made here and for one read back from the JSON. What the use
+/// case decided is carried in the DTO; this only words it.
+pub(in crate::cli) fn status_text(status: &StatusDto) -> String {
+    let StatusDto::Status {
+        lanes,
+        expiring,
+        waiting,
+        cleaning,
+        keeps,
+        daemon,
+        guard,
+        health,
+    } = status;
     let mut text = String::new();
-    for lane in &report.lanes {
+    for lane in lanes {
         lane_text(&mut text, lane);
     }
-    if !report.expiring.is_empty() {
+    if !expiring.is_empty() {
         text.push_str("expiring\n");
-        for expiring in &report.expiring {
-            let _ = writeln!(text, "  {}", expiring_text(expiring));
+        for lease in expiring {
+            let _ = writeln!(text, "  {}", expiring_text(lease));
         }
     }
-    if report.waiting.is_empty() {
+    if waiting.is_empty() {
         text.push_str("waiting: none\n");
     } else {
         text.push_str("waiting\n");
-        for (index, entry) in report.waiting.iter().enumerate() {
+        for (index, entry) in waiting.iter().enumerate() {
             waiting_text(&mut text, index + 1, entry);
         }
     }
-    if !report.cleanings.is_empty() {
+    if !cleaning.is_empty() {
         text.push_str("cleaning\n");
-        for cleaning in &report.cleanings {
-            let _ = writeln!(text, "  {}", cleaning_text(cleaning));
+        for held in cleaning {
+            let _ = writeln!(text, "  {}", cleaning_text(held));
         }
     }
-    if !report.keeps.is_empty() {
+    if !keeps.is_empty() {
         text.push_str("keeps\n");
-        for keep in &report.keeps {
-            let _ = writeln!(text, "  {}", keep::keep_line(keep));
+        for keep in keeps {
+            let _ = writeln!(text, "  {}", keep::status_keep_line(keep));
         }
     }
-    let _ = writeln!(text, "{}", daemon_text(&report.daemon));
-    record_text(&mut text, report);
-    guard_text(&mut text, &report.guard);
-    health_text(&mut text, &report.health);
-    if let Some(census) = &report.health.census {
+    let _ = writeln!(text, "{}", daemon_text(daemon));
+    record_text(&mut text, daemon);
+    guard_text(&mut text, guard);
+    health_text(&mut text, health);
+    if let Some(census) = &health.census {
         census_text(&mut text, census);
     }
     text
@@ -902,22 +941,29 @@ const CENSUS_LISTED: usize = 5;
 /// The block of the last census, which follows the health block: when it was
 /// made, the largest directories under no root of the ledger, the holdings
 /// that are warned about, and what the census could not tell. Which of them
-/// there are is decided in [`CensusView`]; this only words it.
-fn census_text(text: &mut String, census: &CensusView) {
-    let _ = writeln!(text, "census: as of {}", utc(census.at));
+/// there are is decided in [`CensusView`](lanectl::app::CensusView); this only
+/// words it. A size is shown as the domain's [`Bytes`] shows it.
+fn census_text(text: &mut String, census: &CensusDto) {
+    let _ = writeln!(text, "census: as of {}", utc_micros(census.at_micros));
     for unaccounted in census.unaccounted.iter().take(CENSUS_LISTED) {
         let _ = writeln!(
             text,
             "  under no holding: {}: {}",
-            unaccounted.dir, unaccounted.residual
+            unaccounted.dir,
+            Bytes::new(unaccounted.residual_bytes)
         );
     }
     let more = census.unaccounted.len().saturating_sub(CENSUS_LISTED);
     if more > 0 {
         let _ = writeln!(text, "  under no holding: and {more} more");
     }
-    for (holding, since) in &census.warned {
-        let _ = writeln!(text, "  warned: {holding} since {}", utc(*since));
+    for warned in &census.warned {
+        let _ = writeln!(
+            text,
+            "  warned: {} since {}",
+            warned.holding,
+            utc_micros(warned.since_micros)
+        );
     }
     for holding in &census.stale {
         let _ = writeln!(
@@ -936,67 +982,93 @@ fn census_text(text: &mut String, census: &CensusView) {
         let _ = writeln!(
             text,
             "  sizes do not add up: {} takes {}, what is in it takes {}",
-            mismatch.dir, mismatch.size, mismatch.explained
+            mismatch.dir,
+            Bytes::new(mismatch.size_bytes),
+            Bytes::new(mismatch.explained_bytes)
         );
     }
 }
 
 /// What the census says of a directory it did not look at, or not at all of. It
 /// is not "could not tell": the census chose not to look.
-fn withheld_words(why: WithheldWhy) -> &'static str {
+fn withheld_words(why: WithheldWhyDto) -> &'static str {
     match why {
-        WithheldWhy::Protected => "not looked at (protected place)",
-        WithheldWhy::ShortOfProtected => "not all counted (a protected place is in it)",
-        WithheldWhy::HomeUnknown => "not looked at (the home directory is not known)",
+        WithheldWhyDto::Protected => "not looked at (protected place)",
+        WithheldWhyDto::ShortOfProtected => "not all counted (a protected place is in it)",
+        WithheldWhyDto::HomeUnknown => "not looked at (the home directory is not known)",
     }
 }
 
-/// What one watched resource is called on a line: its name, and for a disk the
-/// path it is watched at after it.
-fn watched_label(watched: &WatchedStatus) -> String {
-    let name = watched.subject.id().name();
+/// The name of a kind of watched resource, as the settings write it.
+fn gauge_kind(kind: GaugeKindDto) -> &'static str {
+    match kind {
+        GaugeKindDto::Disk => "disk",
+        GaugeKindDto::Memory => "memory",
+        GaugeKindDto::Swap => "swap",
+        GaugeKindDto::Processes => "processes",
+    }
+}
+
+/// What one watched resource is called on a line: its name (the name of its
+/// kind when it has none of its own), and for a disk the path it is watched at
+/// after it.
+fn watched_label(watched: &WatchedDto) -> String {
     match &watched.subject {
-        Subject::Disk { path, .. } => format!("{name} {path}"),
-        Subject::Memory | Subject::Swap | Subject::Processes { .. } => name,
+        SubjectDto::Disk { name, path } => format!(
+            "{} {path}",
+            name.as_deref().unwrap_or_else(|| gauge_kind(watched.kind))
+        ),
+        SubjectDto::Group { name } => name.clone(),
+        SubjectDto::Machine {} => gauge_kind(watched.kind).to_owned(),
     }
 }
 
 /// Where one watched resource stands, in words. The first level is "short",
-/// as it was before there were levels; a later one is told by the name of the
-/// level.
-fn watched_text(watched: &WatchedStatus) -> String {
-    let short = |level: Level, since, reported| {
+/// as it was before there were levels (the DTO names no level for it); a later
+/// one is told by the name of the level.
+fn watched_text(watched: &WatchedDto) -> String {
+    let short = |level: Option<LevelDto>, since: i64, reported: bool| {
         let reported = if reported {
             "alerting"
         } else {
             "not yet reported"
         };
-        let word = if level.is_first() {
-            "short"
-        } else {
-            level.name()
+        let word = match level {
+            None => "short",
+            Some(LevelDto::Warning) => "warning",
+            Some(LevelDto::Critical) => "critical",
         };
-        format!("{word} since {} ({reported})", utc(since))
+        format!("{word} since {} ({reported})", utc_micros(since))
     };
-    let gauge = match watched.gauge {
-        GaugeView::NotRead => "not read yet".to_owned(),
-        GaugeView::Ok => "ok".to_owned(),
-        GaugeView::Short {
+    let gauge = match &watched.gauge {
+        GaugeDto::NotRead => "not read yet".to_owned(),
+        GaugeDto::Ok => "ok".to_owned(),
+        GaugeDto::Pending {
+            since_micros,
             level,
-            since,
-            reported,
-        } => short(level, since, reported),
+        } => short(*level, *since_micros, false),
+        GaugeDto::Alerting {
+            since_micros,
+            level,
+        } => short(*level, *since_micros, true),
     };
-    match (watched.probe, watched.gauge) {
-        (ProbeView::Readable, _) => gauge,
-        (ProbeView::Failing { since }, GaugeView::Short { .. }) => {
-            format!("cannot be read since {} (last known: {gauge})", utc(since))
+    match (&watched.probe, &watched.gauge) {
+        (ProbeDto::Readable, _) => gauge,
+        (
+            ProbeDto::Failing { since_micros },
+            GaugeDto::Pending { .. } | GaugeDto::Alerting { .. },
+        ) => format!(
+            "cannot be read since {} (last known: {gauge})",
+            utc_micros(*since_micros)
+        ),
+        (ProbeDto::Failing { since_micros }, GaugeDto::NotRead) => {
+            format!(
+                "{gauge} (cannot be read since {})",
+                utc_micros(*since_micros)
+            )
         }
-        (ProbeView::Failing { since }, GaugeView::NotRead) => {
-            format!("{gauge} (cannot be read since {})", utc(since))
-        }
-        (ProbeView::Failing { since }, GaugeView::Ok) => {
-            format!("cannot be read since {}", utc(since))
+        (ProbeDto::Failing { since_micros }, GaugeDto::Ok) => {
+            format!("cannot be read since {}", utc_micros(*since_micros))
         }
     }
 }
@@ -1005,13 +1077,14 @@ fn watched_text(watched: &WatchedStatus) -> String {
 /// nothing is watched, or a header and one line for each watched resource (and,
 /// when the daemon is not running, that they are as of its last round). Which
 /// resources are listed and whether they are current is decided in
-/// [`HealthStatus`]; this only words it.
-fn health_text(text: &mut String, health: &HealthStatus) {
+/// [`HealthStatus`](lanectl::app::HealthStatus) and carried in the DTO
+/// (`stale`); this only words it.
+fn health_text(text: &mut String, health: &HealthDto) {
     if health.watched.is_empty() && health.schedules.is_empty() {
         text.push_str("health: nothing watched\n");
         return;
     }
-    let stale = if health.is_stale() {
+    let stale = if health.stale {
         " as of the daemon's last round (the daemon is not running)"
     } else {
         ""
@@ -1035,79 +1108,93 @@ fn health_text(text: &mut String, health: &HealthStatus) {
 
 /// One schedule: its name and when it is next due, or, when it is due and has
 /// not been started, since when and what it waits for.
-fn schedule_status_text(schedule: &ScheduleStatus) -> String {
-    let state = match schedule.view {
-        ScheduleView::NotSeen => "not seen by a daemon yet".to_owned(),
-        ScheduleView::Next(at) => format!("next due {}", utc(at)),
-        ScheduleView::Overdue {
-            since,
-            waiting: None,
-        } => format!("due since {}", utc(since)),
-        ScheduleView::Overdue {
-            since,
-            waiting: Some(waiting),
+fn schedule_status_text(schedule: &ScheduleStatusDto) -> String {
+    let state = match &schedule.state {
+        ScheduleStateDto::NotSeen => "not seen by a daemon yet".to_owned(),
+        ScheduleStateDto::Scheduled { next_micros } => {
+            format!("next due {}", utc_micros(*next_micros))
+        }
+        ScheduleStateDto::Due {
+            since_micros,
+            why: Some(why),
+            why_since_micros: Some(why_since),
         } => format!(
             "due since {}, waits: {} (since {})",
-            utc(since),
-            skip_kind_text(waiting.kind),
-            utc(waiting.since)
+            utc_micros(*since_micros),
+            skip_kind_text(*why),
+            utc_micros(*why_since)
         ),
+        ScheduleStateDto::Due { since_micros, .. } => {
+            format!("due since {}", utc_micros(*since_micros))
+        }
     };
-    format!("schedule {:?}: {state}", schedule.name.as_str())
+    format!("schedule {:?}: {state}", schedule.name)
+}
+
+/// What a reaction does, as the settings name it.
+fn do_kind(kind: DoKindDto) -> &'static str {
+    match kind {
+        DoKindDto::Command => "command",
+        DoKindDto::Clean => "clean",
+        DoKindDto::Worktrees => "worktrees",
+        DoKindDto::Census => "census",
+    }
 }
 
 /// One reaction of an alert that waits: which resource's, what it does, what
 /// keeps it from running and since when.
-fn waiting_reaction_text(waiting: &WaitingReaction) -> String {
-    let what = match &waiting.what {
-        ReactionWhat::Command(line) => {
+fn waiting_reaction_text(waiting: &WaitingReactionDto) -> String {
+    let what = match waiting.action {
+        DoKindDto::Command => {
             // Each word is quoted, as `config show` writes them, so an
             // argument with a space in it can be told from two.
-            let mut words = vec![format!("{:?}", line.program())];
-            words.extend(line.args().iter().map(|arg| format!("{arg:?}")));
-            format!("{} {}", waiting.what.name(), words.join(" "))
+            let words: Vec<String> = waiting
+                .argv
+                .iter()
+                .map(|word| format!("{word:?}"))
+                .collect();
+            format!("{} {}", do_kind(waiting.action), words.join(" "))
         }
-        ReactionWhat::Clean | ReactionWhat::Census | ReactionWhat::Worktrees(_) => {
-            waiting.what.name().to_owned()
+        DoKindDto::Clean | DoKindDto::Census | DoKindDto::Worktrees => {
+            do_kind(waiting.action).to_owned()
         }
     };
     format!(
         "{}: {what} waits: {} (since {})",
-        waiting.alarm.name(),
+        waiting.resource,
         skip_kind_text(waiting.why),
-        utc(waiting.since)
+        utc_micros(waiting.since_micros)
     )
 }
 
 /// What sort of reason keeps a reaction from running, in words.
-fn skip_kind_text(kind: SkipKind) -> &'static str {
+fn skip_kind_text(kind: SkipKindDto) -> &'static str {
     match kind {
-        SkipKind::TooSoon => "its minimum interval is not over",
-        SkipKind::Leases => "a lease is active",
-        SkipKind::Waiting => "a job is waiting",
-        SkipKind::Cleaning => "a cleaning holds a workspace",
-        SkipKind::BuildsRunning => "a build is running",
-        SkipKind::BuildsUnknown => "it cannot be told whether a build runs",
+        SkipKindDto::TooSoon => "its minimum interval is not over",
+        SkipKindDto::Leases => "a lease is active",
+        SkipKindDto::Waiting => "a job is waiting",
+        SkipKindDto::Cleaning => "a cleaning holds a workspace",
+        SkipKindDto::BuildsRunning => "a build is running",
+        SkipKindDto::BuildsUnknown => "it cannot be told whether a build runs",
     }
 }
 
 /// The program and arguments of a sighted process, as one command line.
-fn command_text(sighting: &Sighting) -> String {
-    let command = sighting.command();
-    let mut words = vec![command.program.clone()];
-    words.extend(command.args.iter().cloned());
+fn command_text(sighting: &SightingDto) -> String {
+    let mut words = vec![sighting.program.clone()];
+    words.extend(sighting.args.iter().cloned());
     words.join(" ")
 }
 
-fn sighting_text(sighting: &Sighting) -> String {
+fn sighting_text(sighting: &SightingDto) -> String {
     format!(
         "pid {} {} (recipe {}), {}outside since {}, {}",
-        sighting.process().pid(),
+        sighting.pid,
         command_text(sighting),
-        sighting.recipe(),
-        origin_text(sighting.origin()),
-        utc(sighting.began_at()),
-        place_text(sighting.place()),
+        sighting.recipe,
+        below_text(sighting.root_pid),
+        utc_micros(sighting.outside_since_micros),
+        place_words(&sighting.place),
     )
 }
 
@@ -1115,68 +1202,83 @@ fn sighting_text(sighting: &Sighting) -> String {
 /// for a process below the stray that is process N, with the comma and space
 /// that join it to what follows, and nothing for a stray of its own.
 ///
-/// `status` (a sighting) and `log` (an event) both word it here.
+/// `status` (a sighting) and `log` (an event) both word it here
+/// ([`below_text`]).
 pub fn origin_text(origin: Origin) -> String {
-    origin
-        .root()
-        .map_or_else(String::new, |root| format!("below pid {}, ", root.pid()))
+    below_text(origin.root().map(|root| root.pid()))
+}
+
+/// `below pid N, ` for a process below the stray whose pid is `root_pid`, and
+/// nothing for a stray of its own.
+fn below_text(root_pid: Option<u32>) -> String {
+    root_pid.map_or_else(String::new, |pid| format!("below pid {pid}, "))
 }
 
 /// Where a process was found when it was first seen, in words: the workspace
 /// it was in, or its directory when it was in none, or why that is not known.
-/// Every place that shows one (`status`, `log`) words it here.
+/// Every place that shows one (`status`, `log`) words it with
+/// [`place_words`], from the form `status` holds it in.
 pub fn place_text(place: &Place) -> String {
-    match place {
-        Place::Recorded(Whereabouts::At {
-            workspace: Some(key),
-            ..
-        }) => format!("in {key}"),
-        Place::Recorded(Whereabouts::At {
-            cwd,
-            workspace: None,
-        }) => format!("at {cwd}, in no workspace"),
-        Place::Recorded(Whereabouts::Unknown(NoPlace::CwdUnreadable)) => {
+    place_words(&PlaceDto::from(place))
+}
+
+/// Where a process was found, in words, from the form `status` holds it in. A
+/// lost place is worded as not resolved, as it is stored.
+fn place_words(place: &PlaceDto) -> String {
+    match place.place {
+        PlaceKindDto::At => match &place.workspace {
+            Some(key) => format!("in {key}"),
+            None => format!(
+                "at {}, in no workspace",
+                place.cwd.as_deref().unwrap_or_default()
+            ),
+        },
+        PlaceKindDto::CwdUnreadable => {
             "place unknown: its working directory could not be read".to_owned()
         }
-        // A lost place is worded as not resolved, as it is stored.
-        Place::Recorded(Whereabouts::Lost { .. } | Whereabouts::Unknown(NoPlace::NotResolved)) => {
+        PlaceKindDto::NotResolved => {
             "place unknown: its working directory could not be resolved to a path".to_owned()
         }
-        Place::Recorded(Whereabouts::Unknown(NoPlace::Gone)) => {
-            "place unknown: it was gone before its directory was read".to_owned()
-        }
-        Place::Recorded(Whereabouts::Unknown(NoPlace::NotRead)) => {
+        PlaceKindDto::Gone => "place unknown: it was gone before its directory was read".to_owned(),
+        PlaceKindDto::NotRead => {
             "place not read (it runs below a stray, whose directory is not asked for)".to_owned()
         }
-        Place::NotRecorded => "place not recorded (seen before places were kept)".to_owned(),
+        PlaceKindDto::NotRecorded => "place not recorded (seen before places were kept)".to_owned(),
+    }
+}
+
+/// How a stop is asked, as the settings name it.
+fn stop_kind(kind: StopKindDto) -> &'static str {
+    match kind {
+        StopKindDto::Graceful => "graceful",
+        StopKindDto::Forced => "forced",
     }
 }
 
 /// Why a sighting ended, in words.
-fn sighting_end_text(end: SightingEnd) -> String {
+fn sighting_end_text(end: SightingEndDto) -> String {
+    let stopped = |by| format!("it was asked to stop ({}) and is gone", stop_kind(by));
     match end {
-        SightingEnd::CoveredLater => "a lease covers it now".to_owned(),
-        SightingEnd::NoLongerJudged => "it is no longer one the guard judges".to_owned(),
-        SightingEnd::ExitedItself => "it ended".to_owned(),
-        SightingEnd::GuardOff => "the guard was turned off".to_owned(),
-        SightingEnd::Stopped { by } => {
-            format!("it was asked to stop ({}) and is gone", by.name())
-        }
-        SightingEnd::GoneWhileStopping => {
+        SightingEndDto::CoveredLater => "a lease covers it now".to_owned(),
+        SightingEndDto::NoLongerJudged => "it is no longer one the guard judges".to_owned(),
+        SightingEndDto::ExitedItself => "it ended".to_owned(),
+        SightingEndDto::GuardOff => "the guard was turned off".to_owned(),
+        SightingEndDto::StoppedGraceful => stopped(StopKindDto::Graceful),
+        SightingEndDto::StoppedForced => stopped(StopKindDto::Forced),
+        SightingEndDto::GoneWhileStopping => {
             "it was gone while it was to be asked to stop; whether it was asked is not known"
                 .to_owned()
         }
     }
 }
 
-fn cleared_text(sighting: &Sighting) -> String {
-    let ended = sighting.finish().map_or_else(String::new, |finish| {
-        format!(
-            ", cleared {} ({})",
-            utc(finish.at),
-            sighting_end_text(finish.end)
-        )
-    });
+fn cleared_text(sighting: &SightingDto) -> String {
+    let ended = match (sighting.ended_at_micros, sighting.end) {
+        (Some(at), Some(end)) => {
+            format!(", cleared {} ({})", utc_micros(at), sighting_end_text(end))
+        }
+        _ => String::new(),
+    };
     format!("{}{ended}", sighting_text(sighting))
 }
 
@@ -1184,50 +1286,80 @@ fn cleared_text(sighting: &Sighting) -> String {
 /// nothing for one that is not being asked. A build that was killed and was
 /// seen there afterwards says so, and one that may not be asked says that it
 /// could not be stopped.
-fn stopping_text(sighting: &Sighting) -> String {
-    match sighting.stopping() {
+fn stopping_text(sighting: &SightingDto) -> String {
+    match &sighting.stopping {
         None => String::new(),
-        Some(Stopping::Pending(kind)) => format!(", to be asked to stop ({})", kind.name()),
-        Some(Stopping::Asked { kind, at }) => {
-            let stays = if sighting.not_stopping() {
+        Some(StoppingDto::Pending { kind, .. }) => {
+            format!(", to be asked to stop ({})", stop_kind(*kind))
+        }
+        Some(StoppingDto::Asked {
+            kind,
+            asked_at_micros,
+            not_stopping,
+        }) => {
+            let stays = if *not_stopping {
                 "; it is still running and does not stop"
             } else {
                 ""
             };
-            format!(", asked to stop ({}) at {}{stays}", kind.name(), utc(at))
+            format!(
+                ", asked to stop ({}) at {}{stays}",
+                stop_kind(*kind),
+                utc_micros(*asked_at_micros)
+            )
         }
-        Some(Stopping::Refused { kind, at }) => format!(
+        Some(StoppingDto::Refused {
+            kind,
+            refused_at_micros,
+            ..
+        }) => format!(
             ", could not be stopped: it may not be asked ({}), as of {}; it is not asked again",
-            kind.name(),
-            utc(at)
+            stop_kind(*kind),
+            utc_micros(*refused_at_micros)
         ),
     }
 }
 
-fn load_text(status: &LoadStatus) -> String {
+fn load_text(load: &LoadDto) -> String {
     format!(
         "lease {} {} {}: build entries seen in {} rounds, 2 or more at once in {}, at most {}",
-        status.lease,
-        status.owner,
-        work_kind(status.kind),
-        status.load.ticks_with_entries,
-        status.load.ticks_shared,
-        status.load.max_entries,
+        load.lease,
+        load.owner,
+        work_kind(load.work),
+        load.ticks_with_entries,
+        load.ticks_shared,
+        load.max_entries,
     )
+}
+
+/// The guard's mode, as the settings write it.
+fn guard_mode(mode: GuardModeDto) -> &'static str {
+    match mode {
+        GuardModeDto::Off => "off",
+        GuardModeDto::Shadow => "shadow",
+        GuardModeDto::Enforce => "enforce",
+    }
 }
 
 /// The guard's block, which ends the text of `status`: a line saying what it
 /// found outside a lease (and, when the daemon is not running, that this is as
 /// of its last round), then each such build, what was cleared lately and how
 /// many builds ran below each lease. Which of them are shown is decided in
-/// [`GuardStatus`]; this only words it.
-fn guard_text(text: &mut String, guard: &GuardStatus) {
-    let mode = guard.mode.name();
-    let found = match (guard.mode.active(), guard.strays.len()) {
-        (None, _) => format!("guard: {mode}"),
-        (Some(_), 0) => format!("guard: {mode}, nothing outside a lease"),
-        (Some(_), 1) => format!("guard: {mode}, 1 build outside a lease"),
-        (Some(_), count) => format!("guard: {mode}, {count} builds outside a lease"),
+/// [`GuardStatus`](lanectl::app::GuardStatus), and which process a stray is
+/// below by its pid and its start time; this only words it.
+fn guard_text(text: &mut String, guard: &GuardDto) {
+    let mode = guard_mode(guard.mode);
+    let found = match (guard.mode, guard.strays.len()) {
+        (GuardModeDto::Off, _) => format!("guard: {mode}"),
+        (GuardModeDto::Shadow | GuardModeDto::Enforce, 0) => {
+            format!("guard: {mode}, nothing outside a lease")
+        }
+        (GuardModeDto::Shadow | GuardModeDto::Enforce, 1) => {
+            format!("guard: {mode}, 1 build outside a lease")
+        }
+        (GuardModeDto::Shadow | GuardModeDto::Enforce, count) => {
+            format!("guard: {mode}, {count} builds outside a lease")
+        }
     };
     // Strays that a daemon that is not running left are from its last round.
     let stale = if guard.current || guard.strays.is_empty() {
@@ -1239,12 +1371,13 @@ fn guard_text(text: &mut String, guard: &GuardStatus) {
     // A process below a stray is listed under that stray, indented; one whose
     // stray is not in the list (it is gone, or only suspected again) is listed
     // after the others.
-    let is_below = |stray: &&Sighting| stray.origin().root().is_some();
-    let (below, own): (Vec<&Sighting>, Vec<&Sighting>) = guard.strays.iter().partition(is_below);
-    let under = |root: &Sighting| {
+    let is_below = |stray: &&SightingDto| stray.root_pid.is_some();
+    let (below, own): (Vec<&SightingDto>, Vec<&SightingDto>) =
+        guard.strays.iter().partition(is_below);
+    let under = |root: &SightingDto| {
         below
             .iter()
-            .filter(move |stray| stray.origin().root() == Some(root.process()))
+            .filter(move |stray| root.is_root_of(stray))
             .copied()
             .collect::<Vec<_>>()
     };
@@ -1254,10 +1387,10 @@ fn guard_text(text: &mut String, guard: &GuardStatus) {
             let _ = writeln!(text, "    {}{}", sighting_text(child), stopping_text(child));
         }
     }
-    for orphan in below.iter().filter(|child| {
-        !own.iter()
-            .any(|root| child.origin().root() == Some(root.process()))
-    }) {
+    for orphan in below
+        .iter()
+        .filter(|child| !own.iter().any(|root| root.is_root_of(child)))
+    {
         let _ = writeln!(text, "  {}{}", sighting_text(orphan), stopping_text(orphan));
     }
     if !guard.recently_cleared.is_empty() {
@@ -1283,65 +1416,69 @@ const DRIFT_LISTED: usize = 10;
 /// health lines are built with. Nothing for a daemon that is not running. Which
 /// settings are used and whether they differ was decided in the use case; this
 /// only words it.
-fn record_text(text: &mut String, report: &StatusReport) {
-    let DaemonStatus::Running { record, .. } = &report.daemon else {
+fn record_text(text: &mut String, daemon: &DaemonStateDto) {
+    let DaemonStateDto::Running {
+        program, settings, ..
+    } = daemon
+    else {
         return;
     };
-    let mut defaults_may_differ = false;
-    if let Record::Found { run, program, .. } = record {
-        defaults_may_differ = program.defaults_may_differ();
+    if let Some(program) = program {
         let state = match program.matched {
-            ProgramMatch::Same => "unchanged since the daemon started",
-            ProgramMatch::Replaced => {
-                "replaced since the daemon started; it still runs the old one"
-            }
-            ProgramMatch::Gone => "gone since the daemon started; it still runs the old one",
-            ProgramMatch::Unknown => "whether it changed since the daemon started is not known",
+            MatchDto::Same => "unchanged since the daemon started",
+            MatchDto::Replaced => "replaced since the daemon started; it still runs the old one",
+            MatchDto::Gone => "gone since the daemon started; it still runs the old one",
+            MatchDto::Unknown => "whether it changed since the daemon started is not known",
         };
         let another = match program.caller {
-            Caller::SameFile => "",
-            Caller::Another => " (this lanectl is another file)",
-            Caller::Unknown => " (whether this lanectl is the same file is not known)",
+            CallerDto::SameFile => "",
+            CallerDto::Another => " (this lanectl is another file)",
+            CallerDto::Unknown => " (whether this lanectl is the same file is not known)",
         };
         let _ = writeln!(
             text,
             "  program: {}, {}, {state}{another}",
-            run.version, run.program.shown
+            program.version, program.path
         );
     }
-    match &report.from {
-        SettingsFrom::ThisCall(Why::NotRunning) => {}
-        SettingsFrom::ThisCall(Why::NoRecord) => {
+    match settings {
+        SettingsDto::ThisCall {
+            why: WhyDto::NotRunning,
+        } => {}
+        SettingsDto::ThisCall {
+            why: WhyDto::NoRecord,
+        } => {
             text.push_str(
                 "  settings: this call's; the running daemon left no record of its own\n",
             );
         }
-        SettingsFrom::ThisCall(Why::Withheld(reason)) => {
+        SettingsDto::ThisCall {
+            why: WhyDto::Withheld { reason },
+        } => {
             let _ = writeln!(
                 text,
                 "  settings: this call's; the daemon did not record its settings: {}",
                 withheld_text(*reason)
             );
         }
-        SettingsFrom::ThisCall(Why::Unreadable(why)) => {
+        SettingsDto::ThisCall {
+            why: WhyDto::Unreadable { error },
+        } => {
             let _ = writeln!(
                 text,
                 "  settings: this call's; the daemon's record could not be read: {}",
-                causes(why.as_ref()).join(": ")
+                error.join(": ")
             );
         }
-        SettingsFrom::Daemon { .. } => {
-            let rebuilt = if defaults_may_differ {
+        SettingsDto::Daemon {
+            defaults_may_differ,
+            differs: changes,
+            ..
+        } => {
+            let rebuilt = if *defaults_may_differ {
                 "; rebuilt with the defaults of this lanectl, which can differ from the daemon's"
             } else {
                 ""
-            };
-            let changes = match record {
-                Record::Found {
-                    settings: RecordedSettings::Read { drift, .. },
-                    ..
-                } => drift.changes.as_slice(),
-                _ => &[],
             };
             if changes.is_empty() {
                 let _ = writeln!(
@@ -1360,8 +1497,8 @@ fn record_text(text: &mut String, report: &StatusReport) {
                     text,
                     "    {} = {}  (this call: {})",
                     change.key,
-                    change.daemon.as_ref().map_or_else(not_set, value_text),
-                    change.here.as_ref().map_or_else(not_set, value_text),
+                    change.daemon_text.as_deref().unwrap_or(NOT_SET),
+                    change.here_text.as_deref().unwrap_or(NOT_SET),
                 );
             }
             if changes.len() > DRIFT_LISTED {
@@ -1372,45 +1509,57 @@ fn record_text(text: &mut String, report: &StatusReport) {
 }
 
 /// Why a daemon did not record its settings, in words.
-fn withheld_text(reason: Withheld) -> &'static str {
+fn withheld_text(reason: WithheldDto) -> &'static str {
     match reason {
-        Withheld::NotOwner => "the state directory or the store belongs to another user",
-        Withheld::CouldNotTighten => {
+        WithheldDto::NotOwner => "the state directory or the store belongs to another user",
+        WithheldDto::CouldNotTighten => {
             "the state directory or the store could be read by others, and could not be made private"
         }
     }
 }
 
 /// What a setting that one side does not have is shown as.
-fn not_set() -> String {
-    "(not set)".to_owned()
-}
+const NOT_SET: &str = "(not set)";
 
 /// The one line about the daemon that ends the text of `status`.
-fn daemon_text(daemon: &DaemonStatus) -> String {
+fn daemon_text(daemon: &DaemonStateDto) -> String {
     match daemon {
-        DaemonStatus::NeverRan => "daemon: never started".to_owned(),
-        DaemonStatus::Running { beat, .. } => {
+        DaemonStateDto::NeverRan => "daemon: never started".to_owned(),
+        DaemonStateDto::Running { beat, .. } => {
             let pid = beat
-                .process()
-                .map_or_else(String::new, |process| format!(" (pid {})", process.pid()));
-            format!("daemon: running{pid}, last round {}", utc(beat.beat_at()))
+                .pid
+                .map_or_else(String::new, |pid| format!(" (pid {pid})"));
+            format!(
+                "daemon: running{pid}, last round {}",
+                utc_micros(beat.beat_at_micros)
+            )
         }
-        DaemonStatus::NotRunning { beat } => {
-            format!("daemon: not running (last round {})", utc(beat.beat_at()))
-        }
-        DaemonStatus::Unknown { beat } => format!(
+        DaemonStateDto::NotRunning { beat } => format!(
+            "daemon: not running (last round {})",
+            utc_micros(beat.beat_at_micros)
+        ),
+        DaemonStateDto::Unknown { beat } => format!(
             "daemon: unknown (its process could not be read; last round {})",
-            utc(beat.beat_at())
+            utc_micros(beat.beat_at_micros)
         ),
     }
 }
 
-fn lane_text(text: &mut String, lane: &LaneStatus) {
+/// The name of a lane kind, as written in the settings file: the domain's.
+fn lane_kind_name(kind: LaneKindDto) -> &'static str {
+    lane_kind(match kind {
+        LaneKindDto::Local => LaneKind::Local,
+        LaneKindDto::Ssh => LaneKind::Ssh,
+        LaneKindDto::CiRunner => LaneKind::CiRunner,
+        LaneKindDto::ManagedEnv => LaneKind::ManagedEnv,
+    })
+}
+
+fn lane_text(text: &mut String, lane: &LaneDto) {
     let capacities: Vec<String> = lane
         .capacities
         .iter()
-        .map(|(class, capacity)| format!("{class} {}", capacity.get()))
+        .map(|(class, capacity)| format!("{class} {capacity}"))
         .collect();
     // A lane with no burst reads as it always did.
     let bursts = if lane.bursts.is_empty() {
@@ -1419,7 +1568,7 @@ fn lane_text(text: &mut String, lane: &LaneStatus) {
         let each: Vec<String> = lane
             .bursts
             .iter()
-            .map(|(class, burst)| format!("{class} {}", burst.get()))
+            .map(|(class, burst)| format!("{class} {burst}"))
             .collect();
         format!("; burst: {}", each.join(", "))
     };
@@ -1427,78 +1576,68 @@ fn lane_text(text: &mut String, lane: &LaneStatus) {
         text,
         "lane {} ({}) capacity: {}{bursts}",
         lane.name,
-        lane_kind(lane.kind),
+        lane_kind_name(lane.kind),
         capacities.join(", ")
     );
     if lane.leases.is_empty() {
         text.push_str("  no leases\n");
     }
     for lease in &lane.leases {
-        let slot = if lane.burst_leases.contains(&lease.id()) {
-            Slot::Burst
-        } else {
-            Slot::Capacity
-        };
-        let _ = writeln!(text, "  {}", lease_text(lease, slot));
+        let _ = writeln!(text, "  {}", lease_text(lease, lease.slot));
     }
 }
 
 /// One lease: a lease granted above the capacity has its slot after its class
-/// (`build burst`); one within it reads as it always did.
-fn lease_text(lease: &ActiveLease, slot: Slot) -> String {
+/// (`build burst`); one within it (no slot) reads as it always did.
+fn lease_text(lease: &LeaseDto, slot: Option<SlotDto>) -> String {
     let mark = match slot {
-        Slot::Capacity => String::new(),
-        Slot::Burst => format!(" {}", slot.name()),
+        None => String::new(),
+        Some(SlotDto::Burst) => format!(" {}", Slot::Burst.name()),
     };
     format!(
         "{}  {}  {}{mark}  {}  since {}, last heartbeat {}",
-        lease.id(),
-        lease.holder().name(),
-        lease.class(),
-        work_kind(lease.kind()),
-        utc(lease.granted_at()),
-        utc(lease.heartbeat_at()),
+        lease.lease,
+        lease.owner,
+        lease.class,
+        work_kind(lease.work),
+        utc_micros(lease.granted_at_micros),
+        utc_micros(lease.heartbeat_at_micros),
     )
 }
 
-fn expiring_text(expiring: &ExpiringLease) -> String {
+fn expiring_text(expiring: &ExpiringDto) -> String {
     format!(
         "{}  on lane {}: {}; the next command reclaims it",
-        lease_text(&expiring.lease, Slot::Capacity),
-        expiring.lease.lane(),
-        lease_expiry_text(expiring.reason),
+        lease_text(&expiring.lease, None),
+        expiring.lane,
+        lease_expiry_words(expiring.reason),
     )
 }
 
-fn waiting_text(text: &mut String, position: usize, entry: &WaitingEntry) {
-    let job = &entry.job;
-    let work = match job.work() {
-        Work::Command(line) => {
-            let mut words = vec![line.program().to_owned()];
-            words.extend(line.args().iter().cloned());
+fn waiting_text(text: &mut String, position: usize, entry: &WaitingDto) {
+    let work = match &entry.work {
+        WorkDto::Command { program, args } => {
+            let mut words = vec![program.as_str()];
+            words.extend(args.iter().map(String::as_str));
             format!("command: {}", words.join(" "))
         }
-        Work::Manual { what } => format!("manual: {what}"),
+        WorkDto::Manual { what } => format!("manual: {what}"),
     };
-    let queued = match job.state() {
-        JobState::Queued { queued_at, .. } => format!(", queued {}", utc(*queued_at)),
-        _ => String::new(),
-    };
+    let queued = entry
+        .queued_at_micros
+        .map_or_else(String::new, |at| format!(", queued {}", utc_micros(at)));
     let _ = writeln!(
         text,
         "  {position}. {}  {}  {}  priority {}  {work}{queued}",
-        job.id(),
-        job.owner().name(),
-        job.class(),
-        job.priority().get(),
+        entry.job, entry.owner, entry.class, entry.priority,
     );
     let placement = match &entry.placement {
-        Placement::Open { lane } => format!("a slot is free on lane {lane}"),
-        Placement::Burst { lane } => {
+        PlacementDto::Open { lane } => format!("a slot is free on lane {lane}"),
+        PlacementDto::Burst { lane } => {
             format!("a slot above the capacity is free on lane {lane} (memory and swap have room)")
         }
-        Placement::Waiting { ahead, reason } => {
-            format!("{}; {ahead} ahead", wait_reason_text(reason))
+        PlacementDto::Waiting { ahead, reason } => {
+            format!("{}; {ahead} ahead", wait_reason_words(reason))
         }
     };
     let _ = writeln!(text, "     {placement}");
@@ -1526,7 +1665,7 @@ fn daemon_config_text(shown: &DaemonConfig) -> String {
         }
         DaemonConfig::Withheld(reason) => format!(
             "no record: the daemon did not record its settings: {}\n",
-            withheld_text(*reason)
+            withheld_text((*reason).into())
         ),
         DaemonConfig::Unreadable(why) => format!(
             "the daemon's record could not be read: {}\n",
@@ -1535,7 +1674,9 @@ fn daemon_config_text(shown: &DaemonConfig) -> String {
     }
 }
 
-fn value_text(value: &ConfigValue) -> String {
+/// A setting's value as `config show` writes it; `status` carries it beside
+/// the value of a setting that differs.
+pub(in crate::cli) fn value_text(value: &ConfigValue) -> String {
     match value {
         ConfigValue::Class(class) => class.to_string(),
         ConfigValue::Priority(priority) => priority.get().to_string(),
@@ -1829,6 +1970,11 @@ fn seconds_text(micros: u64) -> String {
     format!("{secs}.{}s", fraction.trim_end_matches('0'))
 }
 
+/// A time given in microseconds since the epoch, as [`utc`] writes it.
+fn utc_micros(micros: i64) -> String {
+    utc(Timestamp::from_micros(micros))
+}
+
 /// A time as `YYYY-MM-DDTHH:MM:SSZ`, in UTC.
 fn utc(at: Timestamp) -> String {
     let seconds = at.as_micros().div_euclid(1_000_000);
@@ -1865,7 +2011,9 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
 mod tests {
     use super::*;
     use crate::cli::testkit;
-    use lanectl::app::Layer;
+    use lanectl::app::{CensusView, ExpiringLease, Layer, StatusReport, WaitingEntry};
+    use lanectl::domain::census::WithheldWhy;
+    use lanectl::domain::queue::Placement;
     use lanectl::domain::time::Span;
 
     #[test]
@@ -1910,7 +2058,7 @@ mod tests {
                 },
             },
         });
-        let text = stdout_text(&CliOutcome::Status(report));
+        let text = stdout_text(&CliOutcome::status(&report));
         let expected = format!(
             "lane local (local) capacity: build 1\n\
              \x20 {lease}  alpha  build  manual  since 1970-01-01T00:00:01Z, last heartbeat 1970-01-01T00:00:01Z\n\
@@ -1930,8 +2078,8 @@ mod tests {
     fn a_lease_granted_above_the_capacity_is_marked_burst_and_one_within_it_is_not() {
         let (_, lease) = testkit::granted();
         let within = testkit::status_holding(lease.clone());
-        let line = |report| {
-            stdout_text(&CliOutcome::Status(report))
+        let line = |report: StatusReport| {
+            stdout_text(&CliOutcome::status(&report))
                 .lines()
                 .nth(1)
                 .unwrap()
@@ -1973,7 +2121,7 @@ mod tests {
             lease: lease.clone(),
             reason: LeaseExpiry::OwnerGone,
         });
-        let text = stdout_text(&CliOutcome::Status(expiring));
+        let text = stdout_text(&CliOutcome::status(&expiring));
         assert_eq!(text.matches(" burst ").count(), 1, "{text}");
     }
 
@@ -2570,14 +2718,14 @@ mod tests {
     fn status_lists_a_workspace_held_for_a_cleaning_before_the_daemon_line() {
         let mut report = testkit::empty_status();
         report.cleanings.push(testkit::held_workspace());
-        let text = stdout_text(&CliOutcome::Status(report));
+        let text = stdout_text(&CliOutcome::status(&report));
         assert!(
             text.starts_with(
                 "waiting: none\ncleaning\n  /work/a (with /work/a/inner)  held by lanectl-clean (pid 4242) since 1970-01-01T00:00:10Z, at most until 1970-01-01T00:30:10Z\ndaemon: never started\n"
             ),
             "{text}"
         );
-        let quiet = stdout_text(&CliOutcome::Status(testkit::empty_status()));
+        let quiet = stdout_text(&CliOutcome::status(&testkit::empty_status()));
         assert!(!quiet.contains("cleaning"), "{quiet}");
     }
 
@@ -2612,7 +2760,7 @@ mod tests {
     #[test]
     fn a_lane_shows_its_burst_only_when_one_is_written() {
         let (_, lease) = testkit::granted();
-        let plain = stdout_text(&CliOutcome::Status(testkit::status_holding(lease.clone())));
+        let plain = stdout_text(&CliOutcome::status(&testkit::status_holding(lease.clone())));
         assert!(!plain.contains("burst"), "{plain}");
 
         let mut report = testkit::status_holding(lease);
@@ -2623,7 +2771,7 @@ mod tests {
             class.clone(),
             lanectl::domain::lane::Capacity::new(3).unwrap(),
         );
-        let text = stdout_text(&CliOutcome::Status(report));
+        let text = stdout_text(&CliOutcome::status(&report));
         assert!(
             text.contains(&format!("capacity: {class} {capacity}; burst: {class} 3\n")),
             "{text}"
@@ -2639,7 +2787,7 @@ mod tests {
             lease,
             reason: LeaseExpiry::OwnerGone,
         });
-        let text = stdout_text(&CliOutcome::Status(report));
+        let text = stdout_text(&CliOutcome::status(&report));
         assert!(
             text.contains("its holder's process is gone; the next command reclaims it"),
             "{text}"
@@ -2764,7 +2912,7 @@ mod tests {
             mismatch: Vec::new(),
             warned: vec![(HoldingName::new("claude").unwrap(), testkit::at(50))],
         });
-        let text = stdout_text(&CliOutcome::Status(report));
+        let text = stdout_text(&CliOutcome::status(&report));
         assert!(
             text.ends_with(
                 "health: nothing watched\n\
@@ -2798,7 +2946,7 @@ mod tests {
             mismatch: Vec::new(),
             warned: Vec::new(),
         });
-        let text = stdout_text(&CliOutcome::Status(report));
+        let text = stdout_text(&CliOutcome::status(&report));
         assert!(
             text.ends_with(
                 "census: as of 1970-01-01T00:01:40Z\n\

@@ -6,7 +6,7 @@
 //!        default ──> file's value? ──> env's value? ──> args' value?   the last one found wins
 //!                                                                     and is returned with its Layer
 //!
-//!   merge_defaults / merge_timing / merge_lanes / merge_recipes / merge_guard / merge_health
+//!   merge_defaults / merge_timing / merge_lanes / merge_recipes / merge_guard / merge_health / merge_daemon
 //!        each picks every key it owns, checks the value, and adds one SettingEntry
 //! ```
 //!
@@ -20,6 +20,7 @@
 use std::collections::BTreeSet;
 
 use super::cleanup::{clean_tool, merge_cleanup};
+use super::daemon::merge_daemon;
 use super::health::merge_health;
 use super::holdings::merge_holdings;
 use super::key::{self, DefaultsKey, GuardKey, TimingKey, ToolAt};
@@ -155,6 +156,7 @@ impl Settings {
         let (cleanup, sweeps) = merge_cleanup(&stack, &mut entries, &timing, &recipes)?;
         let (ledger, census) = merge_holdings(&stack, &mut entries, sweeps, &protection)?;
         let notify = merge_notify(&stack, &mut entries)?;
+        let daemon = merge_daemon(&stack, &mut entries);
         entries.sort_by(|a, b| a.key.cmp(&b.key));
         Ok(SourcedSettings {
             settings: Settings {
@@ -168,6 +170,7 @@ impl Settings {
                 cleanup,
                 trees: worktrees,
                 notify,
+                daemon,
                 ledger,
                 census,
             },

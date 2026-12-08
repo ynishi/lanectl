@@ -49,6 +49,7 @@
 //!                        tree_names              the names cleaner_fs and workspace_find agree on: what makes a directory a work tree, what no walk enters
 //!   (settings layers)    config_toml             TOML, LANECTL_* -> PartialSettings
 //!   (one daemon)         instance_lock           flock on <state dir>/daemon.lock -> InstanceLock
+//!   (finding the daemon) daemon_addr             the server's bound address <-> <state dir>/daemon.addr (written by rename)
 //! ```
 //!
 //! # Invariants
@@ -73,6 +74,7 @@ pub mod cleaner_fs;
 pub mod clock_tokio;
 pub mod config_toml;
 pub mod container_engine;
+pub mod daemon_addr;
 pub mod disk_ledger_fs;
 pub mod id_uuid;
 pub mod instance_lock;
@@ -104,6 +106,7 @@ pub use config_toml::{
     ConfigFile, ConfigOrigin, ConfigReadError, Environment, Layers, LocationError, Locations,
     layers_from_input, read_input, read_layers,
 };
+pub use daemon_addr::DaemonAddrError;
 pub use instance_lock::{InstanceLock, InstanceLockError};
 pub use placement::{Placed, Placement, Tightened};
 pub use program_fs::FsPrograms;

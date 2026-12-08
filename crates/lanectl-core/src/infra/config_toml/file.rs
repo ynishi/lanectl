@@ -34,15 +34,15 @@ use serde::Deserialize;
 use super::values::{self, ValueError};
 use super::{ConfigOrigin, ConfigReadError};
 use crate::app::settings::key::{
-    self, CensusKey, CleanupKey, DefaultsKey, GuardKey, HealthKey, ProjectField, PushField,
-    ReactionEntry, ReactionField, ReactionList, RuleField, ScheduleField, StepEntry, StepField,
-    SweepField, TimingKey, ToolAt, ToolField, health_rule, holding_key,
+    self, CensusKey, CleanupKey, DaemonKey, DefaultsKey, GuardKey, HealthKey, ProjectField,
+    PushField, ReactionEntry, ReactionField, ReactionList, RuleField, ScheduleField, StepEntry,
+    StepField, SweepField, TimingKey, ToolAt, ToolField, health_rule, holding_key,
 };
 use crate::app::settings::{
-    PartialCensus, PartialCleanup, PartialDisk, PartialGuard, PartialHealth, PartialHolding,
-    PartialLane, PartialLevel, PartialMemory, PartialNotify, PartialProcesses, PartialProject,
-    PartialPush, PartialRecipe, PartialSchedule, PartialSettings, PartialSwap, PartialSweep,
-    PartialTarget, PartialTiming, PartialTool, PartialWorktrees,
+    PartialCensus, PartialCleanup, PartialDaemon, PartialDisk, PartialGuard, PartialHealth,
+    PartialHolding, PartialLane, PartialLevel, PartialMemory, PartialNotify, PartialProcesses,
+    PartialProject, PartialPush, PartialRecipe, PartialSchedule, PartialSettings, PartialSwap,
+    PartialSweep, PartialTarget, PartialTiming, PartialTool, PartialWorktrees,
 };
 use crate::domain::cleanup::ArtifactRule;
 use crate::domain::guard::ProcessPattern;
@@ -79,6 +79,8 @@ struct FileDto {
     trees: WorktreesDto,
     #[serde(default)]
     notify: NotifyDto,
+    #[serde(default)]
+    daemon: DaemonDto,
     holdings: Option<Vec<HoldingDto>>,
     census: Option<CensusDto>,
 }
@@ -142,6 +144,14 @@ struct NotifyDto {
     lookback: Option<Seconds>,
     every: Option<Seconds>,
     push: Option<Vec<PushDto>>,
+}
+
+/// `[daemon]`: the address the daemon's local server listens on. Its name is
+/// the last part of the key of [`DaemonKey::Listen`].
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DaemonDto {
+    listen: Option<String>,
 }
 
 /// One entry of `[[notify.push]]`. A field that is missing is refused naming
@@ -545,6 +555,7 @@ fn layer(dto: FileDto) -> Result<PartialSettings, ValueError> {
         cleanup: cleanup(dto.cleanup)?,
         trees: worktrees(dto.trees)?,
         notify: notify(dto.notify)?,
+        daemon: daemon(dto.daemon)?,
         holdings: dto
             .holdings
             .map(|entries| {
@@ -678,6 +689,17 @@ fn notify(dto: NotifyDto) -> Result<PartialNotify, ValueError> {
         lookback: span(key::NOTIFY_LOOKBACK, dto.lookback)?,
         every: span(key::NOTIFY_EVERY, dto.every)?,
         push,
+    })
+}
+
+/// `[daemon]`. A `listen` whose host is not 127.0.0.1 or ::1, or that is not
+/// a host and a port, is refused here, naming the key.
+fn daemon(dto: DaemonDto) -> Result<PartialDaemon, ValueError> {
+    Ok(PartialDaemon {
+        listen: dto
+            .listen
+            .map(|raw| values::listen_addr(DaemonKey::Listen.key(), &raw))
+            .transpose()?,
     })
 }
 
@@ -1501,8 +1523,8 @@ fn recipes(
 }
 
 /// The keys of the DTOs of a holding are the names the domain declares, so that
-/// a key is spelled once ([`HoldingPart`], [`SizeCapPart`], [`ReclaimWhenPart`]
-/// and [`CensusKey`]).
+/// a key is spelled once ([`HoldingPart`], [`SizeCapPart`], [`ReclaimWhenPart`],
+/// [`CensusKey`] and [`DaemonKey`]).
 #[cfg(test)]
 mod key_tests {
     use super::*;
@@ -1563,5 +1585,15 @@ mod key_tests {
             .collect();
         assert_eq!(tails.len(), CensusKey::ALL.len());
         assert_eq!(keys_of("[census]\nbogus = 0\n"), sorted(&tails));
+    }
+
+    #[test]
+    fn the_keys_of_the_daemon_end_the_keys_the_settings_name() {
+        let tails: Vec<&str> = DaemonKey::ALL
+            .iter()
+            .filter_map(|key| key.key().strip_prefix("daemon."))
+            .collect();
+        assert_eq!(tails.len(), DaemonKey::ALL.len());
+        assert_eq!(keys_of("[daemon]\nbogus = 0\n"), sorted(&tails));
     }
 }

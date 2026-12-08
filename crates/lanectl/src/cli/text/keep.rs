@@ -40,14 +40,19 @@
 //!   same as the JSON shows it: the path of a settings line, the id of a
 //!   declared keep. The names of the settings in these words come from
 //!   [`CleanupKey`], not from text written here.
+//! - The keeps `status` lists are worded from the form its JSON holds them in
+//!   ([`KeepDto`]), with the same words as a [`Keep`]: `status` reads its text
+//!   from that form alone.
 
 use lanectl::app::settings::key::{self, CleanupKey};
 use lanectl::app::{UnkeepReport, WorkspaceReport};
 use lanectl::domain::cleanup::{
     CleanMode, Declaration, DeclaredKeep, Keep, KeepEnd, KeepLookup, KeepReason, KeepRef,
 };
+use lanectl::domain::time::{Span, Timestamp};
 
 use super::utc;
+use crate::cli::dto::keep::KeepDto;
 
 /// What the settings call themselves where a keep is told whose it is; the
 /// key is [`CleanupKey::Keep`]'s, so a rename of it reaches this text.
@@ -82,6 +87,39 @@ fn declared_line(keep: &DeclaredKeep) -> String {
         format!(" (lapses at {} at the earliest)", utc(at))
     });
     format!("{}  by {}{end}{lapse}", keep.path, keep.owner)
+}
+
+/// One keep `status` lists, as a line, from the form `status` holds it in: the
+/// same words as [`keep_line`]. A keep that is only an id (which `status` does
+/// not list) is that id.
+pub(super) fn status_keep_line(keep: &KeepDto) -> String {
+    match keep {
+        KeepDto::Settings { path } => format!("{path}  from {}", settings_name()),
+        KeepDto::Declared {
+            path,
+            owner,
+            until_micros,
+            idle_micros,
+            lapses_if_unused_micros,
+            ..
+        } => {
+            let end = match (until_micros, idle_micros) {
+                (Some(until), _) => format!(", until {}", utc(Timestamp::from_micros(*until))),
+                (None, Some(idle)) => {
+                    format!(", until unused for {}s", Span::from_micros(*idle).as_secs())
+                }
+                (None, None) => String::new(),
+            };
+            let lapse = lapses_if_unused_micros.map_or_else(String::new, |at| {
+                format!(
+                    " (lapses at {} at the earliest)",
+                    utc(Timestamp::from_micros(at))
+                )
+            });
+            format!("{path}  by {owner}{end}{lapse}")
+        }
+        KeepDto::Unlisted { id } => id.clone(),
+    }
 }
 
 /// The text of `keep`.
@@ -256,6 +294,19 @@ mod tests {
             keep_line(&line("/w/c")),
             "/w/c  from the settings (cleanup.keep)"
         );
+    }
+
+    #[test]
+    fn a_keep_status_lists_reads_the_same_from_its_json_form() {
+        let keeps = [
+            Keep::Declared(declared(1, "/w/a", "alpha", Some(1_700_000_000))),
+            Keep::Declared(declared(2, "/w/b", "alpha", None)),
+            Keep::Declared(idle(3, "/w/c", "beta", 3600)),
+            line("/w/d"),
+        ];
+        for keep in &keeps {
+            assert_eq!(status_keep_line(&KeepDto::from(keep)), keep_line(keep));
+        }
     }
 
     #[test]

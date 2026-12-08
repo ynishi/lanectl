@@ -86,6 +86,7 @@ use lanectl::domain::queue::{HeartbeatDecision, ReleaseDecision};
 use lanectl::domain::watch::{Seq, Withheld};
 use lanectl::domain::watched::Watched;
 
+use super::dto::StatusDto;
 use super::error::CliError;
 
 /// The command ran, or was asked for help.
@@ -136,8 +137,10 @@ pub enum CliOutcome {
     Release(ReleaseDecision),
     /// What became of a lease handed to `heartbeat`.
     Heartbeat(HeartbeatDecision),
-    /// What `status` found.
-    Status(StatusReport),
+    /// What `status` found, as its JSON and its text show it: the one form
+    /// both are drawn from, whether the report was made here or read back
+    /// from the JSON of another lanectl.
+    Status(Box<StatusDto>),
     /// The jobs `history` listed.
     History(HistoryReport),
     /// The events `log` listed.
@@ -190,6 +193,13 @@ pub enum CliOutcome {
     /// The settings the running daemon was started with, or why they are not
     /// shown.
     ConfigShowDaemon(DaemonConfig),
+}
+
+impl CliOutcome {
+    /// The outcome of `status` for `report`.
+    pub fn status(report: &StatusReport) -> Self {
+        Self::Status(Box::new(StatusDto::from(report)))
+    }
 }
 
 /// What `config show --daemon` has to show.
@@ -573,7 +583,7 @@ mod tests {
 
     #[test]
     fn status_config_and_help_give_0() {
-        let status = CliOutcome::Status(testkit::empty_status());
+        let status = CliOutcome::status(&testkit::empty_status());
         assert_eq!(exit_code(&Ok(status)), 0);
         assert_eq!(exit_code(&Ok(CliOutcome::ConfigShow(Vec::new()))), 0);
         assert_eq!(exit_code(&Ok(CliOutcome::Help("usage".into()))), 0);

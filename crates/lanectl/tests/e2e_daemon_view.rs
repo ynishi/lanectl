@@ -4,6 +4,13 @@
 //! The daemon of a [`lanectl_test_support::Sandbox`] runs with a settings file that the tests
 //! change after it started: a daemon reads its settings once, so what it runs with
 //! and what the next command reads are then two different things.
+//!
+//! A `status` that a running daemon answers compares the daemon's settings with
+//! the daemon's own reading, so it shows no difference; `config show --daemon`
+//! shows them. The comparison with the caller's settings is made only on the
+//! path that reads the store itself, which these tests take by removing the
+//! file that says where the daemon listens ([`without_the_daemon`]); that path
+//! stays until every command asks the daemon.
 
 #![allow(
     clippy::unwrap_used,
@@ -57,6 +64,12 @@ fn under_the_daemon_line(text: &str) -> Vec<&str> {
         .collect()
 }
 
+/// Removes the file that says where the running daemon listens, so the next
+/// `status` reads the store itself, as it does with no daemon to ask.
+fn without_the_daemon(sandbox: &Sandbox) {
+    fs::remove_file(sandbox.path().join("state").join("daemon.addr")).unwrap();
+}
+
 fn terminate(daemon: Guard) {
     let pid = daemon.id();
     let sent = Command::new("kill")
@@ -89,6 +102,14 @@ fn a_settings_file_changed_after_the_daemon_started_shows_as_a_difference() {
 
     append_to_settings(&sandbox, "\n[guard]\nmode = \"enforce\"\n");
 
+    let answered = status_text(&sandbox);
+    assert_eq!(
+        under_the_daemon_line(&answered)[1],
+        "  settings: the daemon's, the same as this call reads",
+        "the daemon answers with its own reading: {answered}"
+    );
+
+    without_the_daemon(&sandbox);
     let after = status_text(&sandbox);
     let lines = under_the_daemon_line(&after);
     assert_eq!(
@@ -130,7 +151,13 @@ fn a_settings_file_changed_after_the_daemon_started_shows_as_a_difference() {
     let differs = &status["daemon"]["settings"]["differs"];
     assert_eq!(
         differs[0],
-        serde_json::json!({"key": "guard.mode", "daemon": "shadow", "here": "enforce"})
+        serde_json::json!({
+            "key": "guard.mode",
+            "daemon": "shadow",
+            "here": "enforce",
+            "daemon_text": "shadow",
+            "here_text": "enforce"
+        })
     );
     assert_eq!(status["daemon"]["settings"]["from"], "daemon");
     assert_eq!(status["daemon"]["program"]["match"], "same");
@@ -225,6 +252,7 @@ fn the_variables_the_daemon_had_are_part_of_what_it_shows() {
         "this call does not have it: {}",
         this_calls.stdout
     );
+    without_the_daemon(&sandbox);
     let status = status_text(&sandbox);
     assert!(
         status.contains("1 differ from what this call reads"),
@@ -291,6 +319,9 @@ fn a_program_that_was_replaced_or_removed_after_the_daemon_started_says_so() {
     copy_program(&program);
     let daemon = sandbox.spawn(sandbox.command_of(&program, &["daemon"]));
     wait_until_running(&sandbox);
+    // What this call's own program is is known only to a status that reads the
+    // store itself.
+    without_the_daemon(&sandbox);
     let shown = program.display().to_string();
 
     let same = status_text(&sandbox);

@@ -15,7 +15,7 @@ use super::text::stdout_text;
 fn status_with(daemon: DaemonStatus) -> CliOutcome {
     let mut report = testkit::empty_status();
     report.daemon = daemon;
-    CliOutcome::Status(report)
+    CliOutcome::status(&report)
 }
 
 fn json_of(outcome: &CliOutcome) -> serde_json::Value {

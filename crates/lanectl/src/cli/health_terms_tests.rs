@@ -68,7 +68,7 @@ fn waiting_health() -> HealthStatus {
 fn status_of(health: HealthStatus) -> CliOutcome {
     let mut report = testkit::empty_status();
     report.health = health;
-    CliOutcome::Status(report)
+    CliOutcome::status(&report)
 }
 
 #[test]

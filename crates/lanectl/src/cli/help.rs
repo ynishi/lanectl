@@ -9,8 +9,8 @@
 //! apart by an empty line, and a short text has no full stop at its end.
 
 use lanectl::app::settings::{
-    DEFAULT_CONFIRM_AFTER, DEFAULT_GIT, DEFAULT_GRACE, DEFAULT_LOOKBACK, DEFAULT_PUSH_TIMEOUT,
-    Timing,
+    DEFAULT_CONFIRM_AFTER, DEFAULT_GIT, DEFAULT_GRACE, DEFAULT_LISTEN, DEFAULT_LOOKBACK,
+    DEFAULT_PUSH_TIMEOUT, Timing,
 };
 use lanectl::app::{ALL_LIMIT, ROUND_EVENTS};
 use lanectl::domain::history::{DEFAULT_BACK, RecordLimit};
@@ -320,6 +320,9 @@ The settings file:
       argv = [\"/abs/path/to/notify\"]      # an absolute program and its arguments
       timeout = 30                        # seconds the command may run, longer than zero ({push_timeout} unless written)
 
+      [daemon]                            # how commands reach the daemon
+      listen = {listen:<27}# 127.0.0.1:PORT or [::1]:PORT only (its server has no access control); port 0 lets the system choose
+
   This example does not list every key. A key that is not here is in the output of
   `config show` and in the crate documentation; so are the tables `[defaults]`,
   `[[health.schedule]]`, `[worktrees.projects.NAME]` and `[[notify.push]]`.
@@ -426,6 +429,12 @@ The settings file:
   daemon. A rule that names `daemon_started`, `daemon_stopped`, `push_failed` or
   a kind of event of a job is refused. These keys come only from this file.
 
+  `daemon.listen` is where the daemon's local server listens. Any host other
+  than 127.0.0.1 and [::1] (a name such as localhost, 0.0.0.0, another address)
+  is refused naming the key. The daemon writes the address it got, with the
+  port the system chose, to `daemon.addr` in the store directory, and the
+  commands read it there.
+
   A key that does not exist is an error, so a misspelt key is reported.
 
 The environment:
@@ -441,6 +450,7 @@ The environment:
         lookback = length(DEFAULT_LOOKBACK),
         push_timeout = DEFAULT_PUSH_TIMEOUT.as_secs(),
         round_events = ROUND_EVENTS,
+        listen = format!("\"{DEFAULT_LISTEN}\""),
     )
 }
 
@@ -787,13 +797,24 @@ names, that rule's command (every `notify.every` seconds, one at a time; \
 the command reads the event with `lanectl log --watch-seq`); with no rule \
 written it does nothing of this.
 
+It serves HTTP on `daemon.listen` (by default `127.0.0.1:0`, a port the \
+system picks; only a loopback address is accepted, and there is no access \
+control: any local process can read it) and writes the address it got to \
+`daemon.addr` in the state directory before its first round. `lanectl \
+status` asks it there. `GET /status` answers the JSON of `lanectl status \
+--json`; `GET /schema` lists the endpoints and the JSON Schema of their \
+answers. A daemon that cannot listen there does not start and exits \
+{lanectl}.
+
 SIGINT, SIGTERM or SIGHUP ends the daemon with exit code {ok}, and \
 `lanectl status` shows whether it runs. A command that is running then \
 is sent SIGTERM and killed when `timing.signal_grace` has passed. A \
 cleaning that is still running then (a disk alert's `{{ do = \"clean\" }}`) \
 is given up after the same time, with a note on stderr; the workspace it \
-holds is released by itself.",
+holds is released by itself. The server stops after the loops have ended, \
+and `daemon.addr` is removed.",
         ok = EXIT_OK,
+        lanectl = EXIT_LANECTL,
     )
 }
 

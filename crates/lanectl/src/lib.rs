@@ -422,6 +422,19 @@
 //! waits: a lease is active (since ..)` when it is due and has not been
 //! started, or `not seen by a daemon yet`). It writes nothing.
 //!
+//! `status` first asks the running daemon (`GET /status` at the address in
+//! `daemon.addr` in the state directory) and shows its answer, the same text
+//! and JSON. A daemon builds that answer with its own settings and compares them
+//! with its own reading, so the line then says `settings: the daemon's, the same
+//! as this call reads`, and the lanes, the waiting jobs and the keeps are the
+//! daemon's; `config show --daemon` shows what the daemon runs with, to compare
+//! with `config show`. With no daemon to reach (no `daemon.addr`, or nothing
+//! takes a connection at it, as after a daemon was killed) `status` reads the
+//! store itself, as described above; that path stays until every command asks
+//! the daemon. A daemon that was reached and answered with an error (its store
+//! was busy, or failed) is an error of `status` (exit 125, the daemon's message
+//! on stderr), and the store is not read in its place.
+//!
 //! **`daemon`** runs in the foreground until it gets SIGINT, SIGTERM or SIGHUP,
 //! and then exits 0. It does not put itself in the background: it is meant to be
 //! started by the service manager of the platform (launchd, systemd). Only one
@@ -442,6 +455,17 @@
 //! says it is the running daemon's. Before it records, the daemon makes the state
 //! directory and the store readable by their owner only, if they are not (see
 //! Security).
+//!
+//! Beside its loops the daemon runs an HTTP server on `daemon.listen` (by
+//! default `127.0.0.1:0`, a port the system picks; only `127.0.0.1` and `[::1]`
+//! are accepted). After taking the lock it binds that address and writes the
+//! address it got into `daemon.addr` in the state directory, before its first
+//! round; when it cannot (the port is taken), it does not start and exits 125.
+//! On its signal it ends its loops first, then stops the server and removes
+//! `daemon.addr`. The server answers `GET /status` with the JSON of `status
+//! --json` (an error with `{"kind": "store_busy" | "store", "error": [..]}` and
+//! 503 or 500) and `GET /schema` with each endpoint, its method, its path and the
+//! JSON Schema of its answers.
 //!
 //! In a second loop, at every `timing.guard_tick`, the daemon reads the process
 //! table and looks for heavy builds outside a lease: the commands that each
@@ -1277,7 +1301,8 @@
 //! left no record) and `settings`: `from` is `daemon` (with `rebuilt_by`,
 //! `defaults_may_differ` and `differs`, a list of `{"key", "daemon", "here"}`
 //! with the values as `config show --json` gives them, null for a side that has
-//! none) or `this_call` (with `why`: `no_record`, `withheld` with `reason`
+//! none, and `daemon_text` and `here_text`, each value as `config show` writes
+//! it, left out for a side that has none) or `this_call` (with `why`: `no_record`, `withheld` with `reason`
 //! `not_owner` or `could_not_tighten`, or `unreadable` with `error`, the error
 //! and its causes). `config show --daemon --json` gives the same `config`
 //! object, or `{"outcome":"config_unavailable","why":..}` with the same
@@ -1521,6 +1546,11 @@
 //! definition can run a program as the user; that is the user's own
 //! permission and no wider. The definition holds no secret unless a variable
 //! the user passes (`PATH`) does.
+//!
+//! The daemon's server listens on a loopback address only (`daemon.listen`
+//! refuses any other host) and asks for no token: any process of this machine,
+//! of any user, can read what `status` shows (the owners, the commands and the
+//! directories of jobs). It answers only the reads above and changes nothing.
 //!
 //! The daemon records the text of the settings file and the `LANECTL_*`
 //! variables it started with in the store, which may hold a token written in a

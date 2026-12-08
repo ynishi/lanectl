@@ -34,7 +34,7 @@ fn guard_lines(outcome: &CliOutcome) -> String {
 fn status_with(guard: lanectl::app::GuardStatus) -> CliOutcome {
     let mut report = testkit::empty_status();
     report.guard = guard;
-    CliOutcome::Status(report)
+    CliOutcome::status(&report)
 }
 
 const NOT_READ: &str = "place not read (it runs below a stray, whose directory is not asked for)";
@@ -129,6 +129,7 @@ fn the_json_of_a_process_below_a_stray_has_its_origin_its_root_and_a_place_that_
             "recipe": "cargo",
             "origin": "below",
             "root_pid": 123,
+            "root_started_at_micros": 1_000_000,
             "outside_since_micros": 100_000_000,
             "flagged_at_micros": 115_000_000,
             "place": "not_read",
