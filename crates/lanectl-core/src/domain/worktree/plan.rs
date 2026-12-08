@@ -32,10 +32,11 @@
 //! None.
 
 use super::facts::{Changes, LastTouch, Merged, OperationKind, Read, WorktreeFacts, WorktreeSeen};
-use super::protect::{Inside, Protection};
+use super::protect::Protection;
 use super::shield::{Doubt, Fact, Shield};
 use super::terms::RemovalTerms;
 use crate::domain::cleanup::{Keep, KeepAnswer};
+use crate::domain::guard::Inside;
 use crate::domain::time::Timestamp;
 
 /// A term that a worktree does not meet yet.
@@ -256,10 +257,10 @@ mod tests {
     /// What takes one reason away from a worktree that has every reason.
     type TakeAway = Box<dyn Fn(&mut WorktreeSeen, &mut WorktreeFacts, &mut Protection)>;
     use crate::domain::cleanup::{KeepPath, KeepRef};
+    use crate::domain::guard::InsideDoubt;
     use crate::domain::ids::WorkspaceKey;
     use crate::domain::time::Span;
     use crate::domain::worktree::facts::BranchRef;
-    use crate::domain::worktree::protect::InsideDoubt;
     use Read::{Failed, Got};
 
     fn at(secs: i64) -> Timestamp {

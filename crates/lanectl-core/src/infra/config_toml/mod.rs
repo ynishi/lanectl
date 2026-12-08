@@ -204,9 +204,9 @@
 //! [[holdings]]
 //! name = "agent-copy"
 //! kind = "work_copy"
-//! root = "/work/copies"
+//! root = "/work/copies/agent-1"   # work_copy: the copy itself, which is removed whole (not a directory of copies)
 //! owner = "session:agent-1"     # work_copy: "job", or "session:" and the name of the session
-//! grace = 600                   # work_copy: seconds, longer than zero
+//! grace = 600                   # work_copy: seconds, longer than zero, left alone this long after the owner ended
 //!
 //! # The census walks these directories for what no holding accounts for. It runs only when a
 //! # schedule says `{ do = "census" }` (or a disk alert's `on_alert`). It only reads. All four keys are required.

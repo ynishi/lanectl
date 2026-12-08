@@ -46,6 +46,7 @@ mod protect;
 mod shield;
 mod terms;
 
+pub use crate::domain::guard::{Inside, InsideDoubt};
 pub use facts::{
     BranchRef, Changes, LastTouch, Listed, Merged, OperationKind, Read, WorktreeFacts, WorktreeSeen,
 };
@@ -56,6 +57,6 @@ pub use project::{
     BranchName, InvalidBranchName, InvalidProjectName, InvalidRepoPath, Project, ProjectName,
     RepoPath,
 };
-pub use protect::{Inner, Inside, InsideDoubt, Protected, Protection};
+pub use protect::{Inner, Protected, Protection};
 pub use shield::{Doubt, Fact, Shield};
 pub use terms::{InvalidTerms, RemovalTerms};

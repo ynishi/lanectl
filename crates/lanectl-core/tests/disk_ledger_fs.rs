@@ -24,11 +24,11 @@ use lanectl_core::app::ports::DiskLedgerProbe;
 use lanectl_core::domain::census::{CensusRoot, DirPath, DirState, Placement, Snapshot, TopDir};
 use lanectl_core::domain::cleanup::{Keep, KeepPath, KeepRelation};
 use lanectl_core::domain::health::Bytes;
-use lanectl_core::domain::holding::{HoldingRoot, LastWritten};
+use lanectl_core::domain::holding::{GuardedDir, HoldingRoot, LastWritten, OverlapWith, RootPlace};
 use lanectl_core::domain::ids::HoldingName;
 use lanectl_core::domain::time::Timestamp;
 use lanectl_core::domain::worktree::Read;
-use lanectl_core::infra::disk_ledger_fs::DiskLedgerFs;
+use lanectl_core::infra::disk_ledger_fs::{DiskLedgerFs, GuardedDirs};
 use tempfile::TempDir;
 
 /// A temporary directory, canonical.
@@ -743,4 +743,223 @@ async fn a_link_in_the_tree_is_counted_as_a_link_and_not_entered() {
 
     assert!(listed(&snapshot, &scan).size.get() < 100 * 1024);
     assert_eq!(snapshot.top.len(), 1, "the link is not a directory");
+}
+
+// ---- where the root of a work copy stands ----
+
+fn holding_roots(list: &[(&str, &Path)]) -> Vec<(HoldingName, HoldingRoot)> {
+    list.iter()
+        .map(|(held, path)| (name(held), root_at(path)))
+        .collect()
+}
+
+/// Where `root` stands among the other holdings, with no guarded directory.
+async fn place(root: &Path, others: &[(&str, &Path)]) -> RootPlace {
+    DiskLedgerFs
+        .root_place(&root_at(root), &holding_roots(others))
+        .await
+}
+
+/// Where `root` stands among the other holdings and these guarded directories.
+async fn place_guarded(root: &Path, guarded: &GuardedDirs) -> RootPlace {
+    DiskLedgerFs
+        .root_place_with(&root_at(root), &[], guarded)
+        .await
+}
+
+fn overlaps_holding(held: &str) -> RootPlace {
+    RootPlace::Overlaps(OverlapWith::Holding(name(held)))
+}
+
+fn overlaps_guarded(which: GuardedDir) -> RootPlace {
+    RootPlace::Overlaps(OverlapWith::Guarded(which))
+}
+
+#[tokio::test]
+async fn a_directory_apart_from_every_other_root_is_plain() {
+    let area = Area::new();
+    let copy = area.dir("copies/agent-1");
+    area.dir("copies/agent-2");
+    area.dir("copies/agent-1-old");
+    let others = [
+        ("second", area.at("copies/agent-2")),
+        ("old", area.at("copies/agent-1-old")),
+    ];
+    let others: Vec<(&str, &Path)> = others
+        .iter()
+        .map(|(held, at)| (*held, at.as_path()))
+        .collect();
+
+    assert_eq!(place(&copy, &others).await, RootPlace::Plain);
+    assert_eq!(place(&copy, &[]).await, RootPlace::Plain);
+}
+
+#[tokio::test]
+async fn a_root_that_is_not_there_is_missing_and_one_that_is_not_a_directory_is_not_plain() {
+    let area = Area::new();
+    area.dir("real");
+    let file = area.file("copies/file.bin", 1);
+    symlink(area.at("real"), area.at("alias")).unwrap();
+    symlink(area.at("nowhere"), area.at("dangling")).unwrap();
+
+    assert_eq!(place(&area.at("never-made"), &[]).await, RootPlace::Missing);
+    assert_eq!(
+        place(&area.at("copies/not/yet"), &[]).await,
+        RootPlace::Missing
+    );
+    assert_eq!(place(&file, &[]).await, RootPlace::NotPlainDir);
+    // A link is not a plain directory, whatever it leads to.
+    assert_eq!(place(&area.at("alias"), &[]).await, RootPlace::NotPlainDir);
+    assert_eq!(
+        place(&area.at("dangling"), &[]).await,
+        RootPlace::NotPlainDir
+    );
+}
+
+#[tokio::test]
+async fn a_root_that_is_contains_or_lies_inside_another_root_overlaps_it() {
+    let area = Area::new();
+    let outer = area.dir("copies");
+    let inner = area.dir("copies/agent-1");
+    let same = area.dir("same");
+
+    assert_eq!(
+        place(&outer, &[("inner", &inner)]).await,
+        overlaps_holding("inner"),
+        "it contains the other"
+    );
+    assert_eq!(
+        place(&inner, &[("outer", &outer)]).await,
+        overlaps_holding("outer"),
+        "it lies inside the other"
+    );
+    assert_eq!(
+        place(&same, &[("twin", &same)]).await,
+        overlaps_holding("twin"),
+        "it is the other"
+    );
+}
+
+#[tokio::test]
+async fn a_root_written_through_a_link_is_compared_as_the_place_the_link_leads_to() {
+    let area = Area::new();
+    let held = area.dir("held/agent-1");
+    // A link to the directory above the copy, written in the other direction
+    // too: `through` reaches the same copy as `held`.
+    symlink(area.at("held"), area.at("through")).unwrap();
+    let through = area.at("through/agent-1");
+    let other_through = area.at("through");
+
+    assert_eq!(
+        place(&through, &[("held", &held)]).await,
+        overlaps_holding("held")
+    );
+    assert_eq!(
+        place(&held, &[("through", &other_through)]).await,
+        overlaps_holding("through"),
+        "the other root is written through a link"
+    );
+}
+
+#[tokio::test]
+async fn a_root_that_only_begins_like_another_is_apart_from_it() {
+    let area = Area::new();
+    let copy = area.dir("agent-1");
+    let longer = area.dir("agent-10");
+    assert_eq!(place(&copy, &[("longer", &longer)]).await, RootPlace::Plain);
+}
+
+#[tokio::test]
+async fn a_root_that_is_or_contains_the_home_overlaps_it_and_one_inside_the_home_does_not() {
+    let area = Area::new();
+    let home = area.dir("people/me");
+    let copy = area.dir("people/me/work/agent-1");
+    let guarded = GuardedDirs::default().with(GuardedDir::Home, home.clone());
+
+    assert_eq!(
+        place_guarded(&home, &guarded).await,
+        overlaps_guarded(GuardedDir::Home)
+    );
+    assert_eq!(
+        place_guarded(&area.at("people"), &guarded).await,
+        overlaps_guarded(GuardedDir::Home),
+        "it contains the home"
+    );
+    assert_eq!(
+        place_guarded(&area.base, &guarded).await,
+        overlaps_guarded(GuardedDir::Home)
+    );
+    assert_eq!(place_guarded(&copy, &guarded).await, RootPlace::Plain);
+}
+
+#[tokio::test]
+async fn a_settings_directory_that_is_the_home_does_not_keep_the_copies_inside_the_home() {
+    let area = Area::new();
+    let home = area.dir("people/me");
+    let copy = area.dir("people/me/work/agent-1");
+    // The settings file kept directly in the home: its directory is the home.
+    let guarded = GuardedDirs::default()
+        .with(GuardedDir::Home, home.clone())
+        .with(GuardedDir::Config, home.clone());
+
+    assert_eq!(place_guarded(&copy, &guarded).await, RootPlace::Plain);
+    assert_eq!(
+        place_guarded(&home, &guarded).await,
+        overlaps_guarded(GuardedDir::Home)
+    );
+}
+
+#[tokio::test]
+async fn a_root_that_is_contains_or_lies_inside_the_settings_or_the_state_of_lanectl_overlaps_it() {
+    let area = Area::new();
+    let config = area.dir("home/.config/lanectl");
+    let state = area.dir("home/.local/state/lanectl");
+    let guarded = GuardedDirs::default()
+        .with(GuardedDir::Config, config.clone())
+        .with(GuardedDir::State, state.clone());
+    let inside_config = area.dir("home/.config/lanectl/copies/a");
+    let inside_state = area.dir("home/.local/state/lanectl/copies/a");
+
+    for (root, which) in [
+        (&config, GuardedDir::Config),
+        (&state, GuardedDir::State),
+        (&inside_config, GuardedDir::Config),
+        (&inside_state, GuardedDir::State),
+        (&area.at("home/.config"), GuardedDir::Config),
+        (&area.at("home/.local"), GuardedDir::State),
+    ] {
+        assert_eq!(
+            place_guarded(root, &guarded).await,
+            overlaps_guarded(which),
+            "{}",
+            root.display()
+        );
+    }
+    assert_eq!(
+        place_guarded(&area.dir("home/work/a"), &guarded).await,
+        RootPlace::Plain
+    );
+}
+
+#[tokio::test]
+async fn a_path_that_cannot_be_read_is_not_plain() {
+    let area = Area::new();
+    let copy = area.dir("copies/agent-1");
+    symlink(area.at("loop-b"), area.at("loop-a")).unwrap();
+    symlink(area.at("loop-a"), area.at("loop-b")).unwrap();
+    let guarded = GuardedDirs::default().with(GuardedDir::State, area.at("loop-a"));
+
+    assert_eq!(
+        place(&copy, &[("looped", &area.at("loop-a"))]).await,
+        RootPlace::Unknown
+    );
+    assert_eq!(place_guarded(&copy, &guarded).await, RootPlace::Unknown);
+}
+
+#[tokio::test]
+async fn without_a_guarded_directory_only_the_other_roots_are_told_apart() {
+    let area = Area::new();
+    let home = area.dir("people/me");
+    // A bare adapter has no guarded directory, so it cannot say that this is one.
+    assert_eq!(place(&home, &[]).await, RootPlace::Plain);
 }

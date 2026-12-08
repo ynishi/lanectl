@@ -39,6 +39,10 @@
 //!                                   follows no link and adds the size of every regular file
 //!   remove(workspace, place, dir)   spawn_blocking: the same check again, at the moment of removing,
 //!                                   then std::fs::remove_dir_all
+//!   remove_whole(removal)           spawn_blocking: the root of a WholeRemoval, whose canonical path must be its
+//!                                   key and a directory (so not a link, and none on the way), and whose path has
+//!                                   at least three parts (`/`, `/Users` and `/Users/me` do not); then
+//!                                   std::fs::remove_dir_all of all of it
 //! ```
 //!
 //! # What the adapter decides
@@ -138,6 +142,14 @@
 //!   directory to a large directory elsewhere removes the link and nothing
 //!   behind it. The standard library does this without a window between
 //!   looking and deleting on the platforms lanectl runs on.
+//! - `remove_whole` removes a root and all of it, which is why it is given an
+//!   allowance and not a path ([`WholeRemoval`]), and why it looks again before it
+//!   deletes: the root must still be a directory whose canonical path is its key
+//!   (a link swapped in since is refused, with nothing removed), and a path of
+//!   fewer than three parts is refused whatever the allowance says, as the second
+//!   guard beside the places the decision keeps a copy from. It does not look
+//!   inside: whether another work tree, a keep or a process is there was the
+//!   decision's, under the hold.
 //! - `measure` walks without following a link and adds the size of regular
 //!   files only, so a link to a big file outside adds nothing.
 //! - What a walk could not read is in [`Places::unreadable`]: it is never
@@ -150,13 +162,15 @@
 //!
 //! [`CleanerError::Changed`]: the workspace, the place or the directory is not
 //! what a rule may name, and nothing was removed; the source says what it is.
+//! [`CleanerError::Refused`]: the root of a work copy has fewer than three parts,
+//! and nothing was removed.
 //! [`CleanerError::Measure`] and [`CleanerError::Remove`]: the walk or the
 //! deletion failed (permissions, a file in use), and the source says where; a
 //! removal may then be partial. `places` and `inspect` do not fail.
 
 use std::io::{self, Read as _};
 use std::os::unix::fs::MetadataExt as _;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use thiserror::Error;
 
@@ -167,6 +181,7 @@ use crate::domain::cleanup::{
     ArtifactCandidate, ArtifactDir, ArtifactRule, Boundaries, BoundaryAnswer, DirState, Form,
     FoundPlace, MarkerState, Passage, PlaceDir, PlaceRecipe, Places, PlainDir, TagState,
 };
+use crate::domain::holding::WholeRemoval;
 use crate::domain::ids::{RecipeName, WorkspaceKey};
 
 /// Looks at and removes the output directories of workspaces on the local file
@@ -207,8 +222,27 @@ pub(super) enum Refusal {
     NotPlain { path: PathBuf },
     #[error("{path} is on another volume than the workspace")]
     OtherDevice { path: PathBuf },
+    #[error(
+        "{path} has fewer than three parts, and a directory so near the top is not removed whole"
+    )]
+    TooShallow { path: PathBuf },
     #[error("the blocking work did not finish")]
     Task(#[source] tokio::task::JoinError),
+}
+
+/// How many parts the path of a root has at least for a work copy to be
+/// removed whole there (`/Users/me/work` has three, `/Users/me` has two): the
+/// second guard of the removal, beside the places the decision keeps a copy
+/// from (the home, lanectl's settings and state).
+const WHOLE_REMOVAL_MIN_PARTS: usize = 3;
+
+/// Whether `path` has at least [`WHOLE_REMOVAL_MIN_PARTS`] parts (the root `/`
+/// is not a part).
+fn deep_enough(path: &Path) -> bool {
+    path.components()
+        .filter(|part| matches!(part, Component::Normal(_)))
+        .count()
+        >= WHOLE_REMOVAL_MIN_PARTS
 }
 
 /// The workspace as it is now.
@@ -917,6 +951,30 @@ fn remove_blocking(
     std::fs::remove_dir_all(&path).map_err(|error| CleanerError::Remove(Box::new(error)))
 }
 
+/// The root `root` names, removed whole, when it is at this moment a plain
+/// directory (there, and its canonical path is its key, so no link is on the
+/// way and none is at the top) and its path has at least
+/// [`WHOLE_REMOVAL_MIN_PARTS`] parts. Blocks.
+fn remove_whole_blocking(root: &WorkspaceKey) -> Result<(), CleanerError> {
+    let path = match root_of(root) {
+        Rooted::Ready(root) => root.path,
+        Rooted::Gone => {
+            let path = PathBuf::from(root.as_str());
+            return Err(CleanerError::Changed(Box::new(Refusal::NotADirectory {
+                path,
+            })));
+        }
+        Rooted::Unusable(refusal) => return Err(CleanerError::Changed(Box::new(refusal))),
+    };
+    if !deep_enough(&path) {
+        return Err(CleanerError::Refused(Box::new(Refusal::TooShallow {
+            path,
+        })));
+    }
+    // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in remove_whole)"
+    std::fs::remove_dir_all(&path).map_err(|error| CleanerError::Remove(Box::new(error)))
+}
+
 impl Cleaner for FsCleaner {
     async fn places(
         &self,
@@ -1013,6 +1071,13 @@ impl Cleaner for FsCleaner {
             .await
             .map_err(|error| CleanerError::Remove(Box::new(Refusal::Task(error))))?
     }
+
+    async fn remove_whole(&self, removal: WholeRemoval) -> Result<(), CleanerError> {
+        let root = removal.root_key().clone();
+        tokio::task::spawn_blocking(move || remove_whole_blocking(&root))
+            .await
+            .map_err(|error| CleanerError::Remove(Box::new(Refusal::Task(error))))?
+    }
 }
 
 #[cfg(test)]
@@ -1045,6 +1110,107 @@ mod tests {
     fn a_name_that_is_a_path_cannot_be_made_into_a_directory_of_a_rule() {
         for bad in ["..", ".", "a/b", "/etc", ""] {
             assert!(ArtifactDir::new(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    // ── the root of a work copy ──────────────────────────────────────────────
+
+    /// A directory two levels down in a fresh temporary directory, so its path
+    /// has more than three parts wherever the temporary directory is, and the
+    /// directory made, with a file and a directory in it.
+    async fn copy_in(parent: &Path) -> PathBuf {
+        let copy = parent.join("work").join("copy");
+        tokio::fs::create_dir_all(copy.join("src")).await.unwrap();
+        tokio::fs::write(copy.join("src").join("main.rs"), "fn main() {}")
+            .await
+            .unwrap();
+        tokio::fs::write(copy.join("notes.txt"), "kept by nobody")
+            .await
+            .unwrap();
+        copy
+    }
+
+    /// The key of a directory that exists: its canonical path, as the adapter
+    /// of workspaces spells it.
+    async fn key_of(dir: &Path) -> WorkspaceKey {
+        let canonical = tokio::fs::canonicalize(dir).await.unwrap();
+        WorkspaceKey::new(canonical.to_str().unwrap()).unwrap()
+    }
+
+    async fn removed_whole(key: &WorkspaceKey) -> Result<(), CleanerError> {
+        let key = key.clone();
+        tokio::task::spawn_blocking(move || remove_whole_blocking(&key))
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_plain_directory_is_removed_whole_with_what_is_in_it_and_nothing_beside_it() {
+        let root = tempfile::tempdir().unwrap();
+        let copy = copy_in(root.path()).await;
+        let beside = copy.parent().unwrap().join("other");
+        tokio::fs::create_dir(&beside).await.unwrap();
+
+        removed_whole(&key_of(&copy).await).await.unwrap();
+
+        assert!(!tokio::fs::try_exists(&copy).await.unwrap());
+        assert!(tokio::fs::try_exists(&beside).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_link_is_not_followed_and_what_it_leads_to_is_left() {
+        let root = tempfile::tempdir().unwrap();
+        let real = copy_in(root.path()).await;
+        let link = root.path().join("work").join("link");
+        tokio::fs::symlink(&real, &link).await.unwrap();
+        // The key of the link as it is written (not as it resolves), as a
+        // stale key would be.
+        let written = WorkspaceKey::new(link.to_str().unwrap()).unwrap();
+
+        let outcome = removed_whole(&written).await;
+
+        assert!(
+            matches!(outcome, Err(CleanerError::Changed(_))),
+            "{outcome:?}"
+        );
+        assert!(tokio::fs::try_exists(real.join("notes.txt")).await.unwrap());
+        assert!(tokio::fs::symlink_metadata(&link).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_file_and_a_directory_that_is_not_there_are_not_removed() {
+        let root = tempfile::tempdir().unwrap();
+        let copy = copy_in(root.path()).await;
+        let file = copy.join("notes.txt");
+        let gone = copy.join("never-made");
+        for path in [&file, &gone] {
+            let key = WorkspaceKey::new(path.to_str().unwrap()).unwrap();
+            let outcome = removed_whole(&key).await;
+            assert!(
+                matches!(outcome, Err(CleanerError::Changed(_))),
+                "{outcome:?}"
+            );
+        }
+        assert!(tokio::fs::try_exists(&file).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_path_near_the_top_is_refused_whatever_it_is_told() {
+        // The root has no part, and is a directory, so only the depth refuses it.
+        let outcome = removed_whole(&WorkspaceKey::new("/").unwrap()).await;
+        assert!(
+            matches!(outcome, Err(CleanerError::Refused(_))),
+            "{outcome:?}"
+        );
+    }
+
+    #[test]
+    fn a_root_needs_three_parts_to_be_removed_whole() {
+        for shallow in ["/", "/Users", "/Users/me", "/home/me"] {
+            assert!(!deep_enough(Path::new(shallow)), "{shallow}");
+        }
+        for deep in ["/Users/me/work", "/work/copies/agent-1", "/a/b/c/d"] {
+            assert!(deep_enough(Path::new(deep)), "{deep}");
         }
     }
 }

@@ -207,6 +207,41 @@ it. The census only reads: `lanectl log --kind disk_unaccounted` lists the
 directories under no holding, `--kind holding_warned` the warnings, and `status`
 shows the last census.
 
+### Remove a work copy once its owner has ended
+
+A `work_copy` holding is one copy of a work tree that an agent or a job made, and
+`lanectl clean` removes it whole once its owner has ended and its grace has
+passed. Its `root` is the copy itself, never a directory of copies: whatever is
+below the root goes with it.
+
+```toml
+[[holdings]]
+name = "agent-1-copy"
+kind = "work_copy"
+root = "/Users/me/work/copies/agent-1"
+owner = "session:agent-1"     # or "job": the jobs run in the root or in a workspace inside it
+grace = 3600                  # seconds after the owner has ended before the copy may go
+```
+
+- An owner `job` has ended when no job in the root or in a workspace inside it is
+  open, at their last use.
+- An owner `session:NAME` has ended when no job of that name is open, at the
+  latest end of those jobs. lanectl holds no process of the session itself, so
+  this is an approximation: a session that lives on without a job is covered by
+  the grace, and by the next point.
+- The copy stays while any process works inside it, while it holds another work
+  tree (a `.git` below its root), while a keep covers it or lies inside it, and
+  while anything about it (its place, its size, its owner) cannot be read. A root
+  that is missing, a link, inside or around another holding's root, or that is or
+  holds the home, the settings directory or the state directory, stays too. A
+  directory of copies that are not git work trees cannot be told from one copy,
+  so do not write one as a root.
+- It is removed only with `[cleanup] mode = "on"`, under a hold that no job of
+  the copy can start through, after its facts are read again under that hold.
+  With the default `dry_run` lanectl only says it would remove it.
+  `lanectl log --kind work_copy_removed` lists the copies removed, and the owners
+  that used the copy are told in their inbox.
+
 ### Remove git worktrees nobody uses
 
 `lanectl worktrees` removes the git worktrees of the projects you name in your

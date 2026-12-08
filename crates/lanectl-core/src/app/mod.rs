@@ -69,7 +69,8 @@
 //!              to no workspace) that nothing stops: no build anywhere,
 //!              every known workspace held; between the two, the holdings of
 //!              the ledger that may be reclaimed (caches, container stores),
-//!              each through the sweep it names                            ──> CleanReport
+//!              each through the sweep it names, and then the work copies
+//!              whose owner has ended, each removed whole under a hold     ──> CleanReport
 //!   census     walk the disk, record what no holding of the ledger accounts
 //!              for, and warn about the transcripts and logs over their caps;
 //!              it reads and removes nothing                               ──> CensusReport
@@ -137,6 +138,8 @@ mod heartbeat;
 mod history;
 mod hold;
 mod inbox;
+mod inside;
+mod jobs_read;
 mod keep;
 mod keep_round;
 mod nested;
@@ -163,7 +166,10 @@ mod worktrees;
 
 pub use acquire::{AcquireHolder, AcquireRequest, WaitMode};
 pub use census::{CensusError, CensusReport};
-pub use clean::{CleanEnd, CleanReport, CleanRequest, HoldingRun, WorkspaceReport};
+pub use clean::{
+    CleanEnd, CleanReport, CleanRequest, HoldingRun, RemoveOutcome, RemovePlanView, WorkCopyRun,
+    WorkspaceReport,
+};
 pub use clean_cancel::{CancelSwitch, CleanCancel};
 pub use config_show::{Change, ConfigLine, Drift, config_show};
 pub use context::{App, Ports};

@@ -192,6 +192,18 @@ pub trait StoreTx {
     /// row is not a job.
     fn last_job_of_owner(&self, name: &OwnerQuery) -> Result<Option<Job>, StoreError>;
 
+    /// The job asked for under `name` that ended last, by when it ended and not
+    /// by when it was queued (a job queued first may end last), or `None` when
+    /// no job of that name has ended. A job that has not ended is not among
+    /// them, as in [`jobs_since`](Self::jobs_since); the one that ended at the
+    /// same time with the larger id is the one.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the read fails, or [`StoreError::Corrupt`] when a
+    /// row is not a job.
+    fn last_ended_job_of_owner(&self, name: &OwnerQuery) -> Result<Option<Job>, StoreError>;
+
     /// The events of jobs that happened at or after `since`, the one appended
     /// last first, at most `limit` of them, among those `filter` admits.
     ///

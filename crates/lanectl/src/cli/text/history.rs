@@ -511,6 +511,12 @@ pub fn watch_event_detail(event: &WatchEvent) -> String {
                 format!("{holding}: {size} is back to {} or under", cap.low())
             }
         },
+        WatchEvent::WorkCopyRemoved {
+            holding,
+            root,
+            size,
+            ..
+        } => format!("{holding}: {root} removed, {size}"),
     }
 }
 
@@ -930,6 +936,23 @@ mod tests {
                 cap
             })),
             "claude: 19 GiB is back to 20 GiB or under"
+        );
+    }
+
+    #[test]
+    fn a_work_copy_that_was_removed_says_which_root_and_how_much_it_took() {
+        use lanectl::domain::health::Bytes;
+        use lanectl::domain::holding::HoldingRoot;
+        use lanectl::domain::ids::HoldingName;
+        let removed = WatchEvent::WorkCopyRemoved {
+            at: testkit::at(1),
+            holding: HoldingName::new("agent-copy").unwrap(),
+            root: HoldingRoot::new("/work/copies/agent-1").unwrap(),
+            size: Bytes::new(3 << 30),
+        };
+        assert_eq!(
+            watch_event_detail(&removed),
+            "agent-copy: /work/copies/agent-1 removed, 3 GiB"
         );
     }
 

@@ -8,6 +8,8 @@
 //!   holds_boundary(workspace, place, boundaries, outputs)  ──> BoundaryAnswer  (what a tool is asked before it is given the place)
 //!   measure(workspace, place, dir)                ──> the bytes the directory holds       Result<u64, CleanerError>
 //!   remove(workspace, place, dir)                 ──> the directory is gone               Result<(), CleanerError>
+//!   remove_whole(removal)                         ──> the root of a work copy is gone     Result<(), CleanerError>
+//!        takes a WholeRemoval, which only RemoveCandidate::confirm makes, under a hold, and consumes it
 //! ```
 //!
 //! # Invariants
@@ -44,18 +46,29 @@
 //!   looked at is said in what they return. [`Cleaner::remove`] looks again
 //!   before it deletes, so a directory that was replaced since it was inspected
 //!   is refused.
+//! - [`Cleaner::remove_whole`] removes a whole directory, so it takes more than a
+//!   path: it takes the [`WholeRemoval`] that [`RemoveCandidate::confirm`] gave
+//!   under a hold that was written to the store, and consumes it, so nothing
+//!   reaches it that the decision and the hold did not allow, and one allowance
+//!   removes once. What the adapter adds is its own: it removes only a plain
+//!   directory (there, and not a link), and refuses a path of fewer than three
+//!   parts (`/`, `/Users`, `/Users/me`), whatever it was told.
 //! - Every method is `async` and does not block the polling thread; an adapter
 //!   moves its file system work to a thread meant for blocking. Dropping the
-//!   future of [`Cleaner::remove`] does not stop a removal that has started: it
-//!   goes on on its thread and may be left half done, which is why the use case
-//!   holds the workspace in the queue while it runs. Dropping the others loses
-//!   nothing, since they only read.
+//!   future of [`Cleaner::remove`] or [`Cleaner::remove_whole`] does not stop a
+//!   removal that has started: it goes on on its thread and may be left half
+//!   done, which is why the use case holds the workspace in the queue while it
+//!   runs. Dropping the others loses nothing, since they only read.
 //!
 //! # Errors
 //!
 //! [`CleanerError::Measure`] and [`CleanerError::Remove`] say which step failed
 //! and keep why. [`CleanerError::Changed`] means the directory is no longer
 //! what it was when it was inspected, and nothing was removed.
+//! [`CleanerError::Refused`] means the adapter would not remove the root of a
+//! work copy at all (it is too shallow a path), and nothing was removed.
+//!
+//! [`RemoveCandidate::confirm`]: crate::domain::holding::RemoveCandidate::confirm
 
 use std::future::Future;
 
@@ -66,11 +79,16 @@ use crate::domain::cleanup::{
     ArtifactCandidate, ArtifactDir, ArtifactRule, Boundaries, BoundaryAnswer, PlaceDir,
     PlaceRecipe, Places,
 };
+use crate::domain::holding::WholeRemoval;
 use crate::domain::ids::{RecipeName, WorkspaceKey};
 
 /// Why a directory could not be measured or removed.
 #[derive(Debug, Error)]
 pub enum CleanerError {
+    /// The adapter would not remove it, whatever it was told: nothing was
+    /// removed.
+    #[error("the directory is not one that is removed whole")]
+    Refused(#[source] SourceError),
     /// The directory could not be measured.
     #[error("the directory could not be measured")]
     Measure(#[source] SourceError),
@@ -156,5 +174,26 @@ pub trait Cleaner: Send + Sync {
         workspace: &WorkspaceKey,
         place: &PlaceDir,
         dir: &ArtifactDir,
+    ) -> impl Future<Output = Result<(), CleanerError>> + Send;
+
+    /// Removes the root of `removal` and everything below it, once it is
+    /// checked to be a plain directory (there, and not a link) whose path has
+    /// at least three parts. Only a [`WholeRemoval`] made by
+    /// [`RemoveCandidate::confirm`] under a hold can be passed, and it is
+    /// consumed, so nothing reaches here that the decision and the hold did not
+    /// allow.
+    ///
+    /// # Errors
+    ///
+    /// [`CleanerError::Changed`] when, at the moment of removing, the root is
+    /// not a plain directory at the path of its key (nothing was removed);
+    /// [`CleanerError::Refused`] when the path has fewer than three parts
+    /// (nothing was removed); [`CleanerError::Remove`] when the removal
+    /// failed, which may have removed part of it.
+    ///
+    /// [`RemoveCandidate::confirm`]: crate::domain::holding::RemoveCandidate::confirm
+    fn remove_whole(
+        &self,
+        removal: WholeRemoval,
     ) -> impl Future<Output = Result<(), CleanerError>> + Send;
 }

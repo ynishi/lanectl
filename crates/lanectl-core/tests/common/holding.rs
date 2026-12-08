@@ -24,7 +24,9 @@ use lanectl_core::domain::census::{
 };
 use lanectl_core::domain::cleanup::{Keep, KeepRelation, ToolProgram};
 use lanectl_core::domain::health::Bytes;
-use lanectl_core::domain::holding::{Busy, ContainerVolume, HoldingRoot, LastWritten, Volumes};
+use lanectl_core::domain::holding::{
+    Busy, ContainerVolume, HoldingRoot, LastWritten, RootPlace, Volumes,
+};
 use lanectl_core::domain::ids::HoldingName;
 use lanectl_core::domain::time::Timestamp;
 use lanectl_core::domain::worktree::Read;
@@ -89,10 +91,12 @@ struct LedgerState {
     sizes: BTreeMap<String, Read<Bytes>>,
     written: BTreeMap<String, Read<LastWritten>>,
     relations: BTreeMap<(String, String), KeepRelation>,
+    places: BTreeMap<String, RootPlace>,
     survey: Survey,
     measured: Vec<String>,
     written_asked: Vec<String>,
     keep_questions: Vec<(String, Vec<String>)>,
+    place_questions: Vec<(String, Vec<String>)>,
     surveys: Vec<SurveyAsked>,
 }
 
@@ -143,9 +147,22 @@ impl ScriptedLedger {
             .insert((root.to_owned(), keep.to_owned()), relation);
     }
 
+    /// The root stands this way, from now on: as the adapter would find it
+    /// after making the paths canonical. A root nothing was said of is of a
+    /// place that could not be told.
+    pub fn set_place(&self, root: &str, place: RootPlace) {
+        self.state().places.insert(root.to_owned(), place);
+    }
+
     /// What the census walk finds, from now on.
     pub fn script_survey(&self, survey: Survey) {
         self.state().survey = survey;
+    }
+
+    /// Every question about where a root stands: the root, and the names of
+    /// the other holdings it was asked against.
+    pub fn place_questions(&self) -> Vec<(String, Vec<String>)> {
+        self.state().place_questions.clone()
     }
 
     /// Every root a size was asked of, in order.
@@ -174,6 +191,7 @@ impl ScriptedLedger {
         state.measured.len()
             + state.written_asked.len()
             + state.keep_questions.len()
+            + state.place_questions.len()
             + state.surveys.len()
     }
 
@@ -221,6 +239,27 @@ impl ScriptedLedger {
             .collect()
     }
 
+    /// Where a root stands now (and the question is recorded).
+    pub fn root_place_now(
+        &self,
+        root: &HoldingRoot,
+        others: &[(HoldingName, HoldingRoot)],
+    ) -> RootPlace {
+        let mut state = self.state();
+        state.place_questions.push((
+            root.as_str().to_owned(),
+            others
+                .iter()
+                .map(|(name, _)| name.as_str().to_owned())
+                .collect(),
+        ));
+        state
+            .places
+            .get(root.as_str())
+            .cloned()
+            .unwrap_or(RootPlace::Unknown)
+    }
+
     /// What a walk asked now gives.
     pub fn survey_now(
         &self,
@@ -262,6 +301,14 @@ impl ScriptedLedger {
 }
 
 impl DiskLedgerProbe for ScriptedLedger {
+    fn root_place(
+        &self,
+        root: &HoldingRoot,
+        others: &[(HoldingName, HoldingRoot)],
+    ) -> impl Future<Output = RootPlace> + Send {
+        ready(self.root_place_now(root, others))
+    }
+
     fn measure(&self, root: &HoldingRoot) -> impl Future<Output = Read<Bytes>> + Send {
         ready(self.measure_now(root))
     }

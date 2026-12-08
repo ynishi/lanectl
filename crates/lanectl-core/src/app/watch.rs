@@ -30,7 +30,9 @@
 //!   has written that; the next writing command writes it.
 //! - Whether the jobs are alive is the reap's, previewed in the same read as
 //!   the jobs are read (`Reclaim::preview`), exactly as `status` previews it.
-//!   This module does not build a job's state by hand.
+//!   This module does not build a job's state by hand. The reading is the
+//!   shared one of `jobs_read`, which the removal of a work copy asks its
+//!   owner's jobs through as well.
 //! - Whether there is anything to follow is [`Watched::begin`], and whether
 //!   what is followed has ended is [`WatchSet::step`]. The set is fixed at the
 //!   start: a job queued later under the same owner is not followed, and the
@@ -53,6 +55,7 @@ use std::fmt;
 use super::context::App;
 use super::error::WatchError;
 use super::history::HistoryRow;
+use super::jobs_read::Found;
 use super::ports::{Clock, ProcessTable, Signals, Store, StoreError, WaitNote, WaitNotices};
 use super::report::WaitEnd;
 use super::waiting::{Pause, wait_limit};
@@ -60,7 +63,6 @@ use crate::domain::ids::{JobId, LeaseId};
 use crate::domain::job::{Job, JobCourse};
 use crate::domain::lease::Lease;
 use crate::domain::queue::{Deadline, Reminder, WaitLimit};
-use crate::domain::time::Timestamp;
 use crate::domain::watched::{Begun, WatchSet, WatchStep, Watched};
 
 /// What `wait` is asked to follow, and for how long.
@@ -93,13 +95,6 @@ pub enum WatchReport {
         /// How many of the jobs followed had not ended when it stopped.
         live: usize,
     },
-}
-
-/// The jobs a poll found, as the next writing command would find them, and the
-/// time it found them at.
-struct Found {
-    jobs: Vec<Job>,
-    now: Timestamp,
 }
 
 /// Why a read of the jobs followed found a record that cannot be.
@@ -262,23 +257,6 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G: Signals, W, H, L, K, T>
             ids.iter()
                 .map(|id| tx.job(*id)?.ok_or_else(|| corrupt(Missing::Job(*id))))
                 .collect()
-        })
-        .await
-    }
-
-    /// Reclaims in the way of `status` (the observing outside any
-    /// transaction, then the reaping previewed in one read) and reads the jobs
-    /// with `read` in that same read, so they and the reaping are of one
-    /// moment. The jobs come back settled.
-    async fn found(
-        &self,
-        read: impl FnOnce(&dyn super::ports::StoreTx) -> Result<Vec<Job>, StoreError> + Send + 'static,
-    ) -> Result<Found, StoreError> {
-        self.reading_reaped(move |tx, now, reaped| {
-            Ok(Found {
-                jobs: reaped.settle(read(tx)?),
-                now,
-            })
         })
         .await
     }

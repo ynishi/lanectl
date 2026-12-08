@@ -5,10 +5,17 @@
 //! ```text
 //!   take_hold(mode, ask)       reclaim ─ mode removes ─> write transaction: reaped queue ─ ask ─ put_cleaning
 //!                                       └ else ────────> read transaction:  reaped queue ─ ask   (stores nothing: a preview)
+//!   take_hold_for_removal(mode, group, name, process)
+//!                              take_hold with Queue::hold_for_cleaning as its question, and what the hold is:
+//!                              mode removes, the write has returned Ok ─> Taken::Stored(HoldReceipt)  (the one place a receipt is made)
+//!                              a dry run, the preview ───────────────────> Taken::Preview(Cleaning)
+//!                              the queue says it is in use ──────────────> Taken::Refused(InUse)
 //!   release_and_record(held, events, what)
 //!                              one write transaction: Queue::release_held for each, delete_cleaning, append each
 //!                              Recorded event; for one About::Group, the owners who used the group
 //!                              (owners_who_used) ─ Addressees::of ─> put_letters, in the same transaction
+//!   release_receipt(receipt, events, what)
+//!                              release_and_record of the one hold a receipt is for; the receipt is used up
 //!   settle(first, unknown, look_again)
 //!                              look again, a few times, with a short wait, while the answer could not be told
 //! ```
@@ -19,6 +26,14 @@
 //!   a cleaning, a sweep, or a removal of a worktree. A dry run asks the same
 //!   question of the same reaped queue and stores nothing, so every reason it
 //!   gives is the one the mode `on` would give.
+//! - The removal of a work copy is the one thing that needs to know that a hold
+//!   was written, and not only asked for: [`App::take_hold_for_removal`] gives a
+//!   [`HoldReceipt`] for a hold that the store has committed, and a
+//!   [`Cleaning`] (which says nothing of the kind) for the preview of a dry run.
+//!   It asks the same question the same way ([`App::take_hold`] is what it
+//!   calls), so a dry run gives the reasons mode `on` would. The receipt is made
+//!   in that one place, after the write has returned, and
+//!   [`App::release_receipt`] ends the hold by using it up.
 //! - [`App::release_and_record`] ends only the hold this run took
 //!   ([`Queue::release_held`](crate::domain::queue::Queue::release_held)); one
 //!   that ended at its time limit and was taken by another process is not
@@ -48,9 +63,11 @@ use std::future::Future;
 use super::context::App;
 use super::ports::{Clock, ProcessTable, Store, StoreError, StoreTx};
 use super::reclaim::{Scope, load_queue};
-use crate::domain::cleanup::CleanMode;
+use crate::domain::cleanup::{CleanMode, WorkspaceGroup};
+use crate::domain::ids::OwnerName;
 use crate::domain::inbox::{About, Addressees, Recorded};
-use crate::domain::queue::{Cleaning, Queue};
+use crate::domain::owner::ProcessIdentity;
+use crate::domain::queue::{Cleaning, HoldDecision, HoldReceipt, InUse, Queue};
 use crate::domain::time::{Span, Timestamp};
 
 /// How many more times a look at the process table is made when it answered
@@ -70,6 +87,17 @@ pub(super) const UNKNOWN_LOOKS_AGAIN: u32 = 2;
 /// be, short enough that a workspace that stays unknown costs a fraction of a
 /// second. Waited on the [`Clock`] port, as every wait of the use cases is.
 pub(super) const UNKNOWN_LOOK_WAIT: Span = Span::from_micros(250_000);
+
+/// What a hold taken for a removal came to.
+#[derive(Debug)]
+pub(super) enum Taken {
+    /// The hold is in the queue and was written to the store (mode `on`).
+    Stored(HoldReceipt),
+    /// The queue would hold it, and nothing was stored (a dry run).
+    Preview(Cleaning),
+    /// The queue does not: something uses the group.
+    Refused(InUse),
+}
 
 impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
     App<S, C, I, P, R, G, W, H, L, K, T>
@@ -153,6 +181,45 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
             .await
     }
 
+    /// The hold for the removal of a work copy: the group is held for a
+    /// cleaning as [`App::take_hold`] holds it, with the same question of the
+    /// same reaped queue ([`Queue::hold_for_cleaning`]), and what comes back
+    /// says what the hold is. Mode On stores it, and only after the write has
+    /// returned `Ok` (the transaction is committed) is the receipt of it made:
+    /// the one place that is. A dry run gives the preview and no receipt, so
+    /// nothing can be confirmed, and nothing removed, on a hold that was not
+    /// stored.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`] when the store cannot be read or written; nothing is
+    /// held then.
+    pub(super) async fn take_hold_for_removal(
+        &self,
+        mode: CleanMode,
+        group: WorkspaceGroup,
+        name: OwnerName,
+        process: ProcessIdentity,
+    ) -> Result<Taken, StoreError> {
+        let (decision, _) = self
+            .take_hold(mode, move |_tx, queue, taken, until| {
+                let decision = queue.hold_for_cleaning(group, name, process, taken, until);
+                let holds = match &decision {
+                    HoldDecision::Held(cleaning) => vec![cleaning.clone()],
+                    HoldDecision::InUse(_) => Vec::new(),
+                };
+                Ok((decision, holds))
+            })
+            .await?;
+        Ok(match decision {
+            HoldDecision::InUse(why) => Taken::Refused(why),
+            HoldDecision::Held(cleaning) if mode.removes() => {
+                Taken::Stored(HoldReceipt::stored(cleaning))
+            }
+            HoldDecision::Held(cleaning) => Taken::Preview(cleaning),
+        })
+    }
+
     /// The one way a hold ends, for a workspace, for a sweep and for a
     /// worktree: in one write transaction every hold of `held` that is still
     /// the hold of its target is ended and forgotten
@@ -209,5 +276,18 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
                 "the end of a cleaning could not be recorded or its holds released; they end at their time limit"
             );
         }
+    }
+
+    /// Ends the hold `receipt` is for, as [`App::release_and_record`] ends a
+    /// hold, and records `events` in the same transaction. The receipt is used
+    /// up: a hold that was returned is not used again.
+    pub(super) async fn release_receipt(
+        &self,
+        receipt: HoldReceipt,
+        events: Vec<Recorded>,
+        what: &(impl std::fmt::Display + Sync),
+    ) {
+        self.release_and_record(vec![receipt.into_cleaning()], events, what)
+            .await;
     }
 }

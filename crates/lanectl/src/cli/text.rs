@@ -33,8 +33,11 @@
 //!               target rule, the place, and how it ended); a line
 //!               for each directory under `cleanup.roots` that could not be read; a line
 //!               for each sweep (`sweep <name>  <program and arguments>: ..`, how it ended,
-//!               that it would run, or why it was not run); then
-//!               one line with the total, or `nothing to remove`, and `ran N tools` or
+//!               that it would run, or why it was not run); a line for each work copy of
+//!               the ledger (`work copy <name> (<root>): removed, <size>`, or `would remove`,
+//!               or `kept` and why: see [`work_copy`]); then
+//!               one line with the total, or `nothing to remove`, `removed N work copies`
+//!               (`work copy` for one; `would remove ..` in a dry run) when a copy was, and `ran N tools` or
 //!               `ran N sweeps` (or `would run ..`) when there were any. `status` adds a block
 //!               of the workspaces held for a cleaning, when there are any, and a block
 //!               of the keeps in force (`keeps`), when there are any
@@ -96,6 +99,7 @@ use super::exit::{CliOutcome, DaemonConfig};
 mod history;
 mod keep;
 mod service;
+mod work_copy;
 mod worktrees;
 
 pub use self::history::{followed_text, jobs_text, outcome_text, watch_event_detail};
@@ -361,16 +365,32 @@ fn clean_text(report: &CleanReport) -> String {
             }
         }
     }
+    let (mut copies, mut copy_bytes) = (0_usize, 0_u64);
+    for run in &report.work_copies {
+        let _ = writeln!(text, "{}", work_copy::work_copy_line(run));
+        if let Some(size) = work_copy::removed_size(run) {
+            copies += 1;
+            copy_bytes = copy_bytes.saturating_add(size);
+        }
+    }
     for run in &report.sweeps {
         let _ = writeln!(text, "{}", sweep_text(run));
         if let SweepResult::Ran(_) | SweepResult::WouldRun = run.result {
             sweeps += 1;
         }
     }
-    if count == 0 && tools == 0 && sweeps == 0 {
+    if count == 0 && tools == 0 && sweeps == 0 && copies == 0 {
         text.push_str("nothing to remove\n");
     } else if count > 0 {
         let _ = writeln!(text, "{verb} {count} directories, {}", Bytes::new(bytes));
+    }
+    if copies > 0 {
+        let noun = if copies == 1 {
+            "work copy"
+        } else {
+            "work copies"
+        };
+        let _ = writeln!(text, "{verb} {copies} {noun}, {}", Bytes::new(copy_bytes));
     }
     let what = match report.mode {
         CleanMode::On => "ran",
@@ -1760,6 +1780,7 @@ mod tests {
             ],
             unreadable: Vec::new(),
             holdings: Vec::new(),
+            work_copies: Vec::new(),
             sweeps: Vec::new(),
             end: lanectl::app::CleanEnd::Finished,
         };
@@ -1794,6 +1815,7 @@ mod tests {
             workspaces: Vec::new(),
             unreadable: Vec::new(),
             holdings: Vec::new(),
+            work_copies: Vec::new(),
             sweeps,
             end: lanectl::app::CleanEnd::Finished,
         };
@@ -1973,6 +1995,7 @@ mod tests {
             workspaces: vec![workspace("/w/a", Vec::new(), vec![Kept::MeansUnknown])],
             unreadable: Vec::new(),
             holdings: Vec::new(),
+            work_copies: Vec::new(),
             sweeps: Vec::new(),
             end: lanectl::app::CleanEnd::Finished,
         };
@@ -2003,6 +2026,7 @@ mod tests {
             )],
             unreadable: Vec::new(),
             holdings: Vec::new(),
+            work_copies: Vec::new(),
             sweeps: Vec::new(),
             end: lanectl::app::CleanEnd::Finished,
         };
@@ -2031,6 +2055,7 @@ mod tests {
             )],
             unreadable: Vec::new(),
             holdings: Vec::new(),
+            work_copies: Vec::new(),
             sweeps: Vec::new(),
             end: lanectl::app::CleanEnd::Finished,
         };
@@ -2058,6 +2083,7 @@ mod tests {
             )],
             unreadable: vec![ScanDir::new("/w/secret").unwrap()],
             holdings: Vec::new(),
+            work_copies: Vec::new(),
             sweeps: Vec::new(),
             end: lanectl::app::CleanEnd::Finished,
         };
@@ -2190,6 +2216,66 @@ mod tests {
             holding_lines(&busy),
             ["holding docker: kept: every volume it names is in use (a)"]
         );
+    }
+
+    #[test]
+    fn clean_says_what_came_of_each_work_copy_and_counts_the_ones_removed_or_that_would_be() {
+        use lanectl::app::{RemoveOutcome, RemovePlanView, WorkCopyRun};
+        use lanectl::domain::holding::{HoldingRoot, StayWhy};
+        use lanectl::domain::ids::HoldingName;
+        let copy = |name: &str, plan, outcome| WorkCopyRun {
+            holding: HoldingName::new(name).unwrap(),
+            plan,
+            outcome,
+        };
+        let candidate = |root: &str, size: u64| RemovePlanView::Candidate {
+            root: HoldingRoot::new(root).unwrap(),
+            size: Bytes::new(size),
+        };
+        let report = |mode, outcome: RemoveOutcome| CleanReport {
+            mode,
+            workspaces: Vec::new(),
+            unreadable: Vec::new(),
+            holdings: Vec::new(),
+            work_copies: vec![
+                copy("one", candidate("/work/copies/one", 3 << 30), Some(outcome)),
+                copy("two", RemovePlanView::Keep(StayWhy::HolderActive), None),
+                copy(
+                    "three",
+                    candidate("/work/copies/three", 1 << 30),
+                    Some(RemoveOutcome::Refused(InUse::Waiting)),
+                ),
+            ],
+            sweeps: Vec::new(),
+            end: lanectl::app::CleanEnd::Finished,
+        };
+
+        let removed = stdout_text(&CliOutcome::Clean(report(
+            CleanMode::On,
+            RemoveOutcome::Removed { unplaced: 0 },
+        )));
+        assert_eq!(
+            removed,
+            "work copy one (/work/copies/one): removed, 3 GiB\n\
+             work copy two: kept: its owner has not ended\n\
+             work copy three (/work/copies/three): kept: not held: a job waits for it or for a workspace that overlaps it\n\
+             removed 1 work copy, 3 GiB\n"
+        );
+        let would = stdout_text(&CliOutcome::Clean(report(
+            CleanMode::DryRun,
+            RemoveOutcome::WouldRemove,
+        )));
+        assert!(
+            would.ends_with("would remove 1 work copy, 3 GiB\n"),
+            "{would}"
+        );
+        assert!(!would.contains("nothing to remove"), "{would}");
+        // Nothing removed and nothing that would be: the line that says so.
+        let none = stdout_text(&CliOutcome::Clean(report(
+            CleanMode::On,
+            RemoveOutcome::Replanned(StayWhy::HolderActive),
+        )));
+        assert!(none.ends_with("nothing to remove\n"), "{none}");
     }
 
     #[test]

@@ -259,6 +259,41 @@ async fn the_last_job_of_an_owner_is_found_under_the_default_name_of_a_run() {
 }
 
 #[tokio::test]
+async fn the_last_ended_job_of_an_owner_is_the_one_that_ended_last_not_the_one_queued_last() {
+    let store = opened(BUSY).await;
+    put_jobs(
+        &store,
+        vec![
+            // Queued first, ended last.
+            finished(1, "a", "/work/space", 1, 50),
+            finished(2, "a", "/work/space", 10, 20),
+            cancelled(3, "a", 15, 30),
+            // Not ended: never the answer.
+            waiting(4, "a", 60),
+            running(5, "a", 70),
+            finished(6, "b", "/work/space", 5, 99),
+            waiting(7, "c", 5),
+        ],
+    )
+    .await;
+    let last = |name: &'static str| {
+        let name = OwnerQuery::new(name).unwrap();
+        store
+            .handle
+            .read(move |tx| tx.last_ended_job_of_owner(&name))
+    };
+
+    assert_eq!(last("a").await.unwrap().unwrap().id(), job_id(1));
+    assert_eq!(last("b").await.unwrap().unwrap().id(), job_id(6));
+    assert!(
+        last("c").await.unwrap().is_none(),
+        "a job that waits has not ended"
+    );
+    assert!(last("nobody").await.unwrap().is_none());
+    store.driver.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn the_limit_counts_only_the_jobs_of_the_owner_asked_about() {
     let store = opened(BUSY).await;
     put_jobs(

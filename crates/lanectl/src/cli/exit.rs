@@ -451,6 +451,7 @@ mod tests {
             workspaces: Vec::new(),
             unreadable: Vec::new(),
             holdings: Vec::new(),
+            work_copies: Vec::new(),
             sweeps: Vec::new(),
             end: lanectl::app::CleanEnd::Finished,
         };
