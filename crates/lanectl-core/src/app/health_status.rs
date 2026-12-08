@@ -64,7 +64,7 @@
 use super::ports::CensusState;
 use super::settings::HealthSettings;
 use super::status::DaemonStatus;
-use crate::domain::census::{CensusTerms, DirPath, Mismatch, Unaccounted, classify};
+use crate::domain::census::{CensusTerms, DirPath, Mismatch, Unaccounted, Withheld, classify};
 use crate::domain::health::{
     Alarm, Due, GaugeRecord, GaugeView, ProbeView, ReactionKey, ReactionRecord, ReactionWhat,
     Schedule, ScheduleName, ScheduleRecord, SkipKind, Subject, Waiting, Watched,
@@ -139,6 +139,11 @@ pub struct CensusView {
     pub stale: Vec<HoldingName>,
     /// Directories the census could not tell.
     pub incomplete: Vec<DirPath>,
+    /// Directories the census did not look at, or not at all of, because it
+    /// must not (a protected place, a directory with one in it, a scan root
+    /// that was not walked because the home is not known), each with its
+    /// reason: not a read that failed.
+    pub withheld: Vec<Withheld>,
     /// Directories whose sizes did not add up.
     pub mismatch: Vec<Mismatch>,
     /// The holdings warned about now, and since when.
@@ -156,6 +161,7 @@ impl CensusView {
             unaccounted: findings.unaccounted,
             stale: findings.stale,
             incomplete: findings.incomplete,
+            withheld: findings.withheld,
             mismatch: findings.mismatch,
             warned: state
                 .warnings

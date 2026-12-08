@@ -189,6 +189,32 @@ pub enum DirState {
     Unreadable,
 }
 
+/// Why the census did not look at a directory, or did not look at all of it.
+/// None of these is a read that failed: the census chose not to look, and that
+/// is a different thing from [`Snapshot::unreadable`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum WithheldWhy {
+    /// The directory is a place the operating system protects (see
+    /// [`entrance`](super::entrance)): it was not entered, and nothing in it is
+    /// counted.
+    Protected,
+    /// A listed directory that has a protected place in it or below it: its size
+    /// leaves what is in that place out.
+    ShortOfProtected,
+    /// The home directory is not known, so a scan root could not be told apart
+    /// from a protected place: it was not walked.
+    HomeUnknown,
+}
+
+/// A directory the census did not look at, or not at all of, and why.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Withheld {
+    /// The directory.
+    pub dir: DirPath,
+    /// Why.
+    pub why: WithheldWhy,
+}
+
 /// One walk of the disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Snapshot {
@@ -198,8 +224,13 @@ pub struct Snapshot {
     pub held: Vec<HeldSize>,
     /// The largest directories, each placed against the ledger.
     pub top: Vec<TopDir>,
-    /// Directories the adapter could not read all of.
+    /// Directories the adapter could not read all of: it tried, and a read
+    /// failed.
     pub unreadable: Vec<DirPath>,
+    /// Directories the adapter did not look at, or not at all of, because the
+    /// census must not enter them; each with its reason, which is not that a
+    /// read failed.
+    pub withheld: Vec<Withheld>,
     /// What the adapter found of each directory already reported (the
     /// application asks for them).
     pub reported: Vec<(DirPath, DirState)>,

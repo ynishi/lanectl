@@ -113,7 +113,10 @@
 //!   it allows, a cap's high mark is above its low mark and a length of time is
 //!   longer than zero, or the settings are refused naming the key of the field
 //!   (`holdings[1].reclaim_when.idle_for`). `census.scan` names at least one
-//!   absolute directory, `census.top` is from 1 to 1000, and `census.min_size`
+//!   absolute directory that is not, and does not lie in, a place the
+//!   operating system protects (what the adapter learned is given to
+//!   [`Settings::layered_with`], and is no layer: `layered` knows no such place),
+//!   `census.top` is from 1 to 1000, and `census.min_size`
 //!   and `census.min_growth` are more than zero. The list of holdings and the
 //!   `[census]` table are replaced as a whole by the layer that writes them.
 //! - Nothing is pushed unless a rule is written. `notify.lookback` (7 days) and

@@ -2,8 +2,8 @@
 //!
 //! ```text
 //!   Cli ── Environment::from_process ── Locations::resolve ── read_input (the settings file's text, the LANECTL_* variables)
-//!       ── settings_from(input, the command line's layer)       the one way settings are built
-//!             = layers_from_input ── Settings::layered(file, env, the command line's layer)
+//!       ── settings_from(input, env.protection(), the command line's layer)   the one way settings are built
+//!             = layers_from_input ── Settings::layered_with(protection, file, env, the command line's layer)
 //!       ── config show (without --daemon)? ───────────────────> ConfigShow
 //!       ── service? ── local_service(env) ── one service function ──> CliOutcome   (no store)
 //!       ── assemble(purpose) ── App::new ── one use case ── driver.shutdown ──> CliOutcome
@@ -11,7 +11,7 @@
 //!   daemon:  assemble(Purpose::Daemon: the places of the store are made private) ── Boot { version, program, input }
 //!            ── instance lock of the state dir ──┬─ held by another ──> AlreadyRunning
 //!                                                └─ taken ── App::daemon(boot) ── lock dropped ──> Ended
-//!   status:  App::daemon_run ── settings_from(the recorded input, no layer of arguments) ──> Recorded
+//!   status:  App::daemon_run ── settings_from(the recorded input, protection, no layer of arguments) ──> Recorded
 //!            ── App::status(recorded, the settings of this call, the program files)
 //!   config show --daemon: the same Recorded ──> the daemon's settings as lines, or why there are none
 //!   clean:   App::clean over every workspace (CleanScope::All); `--dry-run` only narrows the mode;
@@ -61,6 +61,11 @@
 //!   not recorded and the record is rebuilt with an empty one. A record that
 //!   cannot be built into settings keeps the error of the step that failed
 //!   (`Unreadable`), and is never replaced by the settings of this call.
+//! - What the census must keep out of ([`Environment::protection`]: the home
+//!   from `HOME` on a platform that has such places) is read from the
+//!   environment here and handed to the settings as a value; it is no layer and
+//!   no part of the recorded input. The settings refuse a scan root in such a
+//!   place, and the use case passes the same value to the walk.
 //! - Whether a command is the daemon, which makes the places of the store
 //!   private before it records anything, is decided in one place ([`purpose`]).
 //! - The store's thread is shut down after the use case, whatever its result.
@@ -84,6 +89,7 @@ use lanectl::app::{
     RunRecord, ServiceMode, ServiceRequest, Unreadable, WorktreeRequest, config_show,
     service_install, service_status, service_uninstall,
 };
+use lanectl::domain::census::Protection;
 use lanectl::domain::cleanup::{CleanScope, Urgency};
 use lanectl::domain::history::LogLine;
 use lanectl::domain::ids::OwnerQuery;
@@ -110,7 +116,7 @@ use super::trailer::{OwnerChoice, Trailer};
 pub async fn execute(cli: Cli, env: Environment) -> Result<(CliOutcome, Trailer), CliError> {
     let locations = Locations::resolve(&env)?;
     let input = read_input(&env, &locations).await?;
-    let sourced = settings_from(&input, cli.settings_layer())?;
+    let sourced = settings_from(&input, env.protection(), cli.settings_layer())?;
     if let Command::Config {
         action: ConfigCommand::Show {
             origin,
@@ -196,15 +202,29 @@ impl From<BuildError> for Unreadable {
 /// The daemon has no argument that is a setting (`lanectl daemon` takes none, so
 /// its [`Cli::settings_layer`] is empty), so what it recorded has no layer of
 /// arguments and its settings are built with an empty one.
-fn settings_from(input: &RunInput, args: PartialSettings) -> Result<SourcedSettings, BuildError> {
+///
+/// `protection` is what the census must keep out of on this machine, which the
+/// environment of this process says ([`Environment::protection`]): it is not a
+/// setting and is not in the input, so a record is checked against the places of
+/// the machine that reads it.
+fn settings_from(
+    input: &RunInput,
+    protection: Protection,
+    args: PartialSettings,
+) -> Result<SourcedSettings, BuildError> {
     let layers = layers_from_input(input)?;
-    Ok(Settings::layered(layers.file, layers.env, args)?)
+    Ok(Settings::layered_with(
+        protection,
+        layers.file,
+        layers.env,
+        args,
+    )?)
 }
 
 /// What the daemon recorded of itself (`run`, from [`App::daemon_run`] or
 /// [`App::running_daemon_run`]), with its settings built again from the input
 /// it recorded; `Recorded::None` when there is no record.
-fn recorded(record: Option<RunRecord>) -> Recorded {
+fn recorded(record: Option<RunRecord>, protection: &Protection) -> Recorded {
     let Some(RunRecord { run, input }) = record else {
         return Recorded::None;
     };
@@ -215,16 +235,19 @@ fn recorded(record: Option<RunRecord>) -> Recorded {
             Recorded::Withheld { run, reason }
         }
         // The daemon's layer of the command line is empty (see `settings_from`).
-        Input::Recorded(input) => match settings_from(input, PartialSettings::default()) {
-            Ok(sourced) => Recorded::Read {
-                run,
-                sourced: Box::new(sourced),
-            },
-            Err(error) => Recorded::Unreadable {
-                run,
-                why: error.into(),
-            },
-        },
+        Input::Recorded(input) => {
+            let built = settings_from(input, protection.clone(), PartialSettings::default());
+            match built {
+                Ok(sourced) => Recorded::Read {
+                    run,
+                    sourced: Box::new(sourced),
+                },
+                Err(error) => Recorded::Unreadable {
+                    run,
+                    why: error.into(),
+                },
+            }
+        }
     }
 }
 
@@ -265,6 +288,7 @@ pub(super) async fn boot<F: ProgramFiles>(input: &RunInput, placed: Placed, file
 /// (as in `status`).
 async fn show_daemon_config<S, C, I, P, R, G, W, H, L, K, T>(
     app: &App<S, C, I, P, R, G, W, H, L, K, T>,
+    protection: &Protection,
     origin: bool,
 ) -> Result<CliOutcome, CliError>
 where
@@ -272,7 +296,7 @@ where
     C: Clock,
     P: ProcessTable,
 {
-    let shown = match recorded(app.running_daemon_run().await?) {
+    let shown = match recorded(app.running_daemon_run().await?, protection) {
         Recorded::None => DaemonConfig::NoRecord,
         Recorded::Withheld { reason, .. } => DaemonConfig::Withheld(reason),
         Recorded::Unreadable { why, .. } => DaemonConfig::Unreadable(why),
@@ -569,7 +593,7 @@ where
         Command::Release(args) => CliOutcome::Release(app.release(args.lease, args.result).await?),
         Command::Heartbeat(args) => CliOutcome::Heartbeat(app.heartbeat(args.lease).await?),
         Command::Status => {
-            let recorded = recorded(app.daemon_run().await?);
+            let recorded = recorded(app.daemon_run().await?, &called.env.protection());
             CliOutcome::Status(app.status(recorded, called.files).await?)
         }
         Command::History(args) => {
@@ -612,7 +636,7 @@ where
             action: ConfigCommand::Show { origin, daemon },
         } => {
             if daemon {
-                show_daemon_config(app, origin).await?
+                show_daemon_config(app, &called.env.protection(), origin).await?
             } else {
                 CliOutcome::ConfigShow(config_show(called.sourced, origin))
             }

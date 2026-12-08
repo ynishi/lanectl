@@ -301,7 +301,7 @@ The settings file:
       reclaim_when = {{ above = {{ high = \"15GiB\", low = \"8GiB\" }} }}   # or {{ idle_for = 604800 }}
 
       [census]                            # without it the census does not run
-      scan = [\"/home/me\"]                 # absolute directories to walk
+      scan = [\"/home/me\"]                 # absolute directories to walk (not in a protected place, see below)
       top = 30                            # how many of the largest directories (1 to 1000)
       min_size = \"2GiB\"                   # what no holding accounts for, below this, is not reported
       min_growth = \"1GiB\"                 # a reported directory is reported again when it grew this much
@@ -331,6 +331,14 @@ The settings file:
   has ended and the grace has passed); a field
   the kind does not take is refused naming its key. A disk alert's `on_alert`
   and a `[[health.schedule]]` run also take `{{ do = \"census\" }}`.
+  On macOS the census never opens the places the system protects in the home
+  (`Documents`, `Desktop`, `Downloads`, `Pictures`, `Movies`, `Music`, `Public`,
+  and in `Library` `Mobile Documents`, `CloudStorage`, `Mail`, `Messages`,
+  `Safari`, `Calendars`, `Containers`, `Group Containers`,
+  `Application Support/AddressBook` and `Photos`): `status` lists them as not
+  looked at (protected place) and the directories above them as not all
+  counted, and a `scan` root in one of them is refused. With the home not known
+  no root is walked, and `status` says so.
   A `[[health.schedule]]` entry has an `every` (seconds) or an `at` (daily, as in
   `at = \"03:00+09:00\"`; the offset from UTC is required), not both.
 

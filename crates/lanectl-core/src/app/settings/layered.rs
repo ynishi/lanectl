@@ -29,6 +29,7 @@ use super::{
     ConfigValue, GuardSettings, LONGER_THAN_ZERO, Layer, PartialSettings, PartialTool,
     SettingEntry, Settings, SettingsError, Sourced, SourcedSettings, Timing,
 };
+use crate::domain::census::Protection;
 use crate::domain::cleanup::{ArtifactRule, CleanMeans, OutputClock};
 use crate::domain::guard::{GuardMode, ProcessPattern, StopScope, check_value_flags};
 use crate::domain::ids::{EnvName, LaneName, RecipeName, ResourceClass};
@@ -119,6 +120,25 @@ impl Settings {
         env: PartialSettings,
         args: PartialSettings,
     ) -> Result<SourcedSettings, SettingsError> {
+        Self::layered_with(Protection::NoPlaces, file, env, args)
+    }
+
+    /// [`layered`](Self::layered) for a machine that has places the census must
+    /// not enter: `protection` is what the adapter learned of them (the home
+    /// directory, or that it could not be found), and a scan root that is or
+    /// lies in one is refused. It is not a setting: no layer writes it, and
+    /// `config show` does not list it.
+    ///
+    /// # Errors
+    ///
+    /// As [`layered`](Self::layered), and [`SettingsError::Invalid`] naming
+    /// `census.scan` for a scan root in a protected place.
+    pub fn layered_with(
+        protection: Protection,
+        file: PartialSettings,
+        env: PartialSettings,
+        args: PartialSettings,
+    ) -> Result<SourcedSettings, SettingsError> {
         let stack = Stack([
             (Layer::File, &file),
             (Layer::Env, &env),
@@ -133,7 +153,7 @@ impl Settings {
         let worktrees = merge_worktrees(&stack, &mut entries)?;
         let health = merge_health(&stack, &mut entries, &worktrees.names())?;
         let (cleanup, sweeps) = merge_cleanup(&stack, &mut entries, &timing, &recipes)?;
-        let (ledger, census) = merge_holdings(&stack, &mut entries, sweeps)?;
+        let (ledger, census) = merge_holdings(&stack, &mut entries, sweeps, &protection)?;
         let notify = merge_notify(&stack, &mut entries)?;
         entries.sort_by(|a, b| a.key.cmp(&b.key));
         Ok(SourcedSettings {

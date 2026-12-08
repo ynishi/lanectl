@@ -20,6 +20,7 @@
 use lanectl::app::{
     CensusView, HealthStatus, ScheduleStatus, ScheduleView, WaitingReaction, WatchedStatus,
 };
+use lanectl::domain::census::WithheldWhy;
 use lanectl::domain::health::{DiskSlot, GaugeView, Level, ProbeView, ReactionWhat, Subject};
 use serde::Serialize;
 
@@ -264,6 +265,10 @@ struct CensusDto {
     /// Directories the census could not tell.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     incomplete: Vec<String>,
+    /// Directories the census did not look at, or not at all of, because it
+    /// must not; not a read that failed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    withheld: Vec<WithheldDto>,
     /// Directories whose sizes did not add up.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     mismatch: Vec<MismatchDto>,
@@ -277,6 +282,35 @@ struct CensusDto {
 struct UnaccountedDto {
     dir: String,
     residual_bytes: u64,
+}
+
+/// A directory the census did not look at, or not at all of, and why.
+#[derive(Debug, Serialize)]
+struct WithheldDto {
+    dir: String,
+    why: WithheldWhyDto,
+}
+
+/// Why the census did not look: `protected` (a place the operating system
+/// protects, not entered), `short_of_protected` (a protected place is in it, so
+/// its size leaves that out) or `home_unknown` (a scan root not walked, as the
+/// home directory is not known).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum WithheldWhyDto {
+    Protected,
+    ShortOfProtected,
+    HomeUnknown,
+}
+
+impl From<WithheldWhy> for WithheldWhyDto {
+    fn from(why: WithheldWhy) -> Self {
+        match why {
+            WithheldWhy::Protected => Self::Protected,
+            WithheldWhy::ShortOfProtected => Self::ShortOfProtected,
+            WithheldWhy::HomeUnknown => Self::HomeUnknown,
+        }
+    }
 }
 
 /// A directory whose sizes did not add up.
@@ -308,6 +342,14 @@ impl From<&CensusView> for CensusDto {
                 .collect(),
             stale: census.stale.iter().map(ToString::to_string).collect(),
             incomplete: census.incomplete.iter().map(ToString::to_string).collect(),
+            withheld: census
+                .withheld
+                .iter()
+                .map(|found| WithheldDto {
+                    dir: found.dir.to_string(),
+                    why: found.why.into(),
+                })
+                .collect(),
             mismatch: census
                 .mismatch
                 .iter()

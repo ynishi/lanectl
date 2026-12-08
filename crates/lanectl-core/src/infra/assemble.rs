@@ -98,7 +98,7 @@ use crate::app::ports::{
     ProbeError, RunnerError, StoreError,
 };
 use crate::app::settings::Settings;
-use crate::domain::census::{CensusRoot, DirPath, Snapshot};
+use crate::domain::census::{CensusRoot, DirPath, Protection, Snapshot};
 use crate::domain::cleanup::{
     ArtifactCandidate, ArtifactDir, ArtifactRule, Boundaries, BoundaryAnswer, EntryRefusal,
     ItemOutcome, Keep, KeepRelation, ListRequest, ListedName, OutputSeen, PlaceDir, PlaceRecipe,
@@ -202,12 +202,15 @@ impl DiskLedgerProbe for MachineProbe {
     async fn survey(
         &self,
         scan: &[CensusRoot],
+        protection: &Protection,
         holdings: &[(HoldingName, HoldingRoot)],
         top: NonZeroU16,
         reported: &[DirPath],
         at: Timestamp,
     ) -> Snapshot {
-        self.ledger.survey(scan, holdings, top, reported, at).await
+        self.ledger
+            .survey(scan, protection, holdings, top, reported, at)
+            .await
     }
 }
 

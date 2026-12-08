@@ -27,7 +27,7 @@
 //!   put_keep / keeps / delete_keep ──mapper──> keeps (one row per declaration; one per path and owner)
 //!   put_reaction_run / reaction_run / reaction_runs ──mapper──> reaction_runs (one row per reaction)
 //!   put_schedule / schedules ──mapper──> schedules (one row per schedule; the first sighting stays)
-//!   put_census / census_state ──census_row──> census_runs, census_dirs, census_held, census_unreadable, census_reported and holding_warnings (all six replaced together)
+//!   put_census / census_state ──census_row──> census_runs, census_dirs, census_held, census_unreadable, census_withheld, census_reported and holding_warnings (all seven replaced together)
 //! ```
 //!
 //! # Invariants
@@ -966,6 +966,16 @@ impl StoreTx for SqliteTx<'_> {
             .map_err(query)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(query)?;
+        let withheld = self
+            .conn
+            .prepare("SELECT dir, why FROM census_withheld ORDER BY rowid")
+            .map_err(query)?
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(query)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(query)?;
         let reported = self
             .conn
             .prepare("SELECT dir, residual FROM census_reported ORDER BY dir")
@@ -986,7 +996,8 @@ impl StoreTx for SqliteTx<'_> {
             .map_err(query)?
             .collect::<Result<Vec<_>, _>>()
             .map_err(query)?;
-        census_row::state_of(at, dirs, held, unreadable, reported, warnings).map_err(corrupt)
+        census_row::state_of(at, dirs, held, unreadable, withheld, reported, warnings)
+            .map_err(corrupt)
     }
 
     fn put_census(
@@ -1001,6 +1012,7 @@ impl StoreTx for SqliteTx<'_> {
             "census_dirs",
             "census_held",
             "census_unreadable",
+            "census_withheld",
             "census_reported",
             "holding_warnings",
         ] {
@@ -1045,6 +1057,15 @@ impl StoreTx for SqliteTx<'_> {
             .map_err(query)?;
         for dir in &rows.unreadable {
             unreadable.execute([dir]).map_err(query)?;
+        }
+        let mut withheld = self
+            .conn
+            .prepare("INSERT INTO census_withheld (dir, why) VALUES (?1, ?2)")
+            .map_err(query)?;
+        for (dir, why) in &rows.withheld {
+            withheld
+                .execute(rusqlite::params![dir, why])
+                .map_err(query)?;
         }
         let mut kept = self
             .conn

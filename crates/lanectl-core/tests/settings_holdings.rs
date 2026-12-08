@@ -14,6 +14,7 @@ use lanectl_core::app::settings::key::{CensusKey, holding_key};
 use lanectl_core::app::settings::{
     ConfigValue, Layer, PartialSettings, Settings, SettingsError, SourcedSettings,
 };
+use lanectl_core::domain::census::{HomeDir, Protection};
 use lanectl_core::domain::health::Bytes;
 use lanectl_core::domain::holding::{
     HoldingKeyPath, HoldingKind, HoldingPart, ReclaimWhenPart, ReclaimableKind, SizeCapPart,
@@ -538,6 +539,65 @@ async fn a_census_key_that_is_wrong_is_refused_naming_it() {
             settings(&census("[\"/a\"]", top, "1", "1")).await.is_ok(),
             "{top}"
         );
+    }
+}
+
+// ── a scan root in a place the system protects ─────────────────────────────
+
+/// A machine whose protected places are below this home directory.
+fn home() -> Protection {
+    Protection::InHome(HomeDir::new("/home/me").unwrap())
+}
+
+async fn settings_in(protection: Protection, text: &str) -> Result<SourcedSettings, SettingsError> {
+    let file = read_file(text).await.unwrap();
+    Settings::layered_with(
+        protection,
+        file,
+        PartialSettings::default(),
+        PartialSettings::default(),
+    )
+}
+
+fn census_of(root: &str) -> String {
+    census(&format!("[\"{root}\"]"), 30, "\"2GiB\"", "\"1GiB\"")
+}
+
+#[tokio::test]
+async fn a_scan_root_in_a_protected_place_is_refused_naming_the_root_and_the_place() {
+    let cases = [
+        ("/home/me/Documents", "Documents"),
+        ("/home/me/Documents/work", "Documents"),
+        ("/home/me/documents", "Documents"),
+        ("/home/me/Library/Mail", "Library/Mail"),
+        (
+            "/home/me/Library/Mobile Documents/x",
+            "Library/Mobile Documents",
+        ),
+    ];
+    for (root, place) in cases {
+        let (key, reason) = refusal(settings_in(home(), &census_of(root)).await);
+        assert_eq!(key, CensusKey::Scan.key(), "{root}");
+        assert!(reason.contains(root), "{root}: {reason}");
+        assert!(reason.contains(place), "{root}: {reason}");
+    }
+}
+
+#[tokio::test]
+async fn a_scan_root_is_not_refused_where_it_is_not_in_a_protected_place() {
+    let roots = [
+        "/home/me",
+        "/home/me/work",
+        "/home/me/Library/Caches",
+        "/data/Documents",
+    ];
+    for root in roots {
+        let kept = settings_in(home(), &census_of(root)).await;
+        assert!(kept.is_ok(), "{root}");
+    }
+    for protection in [Protection::NoPlaces, Protection::HomeUnknown] {
+        let kept = settings_in(protection, &census_of("/home/me/Documents")).await;
+        assert!(kept.is_ok());
     }
 }
 

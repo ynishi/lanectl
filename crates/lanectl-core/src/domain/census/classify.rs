@@ -1,6 +1,6 @@
 //! What is under no root of the ledger.
 
-use super::snapshot::{CensusTerms, DirPath, DirState, Placement, Snapshot};
+use super::snapshot::{CensusTerms, DirPath, DirState, Placement, Snapshot, Withheld, WithheldWhy};
 use crate::domain::health::Bytes;
 use crate::domain::holding::Ledger;
 use crate::domain::ids::HoldingName;
@@ -48,6 +48,11 @@ pub struct CensusFindings {
     /// make, a directory it could not read, a reported directory it could not
     /// look at, a directory with a root in it whose size could not be read.
     pub incomplete: Vec<DirPath>,
+    /// Directories the census chose not to look at, or not at all of, each with
+    /// its reason: a protected place, a listed directory with one in it, a scan
+    /// root that was not walked because the home is not known. Not a read that
+    /// failed, which is `incomplete`.
+    pub withheld: Vec<Withheld>,
     /// Holdings that a listed directory is placed in and that the ledger does
     /// not have.
     pub stale: Vec<HoldingName>,
@@ -59,6 +64,16 @@ fn push_once<T: PartialEq>(into: &mut Vec<T>, value: T) {
     if !into.contains(&value) {
         into.push(value);
     }
+}
+
+/// Whether the adapter did not look at all of `dir`: a read of it failed, or a
+/// protected place is in it.
+fn not_all_looked_at(now: &Snapshot, dir: &DirPath) -> bool {
+    let short = Withheld {
+        dir: dir.clone(),
+        why: WithheldWhy::ShortOfProtected,
+    };
+    now.unreadable.contains(dir) || now.withheld.contains(&short)
 }
 
 /// What the ledger does not account for in a snapshot: the one place that
@@ -77,6 +92,11 @@ fn push_once<T: PartialEq>(into: &mut Vec<T>, value: T) {
 ///   residual, as read, is `min_size` or more is unaccounted as well: what was
 ///   not read could only make it larger.
 /// - A reported directory the adapter found gone is `gone`.
+/// - What the adapter did not look at because the census must not is `withheld`
+///   with its reason, and is not `incomplete`. A listed directory with a
+///   protected place in it is kept from being `small` as a directory that could
+///   not be read all of is, for the same reason: what was not looked at could
+///   only make it larger.
 pub fn classify(ledger: &Ledger, now: &Snapshot, terms: &CensusTerms) -> CensusFindings {
     let mut findings = CensusFindings::default();
     for listed in &now.top {
@@ -134,7 +154,7 @@ pub fn classify(ledger: &Ledger, now: &Snapshot, terms: &CensusTerms) -> CensusF
                         dir: listed.dir.clone(),
                         residual: Bytes::new(residual),
                     });
-                } else if !now.unreadable.contains(&listed.dir) {
+                } else if !not_all_looked_at(now, &listed.dir) {
                     findings.small.push(listed.dir.clone());
                 }
             }
@@ -142,6 +162,9 @@ pub fn classify(ledger: &Ledger, now: &Snapshot, terms: &CensusTerms) -> CensusF
     }
     for dir in &now.unreadable {
         push_once(&mut findings.incomplete, dir.clone());
+    }
+    for withheld in &now.withheld {
+        push_once(&mut findings.withheld, withheld.clone());
     }
     for (dir, state) in &now.reported {
         match state {
@@ -217,7 +240,15 @@ mod tests {
             held: Vec::new(),
             top,
             unreadable: Vec::new(),
+            withheld: Vec::new(),
             reported: Vec::new(),
+        }
+    }
+
+    fn withheld(path: &str, why: WithheldWhy) -> Withheld {
+        Withheld {
+            dir: dir(path),
+            why,
         }
     }
 
@@ -351,6 +382,56 @@ mod tests {
         let found = classify(&ledger(), &now, &terms());
         assert_eq!(found.incomplete, [dir("/home")]);
         assert!(found.small.is_empty() && found.unaccounted.is_empty());
+    }
+
+    #[test]
+    fn a_directory_with_a_protected_place_in_it_is_not_small_and_is_not_incomplete() {
+        let mut now = snapshot(vec![outside("/home", 1, None)]);
+        now.withheld = vec![
+            withheld("/home/Documents", WithheldWhy::Protected),
+            withheld("/home", WithheldWhy::ShortOfProtected),
+        ];
+        let found = classify(&ledger(), &now, &terms());
+        assert!(found.small.is_empty() && found.unaccounted.is_empty());
+        assert!(found.incomplete.is_empty(), "{:?}", found.incomplete);
+        assert_eq!(found.withheld, now.withheld);
+    }
+
+    #[test]
+    fn a_directory_with_a_protected_place_in_it_is_unaccounted_for_what_was_looked_at() {
+        let mut now = snapshot(vec![outside("/home", 3, None)]);
+        now.withheld = vec![withheld("/home", WithheldWhy::ShortOfProtected)];
+        let found = classify(&ledger(), &now, &terms());
+        assert_eq!(
+            found.unaccounted,
+            [Unaccounted {
+                dir: dir("/home"),
+                residual: gib(3)
+            }]
+        );
+    }
+
+    #[test]
+    fn a_protected_place_that_is_not_listed_does_not_keep_a_directory_from_being_small() {
+        let mut now = snapshot(vec![outside("/home", 1, None)]);
+        now.withheld = vec![
+            withheld("/home/Documents", WithheldWhy::Protected),
+            withheld("/srv", WithheldWhy::HomeUnknown),
+        ];
+        let found = classify(&ledger(), &now, &terms());
+        assert_eq!(found.small, [dir("/home")]);
+        assert_eq!(found.withheld, now.withheld);
+    }
+
+    #[test]
+    fn what_is_withheld_twice_is_said_once() {
+        let mut now = snapshot(Vec::new());
+        now.withheld = vec![
+            withheld("/home/Documents", WithheldWhy::Protected),
+            withheld("/home/Documents", WithheldWhy::Protected),
+        ];
+        let found = classify(&ledger(), &now, &terms());
+        assert_eq!(found.withheld.len(), 1);
     }
 
     #[test]

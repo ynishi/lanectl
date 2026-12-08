@@ -395,6 +395,31 @@ fn a_variable_that_is_not_text_is_left_out_of_the_settings_part() {
     );
 }
 
+#[cfg(lanectl_platform = "macos")]
+#[test]
+fn the_places_to_keep_out_of_are_below_the_home_the_environment_names() {
+    use crate::domain::census::{HomeDir, Protection};
+    let home = env_of(&[("HOME", "/home/me")]).protection();
+    assert_eq!(home, Protection::InHome(HomeDir::new("/home/me").unwrap()));
+    for pairs in [
+        &[][..],
+        &[("HOME", "")][..],
+        &[("HOME", "relative/home")][..],
+    ] {
+        let unknown = env_of(pairs).protection();
+        assert_eq!(unknown, Protection::HomeUnknown, "{pairs:?}");
+    }
+}
+
+#[cfg(lanectl_platform = "linux")]
+#[test]
+fn there_are_no_places_to_keep_out_of_on_this_platform() {
+    use crate::domain::census::Protection;
+    for pairs in [&[][..], &[("HOME", "/home/me")][..]] {
+        assert_eq!(env_of(pairs).protection(), Protection::NoPlaces);
+    }
+}
+
 #[tokio::test]
 async fn the_layers_built_from_a_recorded_input_are_the_layers_read_from_the_file_and_the_environment()
  {

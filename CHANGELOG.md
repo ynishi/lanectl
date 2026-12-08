@@ -436,6 +436,21 @@ and this project adheres to
 
 ### Fixed
 
+- The census no longer enters the places macOS protects in the home directory
+  (`Desktop`, `Documents`, `Downloads`, `Pictures`, `Movies`, `Music`, `Public`,
+  and in `Library`: `Mobile Documents`, `CloudStorage`, `Mail`, `Messages`,
+  `Safari`, `Calendars`, `Containers`, `Group Containers`,
+  `Application Support/AddressBook` and `Photos`), so walking a scan root in
+  the home no longer makes macOS ask for permission. Such a directory is
+  counted as the entry it is and never opened; `status` lists it as "not looked
+  at (protected place)", a reason of its own that is not "could not tell", and
+  the directories above it as "not all counted"; `status --json` has them as
+  `withheld` (`dir`, `why`: `protected`, `short_of_protected` or
+  `home_unknown`). A scan root that is, or lies in, such a place is refused in
+  the settings, naming the root and the place. When the home directory is not
+  known (`HOME` unset or not an absolute path), no scan root is walked and the
+  result says so (`home_unknown`). Linux has no such places and walks as before.
+  A store written by an earlier version gains the table `census_withheld`.
 - A critical disk alert is no longer dropped while the reaction loop is busy
   with a long command or schedule: it waits at the front of the line, stops a
   lower order that runs, and its cleaning runs even while builds run.

@@ -34,6 +34,7 @@ use super::values::{self, Problem, ValueError};
 use super::{ConfigOrigin, ConfigReadError, locations};
 use crate::app::settings::PartialSettings;
 use crate::app::settings::key::{CleanupKey, DefaultsKey, GuardKey, HealthKey, TimingKey};
+use crate::domain::census::{HomeDir, Protection};
 use crate::domain::ids::ResourceClass;
 use crate::domain::job::Priority;
 use crate::domain::time::Span;
@@ -91,6 +92,36 @@ impl Environment {
             .filter(|(name, _)| name.starts_with(PREFIX))
             .map(|(name, value)| (name.to_owned(), value.to_owned()))
             .collect()
+    }
+
+    /// What the census must keep out of on this platform. A platform that has
+    /// places in the home directory the census must not enter (macOS) learns
+    /// where the home is from `HOME`, and, when it is not an absolute path of
+    /// valid UTF-8, says that it is not known; a platform that has none says so.
+    /// The one place the platform is chosen for the census, so that the walk and
+    /// the settings are given the same value.
+    pub fn protection(&self) -> Protection {
+        #[cfg(lanectl_platform = "macos")]
+        {
+            self.home()
+                .map_or(Protection::HomeUnknown, Protection::InHome)
+        }
+        #[cfg(lanectl_platform = "linux")]
+        {
+            Protection::NoPlaces
+        }
+        #[cfg(not(lanectl_platform))]
+        {
+            Protection::NoPlaces
+        }
+    }
+
+    /// The home directory `HOME` names, when it is an absolute path of valid
+    /// UTF-8.
+    #[cfg_attr(not(lanectl_platform = "macos"), allow(dead_code))]
+    fn home(&self) -> Option<HomeDir> {
+        let home = self.path("HOME").filter(|home| home.is_absolute())?;
+        HomeDir::new(home.to_str()?).ok()
     }
 
     fn text(&self, name: &str) -> Result<Option<&str>, ConfigReadError> {
