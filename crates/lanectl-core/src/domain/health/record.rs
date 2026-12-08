@@ -10,7 +10,9 @@
 //!        │                            read_at := now
 //!        └─ Probe::Failed         ──> ProbeState::assess(read = false) ──> the LadderState as it was
 //!        ▼
-//!   Checked { next, events: [probe event?, gauge events…], order, turned_failing }
+//!   Checked { next, events: [probe event?, gauge events…], order, statuses, turned_failing }
+//!                                                      statuses: one AlarmStatus per level of the rule
+//!                                                      (Alerting | Cleared after a read, Unread after a failed read)
 //!
 //!   gauge_view() ──> GaugeView   NotRead | Ok | Short { level, since, reported }    the one answer for a person
 //!   probe_view() ──> ProbeView   Readable | Failing { since }
@@ -42,9 +44,10 @@
 //! - How long reads must fail before that is said is the holding time of the
 //!   first level ([`Watched::probe_hold`]); the critical level's is not used.
 
-use super::gauge_id::GaugeId;
+use super::gauge_id::{Alarm, GaugeId, Level};
 use super::ladder::LadderState;
 use super::order::ReactionOrder;
+use super::pending::AlarmStatus;
 use super::probe_state::ProbeState;
 use super::reading::Probe;
 use super::rule::Watched;
@@ -75,6 +78,10 @@ pub struct Checked {
     pub events: Vec<WatchEvent>,
     /// What an alert of this round asks to be done.
     pub order: Option<ReactionOrder>,
+    /// Whether each alarm of the rule is still short after the round, so that
+    /// an order that waits for an alarm that is over is not answered; every
+    /// alarm is [`AlarmStatus::Unread`] when the resource could not be read.
+    pub statuses: Vec<(Alarm, AlarmStatus)>,
     /// Whether this round moved the resource into a failing state (it could
     /// be read and now fails, or the failing now lasted the holding time). A
     /// resource that goes on failing is not a turn; the use case words the
@@ -157,6 +164,7 @@ impl GaugeRecord {
             }
             Probe::Failed => (self.ladder, None, self.read_at),
         };
+        let statuses = Self::statuses(&ladder, read, watched);
         Checked {
             next: Self {
                 subject: self.subject,
@@ -166,8 +174,34 @@ impl GaugeRecord {
             },
             events,
             order,
+            statuses,
             turned_failing,
         }
+    }
+
+    /// Whether each alarm of the rule still asks to be answered, after a round
+    /// that left the levels as `ladder`: [`AlarmStatus::of`] their state when
+    /// the resource was read, [`AlarmStatus::Unread`] when it was not (nothing
+    /// is known then, so nothing is dropped).
+    fn statuses(ladder: &LadderState, read: bool, watched: &Watched) -> Vec<(Alarm, AlarmStatus)> {
+        Level::ALL
+            .into_iter()
+            .filter(|level| watched.step(*level).is_some())
+            .map(|level| {
+                let status = if read {
+                    AlarmStatus::of(ladder.step(level))
+                } else {
+                    AlarmStatus::Unread
+                };
+                (
+                    Alarm {
+                        gauge: watched.id(),
+                        level,
+                    },
+                    status,
+                )
+            })
+            .collect()
     }
 
     /// Whether the resource is short and since when, as a person is told. It
@@ -332,6 +366,43 @@ mod tests {
         assert!(checked.events.is_empty());
         assert_eq!(checked.order, None);
         assert!(!checked.turned_failing);
+    }
+
+    fn swap_alarm(level: Level) -> Alarm {
+        Alarm {
+            gauge: GaugeId::Swap,
+            level,
+        }
+    }
+
+    #[test]
+    fn a_read_says_for_each_level_of_the_rule_whether_it_still_alerts() {
+        let still = alerting().assess(&used(7), at(120), &rule_with_critical(60));
+        assert_eq!(
+            still.statuses,
+            [
+                (swap_alarm(Level::Warning), AlarmStatus::Alerting),
+                (swap_alarm(Level::Critical), AlarmStatus::Cleared),
+            ]
+        );
+        let over = alerting().assess(&used(2), at(120), &rule());
+        assert_eq!(
+            over.statuses,
+            [(swap_alarm(Level::Warning), AlarmStatus::Cleared)],
+            "a rule without a critical level says nothing of one"
+        );
+    }
+
+    #[test]
+    fn a_failed_read_leaves_every_level_unread() {
+        let checked = alerting().assess(&Probe::Failed, at(120), &rule_with_critical(60));
+        assert_eq!(
+            checked.statuses,
+            [
+                (swap_alarm(Level::Warning), AlarmStatus::Unread),
+                (swap_alarm(Level::Critical), AlarmStatus::Unread),
+            ]
+        );
     }
 
     #[test]

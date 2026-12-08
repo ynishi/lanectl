@@ -89,6 +89,7 @@ fn request(dry_run: bool) -> CleanRequest {
         scope: CleanScope::All,
         dry_run,
         cancel: CleanCancel::never(),
+        urgency: lanectl_core::domain::cleanup::Urgency::Routine,
     }
 }
 
@@ -449,6 +450,7 @@ async fn a_cancel_raised_while_an_item_is_removed_stops_it_before_the_next_one()
             scope: CleanScope::All,
             dry_run: false,
             cancel,
+            urgency: lanectl_core::domain::cleanup::Urgency::Routine,
         })
         .await
         .unwrap();

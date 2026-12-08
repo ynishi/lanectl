@@ -14,7 +14,8 @@
 //!                       record is deleted
 //!                       ─> GaugeRecord::assess(probe, now, watch), one thing at a time
 //!                       ─> put_gauge_state (what changed) + append_watch_event (what it recorded)
-//!                       ─> the orders of the alerts of this round
+//!                       ─> the orders of the alerts of this round, and for each alarm of the rules
+//!                          whether it still alerts (`AlarmStatus`: Unread after a read that failed)
 //!   3. after the commit a read that failed is logged: a warning on the round its probe state turned
 //!                       failing, a debug line on the rounds that go on failing
 //!
@@ -47,7 +48,10 @@
 //!   thing in a round) and whether the probe turned failing,
 //!   [`GaugeRecord::kept_for`] says whether a stored record is still the
 //!   rule's and fits its levels to it, and this function stores the first,
-//!   hands back the second and words the third. A record is found by the name
+//!   hands back the second and words the third. Whether an alarm still alerts
+//!   is [`GaugeRecord::assess`]'s too ([`AlarmStatus`], from the states it
+//!   leaves the levels in); this function only hands it back with the orders,
+//!   for the daemon's [`PendingAlerts`](crate::domain::health::PendingAlerts). A record is found by the name
 //!   of the watch ([`GaugeId`]) and nothing else. What runs an order is the
 //!   daemon's reaction loop.
 //! - A failed read is a [`Probe::Failed`], never an error of the round: the
@@ -73,7 +77,7 @@ use super::error::HealthError;
 use super::ports::{Clock, ListError, Probe, ProbeError, ProcessTable, Store, StoreError, StoreTx};
 use crate::domain::guard::ProcessUsage;
 use crate::domain::health::{
-    self, GaugeId, GaugeRecord, ProcessGroup, ReactionOrder, Reading, Watched,
+    self, Alarm, AlarmStatus, GaugeId, GaugeRecord, ProcessGroup, ReactionOrder, Reading, Watched,
 };
 use crate::domain::time::{Span, Timestamp};
 
@@ -139,7 +143,22 @@ struct Loss {
 /// What the write of one round decided.
 struct Judged {
     orders: Vec<ReactionOrder>,
+    statuses: Vec<(Alarm, AlarmStatus)>,
     losses: Vec<Loss>,
+}
+
+/// What one round of the health check gave the daemon: the orders its alerts
+/// made, and whether each alarm of the rules still asks to be answered, so
+/// that the daemon, which keeps an order that could not be run at once, does
+/// not run one that is over
+/// ([`PendingAlerts::settle`](crate::domain::health::PendingAlerts::settle)).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct HealthRound {
+    /// What the alerts of this round ask to be done, in the order of the
+    /// resources.
+    pub(super) orders: Vec<ReactionOrder>,
+    /// The state of each alarm of the rules that were read in this round.
+    pub(super) statuses: Vec<(Alarm, AlarmStatus)>,
 }
 
 impl Taken {
@@ -193,6 +212,7 @@ fn judge_round(
         }
     }
     let mut orders = Vec::new();
+    let mut statuses = Vec::new();
     let mut losses = Vec::new();
     for Taken {
         watched,
@@ -215,13 +235,18 @@ fn judge_round(
             tx.append_watch_event(event)?;
         }
         orders.extend(checked.order);
+        statuses.extend(checked.statuses);
         losses.extend(lost.map(|why| Loss {
             gauge,
             why,
             turned: checked.turned_failing,
         }));
     }
-    Ok(Judged { orders, losses })
+    Ok(Judged {
+        orders,
+        statuses,
+        losses,
+    })
 }
 
 /// What `health_forget_unreported` does to one stored record.
@@ -315,9 +340,21 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H: Probe, L, K, T>
     ///
     /// [`HealthError`] when the store fails.
     pub async fn health_tick(&self) -> Result<Vec<ReactionOrder>, HealthError> {
+        Ok(self.health_check().await?.orders)
+    }
+
+    /// Runs one round as [`health_tick`](Self::health_tick) does, and also says
+    /// for each alarm of the rules whether it still asks to be answered
+    /// ([`GaugeRecord::assess`] says it; this only hands it on). The daemon
+    /// takes both.
+    ///
+    /// # Errors
+    ///
+    /// [`HealthError`] when the store fails.
+    pub(super) async fn health_check(&self) -> Result<HealthRound, HealthError> {
         let watches = self.settings.health().watches();
         if watches.is_empty() {
-            return Ok(Vec::new());
+            return Ok(HealthRound::default());
         }
         // The process table is listed once for all the groups, and only when
         // some group is watched.
@@ -361,6 +398,9 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H: Probe, L, K, T>
             .write(move |tx| judge_round(tx, taken, now))
             .await?;
         judged.losses.iter().for_each(say);
-        Ok(judged.orders)
+        Ok(HealthRound {
+            orders: judged.orders,
+            statuses: judged.statuses,
+        })
     }
 }

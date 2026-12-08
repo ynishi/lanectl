@@ -42,6 +42,12 @@
 //! - `schedule`: reactions that run every so often, when one is due and in
 //!   which order a round hands orders on ([`Schedule`], [`Schedule::due`],
 //!   [`Schedule::order`], [`RoundOrders::of`], [`ScheduleRounds`]).
+//! - `rank`: which order goes first, and how pressing a cleaning of it is
+//!   ([`OrderRank`], [`Tier`]).
+//! - `pending`: the orders of alerts that wait for the reaction loop, and which
+//!   of them are still worth answering ([`PendingAlerts`], [`AlarmStatus`]).
+//! - `preempt`: whether a waiting order cuts the running one short, and how an
+//!   order is stopped ([`Preemption::decide`], [`OrderCut`], [`OrderSeq`]).
 //! - `time_of_day`: a time of day with its offset from UTC, for a schedule that
 //!   runs once a day ([`TimeOfDay`], [`Cadence`]).
 //! - `quiet`: whether the machine is quiet, and if not why
@@ -92,6 +98,14 @@
 //!   an order asks is [`ReactionOrder::plan`]'s, when a schedule is due
 //!   [`Schedule::due`]'s, and in which order a round hands orders on
 //!   [`RoundOrders::of`]'s.
+//! - How pressing an order is, is [`OrderRank::of`]'s: the one place a level is
+//!   read for it. What goes first, what cuts another short
+//!   ([`Preemption::decide`]) and what a cleaning is asked at
+//!   ([`OrderRank::urgency`]) go by the rank.
+//! - An order of an alert is not dropped because the reaction loop was busy: it
+//!   waits in [`PendingAlerts`] until it is taken or its alarm is found cleared.
+//!   Only an order of a schedule is dropped when the loop is busy
+//!   ([`SkipReason::Busy`]).
 
 mod amount;
 mod bytes;
@@ -100,9 +114,12 @@ mod kind;
 mod ladder;
 mod order;
 mod owner;
+mod pending;
+mod preempt;
 mod probe_state;
 mod process_group;
 mod quiet;
+mod rank;
 mod reading;
 mod record;
 mod rule;
@@ -128,9 +145,12 @@ pub use order::{
 };
 pub(crate) use order::{DoPlace, NotHere, ProjectWithoutWorktrees, alert_here};
 pub use owner::{InvalidOwnerFields, OwnerFields, ReactionOwner};
+pub use pending::{AlarmStatus, PendingAlerts};
+pub use preempt::{OrderCut, OrderSeq, Preempt, Preemption};
 pub use probe_state::ProbeState;
 pub use process_group::{InvalidSelection, ProcessGroup, Selection, SelectionMark};
 pub use quiet::{BusyWhy, Quietness};
+pub use rank::{OrderRank, Tier};
 pub use reading::{Probe, Reading, ReadingNote, VolumeName};
 pub use record::{Checked, GaugeRecord};
 pub use rule::{
@@ -139,8 +159,8 @@ pub use rule::{
 };
 pub(crate) use schedule::RefusedStep;
 pub use schedule::{
-    Cadence, Due, InvalidSchedule, InvalidScheduleName, Offer, RoundOrders, Schedule, ScheduleName,
-    ScheduleRecord, ScheduleRounds, ScheduledOrder, ScheduledReaction,
+    Cadence, Due, Handed, InvalidSchedule, InvalidScheduleName, Offer, RoundOrders, Schedule,
+    ScheduleName, ScheduleRecord, ScheduleRounds, ScheduledOrder, ScheduledReaction,
 };
 pub use state::{Assessed, GaugeState};
 pub use subject::{InvalidSubject, Subject};

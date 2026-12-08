@@ -573,8 +573,10 @@
 //! directory it was started in, one command after the other. They run in a loop
 //! of their own, so a slow command delays neither the guard nor the next check;
 //! one alert's commands run at a time, and an alert that comes while another's
-//! commands still run is recorded as skipped and not run later, so no command
-//! answers a shortage that is over. When the daemon is stopped, a command that
+//! commands still run waits and is run when they are over, unless it has
+//! cleared meanwhile, so no command answers a shortage that is over; a
+//! critical alert does not wait for a schedule's or a warning's commands but
+//! stops them (see the schedules below). When the daemon is stopped, a command that
 //! is running is sent SIGTERM and killed after `timing.signal_grace`, and the
 //! commands of the same alert that have not started are not run. The disk's
 //! `on_alert` can also list `{ do = "clean" }`, which cleans the workspaces on
@@ -621,7 +623,16 @@
 //! In a round with an alert, the alert's order goes first and a schedule waits for the next round, and schedules that are due
 //! together run one a round, the one due longest first; a schedule that cannot be
 //! handed on because a reaction runs is recorded once as skipped (`busy`) and
-//! stays due. The settings are described in [`infra::config_toml`].
+//! stays due. An alert's order that finds the loop busy is not dropped: it
+//! waits (a newer order of the same alert replaces it, and one whose alert has
+//! cleared is not run) and goes when the loop is free, a critical one before a
+//! warning one. An order of a critical alert does not wait for a running
+//! schedule or warning order: it stops that order as a stop of the daemon
+//! stops a command, records `reaction_preempted` (with the critical alert) and,
+//! when steps were left, one `reaction_skipped` with the reason `preempted`,
+//! and runs in the next round. An alert's order that was stopped comes back
+//! and runs after the critical one; a schedule's waits for its next period.
+//! The settings are described in [`infra::config_toml`].
 //!
 //! In a fourth loop, the daemon runs the commands of the push rules
 //! (`[[notify.push]]`, none by default; with none written the loop reads and
@@ -1730,13 +1741,15 @@
 //! - A command of `on_alert` has no time limit unless its entry has a
 //!   `timeout` (a schedule's reactions always have one): without it only the
 //!   stop of the daemon ends one that does not end. A command that hangs holds
-//!   the loop that runs the reactions, so every alert that comes meanwhile is
-//!   recorded as skipped (`busy`) and its reactions are not run, whatever their
-//!   terms; `when = "quiet"` and `min_interval` do not change that. With a
+//!   the loop that runs the reactions, so every alert that comes meanwhile
+//!   waits for it, whatever its terms (`when = "quiet"` and `min_interval` are
+//!   asked when the order runs, not before); only an order of a critical alert
+//!   stops it, and only when it is a schedule's or a warning's. With a
 //!   `timeout` it holds the loop for at most that long and `timing.signal_grace`.
-//!   A schedule that runs also holds it: an alert that comes then is skipped as
-//!   `busy` and comes again at the next `health.repeat_after`, so a schedule's
-//!   `timeout` should be shorter than an alert may be late.
+//!   A schedule that runs also holds it, and a critical alert's order stops
+//!   it, so a schedule's `timeout` does not decide how late a critical alert
+//!   is. A waiting order is kept in memory only: a stop of the daemon records
+//!   each as skipped (`shutting_down`).
 //! - A time limit does not end a cleaning that is in the middle of a removal:
 //!   the limit cancels the cleaning, which stops between two directories and in
 //!   the budget of a tool, but a removal that has started runs until it

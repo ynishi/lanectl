@@ -33,8 +33,10 @@
 //!   measure, remove ──> Removed { recipe, place, dir, bytes }, ToolRun, Kept ──> the record
 //!
 //!   after the workspaces, for each sweep the user named (what belongs to no workspace):
-//!   Sweep::decide(&SweepFacts) ─ Ask ─> the volume, the place (a sweep that removes), Queue::hold_all,
-//!                                       builds_anywhere ─> Run | Skip(why)
+//!   Sweep::decide(&SweepFacts) ─ Ask ─> the volume, the place (a sweep that removes), the hold of every known
+//!                                       workspace (Queue::hold_all) or, for a critical cleaning, of the idle
+//!                                       ones (Queue::hold_idle), builds_anywhere (not for a critical cleaning)
+//!                                       ─> Run | Skip(why)
 //!        Run(Program): the program, inside a WorkBudget of its own  ──> SweepRun { result }, the holds released
 //!        Run(Remove):  RemovalPlan::confirm(&AllHoldReceipt) ──> SweepRemoval ─ next / record ─> the adapter
 //!                      ──> RemovalEnd, inside the same WorkBudget, the holds released
@@ -66,6 +68,8 @@
 //!   stop ([`WorkBudget::standing`], [`Standing::of_run`]).
 //! - `mode`: how far a cleaning goes and over which workspaces
 //!   ([`CleanMode::effective`], [`CleanScope`]).
+//! - `urgency`: how pressing a cleaning is and which workspaces its sweeps hold
+//!   ([`Urgency`], [`HoldScope`]).
 //! - `group`: the workspaces held together ([`WorkspaceGroup`]).
 //! - `outcome`: what a cleaning leaves in the record ([`Removed`], [`Kept`]).
 //!
@@ -93,8 +97,10 @@
 //!   That the tool stays inside what it was given is its own promise, which
 //!   lanectl does not check. A sweep is given nothing: what it removes belongs to
 //!   no workspace, and lanectl guarantees only when it runs (when no build runs
-//!   anywhere and every known workspace is held, see [`Sweep::decide`]) and that
-//!   it is started with the arguments written.
+//!   anywhere and every known workspace is held, see [`Sweep::decide`]; for the
+//!   reaction to a critical shortage of disk, when the workspaces nothing uses
+//!   are held, builds or not) and that it is started with the arguments
+//!   written.
 //! - The work of a workspace after its hold is taken ends when its
 //!   [`WorkBudget`] is over or the caller cancels ([`WorkBudget::standing`]). A
 //!   directory whose removal has started is awaited, and the hold is not
@@ -124,6 +130,7 @@ mod sweep;
 mod sweep_removal;
 mod target;
 mod tool_run;
+mod urgency;
 
 pub use activity::{Activity, ClockRead, LastUse, OutputClock, OutputSeen, UnknownOutputClock};
 pub use boundary::{Boundaries, BoundaryAnswer, Passage};
@@ -158,3 +165,4 @@ pub use sweep_removal::{
 };
 pub use target::{CleanTarget, Discovery, KnownSet, KnownWorkspace, ScanDir, WorkspaceUse};
 pub use tool_run::{ToolEnd, ToolResult, ToolRun};
+pub use urgency::{HoldScope, Urgency};

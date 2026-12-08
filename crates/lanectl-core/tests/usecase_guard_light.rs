@@ -267,6 +267,7 @@ fn everywhere() -> CleanRequest {
         scope: CleanScope::All,
         dry_run: false,
         cancel: CleanCancel::never(),
+        urgency: lanectl_core::domain::cleanup::Urgency::Routine,
     }
 }
 

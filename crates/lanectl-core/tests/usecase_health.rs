@@ -1080,13 +1080,14 @@ async fn an_alert_that_is_repeated_runs_the_command_again() {
 }
 
 #[tokio::test]
-async fn an_order_made_while_a_command_still_runs_is_skipped_as_busy_and_not_run_later() {
+async fn an_order_made_while_a_command_still_runs_waits_and_is_run_when_the_loop_is_free() {
     let h = watching(|health| {
         health.repeat_after = Some(secs(20));
         health.disk = Some(disk(0, vec![command("slow", &[])]));
     });
     h.probe.set_disk_free(GIB);
     h.runner.script_child(ChildScript::exits(900, secs(30), 0));
+    h.runner.script_child(ChildScript::exits(901, secs(0), 0));
     let driver = async {
         until("the command to start", || h.runner.spawned().len() == 1).await;
         h.clock.advance(TICK);
@@ -1095,17 +1096,27 @@ async fn an_order_made_while_a_command_still_runs_is_skipped_as_busy_and_not_run
         until_sleeps(&h, 3).await;
         assert_eq!(
             skipped(&h, SkipReason::Busy),
-            1,
-            "the repeat at 20 s found it busy"
+            0,
+            "the repeat at 20 s waits for the loop, it is not dropped"
         );
         assert_eq!(ran(&h), 0, "still running");
         h.clock.advance(TICK);
         until_sleeps(&h, 4).await;
-        until("the command to end", || ran(&h) == 1).await;
-        // The order that was skipped is not kept: nothing runs at 30 s.
-        for _ in 0..100 {
-            tokio::task::yield_now().await;
+        until("the command to end", || ran(&h) >= 1).await;
+        // The order that waited is sent in the round after the loop was
+        // freed, or in the one that freed it.
+        let mut n = 5;
+        while ran(&h) < 2 && n <= 7 {
+            for _ in 0..200 {
+                tokio::task::yield_now().await;
+            }
+            if ran(&h) < 2 {
+                h.clock.advance(TICK);
+                until_sleeps(&h, n).await;
+                n += 1;
+            }
         }
+        until("the waiting order", || ran(&h) == 2).await;
         h.signals.push(Signal::Terminate);
     };
 
@@ -1114,34 +1125,14 @@ async fn an_order_made_while_a_command_still_runs_is_skipped_as_busy_and_not_run
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
     assert_eq!(
         h.runner.spawned().len(),
-        1,
-        "the skipped order was not run later"
+        2,
+        "the order that waited was run when the loop was free"
     );
-    let kinds: Vec<&str> = h
-        .store
-        .watch_events()
-        .iter()
-        .map(|event| match event {
-            WatchEvent::DaemonStarted { .. } => "started",
-            WatchEvent::GaugeAlert { repeat: false, .. } => "alert",
-            WatchEvent::GaugeAlert { repeat: true, .. } => "repeat",
-            WatchEvent::ReactionSkipped {
-                reason: SkipReason::Busy,
-                ..
-            } => "busy",
-            WatchEvent::ReactionRan { .. } => "ran",
-            WatchEvent::DaemonStopped { .. } => "stopped",
-            other => panic!("unexpected {other:?}"),
-        })
-        .collect();
-    assert_eq!(
-        kinds,
-        ["started", "alert", "repeat", "busy", "ran", "stopped"]
-    );
+    assert_eq!(skipped(&h, SkipReason::Busy), 0);
 }
 
 #[tokio::test]
-async fn of_two_orders_made_in_one_round_the_second_is_skipped_as_busy() {
+async fn of_two_orders_made_in_one_round_the_second_waits_and_runs_in_the_next() {
     let h = watching(|health| {
         health.disk = Some(disk(0, vec![command("disk", &[])]));
         health.memory = Some(memory(0, vec![command("memory", &[])]));
@@ -1149,25 +1140,29 @@ async fn of_two_orders_made_in_one_round_the_second_is_skipped_as_busy() {
     h.probe.set_disk_free(GIB);
     h.probe.set_memory_available(GIB);
     h.runner.script_child(ChildScript::exits(900, secs(0), 0));
+    h.runner.script_child(ChildScript::exits(901, secs(0), 0));
     let driver = async {
-        until("the command", || ran(&h) == 1).await;
+        until("the first command", || ran(&h) == 1).await;
+        h.clock.advance(TICK);
+        until("the second command", || ran(&h) == 2).await;
         h.signals.push(Signal::Terminate);
     };
 
     let (end, ()) = tokio::join!(h.daemon(), driver);
 
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
-    assert_eq!(h.runner.spawned().len(), 1);
-    assert_eq!(h.runner.spawned()[0].command.program(), "disk");
-    assert!(
-        h.store
-            .watch_events()
-            .contains(&WatchEvent::ReactionSkipped {
-                at: START,
-                owner: owner_of(GaugeKind::MemoryAvailable),
-                reason: SkipReason::Busy,
-            })
+    let programs: Vec<String> = h
+        .runner
+        .spawned()
+        .iter()
+        .map(|s| s.command.program().to_owned())
+        .collect();
+    assert_eq!(
+        programs,
+        ["memory", "disk"],
+        "of the two alerts of one tier the memory goes first, the disk waits"
     );
+    assert_eq!(skipped(&h, SkipReason::Busy), 0, "no order is dropped");
 }
 
 #[tokio::test]

@@ -95,6 +95,7 @@ fn request(cancel: CleanCancel) -> CleanRequest {
         scope: CleanScope::All,
         dry_run: false,
         cancel,
+        urgency: lanectl_core::domain::cleanup::Urgency::Routine,
     }
 }
 

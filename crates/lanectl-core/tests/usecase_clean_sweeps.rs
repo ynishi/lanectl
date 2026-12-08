@@ -102,6 +102,7 @@ fn request(cancel: CleanCancel) -> CleanRequest {
         scope: CleanScope::All,
         dry_run: false,
         cancel,
+        urgency: lanectl_core::domain::cleanup::Urgency::Routine,
     }
 }
 
@@ -554,6 +555,7 @@ async fn a_dry_run_says_it_would_run_with_the_decisions_of_a_real_run_and_starts
                 scope: CleanScope::All,
                 dry_run,
                 cancel: CleanCancel::never(),
+                urgency: lanectl_core::domain::cleanup::Urgency::Routine,
             })
             .await
             .unwrap();
@@ -688,6 +690,71 @@ async fn a_build_stops_it_wherever_it_works_also_outside_every_known_workspace()
     assert!(h.cleaner.tools_started().is_empty());
     assert!(h.store.cleanings().is_empty(), "the holds were released");
     assert!(recorded_skip(&h, SweepSkip::BuildsRunning(1)));
+}
+
+/// The cleaning that a critical alert of the disk asks for.
+fn critical_request() -> CleanRequest {
+    CleanRequest {
+        urgency: lanectl_core::domain::cleanup::Urgency::Critical,
+        ..request(CleanCancel::never())
+    }
+}
+
+#[tokio::test]
+async fn a_critical_cleaning_runs_the_sweep_while_a_build_runs() {
+    let h = harness();
+    rested(&h, &[A, B]).await;
+    h.processes
+        .set_listing(vec![mine(10, None, "cargo", &["build"])]);
+    h.processes.set_location(
+        common::listing::identity(10),
+        lanectl_core::domain::guard::Location::Outside,
+    );
+    h.cleaner.script_tool(exits(901, 0));
+
+    let report = h.app.clean(critical_request()).await.unwrap();
+
+    assert_eq!(
+        result_of(&report),
+        ran(ToolEnd::Exited(0)),
+        "the build is not asked about"
+    );
+    assert_eq!(h.cleaner.tools_started().len(), 1);
+    assert!(h.store.cleanings().is_empty(), "the holds were released");
+}
+
+#[tokio::test]
+async fn a_critical_cleaning_holds_the_idle_workspaces_and_goes_on_around_the_one_in_use() {
+    let h = harness();
+    rested(&h, &[A, B]).await;
+    lease_in(&h, "holder", A).await;
+    h.cleaner
+        .script_tool(ChildScript::exits(901, secs(5), 0).dies_on_signal(killed()));
+
+    let (report, ()) = tokio::join!(h.app.clean(critical_request()), async {
+        until("the program", || h.cleaner.tools_started().len() == 1).await;
+        let holds = h.store.cleanings();
+        assert_eq!(holds.len(), 1, "one hold");
+        assert_eq!(members(&holds[0]), [B], "the workspace in use is not held");
+        h.clock.advance(secs(5));
+    });
+    let report = report.unwrap();
+
+    assert_eq!(result_of(&report), ran(ToolEnd::Exited(0)));
+    assert!(h.store.cleanings().is_empty(), "every hold was released");
+}
+
+#[tokio::test]
+async fn a_routine_cleaning_is_still_stopped_by_the_lease_the_critical_one_goes_around() {
+    let h = harness();
+    rested(&h, &[A, B]).await;
+    lease_in(&h, "holder", A).await;
+    h.cleaner.script_tool(exits(901, 0));
+
+    let report = clean_all(&h).await;
+
+    assert_eq!(result_of(&report), skipped(SweepSkip::InUse(InUse::Leased)));
+    assert!(h.cleaner.tools_started().is_empty());
 }
 
 #[tokio::test]
@@ -922,6 +989,7 @@ async fn under_a_disk_alert_it_runs_only_when_the_directory_it_frees_is_on_that_
                 scope: volume_scope(),
                 dry_run: false,
                 cancel: CleanCancel::never(),
+                urgency: lanectl_core::domain::cleanup::Urgency::Routine,
             })
             .await
             .unwrap();
@@ -967,6 +1035,7 @@ async fn what_the_mode_or_a_root_rules_out_is_decided_before_the_volume_is_asked
             scope: volume_scope(),
             dry_run: false,
             cancel: CleanCancel::never(),
+            urgency: lanectl_core::domain::cleanup::Urgency::Routine,
         })
         .await
         .unwrap();
@@ -984,6 +1053,7 @@ async fn what_the_mode_or_a_root_rules_out_is_decided_before_the_volume_is_asked
             scope: volume_scope(),
             dry_run: false,
             cancel: CleanCancel::never(),
+            urgency: lanectl_core::domain::cleanup::Urgency::Routine,
         })
         .await
         .unwrap();

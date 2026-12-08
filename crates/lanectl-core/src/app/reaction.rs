@@ -4,11 +4,16 @@
 //!
 //! ```text
 //!   mpsc (capacity 1) ──recv──> order           ReactionOrder::plan() says what is asked
-//!        running := true                       before any await, so the slow loop sees it
+//!        running := Some(RunningOrder { seq, owner, stop handle })
+//!                                               before any await, so the slow loop sees it
+//!        an OrderStop is made for the order: the daemon's stop flag and a preemption, as the
+//!        strongest OrderCut that has come (the step's time limit is not part of it)
 //!        whole? (a schedule: once, under the schedule's `when`, for all its reactions)
 //!            ask like a step below, of the record of the schedule; Skip ──> leave the whole order
 //!        for each reaction of the order, in turn:
-//!            stop flag set? ──> record ReactionSkipped(ShuttingDown), leave the rest
+//!            OrderStop cut? Shutdown ──> record ReactionSkipped(ShuttingDown), leave the rest
+//!                           Preempted ──> record ReactionPreempted { by }, and ReactionSkipped(Preempted)
+//!                                         once for the steps left, leave the rest, give the order back
 //!            asks? (an alert's reaction with terms; none ──> no fact is read, go on)
 //!                read   the queue (Reclaim::preview, nothing written) and the record the question names
 //!                       builds_now(no recipe, no holder) ──> Quietness::of ──> Conditioned::admit
@@ -18,19 +23,22 @@
 //!            Command: Runner::spawn (env = the daemon's + [health.env])
 //!                                     ──┬─ Err ──> ReactionRan { NotStarted }
 //!                                     └─ child: wait ──> ReactionRan { Completed(exit) }
-//!                                       stop flag set, or the deadline comes, while it runs
+//!                                       a cut, or the deadline comes, while it runs
 //!                                          ──> pass_on(Terminate), then kill after timing.signal_grace
 //!                                          (the deadline: ReactionTimedOut first)
 //!            Census:  App::census (a walk that only reads; what it found is written in one transaction at
-//!                     its end); a time limit lets it finish, a stop gives it timing.signal_grace
-//!            Clean:   App::clean over the scope of the order, with a CleanCancel
+//!                     its end); a time limit or a preemption lets it finish, a shutdown gives it
+//!                     timing.signal_grace
+//!            Clean:   App::clean over the scope of the order, at the urgency of its rank, with a CleanCancel
 //!                     select! { clean ends ──> go on
 //!                               deadline comes ──> raise the cancel, ReactionTimedOut once the clean
 //!                                  has returned, and wait for it as before
-//!                               stop flag set ──> raise the cancel (the cleaning closes: between two
-//!                                  directories, or its tool is asked to end), then timing.signal_grace passed
+//!                               preempted ──> raise the cancel (the cleaning closes: between two
+//!                                  directories, or its tool is asked to end) and wait for it, as for the deadline
+//!                               shutdown ──> raise the cancel, then timing.signal_grace passed
 //!                                  ──> drop the clean, record ReactionAbandoned, leave the rest }
-//!        running := false
+//!        a preempted alert's order ──> the channel back to the slow loop (PendingAlerts::return_preempted)
+//!        running := None
 //!   the channel is closed and empty ──> the loop ends: Finished, or Abandoned if a clean was given up
 //! ```
 //!
@@ -39,20 +47,50 @@
 //! - Nothing in the slow loop or the guard loop awaits a command: the reaction
 //!   loop is a future of its own, so a command that runs for minutes delays no
 //!   round of the guard and no check.
-//! - The "running" flag is set the moment an order is taken, with no await
+//! - The running order is set the moment an order is taken, with no await
 //!   between taking it and setting it, and cleared only after the order is
-//!   over. An order that comes while it is set is skipped by the slow loop and
-//!   is never kept for later: a shortage that is over by then must not be
-//!   answered.
+//!   over (and after a preempted alert's order has been given back). The slow
+//!   loop sends the next order only when it is `None`. An order of an alert
+//!   that comes while one runs is not skipped: it waits in the slow loop
+//!   ([`PendingAlerts`](crate::domain::health::PendingAlerts)) until this loop
+//!   is free, or until its alarm is found cleared, so a shortage that is over by
+//!   then is not answered. Only a schedule's order is skipped for being busy.
+//! - The one input that stops an order is its [`OrderStop`]: the daemon's stop
+//!   flag as [`OrderCut::Shutdown`] and a cut by a critical alert's order as
+//!   [`OrderCut::Preempted`], the strongest that came. A step's time limit is
+//!   not in it: it is the step's own `deadline` and ends the step, and the order
+//!   goes on with the next. A preemption ends the order: what runs is told to
+//!   stop and is waited for to the end ([`OrderCut::waits`]), so every hold it
+//!   has is let go of; only a shutdown gives a cleaning up, after
+//!   `timing.signal_grace`.
+//! - A preempted order records [`ReactionPreempted`](WatchEvent::ReactionPreempted)
+//!   once, when it is found cut short, and the steps it did not start as one
+//!   [`ReactionSkipped`](WatchEvent::ReactionSkipped) with
+//!   [`SkipReason::Preempted`] (none when there is no step left). It is given
+//!   back to the slow loop, which keeps an alert's order and lets a
+//!   schedule's go (it waits for its next period). An order that is over when
+//!   a cut that was decided for it arrives is not cut: the handle checks the
+//!   number of the order, so the next order is never stopped by it.
+//! - A cut counts for the last step of an order only if that step was told to
+//!   stop by it (a command was sent SIGTERM by the cut, a cleaning was
+//!   cancelled by it: [`OrderStop::acted`]). A last step that ended on its own
+//!   before the cut was acted on leaves the order whole, so it is neither
+//!   recorded as cut nor given back, and an alert's order is not run twice. The
+//!   one place this is not exact: a cleaning that the cut cancelled and that
+//!   had already done all its work counts as cut, so an alert's order may be
+//!   given back and its cleaning run once more (`min_interval` of the entry
+//!   keeps that one from being a burst).
 //! - A command of the daemon, whether a reaction's or a push rule's (the `push`
 //!   module), is started by `run_command` and waited for by `await_reaction`,
-//!   which take the environment added to the command and the deadline as
-//!   arguments and answer a `CommandEnd`: not started, ended (with the `Cut`
-//!   that says whether the time limit, a stop or nothing cut the run short), or
-//!   end unknown. When the time limit and the stop pass SIGTERM on, and when the
-//!   grace period ends in a kill, is decided there and nowhere else. A reaction
-//!   records a `Cut::Deadline` as [`ReactionTimedOut`](WatchEvent::ReactionTimedOut)
-//!   and nothing for a `Cut::Stop`, as it always did.
+//!   which take the environment added to the command, the [`OrderStop`] and
+//!   the deadline as arguments and answer a `CommandEnd`: not started, ended
+//!   (with the `Cut` that says whether the time limit, a stop or nothing cut
+//!   the run short), or end unknown. When the time limit and the stop pass
+//!   SIGTERM on, and when the grace period ends in a kill, is decided there and
+//!   nowhere else. A reaction records a `Cut::Deadline` as
+//!   [`ReactionTimedOut`](WatchEvent::ReactionTimedOut) and nothing for a
+//!   `Cut::Stop` (a shutdown or a preemption: the order records which, at its
+//!   next step), as it always did.
 //! - The commands of an order run in turn, each after the one before has ended.
 //!   A command that fails or exits non-zero does not stop the ones after it:
 //!   each is recorded with how it ended ([`WatchEvent::ReactionRan`]).
@@ -140,6 +178,7 @@ use super::clean::CleanRequest;
 use super::clean_cancel::CleanCancel;
 use super::context::App;
 use super::daemon::DaemonEnd;
+use super::order_stop::{OrderStop, RunningOrder};
 use super::ports::{
     CleanTools, Cleaner, Clock, ContainerEngine, DiskLedgerProbe, OutputClockReader, Probe,
     ProcessTable, Runner, RunnerError, RunningChild, Store, StoreError, WorkspaceFinder,
@@ -149,8 +188,8 @@ use super::stop_child::Grace;
 use super::worktrees::WorktreeRequest;
 use crate::domain::cleanup::CleanScope;
 use crate::domain::health::{
-    Admission, Conditioned, Episode, Notice, Quietness, Reaction, ReactionKey, ReactionOrder,
-    ReactionOwner, ReactionWhat, SkipReason, When,
+    Admission, Conditioned, Episode, Notice, OrderCut, OrderRank, OrderSeq, Quietness, Reaction,
+    ReactionKey, ReactionOrder, ReactionOwner, ReactionWhat, SkipReason, When,
 };
 use crate::domain::ids::EnvName;
 use crate::domain::job::{ChildExit, CommandLine, RunOutcome, Signal, SpawnFailure};
@@ -166,6 +205,9 @@ struct Ended {
     outcome: Option<RunOutcome>,
     /// Whether the time limit came before it ended.
     timed_out: bool,
+    /// Whether it was told to stop by a cut of the order (a shutdown or a
+    /// preemption) before it ended.
+    stopped: bool,
 }
 
 /// What cut a child's run short: the first thing that made
@@ -176,8 +218,44 @@ pub(super) enum Cut {
     None,
     /// Its time limit came.
     Deadline,
-    /// The daemon was told to stop.
+    /// The order was stopped: the daemon was told to stop, or a critical alert
+    /// cut the order short.
     Stop,
+}
+
+/// How [`run_order`](App::run_order) ended an order.
+struct Ran {
+    /// `Abandoned` when a cleaning was given up.
+    end: DaemonEnd,
+    /// Whether a preemption cut the order short, so that an alert's order is
+    /// to be given back.
+    preempted: bool,
+}
+
+impl Ran {
+    /// The order was run to its end, or left for a reason that is recorded.
+    const fn finished() -> Self {
+        Self {
+            end: DaemonEnd::Finished,
+            preempted: false,
+        }
+    }
+
+    /// A cleaning was given up at the daemon's stop.
+    const fn abandoned() -> Self {
+        Self {
+            end: DaemonEnd::Abandoned,
+            preempted: false,
+        }
+    }
+
+    /// A preemption cut the order short.
+    const fn preempted() -> Self {
+        Self {
+            end: DaemonEnd::Finished,
+            preempted: true,
+        }
+    }
 }
 
 /// How a child ended, and what cut its run short.
@@ -207,14 +285,17 @@ impl From<CommandEnd> for Ended {
             CommandEnd::NotStarted(failure) => Self {
                 outcome: Some(RunOutcome::NotStarted(failure)),
                 timed_out: false,
+                stopped: false,
             },
             CommandEnd::Ended(awaited) => Self {
                 outcome: Some(RunOutcome::Completed(awaited.exit)),
                 timed_out: awaited.cut == Cut::Deadline,
+                stopped: awaited.cut == Cut::Stop,
             },
             CommandEnd::EndUnknown => Self {
                 outcome: None,
                 timed_out: false,
+                stopped: false,
             },
         }
     }
@@ -232,40 +313,51 @@ where
     T: Worktrees,
 {
     /// Takes the orders as they come and runs each to its end, until the
-    /// channel is closed and empty. `running` is true while an order is
-    /// taken or runs; `stopped` turns true when the daemon is told to stop.
-    /// It says whether a cleaning was given up on the way.
+    /// channel is closed and empty. `running` holds the order that is taken or
+    /// runs, with the handle that cuts it short, and is `None` between two
+    /// orders; `stopped` turns true when the daemon is told to stop. An alert's
+    /// order that a preemption cut short is sent back through `returned`
+    /// before `running` is cleared. It says whether a cleaning was given up on
+    /// the way.
     pub(super) async fn reaction_loop(
         &self,
         mut orders: mpsc::Receiver<ReactionOrder>,
-        running: watch::Sender<bool>,
-        mut stopped: watch::Receiver<bool>,
+        running: watch::Sender<Option<RunningOrder>>,
+        returned: mpsc::UnboundedSender<ReactionOrder>,
+        stopped: watch::Receiver<bool>,
         daemon_started_at: Timestamp,
     ) -> DaemonEnd {
         let mut end = DaemonEnd::Finished;
+        let mut seq = OrderSeq::first();
         while let Some(order) = orders.recv().await {
-            running.send_replace(true);
-            if self
-                .run_order(&order, daemon_started_at, &mut stopped)
-                .await
-                == DaemonEnd::Abandoned
-            {
+            let (mut stop, handle) = OrderStop::for_order(seq, stopped.clone());
+            running.send_replace(Some(RunningOrder {
+                seq,
+                owner: order.owner(),
+                stop: handle,
+            }));
+            let ran = self.run_order(&order, daemon_started_at, &mut stop).await;
+            if ran.end == DaemonEnd::Abandoned {
                 end = DaemonEnd::Abandoned;
             }
-            running.send_replace(false);
+            if ran.preempted && returned.send(order).is_err() {
+                tracing::debug!("a preempted order was not given back: the daemon is ending");
+            }
+            running.send_replace(None);
+            seq = seq.next();
         }
         end
     }
 
     /// Runs the reactions of one order in turn, recording how each ended.
     /// `Abandoned` when a cleaning was given up, and then the rest of the order
-    /// is not run.
+    /// is not run; `preempted` when a critical alert's order cut it short.
     async fn run_order(
         &self,
         order: &ReactionOrder,
         daemon_started_at: Timestamp,
-        stopped: &mut watch::Receiver<bool>,
-    ) -> DaemonEnd {
+        stop: &mut OrderStop,
+    ) -> Ran {
         let owner = order.owner();
         let plan = order.plan();
         let episode = Episode {
@@ -274,33 +366,30 @@ where
         };
         let location = WorkspaceLocation::new(PathBuf::from("."));
         if let Some(whole) = &plan.whole {
-            if *stopped.borrow() {
-                self.record_shutting_down(&owner).await;
-                return DaemonEnd::Finished;
+            if let Some(ran) = self.halted(&owner, stop, true).await {
+                return ran;
             }
             if !self.admitted(&owner, whole, &episode).await {
-                return DaemonEnd::Finished;
+                return Ran::finished();
             }
-            if *stopped.borrow() {
-                self.record_shutting_down(&owner).await;
-                return DaemonEnd::Finished;
+            if let Some(ran) = self.halted(&owner, stop, true).await {
+                return ran;
             }
         }
         for step in plan.steps {
-            if *stopped.borrow() {
-                self.record_shutting_down(&owner).await;
-                return DaemonEnd::Finished;
+            stop.begin_step();
+            if let Some(ran) = self.halted(&owner, stop, true).await {
+                return ran;
             }
             if let Some(asks) = &step.asks {
                 if !self.admitted(&owner, asks, &episode).await {
                     continue;
                 }
                 // The look at the facts can take time (a process table that
-                // cannot be told is looked at again): a stop that came
+                // cannot be told is looked at again): a cut that came
                 // meanwhile is not answered by starting the reaction.
-                if *stopped.borrow() {
-                    self.record_shutting_down(&owner).await;
-                    return DaemonEnd::Finished;
+                if let Some(ran) = self.halted(&owner, stop, true).await {
+                    return ran;
                 }
             }
             let deadline = step.limit.deadline(self.ports.clock.now());
@@ -309,9 +398,12 @@ where
                 Reaction::Command(line) => {
                     let env = self.settings.health().env();
                     let ended: Ended = self
-                        .run_command(line, &location, env, stopped, deadline)
+                        .run_command(line, &location, env, stop, deadline)
                         .await
                         .into();
+                    if ended.stopped {
+                        stop.note_acted();
+                    }
                     if ended.timed_out {
                         self.record_watch(WatchEvent::ReactionTimedOut {
                             at: self.ports.clock.now(),
@@ -331,32 +423,62 @@ where
                     }
                 }
                 Reaction::Clean(scope) => {
-                    if self.run_clean(&owner, what, scope, stopped, deadline).await
+                    if self.run_clean(&owner, what, scope, stop, deadline).await
                         == DaemonEnd::Abandoned
                     {
-                        return DaemonEnd::Abandoned;
+                        return Ran::abandoned();
                     }
                 }
                 Reaction::Worktrees(project) => {
                     let project = project.cloned();
                     if self
-                        .run_worktrees(&owner, what, project, stopped, deadline)
+                        .run_worktrees(&owner, what, project, stop, deadline)
                         .await
                         == DaemonEnd::Abandoned
                     {
-                        return DaemonEnd::Abandoned;
+                        return Ran::abandoned();
                     }
                 }
                 Reaction::Census => {
-                    if self.run_census(&owner, what, stopped, deadline).await
-                        == DaemonEnd::Abandoned
-                    {
-                        return DaemonEnd::Abandoned;
+                    if self.run_census(&owner, what, stop, deadline).await == DaemonEnd::Abandoned {
+                        return Ran::abandoned();
                     }
                 }
             }
         }
-        DaemonEnd::Finished
+        // A cut that stopped the last step: that step was told to stop (a
+        // command sent SIGTERM, a cleaning cancelled), so the order is not
+        // whole, and an alert's is given back. A cut that came when the last
+        // step had ended on its own is not that: the order is whole and is not
+        // run a second time. A shutdown at this point leaves nothing to say,
+        // as it never did.
+        if stop.current() == Some(OrderCut::Preempted) && stop.acted() {
+            self.record_preempted(&owner, stop, false).await;
+            return Ran::preempted();
+        }
+        Ran::finished()
+    }
+
+    /// Whether the order is to end before its next question or step, because
+    /// it was cut: it records why, once, and says how the order ended.
+    /// `steps_left` says whether a step was still to come (it is not, after the
+    /// last one).
+    async fn halted(
+        &self,
+        owner: &ReactionOwner,
+        stop: &OrderStop,
+        steps_left: bool,
+    ) -> Option<Ran> {
+        match stop.current()? {
+            OrderCut::Shutdown => {
+                self.record_shutting_down(owner).await;
+                Some(Ran::finished())
+            }
+            OrderCut::Preempted => {
+                self.record_preempted(owner, stop, steps_left).await;
+                Some(Ran::preempted())
+            }
+        }
     }
 
     /// Records that an order was left because the daemon is stopping.
@@ -367,6 +489,28 @@ where
             reason: SkipReason::ShuttingDown,
         })
         .await;
+    }
+
+    /// Records that an order was cut short by a critical alert, and, when
+    /// steps were left, that they were left out ([`SkipReason::Preempted`],
+    /// once for all of them).
+    async fn record_preempted(&self, owner: &ReactionOwner, stop: &OrderStop, steps_left: bool) {
+        if let Some(by) = stop.preempted_by() {
+            self.record_watch(WatchEvent::ReactionPreempted {
+                at: self.ports.clock.now(),
+                owner: owner.clone(),
+                by,
+            })
+            .await;
+        }
+        if steps_left {
+            self.record_watch(WatchEvent::ReactionSkipped {
+                at: self.ports.clock.now(),
+                owner: owner.clone(),
+                reason: SkipReason::Preempted,
+            })
+            .await;
+        }
     }
 
     /// Whether a reaction that asks runs now. Reads what
@@ -462,23 +606,32 @@ where
 
     /// Runs a cleaning of `scope` and waits for it, unless the daemon is
     /// stopped and `timing.signal_grace` passes first: then the cleaning is
-    /// given up. A cleaning whose `deadline` comes is cancelled and then
-    /// waited for like any other: it is not given up, because a hold that
-    /// nobody ends must not be left behind in a daemon that goes on running.
+    /// given up. A cleaning whose `deadline` comes, or that a preemption cuts
+    /// short, is cancelled and then waited for like any other: it is not
+    /// given up, because a hold that nobody ends must not be left behind in a
+    /// daemon that goes on running.
+    ///
+    /// The cleaning is asked at the urgency of the rank of the order: the
+    /// order of a critical alert cleans what a build is using around ([`Urgency::Critical`]),
+    /// every other does not. [`OrderRank::urgency`] says it.
+    ///
+    /// [`Urgency::Critical`]: crate::domain::cleanup::Urgency::Critical
     async fn run_clean(
         &self,
         owner: &ReactionOwner,
         what: ReactionWhat,
         scope: CleanScope,
-        stopped: &mut watch::Receiver<bool>,
+        stop: &mut OrderStop,
         deadline: Deadline,
     ) -> DaemonEnd {
+        let urgency = OrderRank::of(owner).urgency();
         let finished = self
-            .run_until_done(owner, what, stopped, deadline, |cancel| {
+            .run_until_done(owner, what, stop, deadline, |cancel| {
                 self.clean(CleanRequest {
                     scope,
                     dry_run: false,
                     cancel,
+                    urgency,
                 })
             })
             .await;
@@ -509,11 +662,11 @@ where
         owner: &ReactionOwner,
         what: ReactionWhat,
         project: Option<ProjectName>,
-        stopped: &mut watch::Receiver<bool>,
+        stop: &mut OrderStop,
         deadline: Deadline,
     ) -> DaemonEnd {
         let finished = self
-            .run_until_done(owner, what, stopped, deadline, |cancel| {
+            .run_until_done(owner, what, stop, deadline, |cancel| {
                 self.remove_worktrees(WorktreeRequest {
                     project,
                     dry_run: false,
@@ -552,11 +705,11 @@ where
         &self,
         owner: &ReactionOwner,
         what: ReactionWhat,
-        stopped: &mut watch::Receiver<bool>,
+        stop: &mut OrderStop,
         deadline: Deadline,
     ) -> DaemonEnd {
         let finished = self
-            .run_until_done(owner, what, stopped, deadline, |_cancel| self.census())
+            .run_until_done(owner, what, stop, deadline, |_cancel| self.census())
             .await;
         match finished {
             Some(Ok(report)) => {
@@ -590,15 +743,17 @@ where
 {
     /// Runs the work `start` begins, given the cancel it must watch, and waits
     /// for it: a `deadline` that comes raises the cancel and the wait goes on
-    /// (`ReactionTimedOut` is recorded once it has ended), and a stop of the
-    /// daemon raises it too and gives the work `timing.signal_grace` to close
-    /// before it is given up (`ReactionAbandoned` is recorded). `None` when
-    /// the work was given up.
+    /// (`ReactionTimedOut` is recorded once it has ended), and so does a
+    /// preemption ([`OrderCut::Preempted`]: the work is waited for to its end,
+    /// so what it holds is let go of). A shutdown of the daemon raises the
+    /// cancel too, and gives the work `timing.signal_grace` to close before it
+    /// is given up (`ReactionAbandoned` is recorded). `None` when the work was
+    /// given up.
     async fn run_until_done<Out, F>(
         &self,
         owner: &ReactionOwner,
         what: ReactionWhat,
-        stopped: &mut watch::Receiver<bool>,
+        stop: &mut OrderStop,
         deadline: Deadline,
         start: impl FnOnce(CleanCancel) -> F,
     ) -> Option<Out>
@@ -607,19 +762,16 @@ where
     {
         let grace = self.settings.timing().signal_grace();
         let timed_out = Cell::new(false);
+        let cancelled_by_cut = Cell::new(false);
         let finished = {
             let (switch, cancel) = CleanCancel::new();
             let clean = start(cancel);
             tokio::pin!(clean);
             let given_up = async {
+                // The strongest cut acted on so far: only a stronger one is
+                // news.
+                let mut seen: Option<OrderCut> = None;
                 loop {
-                    let stop = async {
-                        while !*stopped.borrow() {
-                            if stopped.changed().await.is_err() {
-                                std::future::pending::<()>().await;
-                            }
-                        }
-                    };
                     let limit = if timed_out.get() {
                         None
                     } else {
@@ -627,7 +779,21 @@ where
                     };
                     tokio::select! {
                         biased;
-                        () = stop => break,
+                        cut = stop.beyond(seen) => {
+                            seen = Some(cut);
+                            cancelled_by_cut.set(true);
+                            // A cut cancels the cleaning, which then closes by
+                            // itself: it stops between two directories, or
+                            // asks a tool to end, releases its hold and
+                            // returns. A cut that waits for it is all there is
+                            // to do; one that does not gives it the grace
+                            // period, and only a cleaning that is still
+                            // running when that is over is given up.
+                            switch.raise();
+                            if !cut.waits() {
+                                break;
+                            }
+                        }
                         () = self.sleep_until_due(limit), if !timed_out.get() => {
                             // The limit cancels the cleaning, as a stop does,
                             // and the wait goes on.
@@ -636,11 +802,6 @@ where
                         }
                     }
                 }
-                // The stop cancels the cleaning, which then closes by itself:
-                // it stops between two directories, or asks a tool to end,
-                // releases its hold and returns. Only a cleaning that is still
-                // running when the grace period is over is given up.
-                switch.raise();
                 self.ports.clock.sleep(grace).await;
             };
             tokio::select! {
@@ -649,6 +810,9 @@ where
                 () = given_up => None,
             }
         };
+        if cancelled_by_cut.get() {
+            stop.note_acted();
+        }
         if timed_out.get() {
             self.record_watch(WatchEvent::ReactionTimedOut {
                 at: self.ports.clock.now(),
@@ -676,7 +840,7 @@ where
         line: &CommandLine,
         location: &WorkspaceLocation,
         env: &BTreeMap<EnvName, String>,
-        stopped: &mut watch::Receiver<bool>,
+        stop: &mut OrderStop,
         deadline: Deadline,
     ) -> CommandEnd {
         let child = match self.ports.runner.spawn(line, location, env).await {
@@ -690,7 +854,7 @@ where
                 return CommandEnd::NotStarted(error.spawn_failure());
             }
         };
-        match self.await_reaction(&child, stopped, deadline).await {
+        match self.await_reaction(&child, stop, deadline).await {
             Ok(awaited) => CommandEnd::Ended(awaited),
             Err(error) => {
                 tracing::warn!(
@@ -704,21 +868,23 @@ where
         }
     }
 
-    /// Waits for the child to end. A stop, or the end of `deadline`, passes
-    /// SIGTERM on at once, and the grace period that follows ends in a kill:
-    /// whichever comes first starts it, and the [`Cut`] says which that was.
+    /// Waits for the child to end. A cut of the order (a shutdown or a
+    /// preemption: a child is never waited for past either, so they are one
+    /// here), or the end of `deadline`, passes SIGTERM on at once, and the
+    /// grace period that follows ends in a kill: whichever comes first starts
+    /// it, and the [`Cut`] says which that was.
     async fn await_reaction(
         &self,
         child: &R::Child,
-        stopped: &mut watch::Receiver<bool>,
+        stop: &mut OrderStop,
         deadline: Deadline,
     ) -> Result<Awaited, RunnerError> {
         let mut grace = Grace::Idle;
         let mut cut = Cut::None;
         loop {
-            // A stop that came before the child started is seen here; one that
+            // A cut that came before the child started is seen here; one that
             // comes while it runs is seen by the select below.
-            if matches!(grace, Grace::Idle) && *stopped.borrow() {
+            if matches!(grace, Grace::Idle) && stop.current().is_some() {
                 cut = Cut::Stop;
                 grace = self.pass_on(grace, child, Signal::Terminate);
             }
@@ -733,7 +899,7 @@ where
             tokio::select! {
                 biased;
                 exit = child.wait() => return exit.map(|exit| Awaited { exit, cut }),
-                _ = stopped.changed(), if may_stop => {
+                _ = stop.beyond(None), if may_stop => {
                     cut = Cut::Stop;
                     grace = self.pass_on(grace, child, Signal::Terminate);
                 }
@@ -772,6 +938,15 @@ mod tests {
         assert!(timed_out(Cut::Deadline));
         assert!(!timed_out(Cut::Stop));
         assert!(!timed_out(Cut::None));
+    }
+
+    #[test]
+    fn a_reaction_is_stopped_by_a_cut_only_when_a_stop_was_what_cut_the_run() {
+        let stopped = |cut| Ended::from(ended(cut)).stopped;
+        assert!(stopped(Cut::Stop));
+        assert!(!stopped(Cut::Deadline));
+        assert!(!stopped(Cut::None));
+        assert!(!Ended::from(CommandEnd::EndUnknown).stopped);
     }
 
     #[test]

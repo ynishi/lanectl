@@ -11,11 +11,12 @@
 //!        │ ScheduleRounds::candidate(schedule, due, now) ──> Offer::Candidate { since } | Offer::Hold
 //!        │ Schedule::order(since)                         ──> ScheduledOrder   (a ReactionOrder::Scheduled)
 //!        ▼
-//!   RoundOrders::of(alerts, candidates) ──> to_send: the alerts, or else the one schedule due
-//!                                                    longest; held: the schedules left out
-//!        │ the round hands to_send on, in this order
-//!        ├─ taken      ScheduleRounds::sent(name, since, now)       the offer is counted from now
-//!        └─ not taken  ScheduleRounds::busy(name, since) ──> Notice  said once for the same due
+//!   RoundOrders::of(&pending, candidates) ──> next: the waiting alert of the highest rank, or else the
+//!                                                   one schedule due longest;  held: the schedules left out
+//!        │ the round hands `next` on
+//!        ├─ an alert     it waits for the reaction loop and is never dropped (PendingAlerts)
+//!        └─ a schedule   taken      ScheduleRounds::sent(name, since, now)       the offer is counted from now
+//!                        not taken  ScheduleRounds::busy(name, since) ──> Notice  said once for the same due
 //! ```
 //!
 //! # Invariants
@@ -42,12 +43,18 @@
 //!   put one together. (The orders of an alert are still made by
 //!   [`GaugeState::assess`](super::GaugeState::assess) and kept so by the docs.)
 //! - [`RoundOrders::of`] is the one place that says in which order a round
-//!   hands orders on: the orders of the alerts, all of them, or, in a round
-//!   without an alert, one schedule: the one that fell due longest ago (ties by
-//!   name). A schedule never makes an alert's order busy, and the channel to the
-//!   reaction loop holds one order, so the schedules that are due together go
-//!   one a round; a schedule that was left out is not counted as offered, is not
-//!   said to be busy, stays due and is asked again in the next round.
+//!   hands orders on: the order of the highest [`OrderRank`] of those that wait
+//!   and those that are due. An alert outranks every schedule, so a schedule goes
+//!   only in a round with no waiting alert, and then the one that fell due
+//!   longest ago (ties by name). The channel to the reaction loop holds one
+//!   order, so the schedules that are due together go one a round; a schedule
+//!   that was left out is not counted as offered, is not said to be busy, stays
+//!   due and is asked again in the next round.
+//! - Only a schedule is ever said to be busy ([`ScheduleRounds::busy`]): an
+//!   alert's order waits in the [`PendingAlerts`] for the reaction loop and is
+//!   not dropped for having found it busy. A schedule that a more pressing
+//!   order cut short while it ran is not run again at once: it waits for its
+//!   next period, since its origin was written before it started.
 //! - [`ScheduleRounds`] remembers only what the round decided, and remembers it
 //!   only from a result: [`ScheduleRounds::candidate`] reads, [`ScheduleRounds::sent`]
 //!   and [`ScheduleRounds::busy`] write. A schedule is offered again no sooner
@@ -64,9 +71,11 @@ use std::collections::BTreeMap;
 use thiserror::Error;
 
 use super::order::{
-    DoKind, InvalidDo, NotHere, ProjectWithoutWorktrees, Reaction, ReactionOrder, SkipReason,
+    DoKind, InvalidDo, NotHere, ProjectWithoutWorktrees, Reaction, SkipReason,
     census_takes_no_words, clean_takes_no_words, command_of, project_of, worktrees_take_no_words,
 };
+use super::pending::PendingAlerts;
+use super::rank::OrderRank;
 use super::terms::{Conditioned, Limit, Notice, ReactionKey, ReactionTerms, When};
 use super::time_of_day::TimeOfDay;
 use crate::domain::cleanup::CleanScope;
@@ -462,45 +471,56 @@ impl ScheduledOrder {
     }
 }
 
+/// The one order a round hands on, if any.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Handed {
+    /// The order of the highest rank of those that wait in the
+    /// [`PendingAlerts`]; this is its rank, and the caller takes the order out
+    /// of the waiting ones when the reaction loop can have it.
+    Alert(OrderRank),
+    /// The order of the schedule that fell due longest ago.
+    Schedule(ScheduledOrder),
+    /// No alert waits and no schedule is due.
+    Nothing,
+}
+
 /// What a round hands on, and what it leaves for the next round.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoundOrders {
-    /// The orders to hand on, in this order.
-    pub to_send: Vec<ReactionOrder>,
-    /// The schedules that were left out: because an alert is there, or because
-    /// another schedule that fell due earlier goes first. Read by the tests
+    /// The order to hand on.
+    pub next: Handed,
+    /// The schedules that were left out: because an alert goes first, or
+    /// because another schedule that fell due earlier does. Read by the tests
     /// and the debugging log only; nothing remembers them, and each is a
     /// candidate again in the next round.
     pub held: Vec<ScheduleName>,
 }
 
 impl RoundOrders {
-    /// What a round with these orders hands on: all the alerts, or, when there
-    /// is none, one schedule, the one that fell due longest ago (the earliest
-    /// `since`; the first name when they fell due together). The others are
-    /// held, as are all of them when there is an alert. The channel to the
-    /// reaction loop holds one order, so handing on more would only make the
-    /// rest look busy.
-    pub fn of(alerts: Vec<ReactionOrder>, mut candidates: Vec<ScheduledOrder>) -> Self {
-        if alerts.is_empty() {
-            candidates.sort_by(|a, b| (a.since(), a.name()).cmp(&(b.since(), b.name())));
-            let mut ordered = candidates.into_iter();
-            Self {
-                to_send: ordered
-                    .next()
-                    .map(ReactionOrder::from)
-                    .into_iter()
-                    .collect(),
-                held: ordered.map(|order| order.name().clone()).collect(),
+    /// What a round hands on: of the orders that wait and the schedules that
+    /// are due, the one of the highest [`OrderRank`]. Every alert outranks
+    /// every schedule, so a schedule goes only when no alert waits, and then the
+    /// one that fell due longest ago (the earliest `since`; the first name when
+    /// they fell due together). The other schedules are held, and all of them
+    /// when an alert goes. The channel to the reaction loop holds one order, so
+    /// handing on more would only make the rest look busy.
+    pub fn of(pending: &PendingAlerts, mut candidates: Vec<ScheduledOrder>) -> Self {
+        candidates.sort_by(|a, b| (a.since(), a.name()).cmp(&(b.since(), b.name())));
+        let mut ordered = candidates.into_iter();
+        let (next, left_out) = match (pending.best(), ordered.next()) {
+            (Some(best), schedule) if schedule.is_none() || *best > OrderRank::Schedule => {
+                (Handed::Alert(best.clone()), schedule)
             }
-        } else {
-            Self {
-                to_send: alerts,
-                held: candidates
-                    .into_iter()
-                    .map(|order| order.name().clone())
-                    .collect(),
-            }
+            (_, Some(order)) => (Handed::Schedule(order), None),
+            (_, None) => (Handed::Nothing, None),
+        };
+        Self {
+            next,
+            held: left_out
+                .into_iter()
+                .chain(ordered)
+                .map(|order| order.name().clone())
+                .collect(),
         }
     }
 }
@@ -646,15 +666,25 @@ mod tests {
         }
     }
 
-    fn alert(gauge: super::super::GaugeId) -> ReactionOrder {
-        ReactionOrder::Other {
-            alarm: super::super::Alarm {
-                gauge,
-                level: super::super::Level::Warning,
-            },
+    fn alarm(gauge: super::super::GaugeId, level: super::super::Level) -> super::super::Alarm {
+        super::super::Alarm { gauge, level }
+    }
+
+    fn alert_at(alarm: super::super::Alarm) -> super::super::ReactionOrder {
+        super::super::ReactionOrder::Other {
+            alarm,
             since: at(1),
             commands: vec![Conditioned::always(CommandLine::new("notify", vec![]))],
         }
+    }
+
+    /// The orders of these alarms, waiting.
+    fn waiting(alarms: Vec<super::super::Alarm>) -> PendingAlerts {
+        let mut pending = PendingAlerts::new();
+        for alarm in alarms {
+            pending.offer(alert_at(alarm));
+        }
+        pending
     }
 
     fn words(w: &[&str]) -> Option<Vec<String>> {
@@ -966,61 +996,65 @@ mod tests {
     }
 
     #[test]
-    fn a_round_hands_the_alerts_on_or_else_the_one_schedule_due_longest() {
-        use super::super::{DiskSlot, GaugeId};
-        let (disk_free, swap_used) = (GaugeId::Disk(DiskSlot::Main), GaugeId::Swap);
+    fn a_round_hands_the_order_of_the_highest_rank_on_and_holds_the_schedules_it_leaves() {
+        use super::super::{DiskSlot, GaugeId, Level};
+        let disk = GaugeId::Disk(DiskSlot::Main);
         let a = schedule("a", 10).order(at(5));
         let b = schedule("b", 10).order(at(6));
         let c = schedule("c", 10).order(at(4));
         let a_too = schedule("a", 10).order(at(6));
-        // (alerts, candidates, to_send owners, held)
+        let warning = alarm(GaugeId::Swap, Level::Warning);
+        let critical = alarm(disk, Level::Critical);
+        let alert_of = |alarm: &super::super::Alarm| Handed::Alert(OrderRank::of_alarm(alarm));
+        // (alerts waiting, schedules due, what goes, the schedules held)
         let cases = [
-            (vec![], vec![], vec![], vec![]),
-            (vec![], vec![a.clone()], vec!["schedule:a"], vec![]),
+            (vec![], vec![], Handed::Nothing, vec![]),
+            (vec![], vec![a.clone()], Handed::Schedule(a.clone()), vec![]),
             // Two due at once: only the one due longest goes, the other waits.
             (
                 vec![],
                 vec![b.clone(), a.clone()],
-                vec!["schedule:a"],
+                Handed::Schedule(a.clone()),
                 vec!["b"],
             ),
             // Three: the earliest first, the rest held in the order they fell due.
             (
                 vec![],
                 vec![a.clone(), b.clone(), c.clone()],
-                vec!["schedule:c"],
+                Handed::Schedule(c.clone()),
                 vec!["a", "b"],
             ),
             // A tie goes by name.
             (
                 vec![],
                 vec![b.clone(), a_too.clone()],
-                vec!["schedule:a"],
+                Handed::Schedule(a_too.clone()),
                 vec!["b"],
             ),
+            // An alert goes before every schedule, which all wait.
             (
-                vec![alert(disk_free.clone()), alert(swap_used.clone())],
-                vec![],
-                vec!["disk", "swap"],
-                vec![],
-            ),
-            (
-                vec![alert(swap_used)],
+                vec![warning.clone()],
                 vec![a, b],
-                vec!["swap"],
+                alert_of(&warning),
                 vec!["a", "b"],
             ),
             (
-                vec![alert(disk_free)],
+                vec![critical.clone()],
                 vec![c, a_too],
-                vec!["disk"],
+                alert_of(&critical),
                 vec!["c", "a"],
             ),
+            // Of two alerts the more pressing goes; the other stays waiting.
+            (
+                vec![warning.clone(), critical.clone()],
+                vec![],
+                alert_of(&critical),
+                vec![],
+            ),
         ];
-        for (alerts, candidates, sent, held) in cases {
-            let round = RoundOrders::of(alerts, candidates);
-            let owners: Vec<String> = round.to_send.iter().map(|o| o.owner().name()).collect();
-            assert_eq!(owners, sent);
+        for (alerts, candidates, next, held) in cases {
+            let round = RoundOrders::of(&waiting(alerts), candidates);
+            assert_eq!(round.next, next);
             let held_names: Vec<&str> = round.held.iter().map(ScheduleName::as_str).collect();
             assert_eq!(held_names, held);
         }

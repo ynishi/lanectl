@@ -548,10 +548,17 @@ impl ReactionOrder {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SkipReason {
     /// The previous order was still running, or the place that holds the next
-    /// one was full.
+    /// one was full. Only a schedule's order is left out for it
+    /// ([`WatchEvent::schedule_busy`](crate::domain::watch::WatchEvent::schedule_busy));
+    /// an alert's order is kept until it can be run
+    /// ([`PendingAlerts`](super::PendingAlerts)).
     Busy,
     /// The daemon was stopping.
     ShuttingDown,
+    /// A critical alert's order cut this order short
+    /// ([`Preemption::decide`](super::Preemption::decide)): the steps of it
+    /// that were not run are left out for this, once.
+    Preempted,
     /// The step is not run before `again_at`: its `min_interval` since the last
     /// time it was started is not over.
     TooSoon {
@@ -575,6 +582,8 @@ named! {
         Busy => "busy",
         /// [`SkipReason::ShuttingDown`].
         ShuttingDown => "shutting_down",
+        /// [`SkipReason::Preempted`].
+        Preempted => "preempted",
         /// [`SkipReason::TooSoon`].
         TooSoon => "too_soon",
         /// [`SkipReason::NotQuiet`].
@@ -590,6 +599,7 @@ impl SkipReason {
         match self {
             Self::Busy => SkipLabel::Busy,
             Self::ShuttingDown => SkipLabel::ShuttingDown,
+            Self::Preempted => SkipLabel::Preempted,
             Self::TooSoon { .. } => SkipLabel::TooSoon,
             Self::NotQuiet(_) => SkipLabel::NotQuiet,
             Self::Unchecked => SkipLabel::Unchecked,
@@ -600,7 +610,7 @@ impl SkipReason {
     /// `None` for the reasons of a whole order.
     pub const fn kind(&self) -> Option<SkipKind> {
         match self {
-            Self::Busy | Self::ShuttingDown | Self::Unchecked => None,
+            Self::Busy | Self::ShuttingDown | Self::Preempted | Self::Unchecked => None,
             Self::TooSoon { .. } => Some(SkipKind::TooSoon),
             Self::NotQuiet(why) => Some(why.kind()),
         }
@@ -1055,6 +1065,7 @@ mod tests {
         let reasons = [
             (SkipReason::Busy, "busy"),
             (SkipReason::ShuttingDown, "shutting_down"),
+            (SkipReason::Preempted, "preempted"),
             (SkipReason::TooSoon { again_at: at(1) }, "too_soon"),
             (SkipReason::NotQuiet(BusyWhy::BuildsUnknown), "not_quiet"),
             (SkipReason::Unchecked, "unchecked"),
@@ -1069,6 +1080,7 @@ mod tests {
         assert_eq!(SkipReason::Unchecked.kind(), None);
         assert_eq!(SkipReason::Busy.kind(), None);
         assert_eq!(SkipReason::ShuttingDown.kind(), None);
+        assert_eq!(SkipReason::Preempted.kind(), None);
         assert_eq!(
             SkipReason::TooSoon { again_at: at(5) }.kind(),
             Some(SkipKind::TooSoon)
