@@ -3,10 +3,12 @@
 use thiserror::Error;
 
 use super::cap::{ReclaimWhen, SizeCap};
-use super::holding::{Cache, ContainerStore, FactSet, Holding, HoldingRoot};
+use super::holder::HolderAsk;
+use super::holding::{Cache, ContainerStore, FactSet, Holding, HoldingRoot, WorkCopy};
 use super::kind::FactKind;
 use crate::domain::cleanup::{ParsedSweep, Sweep, VolumeSweep};
 use crate::domain::ids::{HoldingName, SweepName};
+use crate::domain::time::Span;
 
 /// Why a ledger was refused.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -244,6 +246,26 @@ impl Ledger {
             .collect()
     }
 
+    /// The work copies, which may be removed whole once their owner has ended
+    /// ([`plan_remove`](super::plan_remove)), in the order written. A work copy
+    /// is never reclaimable, and a reclaimable is never removable.
+    pub fn removable(&self) -> Vec<Removable<'_>> {
+        self.holdings
+            .iter()
+            .filter_map(|holding| match holding {
+                Holding::WorkCopy(work_copy) => Some(Removable {
+                    work_copy,
+                    holdings: &self.holdings,
+                }),
+                Holding::Transcript(_)
+                | Holding::Cache(_)
+                | Holding::ContainerStore(_)
+                | Holding::BuildOutput(_)
+                | Holding::Log(_) => None,
+            })
+            .collect()
+    }
+
     /// The sweeps no holding names, in the order written: the ones the cleanup
     /// runs as they are. Never a [`VolumeSweep`].
     pub fn free_sweeps(&self) -> &[Sweep] {
@@ -382,6 +404,62 @@ impl<'a> Warnable<'a> {
     }
 }
 
+/// A work copy that may be removed whole, once its owner has ended and its
+/// grace has passed ([`plan_remove`](super::plan_remove)). Its fields are
+/// private: only [`Ledger::removable`] makes one.
+///
+/// ```compile_fail
+/// use lanectl_core::domain::holding::{Holding, Removable, WorkCopy};
+///
+/// fn forge<'a>(work_copy: &'a WorkCopy, holdings: &'a [Holding]) -> Removable<'a> {
+///     Removable { work_copy, holdings }
+/// }
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub struct Removable<'a> {
+    work_copy: &'a WorkCopy,
+    holdings: &'a [Holding],
+}
+
+impl<'a> Removable<'a> {
+    /// The work copy.
+    pub fn work_copy(&self) -> &'a WorkCopy {
+        self.work_copy
+    }
+
+    /// The name of the holding.
+    pub fn name(&self) -> &'a HoldingName {
+        self.work_copy.name()
+    }
+
+    /// The root of the holding: the copy itself, which is removed whole.
+    pub fn root(&self) -> &'a HoldingRoot {
+        self.work_copy.root()
+    }
+
+    /// How long after its owner has ended the copy is left alone.
+    pub fn grace(&self) -> Span {
+        self.work_copy.grace()
+    }
+
+    /// What to read to tell whether its owner has ended.
+    pub fn holder_ask(&self) -> HolderAsk {
+        self.work_copy.owner().holder_ask()
+    }
+
+    /// The name and the root of every other holding, of whatever kind, for the
+    /// adapter to say whether this root is, contains or lies inside one of them
+    /// (`DiskLedgerProbe::root_place`). The ledger compares no root with another itself: a root is not made
+    /// canonical until a copy is looked at, and only the adapter can do that.
+    pub fn other_roots(&self) -> Vec<(HoldingName, HoldingRoot)> {
+        self.holdings
+            .iter()
+            .filter(|holding| holding.name() != self.work_copy.name())
+            .map(|holding| (holding.name().clone(), holding.root().clone()))
+            .collect()
+    }
+}
+
 /// The ledger of these parts and sweeps, for the tests of the modules that
 /// take a [`Reclaimable`] or a [`Warnable`], which only a ledger makes.
 #[cfg(test)]
@@ -426,10 +504,20 @@ fn parsed_sweep(name: &str, args: &[&str]) -> ParsedSweep {
 mod tests {
     use super::super::cap::SizeCap;
     use super::super::holding::tests::{bare, caps, gib, holding_name, root, sweep_name, volume};
-    use super::super::holding::{HoldingParts, WhenParts};
+    use super::super::holding::{HoldingParts, WhenParts, WorkOwner};
     use super::super::kind::HoldingKind;
     use super::*;
     use crate::domain::testkit::secs;
+
+    fn work_copy(name: &str, at: &str, owner: WorkOwner) -> HoldingParts {
+        HoldingParts {
+            name: holding_name(name),
+            root: root(at),
+            owner: Some(owner),
+            grace: Some(secs(600)),
+            ..bare(HoldingKind::WorkCopy)
+        }
+    }
 
     fn cache(name: &str, at: &str, sweep: &str) -> HoldingParts {
         HoldingParts {
@@ -628,6 +716,69 @@ mod tests {
         assert_eq!(warnable[0].cap(), &SizeCap::new(gib(30), gib(20)).unwrap());
         assert_eq!(warnable[1].name(), &holding_name("l"));
         assert_eq!(warnable[1].cap(), &SizeCap::new(gib(5), gib(1)).unwrap());
+    }
+
+    #[test]
+    fn a_work_copy_is_removable_and_neither_reclaimable_nor_warnable() {
+        let ledger = ledger_of(
+            vec![
+                cache("c", "/a", "s"),
+                work_copy("first", "/w/one", WorkOwner::Job),
+                transcript("t", "/b", true),
+                work_copy(
+                    "second",
+                    "/w/two",
+                    WorkOwner::Session(crate::domain::testkit::name("agent-1")),
+                ),
+            ],
+            vec![plain_sweep("s")],
+        );
+        let removable = ledger.removable();
+        let names: Vec<&str> = removable.iter().map(|one| one.name().as_str()).collect();
+        assert_eq!(names, ["first", "second"], "in the order written");
+        assert_eq!(removable[0].root(), &root("/w/one"));
+        assert_eq!(removable[0].grace(), secs(600));
+        assert_eq!(removable[0].holder_ask(), HolderAsk::Workspaces);
+        assert!(matches!(removable[1].holder_ask(), HolderAsk::Session(_)));
+        let reclaimable: Vec<&str> = ledger
+            .reclaimable()
+            .iter()
+            .map(|one| one.name().as_str())
+            .collect();
+        assert_eq!(reclaimable, ["c"]);
+        assert_eq!(ledger.warnable().len(), 1);
+    }
+
+    #[test]
+    fn the_other_roots_of_a_work_copy_are_every_holding_but_itself() {
+        let ledger = ledger_of(
+            vec![
+                work_copy("first", "/w/one", WorkOwner::Job),
+                cache("c", "/a", "s"),
+                work_copy("second", "/w/two", WorkOwner::Job),
+            ],
+            vec![plain_sweep("s")],
+        );
+        let removable = ledger.removable();
+        assert_eq!(
+            removable[0].other_roots(),
+            [
+                (holding_name("c"), root("/a")),
+                (holding_name("second"), root("/w/two"))
+            ]
+        );
+        assert_eq!(
+            removable[1].other_roots(),
+            [
+                (holding_name("first"), root("/w/one")),
+                (holding_name("c"), root("/a"))
+            ]
+        );
+    }
+
+    #[test]
+    fn a_ledger_with_no_work_copy_has_nothing_removable() {
+        assert!(ledger_of(Vec::new(), Vec::new()).removable().is_empty());
     }
 
     #[test]

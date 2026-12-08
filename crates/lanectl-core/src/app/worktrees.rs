@@ -26,7 +26,8 @@
 //!       release_and_record: the hold ends and the event is written, in one transaction, with a note for
 //!                       each owner who used the group (About::Group; see the hold module)
 //!
-//!   protection_of(key)   ProcessTable::list ─ locate(all, [key]) ─ Inside::of (looked at again while a process
+//!   protection_of(key)   processes_inside(key) (the reading shared with the removal of a work copy, `inside`:
+//!                        ProcessTable::list ─ locate(all, [key]) ─ Inside::of, looked at again while a process
 //!                        of my own cannot be placed: settle)
 //!                        Store::read ─ the uses of the workspaces and the declared keeps (or the hold's read,
 //!                        or Doubt::Store) ─ WorkspaceInspector::inside / keep_relation ─ KeepAnswer::of
@@ -87,8 +88,6 @@
 //! there keeps the worktree. [`WorktreeError::UnknownProject`] when the request
 //! names a project the settings do not have.
 
-use std::collections::HashMap;
-
 use super::clean::CleanEnd;
 use super::clean_cancel::CleanCancel;
 use super::context::App;
@@ -100,7 +99,6 @@ use super::ports::{
 use crate::domain::cleanup::{
     CleanMode, DeclaredKeep, KeepAnswer, KeepRelation, Keeps, Standing, WorkspaceUse,
 };
-use crate::domain::guard::{ProcessSeen, Whereabouts};
 use crate::domain::ids::{OwnerName, WorkspaceKey};
 use crate::domain::inbox::Recorded;
 use crate::domain::owner::ProcessIdentity;
@@ -638,53 +636,6 @@ where
             }),
             keeps,
         )
-    }
-
-    /// Which processes work inside `key`, looked at again while one of the
-    /// user's own could not be placed.
-    ///
-    /// The first listing of the call gives the processes to watch (those of
-    /// the user's own that could not be placed); only one of them that is
-    /// still there and still not placed at the last look is "not known".
-    async fn processes_inside(&self, key: &WorkspaceKey) -> Inside {
-        let Some((listing, found)) = self.place_look(key).await else {
-            return Inside::unlisted();
-        };
-        let watched = Inside::unplaced_own(&listing, &found);
-        let first = Inside::of(&listing, &found, key, &watched);
-        let watched = &watched;
-        self.settle(first, Inside::is_unplaced, || async move {
-            match self.place_look(key).await {
-                Some((listing, found)) => Inside::of(&listing, &found, key, watched),
-                None => Inside::unlisted(),
-            }
-        })
-        .await
-    }
-
-    /// One look: the whole process table, placed against `key` alone; `None`
-    /// when it could not be listed.
-    async fn place_look(
-        &self,
-        key: &WorkspaceKey,
-    ) -> Option<(Vec<ProcessSeen>, HashMap<ProcessIdentity, Whereabouts>)> {
-        let listing: Vec<ProcessSeen> = match self.ports.processes.list().await {
-            Ok(listing) => listing,
-            Err(error) => {
-                tracing::warn!(
-                    ?error,
-                    "the process table could not be listed; no worktree is removed for now"
-                );
-                return None;
-            }
-        };
-        let identities: Vec<ProcessIdentity> = listing.iter().map(|p| p.identity).collect();
-        let found: HashMap<_, _> = self
-            .ports
-            .processes
-            .locate(&identities, std::slice::from_ref(key))
-            .await;
-        Some((listing, found))
     }
 
     /// Whether another work tree inside `key` keeps it: the walk, and the one

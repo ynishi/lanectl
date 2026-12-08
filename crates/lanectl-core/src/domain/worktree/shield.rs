@@ -24,8 +24,9 @@
 //! None.
 
 use super::facts::OperationKind;
-use super::protect::{Inner, InsideDoubt};
+use super::protect::Inner;
 use crate::domain::cleanup::KeepRef;
+use crate::domain::guard::InsideDoubt;
 use crate::domain::queue::InUse;
 
 /// The fact that was not read, for a report.

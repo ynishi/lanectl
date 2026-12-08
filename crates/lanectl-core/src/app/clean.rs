@@ -55,6 +55,11 @@
 //!          for a container store once for each volume that is not in use: steps 8 and 9 below,
 //!          recorded as the sweep of the holding (SweepPath::Holding)
 //!
+//!   then, when the run was not cancelled, each work copy of the ledger, one at a time (the `work_copy`
+//!   module; its own doc has the steps): the facts plan_remove needs ─> plan_remove ─ Candidate ─> the hold of
+//!          the copy (Queue::hold_for_cleaning through take_hold_for_removal; a dry run's is a preview) ─> the
+//!          fast facts again ─> RemoveCandidate::confirm ─> Cleaner::remove_whole ─> WorkCopyRemoved
+//!
 //!   then, when the run was not cancelled, each sweep that no holding names, in order, one at a time:
 //!   8      Sweep::decide(SweepFacts) ─ Ask ─> the volume of the directory it frees space on (Probe::same_volume;
 //!                                              a scope over a volume only)
@@ -221,6 +226,13 @@
 //!   holding names is not run again by the free ones, and the record of a sweep
 //!   says which path ran it ([`SweepPath`]). A cleaning never warns: the size of
 //!   a transcript or a log is the census's.
+//! - A work copy of the ledger is removed whole only through
+//!   [`plan_remove`](crate::domain::holding::plan_remove), a hold that was
+//!   written to the store, and
+//!   [`RemoveCandidate::confirm`](crate::domain::holding::RemoveCandidate::confirm),
+//!   which are the `work_copy` module's, and only by a mode that removes; a dry
+//!   run says it would. Its owner, a job or a session, has ended and its grace
+//!   has passed, and nothing that could not be read says otherwise.
 //!
 //! # Errors
 //!
@@ -235,8 +247,10 @@ use std::collections::{BTreeSet, HashMap};
 
 mod holdings;
 mod sweep;
+mod work_copy;
 
 pub use holdings::HoldingRun;
+pub use work_copy::{RemoveOutcome, RemovePlanView, WorkCopyRun};
 
 use super::clean_cancel::CleanCancel;
 use super::context::App;
@@ -339,6 +353,12 @@ pub struct CleanReport {
     /// does not inspect, and for a holding that came after a cancel, which is
     /// not looked at and not listed.
     pub holdings: Vec<HoldingRun>,
+    /// What came of each work copy of the ledger, in the order written: why it
+    /// stays, or that it was removed whole (or would be, in a dry run, or was
+    /// not, and why). Empty when no work copy is written, for a mode that does
+    /// not inspect, and for a copy that came after a cancel, which is not
+    /// looked at and not listed.
+    pub work_copies: Vec<WorkCopyRun>,
     /// What came of each sweep that no holding names (`cleanup.sweeps`), in the
     /// order written: that it ran and how it ended, that it would run in a dry
     /// run, or why it did not. Empty when none is named, and for a sweep that
@@ -560,6 +580,9 @@ where
         // The holdings of the ledger come after the workspaces, one at a time,
         // each through the sweep the ledger attached to it.
         let holdings = self.holdings(&run).await?;
+        // The work copies of the ledger come after them, one at a time, each
+        // removed whole under a hold of its own when its owner has ended.
+        let work_copies = self.work_copies(&run).await?;
         // The sweeps no holding names come after them, one at a time, and only
         // while the run is not cancelled: one that was cancelled is closed.
         let mut sweeps = Vec::new();
@@ -578,6 +601,7 @@ where
             workspaces,
             unreadable: run.discovery.unreadable,
             holdings,
+            work_copies,
             sweeps,
             end,
         })

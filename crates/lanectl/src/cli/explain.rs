@@ -261,6 +261,7 @@ mod tests {
         let report = |mode| {
             CliOutcome::Clean(CleanReport {
                 holdings: Vec::new(),
+                work_copies: Vec::new(),
                 sweeps: Vec::new(),
                 end: lanectl::app::CleanEnd::Finished,
                 mode,
@@ -285,6 +286,7 @@ mod tests {
         let cancelled = CliOutcome::CleanCancelled {
             report: CleanReport {
                 holdings: Vec::new(),
+                work_copies: Vec::new(),
                 sweeps: Vec::new(),
                 end: lanectl::app::CleanEnd::Cancelled,
                 mode: CleanMode::On,

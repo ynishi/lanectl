@@ -304,11 +304,36 @@ and this project adheres to
   `warn_above` is recorded as `holding_warned` when it goes above `high` and when
   it is back to `low` or under; a size that cannot be read changes nothing.
   `status` shows the last census.
+- `lanectl clean` removes a `work_copy` holding whole, with everything in it,
+  once its owner has ended, its `grace` has passed and nothing keeps it, and only
+  with `cleanup.mode = "on"` (the default, `dry_run`, and `--dry-run` say which
+  copies it would remove and hold and remove nothing). Its place in a run is
+  after the holdings that can be reclaimed and before the other sweeps. An owner
+  of `"job"` is the jobs run in the root or in a workspace inside it, ended when
+  none is open; an owner of `"session:NAME"` is taken to have ended when no job
+  of that name is open, which is an approximation, since lanectl holds no process
+  of a session. An owner with no job at all is not known to have ended. A copy is
+  kept, and `clean` says why, when a keep covers it or lies inside it, a process
+  works inside it, another work tree is inside it, its root is a link or is not
+  there or overlaps another holding's root, the user's home or lanectl's own
+  settings or state directory, it is on another volume than a disk alert's, a
+  lease, a waiting job or another cleaning holds it, or anything of this could not
+  be read. The copy is held in the queue while it is removed, what changes fast is
+  read again under the hold, and the owners who worked in it find a note in their
+  inbox. A removal is recorded as `work_copy_removed`; `clean` has `work_copies` in
+  its JSON and a line for each copy.
 - `sweep_ran` and `sweep_skipped` say by which path the sweep ran: the cleanup's
   own, or the holding that names it.
 
 ### Changed
 
+- The `root` of a `work_copy` holding is the copy itself, the one directory that
+  `lanectl clean` removes whole, and not a directory of copies: write one holding
+  for each copy (`root = "/work/copies/agent-1"`, not `"/work/copies"`). Before
+  this a `work_copy` was only accounted for and nothing was removed, so no
+  existing setting moves anything; a root written as the parent of several copies
+  is removed with them as soon as the mode is `on`, unless another work tree (a
+  `.git` below the root) is found inside it.
 - `log --json` shows two more fields on an event of the daemon: `seq`, its place
   in the record, and `to`, the owners whose inbox holds a note about it (empty
   when none does).

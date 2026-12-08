@@ -193,6 +193,16 @@ impl StoreTx for Tx {
             .cloned())
     }
 
+    fn last_ended_job_of_owner(&self, name: &OwnerQuery) -> Result<Option<Job>, StoreError> {
+        Ok(self
+            .data
+            .jobs
+            .values()
+            .filter(|job| name.matches(job.owner().name()) && job.ended_at().is_some())
+            .max_by_key(|job| (job.ended_at(), job.id()))
+            .cloned())
+    }
+
     fn job_events_since(
         &self,
         since: Timestamp,
@@ -878,6 +888,11 @@ impl MemoryStore {
             .data
             .cleanings
             .insert(cleaning.target().clone(), cleaning);
+    }
+
+    /// Plants a job, as another lanectl process would have queued it.
+    pub fn plant_job(&self, job: Job) {
+        self.state().data.jobs.insert(job.id(), job);
     }
 
     /// Every job, in id order.

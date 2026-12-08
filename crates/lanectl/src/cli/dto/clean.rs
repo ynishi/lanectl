@@ -1,14 +1,19 @@
 //! The JSON of `clean`, and of the holds in `status`.
 
-use lanectl::app::{CleanEnd, CleanReport, HoldingRun, WorkspaceReport};
+use lanectl::app::{
+    CleanEnd, CleanReport, HoldingRun, RemoveOutcome, RemovePlanView, WorkCopyRun, WorkspaceReport,
+};
 use lanectl::domain::cleanup::{
     KeepReason, KeepRef, Kept, PlaceDir, Removed, SkipReason, SweepResult, SweepRun, SweepSkip,
     ToolBy, ToolEnd, ToolResult, ToolRun,
 };
-use lanectl::domain::guard::Unsure;
-use lanectl::domain::holding::{Action, KeepWhy, ReclaimDecision};
+use lanectl::domain::guard::{InsideDoubt, Unsure};
+use lanectl::domain::holding::{
+    Action, HolderDoubt, KeepWhy, OverlapWith, ReclaimDecision, StayWhy,
+};
 use lanectl::domain::job::SpawnFailure;
 use lanectl::domain::queue::{Cleaning, InUse};
+use lanectl::domain::worktree::Inner;
 use serde::Serialize;
 
 use super::keep::KeepDto;
@@ -492,6 +497,208 @@ impl From<&HoldingRun> for HoldingRunDto {
     }
 }
 
+/// Why a work copy of the ledger stays, tagged by the kind of reason; each kind
+/// has the fields of its own and no other.
+#[derive(Debug, Serialize)]
+#[serde(tag = "why", rename_all = "snake_case")]
+enum StayWhyDto {
+    Missing,
+    NotPlainDir,
+    Overlaps {
+        /// `holding`, or the guarded directory: `home`, `config` or `state`.
+        with: &'static str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        holding: Option<String>,
+    },
+    PlaceUnknown,
+    Kept {
+        keep: String,
+    },
+    KeepInside {
+        keeps: Vec<String>,
+    },
+    KeepUnknown {
+        keep: String,
+    },
+    OtherVolume,
+    VolumeUnknown,
+    Unreadable,
+    InnerWorkTree {
+        /// `some`, `unknown`, `timed_out`, `cancelled` or `none`.
+        inner: &'static str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        count: Option<u32>,
+    },
+    ProcessesInside {
+        count: u32,
+    },
+    InsideUnknown {
+        /// `listing`, `owners` or `unplaced`.
+        doubt: &'static str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        unplaced: Option<usize>,
+    },
+    HolderActive,
+    HolderUnknown {
+        doubt: &'static str,
+    },
+    HolderUnread,
+    InGrace {
+        ended_micros: i64,
+        until_micros: i64,
+    },
+    KeyUnread,
+    NotHeld,
+    RootMoved,
+    NoRoom,
+}
+
+impl From<&StayWhy> for StayWhyDto {
+    fn from(why: &StayWhy) -> Self {
+        match why {
+            StayWhy::Missing => Self::Missing,
+            StayWhy::NotPlainDir => Self::NotPlainDir,
+            StayWhy::Overlaps(OverlapWith::Holding(holding)) => Self::Overlaps {
+                with: "holding",
+                holding: Some(holding.to_string()),
+            },
+            StayWhy::Overlaps(OverlapWith::Guarded(dir)) => Self::Overlaps {
+                with: dir.name(),
+                holding: None,
+            },
+            StayWhy::PlaceUnknown => Self::PlaceUnknown,
+            StayWhy::Kept(keep) => Self::Kept {
+                keep: keep_ref_name(keep),
+            },
+            StayWhy::KeepInside(keeps) => Self::KeepInside {
+                keeps: keeps.iter().map(keep_ref_name).collect(),
+            },
+            StayWhy::KeepUnknown(keep) => Self::KeepUnknown {
+                keep: keep_ref_name(keep),
+            },
+            StayWhy::OtherVolume => Self::OtherVolume,
+            StayWhy::VolumeUnknown => Self::VolumeUnknown,
+            StayWhy::Unreadable => Self::Unreadable,
+            StayWhy::InnerWorkTree(Inner::Some { count }) => Self::InnerWorkTree {
+                inner: "some",
+                count: Some(*count),
+            },
+            StayWhy::InnerWorkTree(Inner::Unknown) => Self::InnerWorkTree {
+                inner: "unknown",
+                count: None,
+            },
+            StayWhy::InnerWorkTree(Inner::TimedOut) => Self::InnerWorkTree {
+                inner: "timed_out",
+                count: None,
+            },
+            StayWhy::InnerWorkTree(Inner::Cancelled) => Self::InnerWorkTree {
+                inner: "cancelled",
+                count: None,
+            },
+            StayWhy::InnerWorkTree(Inner::None) => Self::InnerWorkTree {
+                inner: "none",
+                count: None,
+            },
+            StayWhy::ProcessesInside(count) => Self::ProcessesInside { count: *count },
+            StayWhy::InsideUnknown(InsideDoubt::Listing) => Self::InsideUnknown {
+                doubt: "listing",
+                unplaced: None,
+            },
+            StayWhy::InsideUnknown(InsideDoubt::Owners) => Self::InsideUnknown {
+                doubt: "owners",
+                unplaced: None,
+            },
+            StayWhy::InsideUnknown(InsideDoubt::Unplaced(own)) => Self::InsideUnknown {
+                doubt: "unplaced",
+                unplaced: Some(own.len()),
+            },
+            StayWhy::HolderActive => Self::HolderActive,
+            StayWhy::HolderUnknown(HolderDoubt::NoJob) => Self::HolderUnknown { doubt: "no_job" },
+            StayWhy::HolderUnread => Self::HolderUnread,
+            StayWhy::InGrace { ended, until } => Self::InGrace {
+                ended_micros: ended.as_micros(),
+                until_micros: until.as_micros(),
+            },
+            StayWhy::KeyUnread => Self::KeyUnread,
+            StayWhy::NotHeld => Self::NotHeld,
+            StayWhy::RootMoved => Self::RootMoved,
+            StayWhy::NoRoom => Self::NoRoom,
+        }
+    }
+}
+
+/// How the removal of a candidate came out, tagged.
+#[derive(Debug, Serialize)]
+#[serde(tag = "result", rename_all = "snake_case")]
+enum RemoveOutcomeDto {
+    Removed { unplaced: u32 },
+    WouldRemove,
+    Refused { in_use: InUseDto },
+    Replanned { stays: StayWhyDto },
+    OwnProcessUnreadable,
+    StoreUnread,
+    Failed { error: String },
+}
+
+impl From<&RemoveOutcome> for RemoveOutcomeDto {
+    fn from(outcome: &RemoveOutcome) -> Self {
+        match outcome {
+            RemoveOutcome::Removed { unplaced } => Self::Removed {
+                unplaced: *unplaced,
+            },
+            RemoveOutcome::WouldRemove => Self::WouldRemove,
+            RemoveOutcome::Refused(why) => Self::Refused {
+                in_use: (*why).into(),
+            },
+            RemoveOutcome::Replanned(why) => Self::Replanned { stays: why.into() },
+            RemoveOutcome::OwnProcessUnreadable => Self::OwnProcessUnreadable,
+            RemoveOutcome::StoreUnread => Self::StoreUnread,
+            RemoveOutcome::Failed(words) => Self::Failed {
+                error: words.clone(),
+            },
+        }
+    }
+}
+
+/// One work copy of the ledger, and what came of it.
+#[derive(Debug, Serialize)]
+pub(super) struct WorkCopyRunDto {
+    holding: String,
+    /// `candidate` or `keep`.
+    plan: &'static str,
+    /// The root of a candidate.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    root: Option<String>,
+    /// What a candidate took when it was walked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    size_bytes: Option<u64>,
+    /// Why a copy that stays, stays.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stays: Option<StayWhyDto>,
+    /// What came of a candidate.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    outcome: Option<RemoveOutcomeDto>,
+}
+
+impl From<&WorkCopyRun> for WorkCopyRunDto {
+    fn from(run: &WorkCopyRun) -> Self {
+        let (plan, root, size_bytes, stays) = match &run.plan {
+            RemovePlanView::Candidate { root, size } => {
+                ("candidate", Some(root.to_string()), Some(size.get()), None)
+            }
+            RemovePlanView::Keep(why) => ("keep", None, None, Some(StayWhyDto::from(why))),
+        };
+        Self {
+            holding: run.holding.to_string(),
+            plan,
+            root,
+            size_bytes,
+            stays,
+            outcome: run.outcome.as_ref().map(RemoveOutcomeDto::from),
+        }
+    }
+}
+
 /// One directory removed, or that would be.
 #[derive(Debug, Serialize)]
 struct RemovedDto {
@@ -549,6 +756,9 @@ pub(super) enum CleanDto {
         /// Only there when the ledger has a cache or a container store.
         #[serde(skip_serializing_if = "Vec::is_empty")]
         holdings: Vec<HoldingRunDto>,
+        /// Only there when the ledger has a work copy (and the mode inspects).
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        work_copies: Vec<WorkCopyRunDto>,
         /// Only there when the settings name a sweep that no holding names.
         #[serde(skip_serializing_if = "Vec::is_empty")]
         sweeps: Vec<SweepRunDto>,
@@ -565,6 +775,11 @@ impl From<&CleanReport> for CleanDto {
             workspaces: report.workspaces.iter().map(WorkspaceDto::from).collect(),
             unreadable: report.unreadable.iter().map(ToString::to_string).collect(),
             holdings: report.holdings.iter().map(HoldingRunDto::from).collect(),
+            work_copies: report
+                .work_copies
+                .iter()
+                .map(WorkCopyRunDto::from)
+                .collect(),
             sweeps: report.sweeps.iter().map(SweepRunDto::from).collect(),
             cancelled: match report.end {
                 CleanEnd::Finished => None,
@@ -676,6 +891,7 @@ mod tests {
             workspaces: vec![kept],
             unreadable: Vec::new(),
             holdings: Vec::new(),
+            work_copies: Vec::new(),
             sweeps: Vec::new(),
             end: lanectl::app::CleanEnd::Finished,
         };
@@ -760,6 +976,7 @@ mod tests {
             ],
             unreadable: Vec::new(),
             holdings: Vec::new(),
+            work_copies: Vec::new(),
             sweeps: Vec::new(),
             end: lanectl::app::CleanEnd::Finished,
         };
@@ -813,6 +1030,7 @@ mod tests {
             workspaces: vec![reported],
             unreadable: Vec::new(),
             holdings: Vec::new(),
+            work_copies: Vec::new(),
             sweeps: Vec::new(),
             end: lanectl::app::CleanEnd::Finished,
         };
@@ -858,6 +1076,7 @@ mod tests {
             workspaces: Vec::new(),
             unreadable: Vec::new(),
             holdings: Vec::new(),
+            work_copies: Vec::new(),
             sweeps,
             end: lanectl::app::CleanEnd::Finished,
         };
@@ -990,6 +1209,7 @@ mod tests {
             workspaces: Vec::new(),
             unreadable: Vec::new(),
             holdings: Vec::new(),
+            work_copies: Vec::new(),
             sweeps: Vec::new(),
             end: lanectl::app::CleanEnd::Finished,
         };
@@ -1028,6 +1248,7 @@ mod tests {
             )],
             unreadable: vec![ScanDir::new("/w/secret").unwrap()],
             holdings: Vec::new(),
+            work_copies: Vec::new(),
             sweeps: Vec::new(),
             end: lanectl::app::CleanEnd::Finished,
         };
@@ -1072,6 +1293,7 @@ mod tests {
             workspaces: Vec::new(),
             unreadable: Vec::new(),
             holdings: vec![kept, busy],
+            work_copies: Vec::new(),
             sweeps: Vec::new(),
             end: lanectl::app::CleanEnd::Finished,
         };
@@ -1083,5 +1305,133 @@ mod tests {
                 {"holding": "docker", "decision": "keep", "why": "busy", "in_use": ["a"]},
             ])
         );
+    }
+
+    #[test]
+    fn a_work_copy_says_whether_it_is_a_candidate_what_came_of_it_and_why_it_stays() {
+        use lanectl::app::{RemoveOutcome, RemovePlanView, WorkCopyRun};
+        use lanectl::domain::guard::InsideDoubt;
+        use lanectl::domain::holding::{
+            GuardedDir, HolderDoubt, HoldingRoot, OverlapWith, StayWhy,
+        };
+        use lanectl::domain::ids::HoldingName;
+        use lanectl::domain::time::Timestamp;
+        use lanectl::domain::worktree::Inner;
+        let run = |name: &str, plan, outcome| WorkCopyRun {
+            holding: HoldingName::new(name).unwrap(),
+            plan,
+            outcome,
+        };
+        let candidate = RemovePlanView::Candidate {
+            root: HoldingRoot::new("/work/copies/one").unwrap(),
+            size: Bytes::new(3 << 30),
+        };
+        let stays = RemovePlanView::Keep;
+        let report = CleanReport {
+            mode: CleanMode::On,
+            workspaces: Vec::new(),
+            unreadable: Vec::new(),
+            holdings: Vec::new(),
+            work_copies: vec![
+                run(
+                    "one",
+                    candidate.clone(),
+                    Some(RemoveOutcome::Removed { unplaced: 2 }),
+                ),
+                run(
+                    "two",
+                    candidate.clone(),
+                    Some(RemoveOutcome::Replanned(StayWhy::ProcessesInside(1))),
+                ),
+                run(
+                    "three",
+                    candidate.clone(),
+                    Some(RemoveOutcome::Refused(InUse::Leased)),
+                ),
+                run(
+                    "four",
+                    candidate.clone(),
+                    Some(RemoveOutcome::Failed("could not be removed".to_owned())),
+                ),
+                run("five", candidate, Some(RemoveOutcome::WouldRemove)),
+                run("six", stays(StayWhy::Missing), None),
+                run(
+                    "seven",
+                    stays(StayWhy::Overlaps(OverlapWith::Holding(
+                        HoldingName::new("cache").unwrap(),
+                    ))),
+                    None,
+                ),
+                run(
+                    "eight",
+                    stays(StayWhy::Overlaps(OverlapWith::Guarded(GuardedDir::Home))),
+                    None,
+                ),
+                run(
+                    "nine",
+                    stays(StayWhy::InnerWorkTree(Inner::Some { count: 2 })),
+                    None,
+                ),
+                run(
+                    "ten",
+                    stays(StayWhy::InsideUnknown(InsideDoubt::Listing)),
+                    None,
+                ),
+                run(
+                    "eleven",
+                    stays(StayWhy::HolderUnknown(HolderDoubt::NoJob)),
+                    None,
+                ),
+                run(
+                    "twelve",
+                    stays(StayWhy::InGrace {
+                        ended: Timestamp::from_micros(1_000_000),
+                        until: Timestamp::from_micros(601_000_000),
+                    }),
+                    None,
+                ),
+            ],
+            sweeps: Vec::new(),
+            end: lanectl::app::CleanEnd::Finished,
+        };
+        let json = json_of(CliOutcome::Clean(report));
+        let root = "/work/copies/one";
+        assert_eq!(
+            json["work_copies"],
+            json!([
+                {"holding": "one", "plan": "candidate", "root": root, "size_bytes": 3_221_225_472_u64,
+                 "outcome": {"result": "removed", "unplaced": 2}},
+                {"holding": "two", "plan": "candidate", "root": root, "size_bytes": 3_221_225_472_u64,
+                 "outcome": {"result": "replanned", "stays": {"why": "processes_inside", "count": 1}}},
+                {"holding": "three", "plan": "candidate", "root": root, "size_bytes": 3_221_225_472_u64,
+                 "outcome": {"result": "refused", "in_use": "leased"}},
+                {"holding": "four", "plan": "candidate", "root": root, "size_bytes": 3_221_225_472_u64,
+                 "outcome": {"result": "failed", "error": "could not be removed"}},
+                {"holding": "five", "plan": "candidate", "root": root, "size_bytes": 3_221_225_472_u64,
+                 "outcome": {"result": "would_remove"}},
+                {"holding": "six", "plan": "keep", "stays": {"why": "missing"}},
+                {"holding": "seven", "plan": "keep", "stays": {"why": "overlaps", "with": "holding", "holding": "cache"}},
+                {"holding": "eight", "plan": "keep", "stays": {"why": "overlaps", "with": "home"}},
+                {"holding": "nine", "plan": "keep", "stays": {"why": "inner_work_tree", "inner": "some", "count": 2}},
+                {"holding": "ten", "plan": "keep", "stays": {"why": "inside_unknown", "doubt": "listing"}},
+                {"holding": "eleven", "plan": "keep", "stays": {"why": "holder_unknown", "doubt": "no_job"}},
+                {"holding": "twelve", "plan": "keep", "stays": {"why": "in_grace", "ended_micros": 1_000_000, "until_micros": 601_000_000}},
+            ])
+        );
+    }
+
+    #[test]
+    fn a_clean_without_a_work_copy_has_no_work_copies_in_its_json() {
+        let report = CleanReport {
+            mode: CleanMode::On,
+            workspaces: Vec::new(),
+            unreadable: Vec::new(),
+            holdings: Vec::new(),
+            work_copies: Vec::new(),
+            sweeps: Vec::new(),
+            end: lanectl::app::CleanEnd::Finished,
+        };
+        let json = json_of(CliOutcome::Clean(report));
+        assert!(json.get("work_copies").is_none(), "{json}");
     }
 }

@@ -32,6 +32,7 @@
 //! | `push_failed` | the `seq` of the event the command was run for, the rule's name, and why: `not_started` with its `failure`, `failed` or `timed_out` with the `end` (`exited` with its code, or `signaled`), or `end_unknown` |
 //! | `disk_unaccounted` | the directory, its `residual` in bytes, and `reported_before`, the residual it was last reported at (left out when it is new) |
 //! | `holding_warned` | the holding, the `change` (`entered` or `left`), the `size` that was read and the `high` and `low` marks of the cap, in bytes |
+//! | `work_copy_removed` | the holding, the `root` that was removed (as the holding writes it) and its `size` in bytes; never a dry run |
 //!
 //! The columns `sweep_path` and `sweep_holding` of the row say by which path a
 //! sweep ran, for `sweep_ran` and `sweep_skipped` only: `sweep_path` is `free`
@@ -430,6 +431,16 @@ struct WorktreeRemovedDetail {
     path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     branch: Option<String>,
+}
+
+/// What a `work_copy_removed` row says: the holding, the root that was removed
+/// and what it took.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkCopyRemovedDetail {
+    holding: String,
+    root: String,
+    size: u64,
 }
 
 /// What a `disk_unaccounted` row says.
@@ -1498,6 +1509,19 @@ impl WatchRow {
             WatchEvent::HoldingWarned {
                 holding, change, ..
             } => Some(to_json(&WarnedDetail::of(holding, change), "detail")?),
+            WatchEvent::WorkCopyRemoved {
+                holding,
+                root,
+                size,
+                ..
+            } => {
+                let detail = WorkCopyRemovedDetail {
+                    holding: holding.as_str().to_owned(),
+                    root: root.as_str().to_owned(),
+                    size: size.get(),
+                };
+                Some(to_json(&detail, "detail")?)
+            }
             WatchEvent::ArtifactsPurged {
                 workspace,
                 removed,
@@ -1592,7 +1616,7 @@ pub(super) mod read {
         ProbeDetail, PurgedDetail, PushFailedDetail, RanDetail, RecoveredDetail, SeenDetail,
         SkippedDetail, StopDetail, StoppedDetail, SweepRanDetail, SweepSkippedDetail,
         TimedOutDetail, ToolRanDetail, UnaccountedDetail, UnkeepDetail, WarnedDetail,
-        WorktreeRemovedDetail,
+        WorkCopyRemovedDetail, WorktreeRemovedDetail,
     };
     use crate::domain::census::DirPath;
     use crate::domain::cleanup::{ArtifactDir, KeepPath, PlaceDir, Removed, ToolProgram};
@@ -1600,6 +1624,7 @@ pub(super) mod read {
     use crate::domain::health::{
         Alarm, Bytes, GaugeId, InvalidAlarmFields, InvalidOwnerFields, ReactionOwner, ReactionWhat,
     };
+    use crate::domain::holding::HoldingRoot;
     use crate::domain::ids::{
         HoldingName, OwnerName, PushName, RecipeName, SweepName, WorkspaceKey,
     };
@@ -2007,6 +2032,15 @@ pub(super) mod read {
                     at: when,
                     holding,
                     change,
+                })
+            }
+            WatchKind::WorkCopyRemoved => {
+                let removed: WorkCopyRemovedDetail = from_json(document()?, "detail")?;
+                Ok(WatchEvent::WorkCopyRemoved {
+                    at: when,
+                    holding: name(removed.holding, "detail", HoldingName::new)?,
+                    root: name(removed.root, "detail", HoldingRoot::new)?,
+                    size: Bytes::new(removed.size),
                 })
             }
             WatchKind::WorkspaceKept => {

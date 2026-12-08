@@ -10,7 +10,7 @@
 //!                  last_written  DiskLedgerProbe::last_written(root)
 //!                  busy          ContainerEngine::volumes_in_use(engine, volumes)   (a container store)
 //!                a fact that is not needed is None; one that was asked and could not be read is Some(Read::Failed)
-//!                keep    Store::read(keeps) ─> Keeps::in_force(now) ─> DiskLedgerProbe::keep_relation(root, keeps)
+//!                keep    keep_of_root (shared with the work copies): Store::read(keeps) ─> Keeps::in_force(now) ─> DiskLedgerProbe::keep_relation(root, keeps)
 //!                        ─> KeepRelation::pair_up ─> KeepAnswer::of
 //!        plan_reclaim(&Reclaimable, &ReclaimFacts, now) ──> Reclaim(Action) | Keep(KeepWhy)
 //!        Reclaim(Sweep)          App::sweep(run, the cache's sweep, Holding(name))
@@ -56,7 +56,8 @@ use crate::app::ports::{
 };
 use crate::domain::cleanup::{KeepAnswer, KeepRelation, Keeps, Standing, SweepRun};
 use crate::domain::holding::{
-    Action, FactKind, ReclaimDecision, ReclaimFacts, Reclaimable, ReclaimableKind, plan_reclaim,
+    Action, FactKind, HoldingRoot, ReclaimDecision, ReclaimFacts, Reclaimable, ReclaimableKind,
+    plan_reclaim,
 };
 use crate::domain::ids::HoldingName;
 use crate::domain::watch::SweepPath;
@@ -143,17 +144,28 @@ where
             ),
             (true, ReclaimableKind::Cache { .. }) | (false, _) => None,
         };
-        let declared = self.ports.store.read(|tx| tx.keeps()).await?;
-        let lines = self.settings.cleanup().keep().iter().cloned();
-        let keeps = Keeps::new(declared, lines).in_force(self.ports.clock.now());
-        let relations = self.ports.probe.keep_relation(root, keeps.all()).await;
-        let keep = KeepAnswer::of(KeepRelation::pair_up(keeps.all(), relations));
+        let keep = self.keep_of_root(root).await?;
         Ok(ReclaimFacts {
             size,
             last_written,
             busy,
             keep,
         })
+    }
+
+    /// What the keeps in force say of `root`, read now: the declared keeps of
+    /// the store and the lines of the settings, the ones in force, how each
+    /// stands to the root, and what they add up to. The one reading both the
+    /// reclaim of a holding and the removal of a work copy go by.
+    pub(super) async fn keep_of_root(&self, root: &HoldingRoot) -> Result<KeepAnswer, StoreError> {
+        let declared = self.ports.store.read(|tx| tx.keeps()).await?;
+        let lines = self.settings.cleanup().keep().iter().cloned();
+        let keeps = Keeps::new(declared, lines).in_force(self.ports.clock.now());
+        let relations = self.ports.probe.keep_relation(root, keeps.all()).await;
+        Ok(KeepAnswer::of(KeepRelation::pair_up(
+            keeps.all(),
+            relations,
+        )))
     }
 
     /// The sweeps `decision` says to run, one at a time, each through the gates

@@ -28,7 +28,7 @@ use lanectl_core::domain::cleanup::{
     FoundPlace, MarkerState, OutputSeen, PlaceDir, PlaceRecipe, Places, PlainDir, TagState,
     ToolProgram,
 };
-use lanectl_core::domain::holding::{Busy, Volumes};
+use lanectl_core::domain::holding::{Busy, Volumes, WholeRemoval};
 use lanectl_core::domain::ids::{RecipeName, WorkspaceKey};
 use lanectl_core::domain::job::CommandLine;
 use lanectl_core::domain::worktree::Read;
@@ -64,6 +64,10 @@ struct State {
     measured: Vec<Dir>,
     removed: Vec<Dir>,
     started_removing: Vec<Dir>,
+    /// What each `remove_whole` was given, in order, and the roots it removed.
+    whole_calls: Vec<WholeCall>,
+    whole_removed: Vec<String>,
+    whole_fails: BTreeSet<String>,
     clock_reads: Vec<(WorkspaceKey, Vec<(PlaceDir, ArtifactDir)>)>,
     /// The tools of the cleaning start as children of this runner, on the
     /// clock of the test.
@@ -76,6 +80,19 @@ struct State {
     boundary_hooks: Vec<(usize, Box<dyn FnOnce() + Send>)>,
     /// What the container engine answers, which `Harness::engine` hands out.
     engine: ScriptedEngine,
+}
+
+/// What `remove_whole` was given: the allowance, as its accessors say it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WholeCall {
+    /// The holding.
+    pub holding: String,
+    /// The root that was to be removed, as its key.
+    pub root: String,
+    /// What it took when it was walked.
+    pub size: u64,
+    /// How many processes that could not be placed were not counted inside it.
+    pub unplaced: u32,
 }
 
 /// The cleaner the use cases run on in a test.
@@ -325,6 +342,22 @@ impl ScriptedCleaner {
     pub fn removed(&self) -> Vec<(String, String)> {
         names(&self.state().removed)
     }
+
+    /// Removing the root `root` whole fails.
+    pub fn fail_removing_whole(&self, root: &str) {
+        self.state().whole_fails.insert(root.to_owned());
+    }
+
+    /// Every allowance `remove_whole` was given, in order, whether or not the
+    /// removal ended well.
+    pub fn whole_calls(&self) -> Vec<WholeCall> {
+        self.state().whole_calls.clone()
+    }
+
+    /// Every root removed whole, in order.
+    pub fn removed_whole(&self) -> Vec<String> {
+        self.state().whole_removed.clone()
+    }
 }
 
 fn key(raw: &str) -> WorkspaceKey {
@@ -522,6 +555,27 @@ impl Cleaner for ScriptedCleaner {
             this.state().removed.push(at);
             Ok(())
         }
+    }
+
+    fn remove_whole(
+        &self,
+        removal: WholeRemoval,
+    ) -> impl Future<Output = Result<(), CleanerError>> + Send {
+        let root = removal.root_key().to_string();
+        let mut state = self.state();
+        state.whole_calls.push(WholeCall {
+            holding: removal.holding().to_string(),
+            root: root.clone(),
+            size: removal.size().get(),
+            unplaced: removal.unplaced(),
+        });
+        let result = if state.whole_fails.contains(&root) {
+            Err(CleanerError::Remove(planted_failure()))
+        } else {
+            state.whole_removed.push(root);
+            Ok(())
+        };
+        std::future::ready(result)
     }
 }
 

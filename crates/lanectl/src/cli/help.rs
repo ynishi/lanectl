@@ -321,7 +321,9 @@ The settings file:
   A `[[holdings]]` entry takes only the fields its kind allows (a `container_store`
   also has `engine`, `volumes`, `sweep` and `reclaim_when`, and its sweep has
   `{{volume}}` in its `args`, run once for each volume that no container uses; a
-  `work_copy` has `owner`, `\"job\"` or `\"session:NAME\"`, and `grace`); a field
+  `work_copy` has `owner`, `\"job\"` or `\"session:NAME\"`, and `grace`, and its
+  `root` is the copy itself, which `lanectl clean` removes whole once its owner
+  has ended and the grace has passed); a field
   the kind does not take is refused naming its key. A disk alert's `on_alert`
   and a `[[health.schedule]]` run also take `{{ do = \"census\" }}`.
   A `[[health.schedule]]` entry has an `every` (seconds) or an `at` (daily, as in
@@ -813,6 +815,22 @@ or SIGHUP \
 cancels the cleaning: it finishes the directory it is removing or asks \
 the tool to end, releases every hold, starts no other workspace or sweep \
 and exits {signal} plus the signal number.
+
+Between the workspaces and the sweeps, each `work_copy` of `[[holdings]]` \
+is removed whole (its `root`, which is the copy itself, and everything in \
+it) once its owner has ended and its `grace` has passed. A `job` owner has \
+ended when none of the jobs lanectl ran in the root, or in a workspace \
+inside it, is open; a `session:NAME` owner when no job of that name is \
+open, which is an approximation, because lanectl holds no process of a \
+session. A copy is left alone when a keep covers it or lies inside it, a \
+process works inside it, another work tree (a `.git` below its root) is \
+inside it, its root is not a directory (a link, or not there) or overlaps \
+the root of another holding, your home, or lanectl's settings or state, it \
+is not on the volume a disk alert is about, a job holds or waits for it, or \
+when any of that could not be read. It is held in the queue while it is \
+removed, what changes fast is read again under the hold, and `--dry-run` \
+says which copies would be removed and holds and removes nothing. A removal \
+is recorded as `work_copy_removed`.
 
 Exits {ok} when it ran, also when nothing was removed or a tool failed, \
 and {lanectl} when lanectl itself failed.",

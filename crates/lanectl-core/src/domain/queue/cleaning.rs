@@ -223,6 +223,66 @@ impl AllHold {
     }
 }
 
+/// The proof that a hold was written to the store: the hold, and nothing that
+/// says it only could have been.
+///
+/// A [`Cleaning`] is a value anyone can copy, and the one a dry run asks the
+/// queue for is the same as the one a run stores; so a `Cleaning` does not say
+/// that a hold is in force. A receipt does: it is made only by
+/// `HoldReceipt::stored`, which is `pub(crate)` and has one caller, the branch
+/// of `take_hold_for_removal` that stores the hold, after the write has
+/// returned (a test of `lanectl-core` counts the calls). It is not `Clone`, and
+/// ending the hold consumes it ([`into_cleaning`](Self::into_cleaning)), so a
+/// hold that was released is not used again.
+///
+/// Its field is private:
+///
+/// ```compile_fail
+/// use lanectl_core::domain::queue::{Cleaning, HoldReceipt};
+///
+/// fn forge(cleaning: Cleaning) -> HoldReceipt {
+///     HoldReceipt { cleaning }
+/// }
+/// ```
+///
+/// and it is not `Clone`:
+///
+/// ```compile_fail
+/// use lanectl_core::domain::queue::HoldReceipt;
+///
+/// fn twice(receipt: HoldReceipt) -> (HoldReceipt, HoldReceipt) {
+///     (receipt.clone(), receipt)
+/// }
+/// ```
+#[derive(Debug, PartialEq, Eq)]
+pub struct HoldReceipt {
+    cleaning: Cleaning,
+}
+
+impl HoldReceipt {
+    /// The receipt of a hold that has just been written to the store. Called
+    /// only where the write returned `Ok`, in one place.
+    pub(crate) fn stored(cleaning: Cleaning) -> Self {
+        Self { cleaning }
+    }
+
+    /// A receipt for a test of the domain, which has no store to write to.
+    #[cfg(test)]
+    pub(crate) fn for_test(cleaning: Cleaning) -> Self {
+        Self { cleaning }
+    }
+
+    /// The hold the receipt is for.
+    pub fn cleaning(&self) -> &Cleaning {
+        &self.cleaning
+    }
+
+    /// The hold, given up: the receipt is used by ending the hold.
+    pub fn into_cleaning(self) -> Cleaning {
+        self.cleaning
+    }
+}
+
 impl Queue {
     /// This queue with the holds that are in force. The queue is assembled by
     /// [`Queue::new`] without any, so a caller that stores holds gives them
@@ -847,5 +907,16 @@ mod tests {
             .collect();
         assert_eq!(targets, ["/w/a", "/w/b"]);
         assert!(roomy().cleanings().is_empty());
+    }
+
+    #[test]
+    fn a_receipt_is_the_hold_it_was_made_for_and_gives_it_up_when_it_is_used() {
+        let mut queue = roomy();
+        let HoldDecision::Held(cleaning) = hold(&mut queue, group("/w/a", &[])) else {
+            panic!("not held");
+        };
+        let receipt = HoldReceipt::for_test(cleaning.clone());
+        assert_eq!(receipt.cleaning(), &cleaning);
+        assert_eq!(receipt.into_cleaning(), cleaning);
     }
 }

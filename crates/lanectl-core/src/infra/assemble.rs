@@ -6,7 +6,8 @@
 //!       state dir ──create if missing, and the parents it lacks, mode 0700──> <state dir>/lanectl.db
 //!                 ──store_sqlite::open (the file is made 0600)──> StoreHandle + StoreDriver
 //!       TokioClock  UuidIds  SysinfoProcesses  LocalRunner  TokioSignals::install()  FsWorkspaces  NixStopper
-//!       MachineProbe    (SysinfoProbe for Probe, DiskLedgerFs for DiskLedgerProbe)
+//!       MachineProbe    (SysinfoProbe for Probe, DiskLedgerFs for DiskLedgerProbe, built with the guarded
+//!                        directories: the home, the directory of the settings file and the state directory)
 //!       MachineCleaner  (FsCleaner for Cleaner, OutputClockReader and CleanTools, ContainerEngineCli for ContainerEngine)
 //!       GitWorktrees (the `git` of worktrees.git, each read under timing.probe_timeout)
 //!       FsPrograms (the program files, for `status` and for the daemon's record of its program)
@@ -71,7 +72,7 @@ use super::cleaner_fs::FsCleaner;
 use super::clock_tokio::TokioClock;
 use super::config_toml::{Environment, Locations};
 use super::container_engine::ContainerEngineCli;
-use super::disk_ledger_fs::DiskLedgerFs;
+use super::disk_ledger_fs::{DiskLedgerFs, GuardedDirs};
 use super::id_uuid::UuidIds;
 use super::placement::{self, Placed};
 use super::probe_sysinfo::SysinfoProbe;
@@ -103,7 +104,9 @@ use crate::domain::cleanup::{
     OutputSeen, PlaceDir, PlaceRecipe, Places, ToolProgram, VolumeAnswer,
 };
 use crate::domain::health::{Bytes, Reading, VolumeName};
-use crate::domain::holding::{Busy, HoldingRoot, LastWritten, Volumes};
+use crate::domain::holding::{
+    Busy, GuardedDir, HoldingRoot, LastWritten, RootPlace, Volumes, WholeRemoval,
+};
 use crate::domain::ids::{HoldingName, RecipeName, WorkspaceKey};
 use crate::domain::job::CommandLine;
 use crate::domain::time::Timestamp;
@@ -147,6 +150,10 @@ pub struct MachineProbe {
     pub sysinfo: SysinfoProbe,
     /// Answers [`DiskLedgerProbe`].
     pub ledger: DiskLedgerFs,
+    /// The directories no root of a work copy may be or contain (the home, and
+    /// the settings and the state of lanectl), which [`DiskLedgerProbe::root_place`]
+    /// tells a root apart from.
+    pub guarded: GuardedDirs,
 }
 
 impl Probe for MachineProbe {
@@ -168,6 +175,16 @@ impl Probe for MachineProbe {
 }
 
 impl DiskLedgerProbe for MachineProbe {
+    async fn root_place(
+        &self,
+        root: &HoldingRoot,
+        others: &[(HoldingName, HoldingRoot)],
+    ) -> RootPlace {
+        self.ledger
+            .root_place_with(root, others, &self.guarded)
+            .await
+    }
+
     async fn measure(&self, root: &HoldingRoot) -> Read<Bytes> {
         self.ledger.measure(root).await
     }
@@ -254,6 +271,10 @@ impl Cleaner for MachineCleaner {
         dir: &ArtifactDir,
     ) -> Result<(), CleanerError> {
         self.files.remove(workspace, place, dir).await
+    }
+
+    async fn remove_whole(&self, removal: WholeRemoval) -> Result<(), CleanerError> {
+        self.files.remove_whole(removal).await
     }
 }
 
@@ -431,6 +452,34 @@ fn with_suffix(path: &std::path::Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// The directories no work copy may be or contain: the home of the user (when
+/// `HOME` is an absolute path), the directory of the settings file and the
+/// state directory of `locations`, each when it is an absolute path.
+fn guarded_dirs(locations: &Locations) -> GuardedDirs {
+    let mut guarded = GuardedDirs::default();
+    if let Some(home) = Environment::from_process()
+        .path("HOME")
+        .filter(|home| home.is_absolute())
+    {
+        guarded = guarded.with(GuardedDir::Home, home);
+    }
+    // A place given as a relative path (a settings file named alone has an
+    // empty parent) cannot be made canonical, and would make where every root
+    // stands unknown: only an absolute one is guarded.
+    if let Some(config) = locations
+        .config_file
+        .path
+        .parent()
+        .filter(|config| config.is_absolute())
+    {
+        guarded = guarded.with(GuardedDir::Config, config.to_path_buf());
+    }
+    if locations.state_dir.is_absolute() {
+        guarded = guarded.with(GuardedDir::State, locations.state_dir.clone());
+    }
+    guarded
+}
+
 /// Builds every adapter for `settings`, with the store in the state directory
 /// of `locations`. For [`Purpose::Daemon`] the places of the store are looked
 /// at after the store is open (the files of its write-ahead log are there by
@@ -472,7 +521,10 @@ pub async fn assemble(
             runner: LocalRunner,
             signals,
             workspaces: FsWorkspaces,
-            probe: MachineProbe::default(),
+            probe: MachineProbe {
+                guarded: guarded_dirs(locations),
+                ..MachineProbe::default()
+            },
             cleaner: MachineCleaner::default(),
             stopper: NixStopper,
             trees: GitWorktrees::new(

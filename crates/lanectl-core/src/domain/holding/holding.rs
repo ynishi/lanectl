@@ -49,12 +49,16 @@ impl fmt::Display for HoldingRoot {
     }
 }
 
-/// Who a work copy belongs to.
+/// Who a work copy belongs to. What is read to tell whether the owner has
+/// ended is [`WorkOwner::holder_ask`], and whether and when it has is
+/// [`HolderEnd::of`](super::HolderEnd::of).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkOwner {
-    /// A job.
+    /// The jobs lanectl ran in the root of the copy or in a workspace inside
+    /// it: it has ended when none of them is open.
     Job,
-    /// An agent session of this name.
+    /// An agent session of this name: lanectl holds no process of a session, so
+    /// it is taken to have ended when no job of its name is open.
     Session(OwnerName),
 }
 
@@ -183,7 +187,9 @@ impl BuildOutput {
 }
 
 /// A copy of a work tree that an owner has; removed whole once its owner has
-/// ended and its grace has passed.
+/// ended and its grace has passed ([`plan_remove`](super::plan_remove)). The
+/// root is the copy itself: the directory that is removed, and not a directory
+/// of copies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkCopy {
     name: HoldingName,

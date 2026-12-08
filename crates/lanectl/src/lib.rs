@@ -72,8 +72,10 @@
 //!   `transcript` or a `log` is measured and may warn (`warn_above`), and
 //!   lanectl never removes it; a `cache` is reclaimed by a sweep; a
 //!   `container_store` is reclaimed by a sweep for the volumes it names, each
-//!   once and only when no container uses it. A combination a kind does not
-//!   allow is refused naming its key.
+//!   once and only when no container uses it; a `work_copy` is a copy of a work
+//!   tree that an owner has, and is removed whole once that owner has ended and
+//!   its grace has passed. A combination a kind does not allow is refused naming
+//!   its key.
 //! - **Ledger**: the holdings of the settings together with the sweeps: a sweep
 //!   that a holding names runs for that holding only, the others are the sweeps
 //!   `lanectl clean` runs as before. A sweep with `{volume}` in its arguments
@@ -877,7 +879,7 @@
 //! | `build_output` | | | the cleanup of workspaces: only accounted for |
 //! | `cache` | `sweep`, `reclaim_when` | | its sweep, run once |
 //! | `container_store` | `sweep`, `reclaim_when`, `engine`, `volumes` | | its sweep, once for each volume that is not in use |
-//! | `work_copy` | `owner` (`"job"` or `"session:NAME"`), `grace` | | nothing: only accounted for |
+//! | `work_copy` | `owner` (`"job"` or `"session:NAME"`), `grace` | | `lanectl clean`, which removes the root whole once the owner has ended and the grace has passed (see below) |
 //!
 //! ```toml
 //! [[holdings]]
@@ -896,7 +898,8 @@
 //! no container store names it, also when no `[[holdings]]` is written.
 //!
 //! `lanectl clean` (and a disk alert's `{ do = "clean" }`) goes through the
-//! workspaces, then the holdings that can be reclaimed, then the other sweeps.
+//! workspaces, then the holdings that can be reclaimed, then the work copies
+//! that can be removed whole (below), then the other sweeps.
 //! Whether a holding is reclaimed is decided from what was read of it, and a
 //! doubt keeps it: a keep over its root (or inside it), a size or a time that
 //! could not be read, every volume in use. A holding that is reclaimed passes
@@ -905,6 +908,43 @@
 //! kept: <why>` or `holding NAME: reclaim ...` with the sweeps that ran, and the
 //! record says by which path a sweep ran (`sweep_ran`, `sweep_skipped`). A
 //! transcript or a log is never reclaimed, and a `clean` never warns about one.
+//!
+//! **Work copies.** The `root` of a `work_copy` is the copy itself: the one
+//! directory that is removed, with everything in it. It is not a directory of
+//! copies: a root written as the parent of several copies is removed with all of
+//! them, unless another work tree (a `.git` below the root, not its own) is found
+//! inside it, which keeps it; a parent of copies that are not git work trees cannot
+//! be told from a copy. Its `owner`
+//! is `"job"`, the jobs `lanectl run` ran in the root or in a workspace inside
+//! it, or `"session:NAME"`. lanectl holds no process of a session (the process a
+//! `run` records is lanectl's own, and is gone with the job), so a session is
+//! taken to have ended when no job of that name is open, and an owner of either
+//! kind ended when its last job did; an owner with no job at all is not known to
+//! have ended. That approximation leaves a gap, a session that lives on while it
+//! has no job, which the `grace` and the processes inside the copy cover: a copy
+//! inside which any process works is kept.
+//!
+//! `lanectl clean` removes a work copy whole, after the holdings that can be
+//! reclaimed and before the other sweeps, only with `cleanup.mode = "on"` (the
+//! default, `dry_run`, only says it would), and only when all of these hold,
+//! each read now, a doubt keeping the copy: the root is a directory and not a
+//! link, is not the root of another holding and does not contain or lie inside
+//! one, and does not contain the home of the user or the directory of lanectl's
+//! settings or state (nor lie inside the last two); no keep covers it or lies
+//! inside it; no other work tree (a directory with its own `.git`) is inside it;
+//! no process has its working directory inside it; its owner has ended and the
+//! grace has passed since; the whole root could be read (its size is what is
+//! reported as removed); and, for a disk alert's cleaning, it is on the volume
+//! that ran short. A candidate is then held in the queue, as a workspace is
+//! while it is cleaned (a lease, a waiting job or another cleaning refuses the
+//! hold, and the copy stays), what changes fast (where the root stands, the
+//! keeps, the processes inside, the owner and the grace) is read again under the
+//! hold, and the removal is started only if all of it still holds and the hold has
+//! `cleanup.work_budget` of time left. The directory is removed with the program
+//! lanectl runs as, not with a tool, and only when its path has at least three
+//! parts. The owners who worked in it find a note in their inbox, and the removal
+//! is recorded as `work_copy_removed` (never a dry run, and not a copy that
+//! stayed: the report of `clean` says why each stayed).
 //!
 //! **The census.** `[census]` (`scan`, `top`, `min_size`, `min_growth`, all
 //! written) and `{ do = "census" }` in a `[[health.schedule]]` run, or in a disk
@@ -1235,7 +1275,22 @@
 //! read, `busy` with the volumes `in_use`, `recently_written`, `nothing_written`
 //! or `under_cap`) or `reclaim` (with the `sweep` and, for a container store, the
 //! `volumes` that run and the ones `held_back`), and `sweeps`, what came of each
-//! sweep run for it, as above. `status --json` has `health.census` when a census
+//! sweep run for it, as above. When the ledger has a work copy, the object has
+//! `work_copies` after `holdings`, one entry for each with its `holding` name and
+//! a `plan`: `candidate` (with its `root` and its `size_bytes`, and an `outcome`
+//! whose `result` is `removed` with the `unplaced` processes that could not be
+//! placed, `would_remove`, `refused` with the `in_use` that stopped the hold,
+//! `replanned` with `stays`, the reason that kept it under the hold,
+//! `own_process_unreadable`, `store_unread`, or `failed` with the `error` in
+//! words) or `keep` (with `stays`, an object whose `why` says why it stays and
+//! carries only what that reason has: `missing`, `not_plain_dir`, `overlaps`
+//! with `with`, `holding` (and the `holding` name) or `home`, `config` or `state`,
+//! `place_unknown`, `kept`, `keep_inside`, `keep_unknown`, `other_volume`,
+//! `volume_unknown`, `unreadable`, `inner_work_tree` with `inner` and its
+//! `count` for `some`, `processes_inside` with the `count`, `inside_unknown`
+//! with its `doubt`, `holder_active`, `holder_unknown`, `holder_unread`,
+//! `in_grace` with `ended_micros` and `until_micros`, `key_unread`, `not_held`,
+//! `root_moved` and `no_room`). `status --json` has `health.census` when a census
 //! has run: `at_micros`, `unaccounted` (`dir`, `residual_bytes`), `warned`
 //! (`holding`, `since_micros`) and, when there are any, `stale`, `incomplete` and
 //! `mismatch`. The object has `cancelled: true` when a
@@ -1894,7 +1949,11 @@
 //!   time, keeps the holding.
 //! - A holding is reclaimed only by `lanectl clean` and a disk alert's
 //!   `{ do = "clean" }`: nothing reclaims it at the moment a warning enters, and
-//!   a `work_copy` or a `build_output` holding is only accounted for.
+//!   a `build_output` holding is only accounted for. A `work_copy` is removed
+//!   whole by the same command, once its owner has ended: a session is taken to
+//!   have ended when no job of its name is open, which is an approximation, and a
+//!   directory that is a parent of copies and not a copy is removed with them
+//!   unless another work tree is inside it.
 #![warn(missing_docs)]
 
 pub use lanectl_core::*;

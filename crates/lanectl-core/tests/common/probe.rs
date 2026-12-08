@@ -18,7 +18,7 @@ use lanectl_core::app::ports::{DiskLedgerProbe, Probe, ProbeError};
 use lanectl_core::domain::census::{CensusRoot, DirPath, Snapshot};
 use lanectl_core::domain::cleanup::{Keep, KeepRelation, VolumeAnswer};
 use lanectl_core::domain::health::{Bytes, GaugeKind, Reading, VolumeName};
-use lanectl_core::domain::holding::{HoldingRoot, LastWritten};
+use lanectl_core::domain::holding::{HoldingRoot, LastWritten, RootPlace};
 use lanectl_core::domain::ids::{HoldingName, WorkspaceKey};
 use lanectl_core::domain::time::Timestamp;
 use lanectl_core::domain::worktree::Read;
@@ -263,6 +263,15 @@ impl Probe for ScriptedProbe {
 }
 
 impl DiskLedgerProbe for ScriptedProbe {
+    fn root_place(
+        &self,
+        root: &HoldingRoot,
+        others: &[(HoldingName, HoldingRoot)],
+    ) -> impl Future<Output = RootPlace> + Send {
+        let ledger = self.ledger();
+        std::future::ready(ledger.root_place_now(root, others))
+    }
+
     fn measure(&self, root: &HoldingRoot) -> impl Future<Output = Read<Bytes>> + Send {
         let ledger = self.ledger();
         std::future::ready(ledger.measure_now(root))

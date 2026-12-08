@@ -31,6 +31,9 @@
 //!                      │ the census, for what it found
 //!                      ├──> DiskUnaccounted (a directory under no root of the ledger, new or grown)
 //!                      │    | HoldingWarned (a transcript or a log went above its cap, or came back)
+//!                      │ the cleaning, for a work copy of the ledger that it removed
+//!                      ├──> WorkCopyRemoved (the holding, its root and what it took; never a dry run
+//!                      │    or a copy that was kept: those are in the report)
 //!                      │ `lanectl keep` and `lanectl unkeep`, and the keep round of the slow loop
 //!                      │ `lanectl worktrees`, and a schedule's `{ do = "worktrees" }`
 //!                      ├──> WorktreeRemoved (a git worktree that was removed; never a dry run, a
@@ -95,7 +98,7 @@ use super::cleanup::{
 };
 use super::guard::{Origin, Place, SightingEnd, StopKind};
 use super::health::{Alarm, Bytes, GaugeId, ReactionOwner, ReactionWhat, ReadingNote, SkipReason};
-use super::holding::WarnChange;
+use super::holding::{HoldingRoot, WarnChange};
 use super::ids::{HoldingName, OwnerName, PushName, RecipeName, SweepName, WorkspaceKey};
 use super::job::{ChildExit, CommandLine, RunOutcome, SpawnFailure};
 use super::names::named;
@@ -413,6 +416,19 @@ pub enum WatchEvent {
         /// Whether the warning entered or left, with the size and the cap.
         change: WarnChange,
     },
+    /// A work copy of the ledger was removed whole. Only a removal that
+    /// happened is an event: what a dry run would remove, and a copy that was
+    /// kept, are in the report of the run, not here.
+    WorkCopyRemoved {
+        /// When it had been removed.
+        at: Timestamp,
+        /// The holding.
+        holding: HoldingName,
+        /// The root that was removed, as the holding writes it.
+        root: HoldingRoot,
+        /// What the root took when it was walked.
+        size: Bytes,
+    },
 }
 
 /// Which path ran a sweep: the cleanup's own list of sweeps, or the holding
@@ -598,6 +614,8 @@ named! {
         DiskUnaccounted => "disk_unaccounted",
         /// [`WatchEvent::HoldingWarned`].
         HoldingWarned => "holding_warned",
+        /// [`WatchEvent::WorkCopyRemoved`].
+        WorkCopyRemoved => "work_copy_removed",
     }
 }
 
@@ -632,7 +650,8 @@ impl WatchKind {
             | Self::WorkspaceUnkept
             | Self::WorktreeRemoved
             | Self::DiskUnaccounted
-            | Self::HoldingWarned => PushStanding::Pushable,
+            | Self::HoldingWarned
+            | Self::WorkCopyRemoved => PushStanding::Pushable,
         }
     }
 }
@@ -667,6 +686,7 @@ impl WatchEvent {
             Self::PushFailed { .. } => WatchKind::PushFailed,
             Self::DiskUnaccounted { .. } => WatchKind::DiskUnaccounted,
             Self::HoldingWarned { .. } => WatchKind::HoldingWarned,
+            Self::WorkCopyRemoved { .. } => WatchKind::WorkCopyRemoved,
         }
     }
 
@@ -724,7 +744,8 @@ impl WatchEvent {
             | Self::WorktreeRemoved { at, .. }
             | Self::PushFailed { at, .. }
             | Self::DiskUnaccounted { at, .. }
-            | Self::HoldingWarned { at, .. } => *at,
+            | Self::HoldingWarned { at, .. }
+            | Self::WorkCopyRemoved { at, .. } => *at,
         }
     }
 }
@@ -1139,6 +1160,13 @@ mod tests {
             },
         };
         assert_eq!(warned.at(), at(26));
+        let copy_removed = WatchEvent::WorkCopyRemoved {
+            at: at(27),
+            holding: HoldingName::new("agent-copy").unwrap(),
+            root: HoldingRoot::new("/work/copies/agent-1").unwrap(),
+            size: Bytes::new(3 << 30),
+        };
+        assert_eq!(copy_removed.at(), at(27));
         let mut every: Vec<&WatchEvent> = events
             .iter()
             .chain([
@@ -1153,11 +1181,12 @@ mod tests {
                 &push_failed,
                 &unaccounted,
                 &warned,
+                &copy_removed,
             ])
             .collect();
         every.sort_by_key(|event| event.at());
         let kinds: Vec<WatchKind> = every.into_iter().map(WatchEvent::kind).collect();
-        // The events above are one of each variant, by their times 1 to 24.
+        // The events above are one of each variant, by their times 1 to 27.
         assert_eq!(
             kinds,
             [
@@ -1187,6 +1216,7 @@ mod tests {
                 WatchKind::PushFailed,
                 WatchKind::DiskUnaccounted,
                 WatchKind::HoldingWarned,
+                WatchKind::WorkCopyRemoved,
             ]
         );
         let mut sorted = kinds;
@@ -1247,6 +1277,16 @@ mod tests {
         assert_eq!(WatchKind::DiskUnaccounted.name(), "disk_unaccounted");
         assert_eq!(WatchKind::ALL[25], WatchKind::HoldingWarned);
         assert_eq!(WatchKind::HoldingWarned.name(), "holding_warned");
+    }
+
+    #[test]
+    fn the_27th_kind_is_the_work_copy_that_was_removed() {
+        assert_eq!(WatchKind::ALL[26], WatchKind::WorkCopyRemoved);
+        assert_eq!(WatchKind::WorkCopyRemoved.name(), "work_copy_removed");
+        assert_eq!(
+            WatchKind::WorkCopyRemoved.push_standing(),
+            PushStanding::Pushable
+        );
     }
 
     #[test]

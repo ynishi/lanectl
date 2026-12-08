@@ -13,7 +13,8 @@
 //!   ScriptedProbe       readings of disk, memory and swap set by the test, failures, and a count of
 //!                         what was read
 //!   ScriptedLedger      what the roots of the ledger take, when they were last written, how keeps stand to
-//!                         them, and the census walk, as the test says (a part of the probe: `Harness::ledger`)
+//!                         them, where a root stands (a work copy's), and the census walk, as the test says
+//!                         (a part of the probe: `Harness::ledger`)
 //!   ScriptedEngine      which volumes of a container store are in use, as the test says (a part of the
 //!                         cleaner: `Harness::engine`)
 //!   ScriptedPrograms    what the files of executables look like, as the test says, and the one program
@@ -23,8 +24,8 @@
 //!   ScriptedSignals     signals delivered now or at a time on the clock
 //!   ScriptedWorkspaces  one fixed workspace, or the directory asked for, the overlaps and the
 //!                         keep relations a test plants
-//!   ScriptedCleaner     the build output a test plants, what was measured and removed, and
-//!                         a gate that holds a removal
+//!   ScriptedCleaner     the build output a test plants, what was measured and removed (a work copy
+//!                         whole, too), and a gate that holds a removal
 //!   ScriptedStopper     records whom it was asked to stop and how, and answers as the test
 //!                         says; it signals nothing
 //!   ScriptedWorktrees   the listing of a repository, the facts of each worktree (one answer for

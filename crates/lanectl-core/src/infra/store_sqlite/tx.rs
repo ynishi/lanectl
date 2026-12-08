@@ -3,7 +3,7 @@
 //!
 //! ```text
 //!   live_jobs / active_leases / job / lease ──SELECT──> row ──mapper──> domain value
-//!   jobs_since / last_job_of_owner ──SELECT ... ORDER BY ... LIMIT──> jobs (the ones that ended since a time; the last queued of an owner)
+//!   jobs_since / last_job_of_owner / last_ended_job_of_owner ──SELECT ... ORDER BY ... LIMIT──> jobs (the ones that ended since a time; the last queued of an owner; the one of an owner that ended last)
 //!   job_events_since / watch_events_since ──SELECT ... ORDER BY at DESC, seq DESC LIMIT──> events, watch_events ──mapper──> event
 //!   last_burst_grant ──SELECT MAX(at) ... the grants above a capacity (index events_burst_grants)──> events
 //!   burst_grants ──SELECT job_id ... WHERE job_id IN (..), the grants above a capacity (index events_by_job)──> events
@@ -279,6 +279,15 @@ impl StoreTx for SqliteTx<'_> {
     fn last_job_of_owner(&self, name: &OwnerQuery) -> Result<Option<Job>, StoreError> {
         let mut jobs = self.jobs(
             "WHERE owner_name = ?1 ORDER BY queued_at DESC, id DESC LIMIT 1",
+            [name.as_str()],
+        )?;
+        Ok(jobs.pop())
+    }
+
+    fn last_ended_job_of_owner(&self, name: &OwnerQuery) -> Result<Option<Job>, StoreError> {
+        let mut jobs = self.jobs(
+            "WHERE owner_name = ?1 AND status NOT IN ('queued', 'running') \
+             AND ended_at IS NOT NULL ORDER BY ended_at DESC, id DESC LIMIT 1",
             [name.as_str()],
         )?;
         Ok(jobs.pop())

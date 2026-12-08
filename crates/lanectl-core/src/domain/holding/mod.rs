@@ -21,6 +21,11 @@
 //!               Reclaim ──> the sweep gates (Sweep::decide: mode, hold, builds, volume) ──> the program
 //!   warning:  plan_warn(&Warnable, &WarnFacts) ──> Over | Between | Under | Unknown(WarnDoubt)
 //!               Warnings::step(&Warnable, &WarnVerdict, now) ──> (Warnings, Option<WarnChange>)
+//!   removal:  Ledger::removable() ──> [Removable]  (work copy)  ──> only a Ledger makes them
+//!               plan_remove(&Removable, &RemoveFacts, now) ──> Candidate(RemoveCandidate) | Keep(StayWhy)
+//!               RemoveCandidate::confirm(&HoldReceipt, &RecheckFacts, work_budget, now) ──> Ok(WholeRemoval) | Err(StayWhy)
+//!               the owner: WorkOwner::holder_ask() ──> HolderAsk;  HolderEnd::of(&HolderSeen) ──> Active | Ended(at) | Unknown
+//!               the root: RootPlace (an answer of the adapter), and the key the adapter spelt
 //! ```
 //!
 //! # Invariants
@@ -35,9 +40,11 @@
 //!   other and assigns the sweeps. It is called even when no holding is
 //!   written, so that a sweep that runs only for the volumes of a container store
 //!   is never free. A sweep reclaims for one holding.
-//! - A [`Reclaimable`] and a [`Warnable`] are made only by the ledger. A
-//!   reclaim and a warning are different questions: a holding that can be
-//!   reclaimed is never warned about, and a transcript is never reclaimed.
+//! - A [`Reclaimable`], a [`Warnable`] and a [`Removable`] are made only by the
+//!   ledger. A reclaim, a warning and a removal are different questions: a
+//!   holding that can be reclaimed is never warned about, and a transcript is
+//!   never reclaimed; a work copy is removed whole or left, and is not
+//!   reclaimed by a sweep.
 //! - [`plan_reclaim`] is the one place that decides whether a holding is
 //!   reclaimed, and in what order the reasons are looked at. A doubt keeps the
 //!   holding: a keep that could not be read, a fact that was not asked or could
@@ -48,6 +55,15 @@
 //!   nothing. [`Warnings::step`] is the one place that decides when a warning
 //!   enters and leaves, with the marks of the cap as its hysteresis; a size that
 //!   is not known neither starts a warning nor ends one.
+//! - [`plan_remove`] is the one place that decides whether a work copy is a
+//!   candidate for removal, and [`RemoveCandidate::confirm`] the one place that
+//!   decides whether a candidate may be removed now, under a hold that was
+//!   written to the store. Only `confirm` makes a [`WholeRemoval`], and the port
+//!   that removes takes nothing else. The root of a work copy is the copy
+//!   itself (not a directory of copies); its owner, a job or a session, is
+//!   read by the app as [`WorkOwner::holder_ask`] says and judged by
+//!   [`HolderEnd::of`]. A doubt keeps the copy: a key, a place, a keep, a
+//!   walk, a process, an owner or a volume that could not be told.
 //! - Nothing here touches the file system, a process or the clock; the size, the
 //!   time of the last write and which volumes are in use are read by an adapter
 //!   and passed in, and a fact that could not be read is a value
@@ -61,24 +77,32 @@
 //! fit together. Fix the entry that is named.
 
 mod cap;
+mod holder;
 #[allow(clippy::module_inception)]
 mod holding;
 mod kind;
 mod ledger;
+mod place;
 mod plan;
+mod remove;
 mod volume;
 mod warn;
 
 pub use cap::{InvalidSizeCap, ReclaimWhen, SizeCap};
+pub use holder::{HolderAsk, HolderDoubt, HolderEnd, HolderSeen};
 pub use holding::{
     BuildOutput, Cache, CapParts, ContainerStore, FactSet, Holding, HoldingParts, HoldingRoot,
     InvalidHolding, Log, Transcript, WhenParts, WorkCopy, WorkOwner,
 };
 pub use kind::{FactKind, HoldingKeyPath, HoldingKind, HoldingPart, ReclaimWhenPart, SizeCapPart};
-pub use ledger::{InvalidLedger, Ledger, Reclaimable, ReclaimableKind, Warnable};
+pub use ledger::{InvalidLedger, Ledger, Reclaimable, ReclaimableKind, Removable, Warnable};
+pub use place::{GuardedDir, OverlapWith, RootPlace};
 pub use plan::{
     Action, Busy, KeepWhy, LastWritten, ReclaimDecision, ReclaimFacts, WarnDoubt, WarnFacts,
     WarnVerdict, plan_reclaim, plan_warn,
+};
+pub use remove::{
+    RecheckFacts, RemoveCandidate, RemoveFacts, RemovePlan, StayWhy, WholeRemoval, plan_remove,
 };
 pub use volume::{ContainerVolume, InvalidContainerVolume, Volumes};
 pub use warn::{WarnChange, Warnings};
