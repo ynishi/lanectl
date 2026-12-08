@@ -1,0 +1,115 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "930d2f050a7e689b5f841fd96444f8397d205757",
+      "hash": "sha256:6fba0977b52f6deea49b5e6733b53785c7fba8ae2474e905c342940e9e566fa7",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/census/classify.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "d59f96c835fa69453fef3b4bda1f9d8396a09b73",
+      "hash": "sha256:32d92eb41dbd350e04d75d99e360ab2d8f11e468435b63ae03315e9ecb589afb",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/census/report.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "06f6dece111082d59758e6b35d264138819f4a96",
+      "hash": "sha256:7cbb750f41edb561e5f5201943092788e1cc6bc9febd127c257f84fabed9f613",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/holding/holding.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "5770db3b73c38600c9c868da04afaa3f5241a07a",
+      "hash": "sha256:c0c154f4c043c4123d90b1b6c50cbce8e992e139dac1a3be1690772b9f5f87e8",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/holding/ledger.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "644927edd67995009ef2bc14fd6f07c62e45c9de",
+      "hash": "sha256:66c843854b3ba823605bba7e7207d58c56841001ad25935f5fde577dd8fa1bd7",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/holding/plan.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "068f10e2dae317939d4468ece5a65bdc41217dc8",
+      "hash": "sha256:7c3d509f9f6bd5ce20611dff4217d7e37518a084ea23c1868d2f7ae52d7e22e9",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/holding/warn.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "83b180fbd5659507aa5325d8b3be1d57fed68b78",
+      "hash": "sha256:3c6adef7c23af4b9bbb7aa57eaa985119014076f17054864277f54ae4acacff1",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/infra/store_sqlite/census_tests.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "82327ba338e0cc6478f8934632f406c57cca29ae",
+      "hash": "sha256:494cc63fb133dbd65fad64c13876b8807bfe5f5c5f301e8777bfe9dff7369920",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/disk_ledger_fs.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "e603f76d7220abab537b36072728e7bb2183c2ed",
+      "hash": "sha256:db6b20bd5ac01869be40f2b6ef9a7299fa80419ef8dbae8c6f4bfc640c632907",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/settings_holdings.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "fc2ee163a613a29de6b4a52962d62a9928f01f6d",
+      "hash": "sha256:2a8f5420cf9aff319be01344eb5cd8de8d3dcb77d65f72d077613e28ec0f2c68",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_census.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796714586887,
+  "expires": null,
+  "frame": [
+    {
+      "address": "8847a5bfc10a8bfcf5873f787f0a782c3c975394",
+      "hash": "sha256:4085849f849ca21c9ac7da9637dce553ee423a917aefc3821980fc32a68a82f5",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "33"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a250ce-ded0-7779-9c66-c5574a30b701"
+    }
+  ],
+  "id": "01a25488-fde8-71f0-b44a-8582df06219c",
+  "kind": "decision",
+  "reason": "Read the requirements, the decisions and the tests of the disk holdings, the census and the removal of a work copy, including that a session is taken to have ended when no job of its name is open",
+  "revision": "b0ce2988e433093933322d77dc2d001e666909e0",
+  "seen": "sha256:42b4b684f9624a7ff098260effdfbafc60740a9302cf74efaf20f10a6226136a",
+  "seen_address": "e3fd955f49f52508f5981ce122e0764c83236def",
+  "subject": "01a25123-ffe3-75c7-acae-6b41d22f1c98",
+  "v": 1,
+  "verb": "approve"
+}

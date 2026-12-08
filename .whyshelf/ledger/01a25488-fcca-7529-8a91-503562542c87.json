@@ -1,0 +1,33 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796714586887,
+  "expires": null,
+  "frame": [
+    {
+      "address": "d98fc720f49f1676bb5487d5b2af8c776c48d851",
+      "hash": "sha256:62f4fcbc92211b52e3cac5d831227dea134c04924048d05c561d90336abe8a4f",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "36"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a250cb-5efb-72d1-835c-2793f5e40038"
+    }
+  ],
+  "id": "01a25488-fcca-7529-8a91-503562542c87",
+  "kind": "decision",
+  "reason": "Read the requirements, the decisions and the tests of the disk holdings, the census and the removal of a work copy, including that a session is taken to have ended when no job of its name is open",
+  "revision": "b0ce2988e433093933322d77dc2d001e666909e0",
+  "seen": "sha256:d3671efba1def438db65b253dbbace9a10d5912c5cbbe6fd074eafc51d58cada",
+  "seen_address": "467c8dc6dbea30f85e8e7907ab85ea86e20ea9de",
+  "subject": "01a250ce-df78-762e-93ac-98981f6d1e50",
+  "v": 1,
+  "verb": "approve"
+}

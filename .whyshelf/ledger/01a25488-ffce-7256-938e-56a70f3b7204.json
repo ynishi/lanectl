@@ -1,0 +1,107 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "5cedf2c27a50f540eb7d75506ff92fd1bc97ae76",
+      "hash": "sha256:5672d060bfdfe5e34d7ee8ffb8da5b9e6db886f7213a763ef8fecd9781b0f4f0",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/holding/holder.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "5770db3b73c38600c9c868da04afaa3f5241a07a",
+      "hash": "sha256:c0c154f4c043c4123d90b1b6c50cbce8e992e139dac1a3be1690772b9f5f87e8",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/holding/ledger.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "b6be5123996c733828adbe1d94e9faf2caf90c60",
+      "hash": "sha256:65619d5369205d0160b4618d52aed4a2caa5f038c28ace7511e3a44e4e7a9498",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/holding/remove.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "7b63d478aad87b006981b48b57f3ded72278a566",
+      "hash": "sha256:ae7f476ed7c54a5e9a3e15b00d683cd069ddcc871be5f15c731e7d40b0119292",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/queue/cleaning.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "d0fc779393beb04a2683c6fadccf135fb0078819",
+      "hash": "sha256:4e97483a86bd2a7eb95ca926e70b9f20b966473a655a2d71afa6cd51fc6b0591",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/infra/cleaner_fs.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "99f3f93b5650e42e29250dd4af2bd244da38e4c1",
+      "hash": "sha256:139fc0f067b3aa523e32c6cac8705f36c0fce4ea74f0fce25a16f31e50fb2e42",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/infra/store_sqlite/work_copy_tests.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "82327ba338e0cc6478f8934632f406c57cca29ae",
+      "hash": "sha256:494cc63fb133dbd65fad64c13876b8807bfe5f5c5f301e8777bfe9dff7369920",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/disk_ledger_fs.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "b2dc2422de0d73224863c0519aa8c4b61fd61f06",
+      "hash": "sha256:8f0f3d5740399ba81d535907b2a64e1c73917e277befbe955c3df8ffa956690d",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/hold_receipt_calls.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "c7b808ca6bf5cb5cf62258fbf5fae9e564798b08",
+      "hash": "sha256:2c887172bf5710520e9b487ac744b29b48ec9bf7b84313852f7ff7019a8e4a52",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_clean_work_copy.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796714586887,
+  "expires": null,
+  "frame": [
+    {
+      "address": "8847a5bfc10a8bfcf5873f787f0a782c3c975394",
+      "hash": "sha256:4085849f849ca21c9ac7da9637dce553ee423a917aefc3821980fc32a68a82f5",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "33"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a250ce-ded0-7779-9c66-c5574a30b701"
+    }
+  ],
+  "id": "01a25488-ffce-7256-938e-56a70f3b7204",
+  "kind": "decision",
+  "reason": "Read the requirements, the decisions and the tests of the disk holdings, the census and the removal of a work copy, including that a session is taken to have ended when no job of its name is open",
+  "revision": "b0ce2988e433093933322d77dc2d001e666909e0",
+  "seen": "sha256:15e00e8b0d3c076cf9b49a0ae5ba849d2833684abc122f92795af1946f50e988",
+  "seen_address": "4df3f7ce01bda2657ff33354515dc43bce575a9c",
+  "subject": "01a2538b-9d2c-7491-8056-c698e1b37476",
+  "v": 1,
+  "verb": "approve"
+}

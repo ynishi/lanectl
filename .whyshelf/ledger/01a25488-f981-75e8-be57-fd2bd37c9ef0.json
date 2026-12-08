@@ -1,0 +1,15 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796714586887,
+  "expires": null,
+  "frame": [],
+  "id": "01a25488-f981-75e8-be57-fd2bd37c9ef0",
+  "kind": "decision",
+  "reason": "Read the requirements, the decisions and the tests of the disk holdings, the census and the removal of a work copy, including that a session is taken to have ended when no job of its name is open",
+  "revision": "b0ce2988e433093933322d77dc2d001e666909e0",
+  "seen": "sha256:b88ebd7bb1711523b18b7dad2a3e574fb515581d03f0414b076d58efa5127d88",
+  "seen_address": "a8cd23b909def131baca1cbb2277a4db30c0ac4e",
+  "subject": "01a250cb-5d97-724f-8193-abe4656bdad1",
+  "v": 1,
+  "verb": "approve"
+}

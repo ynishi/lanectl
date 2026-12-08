@@ -1,0 +1,75 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "259817d382296849be88b1af640bd7c5837e087b",
+      "hash": "sha256:4e27a00afc45c1d7d4942cc8fd40f77522ea3b39c3816e753aadfe9e6c6a86b9",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/cleanup/sweep.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "5770db3b73c38600c9c868da04afaa3f5241a07a",
+      "hash": "sha256:c0c154f4c043c4123d90b1b6c50cbce8e992e139dac1a3be1690772b9f5f87e8",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/holding/ledger.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "002aa9c1546e21cb0e57079b8706478f98d51a3a",
+      "hash": "sha256:6edba3f69e4f018172de8b64040c439173d24103e409e4ed7e8cd9f2036de73d",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/container_engine_cli.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "e603f76d7220abab537b36072728e7bb2183c2ed",
+      "hash": "sha256:db6b20bd5ac01869be40f2b6ef9a7299fa80419ef8dbae8c6f4bfc640c632907",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/settings_holdings.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "5fdf80b673f0a7f2c6d89ec220414fa2d73e65e5",
+      "hash": "sha256:ac4f42686e64cfafa2e883d8825e34131ad982f2e8c17cf42a4ce36e37d822a6",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_clean_holdings.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796714586887,
+  "expires": null,
+  "frame": [
+    {
+      "address": "467c8dc6dbea30f85e8e7907ab85ea86e20ea9de",
+      "hash": "sha256:d3671efba1def438db65b253dbbace9a10d5912c5cbbe6fd074eafc51d58cada",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "34"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a250ce-df78-762e-93ac-98981f6d1e50"
+    }
+  ],
+  "id": "01a25488-feb6-718a-a2c2-1dfa9868c9d7",
+  "kind": "decision",
+  "reason": "Read the requirements, the decisions and the tests of the disk holdings, the census and the removal of a work copy, including that a session is taken to have ended when no job of its name is open",
+  "revision": "b0ce2988e433093933322d77dc2d001e666909e0",
+  "seen": "sha256:355d0855b4993290bbc0a8b15ea3e9ddd7135f5c516c260a864624d7c1d5869d",
+  "seen_address": "29651ec110f048f5d955a15a547d62b0a0e4a80d",
+  "subject": "01a25124-00ab-7186-b7e8-a36943e6e4e5",
+  "v": 1,
+  "verb": "approve"
+}
