@@ -48,7 +48,7 @@
 
 use super::holder::{HolderDoubt, HolderEnd};
 use super::ledger::Removable;
-use super::place::{OverlapWith, RootPlace};
+use super::place::{OverlapWith, PlaceProblem, RootPlace};
 use crate::domain::cleanup::{KeepAnswer, KeepRef, VolumeAnswer, VolumeFinding};
 use crate::domain::guard::{Inside, InsideDoubt};
 use crate::domain::health::Bytes;
@@ -96,8 +96,9 @@ pub enum StayWhy {
     Missing,
     /// The root is a link, a file or something else that is not a directory.
     NotPlainDir,
-    /// The root overlaps another holding's root, or a directory lanectl never
-    /// removes.
+    /// The root overlaps another holding's root, a workspace lanectl knows (a
+    /// work copy is asked against none, so it is never this), or a directory
+    /// lanectl never removes.
     Overlaps(OverlapWith),
     /// Where the root stands could not be told.
     PlaceUnknown,
@@ -142,6 +143,19 @@ pub enum StayWhy {
     RootMoved,
     /// The hold has too little time left for a removal.
     NoRoom,
+}
+
+impl From<PlaceProblem> for StayWhy {
+    /// What a place with a problem is, as the reason a work copy stays: the
+    /// one mapping from [`PlaceProblem::of`].
+    fn from(problem: PlaceProblem) -> Self {
+        match problem {
+            PlaceProblem::Missing => Self::Missing,
+            PlaceProblem::NotPlainDir => Self::NotPlainDir,
+            PlaceProblem::Overlaps(with) => Self::Overlaps(with),
+            PlaceProblem::Unknown => Self::PlaceUnknown,
+        }
+    }
 }
 
 /// A work copy that [`plan_remove`] found removable: not yet allowed to be
@@ -238,13 +252,7 @@ pub enum RemovePlan {
 /// by [`plan_remove`] and again under the hold. The key of the root when none
 /// of them keeps the copy.
 fn standing(facts: &RecheckFacts) -> Result<&WorkspaceKey, StayWhy> {
-    match &facts.place {
-        RootPlace::Plain => {}
-        RootPlace::Missing => return Err(StayWhy::Missing),
-        RootPlace::NotPlainDir => return Err(StayWhy::NotPlainDir),
-        RootPlace::Overlaps(with) => return Err(StayWhy::Overlaps(with.clone())),
-        RootPlace::Unknown => return Err(StayWhy::PlaceUnknown),
-    }
+    PlaceProblem::of(facts.place.clone()).map_err(StayWhy::from)?;
     let key = match &facts.key {
         Read::Got(key) => key,
         Read::Failed => return Err(StayWhy::KeyUnread),
@@ -493,6 +501,10 @@ mod tests {
             (
                 RootPlace::Overlaps(OverlapWith::Holding(holding_name("cache"))),
                 StayWhy::Overlaps(OverlapWith::Holding(holding_name("cache"))),
+            ),
+            (
+                RootPlace::Overlaps(OverlapWith::Workspace(key("/w/a"))),
+                StayWhy::Overlaps(OverlapWith::Workspace(key("/w/a"))),
             ),
             (RootPlace::Unknown, StayWhy::PlaceUnknown),
         ];

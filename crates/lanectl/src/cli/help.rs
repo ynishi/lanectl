@@ -282,6 +282,11 @@ The settings file:
       frees = \"/\"                         # absolute; the volume it frees space on, and where it starts
       blocked_by = [\"gradle\"]             # recipes whose heavy processes stop it (default: every recipe)
 
+      [[cleanup.sweeps]]                  # a sweep that only removes is not written with a shell: name what goes
+      name = \"gradle-old\"
+      frees = \"/home/me/.gradle/caches\"   # absolute; the entries are relative to it, and it is not removed itself
+      remove = [\"8.12/transforms\", \"build-cache-1\"]   # one of program, remove (relative paths) or `empty = true` (everything in `frees`)
+
       [[holdings]]                        # what holds disk space; read from this file only (none by default)
       name = \"claude-transcripts\"         # used once
       kind = \"transcript\"                 # build_output | work_copy | transcript | cache | container_store | log
@@ -370,9 +375,24 @@ The settings file:
   `{{place}}` are refused), its program is an absolute path, `frees` is the
   absolute directory of the volume it frees space on (a disk alert runs only the
   sweeps whose `frees` is on the volume that ran short) and is where it starts,
-  and its name is used once. What it removes, and whether it stops build
-  daemons, is its own: that is your choice. A name in `blocked_by` that is no
-  recipe is refused. Without a sweep nothing of this happens.
+  and its name is used once. What a program sweep removes, and whether it stops
+  build daemons, is its own: that is your choice. A name in `blocked_by` that is
+  no recipe is refused. Without a sweep nothing of this happens.
+
+  A sweep that only removes is not a program: write `remove = [\"a/b\", ..]`
+  (relative paths of plain names, in `frees`; none twice or inside another) or
+  `empty = true` (everything directly in `frees`, not `frees` itself) in place
+  of `program` and `args`, and lanectl removes it itself, under the same hold
+  and the same conditions, only with `cleanup.mode = \"on\"` (`--dry-run` says
+  what it would remove). It first checks where `frees` stands: a plain directory
+  that overlaps no holding's root, nor the home, settings or state directory,
+  or the sweep is not run. Then each entry is removed without following a link,
+  leaving a directory that is another volume's mount, and stopping between two
+  entries when `cleanup.sweep_budget` is over or the cleaning is cancelled. A
+  link on the way, an entry outside `frees` or on another volume is refused and
+  nothing more is removed; a name `empty` cannot remove (a link, a name that is
+  not UTF-8) is left and counted. A read-only directory is not changed to be
+  removed: that entry fails.
 
   A push rule (`[[notify.push]]`) has the daemon run a command for each event of
   the kinds the rule names, in the order the events were recorded, one command
@@ -807,7 +827,8 @@ workspace or once for each place, never in a directory that holds a \
 keep or another work tree, and `--dry-run` says which program with which \
 arguments would run and starts nothing. The work of one workspace has a \
 time budget (`cleanup.work_budget`). After the workspaces, each sweep \
-of `[[cleanup.sweeps]]` (a program for what belongs to no workspace) runs \
+of `[[cleanup.sweeps]]` (a program for what belongs to no workspace, or \
+entries lanectl removes itself: `remove`, `empty`) runs \
 only when no build runs anywhere on the machine and every workspace \
 lanectl knows could be held, and a job for any of them waits while it \
 runs; the output says why a sweep did not run. The first SIGINT, SIGTERM \

@@ -283,6 +283,86 @@ impl HoldReceipt {
     }
 }
 
+/// The proof that the hold of every known workspace (a sweep's, from
+/// [`Queue::hold_all`]) was written to the store: the holds, when they were
+/// taken and when they end, and nothing that says it only could have been.
+///
+/// It is [`HoldReceipt`] for a sweep: made only by `AllHoldReceipt::stored`,
+/// which is `pub(crate)` and has one caller, the branch of `take_all_hold` that
+/// stores the hold, after the write has returned (a test of `lanectl-core`
+/// counts the calls). It is not `Clone`, and ending the hold consumes it
+/// ([`into_holds`](Self::into_holds)). A sweep that removes is confirmed only
+/// against one ([`RemovalPlan::confirm`](crate::domain::cleanup::RemovalPlan::confirm)).
+///
+/// Its fields are private:
+///
+/// ```compile_fail
+/// use lanectl_core::domain::queue::AllHoldReceipt;
+/// use lanectl_core::domain::time::Timestamp;
+///
+/// fn forge(taken: Timestamp, until: Timestamp) -> AllHoldReceipt {
+///     AllHoldReceipt { holds: Vec::new(), taken, until }
+/// }
+/// ```
+///
+/// and it is not `Clone`:
+///
+/// ```compile_fail
+/// use lanectl_core::domain::queue::AllHoldReceipt;
+///
+/// fn twice(receipt: AllHoldReceipt) -> (AllHoldReceipt, AllHoldReceipt) {
+///     (receipt.clone(), receipt)
+/// }
+/// ```
+#[derive(Debug, PartialEq, Eq)]
+pub struct AllHoldReceipt {
+    holds: Vec<Cleaning>,
+    taken: Timestamp,
+    until: Timestamp,
+}
+
+impl AllHoldReceipt {
+    /// The receipt of the holds that have just been written to the store.
+    /// Called only where the write returned `Ok`, in one place.
+    pub(crate) fn stored(holds: Vec<Cleaning>, taken: Timestamp, until: Timestamp) -> Self {
+        Self {
+            holds,
+            taken,
+            until,
+        }
+    }
+
+    /// A receipt for a test of the domain, which has no store to write to.
+    #[cfg(test)]
+    pub(crate) fn for_test(holds: Vec<Cleaning>, taken: Timestamp, until: Timestamp) -> Self {
+        Self {
+            holds,
+            taken,
+            until,
+        }
+    }
+
+    /// The holds the receipt is for: none when there was no workspace to hold.
+    pub fn holds(&self) -> &[Cleaning] {
+        &self.holds
+    }
+
+    /// When the holds were taken.
+    pub fn taken(&self) -> Timestamp {
+        self.taken
+    }
+
+    /// When the holds end, whether or not their holder is alive.
+    pub fn until(&self) -> Timestamp {
+        self.until
+    }
+
+    /// The holds, given up: the receipt is used by ending them.
+    pub fn into_holds(self) -> Vec<Cleaning> {
+        self.holds
+    }
+}
+
 impl Queue {
     /// This queue with the holds that are in force. The queue is assembled by
     /// [`Queue::new`] without any, so a caller that stores holds gives them
@@ -918,5 +998,19 @@ mod tests {
         let receipt = HoldReceipt::for_test(cleaning.clone());
         assert_eq!(receipt.cleaning(), &cleaning);
         assert_eq!(receipt.into_cleaning(), cleaning);
+    }
+
+    #[test]
+    fn a_receipt_of_all_is_the_holds_with_when_they_were_taken_and_end_and_gives_them_up() {
+        let mut queue = roomy();
+        let AllHold::AllHeld(holds) = hold_everything(&mut queue, &["/w/a", "/w/b"]) else {
+            panic!("not held");
+        };
+        let receipt = AllHoldReceipt::for_test(holds.clone(), at(10), at(100));
+        assert_eq!(receipt.holds(), holds.as_slice());
+        assert_eq!((receipt.taken(), receipt.until()), (at(10), at(100)));
+        assert_eq!(receipt.into_holds(), holds);
+        let nothing = AllHoldReceipt::for_test(Vec::new(), at(10), at(100));
+        assert!(nothing.holds().is_empty(), "no workspace to hold");
     }
 }

@@ -18,7 +18,7 @@ use lanectl::domain::queue::Placement;
 use lanectl::domain::time::Span;
 use serde::Serialize;
 
-use super::clean::CleaningDto;
+use super::clean::{CleaningDto, SweepActionDto, top_level_program};
 use super::daemon::{DaemonStateDto, WhyDto};
 use super::guard::GuardDto;
 use super::health::HealthDto;
@@ -426,13 +426,19 @@ impl From<&TargetRule> for TargetDto {
     }
 }
 
-/// One entry of `cleanup.sweeps`, as the settings file writes it. A sweep that
-/// is blocked by every recipe has no `blocked_by`, as in the file.
+/// One entry of `cleanup.sweeps`, as the settings file writes it, with its
+/// `action` (`program`, `remove` or `empty`). A program sweep keeps `program`
+/// and `args` at the top, as before the action was there; a future version will
+/// have them in the action only. A sweep that is blocked by every recipe has no
+/// `blocked_by`, as in the file.
 #[derive(Debug, Serialize)]
 struct SweepDto {
     name: String,
-    program: String,
-    args: Vec<String>,
+    action: SweepActionDto,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    program: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    args: Option<Vec<String>>,
     frees: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     blocked_by: Vec<String>,
@@ -440,10 +446,13 @@ struct SweepDto {
 
 impl From<&ParsedSweep> for SweepDto {
     fn from(sweep: &ParsedSweep) -> Self {
+        let action = sweep.action();
+        let (program, args) = top_level_program(&action);
         Self {
             name: sweep.name().to_string(),
-            program: sweep.program().to_string(),
-            args: sweep.args().to_vec(),
+            action: (&action).into(),
+            program,
+            args,
             frees: sweep.frees().to_string(),
             blocked_by: sweep.blocked_by().iter().map(ToString::to_string).collect(),
         }

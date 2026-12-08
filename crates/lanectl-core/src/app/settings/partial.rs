@@ -75,14 +75,21 @@ pub struct PartialTarget {
 pub struct PartialSweep {
     /// The sweep's name, unique among the entries.
     pub name: SweepName,
-    /// The program, as written.
-    pub program: PathBuf,
-    /// Its arguments, which hold no marker of a tool's scope.
+    /// The program, as written. A sweep names exactly one of `program`,
+    /// `remove` and `empty`; which one is checked where the sweeps are read.
+    pub program: Option<PathBuf>,
+    /// Its arguments, which hold no marker of a tool's scope. Only a program
+    /// has any.
     pub args: Vec<String>,
     /// The directory it frees space on, as written.
     pub frees: PathBuf,
     /// The recipes whose heavy processes stop it. `None` is every recipe.
     pub blocked_by: Option<Vec<RecipeName>>,
+    /// The entries lanectl removes itself in `frees`, as written, each a
+    /// relative path.
+    pub remove: Option<Vec<String>>,
+    /// `true` when lanectl empties `frees` itself; `false` is refused.
+    pub empty: Option<bool>,
 }
 
 /// What one layer wrote about one recipe.

@@ -11,7 +11,7 @@
 //!                 size     DiskLedgerProbe::measure(root)           the walk of all of it
 //!                 volume   Probe::same_volume (a run over a volume only)
 //!                 the fast facts (RecheckFacts), read again under the hold:
-//!                          place   DiskLedgerProbe::root_place(root, the other roots)
+//!                          place   DiskLedgerProbe::root_place(root, the other roots, no workspaces)
 //!                          keep    keep_of_root (shared with the holdings)
 //!                          inside  processes_inside(key)            (shared with the removal of a worktree)
 //!                          holder  WorkOwner::holder_ask ─> Session(query): the live jobs of the name and the
@@ -285,7 +285,7 @@ where
         let place = self
             .ports
             .probe
-            .root_place(root, &removable.other_roots())
+            .root_place(root, &removable.other_roots(), &[])
             .await;
         let keep = self.keep_of_root(root).await?;
         // Without a key there is no place to look for processes in; the copy is

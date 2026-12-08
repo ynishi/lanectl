@@ -27,7 +27,7 @@ use lanectl_core::domain::health::Bytes;
 use lanectl_core::domain::holding::{
     Busy, ContainerVolume, HoldingRoot, LastWritten, RootPlace, Volumes,
 };
-use lanectl_core::domain::ids::HoldingName;
+use lanectl_core::domain::ids::{HoldingName, WorkspaceKey};
 use lanectl_core::domain::time::Timestamp;
 use lanectl_core::domain::worktree::Read;
 
@@ -97,6 +97,7 @@ struct LedgerState {
     written_asked: Vec<String>,
     keep_questions: Vec<(String, Vec<String>)>,
     place_questions: Vec<(String, Vec<String>)>,
+    place_workspaces: Vec<Vec<String>>,
     surveys: Vec<SurveyAsked>,
 }
 
@@ -163,6 +164,12 @@ impl ScriptedLedger {
     /// the other holdings it was asked against.
     pub fn place_questions(&self) -> Vec<(String, Vec<String>)> {
         self.state().place_questions.clone()
+    }
+
+    /// The workspaces each question about where a root stands was asked
+    /// against, in the order of `place_questions`.
+    pub fn place_workspaces(&self) -> Vec<Vec<String>> {
+        self.state().place_workspaces.clone()
     }
 
     /// Every root a size was asked of, in order.
@@ -244,6 +251,7 @@ impl ScriptedLedger {
         &self,
         root: &HoldingRoot,
         others: &[(HoldingName, HoldingRoot)],
+        workspaces: &[WorkspaceKey],
     ) -> RootPlace {
         let mut state = self.state();
         state.place_questions.push((
@@ -253,6 +261,12 @@ impl ScriptedLedger {
                 .map(|(name, _)| name.as_str().to_owned())
                 .collect(),
         ));
+        state.place_workspaces.push(
+            workspaces
+                .iter()
+                .map(|key| key.as_str().to_owned())
+                .collect(),
+        );
         state
             .places
             .get(root.as_str())
@@ -305,8 +319,9 @@ impl DiskLedgerProbe for ScriptedLedger {
         &self,
         root: &HoldingRoot,
         others: &[(HoldingName, HoldingRoot)],
+        workspaces: &[WorkspaceKey],
     ) -> impl Future<Output = RootPlace> + Send {
-        ready(self.root_place_now(root, others))
+        ready(self.root_place_now(root, others, workspaces))
     }
 
     fn measure(&self, root: &HoldingRoot) -> impl Future<Output = Read<Bytes>> + Send {

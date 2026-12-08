@@ -33,7 +33,10 @@
 //!               target rule, the place, and how it ended); a line
 //!               for each directory under `cleanup.roots` that could not be read; a line
 //!               for each sweep (`sweep <name>  <program and arguments>: ..`, how it ended,
-//!               that it would run, or why it was not run); a line for each work copy of
+//!               that it would run, or why it was not run; a sweep that removes itself says
+//!               `remove <entries>: removed N, M absent`, `empty: removed N, left K (why)`,
+//!               `would remove ..`, `refused <entry>: why` or `failed <entry>: why`);
+//!               a line for each work copy of
 //!               the ledger (`work copy <name> (<root>): removed, <size>`, or `would remove`,
 //!               or `kept` and why: see [`work_copy`]); then
 //!               one line with the total, or `nothing to remove`, `removed N work copies`
@@ -72,8 +75,10 @@ use lanectl::app::{
     WatchedStatus, Why, WorkspaceReport,
 };
 use lanectl::domain::cleanup::{
-    ArtifactRule, CleanMode, CleanTool, KeepRef, Kept, ParsedSweep, ScanDir, SkipReason, StopCause,
-    SweepResult, SweepRun, SweepSkip, ToolBy, ToolEnd, ToolResult, ToolRun,
+    ArtifactRule, CleanMode, CleanTool, EntryRefusal, KeepRef, Kept, LeftTally, LeftWhy,
+    ParsedSweep, RemovalEnd, RemovalFailure, RemovalSpec, RemovalStop, ScanDir, SkipReason,
+    StopCause, SweepAction, SweepEntry, SweepResult, SweepRun, SweepSkip, ToolBy, ToolEnd,
+    ToolResult, ToolRun,
 };
 use lanectl::domain::guard::{
     NoPlace, Origin, Place, ProcessPattern, Sighting, SightingEnd, Stopping, Unsure, Whereabouts,
@@ -82,7 +87,9 @@ use lanectl::domain::health::{
     Bytes, Cadence, Doing, GaugeView, Level, Limit, ProbeView, ReactionTerms, ReactionWhat,
     Schedule, SkipKind, Subject, When,
 };
-use lanectl::domain::holding::{Action, ContainerVolume, KeepWhy, ReclaimDecision};
+use lanectl::domain::holding::{
+    Action, ContainerVolume, KeepWhy, OverlapWith, PlaceProblem, ReclaimDecision,
+};
 use lanectl::domain::inbox::PushRule;
 use lanectl::domain::job::{JobState, SpawnFailure, Work, WorkKind};
 use lanectl::domain::lane::{LaneKind, Slot};
@@ -360,7 +367,7 @@ fn clean_text(report: &CleanReport) -> String {
             let _ = writeln!(text, "{line}");
         }
         for run in &holding.swept {
-            if let SweepResult::Ran(_) | SweepResult::WouldRun = run.result {
+            if sweep_counts(&run.result) {
                 sweeps += 1;
             }
         }
@@ -375,7 +382,7 @@ fn clean_text(report: &CleanReport) -> String {
     }
     for run in &report.sweeps {
         let _ = writeln!(text, "{}", sweep_text(run));
-        if let SweepResult::Ran(_) | SweepResult::WouldRun = run.result {
+        if sweep_counts(&run.result) {
             sweeps += 1;
         }
     }
@@ -499,6 +506,7 @@ pub fn sweep_skip_text(why: &SweepSkip) -> String {
         SweepSkip::VolumeUnknown => {
             "which volume the directory it frees space on is on could not be told".to_owned()
         }
+        SweepSkip::Unplaced(problem) => place_problem_text(problem),
         SweepSkip::OwnProcessUnreadable => {
             "the process lanectl runs as could not be read, so the workspaces could not be held"
                 .to_owned()
@@ -592,23 +600,220 @@ fn sweep_stop_text(cause: StopCause) -> String {
     }
 }
 
-/// One sweep: its name, the program with its arguments, and how it ended, that
-/// it would run, or why it did not.
+/// One sweep: its name, what it does (the program with its arguments, or what
+/// it removes), and how it ended, that it would run, or why it did not.
+///
+/// ```text
+///   sweep caches  /opt/tools/bin/free-caches --all: ended with status 0
+///   sweep gradle  remove 8.12/transforms, build-cache-1: removed 2, 0 absent
+///   sweep go-build  empty: removed 14, left 1 (link)
+///   sweep gradle  would remove 8.12/transforms, build-cache-1
+///   sweep go-build  would empty
+///   sweep gradle  refused 8.12/transforms: 8.12 is a link
+/// ```
 fn sweep_text(run: &SweepRun) -> String {
-    let mut command = run.program.to_string();
-    for arg in &run.args {
-        command.push(' ');
-        command.push_str(arg);
-    }
-    let result = match &run.result {
-        SweepResult::WouldRun => "would run".to_owned(),
-        SweepResult::Ran(ToolEnd::Stopped(cause)) => {
-            format!("stopped: {}", sweep_stop_text(*cause))
+    let name = &run.name;
+    let head = match &run.action {
+        SweepAction::Program { program, args } => {
+            let mut command = program.to_string();
+            for arg in args {
+                command.push(' ');
+                command.push_str(arg);
+            }
+            command
         }
-        SweepResult::Ran(end) => tool_end_text(*end),
-        SweepResult::Skipped(why) => format!("not run: {}", sweep_skip_text(why)),
+        SweepAction::Remove(spec) => removal_head(spec),
     };
-    format!("sweep {}  {command}: {result}", run.name)
+    let result = match &run.result {
+        SweepResult::WouldRun => match &run.action {
+            SweepAction::Program { .. } => format!("{head}: would run"),
+            SweepAction::Remove(_) => format!("would {head}"),
+        },
+        SweepResult::Ran(ToolEnd::Stopped(cause)) => {
+            format!("{head}: stopped: {}", sweep_stop_text(*cause))
+        }
+        SweepResult::Ran(end) => format!("{head}: {}", tool_end_text(*end)),
+        SweepResult::Removed(end) => removal_end_text(&head, spec_of(&run.action), end),
+        SweepResult::Skipped(why) => format!("{head}: not run: {}", sweep_skip_text(why)),
+    };
+    format!("sweep {name}  {result}")
+}
+
+/// What a sweep that removes is told to remove, as `remove a, b` or `empty`.
+/// The directory it frees space on is not part of a report of a sweep, so
+/// `empty` does not name it.
+fn removal_head(spec: &RemovalSpec) -> String {
+    match spec {
+        RemovalSpec::Entries(entries) => {
+            let shown: Vec<&str> = entries.as_slice().iter().map(SweepEntry::as_str).collect();
+            format!("remove {}", shown.join(", "))
+        }
+        RemovalSpec::Contents => "empty".to_owned(),
+    }
+}
+
+/// What a sweep that removes is told to remove; none for a program.
+fn spec_of(action: &SweepAction) -> Option<&RemovalSpec> {
+    match action {
+        SweepAction::Program { .. } => None,
+        SweepAction::Remove(spec) => Some(spec),
+    }
+}
+
+/// How a sweep that removes itself ended, after its `head`.
+fn removal_end_text(head: &str, spec: Option<&RemovalSpec>, end: &RemovalEnd) -> String {
+    match end {
+        RemovalEnd::Done {
+            removed,
+            absent,
+            left,
+            kept_mounts,
+        } => {
+            let mut text = format!("{head}: removed {removed}");
+            if matches!(spec, Some(RemovalSpec::Entries(_))) || *absent > 0 {
+                let _ = write!(text, ", {absent} absent");
+            }
+            if left.count() > 0 {
+                let _ = write!(text, ", left {} ({})", left.count(), left_whys_text(left));
+            }
+            if *kept_mounts > 0 {
+                let noun = if *kept_mounts == 1 { "mount" } else { "mounts" };
+                let _ = write!(text, ", kept {kept_mounts} {noun} that were not crossed");
+            }
+            text
+        }
+        RemovalEnd::Unlisted(why) => {
+            format!("{head}: not done: {}", entry_refusal_text(why))
+        }
+        RemovalEnd::Refused {
+            entry,
+            why,
+            removed,
+        } => format!(
+            "refused {entry}: {}{}",
+            entry_refusal_text(why),
+            removed_before_text(*removed)
+        ),
+        RemovalEnd::Failed {
+            entry,
+            kind,
+            removed,
+        } => format!(
+            "failed {entry}: {}{}",
+            removal_failure_text(*kind),
+            removed_before_text(*removed)
+        ),
+        RemovalEnd::Stopped { why, removed } => format!(
+            "{head}: stopped: {}; removed {removed}",
+            removal_stop_text(*why)
+        ),
+    }
+}
+
+/// How many were removed before the one that ended it, when any were.
+fn removed_before_text(removed: u32) -> String {
+    if removed == 0 {
+        String::new()
+    } else {
+        format!(" (removed {removed} before it)")
+    }
+}
+
+/// Why names of an emptied directory were left, each reason once, in the order
+/// the first of them has them.
+fn left_whys_text(left: &LeftTally) -> String {
+    let mut whys: Vec<&'static str> = Vec::new();
+    for behind in left.first() {
+        let why = match behind.why {
+            LeftWhy::NotUtf8 => "not UTF-8",
+            LeftWhy::NotPlainName => "not a plain name",
+            LeftWhy::Link => "link",
+            LeftWhy::Mount => "another volume's mount",
+            LeftWhy::Other => "neither a directory nor a file",
+        };
+        if !whys.contains(&why) {
+            whys.push(why);
+        }
+    }
+    whys.join(", ")
+}
+
+/// Why one entry, or the directory it is in, was refused, in words.
+fn entry_refusal_text(why: &EntryRefusal) -> String {
+    match why {
+        EntryRefusal::Moved => {
+            "the directory it frees space on is not where it was written: a link or a move changed its path"
+                .to_owned()
+        }
+        EntryRefusal::NotADirectory => {
+            "the directory it frees space on is not a directory".to_owned()
+        }
+        EntryRefusal::TooShallow => {
+            "the directory it frees space on is too shallow (fewer than three parts) to be removed from"
+                .to_owned()
+        }
+        EntryRefusal::Link { part } => format!("{part} is a link"),
+        EntryRefusal::OtherVolume { part } => format!("{part} is on another volume"),
+        EntryRefusal::Unreadable => "something on the way could not be looked at".to_owned(),
+    }
+}
+
+/// What the file system said of an entry that failed, in words.
+fn removal_failure_text(failure: RemovalFailure) -> &'static str {
+    match failure {
+        RemovalFailure::PermissionDenied => {
+            "permission denied (a read-only directory is not changed to be removed)"
+        }
+        RemovalFailure::Busy => "it is in use",
+        RemovalFailure::TooDeep => "the tree is deeper than lanectl walks",
+        RemovalFailure::NoDescriptors => "lanectl has no file descriptors left",
+        RemovalFailure::NotEmptied => {
+            "a directory was not empty when it was removed: something wrote to it meanwhile"
+        }
+        RemovalFailure::Other => "the file system refused it",
+    }
+}
+
+/// Why a removal went no further, in words.
+fn removal_stop_text(why: RemovalStop) -> String {
+    match why {
+        RemovalStop::Stopped(cause) => sweep_stop_text(cause),
+        RemovalStop::NoRoom => "the hold has too little time left for another entry".to_owned(),
+    }
+}
+
+/// What came of a sweep, for the count of the sweeps that ran (or would): a
+/// removal that was started counts, one that was stopped before the first
+/// entry too, as a program that was stopped does.
+fn sweep_counts(result: &SweepResult) -> bool {
+    matches!(
+        result,
+        SweepResult::Ran(_) | SweepResult::WouldRun | SweepResult::Removed(_)
+    )
+}
+
+/// Why the directory a sweep frees space on is not a place to remove in, in
+/// words: the work copy's phrasing, about this directory.
+fn place_problem_text(problem: &PlaceProblem) -> String {
+    match problem {
+        PlaceProblem::Missing => "nothing is at the directory it frees space on".to_owned(),
+        PlaceProblem::NotPlainDir => {
+            "the directory it frees space on is a link, or not a directory".to_owned()
+        }
+        PlaceProblem::Overlaps(OverlapWith::Holding(other)) => {
+            format!("the directory it frees space on overlaps the root of the holding {other}")
+        }
+        PlaceProblem::Overlaps(OverlapWith::Workspace(key)) => {
+            format!("the directory it frees space on overlaps the workspace {key}")
+        }
+        PlaceProblem::Overlaps(OverlapWith::Guarded(dir)) => format!(
+            "the directory it frees space on overlaps the {} directory, which is never removed",
+            dir.name()
+        ),
+        PlaceProblem::Unknown => {
+            "where the directory it frees space on stands could not be told".to_owned()
+        }
+    }
 }
 
 /// The hold of a cleaning, in words: the workspace, who holds it and until
@@ -1412,12 +1617,28 @@ fn value_text(value: &ConfigValue) -> String {
 /// A sweep as the settings file writes it. `blocked_by` is left out when it is
 /// every recipe, as the file leaves it out.
 fn sweep_setting_text(sweep: &ParsedSweep) -> String {
-    let args: Vec<String> = sweep.args().iter().map(|arg| format!("{arg:?}")).collect();
+    let what = match sweep.action() {
+        SweepAction::Program { program, args } => {
+            let args: Vec<String> = args.iter().map(|arg| format!("{arg:?}")).collect();
+            format!(
+                "program = {:?}, args = [{}]",
+                program.as_str(),
+                args.join(", ")
+            )
+        }
+        SweepAction::Remove(RemovalSpec::Entries(entries)) => {
+            let shown: Vec<String> = entries
+                .as_slice()
+                .iter()
+                .map(|entry| format!("{:?}", entry.as_str()))
+                .collect();
+            format!("remove = [{}]", shown.join(", "))
+        }
+        SweepAction::Remove(RemovalSpec::Contents) => "empty = true".to_owned(),
+    };
     let mut text = format!(
-        "{{ name = {:?}, program = {:?}, args = [{}], frees = {:?}",
+        "{{ name = {:?}, {what}, frees = {:?}",
         sweep.name().as_str(),
-        sweep.program().as_str(),
-        args.join(", "),
         sweep.frees().as_str()
     );
     if !sweep.blocked_by().is_empty() {
@@ -1799,10 +2020,215 @@ mod tests {
     fn sweep_run(name: &str, result: lanectl::domain::cleanup::SweepResult) -> SweepRun {
         SweepRun {
             name: lanectl::domain::ids::SweepName::new(name).unwrap(),
-            program: lanectl::domain::cleanup::ToolProgram::new("/opt/tools/bin/free-caches")
-                .unwrap(),
-            args: vec!["--all".to_owned()],
+            action: lanectl::domain::cleanup::SweepAction::Program {
+                program: lanectl::domain::cleanup::ToolProgram::new("/opt/tools/bin/free-caches")
+                    .unwrap(),
+                args: vec!["--all".to_owned()],
+            },
             result,
+        }
+    }
+
+    /// A sweep that removes these entries (or empties the directory when none
+    /// is given), with this result.
+    fn removing(
+        name: &str,
+        entries: &[&str],
+        result: lanectl::domain::cleanup::SweepResult,
+    ) -> SweepRun {
+        use lanectl::domain::cleanup::{RemovalSpec, SweepAction, SweepEntry};
+        let spec = if entries.is_empty() {
+            RemovalSpec::Contents
+        } else {
+            RemovalSpec::entries(
+                entries
+                    .iter()
+                    .map(|entry| SweepEntry::parse(entry).unwrap())
+                    .collect(),
+            )
+            .unwrap()
+        };
+        SweepRun {
+            name: lanectl::domain::ids::SweepName::new(name).unwrap(),
+            action: SweepAction::Remove(spec),
+            result,
+        }
+    }
+
+    #[test]
+    fn a_sweep_that_removes_says_what_it_removed_what_it_left_and_how_it_ended() {
+        use lanectl::domain::cleanup::SweepResult::{Removed, Skipped, WouldRun};
+        use lanectl::domain::cleanup::{
+            EntryRefusal, LeftBehind, LeftTally, LeftWhy, RemovalEnd, RemovalFailure, RemovalStop,
+            SweepEntry,
+        };
+        use lanectl::domain::holding::{GuardedDir, OverlapWith, PlaceProblem};
+        let entries = ["8.12/transforms", "build-cache-1"];
+        let report = |mode, sweeps| CleanReport {
+            mode,
+            workspaces: Vec::new(),
+            unreadable: Vec::new(),
+            holdings: Vec::new(),
+            work_copies: Vec::new(),
+            sweeps,
+            end: lanectl::app::CleanEnd::Finished,
+        };
+        let done = |removed, absent| {
+            Removed(RemovalEnd::Done {
+                removed,
+                absent,
+                left: LeftTally::default(),
+                kept_mounts: 0,
+            })
+        };
+        let left = LeftTally::recorded(
+            1,
+            vec![LeftBehind {
+                name: "current".to_owned(),
+                why: LeftWhy::Link,
+            }],
+        )
+        .unwrap();
+        let text = stdout_text(&CliOutcome::Clean(report(
+            CleanMode::On,
+            vec![
+                removing("gradle", &entries, done(2, 0)),
+                removing(
+                    "go-build",
+                    &[],
+                    Removed(RemovalEnd::Done {
+                        removed: 14,
+                        absent: 0,
+                        left,
+                        kept_mounts: 0,
+                    }),
+                ),
+                removing(
+                    "mounted",
+                    &["a"],
+                    Removed(RemovalEnd::Done {
+                        removed: 1,
+                        absent: 0,
+                        left: LeftTally::default(),
+                        kept_mounts: 2,
+                    }),
+                ),
+                removing(
+                    "refused",
+                    &entries,
+                    Removed(RemovalEnd::Refused {
+                        entry: SweepEntry::parse("8.12/transforms").unwrap(),
+                        why: EntryRefusal::Link {
+                            part: "8.12".to_owned(),
+                        },
+                        removed: 0,
+                    }),
+                ),
+                removing(
+                    "failed",
+                    &entries,
+                    Removed(RemovalEnd::Failed {
+                        entry: SweepEntry::parse("build-cache-1").unwrap(),
+                        kind: RemovalFailure::PermissionDenied,
+                        removed: 1,
+                    }),
+                ),
+                removing("late", &entries, Removed(RemovalStop::NoRoom.not_started())),
+                removing(
+                    "unplaced",
+                    &entries,
+                    Skipped(SweepSkip::Unplaced(PlaceProblem::Overlaps(
+                        OverlapWith::Guarded(GuardedDir::Home),
+                    ))),
+                ),
+            ],
+        )));
+        assert_eq!(
+            text,
+            "sweep gradle  remove 8.12/transforms, build-cache-1: removed 2, 0 absent\n\
+             sweep go-build  empty: removed 14, left 1 (link)\n\
+             sweep mounted  remove a: removed 1, 0 absent, kept 2 mounts that were not crossed\n\
+             sweep refused  refused 8.12/transforms: 8.12 is a link\n\
+             sweep failed  failed build-cache-1: permission denied (a read-only directory is not changed to be removed) (removed 1 before it)\n\
+             sweep late  remove 8.12/transforms, build-cache-1: stopped: the hold has too little time left for another entry; removed 0\n\
+             sweep unplaced  remove 8.12/transforms, build-cache-1: not run: the directory it frees space on overlaps the home directory, which is never removed\n\
+             ran 6 sweeps\n"
+        );
+        let would = stdout_text(&CliOutcome::Clean(report(
+            CleanMode::DryRun,
+            vec![
+                removing("gradle", &entries, WouldRun),
+                removing("go-build", &[], WouldRun),
+            ],
+        )));
+        assert_eq!(
+            would,
+            "sweep gradle  would remove 8.12/transforms, build-cache-1\n\
+             sweep go-build  would empty\n\
+             would run 2 sweeps\n"
+        );
+    }
+
+    #[test]
+    fn every_refusal_and_failure_of_an_entry_has_words_that_name_what_is_wrong() {
+        use lanectl::domain::cleanup::{EntryRefusal, RemovalFailure};
+        let refusals = [
+            (EntryRefusal::Moved, "is not where it was written"),
+            (EntryRefusal::NotADirectory, "is not a directory"),
+            (EntryRefusal::TooShallow, "fewer than three parts"),
+            (
+                EntryRefusal::Link {
+                    part: "x".to_owned(),
+                },
+                "x is a link",
+            ),
+            (
+                EntryRefusal::OtherVolume {
+                    part: "x".to_owned(),
+                },
+                "x is on another volume",
+            ),
+            (EntryRefusal::Unreadable, "could not be looked at"),
+        ];
+        for (refusal, words) in refusals {
+            let text = entry_refusal_text(&refusal);
+            assert!(text.contains(words), "{refusal:?}: {text}");
+        }
+        let mut seen = Vec::new();
+        for failure in RemovalFailure::ALL {
+            let text = removal_failure_text(failure);
+            assert!(!text.is_empty());
+            assert!(!seen.contains(&text), "{failure:?} repeats {text}");
+            seen.push(text);
+        }
+    }
+
+    #[test]
+    fn every_place_problem_of_a_sweep_has_words_that_say_where() {
+        use lanectl::domain::holding::{GuardedDir, OverlapWith, PlaceProblem};
+        use lanectl::domain::ids::{HoldingName, WorkspaceKey};
+        let words = [
+            (PlaceProblem::Missing, "nothing is at the directory"),
+            (PlaceProblem::NotPlainDir, "a link, or not a directory"),
+            (
+                PlaceProblem::Overlaps(OverlapWith::Holding(HoldingName::new("cache").unwrap())),
+                "overlaps the root of the holding cache",
+            ),
+            (
+                PlaceProblem::Overlaps(OverlapWith::Workspace(
+                    WorkspaceKey::new("/work/a").unwrap(),
+                )),
+                "overlaps the workspace /work/a",
+            ),
+            (
+                PlaceProblem::Overlaps(OverlapWith::Guarded(GuardedDir::Home)),
+                "overlaps the home directory, which is never removed",
+            ),
+            (PlaceProblem::Unknown, "could not be told"),
+        ];
+        for (problem, expected) in words {
+            let text = sweep_skip_text(&SweepSkip::Unplaced(problem.clone()));
+            assert!(text.contains(expected), "{problem:?}: {text}");
         }
     }
 
@@ -1948,11 +2374,11 @@ mod tests {
 
     #[test]
     fn a_sweep_in_the_settings_is_shown_as_the_file_writes_it() {
-        let sweep = |blocked: &[&str]| {
+        use lanectl::domain::cleanup::{RemovalSpec, SweepAction, SweepEntry};
+        let parsed = |action, blocked: &[&str]| {
             lanectl::domain::cleanup::ParsedSweep::parse(
                 lanectl::domain::ids::SweepName::new("caches").unwrap(),
-                lanectl::domain::cleanup::ToolProgram::new("/opt/tools/bin/free-caches").unwrap(),
-                vec!["--all".to_owned()],
+                action,
                 lanectl::domain::cleanup::SweepDir::new("/").unwrap(),
                 blocked
                     .iter()
@@ -1960,6 +2386,18 @@ mod tests {
                     .collect(),
             )
             .unwrap()
+        };
+        let sweep = |blocked: &[&str]| {
+            parsed(
+                SweepAction::Program {
+                    program: lanectl::domain::cleanup::ToolProgram::new(
+                        "/opt/tools/bin/free-caches",
+                    )
+                    .unwrap(),
+                    args: vec!["--all".to_owned()],
+                },
+                blocked,
+            )
         };
         let text = value_text(&ConfigValue::Sweeps(vec![
             sweep(&[]),
@@ -1971,6 +2409,22 @@ mod tests {
              { name = \"caches\", program = \"/opt/tools/bin/free-caches\", args = [\"--all\"], frees = \"/\", blocked_by = [\"gradle\", \"node\"] }]"
         );
         assert_eq!(value_text(&ConfigValue::Sweeps(Vec::new())), "[]");
+        let removes = parsed(
+            SweepAction::Remove(
+                RemovalSpec::entries(vec![
+                    SweepEntry::parse("8.12/transforms").unwrap(),
+                    SweepEntry::parse("build-cache-1").unwrap(),
+                ])
+                .unwrap(),
+            ),
+            &["gradle"],
+        );
+        let empties = parsed(SweepAction::Remove(RemovalSpec::Contents), &[]);
+        assert_eq!(
+            value_text(&ConfigValue::Sweeps(vec![removes, empties])),
+            "[{ name = \"caches\", remove = [\"8.12/transforms\", \"build-cache-1\"], frees = \"/\", blocked_by = [\"gradle\"] }, \
+             { name = \"caches\", empty = true, frees = \"/\" }]"
+        );
     }
 
     #[test]

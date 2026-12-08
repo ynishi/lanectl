@@ -267,9 +267,10 @@ impl DiskLedgerProbe for ScriptedProbe {
         &self,
         root: &HoldingRoot,
         others: &[(HoldingName, HoldingRoot)],
+        workspaces: &[WorkspaceKey],
     ) -> impl Future<Output = RootPlace> + Send {
         let ledger = self.ledger();
-        std::future::ready(ledger.root_place_now(root, others))
+        std::future::ready(ledger.root_place_now(root, others, workspaces))
     }
 
     fn measure(&self, root: &HoldingRoot) -> impl Future<Output = Read<Bytes>> + Send {

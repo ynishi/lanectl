@@ -25,7 +25,7 @@ use lanectl_core::domain::census::{CensusRoot, DirPath, DirState, Placement, Sna
 use lanectl_core::domain::cleanup::{Keep, KeepPath, KeepRelation};
 use lanectl_core::domain::health::Bytes;
 use lanectl_core::domain::holding::{GuardedDir, HoldingRoot, LastWritten, OverlapWith, RootPlace};
-use lanectl_core::domain::ids::HoldingName;
+use lanectl_core::domain::ids::{HoldingName, WorkspaceKey};
 use lanectl_core::domain::time::Timestamp;
 use lanectl_core::domain::worktree::Read;
 use lanectl_core::infra::disk_ledger_fs::{DiskLedgerFs, GuardedDirs};
@@ -756,15 +756,31 @@ fn holding_roots(list: &[(&str, &Path)]) -> Vec<(HoldingName, HoldingRoot)> {
 /// Where `root` stands among the other holdings, with no guarded directory.
 async fn place(root: &Path, others: &[(&str, &Path)]) -> RootPlace {
     DiskLedgerFs
-        .root_place(&root_at(root), &holding_roots(others))
+        .root_place(&root_at(root), &holding_roots(others), &[])
         .await
+}
+
+/// Where `root` stands among these known workspaces, with no other holding and
+/// no guarded directory.
+async fn place_among(root: &Path, workspaces: &[&Path]) -> RootPlace {
+    let keys: Vec<WorkspaceKey> = workspaces
+        .iter()
+        .map(|at| WorkspaceKey::new(at.to_str().unwrap()).unwrap())
+        .collect();
+    DiskLedgerFs.root_place(&root_at(root), &[], &keys).await
 }
 
 /// Where `root` stands among the other holdings and these guarded directories.
 async fn place_guarded(root: &Path, guarded: &GuardedDirs) -> RootPlace {
     DiskLedgerFs
-        .root_place_with(&root_at(root), &[], guarded)
+        .root_place_with(&root_at(root), &[], &[], guarded)
         .await
+}
+
+fn overlaps_workspace(at: &Path) -> RootPlace {
+    RootPlace::Overlaps(OverlapWith::Workspace(
+        WorkspaceKey::new(at.to_str().unwrap()).unwrap(),
+    ))
 }
 
 fn overlaps_holding(held: &str) -> RootPlace {
@@ -837,6 +853,62 @@ async fn a_root_that_is_contains_or_lies_inside_another_root_overlaps_it() {
         place(&same, &[("twin", &same)]).await,
         overlaps_holding("twin"),
         "it is the other"
+    );
+}
+
+#[tokio::test]
+async fn a_root_that_holds_is_or_lies_inside_a_known_workspace_overlaps_it() {
+    let area = Area::new();
+    let caches = area.dir("caches");
+    let held = area.dir("caches/agent-1");
+    let inside = area.dir("caches/agent-1/target/debug");
+    let same = area.dir("same");
+
+    assert_eq!(
+        place_among(&caches, &[&held]).await,
+        overlaps_workspace(&held),
+        "it holds the workspace"
+    );
+    assert_eq!(
+        place_among(&inside, &[&held]).await,
+        overlaps_workspace(&held),
+        "it lies inside the workspace"
+    );
+    assert_eq!(
+        place_among(&same, &[&same]).await,
+        overlaps_workspace(&same),
+        "it is the workspace"
+    );
+}
+
+#[tokio::test]
+async fn a_root_apart_from_every_known_workspace_is_plain() {
+    let area = Area::new();
+    let caches = area.dir("caches");
+    let longer = area.dir("caches-old");
+    let elsewhere = area.dir("work/agent-1");
+    // A path that only begins alike is another place.
+    assert_eq!(
+        place_among(&caches, &[&longer, &elsewhere]).await,
+        RootPlace::Plain
+    );
+    assert_eq!(place_among(&caches, &[]).await, RootPlace::Plain);
+}
+
+#[tokio::test]
+async fn a_known_workspace_that_is_gone_is_passed_over_and_one_that_cannot_be_read_is_not_plain() {
+    let area = Area::new();
+    let caches = area.dir("caches");
+    // Gone: nothing of it is there, and it would not lie in the caches.
+    assert_eq!(
+        place_among(&caches, &[&area.at("work/gone")]).await,
+        RootPlace::Plain
+    );
+    symlink(area.at("loop-b"), area.at("loop-a")).unwrap();
+    symlink(area.at("loop-a"), area.at("loop-b")).unwrap();
+    assert_eq!(
+        place_among(&caches, &[&area.at("loop-a")]).await,
+        RootPlace::Unknown
     );
 }
 

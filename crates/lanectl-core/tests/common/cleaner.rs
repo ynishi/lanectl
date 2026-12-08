@@ -13,6 +13,13 @@
 //! the directory that holds it skipped and the search not go into it. The time
 //! the output of a workspace was last written is what the test scripts
 //! (`script_output_times`); with nothing scripted there is no output.
+//!
+//! A sweep that removes is answered item by item: `remove_item` removes every
+//! entry unless the test scripted an outcome for it (`script_item`), records
+//! every call (`item_calls`) and can run a hook while the nth item is being
+//! removed (`during_item`, for a clock that moves meanwhile); `list_contents`
+//! answers what the test scripted (`script_listing`), an empty directory
+//! otherwise.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -24,9 +31,9 @@ use lanectl_core::app::ports::{
     WorkspaceLocation,
 };
 use lanectl_core::domain::cleanup::{
-    ArtifactCandidate, ArtifactDir, ArtifactRule, Boundaries, BoundaryAnswer, DirState, Form,
-    FoundPlace, MarkerState, OutputSeen, PlaceDir, PlaceRecipe, Places, PlainDir, TagState,
-    ToolProgram,
+    ArtifactCandidate, ArtifactDir, ArtifactRule, Boundaries, BoundaryAnswer, DirState,
+    EntryRefusal, Form, FoundPlace, ItemOutcome, ListRequest, ListedName, MarkerState, OutputSeen,
+    PlaceDir, PlaceRecipe, Places, PlainDir, RemovalItem, TagState, ToolProgram,
 };
 use lanectl_core::domain::holding::{Busy, Volumes, WholeRemoval};
 use lanectl_core::domain::ids::{RecipeName, WorkspaceKey};
@@ -80,6 +87,19 @@ struct State {
     boundary_hooks: Vec<(usize, Box<dyn FnOnce() + Send>)>,
     /// What the container engine answers, which `Harness::engine` hands out.
     engine: ScriptedEngine,
+    /// What `remove_item` answers for an entry (as text), unless it is not
+    /// scripted: then the entry is removed.
+    item_outcomes: BTreeMap<String, ItemOutcome>,
+    /// Every item `remove_item` was given, in order, as the directory and the
+    /// entry.
+    item_calls: Vec<(String, String)>,
+    /// What runs once, while the nth item (counting from 1) is being removed:
+    /// what happens during a removal that takes time.
+    item_hooks: Vec<(usize, Box<dyn FnOnce() + Send>)>,
+    /// What `list_contents` answers; with nothing scripted, an empty directory.
+    listing: Option<Result<Vec<ListedName>, EntryRefusal>>,
+    /// Every directory `list_contents` was asked for, in order.
+    list_calls: Vec<String>,
 }
 
 /// What `remove_whole` was given: the allowance, as its accessors say it.
@@ -358,6 +378,34 @@ impl ScriptedCleaner {
     pub fn removed_whole(&self) -> Vec<String> {
         self.state().whole_removed.clone()
     }
+
+    /// `remove_item` answers `outcome` for the entry `entry`, whatever the
+    /// directory.
+    pub fn script_item(&self, entry: &str, outcome: ItemOutcome) {
+        self.state().item_outcomes.insert(entry.to_owned(), outcome);
+    }
+
+    /// Every item `remove_item` was given, in order: the directory and the
+    /// entry.
+    pub fn item_calls(&self) -> Vec<(String, String)> {
+        self.state().item_calls.clone()
+    }
+
+    /// `hook` runs once while the `nth` item (counting from 1) is being
+    /// removed.
+    pub fn during_item(&self, nth: usize, hook: impl FnOnce() + Send + 'static) {
+        self.state().item_hooks.push((nth, Box::new(hook)));
+    }
+
+    /// `list_contents` answers this, once or as often as it is asked.
+    pub fn script_listing(&self, answer: Result<Vec<ListedName>, EntryRefusal>) {
+        self.state().listing = Some(answer);
+    }
+
+    /// Every directory `list_contents` was asked for, in order.
+    pub fn list_calls(&self) -> Vec<String> {
+        self.state().list_calls.clone()
+    }
 }
 
 fn key(raw: &str) -> WorkspaceKey {
@@ -576,6 +624,40 @@ impl Cleaner for ScriptedCleaner {
             Ok(())
         };
         std::future::ready(result)
+    }
+
+    fn list_contents(
+        &self,
+        request: &ListRequest,
+    ) -> impl Future<Output = Result<Vec<ListedName>, EntryRefusal>> + Send {
+        let mut state = self.state();
+        state.list_calls.push(request.frees().to_string());
+        let answer = state.listing.clone().unwrap_or_else(|| Ok(Vec::new()));
+        std::future::ready(answer)
+    }
+
+    fn remove_item(&self, item: RemovalItem) -> impl Future<Output = ItemOutcome> + Send {
+        let (due, outcome) = {
+            let mut state = self.state();
+            state
+                .item_calls
+                .push((item.frees().to_string(), item.entry().to_string()));
+            let asked = state.item_calls.len();
+            let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut state.item_hooks)
+                .into_iter()
+                .partition(|(nth, _)| *nth == asked);
+            state.item_hooks = later;
+            let outcome = state
+                .item_outcomes
+                .get(item.entry().as_str())
+                .cloned()
+                .unwrap_or(ItemOutcome::Removed { kept_mounts: 0 });
+            (due, outcome)
+        };
+        for (_, hook) in due {
+            hook();
+        }
+        std::future::ready(outcome)
     }
 }
 

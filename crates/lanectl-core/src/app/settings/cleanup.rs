@@ -12,8 +12,10 @@
 //!   sweep_budget = 900         seconds a sweep may take once the workspaces are held for it
 //!
 //!   [[cleanup.targets]]        the work trees under `under` are cleaned by `tool`
-//!   [[cleanup.sweeps]]         a program for what belongs to no workspace:
+//!   [[cleanup.sweeps]]         what to do about what belongs to no workspace: one of
 //!   name = "caches", program = "/abs/program", args = [..], frees = "/abs/dir", blocked_by = ["gradle"]
+//!   name = "caches", remove = ["8.12/transforms", ..], frees = "/abs/dir"     lanectl removes these itself
+//!   name = "caches", empty = true, frees = "/abs/dir"                          lanectl empties the directory itself
 //! ```
 //!
 //! # Invariants
@@ -85,7 +87,15 @@
 //!   processes stop it; left out it is every recipe, and a list is not empty and
 //!   names only recipes there are, because a misspelt name would otherwise leave
 //!   the sweep blocked by nothing it was meant to wait for). Each refusal names
-//!   the key of the field (`cleanup.sweeps[0].frees`). The list is replaced as a
+//!   the key of the field (`cleanup.sweeps[0].frees`). An entry writes exactly
+//!   one of `program`, `remove` (relative paths in `frees`, each a plain path
+//!   with no `..`, no marker, none twice and none inside another; lanectl removes
+//!   them itself) and `empty = true` (lanectl removes everything in `frees`
+//!   itself); anything else is refused naming the entry (`cleanup.sweeps[0]`),
+//!   `empty = false` naming `.empty`, `args` beside `remove` or `empty` naming
+//!   `.args`, a bad entry naming `.remove[1]`, and a list that is empty, has a
+//!   name twice or one inside another, or a marker, naming `.remove`
+//!   (`sweep_action` reads which). The list is replaced as a
 //!   whole by the layer that writes it, it is written in the settings file, and
 //!   it is empty by default: a sweep is never configured unless the user writes
 //!   one. An argument with `{volume}` makes a sweep that runs only for the
@@ -115,8 +125,8 @@ use super::{
 };
 use crate::app::keep::keep_path;
 use crate::domain::cleanup::{
-    CleanMode, CleanTool, KeepPath, ParsedSweep, ScanDir, SweepDir, TargetDir, TargetRule,
-    ToolProgram,
+    CleanMode, CleanTool, KeepPath, ParsedSweep, RemovalSpec, ScanDir, SweepAction, SweepDir,
+    SweepEntry, TargetDir, TargetRule, ToolProgram,
 };
 use crate::domain::ids::RecipeName;
 use crate::domain::recipe::Recipes;
@@ -443,7 +453,7 @@ fn sweeps(written: &[PartialSweep], recipes: &Recipes) -> Result<Vec<ParsedSweep
                 format!("{}: is named by an earlier entry", entry.name),
             ));
         }
-        let program = tool_program(at(SweepField::Program), &entry.program)?;
+        let action = sweep_action(index, entry)?;
         let refused_frees = |reason: String| {
             invalid(
                 at(SweepField::Frees),
@@ -454,17 +464,79 @@ fn sweeps(written: &[PartialSweep], recipes: &Recipes) -> Result<Vec<ParsedSweep
         let frees =
             SweepDir::new(spelled.as_str()).map_err(|error| refused_frees(error.to_string()))?;
         let blocked_by = blocked_by(index, entry.blocked_by.as_deref(), recipes)?;
-        let sweep = ParsedSweep::parse(
-            entry.name.clone(),
-            program,
-            entry.args.clone(),
-            frees,
-            blocked_by,
-        )
-        .map_err(|error| invalid(at(SweepField::Args), error.to_string()))?;
+        // A marker is refused in what the sweep is made of: the arguments of a
+        // program, the entries of a removal.
+        let marker_at = match &action {
+            SweepAction::Program { .. } => SweepField::Args,
+            SweepAction::Remove(_) => SweepField::Remove,
+        };
+        let sweep = ParsedSweep::parse(entry.name.clone(), action, frees, blocked_by)
+            .map_err(|error| invalid(at(marker_at), error.to_string()))?;
         sweeps.push(sweep);
     }
     Ok(sweeps)
+}
+
+/// What the entry at `index` of `cleanup.sweeps` does, from the one of
+/// `program`, `remove` and `empty` it writes: a program with its arguments
+/// (the program checked as a tool's is), the entries lanectl removes itself,
+/// or the directory it empties itself. Not exactly one of the three is
+/// refused naming the entry (`cleanup.sweeps[0]`); `empty = false` is refused
+/// naming `.empty` (leave it out), arguments with `remove` or `empty` naming
+/// `.args`, an entry that is not a relative path of plain names naming its
+/// place (`.remove[1]`), and an empty list, a name written twice or one inside
+/// another naming `.remove`. Whether an entry holds a marker is
+/// [`ParsedSweep::parse`]'s, which the caller asks next.
+fn sweep_action(index: usize, entry: &PartialSweep) -> Result<SweepAction, SettingsError> {
+    let at = |field| key::cleanup_sweep_field(index, field);
+    // `empty = false` is refused naming `.empty` whatever else is written: it
+    // is never a way to say the sweep does not empty.
+    if entry.empty == Some(false) {
+        return Err(invalid(
+            at(SweepField::Empty),
+            "must be `true` (leave `empty` out to not empty the directory)",
+        ));
+    }
+    let written = usize::from(entry.program.is_some())
+        + usize::from(entry.remove.is_some())
+        + usize::from(entry.empty.is_some());
+    if written != 1 {
+        return Err(invalid(
+            key::cleanup_sweep(index),
+            "must write exactly one of `program`, `remove` and `empty`",
+        ));
+    }
+    if let Some(program) = &entry.program {
+        let program = tool_program(at(SweepField::Program), program)?;
+        return Ok(SweepAction::Program {
+            program,
+            args: entry.args.clone(),
+        });
+    }
+    if !entry.args.is_empty() {
+        return Err(invalid(
+            at(SweepField::Args),
+            "a sweep that removes is given no arguments (only a `program` has them)",
+        ));
+    }
+    if let Some(listed) = &entry.remove {
+        let mut entries = Vec::with_capacity(listed.len());
+        for (position, raw) in listed.iter().enumerate() {
+            let parsed = SweepEntry::parse(raw).map_err(|error| {
+                invalid(
+                    key::cleanup_sweep_remove_entry(index, position),
+                    format!("{raw}: {error}"),
+                )
+            })?;
+            entries.push(parsed);
+        }
+        let spec = RemovalSpec::entries(entries)
+            .map_err(|error| invalid(at(SweepField::Remove), error.to_string()))?;
+        return Ok(SweepAction::Remove(spec));
+    }
+    // Exactly one is written, it is neither `program` nor `remove`, and
+    // `empty = false` was refused above: it is `empty = true`.
+    Ok(SweepAction::Remove(RemovalSpec::Contents))
 }
 
 /// The recipes that stop the sweep at `index`: none named is every recipe.

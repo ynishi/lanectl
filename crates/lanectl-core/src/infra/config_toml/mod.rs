@@ -170,6 +170,19 @@
 //! frees = "/"              # required, absolute: the volume it frees space on, and where it starts
 //! blocked_by = ["gradle"]  # recipes whose heavy processes stop it (not written: every recipe)
 //!
+//! # A sweep that only removes is not a program: lanectl removes what is named itself, under the same
+//! # hold, without following a link or leaving the volume. Write `remove` (paths relative to `frees`) ...
+//! [[cleanup.sweeps]]
+//! name = "gradle-caches"
+//! remove = ["8.12/transforms", "build-cache-1"]
+//! frees = "/Users/me/.gradle/caches"
+//!
+//! # ... or `empty = true` for everything in `frees`, but not `frees` itself.
+//! [[cleanup.sweeps]]
+//! name = "go-build"
+//! empty = true
+//! frees = "/Users/me/Library/Caches/go-build"
+//!
 //! # A sweep with `{volume}` in an argument runs once for each volume a container store names, and
 //! # only then; it is named by that holding and by no other.
 //! [[cleanup.sweeps]]
@@ -444,14 +457,22 @@
 //! `[[cleanup.targets]]` `under` is an absolute directory written once; the
 //! deepest one that holds a workspace wins.
 //!
-//! A sweep, a `[[cleanup.sweeps]]` entry, names a `name` (used once), an absolute
-//! `program`, its `args` (no `{workspace}` or `{place}`: it is given no
-//! directory), `frees` (the absolute directory of the volume it frees space on:
-//! required, and where the program starts) and, optionally, `blocked_by`, the
-//! recipes whose heavy processes stop it (every recipe when left out; a name
-//! that is no recipe is refused naming `cleanup.sweeps[N].blocked_by`). A sweep
-//! runs only when no build runs anywhere and every known workspace could be held.
-//! It is read from the user's own settings file, never a repository.
+//! A sweep, a `[[cleanup.sweeps]]` entry, names a `name` (used once), exactly one
+//! of an absolute `program` (with its `args`: no `{workspace}` or `{place}`, it
+//! is given no directory), `remove` (relative paths of plain names in `frees`,
+//! none twice or inside another, which lanectl removes itself) and `empty = true`
+//! (everything in `frees`, which lanectl removes itself; `false` is refused),
+//! `frees` (the absolute directory of the volume it frees space on: required,
+//! where a program starts and what `remove` and `empty` are relative to) and,
+//! optionally, `blocked_by`, the recipes whose heavy processes stop it (every
+//! recipe when left out; a name that is no recipe is refused naming
+//! `cleanup.sweeps[N].blocked_by`). A program that is missing, or two of the
+//! three written, is refused naming `cleanup.sweeps[N]`; a bad `remove` entry
+//! naming `cleanup.sweeps[N].remove[M]`. A sweep runs only when no build runs
+//! anywhere and every known workspace could be held. The file reader checks the
+//! shape only (a `name` and `frees`); which one of the three is written is the
+//! layering's check. It is read from the user's own settings file, never a
+//! repository.
 //!
 //! A holding, a `[[holdings]]` entry, and `[census]` are read from the user's own
 //! settings file only: neither a `LANECTL_*` variable nor a repository can add

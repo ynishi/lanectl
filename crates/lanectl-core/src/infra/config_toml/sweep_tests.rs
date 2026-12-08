@@ -55,8 +55,9 @@ frees = "/data"
     assert_eq!(sweeps[0].name, SweepName::new("caches").unwrap());
     assert_eq!(
         sweeps[0].program,
-        PathBuf::from("/opt/tools/bin/free-caches")
+        Some(PathBuf::from("/opt/tools/bin/free-caches"))
     );
+    assert_eq!((&sweeps[0].remove, sweeps[0].empty), (&None, None));
     assert_eq!(sweeps[0].args, ["--all", "--quiet"]);
     assert_eq!(sweeps[0].frees, PathBuf::from("/"));
     assert_eq!(
@@ -78,7 +79,69 @@ fn what_is_not_written_is_absent_and_not_the_default() {
 }
 
 #[test]
-fn a_sweep_without_a_name_a_program_or_the_directory_is_refused_naming_the_field() {
+fn a_sweep_that_removes_is_read_as_written() {
+    let layer = read(
+        r#"
+[[cleanup.sweeps]]
+name = "gradle"
+remove = ["8.12/transforms", "build-cache-1"]
+frees = "/Users/me/.gradle/caches"
+
+[[cleanup.sweeps]]
+name = "go-build"
+empty = true
+frees = "/Users/me/Library/Caches/go-build"
+
+[[cleanup.sweeps]]
+name = "off"
+empty = false
+frees = "/data"
+"#,
+    )
+    .unwrap();
+    let sweeps = layer.cleanup.sweeps.unwrap();
+    assert_eq!(sweeps[0].program, None);
+    assert_eq!(
+        sweeps[0].remove,
+        Some(vec![
+            "8.12/transforms".to_owned(),
+            "build-cache-1".to_owned()
+        ])
+    );
+    assert_eq!(sweeps[0].empty, None);
+    assert_eq!(sweeps[1].remove, None);
+    assert_eq!(sweeps[1].empty, Some(true));
+    assert_eq!(
+        sweeps[2].empty,
+        Some(false),
+        "read as written: refused by the layering"
+    );
+}
+
+#[test]
+fn the_wrong_type_for_remove_or_empty_is_refused_naming_the_key() {
+    let said = refusal(
+        r#"
+[[cleanup.sweeps]]
+name = "caches"
+remove = "a"
+frees = "/"
+"#,
+    );
+    assert!(said.contains("remove"), "{said}");
+    let said = refusal(
+        r#"
+[[cleanup.sweeps]]
+name = "caches"
+empty = "yes"
+frees = "/"
+"#,
+    );
+    assert!(said.contains("empty"), "{said}");
+}
+
+#[test]
+fn a_sweep_without_a_name_or_the_directory_is_refused_naming_the_field() {
     let said = refusal(
         r#"
 [[cleanup.sweeps]]
@@ -88,19 +151,18 @@ frees = "/"
     );
     assert!(said.contains("cleanup.sweeps[0].name"), "{said}");
 
-    let said = refusal(
+    // Which of `program`, `remove` and `empty` is written is the layering's
+    // to judge (`tests/settings_sweeps.rs`), so none is no refusal here.
+    let layer = read(
         r#"
-[[cleanup.sweeps]]
-name = "first"
-program = "/opt/tools/bin/free-caches"
-frees = "/"
-
 [[cleanup.sweeps]]
 name = "caches"
 frees = "/"
 "#,
-    );
-    assert!(said.contains("cleanup.sweeps[1].program"), "{said}");
+    )
+    .unwrap();
+    let sweeps = layer.cleanup.sweeps.unwrap();
+    assert_eq!(sweeps[0].program, None);
 
     let said = refusal(
         r#"

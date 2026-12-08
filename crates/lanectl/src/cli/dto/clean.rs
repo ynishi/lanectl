@@ -4,12 +4,13 @@ use lanectl::app::{
     CleanEnd, CleanReport, HoldingRun, RemoveOutcome, RemovePlanView, WorkCopyRun, WorkspaceReport,
 };
 use lanectl::domain::cleanup::{
-    KeepReason, KeepRef, Kept, PlaceDir, Removed, SkipReason, SweepResult, SweepRun, SweepSkip,
-    ToolBy, ToolEnd, ToolResult, ToolRun,
+    EntryRefusal, KeepReason, KeepRef, Kept, LeftTally, PlaceDir, RemovalEnd, RemovalSpec,
+    RemovalStop, Removed, SkipReason, SweepAction, SweepResult, SweepRun, SweepSkip, ToolBy,
+    ToolEnd, ToolResult, ToolRun,
 };
 use lanectl::domain::guard::{InsideDoubt, Unsure};
 use lanectl::domain::holding::{
-    Action, HolderDoubt, KeepWhy, OverlapWith, ReclaimDecision, StayWhy,
+    Action, HolderDoubt, KeepWhy, OverlapWith, PlaceProblem, ReclaimDecision, StayWhy,
 };
 use lanectl::domain::job::SpawnFailure;
 use lanectl::domain::queue::{Cleaning, InUse};
@@ -268,6 +269,7 @@ enum SweepSkipDto {
     DiscoveryIncomplete,
     OtherVolume,
     VolumeUnknown,
+    Unplaced { place: PlaceProblemDto },
     OwnProcessUnreadable,
     InUse { in_use: InUseDto },
     BuildsRunning { builds: usize },
@@ -282,6 +284,9 @@ impl From<&SweepSkip> for SweepSkipDto {
             SweepSkip::DiscoveryIncomplete => Self::DiscoveryIncomplete,
             SweepSkip::OtherVolume => Self::OtherVolume,
             SweepSkip::VolumeUnknown => Self::VolumeUnknown,
+            SweepSkip::Unplaced(problem) => Self::Unplaced {
+                place: problem.into(),
+            },
             SweepSkip::OwnProcessUnreadable => Self::OwnProcessUnreadable,
             SweepSkip::InUse(why) => Self::InUse {
                 in_use: (*why).into(),
@@ -324,6 +329,209 @@ impl From<&Unsure> for UnsureDto {
     }
 }
 
+/// What is wrong with where the directory a sweep frees space on stands,
+/// tagged by the kind of problem.
+#[derive(Debug, Serialize)]
+#[serde(tag = "problem", rename_all = "snake_case")]
+enum PlaceProblemDto {
+    Missing,
+    NotPlainDir,
+    Overlaps {
+        /// `holding`, `workspace`, or the guarded directory: `home`, `config`
+        /// or `state`.
+        with: &'static str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        holding: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        workspace: Option<String>,
+    },
+    Unknown,
+}
+
+impl From<&PlaceProblem> for PlaceProblemDto {
+    fn from(problem: &PlaceProblem) -> Self {
+        match problem {
+            PlaceProblem::Missing => Self::Missing,
+            PlaceProblem::NotPlainDir => Self::NotPlainDir,
+            PlaceProblem::Overlaps(OverlapWith::Holding(holding)) => Self::Overlaps {
+                with: "holding",
+                holding: Some(holding.to_string()),
+                workspace: None,
+            },
+            PlaceProblem::Overlaps(OverlapWith::Workspace(key)) => Self::Overlaps {
+                with: "workspace",
+                holding: None,
+                workspace: Some(key.to_string()),
+            },
+            PlaceProblem::Overlaps(OverlapWith::Guarded(dir)) => Self::Overlaps {
+                with: dir.name(),
+                holding: None,
+                workspace: None,
+            },
+            PlaceProblem::Unknown => Self::Unknown,
+        }
+    }
+}
+
+/// What a sweep does, tagged by its kind. A program sweep also keeps `program`
+/// and `args` at the top of the sweep, as before `remove` and `empty` were
+/// there; a future version will have them in the action only.
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(super) enum SweepActionDto {
+    Program { program: String, args: Vec<String> },
+    Remove { entries: Vec<String> },
+    Empty,
+}
+
+impl From<&SweepAction> for SweepActionDto {
+    fn from(action: &SweepAction) -> Self {
+        match action {
+            SweepAction::Program { program, args } => Self::Program {
+                program: program.to_string(),
+                args: args.clone(),
+            },
+            SweepAction::Remove(RemovalSpec::Entries(entries)) => Self::Remove {
+                entries: entries.as_slice().iter().map(ToString::to_string).collect(),
+            },
+            SweepAction::Remove(RemovalSpec::Contents) => Self::Empty,
+        }
+    }
+}
+
+/// Why one entry may not be removed, tagged by the kind of refusal.
+#[derive(Debug, Serialize)]
+#[serde(tag = "refusal", rename_all = "snake_case")]
+enum EntryRefusalDto {
+    Moved,
+    NotADirectory,
+    TooShallow,
+    Link { part: String },
+    OtherVolume { part: String },
+    Unreadable,
+}
+
+impl From<&EntryRefusal> for EntryRefusalDto {
+    fn from(refusal: &EntryRefusal) -> Self {
+        match refusal {
+            EntryRefusal::Moved => Self::Moved,
+            EntryRefusal::NotADirectory => Self::NotADirectory,
+            EntryRefusal::TooShallow => Self::TooShallow,
+            EntryRefusal::Link { part } => Self::Link { part: part.clone() },
+            EntryRefusal::OtherVolume { part } => Self::OtherVolume { part: part.clone() },
+            EntryRefusal::Unreadable => Self::Unreadable,
+        }
+    }
+}
+
+/// A name a removal left in the directory it emptied.
+#[derive(Debug, Serialize)]
+struct LeftBehindDto {
+    name: String,
+    why: &'static str,
+}
+
+/// What a removal left behind: how many names, and the first of them.
+#[derive(Debug, Serialize)]
+struct LeftDto {
+    count: u32,
+    first: Vec<LeftBehindDto>,
+}
+
+impl From<&LeftTally> for LeftDto {
+    fn from(left: &LeftTally) -> Self {
+        Self {
+            count: left.count(),
+            first: left
+                .first()
+                .iter()
+                .map(|behind| LeftBehindDto {
+                    name: behind.name.clone(),
+                    why: behind.why.name(),
+                })
+                .collect(),
+        }
+    }
+}
+
+/// How a sweep that removes itself ended, as a tag with what it carries.
+#[derive(Debug, Serialize)]
+#[serde(tag = "end", rename_all = "snake_case")]
+enum RemovalEndDto {
+    Removed {
+        removed: u32,
+        absent: u32,
+        left: LeftDto,
+        kept_mounts: u32,
+    },
+    Unlisted {
+        #[serde(flatten)]
+        refusal: EntryRefusalDto,
+    },
+    Refused {
+        entry: String,
+        #[serde(flatten)]
+        refusal: EntryRefusalDto,
+        removed: u32,
+    },
+    Failed {
+        entry: String,
+        failure: &'static str,
+        removed: u32,
+    },
+    Stopped {
+        /// `budget`, `cancelled` or `no_room`.
+        cause: &'static str,
+        removed: u32,
+    },
+}
+
+impl From<&RemovalEnd> for RemovalEndDto {
+    fn from(end: &RemovalEnd) -> Self {
+        match end {
+            RemovalEnd::Done {
+                removed,
+                absent,
+                left,
+                kept_mounts,
+            } => Self::Removed {
+                removed: *removed,
+                absent: *absent,
+                left: left.into(),
+                kept_mounts: *kept_mounts,
+            },
+            RemovalEnd::Unlisted(why) => Self::Unlisted {
+                refusal: why.into(),
+            },
+            RemovalEnd::Refused {
+                entry,
+                why,
+                removed,
+            } => Self::Refused {
+                entry: entry.to_string(),
+                refusal: why.into(),
+                removed: *removed,
+            },
+            RemovalEnd::Failed {
+                entry,
+                kind,
+                removed,
+            } => Self::Failed {
+                entry: entry.to_string(),
+                failure: kind.name(),
+                removed: *removed,
+            },
+            RemovalEnd::Stopped { why, removed } => Self::Stopped {
+                cause: match why {
+                    RemovalStop::Stopped(cause) => cause.name(),
+                    RemovalStop::NoRoom => "no_room",
+                },
+                removed: *removed,
+            },
+        }
+    }
+}
+
 /// What came of one sweep: how it ended, that it would run in a dry run (and
 /// was not started), or why it did not run.
 #[derive(Debug, Serialize)]
@@ -331,33 +539,50 @@ impl From<&Unsure> for UnsureDto {
 enum SweepResultDto {
     WouldRun { would_run: bool },
     Ran(ToolEndDto),
+    Removed(RemovalEndDto),
     Skipped { skipped: SweepSkipDto },
 }
 
-/// One sweep, with what came of it.
+/// One sweep, with what came of it. A program sweep keeps its `program` and
+/// `args` at the top, beside `action`; one that removes has only `action`.
 #[derive(Debug, Serialize)]
 pub(super) struct SweepRunDto {
     name: String,
-    program: String,
-    args: Vec<String>,
+    action: SweepActionDto,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    program: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    args: Option<Vec<String>>,
     #[serde(flatten)]
     result: SweepResultDto,
 }
 
 impl From<&SweepRun> for SweepRunDto {
     fn from(run: &SweepRun) -> Self {
+        let (program, args) = top_level_program(&run.action);
         Self {
             name: run.name.to_string(),
-            program: run.program.to_string(),
-            args: run.args.clone(),
+            action: (&run.action).into(),
+            program,
+            args,
             result: match &run.result {
                 SweepResult::WouldRun => SweepResultDto::WouldRun { would_run: true },
                 SweepResult::Ran(end) => SweepResultDto::Ran((*end).into()),
+                SweepResult::Removed(end) => SweepResultDto::Removed(end.into()),
                 SweepResult::Skipped(why) => SweepResultDto::Skipped {
                     skipped: why.into(),
                 },
             },
         }
+    }
+}
+
+/// The `program` and `args` a program sweep keeps at the top of its JSON; none
+/// for a sweep that removes.
+pub(super) fn top_level_program(action: &SweepAction) -> (Option<String>, Option<Vec<String>>) {
+    match action {
+        SweepAction::Program { program, args } => (Some(program.to_string()), Some(args.clone())),
+        SweepAction::Remove(_) => (None, None),
     }
 }
 
@@ -505,10 +730,13 @@ enum StayWhyDto {
     Missing,
     NotPlainDir,
     Overlaps {
-        /// `holding`, or the guarded directory: `home`, `config` or `state`.
+        /// `holding`, `workspace`, or the guarded directory: `home`, `config`
+        /// or `state`.
         with: &'static str,
         #[serde(skip_serializing_if = "Option::is_none")]
         holding: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        workspace: Option<String>,
     },
     PlaceUnknown,
     Kept {
@@ -561,10 +789,17 @@ impl From<&StayWhy> for StayWhyDto {
             StayWhy::Overlaps(OverlapWith::Holding(holding)) => Self::Overlaps {
                 with: "holding",
                 holding: Some(holding.to_string()),
+                workspace: None,
+            },
+            StayWhy::Overlaps(OverlapWith::Workspace(key)) => Self::Overlaps {
+                with: "workspace",
+                holding: None,
+                workspace: Some(key.to_string()),
             },
             StayWhy::Overlaps(OverlapWith::Guarded(dir)) => Self::Overlaps {
                 with: dir.name(),
                 holding: None,
+                workspace: None,
             },
             StayWhy::PlaceUnknown => Self::PlaceUnknown,
             StayWhy::Kept(keep) => Self::Kept {
@@ -1062,13 +1297,15 @@ mod tests {
     #[test]
     fn each_sweep_says_how_it_ended_that_it_would_run_or_why_it_did_not_and_none_means_no_key() {
         use lanectl::domain::cleanup::{
-            StopCause, SweepResult, SweepRun, SweepSkip, ToolEnd, ToolProgram,
+            StopCause, SweepAction, SweepResult, SweepRun, SweepSkip, ToolEnd, ToolProgram,
         };
         use lanectl::domain::ids::SweepName;
         let sweep = |name: &str, result| SweepRun {
             name: SweepName::new(name).unwrap(),
-            program: ToolProgram::new("/opt/tools/bin/free-caches").unwrap(),
-            args: vec!["--all".to_owned()],
+            action: SweepAction::Program {
+                program: ToolProgram::new("/opt/tools/bin/free-caches").unwrap(),
+                args: vec!["--all".to_owned()],
+            },
             result,
         };
         let report = |sweeps| CleanReport {
@@ -1098,7 +1335,14 @@ mod tests {
             ),
             sweep("volume", SweepResult::Skipped(SweepSkip::OtherVolume)),
         ])));
-        let base = |name: &str| json!({"name": name, "program": "/opt/tools/bin/free-caches", "args": ["--all"]});
+        let base = |name: &str| {
+            json!({
+                "name": name,
+                "action": {"kind": "program", "program": "/opt/tools/bin/free-caches", "args": ["--all"]},
+                "program": "/opt/tools/bin/free-caches",
+                "args": ["--all"],
+            })
+        };
         let with = |name: &str, extra: serde_json::Value| {
             let mut one = base(name);
             one.as_object_mut()
@@ -1142,6 +1386,9 @@ mod tests {
             SweepSkipKind::DiscoveryIncomplete => SweepSkip::DiscoveryIncomplete,
             SweepSkipKind::OtherVolume => SweepSkip::OtherVolume,
             SweepSkipKind::VolumeUnknown => SweepSkip::VolumeUnknown,
+            SweepSkipKind::Unplaced => {
+                SweepSkip::Unplaced(lanectl::domain::holding::PlaceProblem::Missing)
+            }
             SweepSkipKind::OwnProcessUnreadable => SweepSkip::OwnProcessUnreadable,
             SweepSkipKind::InUse => SweepSkip::InUse(InUse::Leased),
             SweepSkipKind::BuildsRunning => SweepSkip::BuildsRunning(1),
@@ -1159,12 +1406,224 @@ mod tests {
             // Only the fields of its own kind, and nothing for a kind with none.
             let extra = json.as_object().unwrap().len() - 1;
             let expected = match kind {
-                SweepSkipKind::InUse | SweepSkipKind::BuildsRunning | SweepSkipKind::Stopped => 1,
+                SweepSkipKind::InUse
+                | SweepSkipKind::BuildsRunning
+                | SweepSkipKind::Stopped
+                | SweepSkipKind::Unplaced => 1,
                 SweepSkipKind::BuildsUnknown => 2,
                 _ => 0,
             };
             assert_eq!(extra, expected, "{json}");
         }
+    }
+
+    #[test]
+    fn a_sweep_that_removes_has_its_action_and_no_program_and_says_how_it_ended() {
+        use lanectl::domain::cleanup::{
+            EntryRefusal, LeftTally, RemovalEnd, RemovalFailure, RemovalSpec, RemovalStop,
+            StopCause, SweepAction, SweepEntry, SweepResult, SweepRun, SweepSkip,
+        };
+        use lanectl::domain::holding::{GuardedDir, OverlapWith, PlaceProblem};
+        use lanectl::domain::ids::{SweepName, WorkspaceKey};
+        let entries = |raws: &[&str]| {
+            SweepAction::Remove(
+                RemovalSpec::entries(
+                    raws.iter()
+                        .map(|raw| SweepEntry::parse(raw).unwrap())
+                        .collect(),
+                )
+                .unwrap(),
+            )
+        };
+        let sweep = |name: &str, action, result| SweepRun {
+            name: SweepName::new(name).unwrap(),
+            action,
+            result,
+        };
+        let removing = |name: &str, end| {
+            sweep(
+                name,
+                entries(&["8.12/transforms", "build-cache-1"]),
+                SweepResult::Removed(end),
+            )
+        };
+        let report = CleanReport {
+            mode: CleanMode::On,
+            workspaces: Vec::new(),
+            unreadable: Vec::new(),
+            holdings: Vec::new(),
+            work_copies: Vec::new(),
+            sweeps: vec![
+                removing(
+                    "done",
+                    RemovalEnd::Done {
+                        removed: 2,
+                        absent: 0,
+                        left: LeftTally::default(),
+                        kept_mounts: 1,
+                    },
+                ),
+                removing(
+                    "refused",
+                    RemovalEnd::Refused {
+                        entry: SweepEntry::parse("8.12/transforms").unwrap(),
+                        why: EntryRefusal::Link {
+                            part: "8.12".to_owned(),
+                        },
+                        removed: 0,
+                    },
+                ),
+                removing(
+                    "failed",
+                    RemovalEnd::Failed {
+                        entry: SweepEntry::parse("build-cache-1").unwrap(),
+                        kind: RemovalFailure::PermissionDenied,
+                        removed: 1,
+                    },
+                ),
+                removing("no-room", RemovalStop::NoRoom.not_started()),
+                removing(
+                    "late",
+                    RemovalStop::Stopped(StopCause::Budget).not_started(),
+                ),
+                removing("unlisted", RemovalEnd::Unlisted(EntryRefusal::Moved)),
+                sweep(
+                    "emptying",
+                    SweepAction::Remove(RemovalSpec::Contents),
+                    SweepResult::WouldRun,
+                ),
+                sweep(
+                    "unplaced",
+                    entries(&["a"]),
+                    SweepResult::Skipped(SweepSkip::Unplaced(PlaceProblem::Overlaps(
+                        OverlapWith::Guarded(GuardedDir::Home),
+                    ))),
+                ),
+                sweep(
+                    "in-workspace",
+                    entries(&["a"]),
+                    SweepResult::Skipped(SweepSkip::Unplaced(PlaceProblem::Overlaps(
+                        OverlapWith::Workspace(WorkspaceKey::new("/work/a").unwrap()),
+                    ))),
+                ),
+            ],
+            end: lanectl::app::CleanEnd::Finished,
+        };
+        let json = json_of(CliOutcome::Clean(report));
+        let action = json!({"kind": "remove", "entries": ["8.12/transforms", "build-cache-1"]});
+        let sweeps = json["sweeps"].as_array().unwrap();
+        for one in sweeps {
+            assert!(one.get("program").is_none(), "{one}");
+            assert!(one.get("args").is_none(), "{one}");
+        }
+        assert_eq!(
+            sweeps[0],
+            json!({
+                "name": "done", "action": action,
+                "end": "removed", "removed": 2, "absent": 0,
+                "left": {"count": 0, "first": []}, "kept_mounts": 1,
+            })
+        );
+        assert_eq!(
+            sweeps[1],
+            json!({
+                "name": "refused", "action": action,
+                "end": "refused", "entry": "8.12/transforms",
+                "refusal": "link", "part": "8.12", "removed": 0,
+            })
+        );
+        assert_eq!(
+            sweeps[2],
+            json!({
+                "name": "failed", "action": action,
+                "end": "failed", "entry": "build-cache-1",
+                "failure": "permission_denied", "removed": 1,
+            })
+        );
+        assert_eq!(
+            sweeps[3],
+            json!({
+                "name": "no-room", "action": action,
+                "end": "stopped", "cause": "no_room", "removed": 0,
+            })
+        );
+        assert_eq!(
+            sweeps[4],
+            json!({
+                "name": "late", "action": action,
+                "end": "stopped", "cause": "budget", "removed": 0,
+            })
+        );
+        assert_eq!(
+            sweeps[5],
+            json!({
+                "name": "unlisted", "action": action,
+                "end": "unlisted", "refusal": "moved",
+            })
+        );
+        assert_eq!(
+            sweeps[6],
+            json!({"name": "emptying", "action": {"kind": "empty"}, "would_run": true})
+        );
+        assert_eq!(
+            sweeps[7],
+            json!({
+                "name": "unplaced",
+                "action": {"kind": "remove", "entries": ["a"]},
+                "skipped": {
+                    "why": "unplaced",
+                    "place": {"problem": "overlaps", "with": "home"},
+                },
+            })
+        );
+        assert_eq!(
+            sweeps[8],
+            json!({
+                "name": "in-workspace",
+                "action": {"kind": "remove", "entries": ["a"]},
+                "skipped": {
+                    "why": "unplaced",
+                    "place": {
+                        "problem": "overlaps",
+                        "with": "workspace",
+                        "workspace": "/work/a",
+                    },
+                },
+            })
+        );
+    }
+
+    #[test]
+    fn what_a_listing_left_behind_is_counted_and_the_first_names_are_shown_with_why() {
+        use lanectl::domain::cleanup::{
+            LeftBehind, LeftTally, LeftWhy, RemovalEnd, RemovalSpec, SweepAction, SweepResult,
+            SweepRun,
+        };
+        use lanectl::domain::ids::SweepName;
+        let left = LeftTally::recorded(
+            3,
+            vec![LeftBehind {
+                name: "current".to_owned(),
+                why: LeftWhy::Link,
+            }],
+        )
+        .unwrap();
+        let run = SweepRun {
+            name: SweepName::new("go-build").unwrap(),
+            action: SweepAction::Remove(RemovalSpec::Contents),
+            result: SweepResult::Removed(RemovalEnd::Done {
+                removed: 14,
+                absent: 0,
+                left,
+                kept_mounts: 0,
+            }),
+        };
+        let json = serde_json::to_value(super::SweepRunDto::from(&run)).unwrap();
+        assert_eq!(
+            json["left"],
+            json!({"count": 3, "first": [{"name": "current", "why": "link"}]})
+        );
+        assert_eq!(json["action"], json!({"kind": "empty"}));
     }
 
     #[test]

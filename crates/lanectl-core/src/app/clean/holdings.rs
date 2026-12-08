@@ -180,9 +180,10 @@ where
             return Ok(Vec::new());
         };
         let path = SweepPath::Holding(reclaimable.name().clone());
+        let others = reclaimable.other_roots();
         match (action, reclaimable.kind()) {
             (Action::Sweep(_), ReclaimableKind::Cache { sweep, .. }) => {
-                Ok(vec![self.sweep(run, sweep, &path).await?])
+                Ok(vec![self.sweep(run, sweep, &path, &others).await?])
             }
             (
                 Action::SweepVolumes { volumes, .. },
@@ -193,7 +194,10 @@ where
                     if let Standing::Stop(_) = Standing::of_run(run.cancel.state()) {
                         break;
                     }
-                    swept.push(self.sweep(run, &sweep.for_volume(volume), &path).await?);
+                    swept.push(
+                        self.sweep(run, &sweep.for_volume(volume), &path, &others)
+                            .await?,
+                    );
                 }
                 Ok(swept)
             }

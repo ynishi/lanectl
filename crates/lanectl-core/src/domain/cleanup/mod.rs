@@ -33,8 +33,11 @@
 //!   measure, remove ──> Removed { recipe, place, dir, bytes }, ToolRun, Kept ──> the record
 //!
 //!   after the workspaces, for each sweep the user named (what belongs to no workspace):
-//!   Sweep::decide(&SweepFacts) ─ Ask ─> the volume, Queue::hold_all, builds_anywhere ─> Run | Skip(why)
-//!        Run: the program, inside a WorkBudget of its own  ──> SweepRun { result }, the holds released
+//!   Sweep::decide(&SweepFacts) ─ Ask ─> the volume, the place (a sweep that removes), Queue::hold_all,
+//!                                       builds_anywhere ─> Run | Skip(why)
+//!        Run(Program): the program, inside a WorkBudget of its own  ──> SweepRun { result }, the holds released
+//!        Run(Remove):  RemovalPlan::confirm(&AllHoldReceipt) ──> SweepRemoval ─ next / record ─> the adapter
+//!                      ──> RemovalEnd, inside the same WorkBudget, the holds released
 //! ```
 //!
 //! Submodules, one per decision:
@@ -55,8 +58,10 @@
 //! - `means`: how the output is taken away, by the rules of the recipes or by a
 //!   tool ([`CleanMeans`], [`means_for`], [`WorkspaceMeans::steps`]).
 //! - `tool_run`: what became of a run of a tool ([`ToolEnd`], [`ToolRun`]).
-//! - `sweep`: a program for what belongs to no workspace, and whether it runs
-//!   now ([`Sweep::decide`]).
+//! - `sweep`: a program, or entries to remove, for what belongs to no
+//!   workspace, and whether it runs now ([`Sweep::decide`]).
+//! - `sweep_removal`: how a sweep that removes goes, item by item, under a hold
+//!   that was taken ([`RemovalPlan::confirm`], [`SweepRemoval`]).
 //! - `budget`: how long the work of a workspace may take and when it is told to
 //!   stop ([`WorkBudget::standing`], [`Standing::of_run`]).
 //! - `mode`: how far a cleaning goes and over which workspaces
@@ -116,6 +121,7 @@ mod place;
 mod plan;
 mod rule;
 mod sweep;
+mod sweep_removal;
 mod target;
 mod tool_run;
 
@@ -141,8 +147,14 @@ pub use rule::{
     PlainDir, Selection, SkipReason, TagState,
 };
 pub use sweep::{
-    Fact, Holder, InvalidSweep, ParsedSweep, Sweep, SweepAsk, SweepDir, SweepFacts, SweepResult,
-    SweepRun, SweepSkip, SweepSkipKind, SweepStep, VolumeSweep,
+    Entries, Fact, Holder, InvalidSweep, InvalidSweepEntry, ParsedSweep, RemovalSpec, Sweep,
+    SweepAction, SweepAsk, SweepDir, SweepEntry, SweepFacts, SweepLaunch, SweepResult, SweepRun,
+    SweepSkip, SweepSkipKind, SweepStep, VolumeSweep,
+};
+pub use sweep_removal::{
+    EntryRefusal, ItemOutcome, LEFT_SHOWN, LeftBehind, LeftTally, LeftWhy, ListRequest, ListedKind,
+    ListedName, NextItem, RemovalEnd, RemovalFailure, RemovalItem, RemovalPlan, RemovalStop,
+    SweepRemoval,
 };
 pub use target::{CleanTarget, Discovery, KnownSet, KnownWorkspace, ScanDir, WorkspaceUse};
 pub use tool_run::{ToolEnd, ToolResult, ToolRun};

@@ -43,6 +43,10 @@
 //!                                   key and a directory (so not a link, and none on the way), and whose path has
 //!                                   at least three parts (`/`, `/Users` and `/Users/me` do not); then
 //!                                   std::fs::remove_dir_all of all of it
+//!   list_contents(request)          spawn_blocking: the names directly in the directory a sweep empties, each
+//!                                   with what it is, by descriptor and without following a link (remove_at)
+//!   remove_item(item)               spawn_blocking: one entry of a sweep below its directory, by descriptor,
+//!                                   no link followed and no other device crossed (remove_at, which says how)
 //! ```
 //!
 //! # What the adapter decides
@@ -174,12 +178,14 @@ use std::path::{Component, Path, PathBuf};
 
 use thiserror::Error;
 
+use super::remove_at;
 use super::tree_names::{NEVER_ENTERED, WORK_TREE_MARK};
 use super::workspace_fs::matches;
 use crate::app::ports::{Cleaner, CleanerError};
 use crate::domain::cleanup::{
-    ArtifactCandidate, ArtifactDir, ArtifactRule, Boundaries, BoundaryAnswer, DirState, Form,
-    FoundPlace, MarkerState, Passage, PlaceDir, PlaceRecipe, Places, PlainDir, TagState,
+    ArtifactCandidate, ArtifactDir, ArtifactRule, Boundaries, BoundaryAnswer, DirState,
+    EntryRefusal, Form, FoundPlace, ItemOutcome, ListRequest, ListedName, MarkerState, Passage,
+    PlaceDir, PlaceRecipe, Places, PlainDir, RemovalFailure, RemovalItem, TagState,
 };
 use crate::domain::holding::WholeRemoval;
 use crate::domain::ids::{RecipeName, WorkspaceKey};
@@ -238,7 +244,7 @@ const WHOLE_REMOVAL_MIN_PARTS: usize = 3;
 
 /// Whether `path` has at least [`WHOLE_REMOVAL_MIN_PARTS`] parts (the root `/`
 /// is not a part).
-fn deep_enough(path: &Path) -> bool {
+pub(super) fn deep_enough(path: &Path) -> bool {
     path.components()
         .filter(|part| matches!(part, Component::Normal(_)))
         .count()
@@ -1077,6 +1083,19 @@ impl Cleaner for FsCleaner {
         tokio::task::spawn_blocking(move || remove_whole_blocking(&root))
             .await
             .map_err(|error| CleanerError::Remove(Box::new(Refusal::Task(error))))?
+    }
+
+    async fn list_contents(&self, request: &ListRequest) -> Result<Vec<ListedName>, EntryRefusal> {
+        let frees = request.frees().clone();
+        tokio::task::spawn_blocking(move || remove_at::list_contents_blocking(&frees))
+            .await
+            .unwrap_or(Err(EntryRefusal::Unreadable))
+    }
+
+    async fn remove_item(&self, item: RemovalItem) -> ItemOutcome {
+        tokio::task::spawn_blocking(move || remove_at::remove_item_blocking(&item))
+            .await
+            .unwrap_or(ItemOutcome::Failed(RemovalFailure::Other))
     }
 }
 

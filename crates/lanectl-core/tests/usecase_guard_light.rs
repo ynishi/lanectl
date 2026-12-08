@@ -365,9 +365,11 @@ async fn a_cargo_check_below_the_language_server_still_keeps_the_workspace_busy(
 fn sweep_named(blocked_by: Option<&[&str]>) -> PartialSweep {
     PartialSweep {
         name: SweepName::new("caches").unwrap(),
-        program: PathBuf::from(PROGRAM),
+        program: Some(PathBuf::from(PROGRAM)),
         args: vec!["--all".to_owned()],
         frees: PathBuf::from(FREES),
+        remove: None,
+        empty: None,
         blocked_by: blocked_by.map(|names| {
             names
                 .iter()

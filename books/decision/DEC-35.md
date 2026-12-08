@@ -1,0 +1,8 @@
+---
+id: "01a254cf-33c8-778f-a196-f375c4b826a8"
+key: "DEC-35"
+rejected: ["A marker such as {{RMRF}} in a program's arguments that lanectl expands", "Refusing a program that is a shell or rm by its name", "Only warning in the README against shell sweeps"]
+serves: ["REQ-37", "REQ-10", "REQ-36"]
+title: "A removing sweep is typed settings that lanectl carries out through a witness made from a stored hold"
+---
+A sweep is a program, or a removal: remove with paths relative to frees, or empty. The paths are parsed once when the settings are read (relative, plain names, no markers, not empty, not repeated, not nested). Sweep::decide asks where frees stands before the hold, and a place that is not plain skips the sweep. Only the branch of the all-hold that wrote the hold to the store makes a receipt, only confirming a plan against that receipt makes the removal, and only the removal hands out items, one at a time, each consumed by the port; budget, cancel and the time left on the hold are looked at before each item, and the removal itself decides when it stops and how it ended. The adapter walks from the opened frees by file descriptor without following links, compares the device at every level, leaves mount points inside and counts them, and refuses a frees that moved between the check and the open. This complements DEC-12: a tool still only removes, but a sweep that only removes is no tool; lanectl removes it. Rejected: a marker in the arguments is text that reaches a program, so no check applies to it; refusing programs by name is a guess that a script file goes around; a warning protects nothing.
