@@ -1,0 +1,67 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "aa0f25d5efa6fd3eecae37c1ead07fdd678a46bd",
+      "hash": "sha256:b1a5760eee6ba606f58c44ca602dadcf7c29bdc322381c8367ce434d2bd46087",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/event.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "3fd394d3a359876997405cae4581092771743bbd",
+      "hash": "sha256:9410ee5527f4313a666afc0c1d9330741c295eefd9d834c940c8359aac00e269",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/guard/sighting/tests.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "c4a31ac02c18fda11d61efd971f1dbf2fe9fea55",
+      "hash": "sha256:6dc2cf3c4762b58c1b3cc0c550ff522ebdb12f2eb9ffd36a0953e22d69d54843",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/history.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "a2b15e60fdde5418a2195258e3fe08c06a226f8d",
+      "hash": "sha256:7e73eaa6e757d4caba693b04da8cdf19a335a8f542f116bf5ff6d5f36d131658",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/names.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796841178876,
+  "expires": null,
+  "frame": [
+    {
+      "address": "30bb53d1178b569c0f99ed30aa0b792a78ebeb90",
+      "hash": "sha256:886d1106162c6b4d9c2f7f435d67a8502e6e0d583df56d036fc6088b66ce8393",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "25"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a22d34-51cf-713e-9ab4-fee5b14f6989"
+    }
+  ],
+  "id": "01a25c14-890c-73c0-a6d1-9d03238aa2e5",
+  "kind": "decision",
+  "reason": "the tests that were gone are taken out of the lists, and each says what the tests that are left show and what is no longer shown",
+  "revision": "d836519f4dbb2d41f76dbbd4b7076a3e93fdc90c",
+  "seen": "sha256:86176b944cc9f3b2b9276da06291d7680f1cef85c4c0fb4771b597c6f75c238b",
+  "seen_address": "fe93adc62669b4d4ed392e021a3fa9f45f4baa5b",
+  "subject": "01a22d34-51cf-713e-9ab4-fee6d4e4fbcd",
+  "v": 1,
+  "verb": "approve"
+}

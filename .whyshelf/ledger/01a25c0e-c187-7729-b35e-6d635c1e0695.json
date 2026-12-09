@@ -1,0 +1,75 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "44163c8e4aa31a69d7de76eca06a8e0ce355e17b",
+      "hash": "sha256:a7946e047f9189f17bd33b1fd6b69435c0bc1a7191f15158740bd640e4e9d0b5",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/health/order.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "943a57abe78debfd5e1549d2749dce3dcd5e6355",
+      "hash": "sha256:e4665a705fbb389ccf74aab6ba7e314a5469c2758a08e90dced1a21e2c5852fc",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/health/schedule.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "08c79a2051dba7c378093d6fcb2fcb154516dc85",
+      "hash": "sha256:d583c65df7330e8ba14e29a83f6ed6b516af2d9394795f14b449f47a44587aa3",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/job/spec.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "c1a514cc7a30a5e4caac8fc0b68064c878d512ac",
+      "hash": "sha256:82b282c023f697099f956b27c56beb09a8ca3bb902b9c31c270b8ab92194f50d",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/settings_health.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "0b9f5ff782ddb825e9f916bd7175198a32eec17e",
+      "hash": "sha256:d01f167e4d7867271778956716b166f2cc46e0729fc6b7f9142cf32b736e5397",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/settings_health_schedule.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796840799296,
+  "expires": null,
+  "frame": [
+    {
+      "address": "320f5fe317a505162fab85a47d07f6235a139b57",
+      "hash": "sha256:0336a4f17f9a7873bd8fa9ae05e6deeb1041cdf0a924f885ef20418c261e64db",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "29"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a2359f-7e36-74c8-b86c-507b37e186fd"
+    }
+  ],
+  "id": "01a25c0e-c187-7729-b35e-6d635c1e0695",
+  "kind": "decision",
+  "reason": "the e2e tests read every command's JSON instead of its text, and status as the domain's report; the behaviour they check is the same",
+  "revision": "d836519f4dbb2d41f76dbbd4b7076a3e93fdc90c",
+  "seen": "sha256:891038bb486951afc92f0703d4e762395c6eb411e9e11c33179fcd82d0354afe",
+  "seen_address": "73679bb21877452ac24ddfb3afba9e97fbffa890",
+  "subject": "01a2359f-7e36-74c8-b86c-507ca42968d5",
+  "v": 1,
+  "verb": "approve"
+}

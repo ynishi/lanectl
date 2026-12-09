@@ -1,0 +1,67 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "3fd394d3a359876997405cae4581092771743bbd",
+      "hash": "sha256:9410ee5527f4313a666afc0c1d9330741c295eefd9d834c940c8359aac00e269",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/guard/sighting/tests.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "4fa1b486118551f8483ec732dc9307abbba73b38",
+      "hash": "sha256:a9c0152b91839c5179d343e1e82fa69a2de9d9bfad64de81538d11c4f96f07f8",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/stopper_nix.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "b54475fa56d4324f5cbbddb15273fd0a78724402",
+      "hash": "sha256:993d31d9e064ebdbc4fa54a1239aeaf776fa735d314eac99162ccbb62a62d87d",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_guard_enforce.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "7c5246c1e2e1f51cee55cf4eeb145ef51057597a",
+      "hash": "sha256:160d930542a30df72dda1891cdffe9fa2d148839623f375e9cdcc665c8314599",
+      "link": "tests",
+      "name": "crates/lanectl-machine-tests/tests/e2e_guard_enforce.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796840799296,
+  "expires": null,
+  "frame": [
+    {
+      "address": "57a437dd5c96eb5a45e7654ac66198656772b343",
+      "hash": "sha256:dc3b34c90a0d62819bf402c20b58931c77d08e7f42a1a8380388a188008b3438",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "8"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a2203f-20ff-7225-8574-e30e5dd5ffaa"
+    }
+  ],
+  "id": "01a25c0e-be1d-76eb-ab9e-daa62c5bec50",
+  "kind": "decision",
+  "reason": "the e2e tests read every command's JSON instead of its text, and status as the domain's report; the behaviour they check is the same",
+  "revision": "d836519f4dbb2d41f76dbbd4b7076a3e93fdc90c",
+  "seen": "sha256:b46651bb07a13580c7901826cf374e935de4739d22c788dcbdb8e1f754b07232",
+  "seen_address": "cb0fed481b92106d3c61d36ab629657d65ad6acb",
+  "subject": "01a2203f-20ff-7225-8574-e3138f681ca3",
+  "v": 1,
+  "verb": "approve"
+}

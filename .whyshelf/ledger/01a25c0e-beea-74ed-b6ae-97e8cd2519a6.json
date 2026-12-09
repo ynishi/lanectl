@@ -1,0 +1,155 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "1bf3034b11a6ae74e13101bf600beaa04c4ff831",
+      "hash": "sha256:ea4ad66ca8bc68b816c1f24f71944cb6633364a591801e5b8f2a71ed2dfafc31",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/clean_tools_fs.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "5e3304243505a9e296abc5182e9e2abff8a040be",
+      "hash": "sha256:8b77ff4de4ef696af0facae131b6d2667b544949b3fb85a416e4d6ce525ce276",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/keep_relation_fs.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "a894a635c4c72ac7f40784e819009f8184ee0028",
+      "hash": "sha256:4ad406207f02cc86ce8d4548e7cc7431bb44e9da8a6e18797a1098811896a216",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/output_clock_fs.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "4ee750ac156b8c30d813f365e2302108f4985c8f",
+      "hash": "sha256:e220e39ca4a3b0983a8f099a7939bd8dbb8109a388efdd2e5b52f72f9a1fef1b",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/places_fs.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "1d5afb2cbd7a281c9eadcadf79c322ee8cc24d53",
+      "hash": "sha256:43498c72178166935ea3fcf17e22db0acca227eee190cd8d59d9012dc5c2c809",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/tool_boundary_fs.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "57d4544d2326d643eddfdcf199124c6698968197",
+      "hash": "sha256:f067dec38f2d8db587cf151e4552920f4d304916230f4ebe90e4d5ed454c0160",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_clean_roots.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "64457b1733239f042b294743e445527b40966461",
+      "hash": "sha256:9d2716b1e47e9b9dd73b107e851b196732c9bc038ab1e85119168bbcd33a0d40",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_clean_sweeps.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "bb23df3dec28772605f4b7c2cebe267f37b881b2",
+      "hash": "sha256:98fc2b56e9bca4c98be1ea93c0042d36f1e0cd64ce1406f5c45075e6de9597cf",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_clean_tools.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "b7b259367872b0cbedfeddb91579ac0c7a542c8c",
+      "hash": "sha256:9b199844a335a7b8e9e39d6fcb094e3bb838e4e94d9809d0624aa1b741644206",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_keep.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "62562d51a13469900e4b732aba70d7911594548f",
+      "hash": "sha256:c45a735b142279f7be9963b78c7f6743bbd2c76e845ad09331a914ab5a1b4649",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/workspace_find_fs.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "10b46a9f5a4dab773e83acc2c26460146d78ae7a",
+      "hash": "sha256:7144d1c9da06f952add6b885bcaadadc8701de3e34b8859571940c99e22e16c6",
+      "link": "tests",
+      "name": "crates/lanectl-machine-tests/tests/e2e_clean_sweeps.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "6afc97460b4dec3ed423ac5578c2aec3566b3f23",
+      "hash": "sha256:91b930cb9911f0697ce1b8e207ec51cbc63378f5b56c150fb520f989ba1faab4",
+      "link": "tests",
+      "name": "crates/lanectl-machine-tests/tests/e2e_clean_tools_guard.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "13b8a09a56ba29d8ba790ca4760ca2b668523700",
+      "hash": "sha256:9f8ae8469a28beb01e4211ac317866cbdb9c506819d553d671d5bfed59a3b524",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_clean_roots.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "8737f17d301964b337bcf7f83e2b5170ec616964",
+      "hash": "sha256:61f0a2d282d7af0cac41a4e300cc593292e498ab35243c2b13392c70f8fe8326",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_clean_tools.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "496a6b3a97711f2f04fc46ab65e896745dbda040",
+      "hash": "sha256:bc5abc08fd1c4cc4f1e17d5cb2960f90254235313aa66aa94fa215c8417dc70f",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_keep.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796840799296,
+  "expires": null,
+  "frame": [
+    {
+      "address": "cf212786c90fd841459b6b42836c1cca6e188bf4",
+      "hash": "sha256:0f554726fb5d93aedb2b45d6b906cf1c745814a19cbed0d3c20a5cd4a085ca98",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "12"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a2233e-25bc-726d-b623-291af8341d2a"
+    }
+  ],
+  "id": "01a25c0e-beea-74ed-b6ae-97e8cd2519a6",
+  "kind": "decision",
+  "reason": "the e2e tests read every command's JSON instead of its text, and status as the domain's report; the behaviour they check is the same",
+  "revision": "d836519f4dbb2d41f76dbbd4b7076a3e93fdc90c",
+  "seen": "sha256:6529680c696290cffb5895e00ce786084e4216dc8dc9b09698e5e4cad02d58e4",
+  "seen_address": "ba21af69b2abb21def96e58c118d443dd9284ce1",
+  "subject": "01a2233e-25bc-726d-b623-291b8e60ec3e",
+  "v": 1,
+  "verb": "approve"
+}

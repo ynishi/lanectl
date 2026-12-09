@@ -1,0 +1,67 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "3c58fc7aedfa53ab85beadb774f0f8eea39b0a88",
+      "hash": "sha256:33c4e7cd837860af32ed41499cdc1eba2b6bd8378841fb2066b35075a3e9e213",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/service_spec.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "17015bcb74bacced76115d95bf572b3953ee8847",
+      "hash": "sha256:cfdb924d412d760d8413b8395bc0861b3a41ccec069d0d15ab1d48bf4425209e",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_daemon_view.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "6f3d4037ab3d3b28d84783ea371c41113647aa0f",
+      "hash": "sha256:d1b3bdec34a903c7b31cc7e8e7d6f7a95c65710579cdadcc8ac3467365fdc646",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_service.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "a55d8a9c0adba88eb61b0862fa6c2af9689e20a4",
+      "hash": "sha256:c88b236501c27962d04095b165f2e20262b92736ae26939b5058f380daf94b18",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_daemon_view.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796840799296,
+  "expires": null,
+  "frame": [
+    {
+      "address": "6d4b419c02d3bcd3a5f2f6f765915f19325f6bb3",
+      "hash": "sha256:e9d27313713d265e20621c58053bd88743c3b799c9d0d2f64a96fbcdb9a4a628",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "21"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a22a13-a8d0-766e-b133-3c810fa34a15"
+    }
+  ],
+  "id": "01a25c0e-c09d-70c2-b259-4a8758e256ca",
+  "kind": "decision",
+  "reason": "the e2e tests read every command's JSON instead of its text, and status as the domain's report; the behaviour they check is the same",
+  "revision": "d836519f4dbb2d41f76dbbd4b7076a3e93fdc90c",
+  "seen": "sha256:d190c0c6bb5e0fa14328ef6a618cbf63a3bacbf0c9cd77e31b9e0230bad95b7a",
+  "seen_address": "9959b3aa1aef41ec21a464d02a4e29c9319d46a3",
+  "subject": "01a22a13-a8d0-766e-b133-3c8227e42e84",
+  "v": 1,
+  "verb": "approve"
+}

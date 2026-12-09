@@ -1,0 +1,91 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "ba5803c221972ddb4243286e0721c5b94165fbde",
+      "hash": "sha256:71097892ed520d2d93ebf914941c6479b7b4b5b84ab4c4a95239d2ba9b8315d4",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/guard/busy.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "b527e063774a3484256f1d98c776a83a4bea85f9",
+      "hash": "sha256:34ccf32c1b9304e71e420e07679583c16a68ae37428920e0141dbe5079437787",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/guard/judge.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "ba84bb7a25979f8e493f67e3b0f359844a014a4c",
+      "hash": "sha256:b78160377fc39024e7607105a2e5f0e504df9e618c07cd3fbaf6a116158399f2",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/guard/place.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "59b6c1e3305d4a180844b6ebffaac04a3f19c537",
+      "hash": "sha256:f48bb342512fa5a813ee2ac82a021105e65afae11e9b6ceb9fb624bb2ce28dce",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/worktree/protect.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "b84cb62dbebff801c609460274b2cc1160c97b42",
+      "hash": "sha256:a6961f45f06eb42e2e0b315ee1776a15c5e99660c718e67995674195fcaf31ca",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/infra/process_sysinfo.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "aa1fc55b0435984d051b40e725ce433ec8a2abd4",
+      "hash": "sha256:5cf2f4adedaff2008353c144fa35a6db5397f4909778fdb3912fb02fc06f0399",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/process_listing.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "4683def38d1722e5f1c7615be417bd1ed895ced6",
+      "hash": "sha256:0f456ecfc3f583c97a3e28aa53a189d6685017c1f6a36dec67645b1c2773401e",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_clean.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796840799296,
+  "expires": null,
+  "frame": [
+    {
+      "address": "8dfed129e516b417e89e14b5cf614912e776a16c",
+      "hash": "sha256:4b4c1a6ff36870e51e2ff3cc3230d72be008a2867644bea7a975371bea3387b9",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "23"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a22b6e-f8c4-70ed-8e00-43625816395b"
+    }
+  ],
+  "id": "01a25c0e-c106-765b-8454-7ae6d5393769",
+  "kind": "decision",
+  "reason": "the e2e tests read every command's JSON instead of its text, and status as the domain's report; the behaviour they check is the same",
+  "revision": "d836519f4dbb2d41f76dbbd4b7076a3e93fdc90c",
+  "seen": "sha256:133adee6aec82fd528cd60d620418bcd040c20cc0e7f8fa109af18208869a2d6",
+  "seen_address": "360c3e32b901943493503257e6dfaed5ae3d93f9",
+  "subject": "01a22b6e-f8c4-70ed-8e00-43630f333e34",
+  "v": 1,
+  "verb": "approve"
+}

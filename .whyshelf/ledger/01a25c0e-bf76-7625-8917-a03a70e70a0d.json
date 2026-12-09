@@ -1,0 +1,59 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "ee4d1bde0132020d565aa3ef81180fc20ca7a630",
+      "hash": "sha256:9d760e029ae17fb0d9448483d1451edf731d101435be5236e6bc1809f6807604",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/settings_health_terms.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "05c0207a186cb75f21e6d030c927b2b2d1e7223f",
+      "hash": "sha256:6104f541ce0ad5b028bc7076862bb8b93bea052d1a692355a21f2d2a9b4e774f",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_health_terms.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "e24db05360eee933d7faf3e61fdc6e736c3c92eb",
+      "hash": "sha256:ef10c39fcf78339711771eccb5069a7b512e35caa2cfbc397d6ba8d019193337",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_health_terms.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796840799296,
+  "expires": null,
+  "frame": [
+    {
+      "address": "e2f50a1c2695f9b53da6177257521362b9e09a5a",
+      "hash": "sha256:4cfc98e3289f6801e35fc59fc5429d7f507c4f868e8af91e9c72887b7ab874bb",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "15"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a22528-702a-7420-8311-33701eecdd3a"
+    }
+  ],
+  "id": "01a25c0e-bf76-7625-8917-a03a70e70a0d",
+  "kind": "decision",
+  "reason": "the e2e tests read every command's JSON instead of its text, and status as the domain's report; the behaviour they check is the same",
+  "revision": "d836519f4dbb2d41f76dbbd4b7076a3e93fdc90c",
+  "seen": "sha256:a7a203d854a3577250c1823fa3b3d799336749477f3c0dc0dd98d2333a72d31a",
+  "seen_address": "d72879acf711f616b87d3106213088c1c4bf1ecf",
+  "subject": "01a22528-702a-7420-8311-33718833d987",
+  "v": 1,
+  "verb": "approve"
+}

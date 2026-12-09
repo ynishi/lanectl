@@ -1,0 +1,59 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "dd74ae09cbea23f34b894750a5ff1cf5b4f7166a",
+      "hash": "sha256:3e34fac6815b4addd36e89e4308f79ab8524bc6781f285a78edff7630a24ab26",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/settings_guard_scope.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "484cba1c05a5b44c7f4aa81b476a607ca331f78d",
+      "hash": "sha256:b67d6bc4b4bf4fd2edb7419edf44602c26cebe0a3c730eb099bb73a034a6bdb2",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_guard_tree.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "18de8362adbb1a05a227ef855ffd95b818593f95",
+      "hash": "sha256:df53e1d9e6a930deea99e2aa9714ae1a1de5d047a1981412b2a39d66e0404677",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_guard_tree.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796840799296,
+  "expires": null,
+  "frame": [
+    {
+      "address": "5891f51d0e21c3e85fa006057d4c217130a33e76",
+      "hash": "sha256:bd511969f8cbd85bfed05d693f827440c900eba6e54c3aec6c8fa957c2668d45",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "16"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a225bb-7210-7179-9e5e-43ca17773ef2"
+    }
+  ],
+  "id": "01a25c0e-bfa6-7406-bae2-10a3912ee0f1",
+  "kind": "decision",
+  "reason": "the e2e tests read every command's JSON instead of its text, and status as the domain's report; the behaviour they check is the same",
+  "revision": "d836519f4dbb2d41f76dbbd4b7076a3e93fdc90c",
+  "seen": "sha256:b1408a1735781f425febd2bb454186db9bf3d62cef8878d848d39e406a77cce3",
+  "seen_address": "35ce89b5281309f533f26c184a8ac657bd9711dd",
+  "subject": "01a225bb-7210-7179-9e5e-43cb57200013",
+  "v": 1,
+  "verb": "approve"
+}

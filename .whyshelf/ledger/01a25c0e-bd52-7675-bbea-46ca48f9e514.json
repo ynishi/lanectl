@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "7a2aec7d3387663b9ffdfff3976788f7a01367c2",
+      "hash": "sha256:1ed0b872914fd09e6d4153c7aee7862f12c9ba9885f63762147c01ed35854696",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_run.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "29f60333140124082781c37dbedf79afb4dc0e34",
+      "hash": "sha256:4a6c5cda64d6c752a54a150807a03cb333452dd5296d491c4a6381da70847e62",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796840799296,
+  "expires": null,
+  "frame": [
+    {
+      "address": "c94e6773173acfab66dee9cbafe5cf068cafc2c8",
+      "hash": "sha256:9e26247db96e22666dd6bc8e60901ebd5f0890ebbfa8cc949a643b2047ae7de2",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "2"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a21b0c-1d4d-7538-8e45-0f0be6abcf17"
+    }
+  ],
+  "id": "01a25c0e-bd52-7675-bbea-46ca48f9e514",
+  "kind": "decision",
+  "reason": "the e2e tests read every command's JSON instead of its text, and status as the domain's report; the behaviour they check is the same",
+  "revision": "d836519f4dbb2d41f76dbbd4b7076a3e93fdc90c",
+  "seen": "sha256:7cff2ba9aae097ef24b00b7c386a3f2517bf4f91a41288c24bc9a5a5606b89b6",
+  "seen_address": "2aa7e99603e7ce987ea91ebf8c82476f137e2869",
+  "subject": "01a21b0c-d8f4-726f-a2fd-6f943324fe3e",
+  "v": 1,
+  "verb": "approve"
+}

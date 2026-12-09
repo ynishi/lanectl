@@ -1,0 +1,59 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "e87662c35f6462a36082c28b408d5e03e4783955",
+      "hash": "sha256:e51aca8f27e7176c5f4f92216e891188a7011c5d66eea8b20a5b222b50832875",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/settings_health_measures.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "03c29567aa72e427145f2c9f7bb9604441b3f430",
+      "hash": "sha256:ed379b1dd7d3804516b5135d43b3e7cdbc5ba425fe69766c19e8262d7643a3d4",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_health_measures.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "3efeafa14e9e3a108f7b2d4505c503e6d433b8c4",
+      "hash": "sha256:5c00395f487fbc0e60227d9ab3df01d906c56346da1b82bc525254154b83e566",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_health_measures.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796840799296,
+  "expires": null,
+  "frame": [
+    {
+      "address": "2f2efa4eee0278aed8304aeb9ff60dbde61e6d28",
+      "hash": "sha256:4b35ce38282c584176e13ceb566ff4d3903417b4b54ff2dfe0e7dac22bd538c3",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "19"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a22789-8c2c-710c-9dd0-0ffc12f49a70"
+    }
+  ],
+  "id": "01a25c0e-c03e-72de-b43a-ce2ebf110e7f",
+  "kind": "decision",
+  "reason": "the e2e tests read every command's JSON instead of its text, and status as the domain's report; the behaviour they check is the same",
+  "revision": "d836519f4dbb2d41f76dbbd4b7076a3e93fdc90c",
+  "seen": "sha256:572663be79ae79765fdf19b6037b6b483211d7219f67aa8a72c4e8b2d7cbd073",
+  "seen_address": "5756e24476059a9d069fb2afff6938b722fb689f",
+  "subject": "01a22789-8c2c-710c-9dd0-0ffd282c9d59",
+  "v": 1,
+  "verb": "approve"
+}
