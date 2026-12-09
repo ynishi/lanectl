@@ -81,7 +81,7 @@ use std::path::PathBuf;
 #[cfg(test)]
 use lanectl::app::StatusReport;
 use lanectl::app::ports::ServiceState;
-use lanectl::app::{AcquireReport, DaemonEnd, RunReport, Unreadable, WaitEnd, signal_number};
+use lanectl::app::{AcquireReport, DaemonEnd, RunReport, WaitEnd, signal_number};
 use lanectl::app::{
     CleanReport, ConfigLine, HistoryReport, InboxReport, InstallReport, LogReport, UninstallReport,
     UnkeepReport, WatchReport, WorktreeReport,
@@ -89,7 +89,7 @@ use lanectl::app::{
 use lanectl::domain::cleanup::Declaration;
 use lanectl::domain::job::{ChildExit, Signal, SpawnFailure};
 use lanectl::domain::queue::{HeartbeatDecision, ReleaseDecision};
-use lanectl::domain::watch::{Seq, Withheld};
+use lanectl::domain::watch::Seq;
 use lanectl::domain::watched::Watched;
 
 use super::dto::StatusDto;
@@ -219,15 +219,10 @@ impl CliOutcome {
 /// What `config show --daemon` has to show.
 #[derive(Debug)]
 pub enum DaemonConfig {
-    /// The settings the daemon started with, as `config show` shows them.
+    /// The settings the daemon runs with, as `config show` shows them.
     Lines(Vec<ConfigLine>),
-    /// There is no record that is the running daemon's (no daemon of this
-    /// version recorded one, or the record is an earlier daemon's).
+    /// No daemon answered, so there is no running daemon's settings to show.
     NoRecord,
-    /// The daemon did not record what its settings were built from.
-    Withheld(Withheld),
-    /// What the daemon recorded could not be turned into settings.
-    Unreadable(Unreadable),
 }
 
 /// The exit code of a command's result.

@@ -1,0 +1,33 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796821691899,
+  "expires": null,
+  "frame": [
+    {
+      "address": "ef77de94f5cfe516bb1422509ea94d0d21af9e8f",
+      "hash": "sha256:1da20309929aabaf48fc93eb698064dc2503c046a019d6ab576a29eaafb739b6",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "12"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2248d-6e64-7568-8ae0-f810828e944f"
+    }
+  ],
+  "id": "01a25aeb-2ed9-7045-ac80-b2dd07e5b50e",
+  "kind": "decision",
+  "reason": "it still holds after the store moved from SQLite to state.json and JSON Lines (stage 4), with its tests ported",
+  "revision": "0a68c1236e726f343d63a0747ed012bfef3b61e3",
+  "seen": "sha256:b0dea78487bdb31093d00fd8bccd82c88b00b84919f8a11ee1c8c6a33a279ec4",
+  "seen_address": "d72f3287842bbefc1ac3552b7d0f7b264ba8645d",
+  "subject": "01a2248d-6e64-7568-8ae0-f81149ae4963",
+  "v": 1,
+  "verb": "approve"
+}

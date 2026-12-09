@@ -22,8 +22,8 @@ mod common;
 use common::EARLIER;
 use common::listing::mine;
 use common::{
-    Failure, Harness, Recorder, acquire_request, event_kinds, leave_waiting, owner, run_request,
-    secs, the_job,
+    Harness, Recorder, acquire_request, event_kinds, leave_waiting, owner, run_request, secs,
+    the_job,
 };
 use lanectl_core::app::ports::Clock;
 use lanectl_core::app::ports::WaitNote;
@@ -191,32 +191,6 @@ async fn a_call_that_does_not_wait_says_nothing_and_leaves_no_waiting_event() {
     assert_eq!(
         event_kinds(&h.store),
         ["queued", "granted", "queued", "cancelled"]
-    );
-}
-
-#[tokio::test]
-async fn a_store_that_is_busy_at_a_poll_says_nothing_and_does_not_move_the_interval() {
-    let h = harness();
-    h.occupy("holder", 3600).await;
-    // The writes: the holder's slot (1), the entry into the line (2), then one
-    // for each poll, two seconds apart. The poll at 60 seconds is the 32nd.
-    h.store.fail_write(32, Failure::Busy);
-    let notices = Recorder::default();
-
-    let report = h.app.run_with(run_for(100), &notices).await.unwrap();
-
-    assert!(matches!(report, RunReport::Cancelled { .. }), "{report:?}");
-    // The busy poll told nothing, so the next one, two seconds later, tells
-    // that the wait has lasted 62 seconds.
-    assert_eq!(
-        voices(&notices),
-        vec![
-            Voice::Began(held_by(&["holder"], 0)),
-            Voice::Still {
-                position: held_by(&["holder"], 0),
-                waited: secs(62)
-            },
-        ]
     );
 }
 

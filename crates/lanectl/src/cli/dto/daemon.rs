@@ -1,19 +1,20 @@
 //! The JSON of `daemon`, and of the daemon's part of `status`.
 //!
-//! A running daemon's object has `program` (its version and path, and whether
-//! the file is `same`, `replaced`, `gone` or `unknown`; left out when the
-//! daemon left no record) and `settings`: which settings the guard and health
-//! parts of `status` are built with (`from`: `daemon` or `this_call`, with why).
+//! The daemon that answers `status` is running: its object has `state`
+//! `running`, its beat, `program` (its version and path, and whether the file
+//! is `same`, `replaced`, `gone` or `unknown`; left out when the daemon left no
+//! record) and `settings`: which settings the guard and health parts of
+//! `status` are built with, always `{"from": "daemon"}` (the daemon answers
+//! with its own).
 //!
 //! The daemon's part of `status` is read back as well as written: the text of
 //! `status` is drawn from it, so every word that text has is in it.
 
-use lanectl::app::{DaemonEnd, DaemonStatus, Record, SettingsFrom, Why};
-use lanectl::domain::watch::{DaemonBeat, ProgramMatch, Withheld};
+use lanectl::app::{DaemonEnd, DaemonStatus, Record};
+use lanectl::domain::watch::{DaemonBeat, ProgramMatch};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::cli::error::causes;
 use crate::cli::exit::DaemonOutcome;
 
 /// The JSON of `daemon`.
@@ -90,85 +91,21 @@ pub(in crate::cli) struct ProgramDto {
     pub(in crate::cli) matched: MatchDto,
 }
 
-/// Why a daemon did not record its settings, as JSON names it: the one place
-/// the names are written.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub(in crate::cli) enum WithheldDto {
-    NotOwner,
-    CouldNotTighten,
-}
-
-impl From<Withheld> for WithheldDto {
-    fn from(reason: Withheld) -> Self {
-        match reason {
-            Withheld::NotOwner => Self::NotOwner,
-            Withheld::CouldNotTighten => Self::CouldNotTighten,
-        }
-    }
-}
-
-/// Why settings are not the daemon's, as JSON names it (`why`, with what each
-/// kind carries): the one place the names are written, for `status` and for
-/// `config show --daemon`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "why", rename_all = "snake_case")]
-pub(in crate::cli) enum WhyDto {
-    /// The daemon is not running, or not known to be.
-    NotRunning,
-    /// The daemon left no record that is its own.
-    NoRecord,
-    /// The daemon did not record its input.
-    Withheld { reason: WithheldDto },
-    /// The record could not be built into settings: the error and its causes,
-    /// from the outermost.
-    Unreadable { error: Vec<String> },
-}
-
-impl From<&Why> for WhyDto {
-    fn from(why: &Why) -> Self {
-        match why {
-            Why::NotRunning => Self::NotRunning,
-            Why::NoRecord => Self::NoRecord,
-            Why::Withheld(reason) => Self::Withheld {
-                reason: (*reason).into(),
-            },
-            Why::Unreadable(error) => Self::Unreadable {
-                error: causes(error.as_ref()),
-            },
-        }
-    }
-}
-
-/// Which settings the daemon's part of `status` is built with, and why.
+/// Which settings the daemon's part of `status` is built with: the daemon's
+/// own, which is the one kind there is (`{"from": "daemon"}`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "from", rename_all = "snake_case")]
 pub(in crate::cli) enum SettingsDto {
     /// The daemon's own.
     Daemon,
-    /// This call's, for this reason.
-    ThisCall {
-        #[serde(flatten)]
-        why: WhyDto,
-    },
 }
 
-impl From<&SettingsFrom> for SettingsDto {
-    fn from(from: &SettingsFrom) -> Self {
-        match from {
-            SettingsFrom::Daemon => Self::Daemon,
-            SettingsFrom::ThisCall(why) => Self::ThisCall { why: why.into() },
-        }
-    }
-}
-
-/// Whether the daemon runs, as `status` shows it in JSON. A running daemon
-/// also says which program it runs and which settings its part of the report is
-/// built with.
+/// The daemon that answers, as `status` shows it in JSON: it runs, and says
+/// which program it runs and which settings its part of the report is built
+/// with.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub(in crate::cli) enum DaemonStateDto {
-    NeverRan,
     Running {
         #[serde(flatten)]
         beat: BeatDto,
@@ -176,36 +113,22 @@ pub(in crate::cli) enum DaemonStateDto {
         program: Option<ProgramDto>,
         settings: SettingsDto,
     },
-    NotRunning {
-        #[serde(flatten)]
-        beat: BeatDto,
-    },
-    Unknown {
-        #[serde(flatten)]
-        beat: BeatDto,
-    },
 }
 
 impl DaemonStateDto {
-    /// The daemon's state, with the settings its part of the report was built
-    /// with (`from`).
-    pub(super) fn of(status: &DaemonStatus, from: &SettingsFrom) -> Self {
-        match status {
-            DaemonStatus::NeverRan => Self::NeverRan,
-            DaemonStatus::Running { beat, record } => Self::Running {
-                beat: beat.into(),
-                program: match record {
-                    Record::None => None,
-                    Record::Found { run, program, .. } => Some(ProgramDto {
-                        version: run.version.clone(),
-                        path: run.program.shown.clone(),
-                        matched: program.matched.into(),
-                    }),
-                },
-                settings: from.into(),
+    /// The daemon that answered.
+    pub(super) fn of(status: &DaemonStatus) -> Self {
+        Self::Running {
+            beat: (&status.beat).into(),
+            program: match &status.record {
+                Record::None => None,
+                Record::Found { run, program } => Some(ProgramDto {
+                    version: run.version.clone(),
+                    path: run.program.shown.clone(),
+                    matched: program.matched.into(),
+                }),
             },
-            DaemonStatus::NotRunning { beat } => Self::NotRunning { beat: beat.into() },
-            DaemonStatus::Unknown { beat } => Self::Unknown { beat: beat.into() },
+            settings: SettingsDto::Daemon,
         }
     }
 }

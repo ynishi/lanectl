@@ -20,11 +20,11 @@
 //!   read_layers(env, locations) = read_input, then layers_from_input
 //! ```
 //!
-//! What the layers are made from is a value, [`RunInput`], so a daemon can record
-//! it when it starts and a reader can build the same layers again from the record
-//! with the same function, [`layers_from_input`]: the text of the file, byte for
-//! byte, and the variables that start with `LANECTL_`, which are the ones that
-//! can matter (see [`Environment::settings_part`]).
+//! What the layers are made from is a value, [`RunInput`], so the reading and
+//! the parsing are apart and the parsing, [`layers_from_input`], is a pure
+//! function: the text of the file, byte for byte, and the variables that start
+//! with `LANECTL_`, which are the ones that can matter (see
+//! [`Environment::settings_part`]).
 //!
 //! Only the shape is read here: a value that parses but is out of range (a
 //! zero length, a capacity of 0, a lane kind that is not local) is passed on,
@@ -50,7 +50,6 @@
 //! waiter_stale_after = 30  # how long a wait may go unseen before it is dropped from the line
 //! wait_timeout = 3600      # how long `run`, `acquire --wait` and `wait` wait by default
 //! signal_grace = 10        # how long a child or command has to end after SIGTERM before it is killed
-//! store_busy_timeout = 5   # how long a command waits for another process's write to the store before it fails as busy
 //! daemon_tick = 60
 //! guard_tick = 5           # how often the daemon looks for builds outside a lease
 //! probe_timeout = 10       # how long the health check waits for one read of a resource
@@ -537,8 +536,7 @@
 //!   an environment are equal to the layers built from the same text and the
 //!   same variables given as a [`RunInput`].
 //! - A variable counts for the layers only if its name starts with `LANECTL_`:
-//!   [`Environment::settings_part`] keeps exactly those, so what is recorded and
-//!   what is built from the record are the same variables.
+//!   [`Environment::settings_part`] keeps exactly those.
 //! - A settings file at the place found by default may be missing; that is an
 //!   empty layer. A file named by `LANECTL_CONFIG` must exist.
 //!
@@ -666,8 +664,7 @@ pub async fn read_input(
 
 /// The layers `input` holds: the file parsed, and the variables read. It reads
 /// nothing and warns of nothing, so the same input gives the same layers
-/// whenever and wherever it is read, which is what lets the settings of a
-/// daemon be built again from what it recorded.
+/// whenever and wherever it is read.
 ///
 /// # Errors
 ///

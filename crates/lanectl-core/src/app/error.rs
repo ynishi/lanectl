@@ -21,15 +21,17 @@
 //!   or could not be read; nothing was written, because a process the caller
 //!   named and lanectl cannot check is refused.
 //! - [`ReleaseError`], [`HeartbeatError`] and [`StatusError`] carry the store's
-//!   failure. A program that cannot be named does not fail `status`: the report
-//!   says that it is not known whether the asker is the daemon's file.
+//!   failure. A store that holds no beat of the daemon fails `status` with
+//!   [`StoreError::Corrupt`]. A program that cannot be named does not fail
+//!   `status`: the report says that it is not known whether the file is the
+//!   one the daemon started as.
 //! - [`HistoryError`], [`LogError`], [`InboxError`] and [`WatchError`] carry the
 //!   store's failure as well. [`HistoryError`] also says that the workspace asked for could not
 //!   be read or is no valid key. A [`WatchError::Store`] is also what a lease
 //!   whose job is not in the store is: [`StoreError::Corrupt`].
 //! - [`DaemonError::OwnProcessUnreadable`] means the daemon could not read the
-//!   process it runs as, and a daemon that cannot name itself cannot be told
-//!   from a dead one; nothing was written. [`DaemonError::Store`] comes from
+//!   process it runs as, and a daemon that cannot name itself cannot write its
+//!   beat; nothing was written. [`DaemonError::Store`] comes from
 //!   the write that records the start or the stop. A round that fails while
 //!   the daemon runs is a warning, not an error: the daemon goes on and tries
 //!   again at the next tick.

@@ -306,8 +306,8 @@ impl From<GuardMode> for GuardModeDto {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub(in crate::cli) struct GuardDto {
     pub(in crate::cli) mode: GuardModeDto,
-    /// False when the daemon is not running (or not known to be), so the
-    /// strays are from its last round.
+    /// Always true: the daemon that answers `status` runs, so the strays are
+    /// what it found at its latest round. Kept so the JSON stays as it was.
     pub(in crate::cli) current: bool,
     pub(in crate::cli) strays: Vec<SightingDto>,
     pub(in crate::cli) recently_cleared: Vec<SightingDto>,
@@ -318,7 +318,7 @@ impl From<&GuardStatus> for GuardDto {
     fn from(guard: &GuardStatus) -> Self {
         Self {
             mode: guard.mode.into(),
-            current: guard.current,
+            current: true,
             strays: guard.strays.iter().map(SightingDto::from).collect(),
             recently_cleared: guard
                 .recently_cleared

@@ -364,23 +364,15 @@
 //! the latest, when there are any; the keeps in force are listed under `keeps`,
 //! when there are any, each with its directory and who asked and until when
 //! (`until unused for 3600s (lapses at .. at the earliest)` for an idle keep), or
-//! `from the settings (cleanup.keep)`), and ends with one line saying whether the daemon runs
-//! (`daemon: running (pid 123), last round ..`, `daemon: not running (..)`,
-//! `daemon: unknown (..)` when its process could not be read, or
-//! `daemon: never started`). Under the line of a running daemon come up to
-//! two lines about what it started with, because a daemon reads its settings
+//! `from the settings (cleanup.keep)`), and ends with one line about the daemon
+//! that answers (`daemon: running (pid 123), last round ..`). Under it come up
+//! to two lines about what it started with, because a daemon reads its settings
 //! once, when it starts, and runs the program it was started as: `  program:
 //! 0.1.0, /path/lanectl, unchanged since the daemon started` (or `replaced
 //! since the daemon started; it still runs the old one`, `gone since ..`, or
 //! `whether it changed since the daemon started is not known`), and `
-//! settings: the daemon's`. The guard's and the health check's blocks are
-//! built with the settings the daemon recorded when it started (the text of
-//! its settings file and its `LANECTL_*` variables), and then `settings` says
-//! so; when they cannot be built from its record, they are built with the
-//! settings the daemon read, and the line says why: `settings: this call's;
-//! the running daemon left no record of its own` (a daemon of an older
-//! lanectl), `..; the daemon did not record its settings: ..` (see Security),
-//! or `..; the daemon's record could not be read: ..`. The daemon answers
+//! settings: the daemon's`: the guard's and the health check's blocks are
+//! built with the settings the daemon runs with. The daemon answers
 //! `status`, so an edit to the settings file shows only after the daemon has
 //! started again; `config show --daemon` beside `config show` shows the
 //! difference. After
@@ -396,17 +388,13 @@
 //! each lease, in how many rounds builds ran below it, in how many two or more
 //! ran at once, and the most at once). With the guard off in the settings it is
 //! built with it says `guard: off` and lists no build outside a lease, since what is
-//! stored then is left over from before. When the daemon is not running, the
-//! builds listed are from its last round, and the line says so (`guard: shadow,
-//! 1 build outside a lease as of the daemon's last round (the daemon is not
-//! running)`). The last block is the health check's: `health: nothing watched`
+//! stored then is left over from before. The last block is the health check's: `health: nothing watched`
 //! when the settings have no rule and no schedule, otherwise `health:` and one line for each
 //! watched resource (`  disk /: ok`, `  disk /: short since .. (alerting)`,
 //! `  memory: short since .. (not yet reported)`, `  swap: cannot be read since
 //! ..`, or `not read yet` until a read of it has worked, which stays so while
-//! its reads fail: `  disk /: not read yet (cannot be read since ..)`); with
-//! the daemon not running, the header says the lines are as of its last round
-//! (unless the daemon has read nothing yet). After them comes a line for each
+//! its reads fail: `  disk /: not read yet (cannot be read since ..)`). After
+//! them comes a line for each
 //! reaction of an alert that waits, as the settings it is built with still write it (`  disk:
 //! command free-disk waits: a lease is active (since ..)`, `  disk: clean waits:
 //! its minimum interval is not over (since ..)`), and a line for each schedule
@@ -414,18 +402,15 @@
 //! waits: a lease is active (since ..)` when it is due and has not been
 //! started, or `not seen by a daemon yet`). It writes nothing.
 //!
-//! `status` first asks the running daemon (`GET /status` at the address in
+//! `status` asks the running daemon (`GET /status` at the address in
 //! `daemon.addr` in the state directory) and shows its answer, the same text
-//! and JSON. A daemon builds that answer with its own settings and compares them
-//! with its own reading, so the line then says `settings: the daemon's, the same
-//! as this call reads`, and the lanes, the waiting jobs and the keeps are the
-//! daemon's; `config show --daemon` shows what the daemon runs with, to compare
-//! with `config show`. With no daemon to reach (no `daemon.addr`, or nothing
-//! takes a connection at it, as after a daemon was killed) `status` reads the
-//! store itself, as described above; that path stays until every command asks
-//! the daemon. A daemon that was reached and answered with an error (its store
-//! was busy, or failed) is an error of `status` (exit 125, the daemon's message
-//! on stderr), and the store is not read in its place.
+//! and JSON. A daemon builds that answer with its own settings, so the lanes,
+//! the waiting jobs and the keeps are the daemon's; `config show --daemon`
+//! shows what the daemon runs with, to compare with `config show`. With no
+//! daemon to reach (no `daemon.addr`, or nothing takes a connection at it, as
+//! after a daemon was killed) `status` says how to start one and exits 125. A
+//! daemon that was reached and answered with an error (its store failed) is
+//! an error of `status` (exit 125, the daemon's message on stderr).
 //!
 //! **`daemon`** runs in the foreground until it gets SIGINT, SIGTERM or SIGHUP,
 //! and then exits 0. It does not put itself in the background: it is meant to be
@@ -435,29 +420,26 @@
 //! a service manager that restarts a failed process does not start it again in
 //! a loop. Once at start and then at every `timing.daemon_tick` it frees the
 //! slots of holders that are gone, with the same reclaim a command runs, so a dead holder's slot is free
-//! without waiting for a command. It records when it started, when it stopped
-//! and when it last finished a round; `status` reads that record and the
-//! process table to say whether it runs. When it starts it also records, in the
-//! same write (and starts all the same, with a warning in its log and a mark that
-//! says the file could not be looked at, when it cannot name its own file),
-//! which program it runs (the path, the version and what the file
-//! looked like: its size and the time it was changed) and what its settings were
-//! built from (the text of the settings file, and the `LANECTL_*` variables it
-//! had); `status` and `config show --daemon` use that record only while the beat
-//! says it is the running daemon's. Before it records, the daemon makes the state
-//! directory and the store readable by their owner only, if they are not (see
-//! Security).
+//! without waiting for a command. It records the events of its start and its
+//! stop, and keeps in its memory when it started, when it last finished a round
+//! and which program it runs (the path, the version and what the file looked
+//! like: its size and the time it was changed); it starts all the same, with a
+//! warning in its log and a mark that says the file could not be looked at,
+//! when it cannot name its own file. `status` shows these. Before it records,
+//! the daemon makes the state directory and the files in it readable by their
+//! owner only, if they are not (see Security).
 //!
 //! Beside its loops the daemon runs an HTTP server on `daemon.listen` (by
 //! default `127.0.0.1:0`, a port the system picks; only `127.0.0.1` and `[::1]`
 //! are accepted). After taking the lock it binds that address and writes the
-//! address it got into `daemon.addr` in the state directory, before its first
-//! round; when it cannot (the port is taken), it does not start and exits 125.
-//! On its signal it ends its loops first, then stops the server and removes
-//! `daemon.addr`. The server answers `GET /status` with the JSON of `status
-//! --json` (an error with `{"kind": "store_busy" | "store", "error": [..]}` and
-//! 503 or 500) and `GET /schema` with each endpoint, its method, its path and the
-//! JSON Schema of its answers.
+//! address it got into `daemon.addr` in the state directory, and records its
+//! start, before the server answers anything and before its first round; when
+//! it cannot (the port is taken), it does not start and exits 125, and a start
+//! that cannot be recorded removes `daemon.addr` again. On its signal it ends
+//! its loops first, then stops the server and removes `daemon.addr`. The server
+//! answers `GET /status` with the JSON of `status --json` (an error with
+//! `{"kind": "store", "error": [..]}` and 500) and `GET /schema` with each
+//! endpoint, its method, its path and the JSON Schema of its answers.
 //!
 //! In a second loop, at every `timing.guard_tick`, the daemon reads the process
 //! table and looks for heavy builds outside a lease: the commands that each
@@ -1188,14 +1170,11 @@
 //!
 //! **`config show`** shows the settings that apply; with `--origin`, each value
 //! is followed by the layer it came from (`default`, `file`, `env` or `args`).
-//! With `--daemon` it shows the settings the running daemon was started with, in
-//! the same form, built again from what the daemon recorded when it started; it
-//! needs the settings of this call to be readable, as every command does (a
-//! settings file that is refused fails it); it opens the store (an ordinary
-//! `config show` does not) and, when there is no
-//! record that is the running daemon's, when the daemon did not record its input
-//! or when the record cannot be read, says that and why, shows no setting and
-//! exits 0. The settings file, its keys and the `LANECTL_*` variables are described in
+//! With `--daemon` it asks the running daemon for the settings it runs with
+//! (read once when it started), in the same form; it needs the settings of
+//! this call to be readable, as every command does (a settings file that is
+//! refused fails it), and opens no store. With no daemon to ask it says that
+//! no daemon answered (`no record:`), shows no setting and exits 0. The settings file, its keys and the `LANECTL_*` variables are described in
 //! [`infra::config_toml`], and are not repeated here; that includes the keys of
 //! `timing` with their defaults and units.
 //!
@@ -1232,7 +1211,7 @@
 //! {"outcome":"busy","ahead":0,"reason":{"kind":"no_free_slot","holders":["agent-1"]}}
 //! {"outcome":"ran","child":{"state":"exited","code":7}}
 //! {"outcome":"cancelled","reason":{"kind":"timeout"}}
-//! {"outcome":"status","lanes":[],"expiring":[],"waiting":[],"cleaning":[],"keeps":[],"daemon":{"state":"never_ran"},"guard":{"mode":"shadow","current":false,"strays":[],"recently_cleared":[],"loads":[]},"health":{"current":false,"watched":[]}}
+//! {"outcome":"status","lanes":[],"expiring":[],"waiting":[],"cleaning":[],"keeps":[],"daemon":{"state":"running","pid":4242,"started_at_micros":1700000000000000,"beat_at_micros":1700000005000000,"settings":{"from":"daemon"}},"guard":{"mode":"shadow","current":true,"strays":[],"recently_cleared":[],"loads":[]},"health":{"current":true,"watched":[]}}
 //! {"outcome":"daemon_already_running","state_dir":"/var/lib/example/lanectl"}
 //! {"outcome":"clean","mode":"dry_run","workspaces":[{"workspace":"/work/project","removed":[{"recipe":"cargo","dir":"target","bytes":1610612736}],"kept":[]}],"unreadable":[]}
 //! {"outcome":"kept","keep":{"origin":"declared","id":"0192f3a0-6b1c-7d3e-9a41-5c2b8e0f1a78","path":"/work/main","owner":"user","at_micros":1700000000000000,"until_micros":null},"replaced":null}
@@ -1287,14 +1266,11 @@
 //! `{"kind":"other"}`, left out unless it differs) and `installed_path` (the
 //! `PATH` of the definition, left out when it gives none or could not be read
 //! back); `service_installed` has the same `differs` for the definition it
-//! replaced. The `daemon` object of `status`, while the daemon runs, has
-//! `program` (`version`, `path` and `match`: `same`, `replaced`, `gone` or
-//! `unknown`; left out when the daemon left no record) and `settings`: `from`
-//! is `daemon` or `this_call` (with `why`: `no_record`, `withheld` with `reason`
-//! `not_owner` or `could_not_tighten`, or `unreadable` with `error`, the error
-//! and its causes). `config show --daemon --json` gives the same `config`
-//! object, or `{"outcome":"config_unavailable","why":..}` with the same
-//! `reason` or `error`.
+//! replaced. The `daemon` object of `status` has `program` (`version`, `path`
+//! and `match`: `same`, `replaced`, `gone` or `unknown`; left out when the
+//! daemon left no record) and `settings`, which is always `{"from":"daemon"}`.
+//! `config show --daemon --json` gives the same `config` object, or
+//! `{"outcome":"config_unavailable","why":"no_record"}` when no daemon answers.
 //!
 //! The `clean` object has the `mode` the run went by (`off`, `dry_run` or `on`;
 //! with `dry_run`, `removed` lists what would be removed), one entry in
@@ -1392,11 +1368,10 @@
 //! and `began_at_micros` and `until_micros`. A job waiting for a held workspace
 //! has the reason `workspace_being_cleaned`.
 //!
-//! The `daemon` object of `status` has a `state` of `never_ran`, `running`,
-//! `not_running` or `unknown`; the last three also carry `pid`,
-//! `started_at_micros` and `beat_at_micros`. Its `guard` object has the `mode`
-//! (`off`, `shadow` or `enforce`), `current` (`false` when the daemon is not
-//! running, so the `strays` are from its last round), the flagged builds in
+//! The `daemon` object of `status` has the `state` `running` (the daemon that
+//! answers), with `pid`, `started_at_micros` and `beat_at_micros`. Its `guard`
+//! object has the `mode` (`off`, `shadow` or `enforce`), `current` (always
+//! `true`: the strays are what the running daemon found), the flagged builds in
 //! `strays` (none when the mode is `off`), the last ended ones in
 //! `recently_cleared` (newest first, each with an `end`: why it ended, one of
 //! `covered_later`, `no_longer_judged`, `exited_itself`, `guard_off`,
@@ -1411,8 +1386,7 @@
 //! `forced`), `asked_at_micros` once asked, `refused_at_micros` when refused
 //! and `not_stopping: true` when it was killed and a later round has seen it
 //! there. Its
-//! `health` object has `current` (`false` when the daemon is not running, so
-//! the states are from its last round) and `watched`, one entry for each
+//! `health` object has `current` (always `true`) and `watched`, one entry for each
 //! resource with a rule: its `kind` (`disk`, `memory`, `swap` or `processes`),
 //! its `name` for a disk that was added (`disk:data`) and for a group of
 //! processes (`processes:java`), left out otherwise, the `path` for a disk, its
@@ -1540,20 +1514,28 @@
 //! of any user, can read what `status` shows (the owners, the commands and the
 //! directories of jobs). It answers only the reads above and changes nothing.
 //!
-//! The daemon records the text of the settings file and the `LANECTL_*`
-//! variables it started with in the store, which may hold a token written in a
-//! command of a rule or in a variable, so the store is for its owner alone. The
-//! state directory lanectl makes (and any parent of it that was not there) is
-//! made with the mode 0700 and the database with 0600, by every command, and
-//! SQLite makes the files of its log with the mode of the database. A state
-//! directory or store that was there is not changed by `status`, `run` or any
-//! other command; `lanectl daemon` makes the ones that are the user's, and that
-//! others can read, private before it records anything, and says so in its log. A
-//! daemon whose directory or store belongs to another user, or could not be made
-//! private, still runs, records nothing of its settings (`status` says so and
-//! shows the settings of its own call), and writes nothing of them into a place
-//! others can read. A user who relied on others reading the store can no longer
-//! do so once a daemon has started in it.
+//! The state directory holds what the daemon keeps: `state.json`, what must
+//! survive a restart (the jobs and leases that have not ended, the keeps, the
+//! notes of the inbox, the push cursor, and so on), written to a temporary file
+//! and renamed over the old one; and `history/`, one JSON Lines file per
+//! segment of each stream: `history/jobs.NNNNNN.jsonl` (the jobs and leases
+//! that ended), `history/events.NNNNNN.jsonl` (the events of jobs) and
+//! `history/watch.NNNNNN.jsonl` (the events of the daemon, each with its
+//! `seq`). A segment closes at 10,000 records, and the newest 4 segments of
+//! each stream are kept. On its first start a daemon that finds a `lanectl.db`
+//! of an older lanectl and no `state.json` imports it once with the `sqlite3`
+//! program (the history, the live jobs and leases, the keeps, the notes of the
+//! inbox and the push cursor) and renames it `lanectl.db.imported`; without
+//! `sqlite3` it starts empty and says so in its log.
+//!
+//! The commands and directories of jobs are in these files, so they are for
+//! their owner alone. The state directory lanectl makes (and any parent of it
+//! that was not there) is made with the mode 0700. A state directory that was
+//! there is not changed by `status`, `run` or any other command; `lanectl
+//! daemon` makes it private, if it is the user's and others can read it,
+//! before it records anything, and says so in its log. A user who relied on
+//! others reading the state can no longer do so once a daemon has started in
+//! it.
 //!
 //! The commands a rule lists in `on_alert` run as the user the daemon runs as.
 //! They come only from the user's own settings file, which lanectl finds by
@@ -1663,10 +1645,9 @@
 //! # Compatibility
 //!
 //! Before 1.0, a minor version may change the command line, the configuration
-//! and the stored state. The store of this version has two tables
-//! (`inbox`, `push_cursor`) that an older lanectl does not know: once this
-//! version has opened a state directory, an older lanectl cannot open its store
-//! (its schema is newer than the program), so the two versions cannot share one.
+//! and the stored state. This version keeps its state in `state.json` and
+//! `history/` (see Security), not in the `lanectl.db` of an older lanectl,
+//! which it imports once: the two versions cannot share one state directory.
 //!
 //! # Limitations
 //!
@@ -1719,8 +1700,8 @@
 //!   at once when the daemon starts). `status` shows a slot that is about to be
 //!   reclaimed as such.
 //! - The daemon is not kept running by lanectl: the service manager of the
-//!   platform starts it and restarts it. A daemon that was killed leaves its last
-//!   record in the store, and `status` shows it as not running.
+//!   platform starts it and restarts it. With a daemon that was killed there is
+//!   none to answer, and `status` says how to start one.
 //! - The service is the user's own and lasts as long as the user's session: a
 //!   LaunchAgent runs while the user is logged in to the desktop, and a
 //!   `--user` unit while the user has a session or, with `loginctl

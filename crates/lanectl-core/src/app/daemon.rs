@@ -4,8 +4,11 @@
 //! resources of the machine.
 //!
 //! ```text
-//!   start   own process ──> write: DaemonStarted, DaemonRun (from the Boot), DaemonBeat::start
+//!   start   (daemon_start) own process ──> write: DaemonStarted, the push cursor,
+//!                DaemonRun (from the Boot), DaemonBeat::start ──> Started
 //!                │ cannot be read ──> DaemonError::OwnProcessUnreadable, nothing written
+//!
+//!   (daemon_until_stopped takes the Started: run, then stop)
 //!
 //!   run     select! ┬─ signal watcher: Signals::next() ──> stop flag (tokio::sync::watch) ──> never completes
 //!                   └─ join! ┬─ the slow loop (first drop the shortages and probe failings
@@ -146,11 +149,10 @@
 //!   before.
 //! - What the daemon started with is recorded once, in the write of the start
 //!   (the event, the record and the first beat are one write), and never again
-//!   while it runs: the settings are read once and the program does not change
-//!   in the daemon's memory. The record names the daemon by the same holder and
-//!   start time as the beat ([`DaemonRun::belongs_to`]). A [`Boot`] whose input
-//!   is [`Input::Withheld`] starts the daemon all the same: the daemon does not
-//!   depend on being able to say what it runs with.
+//!   while it runs: the program does not change in the daemon's memory. The
+//!   record names the daemon by the same holder and start time as the beat
+//!   ([`DaemonRun::of_beat`]). The start is recorded before the caller's
+//!   server answers anything, so every answer of `status` has a beat.
 //! - Whether a daemon may start is not decided here. The caller holds the
 //!   instance lock of the state directory
 //!   ([`infra::instance_lock`](crate::infra::instance_lock)) while this runs;
@@ -161,8 +163,8 @@
 //! # Errors
 //!
 //! [`DaemonError::OwnProcessUnreadable`]: the process table could not say what
-//! this process is. A daemon that cannot name itself cannot be told from a dead
-//! one by `status`, so it does not start and writes nothing.
+//! this process is. A daemon that cannot name itself cannot write its beat,
+//! so it does not start and writes nothing.
 //! [`DaemonError::Store`]: the write of the start or of the stop failed. A
 //! round that fails, of either loop, is not an error: it is a warning, and the
 //! daemon tries again at the next tick.
@@ -184,7 +186,6 @@ use super::ports::{
 };
 use super::push::start_push_cursor;
 use super::reclaim::Scope;
-use super::run_input::{Input, RunRecord};
 use crate::domain::health::{
     Handed, Notice, OrderRank, PendingAlerts, Preempt, Preemption, ReactionOrder, ReactionOwner,
     RoundOrders, ScheduleRounds, ScheduledOrder, SkipReason,
@@ -198,22 +199,22 @@ const DAEMON_NAME: &str = "lanectl-daemon";
 
 /// What the daemon records about itself when it starts, which the caller read
 /// once from the process and hands over as values: the version of the program,
-/// the program and what its file looks like, and what the settings were built
-/// from (or why that is not recorded).
-///
-/// The input is that of the layers the daemon's settings were built from: the
-/// settings file, the `LANECTL_*` variables and an empty layer for the command
-/// line, because `lanectl daemon` takes no argument that is a setting. A reader
-/// builds the settings again from it with the same steps, so what it builds is
-/// what the daemon runs with.
+/// and the program and what its file looks like.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Boot {
     /// The version of the program.
     pub version: String,
     /// The program, and what its file looked like.
     pub program: ProgramSeen,
-    /// What the settings were built from, or why it is not recorded.
-    pub input: Input,
+}
+
+/// A daemon whose start is recorded, and what its loops go on with: the beat
+/// it wrote and the program its push loop names. Made only by
+/// [`App::daemon_start`].
+#[derive(Debug)]
+pub struct Started {
+    beat: DaemonBeat,
+    exe: PushExe,
 }
 
 /// What the slow loop holds of the road to the reaction loop: the channel the
@@ -262,9 +263,8 @@ where
     K: ProcessStopper,
     T: Worktrees,
 {
-    /// Runs the daemon until the first signal: records that it started, frees
-    /// the slots of holders that are gone once at the start and then at every
-    /// `timing.daemon_tick`, and records that it stopped.
+    /// Runs the daemon until the first signal: [`App::daemon_start`], then
+    /// [`App::daemon_until_stopped`].
     ///
     /// The caller must make sure that no other daemon runs for the same store
     /// before it calls this.
@@ -274,28 +274,34 @@ where
     /// [`DaemonError`] when the process cannot be read, or the store fails
     /// when the start or the stop is recorded.
     pub async fn daemon(&self, boot: Boot) -> Result<DaemonEnd, DaemonError> {
-        // The push loop tells the commands it runs which program this daemon
-        // is, as the record of its start shows it.
-        let exe = PushExe::of(&boot.program);
-        let beat = self.start_daemon(boot).await?;
-        let (beat, end) = self.run_daemon(beat, &exe).await;
-        self.stop_daemon(&beat).await?;
-        Ok(end)
+        let started = self.daemon_start(boot).await?;
+        self.daemon_until_stopped(started).await
     }
 
-    /// Records the start and returns the beat it wrote.
-    async fn start_daemon(&self, boot: Boot) -> Result<DaemonBeat, DaemonError> {
+    /// Records that the daemon started: the event, the push cursor, the record
+    /// of what it started as and its first beat, in one write. Returns what
+    /// [`App::daemon_until_stopped`] goes on with. A caller that answers
+    /// requests (`status` reads the beat) calls this before it answers any.
+    ///
+    /// The caller must make sure that no other daemon runs for the same store
+    /// before it calls this.
+    ///
+    /// # Errors
+    ///
+    /// [`DaemonError`] when the process cannot be read (nothing is written),
+    /// or the store fails.
+    pub async fn daemon_start(&self, boot: Boot) -> Result<Started, DaemonError> {
         let Own::Read(process) = self.own_process().await else {
             return Err(DaemonError::OwnProcessUnreadable);
         };
+        // The push loop tells the commands it runs which program this daemon
+        // is, as the record of its start shows it.
+        let exe = PushExe::of(&boot.program);
         let name = OwnerName::new(DAEMON_NAME)?;
         let now = self.ports.clock.now();
         let beat = DaemonBeat::start(name, process, now);
         let written = beat.clone();
-        let run = RunRecord {
-            run: DaemonRun::of_beat(&beat, boot.version, boot.program),
-            input: boot.input,
-        };
+        let run = DaemonRun::of_beat(&beat, boot.version, boot.program);
         let rules = self.settings.notify().push().clone();
         self.ports
             .store
@@ -306,12 +312,25 @@ where
                 tx.put_daemon_beat(&written)
             })
             .await?;
-        Ok(beat)
+        Ok(Started { beat, exe })
+    }
+
+    /// Runs the loops of a daemon that [`App::daemon_start`] started, until
+    /// the first signal, and records that it stopped.
+    ///
+    /// # Errors
+    ///
+    /// [`DaemonError`] when the store fails when the stop is recorded.
+    pub async fn daemon_until_stopped(&self, started: Started) -> Result<DaemonEnd, DaemonError> {
+        let Started { beat, exe } = started;
+        let (beat, end) = self.run_loops(beat, &exe).await;
+        self.stop_daemon(&beat).await?;
+        Ok(end)
     }
 
     /// Runs the loops until the first signal, and returns the last beat and
     /// how the reaction loop ended.
-    async fn run_daemon(&self, beat: DaemonBeat, exe: &PushExe) -> (DaemonBeat, DaemonEnd) {
+    async fn run_loops(&self, beat: DaemonBeat, exe: &PushExe) -> (DaemonBeat, DaemonEnd) {
         let (stop, stopped) = watch::channel(false);
         let signalled = async {
             let signal = self.ports.signals.next().await;

@@ -2,22 +2,25 @@
 //! answers which port.
 //!
 //! ```text
-//!   assemble(settings, locations)   the daemon's: the one command that opens the store
-//!       state dir ──create if missing, and the parents it lacks, mode 0700──> <state dir>/lanectl.db
-//!                 ──store_sqlite::open (the file is made 0600)──> StoreHandle + StoreDriver
+//!   assemble(settings, locations)   the daemon's: the one command that has a store
+//!       state dir ──create if missing, and the parents it lacks, mode 0700──> StoreDir (nothing read yet)
 //!       TokioClock  UuidIds  SysinfoProcesses  LocalRunner  TokioSignals::install()  FsWorkspaces  NixStopper
 //!       MachineProbe    (SysinfoProbe for Probe, DiskLedgerFs for DiskLedgerProbe, built with the guarded
 //!                        directories: the home, the directory of the settings file and the state directory)
 //!       MachineCleaner  (FsCleaner for Cleaner, OutputClockReader and CleanTools, ContainerEngineCli for ContainerEngine)
 //!       GitWorktrees (the `git` of worktrees.git, each read under timing.probe_timeout)
 //!       FsPrograms (the program files, for `status` and for the daemon's record of its program)
-//!       placement: the directory, the database, its -wal and -shm
-//!                              private ─────────> Placed::Private
-//!                              loose ──tighten──> Placed::Private | Placed::Withheld(CouldNotTighten)
-//!                              not the user's ──> Placed::Withheld(NotOwner)
-//!       ──> Assembled { ports: LocalPorts, driver: StoreDriver, files: FsPrograms, placed: Placed }
+//!       ──> Assembled { ports: LocalPorts, files: FsPrograms }
 //!
-//!   the daemon:   into_daemon(assembled.ports) ──> DaemonPorts (the store wrapped in LiveStore, read once)
+//!   the daemon, holding the lock of the state directory:
+//!       into_daemon(assembled.ports)
+//!         placement: the directory, state.json, history/     (a line in the log says what was found)
+//!                              private ─────────> Placed::Private
+//!                              loose ──tighten──> Placed::Private | Placed::CouldNotTighten
+//!                              not the user's ──> Placed::NotOwner
+//!         FileStore::open_daemon(state dir)   the files read into memory; an old lanectl.db
+//!                                             imported once (store_files::import)
+//!         ──> DaemonPorts
 //!
 //!   assemble_client(settings, locations)     every other command: the ports with NoStore; no state dir, no store
 //!       ──> ClientPorts ── App::new(..).through(the daemon)
@@ -40,28 +43,24 @@
 //! - [`assemble`] must run inside a tokio runtime with the I/O, timer and signal
 //!   drivers enabled: the signal handlers are registered here (see
 //!   [`signals_tokio`](super::signals_tokio) for what that changes for the
-//!   process), and the store's thread is started here.
-//! - The store is closed only by [`StoreDriver::shutdown`], which the caller
-//!   awaits after its use case.
+//!   process).
+//! - The files of the store are read by [`into_daemon`] only, which the daemon
+//!   calls once it holds the lock of the state directory, so one process at a
+//!   time has them.
 //! - What lanectl makes new is private to the user from the start: the state
 //!   directory, and any parent of it that was not there, are made with the mode
-//!   0700, and the database file with 0600 (by the store). The daemon, the one
-//!   caller of [`assemble`], is about to record the settings it runs with (the
-//!   text of the settings file and the `LANECTL_*` variables, which may hold a
-//!   token), so every place there that is the user's and loose is made private,
-//!   once, and a line in the log says so. A place that belongs to another user
-//!   is never changed, and a place that could not be made private is not
-//!   written to: the answer is a value ([`Placed`]), the daemon starts either
-//!   way, and what it did not record is said by the record itself. Another
-//!   command opens no store and never changes a mode.
+//!   0700, and the files of the store with 0600 (by the store). The daemon, the
+//!   one caller of [`assemble`], makes every place there that is the user's and
+//!   loose private, once, and a line in the log says so. A place that belongs
+//!   to another user is never changed. Another command opens no store and
+//!   never changes a mode.
 //!
 //! # Errors
 //!
 //! [`AssembleError::StateDir`]: the directory could not be created (a file in
 //! its place, no permission); fix the path or set `LANECTL_STATE_DIR`.
-//! [`AssembleError::Store`]: the database could not be opened or
-//! migrated. [`AssembleError::Signals`]: the signal handlers could not be
-//! registered.
+//! [`AssembleError::Store`]: the files of the store could not be read.
+//! [`AssembleError::Signals`]: the signal handlers could not be registered.
 
 use core::num::NonZeroU16;
 use std::io;
@@ -91,9 +90,8 @@ use super::service_systemd::{self, SystemdService};
 use super::service_unsupported::UnsupportedService;
 use super::signals_tokio::{SignalsError, TokioSignals};
 use super::stopper_nix::NixStopper;
-use super::store_live::LiveStore;
+use super::store_files::{FileStore, HISTORY_DIR, ImportOutcome, STATE_FILE};
 use super::store_none::NoStore;
-use super::store_sqlite::{self, StoreDriver, StoreHandle};
 use super::workspace_fs::FsWorkspaces;
 use super::worktrees_git::GitWorktrees;
 use crate::app::Ports;
@@ -115,7 +113,6 @@ use crate::domain::holding::{
 use crate::domain::ids::{HoldingName, RecipeName, WorkspaceKey};
 use crate::domain::job::CommandLine;
 use crate::domain::time::Timestamp;
-use crate::domain::watch::Withheld;
 use crate::domain::worktree::Read;
 
 /// The service manager of this platform.
@@ -130,9 +127,15 @@ pub type LocalService = SystemdService<ProcessCommands>;
 #[cfg(not(lanectl_platform))]
 pub type LocalService = UnsupportedService;
 
-/// The ports of a command that runs on this machine.
+/// Where the store of the daemon is, before it is read: the state directory,
+/// made already. [`into_daemon`] reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoreDir(pub PathBuf);
+
+/// The ports of the daemon before it holds the lock of its state directory:
+/// the store is not read yet.
 pub type LocalPorts = Ports<
-    StoreHandle,
+    StoreDir,
     TokioClock,
     UuidIds,
     SysinfoProcesses,
@@ -356,21 +359,14 @@ pub fn local_service(_env: &Environment) -> LocalService {
     UnsupportedService
 }
 
-/// The file name of the store inside the state directory.
-pub const STORE_FILE: &str = "lanectl.db";
-
 /// What [`assemble`] made.
 #[derive(Debug)]
 pub struct Assembled {
-    /// One adapter per port, for [`App::new`](crate::app::App::new).
+    /// One adapter per port; [`into_daemon`] reads the store.
     pub ports: LocalPorts,
-    /// The store's thread; shut it down when the use case is done.
-    pub driver: StoreDriver,
     /// The program files, for the daemon's `status` and for its record of its
     /// program.
     pub files: FsPrograms,
-    /// Whether the places of the store are private to the user.
-    pub placed: Placed,
 }
 
 /// Why the adapters could not be put together.
@@ -408,53 +404,32 @@ async fn create_dir(dir: PathBuf) -> io::Result<()> {
     .map_err(io::Error::other)?
 }
 
-/// Looks at the state directory and the store files that are there, and makes
-/// the loose ones private, on the blocking pool; see [`placement`] for what is
-/// decided. A place that cannot be looked at is a failure to make it private.
-async fn place(dir: PathBuf) -> Placed {
-    let task = tokio::task::spawn_blocking(move || {
-        let me = nix::unistd::geteuid().as_raw();
-        let db = dir.join(STORE_FILE);
-        let wal = with_suffix(&db, "-wal");
-        let shm = with_suffix(&db, "-shm");
-        let wanted = [
-            (dir, placement::Kind::Dir),
-            (db, placement::Kind::File),
-            (wal, placement::Kind::File),
-            (shm, placement::Kind::File),
-        ];
-        let mut items = Vec::new();
-        for (path, kind) in wanted {
-            match placement::look(&path, kind, me) {
-                Ok(Some(item)) => items.push(item),
-                Ok(None) => {}
-                Err(source) => {
-                    tracing::warn!(
-                        path = %path.display(),
-                        error = %source,
-                        "could not look at the state directory or the store: the daemon does \
-                         not record its settings"
-                    );
-                    return Placed::Withheld(Withheld::CouldNotTighten);
-                }
+/// Looks at the state directory and the files of the store that are there,
+/// and makes the loose ones private; see [`placement`] for what is decided. A
+/// place that cannot be looked at is a failure to make it private. Blocking.
+fn place(dir: &std::path::Path) -> Placed {
+    let me = nix::unistd::geteuid().as_raw();
+    let wanted = [
+        (dir.to_path_buf(), placement::Kind::Dir),
+        (dir.join(STATE_FILE), placement::Kind::File),
+        (dir.join(HISTORY_DIR), placement::Kind::Dir),
+    ];
+    let mut items = Vec::new();
+    for (path, kind) in wanted {
+        match placement::look(&path, kind, me) {
+            Ok(Some(item)) => items.push(item),
+            Ok(None) => {}
+            Err(source) => {
+                tracing::warn!(
+                    path = %path.display(),
+                    error = %source,
+                    "could not look at the state directory or the store"
+                );
+                return Placed::CouldNotTighten;
             }
         }
-        placement::settle(&items, placement::set_mode)
-    });
-    match task.await {
-        Ok(placed) => placed,
-        Err(error) => {
-            tracing::warn!(%error, "the places of the store could not be looked at");
-            Placed::Withheld(Withheld::CouldNotTighten)
-        }
     }
-}
-
-/// `path` with `suffix` added to its file name.
-fn with_suffix(path: &std::path::Path, suffix: &str) -> PathBuf {
-    let mut name = path.as_os_str().to_os_string();
-    name.push(suffix);
-    PathBuf::from(name)
+    placement::settle(&items, placement::set_mode)
 }
 
 /// The directories no work copy may be or contain: the home of the user (when
@@ -486,14 +461,13 @@ fn guarded_dirs(locations: &Locations) -> GuardedDirs {
 }
 
 /// Builds every adapter for `settings`, with the store in the state directory
-/// of `locations`. The places of the store are looked at after the store is
-/// open (the files of its write-ahead log are there by then), and the result
-/// is in [`Assembled::placed`].
+/// of `locations`, made here when it is not there. The store is read by
+/// [`into_daemon`].
 ///
 /// # Errors
 ///
-/// [`AssembleError`] when the state directory, the store or the signal
-/// handlers cannot be set up.
+/// [`AssembleError`] when the state directory or the signal handlers cannot be
+/// set up.
 pub async fn assemble(
     settings: &Settings,
     locations: &Locations,
@@ -506,16 +480,10 @@ pub async fn assemble(
             source,
         })?;
     let signals = TokioSignals::install().map_err(AssembleError::Signals)?;
-    let busy = settings.timing().store_busy_timeout();
-    let (store, driver) = store_sqlite::open(&dir.join(STORE_FILE), busy)
-        .await
-        .map_err(AssembleError::Store)?;
-    let placed = place(dir.clone()).await;
     Ok(Assembled {
         files: FsPrograms,
-        placed,
         ports: Ports {
-            store,
+            store: StoreDir(dir),
             clock: TokioClock,
             ids: UuidIds,
             processes: SysinfoProcesses::new().with_zombie_limit(settings.timing().probe_timeout()),
@@ -533,7 +501,6 @@ pub async fn assemble(
                 settings.timing().probe_timeout(),
             ),
         },
-        driver,
     })
 }
 
@@ -553,10 +520,10 @@ pub type ClientPorts = Ports<
     GitWorktrees,
 >;
 
-/// The ports of the daemon: the store with the line in its memory
-/// ([`LiveStore`]), everything else as a local command has it.
+/// The ports of the daemon: its store ([`FileStore`]), everything else as a
+/// local command has it.
 pub type DaemonPorts = Ports<
-    LiveStore<StoreHandle>,
+    FileStore,
     TokioClock,
     UuidIds,
     SysinfoProcesses,
@@ -602,8 +569,22 @@ pub fn assemble_client(
     })
 }
 
+/// Reads the store of the daemon, on the blocking pool: the places are made
+/// private, the files read into memory, and an old database imported once.
+async fn open_store(dir: PathBuf) -> Result<FileStore, StoreError> {
+    let task = tokio::task::spawn_blocking(move || {
+        place(&dir);
+        // The import says in the log how it ended; the daemon starts either way.
+        let (store, _imported): (FileStore, ImportOutcome) = FileStore::open_daemon(&dir)?;
+        Ok(store)
+    });
+    task.await
+        .map_err(|error| StoreError::Open(Box::new(error)))?
+}
+
 /// The ports of the daemon, from the ports [`assemble`] made: the store is
-/// wrapped so that the line lives in memory, read from the store once, here.
+/// read into memory, once, here. Call it holding the lock of the state
+/// directory.
 ///
 /// # Errors
 ///
@@ -623,7 +604,7 @@ pub async fn into_daemon(ports: LocalPorts) -> Result<DaemonPorts, StoreError> {
         trees,
     } = ports;
     Ok(Ports {
-        store: LiveStore::open(store).await?,
+        store: open_store(store.0).await?,
         clock,
         ids,
         processes,
@@ -669,15 +650,15 @@ mod tests {
         let dir = root.path().join("nested").join("state");
         let locations = locations_in(root.path(), dir.clone());
         let assembled = assemble(&settings(), &locations).await.unwrap();
-        let live = assembled
-            .ports
+        let ports = into_daemon(assembled.ports).await.unwrap();
+        let live = ports.store.read(|tx| tx.live_jobs()).await.unwrap();
+        assert!(live.is_empty());
+        ports
             .store
-            .read(|tx| tx.live_jobs())
+            .write(|tx| tx.put_push_cursor(crate::domain::watch::Seq::new(1)))
             .await
             .unwrap();
-        assert!(live.is_empty());
-        assembled.driver.shutdown().await.unwrap();
-        assert!(tokio::fs::try_exists(dir.join(STORE_FILE)).await.unwrap());
+        assert!(tokio::fs::try_exists(dir.join(STATE_FILE)).await.unwrap());
     }
 
     #[tokio::test]
@@ -710,15 +691,15 @@ mod tests {
             .unwrap();
     }
 
-    /// A state directory of mode 0755 with a store file of mode 0644 in it.
+    /// A state directory of mode 0755 with a state file of mode 0644 in it.
     async fn loose_state(root: &std::path::Path) -> (PathBuf, PathBuf) {
         let dir = root.join("state");
         tokio::fs::create_dir(&dir).await.unwrap();
         set_mode_of(&dir, 0o755).await;
-        let db = dir.join(STORE_FILE);
-        tokio::fs::write(&db, "").await.unwrap();
-        set_mode_of(&db, 0o644).await;
-        (dir, db)
+        let state = dir.join(STATE_FILE);
+        tokio::fs::write(&state, "{}").await.unwrap();
+        set_mode_of(&state, 0o644).await;
+        (dir, state)
     }
 
     #[tokio::test]
@@ -727,51 +708,34 @@ mod tests {
         let dir = root.path().join("parent").join("state");
         let locations = locations_in(root.path(), dir.clone());
         let assembled = assemble(&settings(), &locations).await.unwrap();
-        assembled.driver.shutdown().await.unwrap();
-        assert_eq!(mode_of(&dir).await, 0o700);
-        assert_eq!(mode_of(&dir.join("..")).await, 0o700, "the parent");
-        assert_eq!(mode_of(&dir.join(STORE_FILE)).await, 0o600);
-    }
-
-    #[tokio::test]
-    async fn the_files_of_the_write_ahead_log_are_private_too() {
-        let root = tempfile::tempdir().unwrap();
-        let dir = root.path().join("state");
-        let locations = locations_in(root.path(), dir.clone());
-        let assembled = assemble(&settings(), &locations).await.unwrap();
-        let live = assembled
-            .ports
+        let ports = into_daemon(assembled.ports).await.unwrap();
+        ports
             .store
-            .read(|tx| tx.live_jobs())
+            .write(|tx| tx.put_push_cursor(crate::domain::watch::Seq::new(1)))
             .await
             .unwrap();
-        assert!(live.is_empty());
-        for suffix in ["-wal", "-shm"] {
-            let file = with_suffix(&dir.join(STORE_FILE), suffix);
-            assert_eq!(mode_of(&file).await, 0o600, "{suffix}");
-        }
-        assembled.driver.shutdown().await.unwrap();
+        assert_eq!(mode_of(&dir).await, 0o700);
+        assert_eq!(mode_of(&dir.join("..")).await, 0o700, "the parent");
+        assert_eq!(mode_of(&dir.join(STATE_FILE)).await, 0o600);
     }
 
     #[tokio::test]
     async fn a_daemon_makes_a_loose_state_directory_and_store_private() {
         let root = tempfile::tempdir().unwrap();
-        let (dir, db) = loose_state(root.path()).await;
+        let (dir, state) = loose_state(root.path()).await;
         let locations = locations_in(root.path(), dir.clone());
         let assembled = assemble(&settings(), &locations).await.unwrap();
-        assembled.driver.shutdown().await.unwrap();
-        assert_eq!(assembled.placed, Placed::Private);
+        into_daemon(assembled.ports).await.unwrap();
         assert_eq!(mode_of(&dir).await, 0o700);
-        assert_eq!(mode_of(&db).await, 0o600);
+        assert_eq!(mode_of(&state).await, 0o600);
     }
 
     #[tokio::test]
-    async fn a_daemon_finds_a_place_it_made_private_and_records_into_it() {
+    async fn a_place_it_made_private_is_found_private() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("state");
-        let locations = locations_in(root.path(), dir);
-        let assembled = assemble(&settings(), &locations).await.unwrap();
-        assembled.driver.shutdown().await.unwrap();
-        assert_eq!(assembled.placed, Placed::Private);
+        tokio::fs::create_dir(&dir).await.unwrap();
+        set_mode_of(&dir, 0o700).await;
+        assert_eq!(place(&dir), Placed::Private);
     }
 }

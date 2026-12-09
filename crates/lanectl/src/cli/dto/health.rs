@@ -19,11 +19,9 @@
 //! level when that is not the first.
 //!
 //! The part is read back as well as written: the text of `status` is drawn
-//! from it. So it also carries `stale`, true when the states are from the
-//! daemon's last round and not current
-//! ([`HealthStatus::is_stale`](lanectl::app::HealthStatus::is_stale) decides
-//! it); it is left out when false, so a report that is not stale is written as
-//! it was before.
+//! from it. `current` is always true and `stale` always false (and so left
+//! out): the daemon that answers `status` runs. Both are kept so the JSON
+//! stays as it was.
 
 use lanectl::app::{
     CensusView, HealthStatus, ScheduleStatus, ScheduleView, WaitingReaction, WatchedStatus,
@@ -339,11 +337,12 @@ fn is_false(value: &bool) -> bool {
 /// The health check's part of `status`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub(in crate::cli) struct HealthDto {
-    /// False when the daemon is not running (or not known to be), so the
-    /// states are from its last round.
+    /// Always true: the daemon that answers `status` runs. Kept so the JSON
+    /// stays as it was.
     pub(in crate::cli) current: bool,
-    /// True when the states shown are from the daemon's last round: it is not
-    /// running and something was read. Left out when false.
+    /// Always false, and so always left out: the daemon that answers runs, so
+    /// no state is from the last round of one that stopped. Read back for the
+    /// JSON of an older lanectl.
     #[serde(default, skip_serializing_if = "is_false")]
     pub(in crate::cli) stale: bool,
     pub(in crate::cli) watched: Vec<WatchedDto>,
@@ -480,8 +479,8 @@ impl From<&CensusView> for CensusDto {
 impl From<&HealthStatus> for HealthDto {
     fn from(health: &HealthStatus) -> Self {
         Self {
-            current: health.current,
-            stale: health.is_stale(),
+            current: true,
+            stale: false,
             watched: health.watched.iter().map(WatchedDto::from).collect(),
             waiting: health.waiting.iter().map(WaitingDto::from).collect(),
             schedules: health.schedules.iter().map(ScheduleDto::from).collect(),

@@ -1,6 +1,7 @@
-//! What `status` shows of a running daemon: the record it left when it started
-//! (written in the write of its start), the settings its part of the report is
-//! built with, and how its program compares with the files there are now.
+//! What `status` shows of the daemon that answers it: the record it left when
+//! it started (written in the write of its start), the settings its part of
+//! the report is built with, and how its program compares with the files there
+//! are now.
 
 #![allow(
     clippy::unwrap_used,
@@ -19,13 +20,10 @@ mod common;
 
 use common::listing::identity;
 use common::program::{HERE, HERE_MARK};
-use common::{EARLIER, Failure, Harness, START, defaults, owner, secs, settings, sourced};
+use common::{EARLIER, Failure, Harness, START, owner, secs, settings, sourced};
 use lanectl_core::app::ports::Store;
-use lanectl_core::app::settings::{PartialMemory, SettingsError, SourcedSettings};
-use lanectl_core::app::{
-    Boot, DaemonError, DaemonStatus, Effective, FileInput, Input, ProgramCheck, Record, Recorded,
-    RecordedSettings, RunInput, RunRecord, SettingsFrom, Unreadable, Why,
-};
+use lanectl_core::app::settings::{PartialMemory, SourcedSettings};
+use lanectl_core::app::{Boot, DaemonError, ProgramCheck, Record};
 use lanectl_core::domain::guard::{
     ActiveMode, CommandSummary, GuardMode, Origin, Place, Sighting, SightingState, Subject,
 };
@@ -34,9 +32,7 @@ use lanectl_core::domain::ids::RecipeName;
 use lanectl_core::domain::job::Signal;
 use lanectl_core::domain::owner::ProcessIdentity;
 use lanectl_core::domain::time::Span;
-use lanectl_core::domain::watch::{
-    DaemonBeat, DaemonRun, Mark, ProgramMatch, ProgramSeen, Withheld,
-};
+use lanectl_core::domain::watch::{DaemonBeat, DaemonRun, Mark, ProgramMatch, ProgramSeen};
 
 const TICK: Span = Span::from_secs(5);
 const GIB: u64 = 1 << 30;
@@ -64,17 +60,8 @@ fn run_of(beat: &DaemonBeat) -> DaemonRun {
     )
 }
 
-/// What a daemon of `beat` records, with `input`.
-fn record_of(beat: &DaemonBeat, input: Input) -> RunRecord {
-    RunRecord {
-        run: run_of(beat),
-        input,
-    }
-}
-
-/// The beat of a daemon whose process is there, and the record it left (or
-/// none).
-async fn running_daemon(h: &Harness, pid: u32, run: Option<RunRecord>) -> DaemonBeat {
+/// The beat of the daemon that answers, and the record it left (or none).
+async fn answering_daemon(h: &Harness, pid: u32, run: Option<DaemonRun>) -> DaemonBeat {
     let beat = beat(pid);
     let stored = beat.clone();
     h.store
@@ -87,7 +74,6 @@ async fn running_daemon(h: &Harness, pid: u32, run: Option<RunRecord>) -> Daemon
         })
         .await
         .unwrap();
-    h.processes.set_present(pid, EARLIER);
     beat
 }
 
@@ -129,13 +115,6 @@ fn watching_memory() -> SourcedSettings {
     })
 }
 
-fn read(run: DaemonRun, sourced: SourcedSettings) -> Recorded {
-    Recorded::Read {
-        run: Box::new(run),
-        sourced: Box::new(sourced),
-    }
-}
-
 async fn until_sleeps(h: &Harness, n: usize) {
     for _ in 0..10_000 {
         if h.clock.sleeps().len() >= n {
@@ -172,38 +151,27 @@ async fn start_and_stop(h: &Harness, boot: Boot) {
 // -- what the daemon records when it starts ----------------------------------
 
 #[tokio::test]
-async fn the_daemon_records_what_it_started_with_and_the_record_is_its_own() {
+async fn the_daemon_records_what_it_started_as_and_the_record_names_its_beat() {
     let h = manual_daemon();
-    let input = RunInput {
-        file: Some(FileInput {
-            shown: "/abs/path/config.toml".to_owned(),
-            text: "[guard]\nmode = \"enforce\"\n".to_owned(),
-        }),
-        env: vec![("LANECTL_TIMING_GUARD_TICK".to_owned(), "2".to_owned())],
-    };
     let boot = Boot {
         version: "9.9.9".to_owned(),
         program: program(Mark::Read("7:7".to_owned())),
-        input: Input::Recorded(input.clone()),
     };
 
     start_and_stop(&h, boot).await;
 
-    let record = h.store.daemon_run().unwrap();
-    assert_eq!(record.run.version, "9.9.9");
-    assert_eq!(record.run.program, program(Mark::Read("7:7".to_owned())));
-    assert_eq!(record.input, Input::Recorded(input));
+    let run = h.store.daemon_run().unwrap();
+    assert_eq!(run.version, "9.9.9");
+    assert_eq!(run.program, program(Mark::Read("7:7".to_owned())));
     let beat = h.store.daemon_beat().unwrap();
-    assert!(
-        record.run.belongs_to(&beat),
-        "the record names the daemon of the beat"
-    );
+    assert_eq!(run.of.holder, *beat.holder());
+    assert_eq!(run.of.started_at, beat.started_at());
 }
 
 #[tokio::test]
 async fn the_record_is_written_in_the_write_that_records_the_start() {
     let h = manual_daemon();
-    h.store.fail_write(1, Failure::Commit);
+    h.store.fail_write(1, Failure::Query);
 
     let end = h.daemon().await;
 
@@ -227,351 +195,84 @@ async fn a_daemon_that_starts_again_replaces_the_record() {
     start_and_stop(&h, another).await;
 
     let second = h.store.daemon_run().unwrap();
-    assert_eq!(second.run.version, "0.2.0");
-    assert_ne!(second.run.of.started_at, first.run.of.started_at);
+    assert_eq!(second.version, "0.2.0");
+    assert_ne!(second.of.started_at, first.of.started_at);
 }
 
-#[tokio::test]
-async fn a_daemon_that_was_given_an_input_that_is_withheld_starts_and_records_the_reason() {
-    for reason in [Withheld::NotOwner, Withheld::CouldNotTighten] {
-        let h = manual_daemon();
-        let boot = Boot {
-            input: Input::Withheld(reason),
-            ..h.boot()
-        };
-
-        start_and_stop(&h, boot).await;
-
-        let record = h.store.daemon_run().unwrap();
-        assert_eq!(record.input, Input::Withheld(reason));
-        assert_eq!(h.store.watch_events().len(), 2, "it started and it stopped");
-    }
-}
+// -- the record in the report -------------------------------------------------
 
 #[tokio::test]
-async fn status_says_the_daemon_did_not_record_its_settings_for_that_reason() {
-    for reason in [Withheld::NotOwner, Withheld::CouldNotTighten] {
-        let h = Harness::new();
-        let beat = beat(700);
-        let record = record_of(&beat, Input::Withheld(reason));
-        running_daemon(&h, 700, Some(record.clone())).await;
-
-        let status = h
-            .status_with(Recorded::Withheld {
-                run: Box::new(record.run),
-                reason,
-            })
-            .await
-            .unwrap();
-
-        let SettingsFrom::ThisCall(Why::Withheld(said)) = status.from else {
-            panic!("{:?}", status.from);
-        };
-        assert_eq!(said, reason);
-    }
-}
-
-#[tokio::test]
-async fn the_record_of_the_daemon_is_read_back_only_when_the_beat_names_it() {
+async fn a_daemon_that_left_no_record_shows_none() {
     let h = Harness::new();
-    let beat = running_daemon(&h, 700, None).await;
-    let own = record_of(&beat, Input::Recorded(RunInput::default()));
-    let other_daemon = DaemonBeat::start(
-        owner("lanectl-daemon"),
-        ProcessIdentity::new(999, EARLIER),
-        START,
-    );
-    let earlier = record_of(&other_daemon, Input::Recorded(RunInput::default()));
+    let beat = answering_daemon(&h, 700, None).await;
 
-    h.store
-        .write({
-            let own = own.clone();
-            move |tx| tx.put_daemon_run(&own)
-        })
-        .await
-        .unwrap();
-    assert_eq!(h.app.daemon_run().await.unwrap(), Some(own));
+    let status = h.status().await.unwrap();
 
-    h.store
-        .write(move |tx| tx.put_daemon_run(&earlier))
-        .await
-        .unwrap();
-    assert_eq!(
-        h.app.daemon_run().await.unwrap(),
-        None,
-        "a record left by an earlier daemon is no record"
-    );
+    assert_eq!(status.daemon.beat, beat);
+    assert_eq!(status.daemon.record, Record::None);
 }
 
 #[tokio::test]
-async fn a_store_that_never_held_a_beat_has_no_record_to_offer() {
+async fn the_record_the_daemon_left_is_shown_as_it_was_written() {
     let h = Harness::new();
-    assert_eq!(h.app.daemon_run().await.unwrap(), None);
-    assert_eq!(h.app.running_daemon_run().await.unwrap(), None);
-}
+    let run = run_of(&beat(700));
+    answering_daemon(&h, 700, Some(run.clone())).await;
 
-#[tokio::test]
-async fn the_record_of_a_daemon_that_has_stopped_is_not_offered_as_the_running_daemons() {
-    let h = Harness::new();
-    let beat = running_daemon(&h, 700, None).await;
-    let own = record_of(&beat, Input::Recorded(RunInput::default()));
-    h.store
-        .write({
-            let own = own.clone();
-            move |tx| tx.put_daemon_run(&own)
-        })
-        .await
-        .unwrap();
-    assert_eq!(h.app.running_daemon_run().await.unwrap(), Some(own));
+    let status = h.status().await.unwrap();
 
-    h.processes.set_absent(700);
-    assert_eq!(
-        h.app.running_daemon_run().await.unwrap(),
-        None,
-        "a daemon that has stopped leaves no record to show"
-    );
+    let Record::Found { run: shown, .. } = status.daemon.record else {
+        panic!("no record was found");
+    };
+    assert_eq!(*shown, run);
 }
 
 // -- which settings the daemon's part of the report is built with -------------
 
-fn running_with(record: Record) -> DaemonStatus {
-    DaemonStatus::Running {
-        beat: beat(700),
-        record,
-    }
-}
+#[tokio::test]
+async fn the_guard_part_is_built_with_the_settings_of_the_daemon_that_answers() {
+    let enforcing = Harness::with_settings(guarding(GuardMode::Enforce));
+    enforcing.store.plant_sighting(stray(501));
+    let off = Harness::with_settings(guarding(GuardMode::Off));
+    off.store.plant_sighting(stray(501));
 
-fn found(settings: RecordedSettings) -> Record {
-    Record::Found {
-        run: Box::new(run_of(&beat(700))),
-        program: ProgramCheck {
-            matched: ProgramMatch::Same,
-        },
-        settings,
-    }
-}
+    let listed = enforcing.status().await.unwrap();
+    let not_listed = off.status().await.unwrap();
 
-#[test]
-fn the_settings_of_the_daemon_part_are_this_calls_when_the_daemon_is_not_running() {
-    let here = defaults().into_settings();
-    for daemon in [
-        DaemonStatus::NeverRan,
-        DaemonStatus::NotRunning { beat: beat(700) },
-        DaemonStatus::Unknown { beat: beat(700) },
-    ] {
-        let effective = Effective::of(&daemon, &here);
-        assert!(
-            matches!(effective.from, SettingsFrom::ThisCall(Why::NotRunning)),
-            "{:?}",
-            effective.from
-        );
-        assert!(std::ptr::eq(effective.settings, &here));
-    }
-}
-
-#[test]
-fn the_settings_of_the_daemon_part_are_this_calls_when_the_daemon_left_no_record() {
-    let here = defaults().into_settings();
-    let daemon = running_with(Record::None);
-    let effective = Effective::of(&daemon, &here);
-    assert!(matches!(
-        effective.from,
-        SettingsFrom::ThisCall(Why::NoRecord)
-    ));
-    assert!(std::ptr::eq(effective.settings, &here));
-}
-
-#[test]
-fn the_settings_of_the_daemon_part_are_this_calls_when_the_daemon_did_not_record_them() {
-    let here = defaults().into_settings();
-    let daemon = running_with(found(RecordedSettings::Withheld(Withheld::NotOwner)));
-    let effective = Effective::of(&daemon, &here);
-    assert!(matches!(
-        effective.from,
-        SettingsFrom::ThisCall(Why::Withheld(Withheld::NotOwner))
-    ));
-    assert!(std::ptr::eq(effective.settings, &here));
-}
-
-#[test]
-fn the_settings_of_the_daemon_part_are_this_calls_when_the_record_could_not_be_read() {
-    let here = defaults().into_settings();
-    let why = Unreadable::Settings(SettingsError::Invalid {
-        key: "guard.mode".to_owned(),
-        reason: "planted".to_owned(),
-    });
-    let daemon = running_with(found(RecordedSettings::Unreadable(std::sync::Arc::new(
-        why,
-    ))));
-    let effective = Effective::of(&daemon, &here);
-    let SettingsFrom::ThisCall(Why::Unreadable(why)) = &effective.from else {
-        panic!("{:?}", effective.from);
-    };
-    assert!(why.to_string().contains("guard.mode"), "{why}");
-    assert!(std::ptr::eq(effective.settings, &here));
-}
-
-#[test]
-fn the_settings_of_the_daemon_part_are_the_daemons_when_its_record_was_read() {
-    let here = defaults().into_settings();
-    let daemons = guarding(GuardMode::Enforce).into_settings();
-    let daemon = running_with(found(RecordedSettings::Read(Box::new(daemons))));
-    let effective = Effective::of(&daemon, &here);
-    assert!(matches!(effective.from, SettingsFrom::Daemon));
-    assert_eq!(effective.settings.guard().mode(), GuardMode::Enforce);
+    assert_eq!(listed.guard.mode, GuardMode::Enforce);
+    assert_eq!(listed.guard.strays.len(), 1);
+    assert_eq!(not_listed.guard.mode, GuardMode::Off);
+    assert!(not_listed.guard.strays.is_empty());
 }
 
 #[tokio::test]
-async fn a_stray_stays_listed_when_the_daemon_enforces_and_this_call_has_the_guard_off() {
-    let h = Harness::with_settings(settings(|args| args.guard.mode = Some(GuardMode::Off)));
-    h.store.plant_sighting(stray(501));
-    let beat = running_daemon(&h, 700, None).await;
-    let run = run_of(&beat);
+async fn the_health_part_is_built_with_the_rules_of_the_daemon_that_answers() {
+    let watching = Harness::with_settings(watching_memory());
+    let not_watching = Harness::new();
 
-    let daemons = h
-        .status_with(read(run, guarding(GuardMode::Enforce)))
-        .await
-        .unwrap();
-    let without = h.status().await.unwrap();
+    let with_rule = watching.status().await.unwrap();
+    let without = not_watching.status().await.unwrap();
 
-    assert_eq!(daemons.guard.mode, GuardMode::Enforce);
-    assert_eq!(daemons.guard.strays.len(), 1);
-    assert!(matches!(daemons.from, SettingsFrom::Daemon));
-    assert_eq!(without.guard.mode, GuardMode::Off, "no record: this call's");
-    assert!(without.guard.strays.is_empty());
-    assert!(matches!(
-        without.from,
-        SettingsFrom::ThisCall(Why::NoRecord)
-    ));
-}
-
-#[tokio::test]
-async fn the_health_part_is_built_with_the_rules_of_the_daemon() {
-    let h = Harness::new();
-    let beat = running_daemon(&h, 700, None).await;
-    let run = run_of(&beat);
-
-    let daemons = h.status_with(read(run, watching_memory())).await.unwrap();
-    let this_calls = h.status().await.unwrap();
-
-    assert_eq!(daemons.health.watched.len(), 1, "the daemon's memory rule");
-    assert_eq!(daemons.health.watched[0].gauge, GaugeView::NotRead);
+    assert_eq!(
+        with_rule.health.watched.len(),
+        1,
+        "the daemon's memory rule"
+    );
+    assert_eq!(with_rule.health.watched[0].gauge, GaugeView::NotRead);
     assert!(
-        this_calls.health.watched.is_empty(),
-        "this call has no rule: {:?}",
-        this_calls.health.watched
+        without.health.watched.is_empty(),
+        "no rule: {:?}",
+        without.health.watched
     );
-}
-
-#[tokio::test]
-async fn what_the_commands_do_is_still_built_with_the_settings_of_this_call() {
-    let h = Harness::with_settings(sourced(|args| {
-        args.timing.poll_interval = Some(secs(3));
-    }));
-    let beat = running_daemon(&h, 700, None).await;
-    let run = run_of(&beat);
-    h.occupy("holder", 3600).await;
-
-    let status = h.status_with(read(run, watching_memory())).await.unwrap();
-
-    assert_eq!(status.lanes.len(), 1, "the lanes are this call's");
-    assert_eq!(status.lanes[0].leases.len(), 1);
-}
-
-#[tokio::test]
-async fn a_record_that_the_beat_does_not_name_is_no_record() {
-    let h = Harness::new();
-    h.store.plant_sighting(stray(501));
-    let beat = running_daemon(&h, 700, None).await;
-    let other = DaemonBeat::start(
-        owner("lanectl-daemon"),
-        ProcessIdentity::new(700, EARLIER),
-        START.saturating_add(secs(1)),
-    );
-    let not_this_daemons = run_of(&other);
-    assert!(!not_this_daemons.belongs_to(&beat));
-
-    let status = h
-        .status_with(read(not_this_daemons, guarding(GuardMode::Enforce)))
-        .await
-        .unwrap();
-
-    assert!(matches!(status.from, SettingsFrom::ThisCall(Why::NoRecord)));
-    let DaemonStatus::Running { record, .. } = &status.daemon else {
-        panic!("{:?}", status.daemon);
-    };
-    assert!(matches!(record, Record::None), "{record:?}");
-    assert_eq!(status.guard.mode, GuardMode::Shadow, "this call's mode");
-}
-
-#[tokio::test]
-async fn a_record_that_could_not_be_read_is_said_and_never_replaced_by_this_calls_settings() {
-    let h = Harness::new();
-    let beat = running_daemon(&h, 700, None).await;
-    let run = run_of(&beat);
-    let why = Unreadable::Settings(SettingsError::Invalid {
-        key: "timing.poll_interval".to_owned(),
-        reason: "planted".to_owned(),
-    });
-
-    let status = h
-        .status_with(Recorded::Unreadable {
-            run: Box::new(run),
-            why,
-        })
-        .await
-        .unwrap();
-
-    let SettingsFrom::ThisCall(Why::Unreadable(why)) = &status.from else {
-        panic!("{:?}", status.from);
-    };
-    assert!(why.to_string().contains("timing.poll_interval"), "{why}");
-    let DaemonStatus::Running { record, .. } = &status.daemon else {
-        panic!("{:?}", status.daemon);
-    };
-    assert!(
-        matches!(
-            record,
-            Record::Found {
-                settings: RecordedSettings::Unreadable(_),
-                ..
-            }
-        ),
-        "the record is kept, with its error: {record:?}"
-    );
-}
-
-#[tokio::test]
-async fn a_daemon_that_is_not_running_shows_no_record() {
-    let h = Harness::new();
-    let beat = running_daemon(&h, 700, None).await;
-    h.processes.set_absent(700);
-    let run = run_of(&beat);
-
-    let status = h
-        .status_with(read(run, guarding(GuardMode::Enforce)))
-        .await
-        .unwrap();
-
-    assert!(matches!(status.daemon, DaemonStatus::NotRunning { .. }));
-    assert!(matches!(
-        status.from,
-        SettingsFrom::ThisCall(Why::NotRunning)
-    ));
 }
 
 // -- the program --------------------------------------------------------------
 
 /// The program check `status` made for a daemon that started as `recorded`.
 async fn program_check(h: &Harness, recorded: Mark) -> ProgramCheck {
-    let beat = running_daemon(h, 700, None).await;
-    let run = DaemonRun::of_beat(&beat, "0.1.0".to_owned(), program(recorded));
-    let status = h.status_with(read(run, defaults())).await.unwrap();
-    let DaemonStatus::Running {
-        record: Record::Found { program, .. },
-        ..
-    } = status.daemon
-    else {
+    let run = DaemonRun::of_beat(&beat(700), "0.1.0".to_owned(), program(recorded));
+    answering_daemon(h, 700, Some(run)).await;
+    let status = h.status().await.unwrap();
+    let Record::Found { program, .. } = status.daemon.record else {
         panic!("no record was found");
     };
     program
@@ -620,8 +321,7 @@ async fn a_program_that_could_not_be_looked_at_is_unknown_and_so_is_one_that_was
 #[tokio::test]
 async fn status_still_writes_nothing_with_a_record_and_a_program_to_compare() {
     let h = Harness::new();
-    let beat = running_daemon(&h, 700, None).await;
-    let run = run_of(&beat);
+    answering_daemon(&h, 700, Some(run_of(&beat(700)))).await;
     let writes = h.store.writes();
     let before = (
         h.store.snapshot(),
@@ -629,9 +329,7 @@ async fn status_still_writes_nothing_with_a_record_and_a_program_to_compare() {
         h.store.daemon_run(),
     );
 
-    h.status_with(read(run, guarding(GuardMode::Enforce)))
-        .await
-        .unwrap();
+    h.status().await.unwrap();
 
     assert_eq!(h.store.writes(), writes);
     assert_eq!(

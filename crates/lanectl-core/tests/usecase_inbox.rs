@@ -328,7 +328,7 @@ async fn a_write_that_fails_after_it_ran_keeps_neither_the_event_nor_the_notes()
     let before = h.store.writes();
     // The write that ends the hold of the first worktree and records it.
     h.store
-        .fail_write_after_run(before + total / 2, Failure::Commit);
+        .fail_write_after_run(before + total / 2, Failure::Write);
     remove_all(&h).await;
 
     // The removal of `A` lost its write whole: its event, and the note for the

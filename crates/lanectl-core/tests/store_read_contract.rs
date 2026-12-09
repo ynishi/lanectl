@@ -37,7 +37,7 @@ use lanectl_core::domain::owner::{Evidence, Owner, ProcessIdentity};
 use lanectl_core::domain::queue::{GrantDecision, Queue, ReleaseDecision, WaitKind};
 use lanectl_core::domain::time::{Span, Timestamp};
 use lanectl_core::domain::watch::{Seq, WatchEvent};
-use lanectl_core::infra::store_sqlite;
+use lanectl_core::infra::store_files::FileStore;
 use uuid::Uuid;
 
 fn at(secs: i64) -> Timestamp {
@@ -285,9 +285,7 @@ fn filters() -> Vec<(&'static str, JobFilter, LogFilter)> {
 async fn the_store_in_the_file_and_the_store_in_memory_answer_alike_for_every_filter() {
     let record = record();
     let dir = tempfile::tempdir().unwrap();
-    let (file, driver) = store_sqlite::open(&dir.path().join("lanectl.db"), Span::from_secs(5))
-        .await
-        .unwrap();
+    let file = FileStore::open(dir.path()).unwrap();
     let memory = MemoryStore::default();
     fill(&file, &record).await;
     fill(&memory, &record).await;
@@ -304,7 +302,6 @@ async fn the_store_in_the_file_and_the_store_in_memory_answer_alike_for_every_fi
             }
         }
     }
-    driver.shutdown().await.unwrap();
 }
 
 #[tokio::test]

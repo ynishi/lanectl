@@ -24,10 +24,10 @@ mod common;
 use std::path::PathBuf;
 
 use common::{
-    ChildScript, EARLIER, Failure, Harness, START, StartFailure, acquire_request, ended, owner,
-    secs, settings, the_lease,
+    ChildScript, EARLIER, Failure, Harness, START, StartFailure, acquire_request, ended, secs,
+    settings, the_lease,
 };
-use lanectl_core::app::ports::{Clock, Store, WorkspaceLocation};
+use lanectl_core::app::ports::{Clock, WorkspaceLocation};
 use lanectl_core::app::settings::{PartialDisk, PartialHealth, PartialMemory, PartialSwap};
 use lanectl_core::app::{AcquireHolder, AcquireReport, DaemonEnd, HealthError, WaitMode};
 use lanectl_core::domain::guard::GuardMode;
@@ -38,9 +38,8 @@ use lanectl_core::domain::health::{
 };
 use lanectl_core::domain::job::{ChildExit, CommandLine, RunOutcome, Signal, SpawnFailure};
 use lanectl_core::domain::lease::{LeaseEnd, LeaseExpiry};
-use lanectl_core::domain::owner::ProcessIdentity;
 use lanectl_core::domain::time::{Span, Timestamp};
-use lanectl_core::domain::watch::{DaemonBeat, WatchEvent};
+use lanectl_core::domain::watch::WatchEvent;
 
 const GIB: u64 = 1024 * 1024 * 1024;
 const TICK: Span = Span::from_secs(10);
@@ -694,11 +693,10 @@ async fn status_lists_only_the_resources_with_a_rule_and_says_not_read_before_a_
     let subjects: Vec<&Subject> = before.watched.iter().map(|w| &w.subject).collect();
     assert_eq!(subjects, [&data(), &Subject::Swap]);
     assert!(before.watched.iter().all(|w| w.gauge == GaugeView::NotRead));
-    assert!(!before.is_stale(), "there is no round to be as of");
 }
 
 #[tokio::test]
-async fn status_shows_where_each_resource_stands_and_that_a_stopped_daemon_is_not_current() {
+async fn status_shows_where_each_resource_stands() {
     let h = watching(|health| {
         health.disk = Some(disk(0, vec![]));
         health.memory = Some(memory(60, vec![]));
@@ -714,8 +712,6 @@ async fn status_shows_where_each_resource_stands_and_that_a_stopped_daemon_is_no
 
     let health = h.status().await.unwrap().health;
 
-    assert!(!health.current, "no daemon runs");
-    assert!(health.is_stale(), "and the states are from its last round");
     assert_eq!(
         health.watched[0].gauge,
         GaugeView::Short {
@@ -740,24 +736,6 @@ async fn status_shows_where_each_resource_stands_and_that_a_stopped_daemon_is_no
     );
     assert_eq!(health.watched[2].probe, ProbeView::Failing { since: at(0) });
     assert_eq!(h.store.writes(), writes, "status writes nothing");
-}
-
-#[tokio::test]
-async fn status_is_current_while_the_daemon_runs() {
-    let h = watching(|health| health.memory = Some(memory(0, vec![])));
-    let beat = DaemonBeat::start(
-        owner("lanectl-daemon"),
-        ProcessIdentity::new(700, EARLIER),
-        START,
-    );
-    Store::write(&h.store, move |tx| tx.put_daemon_beat(&beat))
-        .await
-        .unwrap();
-    h.processes.set_present(700, EARLIER);
-
-    assert!(h.status().await.unwrap().health.current);
-    h.processes.set_absent(700);
-    assert!(!h.status().await.unwrap().health.current);
 }
 
 #[tokio::test]

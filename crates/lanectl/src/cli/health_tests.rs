@@ -59,9 +59,8 @@ fn other(subject: Subject, gauge: GaugeView, probe: ProbeView) -> WatchedStatus 
     }
 }
 
-fn watching(current: bool, watched: Vec<WatchedStatus>) -> CliOutcome {
+fn watching(watched: Vec<WatchedStatus>) -> CliOutcome {
     status_with(HealthStatus {
-        current,
         watched,
         waiting: Vec::new(),
         schedules: Vec::new(),
@@ -72,41 +71,34 @@ fn watching(current: bool, watched: Vec<WatchedStatus>) -> CliOutcome {
 #[test]
 fn a_check_that_watches_nothing_says_so_in_one_line() {
     assert_eq!(
-        health_lines(&watching(true, Vec::new())),
-        "health: nothing watched\n"
-    );
-    assert_eq!(
-        health_lines(&watching(false, Vec::new())),
+        health_lines(&watching(Vec::new())),
         "health: nothing watched\n"
     );
 }
 
 #[test]
 fn each_watched_resource_has_a_line_of_its_own_in_words() {
-    let outcome = watching(
-        true,
-        vec![
-            disk(GaugeView::Ok, ProbeView::Readable),
-            other(
-                Subject::Memory,
-                GaugeView::Short {
-                    level: Level::Warning,
-                    since: at(100),
-                    reported: false,
-                },
-                ProbeView::Readable,
-            ),
-            other(
-                Subject::Swap,
-                GaugeView::Short {
-                    level: Level::Warning,
-                    since: at(100),
-                    reported: true,
-                },
-                ProbeView::Readable,
-            ),
-        ],
-    );
+    let outcome = watching(vec![
+        disk(GaugeView::Ok, ProbeView::Readable),
+        other(
+            Subject::Memory,
+            GaugeView::Short {
+                level: Level::Warning,
+                since: at(100),
+                reported: false,
+            },
+            ProbeView::Readable,
+        ),
+        other(
+            Subject::Swap,
+            GaugeView::Short {
+                level: Level::Warning,
+                since: at(100),
+                reported: true,
+            },
+            ProbeView::Readable,
+        ),
+    ]);
     assert_eq!(
         health_lines(&outcome),
         "health:\n\
@@ -125,21 +117,18 @@ fn group(name: &str) -> Subject {
 
 #[test]
 fn a_group_of_processes_has_a_line_and_a_json_entry_by_its_name() {
-    let outcome = watching(
-        true,
-        vec![
-            other(group("java"), GaugeView::Ok, ProbeView::Readable),
-            other(
-                group("old-daemons"),
-                GaugeView::Short {
-                    level: Level::Warning,
-                    since: at(100),
-                    reported: true,
-                },
-                ProbeView::Readable,
-            ),
-        ],
-    );
+    let outcome = watching(vec![
+        other(group("java"), GaugeView::Ok, ProbeView::Readable),
+        other(
+            group("old-daemons"),
+            GaugeView::Short {
+                level: Level::Warning,
+                since: at(100),
+                reported: true,
+            },
+            ProbeView::Readable,
+        ),
+    ]);
     assert_eq!(
         health_lines(&outcome),
         "health:\n\
@@ -175,26 +164,23 @@ fn memory_limits_are_shown_as_sizes_or_shares_in_config_show() {
 
 #[test]
 fn a_resource_that_cannot_be_read_or_has_not_been_says_so() {
-    let outcome = watching(
-        true,
-        vec![
-            disk(GaugeView::NotRead, ProbeView::Readable),
-            other(
-                Subject::Memory,
-                GaugeView::Ok,
-                ProbeView::Failing { since: at(200) },
-            ),
-            other(
-                Subject::Swap,
-                GaugeView::Short {
-                    level: Level::Warning,
-                    since: at(100),
-                    reported: true,
-                },
-                ProbeView::Failing { since: at(200) },
-            ),
-        ],
-    );
+    let outcome = watching(vec![
+        disk(GaugeView::NotRead, ProbeView::Readable),
+        other(
+            Subject::Memory,
+            GaugeView::Ok,
+            ProbeView::Failing { since: at(200) },
+        ),
+        other(
+            Subject::Swap,
+            GaugeView::Short {
+                level: Level::Warning,
+                since: at(100),
+                reported: true,
+            },
+            ProbeView::Failing { since: at(200) },
+        ),
+    ]);
     assert_eq!(
         health_lines(&outcome),
         "health:\n\
@@ -207,13 +193,10 @@ fn a_resource_that_cannot_be_read_or_has_not_been_says_so() {
 
 #[test]
 fn a_resource_that_was_never_read_and_cannot_be_is_not_said_to_be_ok() {
-    let outcome = watching(
-        true,
-        vec![disk(
-            GaugeView::NotRead,
-            ProbeView::Failing { since: at(200) },
-        )],
-    );
+    let outcome = watching(vec![disk(
+        GaugeView::NotRead,
+        ProbeView::Failing { since: at(200) },
+    )]);
     assert_eq!(
         health_lines(&outcome),
         "health:\n\
@@ -231,51 +214,40 @@ fn a_resource_that_was_never_read_and_cannot_be_is_not_said_to_be_ok() {
 }
 
 #[test]
-fn states_of_a_daemon_that_is_not_running_are_said_to_be_from_its_last_round() {
-    let outcome = watching(false, vec![disk(GaugeView::Ok, ProbeView::Readable)]);
-    assert_eq!(
-        health_lines(&outcome),
-        "health: as of the daemon's last round (the daemon is not running)\n\
-         \x20 disk /: ok\n"
-    );
-    assert_eq!(json_of(&outcome)["health"]["current"], json!(false));
-}
-
-#[test]
-fn nothing_is_said_to_be_as_of_a_round_that_never_happened() {
-    let outcome = watching(false, vec![disk(GaugeView::NotRead, ProbeView::Readable)]);
+fn the_states_are_the_running_daemons_and_always_current_in_json() {
+    let outcome = watching(vec![disk(GaugeView::Ok, ProbeView::Readable)]);
     assert_eq!(
         health_lines(&outcome),
         "health:\n\
-         \x20 disk /: not read yet\n"
+         \x20 disk /: ok\n"
     );
+    let json = json_of(&outcome);
+    assert_eq!(json["health"]["current"], json!(true));
+    assert!(json["health"].get("stale").is_none());
 }
 
 #[test]
 fn the_json_has_one_entry_for_each_watched_resource() {
-    let outcome = watching(
-        true,
-        vec![
-            disk(
-                GaugeView::Short {
-                    level: Level::Warning,
-                    since: at(100),
-                    reported: true,
-                },
-                ProbeView::Readable,
-            ),
-            other(
-                Subject::Memory,
-                GaugeView::Short {
-                    level: Level::Warning,
-                    since: at(100),
-                    reported: false,
-                },
-                ProbeView::Failing { since: at(200) },
-            ),
-            other(Subject::Swap, GaugeView::NotRead, ProbeView::Readable),
-        ],
-    );
+    let outcome = watching(vec![
+        disk(
+            GaugeView::Short {
+                level: Level::Warning,
+                since: at(100),
+                reported: true,
+            },
+            ProbeView::Readable,
+        ),
+        other(
+            Subject::Memory,
+            GaugeView::Short {
+                level: Level::Warning,
+                since: at(100),
+                reported: false,
+            },
+            ProbeView::Failing { since: at(200) },
+        ),
+        other(Subject::Swap, GaugeView::NotRead, ProbeView::Readable),
+    ]);
     assert_eq!(
         json_of(&outcome)["health"],
         json!({
@@ -307,8 +279,8 @@ fn the_json_has_one_entry_for_each_watched_resource() {
 #[test]
 fn a_check_that_watches_nothing_has_an_empty_list_in_json() {
     assert_eq!(
-        json_of(&watching(false, Vec::new()))["health"],
-        json!({"current": false, "watched": []})
+        json_of(&watching(Vec::new()))["health"],
+        json!({"current": true, "watched": []})
     );
 }
 

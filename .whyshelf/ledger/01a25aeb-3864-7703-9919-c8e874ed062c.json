@@ -1,0 +1,67 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "7fc073e73749d4f9790e0531fa67848356866903",
+      "hash": "sha256:b42c1326da6491b80826a4fe216696899121192da6a99f32f5d8722d9e64d2a5",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/guard/sighting/tests.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "4fa1b486118551f8483ec732dc9307abbba73b38",
+      "hash": "sha256:a9c0152b91839c5179d343e1e82fa69a2de9d9bfad64de81538d11c4f96f07f8",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/stopper_nix.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "b54475fa56d4324f5cbbddb15273fd0a78724402",
+      "hash": "sha256:993d31d9e064ebdbc4fa54a1239aeaf776fa735d314eac99162ccbb62a62d87d",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_guard_enforce.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "3e76b944928ca4bbe9b0aa926d7a281eb9aec682",
+      "hash": "sha256:8c56d26d047bd33403022f49a9bd9a3aae1ccf877b17a30e10507666059cfde7",
+      "link": "tests",
+      "name": "crates/lanectl-machine-tests/tests/e2e_guard_enforce.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796821694301,
+  "expires": null,
+  "frame": [
+    {
+      "address": "57a437dd5c96eb5a45e7654ac66198656772b343",
+      "hash": "sha256:dc3b34c90a0d62819bf402c20b58931c77d08e7f42a1a8380388a188008b3438",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "8"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a2203f-20ff-7225-8574-e30e5dd5ffaa"
+    }
+  ],
+  "id": "01a25aeb-3864-7703-9919-c8e874ed062c",
+  "kind": "decision",
+  "reason": "it still holds after the store moved from SQLite to state.json and JSON Lines (stage 4), with its tests ported",
+  "revision": "0a68c1236e726f343d63a0747ed012bfef3b61e3",
+  "seen": "sha256:b46651bb07a13580c7901826cf374e935de4739d22c788dcbdb8e1f754b07232",
+  "seen_address": "cb0fed481b92106d3c61d36ab629657d65ad6acb",
+  "subject": "01a2203f-20ff-7225-8574-e3138f681ca3",
+  "v": 1,
+  "verb": "approve"
+}

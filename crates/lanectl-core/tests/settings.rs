@@ -55,7 +55,6 @@ fn the_defaults_are_the_documented_ones() {
     assert_eq!(timing.waiter_stale_after(), Span::from_secs(30));
     assert_eq!(timing.wait_timeout(), Span::from_secs(3600));
     assert_eq!(timing.signal_grace(), Span::from_secs(10));
-    assert_eq!(timing.store_busy_timeout(), Span::from_secs(5));
     assert_eq!(settings.default_class(), &class("build"));
     assert_eq!(settings.default_priority(), Priority::new(0));
 

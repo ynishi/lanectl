@@ -26,7 +26,6 @@
 //!                                        │                                      (+ JobWaiting event) ─> say, loop again
 //!                                        │                       └─ outlook Never: cancel(Unservable) ─> Waited::Unservable
 //!                                        └─ Dropped / NotFound ─> Waited::Gone
-//!                        store busy ─────> PollStep::Busy: nothing said, the narration kept, loop again
 //! ```
 //!
 //! # Invariants
@@ -60,10 +59,7 @@
 //! - Every later write asks `Queue::keep_waiting` first. A wait that another
 //!   process dropped is reported as gone and is never overwritten by a
 //!   cancellation, whatever stopped the caller.
-//! - A poll write that finds the store busy does not end the wait: it warns,
-//!   says nothing, keeps the narration and the last position it had, and the
-//!   next poll tries again; the deadline does not move. Any other store
-//!   failure of a poll is returned to the caller.
+//! - A store failure of a poll is returned to the caller.
 //! - The write that stops waiting is never retried. Whatever its result, the
 //!   caller stops: a failed write leaves a wait that the next reclaim removes.
 
@@ -105,9 +101,6 @@ pub(super) enum PollStep {
     /// No slot can come by waiting any more; the job was cancelled in the
     /// write.
     Unservable(LinePosition),
-    /// The store was busy, so nothing was read: where the job stands is not
-    /// known, and nothing is made up for it.
-    Busy,
     Gone(WaiterGone),
 }
 
@@ -369,8 +362,7 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
     ///
     /// # Errors
     ///
-    /// [`StoreError`] when the first write fails, or a poll write fails for a
-    /// reason other than the store being busy.
+    /// [`StoreError`] when the first write or a poll write fails.
     pub async fn line_for(
         &self,
         ask: LineAsk,
@@ -499,7 +491,7 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
             if let Pause::Over(end) = self.pause(deadline, stop).await {
                 return Ok(self.stop_waiting(entry.job_id, end, last).await);
             }
-            let polled = self.poll(entry, &narration).await?;
+            let polled = self.poll(entry, narration.clone()).await?;
             match polled.step {
                 PollStep::Granted(lease) => {
                     say(notices, polled.voice);
@@ -512,7 +504,6 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
                     narration = polled.narration;
                     say(notices, polled.voice);
                 }
-                PollStep::Busy => {}
             }
         }
     }
@@ -532,22 +523,8 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
         }
     }
 
-    /// One poll. A busy store is not the end of the wait, and moves nothing.
-    async fn poll(&self, entry: &Entry, narration: &Narration) -> Result<Polled, StoreError> {
-        match self.poll_once(entry, narration.clone()).await {
-            Err(StoreError::Busy(source)) => {
-                tracing::warn!(job = %entry.job_id, ?source, "the store was busy; polling again");
-                Ok(Polled {
-                    step: PollStep::Busy,
-                    narration: narration.clone(),
-                    voice: Voice::Quiet,
-                })
-            }
-            other => other,
-        }
-    }
-
-    async fn poll_once(&self, entry: &Entry, narration: Narration) -> Result<Polled, StoreError> {
+    /// One poll.
+    async fn poll(&self, entry: &Entry, narration: Narration) -> Result<Polled, StoreError> {
         let reclaim = self.reclaimed().await?;
         let entry = entry.clone();
         self.ports
@@ -564,7 +541,7 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
                 let voice = match &step {
                     PollStep::Waiting(position) => narrate(tx, &mut narration, job, position, now)?,
                     PollStep::Granted(_) => narration.granted(now),
-                    PollStep::Unservable(_) | PollStep::Busy | PollStep::Gone(_) => Voice::Quiet,
+                    PollStep::Unservable(_) | PollStep::Gone(_) => Voice::Quiet,
                 };
                 Ok(Polled {
                     step,

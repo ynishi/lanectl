@@ -272,7 +272,7 @@ async fn a_lease_missing_from_the_store_stops_the_child() {
 
 #[tokio::test]
 async fn a_failed_write_that_adds_the_child_stops_the_child() {
-    for failure in [Failure::Busy, Failure::Query] {
+    for failure in [Failure::Query, Failure::Write] {
         let h = Harness::new();
         h.processes.set_present(CHILD, EARLIER);
         h.runner

@@ -1,0 +1,59 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "0b9f5ff782ddb825e9f916bd7175198a32eec17e",
+      "hash": "sha256:d01f167e4d7867271778956716b166f2cc46e0729fc6b7f9142cf32b736e5397",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/settings_health_schedule.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "9747d318f8995c141f330d04b197f4552729e966",
+      "hash": "sha256:6d42690d0834a52f12e92e400d2a4d55ab835bbc79464d4a8b7339572e7ed9ed",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_health_schedule.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "c7076536752ff19c54863647a629b6316391bf55",
+      "hash": "sha256:40930e60f6283d36429e7a8c3b976df3944213125910dbdae564904964b6d4a3",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_health_schedule.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796821696831,
+  "expires": null,
+  "frame": [
+    {
+      "address": "71d1d71a288d58ea3bb7c022586b9d8d47352ce7",
+      "hash": "sha256:0eb07f34c226a9f4da71bef0e5da4dadfd5ad5a714d2f201c200e6d0d137da23",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "17"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a225c4-c3a4-72d2-a9b2-12ce7ff89000"
+    }
+  ],
+  "id": "01a25aeb-4219-758c-9140-5aeca962b950",
+  "kind": "decision",
+  "reason": "it still holds after the store moved from SQLite to state.json and JSON Lines (stage 4), with its tests ported",
+  "revision": "0a68c1236e726f343d63a0747ed012bfef3b61e3",
+  "seen": "sha256:4ed5414545fd332fce230e3448b242662e75a4fc92a2c23c03f2d4414dc55b81",
+  "seen_address": "c849ebb093ff341c28da512eebf24a0813e8c2d0",
+  "subject": "01a225c4-c3a4-72d2-a9b2-12cf1f18faf8",
+  "v": 1,
+  "verb": "approve"
+}

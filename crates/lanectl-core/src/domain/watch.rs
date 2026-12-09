@@ -46,42 +46,29 @@
 //!                      └──> PushFailed (the event's Seq, the rule, and PushFailure: not started, failed,
 //!                           timed out or end unknown; WatchKind::push_standing keeps it from being pushed)
 //!
-//!   DaemonBeat { holder, started_at, beat_at }
-//!        │
-//!        └─ state(observations) ──> Owner::assess(holder) ──> DaemonState { Running | NotRunning | Unknown }
+//!   DaemonBeat { holder, started_at, beat_at }   the running daemon, and its last round
 //!
 //!   DaemonRun { of: RunOf { holder, started_at }, version, program: ProgramSeen }
-//!        │         written with DaemonStarted, in the same write, beside what the settings
-//!        │         were built from (a value of `app`, not of this module); replaced at every start
-//!        ├─ belongs_to(beat) ──> whether this record was written by the daemon the beat names
+//!        │         made with DaemonStarted, in the same write, and kept for as long as the daemon runs
 //!        └─ program: ProgramSeen { shown, mark: Read(text) | Missing | Unread }
 //!              ProgramMatch::of(recorded, mark now) ──> Same | Replaced | Gone | Unknown
-//!   Withheld { NotOwner | CouldNotTighten }   why a daemon did not record what its settings were built from
 //! ```
 //!
 //! # Invariants
 //!
 //! - A [`DaemonBeat`] always names a process: it is made from a
-//!   [`ProcessIdentity`], so whether the daemon is running is asked of the same
-//!   evidence as whether a lease holder is alive.
+//!   [`ProcessIdentity`], the daemon's own.
 //! - A [`DaemonRun`] holds the daemon's program and version and which daemon
-//!   wrote it, and nothing about its settings: what they were built from is a
-//!   value of `app`, kept beside it. [`DaemonRun::belongs_to`] is the one
-//!   place that says whether a stored record is the running daemon's (a daemon
-//!   of an older lanectl writes a beat and no record, so the record of the
-//!   daemon before it can stand beside a newer beat).
+//!   wrote it, and nothing about its settings: the daemon answers `status`
+//!   itself, so its settings are the ones it runs with.
 //! - A [`Mark`] says only whether two files are the same or not: how it is made
 //!   (size and time, or anything else) is the adapter's, and this module
 //!   compares. A file that is not there ([`Mark::Missing`]) and a file that
 //!   could not be read ([`Mark::Unread`]) are different marks.
 //!   [`ProgramMatch::of`] is the one place that decides whether a program
 //!   file is still the one the daemon started as.
-//! - [`DaemonBeat::state`] has no liveness rule of its own. It calls
-//!   [`Owner::assess`] on the holder and renames the answer, so a process that
-//!   could not be read is [`DaemonState::Unknown`] here exactly as it is
-//!   [`OwnerState::Unknown`] for a lease.
-//! - The beat is a record, not a lock: it says what the daemon last wrote, and
-//!   nothing in it decides whether a daemon may start.
+//! - The beat is not a lock: it says when the daemon started and last
+//!   finished a round, and nothing in it decides whether a daemon may start.
 //! - The time of the last round never moves backwards, whatever the clock
 //!   does.
 //! - A [`Seq`] is the place of an event in the order they were appended in; the
@@ -89,7 +76,6 @@
 //!   a kind of event is [`WatchKind::push_standing`], in one `match` that has no
 //!   wildcard, so a kind that is added has to be classified.
 
-use std::collections::HashMap;
 use std::fmt;
 
 use super::census::DirPath;
@@ -105,7 +91,7 @@ use super::holding::{HoldingRoot, WarnChange};
 use super::ids::{HoldingName, OwnerName, PushName, RecipeName, SweepName, WorkspaceKey};
 use super::job::{ChildExit, CommandLine, RunOutcome, SpawnFailure};
 use super::names::named;
-use super::owner::{Evidence, Owner, OwnerObservation, OwnerState, ProcessIdentity};
+use super::owner::{Evidence, Owner, ProcessIdentity};
 use super::time::{Span, Timestamp};
 use super::worktree::{BranchName, ProjectName};
 
@@ -803,19 +789,8 @@ impl WatchEvent {
     }
 }
 
-/// Whether the daemon is running, as far as the process table can say.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DaemonState {
-    /// The process that wrote the beat is there.
-    Running,
-    /// The process that wrote the beat is gone, or its id belongs to another
-    /// process now.
-    NotRunning,
-    /// The process could not be read, so nothing is known.
-    Unknown,
-}
-
-/// The record that a daemon started, and when it last finished a round.
+/// The daemon that runs: its process, when it started, and when it last
+/// finished a round.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DaemonBeat {
     holder: Owner,
@@ -830,21 +805,6 @@ impl DaemonBeat {
             holder: Owner::new(name, Evidence::process(process)),
             started_at: now,
             beat_at: now,
-        }
-    }
-
-    /// Puts a beat together from its stored parts, for
-    /// [`restore`](super::restore), which has checked them.
-    #[cfg(any(feature = "infra", test))]
-    pub(in crate::domain) fn from_parts(
-        holder: Owner,
-        started_at: Timestamp,
-        beat_at: Timestamp,
-    ) -> Self {
-        Self {
-            holder,
-            started_at,
-            beat_at,
         }
     }
 
@@ -877,15 +837,6 @@ impl DaemonBeat {
     /// When the daemon last finished a round; the start time before the first.
     pub fn beat_at(&self) -> Timestamp {
         self.beat_at
-    }
-
-    /// Whether the daemon is running, from what was observed of its process.
-    pub fn state(&self, observations: &HashMap<ProcessIdentity, OwnerObservation>) -> DaemonState {
-        match self.holder.assess(observations) {
-            OwnerState::Alive => DaemonState::Running,
-            OwnerState::Gone | OwnerState::Replaced => DaemonState::NotRunning,
-            OwnerState::Unknown => DaemonState::Unknown,
-        }
     }
 }
 
@@ -941,16 +892,6 @@ impl ProgramMatch {
     }
 }
 
-/// Why a daemon did not record what its settings were built from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Withheld {
-    /// The state directory or the store belongs to another user.
-    NotOwner,
-    /// The state directory or the store could be read by others, and could not
-    /// be made private.
-    CouldNotTighten,
-}
-
 /// Which daemon a [`DaemonRun`] was written by: the same two values the beat
 /// of that daemon starts with.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -984,12 +925,6 @@ impl DaemonRun {
             program,
         }
     }
-
-    /// Whether the daemon that `beat` names is the one that wrote this record
-    /// (the same holder, the same start).
-    pub fn belongs_to(&self, beat: &DaemonBeat) -> bool {
-        self.of.holder == *beat.holder() && self.of.started_at == beat.started_at()
-    }
 }
 
 #[cfg(test)]
@@ -1014,10 +949,6 @@ mod tests {
 
     fn beat() -> DaemonBeat {
         DaemonBeat::start(name("lanectl-daemon"), pid(7, 10), at(100))
-    }
-
-    fn seen(observation: OwnerObservation) -> HashMap<ProcessIdentity, OwnerObservation> {
-        HashMap::from([(pid(7, 10), observation)])
     }
 
     #[test]
@@ -1419,31 +1350,6 @@ mod tests {
         assert_eq!(beat.beat_at(), at(160));
     }
 
-    #[test]
-    fn the_daemon_is_running_while_its_process_is_there_with_its_start_time() {
-        let present = OwnerObservation::Present { started_at: at(10) };
-        assert_eq!(beat().state(&seen(present)), DaemonState::Running);
-    }
-
-    #[test]
-    fn the_daemon_is_not_running_when_its_process_is_absent_or_replaced() {
-        let replaced = OwnerObservation::Present { started_at: at(99) };
-        assert_eq!(
-            beat().state(&seen(OwnerObservation::Absent)),
-            DaemonState::NotRunning
-        );
-        assert_eq!(beat().state(&seen(replaced)), DaemonState::NotRunning);
-    }
-
-    #[test]
-    fn a_process_that_could_not_be_read_or_was_not_looked_at_is_unknown() {
-        assert_eq!(
-            beat().state(&seen(OwnerObservation::Unreadable)),
-            DaemonState::Unknown
-        );
-        assert_eq!(beat().state(&HashMap::new()), DaemonState::Unknown);
-    }
-
     fn seen_program(mark: Mark) -> ProgramSeen {
         ProgramSeen {
             shown: "/abs/path/bin/lanectl".to_owned(),
@@ -1451,30 +1357,15 @@ mod tests {
         }
     }
 
-    fn run_of(beat: &DaemonBeat) -> DaemonRun {
-        DaemonRun::of_beat(
-            beat,
+    #[test]
+    fn a_record_names_the_daemon_of_its_beat() {
+        let run = DaemonRun::of_beat(
+            &beat(),
             "0.1.0".to_owned(),
             seen_program(Mark::Read("1:2".to_owned())),
-        )
-    }
-
-    #[test]
-    fn a_record_belongs_to_the_beat_of_the_daemon_that_wrote_it() {
-        assert!(run_of(&beat()).belongs_to(&beat()));
-        assert!(run_of(&beat()).belongs_to(&beat().round(at(160))));
-    }
-
-    #[test]
-    fn a_record_does_not_belong_to_the_beat_of_another_process() {
-        let other = DaemonBeat::start(name("lanectl-daemon"), pid(8, 10), at(100));
-        assert!(!run_of(&beat()).belongs_to(&other));
-    }
-
-    #[test]
-    fn a_record_does_not_belong_to_the_beat_of_another_start() {
-        let later = DaemonBeat::start(name("lanectl-daemon"), pid(7, 10), at(200));
-        assert!(!run_of(&beat()).belongs_to(&later));
+        );
+        assert_eq!(run.of.holder, *beat().holder());
+        assert_eq!(run.of.started_at, beat().started_at());
     }
 
     #[test]
@@ -1533,25 +1424,5 @@ mod tests {
             ProgramMatch::of(&missing, &Mark::Read("1:2".to_owned())),
             ProgramMatch::Unknown
         );
-    }
-
-    #[test]
-    fn the_state_is_the_answer_of_assess_on_the_holder() {
-        let cases = [
-            OwnerObservation::Present { started_at: at(10) },
-            OwnerObservation::Present { started_at: at(99) },
-            OwnerObservation::Absent,
-            OwnerObservation::Unreadable,
-            OwnerObservation::NotObserved,
-        ];
-        for observation in cases {
-            let map = seen(observation);
-            let expected = match beat().holder().assess(&map) {
-                OwnerState::Alive => DaemonState::Running,
-                OwnerState::Gone | OwnerState::Replaced => DaemonState::NotRunning,
-                OwnerState::Unknown => DaemonState::Unknown,
-            };
-            assert_eq!(beat().state(&map), expected, "{observation:?}");
-        }
     }
 }

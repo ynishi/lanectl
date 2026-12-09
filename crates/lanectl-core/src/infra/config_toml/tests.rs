@@ -21,7 +21,6 @@ poll_interval = 0.25
 waiter_stale_after = 30
 wait_timeout = 600
 signal_grace = 4
-store_busy_timeout = 0.05
 
 [lanes.local]
 kind = "local"
@@ -78,7 +77,6 @@ fn expected_full() -> PartialSettings {
             waiter_stale_after: Some(Span::from_secs(30)),
             wait_timeout: Some(Span::from_secs(600)),
             signal_grace: Some(Span::from_secs(4)),
-            store_busy_timeout: Some(Span::from_micros(50_000)),
             daemon_tick: None,
             guard_tick: None,
             probe_timeout: None,
@@ -289,7 +287,7 @@ async fn lanectl_variables_make_the_env_layer() {
         ("LANECTL_DEFAULTS_CLASS", "server"),
         ("LANECTL_DEFAULTS_PRIORITY", "7"),
         ("LANECTL_TIMING_POLL_INTERVAL", "0.5"),
-        ("LANECTL_TIMING_STORE_BUSY_TIMEOUT", "2"),
+        ("LANECTL_TIMING_WAIT_TIMEOUT", "2"),
         ("LANECTL_TIMING_SIGNAL_GRACE", ""),
         ("LANECTL_SOMETHING_ELSE", "ignored"),
         ("PATH", "/bin"),
@@ -301,7 +299,7 @@ async fn lanectl_variables_make_the_env_layer() {
         default_priority: Some(Priority::new(7)),
         timing: PartialTiming {
             poll_interval: Some(Span::from_micros(500_000)),
-            store_busy_timeout: Some(Span::from_secs(2)),
+            wait_timeout: Some(Span::from_secs(2)),
             ..PartialTiming::default()
         },
         ..PartialSettings::default()

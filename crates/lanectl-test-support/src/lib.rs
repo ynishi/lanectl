@@ -63,7 +63,6 @@ poll_interval = 0.1
 waiter_stale_after = 5
 wait_timeout = 10
 signal_grace = 1
-store_busy_timeout = 5
 daemon_tick = 1
 ";
 

@@ -8,11 +8,10 @@
 //!   status      each lane with its leases (`burst` after the class of one
 //!               granted above the capacity), the leases the daemon reclaims,
 //!               and the line of waiting jobs with where each stands; then one
-//!               line saying whether the daemon runs (a running daemon has up to
-//!               two indented lines under it: its program, and whether the file
-//!               was replaced since it started, and which settings its guard and
-//!               health blocks are built with, with the settings that differ
-//!               from this call's, ten at most and the rest counted), and the guard's block:
+//!               line about the daemon that answers (its pid and last round,
+//!               with up to two indented lines under it: its program, and
+//!               whether the file was replaced since it started, and that its
+//!               guard and health blocks are built with its own settings), and the guard's block:
 //!               the builds outside a lease, what was cleared lately and how
 //!               many builds ran below each lease; then the health block: one
 //!               line when nothing is watched, otherwise one line for each
@@ -98,7 +97,7 @@ use lanectl::domain::time::{Span, Timestamp};
 
 use super::dto::StatusDto;
 use super::dto::clean::CleaningDto;
-use super::dto::daemon::{DaemonStateDto, MatchDto, SettingsDto, WhyDto, WithheldDto};
+use super::dto::daemon::{DaemonStateDto, MatchDto, SettingsDto};
 use super::dto::guard::{
     GuardDto, GuardModeDto, LoadDto, PlaceDto, PlaceKindDto, SightingDto, SightingEndDto,
     StopKindDto, StoppingDto,
@@ -113,7 +112,6 @@ use super::dto::report::{
     WorkDto, WorkKindDto,
 };
 use super::dto::{LeaseExpiryDto, WaitReasonDto};
-use super::error::causes;
 use super::exit::{CliOutcome, DaemonConfig};
 
 mod history;
@@ -1075,22 +1073,15 @@ fn watched_text(watched: &WatchedDto) -> String {
 }
 
 /// The health check's block, which ends the text of `status`: one line saying
-/// nothing is watched, or a header and one line for each watched resource (and,
-/// when the daemon is not running, that they are as of its last round). Which
-/// resources are listed and whether they are current is decided in
-/// [`HealthStatus`](lanectl::app::HealthStatus) and carried in the DTO
-/// (`stale`); this only words it.
+/// nothing is watched, or a header and one line for each watched resource.
+/// Which resources are listed is decided in
+/// [`HealthStatus`](lanectl::app::HealthStatus); this only words it.
 fn health_text(text: &mut String, health: &HealthDto) {
     if health.watched.is_empty() && health.schedules.is_empty() {
         text.push_str("health: nothing watched\n");
         return;
     }
-    let stale = if health.stale {
-        " as of the daemon's last round (the daemon is not running)"
-    } else {
-        ""
-    };
-    let _ = writeln!(text, "health:{stale}");
+    text.push_str("health:\n");
     for watched in &health.watched {
         let _ = writeln!(
             text,
@@ -1343,8 +1334,7 @@ fn guard_mode(mode: GuardModeDto) -> &'static str {
 }
 
 /// The guard's block, which ends the text of `status`: a line saying what it
-/// found outside a lease (and, when the daemon is not running, that this is as
-/// of its last round), then each such build, what was cleared lately and how
+/// found outside a lease, then each such build, what was cleared lately and how
 /// many builds ran below each lease. Which of them are shown is decided in
 /// [`GuardStatus`](lanectl::app::GuardStatus), and which process a stray is
 /// below by its pid and its start time; this only words it.
@@ -1362,13 +1352,7 @@ fn guard_text(text: &mut String, guard: &GuardDto) {
             format!("guard: {mode}, {count} builds outside a lease")
         }
     };
-    // Strays that a daemon that is not running left are from its last round.
-    let stale = if guard.current || guard.strays.is_empty() {
-        ""
-    } else {
-        " as of the daemon's last round (the daemon is not running)"
-    };
-    let _ = writeln!(text, "{found}{stale}");
+    let _ = writeln!(text, "{found}");
     // A process below a stray is listed under that stray, indented; one whose
     // stray is not in the list (it is gone, or only suspected again) is listed
     // after the others.
@@ -1410,15 +1394,11 @@ fn guard_text(text: &mut String, guard: &GuardDto) {
 
 /// What the daemon started with, under its line: which program it runs (and
 /// whether that file has been replaced since) and which settings its guard and
-/// health lines are built with. Nothing for a daemon that is not running. Which
-/// settings are used was decided in the use case; this only words it.
+/// health lines are built with (its own).
 fn record_text(text: &mut String, daemon: &DaemonStateDto) {
     let DaemonStateDto::Running {
         program, settings, ..
-    } = daemon
-    else {
-        return;
-    };
+    } = daemon;
     if let Some(program) = program {
         let state = match program.matched {
             MatchDto::Same => "unchanged since the daemon started",
@@ -1433,70 +1413,20 @@ fn record_text(text: &mut String, daemon: &DaemonStateDto) {
         );
     }
     match settings {
-        SettingsDto::ThisCall {
-            why: WhyDto::NotRunning,
-        } => {}
-        SettingsDto::ThisCall {
-            why: WhyDto::NoRecord,
-        } => {
-            text.push_str(
-                "  settings: this call's; the running daemon left no record of its own\n",
-            );
-        }
-        SettingsDto::ThisCall {
-            why: WhyDto::Withheld { reason },
-        } => {
-            let _ = writeln!(
-                text,
-                "  settings: this call's; the daemon did not record its settings: {}",
-                withheld_text(*reason)
-            );
-        }
-        SettingsDto::ThisCall {
-            why: WhyDto::Unreadable { error },
-        } => {
-            let _ = writeln!(
-                text,
-                "  settings: this call's; the daemon's record could not be read: {}",
-                error.join(": ")
-            );
-        }
         SettingsDto::Daemon => text.push_str("  settings: the daemon's\n"),
-    }
-}
-
-/// Why a daemon did not record its settings, in words.
-fn withheld_text(reason: WithheldDto) -> &'static str {
-    match reason {
-        WithheldDto::NotOwner => "the state directory or the store belongs to another user",
-        WithheldDto::CouldNotTighten => {
-            "the state directory or the store could be read by others, and could not be made private"
-        }
     }
 }
 
 /// The one line about the daemon that ends the text of `status`.
 fn daemon_text(daemon: &DaemonStateDto) -> String {
-    match daemon {
-        DaemonStateDto::NeverRan => "daemon: never started".to_owned(),
-        DaemonStateDto::Running { beat, .. } => {
-            let pid = beat
-                .pid
-                .map_or_else(String::new, |pid| format!(" (pid {pid})"));
-            format!(
-                "daemon: running{pid}, last round {}",
-                utc_micros(beat.beat_at_micros)
-            )
-        }
-        DaemonStateDto::NotRunning { beat } => format!(
-            "daemon: not running (last round {})",
-            utc_micros(beat.beat_at_micros)
-        ),
-        DaemonStateDto::Unknown { beat } => format!(
-            "daemon: unknown (its process could not be read; last round {})",
-            utc_micros(beat.beat_at_micros)
-        ),
-    }
+    let DaemonStateDto::Running { beat, .. } = daemon;
+    let pid = beat
+        .pid
+        .map_or_else(String::new, |pid| format!(" (pid {pid})"));
+    format!(
+        "daemon: running{pid}, last round {}",
+        utc_micros(beat.beat_at_micros)
+    )
 }
 
 /// The name of a lane kind, as written in the settings file: the domain's.
@@ -1632,16 +1562,8 @@ fn daemon_config_text(shown: &DaemonConfig) -> String {
     match shown {
         DaemonConfig::Lines(lines) => config_text(lines),
         DaemonConfig::NoRecord => {
-            "no record: the running daemon has not recorded what its settings were built from (it was started by an older lanectl, or no daemon runs here)\n".to_owned()
+            "no record: no daemon answered here, so there are no settings of a running daemon to show (start it with `lanectl service install`)\n".to_owned()
         }
-        DaemonConfig::Withheld(reason) => format!(
-            "no record: the daemon did not record its settings: {}\n",
-            withheld_text((*reason).into())
-        ),
-        DaemonConfig::Unreadable(why) => format!(
-            "the daemon's record could not be read: {}\n",
-            causes(why).join(": ")
-        ),
     }
 }
 
@@ -2045,7 +1967,8 @@ mod tests {
              waiting\n\
              \x20 1. {job}  beta  build  priority 3  manual: testing, queued 1970-01-01T00:00:05Z\n\
              \x20    every slot is held (by alpha); 0 ahead\n\
-             daemon: never started\n\
+             daemon: running (pid 4242), last round 1970-01-01T00:00:20Z\n\
+             \x20 settings: the daemon's\n\
              guard: shadow, nothing outside a lease\n\
              health: nothing watched\n",
             lease = lease.id(),
@@ -2701,7 +2624,7 @@ mod tests {
         let text = stdout_text(&CliOutcome::status(&report));
         assert!(
             text.starts_with(
-                "waiting: none\ncleaning\n  /work/a (with /work/a/inner)  held by lanectl-clean (pid 4242) since 1970-01-01T00:00:10Z, at most until 1970-01-01T00:30:10Z\ndaemon: never started\n"
+                "waiting: none\ncleaning\n  /work/a (with /work/a/inner)  held by lanectl-clean (pid 4242) since 1970-01-01T00:00:10Z, at most until 1970-01-01T00:30:10Z\ndaemon: running (pid 4242), last round 1970-01-01T00:00:20Z\n"
             ),
             "{text}"
         );

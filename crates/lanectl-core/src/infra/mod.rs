@@ -5,8 +5,8 @@
 //! so that nothing past this layer sees them. An adapter that grows large
 //! moves to a crate of its own.
 //!
-//! The outside worlds lanectl meets are: the store (one SQLite database shared
-//! by the command and the daemon), the process table and the resource probes
+//! The outside worlds lanectl meets are: the store (the daemon's state in its
+//! memory, kept in JSON files of the state directory), the process table and the resource probes
 //! of each platform, the service manager that keeps the daemon running
 //! (launchd, systemd), the local runner of commands (the only kind of lane),
 //! the git program that lists and removes worktrees, and the file system.
@@ -15,17 +15,17 @@
 //!   command ── Environment::from_process()
 //!           ── Locations::resolve(env)
 //!           ── read_input(env, locations) ──> RunInput ── layers_from_input ──> Layers { file, env } ──> Settings::layered(.., args)
-//!           ── assemble(settings, locations, purpose) ──> Assembled { ports, driver, files, placed }
-//!           ── App::new(ports, settings).<use case>
-//!           ── driver.shutdown()
+//!           ── assemble(settings, locations) ──> Assembled { ports, files }      (the daemon)
+//!           ── into_daemon(ports), holding the lock ── App::new(ports, settings).<use case>
+//!           ── assemble_client(settings, locations) ──> ClientPorts           (every other command)
 //!
 //!   service ── Environment::from_process() ── local_service(env) ──> the ServiceManager
 //!           ── a function of app::service (no store, no App)
 //!
 //!   port                 adapter                 translates
-//!   Store / StoreTx      store_sqlite (Isle)     rows <-> jobs, leases, events
-//!                        store_live              the daemon's: the line, the leases and the holds in memory, the rest in store_sqlite
-//!                        store_none              a client of the daemon (`run`, `acquire`): no store
+//!   Store / StoreTx      store_files (Isle)      the daemon's: the state in memory <-> state.json and the
+//!                                                JSON Lines of the history; an old lanectl.db imported once
+//!                        store_none              a client of the daemon: no store
 //!   Clock                clock_tokio             SystemTime, tokio timer <-> Timestamp, Span
 //!   IdSource             id_uuid                 UUID v7 -> JobId, LeaseId
 //!   ProcessTable         process_sysinfo         sysinfo -> ProcessIdentity, OwnerObservation
@@ -56,9 +56,9 @@
 //!
 //! # Invariants
 //!
-//! - Nothing in an adapter blocks the async runtime. The store keeps its
-//!   connection on a thread of its own; a one-off blocking read (the process
-//!   table, a directory) runs on tokio's blocking pool. The architecture rule
+//! - Nothing in an adapter blocks the async runtime. The store, and a one-off
+//!   blocking read (the process table, a directory), run on tokio's blocking
+//!   pool. The architecture rule
 //!   `no-sync-io` holds every file here; a blocking file-system call on the
 //!   blocking pool is marked where it is made.
 //! - Only [`assemble()`] chooses which adapter answers which port.
@@ -95,17 +95,16 @@ pub mod service_systemd;
 pub mod service_unsupported;
 pub mod signals_tokio;
 pub mod stopper_nix;
-pub mod store_live;
+pub mod store_files;
 pub mod store_none;
-pub mod store_sqlite;
 mod tree_names;
 pub mod workspace_find;
 pub mod workspace_fs;
 pub mod worktrees_git;
 
 pub use assemble::{
-    AssembleError, Assembled, ClientPorts, DaemonPorts, LocalPorts, LocalService, assemble,
-    assemble_client, into_daemon, local_service,
+    AssembleError, Assembled, ClientPorts, DaemonPorts, LocalPorts, LocalService, StoreDir,
+    assemble, assemble_client, into_daemon, local_service,
 };
 pub use config_toml::{
     ConfigFile, ConfigOrigin, ConfigReadError, Environment, Layers, LocationError, Locations,

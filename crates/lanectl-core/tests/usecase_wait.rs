@@ -17,14 +17,12 @@
 mod common;
 
 use common::{
-    ChildScript, EARLIER, Failure, Harness, START, ended, event_kinds, killed, run_request, secs,
-    the_job, the_lease,
+    ChildScript, EARLIER, Failure, Harness, START, event_kinds, killed, run_request, secs, the_job,
 };
 use lanectl_core::app::ports::{Clock, StoreError};
 use lanectl_core::app::{RunError, RunReport, WaitEnd, WaiterGone};
 use lanectl_core::domain::ids::LeaseId;
 use lanectl_core::domain::job::{CancelReason, ChildExit, JobState, Signal, WaiterExpiry};
-use lanectl_core::domain::lease::{LeaseEnd, LeaseExpiry};
 use lanectl_core::domain::queue::WaitLimit;
 use uuid::Uuid;
 
@@ -126,45 +124,6 @@ async fn a_step_of_the_wall_clock_does_not_end_the_wait_before_its_limit() {
 }
 
 #[tokio::test]
-async fn a_busy_store_at_a_poll_does_not_end_the_wait() {
-    let h = Harness::new();
-    h.occupy("holder", 5).await;
-    h.runner.script_child(ChildScript::exits(CHILD, secs(0), 0));
-    h.processes.set_present(CHILD, EARLIER);
-    h.store.fail_write(3, Failure::Busy);
-
-    let report = h.app.run(run_request("cargo", &["build"])).await.unwrap();
-
-    assert!(
-        matches!(report, RunReport::Ran(ChildExit::Exited(0))),
-        "{report:?}"
-    );
-    let holder = the_lease(&h.store, "holder");
-    assert_eq!(
-        ended(&holder).end(),
-        LeaseEnd::Expired(LeaseExpiry::HeartbeatOverdue)
-    );
-}
-
-#[tokio::test]
-async fn a_busy_read_at_a_poll_does_not_end_the_wait() {
-    let h = Harness::new();
-    h.occupy("holder", 5).await;
-    h.runner.script_child(ChildScript::exits(CHILD, secs(0), 0));
-    h.processes.set_present(CHILD, EARLIER);
-    // The reads of the call: the holder's slot, the two of the nesting check,
-    // the entry into the line, and then the first poll.
-    h.store.fail_read(5, Failure::Busy);
-
-    let report = h.app.run(run_request("cargo", &["build"])).await.unwrap();
-
-    assert!(
-        matches!(report, RunReport::Ran(ChildExit::Exited(0))),
-        "{report:?}"
-    );
-}
-
-#[tokio::test]
 async fn another_failure_at_a_poll_is_an_error_and_the_job_stays_in_line() {
     let h = Harness::new();
     h.occupy("holder", 3600).await;
@@ -185,12 +144,12 @@ async fn another_failure_at_a_poll_is_an_error_and_the_job_stays_in_line() {
 #[tokio::test]
 async fn a_failed_first_write_is_an_error() {
     let h = Harness::new();
-    h.store.fail_write(1, Failure::Busy);
+    h.store.fail_write(1, Failure::Query);
 
     let result = h.app.run(run_request("cargo", &["build"])).await;
 
     assert!(
-        matches!(result, Err(RunError::Store(StoreError::Busy(_)))),
+        matches!(result, Err(RunError::Store(StoreError::Query(_)))),
         "{result:?}"
     );
     assert!(h.store.jobs().is_empty());
@@ -199,7 +158,7 @@ async fn a_failed_first_write_is_an_error() {
 
 #[tokio::test]
 async fn a_failed_write_that_stops_the_wait_still_ends_it() {
-    for failure in [Failure::Busy, Failure::Query, Failure::Commit] {
+    for failure in [Failure::Query, Failure::Write] {
         let h = Harness::new();
         h.occupy("holder", 3600).await;
         h.signals.push(Signal::Interrupt);
@@ -223,30 +182,6 @@ async fn a_failed_write_that_stops_the_wait_still_ends_it() {
             JobState::Queued { .. }
         ));
     }
-}
-
-#[tokio::test]
-async fn a_deadline_with_a_busy_store_still_ends_the_wait() {
-    let h = Harness::new();
-    h.occupy("holder", 3600).await;
-    h.store.fail_write(4, Failure::Busy);
-    let request = lanectl_core::app::RunRequest {
-        wait_timeout: Some(WaitLimit::Within(secs(2))),
-        ..run_request("cargo", &["build"])
-    };
-
-    let report = h.app.run(request).await.unwrap();
-
-    assert!(
-        matches!(
-            report,
-            RunReport::Cancelled {
-                end: WaitEnd::Timeout,
-                ..
-            }
-        ),
-        "{report:?}"
-    );
 }
 
 #[tokio::test]

@@ -137,13 +137,12 @@ pub(super) type StatusAnswer =
 /// How the router reaches the `status` use case of the daemon.
 pub(super) type StatusSource = Arc<dyn Fn() -> StatusAnswer + Send + Sync>;
 
-/// What `POST /config` answers with: the settings the daemon recorded when it
-/// started, read again for each request.
+/// What `POST /config` answers with: the settings the daemon runs with.
 pub(super) type ConfigAnswer =
     Pin<Box<dyn Future<Output = Result<DaemonConfig, StatusError>> + Send>>;
 
-/// How the router reaches what `config show --daemon` shows; the argument is
-/// whether to name the layer of each value.
+/// How the router reaches what `config show --daemon` shows, the settings the
+/// daemon runs with; the argument is whether to name the layer of each value.
 pub(super) type ConfigSource = Arc<dyn Fn(bool) -> ConfigAnswer + Send + Sync>;
 
 /// The daemon stopped while it ran a removal a client asked for.
@@ -513,23 +512,19 @@ struct ApiError {
 }
 
 impl ApiError {
-    /// A failure of a use case whose cause is the store's `store`.
-    fn of(error: &(dyn std::error::Error + 'static), store: &StoreError) -> Self {
-        let (code, kind) = match store {
-            StoreError::Busy(_) => (StatusCode::SERVICE_UNAVAILABLE, ErrorKindDto::StoreBusy),
-            _ => (StatusCode::INTERNAL_SERVER_ERROR, ErrorKindDto::Store),
-        };
+    /// A failure of a use case whose cause is the store's.
+    fn of(error: &(dyn std::error::Error + 'static)) -> Self {
         Self {
-            code,
+            code: StatusCode::INTERNAL_SERVER_ERROR,
             body: ErrorDto {
-                kind,
+                kind: ErrorKindDto::Store,
                 error: causes(error),
             },
         }
     }
 
     fn store(error: &StoreError) -> Self {
-        Self::of(error, error)
+        Self::of(error)
     }
 
     fn invalid(error: &Invalid) -> Self {
@@ -552,7 +547,7 @@ impl ApiError {
     /// the request.
     fn failed(error: &(dyn std::error::Error + 'static), store: Option<&StoreError>) -> Self {
         match store {
-            Some(store) => Self::of(error, store),
+            Some(_) => Self::of(error),
             None => Self::refused(error),
         }
     }
@@ -638,7 +633,7 @@ impl WaitNotices for WaitNotes {
 
 async fn status_answer(State(served): State<Served>) -> Result<Json<StatusDto>, ApiError> {
     let report = (served.status)().await.map_err(|error| match &error {
-        StatusError::Store(store) => ApiError::of(&error, store),
+        StatusError::Store(_) => ApiError::of(&error),
     })?;
     let limits = served.limits();
     Ok(Json(
@@ -894,7 +889,7 @@ async fn release(
             .release(lease, request.result)
             .await
             .map_err(|error| match &error {
-                lanectl::app::ReleaseError::Store(store) => ApiError::of(&error, store),
+                lanectl::app::ReleaseError::Store(_) => ApiError::of(&error),
             })?;
     let shown =
         RenderedDto::of(CliOutcome::Release(decision)).map_err(|error| ApiError::output(&error))?;
@@ -911,7 +906,7 @@ async fn heartbeat(
         .heartbeat(lease)
         .await
         .map_err(|error| match &error {
-            lanectl::app::HeartbeatError::Store(store) => ApiError::of(&error, store),
+            lanectl::app::HeartbeatError::Store(_) => ApiError::of(&error),
         })?;
     let shown = RenderedDto::of(CliOutcome::Heartbeat(decision))
         .map_err(|error| ApiError::output(&error))?;
@@ -981,7 +976,7 @@ async fn unread(
         .unread(&owner)
         .await
         .map_err(|error| match &error {
-            lanectl::app::InboxError::Store(store) => ApiError::of(&error, store),
+            lanectl::app::InboxError::Store(_) => ApiError::of(&error),
         })?;
     Ok(Json(UnreadDto { count }))
 }
@@ -1019,7 +1014,7 @@ async fn log(
         .log(request)
         .await
         .map_err(|error| match &error {
-            LogError::Store(store) => ApiError::of(&error, store),
+            LogError::Store(_) => ApiError::of(&error),
         })?;
     rendered(CliOutcome::Log(report))
 }
@@ -1034,7 +1029,7 @@ async fn log_event(
         .log_event(seq)
         .await
         .map_err(|error| match &error {
-            LogError::Store(store) => ApiError::of(&error, store),
+            LogError::Store(_) => ApiError::of(&error),
         })?;
     rendered(match line {
         Some(line) => CliOutcome::Log(LogReport {
@@ -1054,7 +1049,7 @@ async fn inbox(
         .inbox(request)
         .await
         .map_err(|error| match &error {
-            InboxError::Store(store) => ApiError::of(&error, store),
+            InboxError::Store(_) => ApiError::of(&error),
         })?;
     rendered(CliOutcome::Inbox(report))
 }
@@ -1098,7 +1093,7 @@ async fn config(
     let shown = (served.config)(request.origin)
         .await
         .map_err(|error| match &error {
-            StatusError::Store(store) => ApiError::of(&error, store),
+            StatusError::Store(_) => ApiError::of(&error),
         })?;
     rendered(CliOutcome::ConfigShowDaemon(shown))
 }

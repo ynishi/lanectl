@@ -6,7 +6,7 @@
 //!   Store::gauge_states()        ─┤
 //!   Store::reaction_runs()       ─┤
 //!   Store::schedules()           ─┤
-//!   Store::census_state()        ─┴─ HealthStatus::of(.., daemon) ──> HealthStatus { current, watched: [WatchedStatus], waiting: [WaitingReaction], schedules: [ScheduleStatus], census: Option<CensusView> }
+//!   Store::census_state()        ─┴─ HealthStatus::of(..) ──> HealthStatus { watched: [WatchedStatus], waiting: [WaitingReaction], schedules: [ScheduleStatus], census: Option<CensusView> }
 //!                                                                    (CensusView: the last census's snapshot classified again, classify(ledger, snapshot, terms))
 //!
 //!   per resource   subject  Subject    Disk { slot, path } | Memory | Swap
@@ -17,7 +17,9 @@
 //!
 //! # Invariants
 //!
-//! - Only the resources with a rule in the settings of this call are listed,
+//! - The daemon answers `status` itself, so the settings are the daemon's and
+//!   what is listed is what it found at its latest round.
+//! - Only the resources with a rule in the settings are listed,
 //!   in the order of their names ([`GaugeId`](crate::domain::health::GaugeId)): the disks, memory,
 //!   swap. A record that the store holds for a resource nobody watches any
 //!   more is left out, as a stored stray is left out when the guard is off.
@@ -28,7 +30,7 @@
 //!   now ([`GaugeRecord::kept_for`]), and one whose reads have all failed. A
 //!   record is read only through [`GaugeRecord::kept_for`], so a level the rule
 //!   no longer has is not shown.
-//! - A reaction is listed as waiting only when the settings of this call still
+//! - A reaction is listed as waiting only when the settings still
 //!   write it: it is looked up by its name ([`ReactionKey::of`], through
 //!   [`Watched::named_reactions`]), so a reaction that was removed or
 //!   rewritten leaves a stored row that is not shown (the row stays), and so
@@ -38,19 +40,15 @@
 //!   in that shortage: one left from a shortage that is over is not waiting
 //!   for anything. Whether one waits is what its stored record says, as the
 //!   loop that runs the reactions wrote it; nothing is decided again here.
-//! - Every schedule written in the settings of this call is listed, in the
-//!   order written, whether or not a daemon runs: a schedule no daemon has
+//! - Every schedule written in the settings is listed, in the
+//!   order written: a schedule the daemon has not
 //!   found yet is [`ScheduleView::NotSeen`], and any other has the next due
 //!   moment [`Schedule::due`] says (the same function the round uses), or, when
 //!   it is due and was not started, since when and what its record says it
 //!   waits for. A waiting said for an earlier due moment is not shown. A stored
 //!   row of a schedule that is no longer written is not shown.
-//! - [`HealthStatus::current`] is true only while the daemon runs. Otherwise
-//!   the states are those of its last round and may no longer be true, which
-//!   [`HealthStatus::is_stale`] says (not when nothing was read yet and no
-//!   schedule was seen: there is no round to be as of). These two decide it; the command only words it.
-//! - The census is shown only when `[census]` is written in the settings of
-//!   this call and a census has run: it is what the last one kept, classified
+//! - The census is shown only when `[census]` is written in the settings
+//!   and a census has run: it is what the last one kept, classified
 //!   again by [`classify`] against the ledger and the terms of these settings, so
 //!   a holding removed since shows its directory as stale. Where a directory
 //!   lies was placed by that census and is kept as it was: a holding added since
@@ -63,7 +61,6 @@
 
 use super::ports::CensusState;
 use super::settings::HealthSettings;
-use super::status::DaemonStatus;
 use crate::domain::census::{CensusTerms, DirPath, Mismatch, Unaccounted, Withheld, classify};
 use crate::domain::health::{
     Alarm, Due, GaugeRecord, GaugeView, ProbeView, ReactionKey, ReactionRecord, ReactionWhat,
@@ -126,7 +123,7 @@ pub struct ScheduleStatus {
 }
 
 /// What the last census found, as `status` shows it: classified again from the
-/// snapshot the census kept, against the ledger and the terms of this call.
+/// snapshot the census kept, against the ledger and the terms of the settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CensusView {
     /// When the last census was made.
@@ -175,23 +172,18 @@ impl CensusView {
 /// What `status` reports about the health check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HealthStatus {
-    /// Whether the states are what a running daemon found at its latest round.
-    /// When the daemon is not running (or not known to be) they are from its
-    /// last round, and may no longer be true.
-    pub current: bool,
     /// The watched resources, in the order of their names
     /// ([`GaugeId`](crate::domain::health::GaugeId)): the disks, memory, swap.
     /// Empty when no rule is written.
     pub watched: Vec<WatchedStatus>,
     /// The reactions that wait, in the order of the resources and of each
-    /// `on_alert` list. Only reactions written in the settings of this call
-    /// are listed.
+    /// `on_alert` list. Only reactions written in the settings are listed.
     pub waiting: Vec<WaitingReaction>,
-    /// The schedules written in the settings of this call, in the order
-    /// written. Empty when none is written.
+    /// The schedules written in the settings, in the order written. Empty
+    /// when none is written.
     pub schedules: Vec<ScheduleStatus>,
     /// What the last census found. `None` when `[census]` is not written in the
-    /// settings of this call, and when no census has run yet.
+    /// settings, and when no census has run yet.
     pub census: Option<CensusView>,
 }
 
@@ -208,28 +200,10 @@ pub(super) struct ScheduleFacts<'a> {
 }
 
 impl HealthStatus {
-    /// Whether what is listed is from the last round of a daemon that is not
-    /// running, and so may no longer be true. It is not when the daemon runs,
-    /// and not when nothing was read yet: there is no round to be as of. A
-    /// schedule a daemon has seen counts as read: with no daemon running,
-    /// nothing will start it.
-    pub fn is_stale(&self) -> bool {
-        let read = self
-            .watched
-            .iter()
-            .any(|watched| watched.gauge != GaugeView::NotRead)
-            || self
-                .schedules
-                .iter()
-                .any(|schedule| schedule.view != ScheduleView::NotSeen);
-        !self.current && read
-    }
-
     /// The health part of the report, and the one place that decides what of
-    /// the stored records is shown, and whether it is current.
+    /// the stored records is shown.
     pub(super) fn of(
         health: &HealthSettings,
-        daemon: &DaemonStatus,
         records: &[GaugeRecord],
         runs: &[(ReactionKey, ReactionRecord)],
         schedule_facts: &ScheduleFacts<'_>,
@@ -300,7 +274,6 @@ impl HealthStatus {
             })
             .collect();
         Self {
-            current: matches!(daemon, DaemonStatus::Running { .. }),
             watched,
             waiting,
             schedules,

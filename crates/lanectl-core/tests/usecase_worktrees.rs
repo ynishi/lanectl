@@ -720,7 +720,7 @@ async fn a_store_that_cannot_be_read_right_after_the_hold_gives_the_hold_back_an
 async fn a_hold_that_cannot_be_taken_keeps_the_worktree() {
     let h = harness(CleanMode::On);
     // The hold of A is the first write.
-    h.store.fail_write(1, Failure::Commit);
+    h.store.fail_write(1, Failure::Query);
     let report = h.app.remove_worktrees(everywhere(false)).await.unwrap();
     assert_eq!(
         entry(&report, A).verdict,

@@ -16,21 +16,21 @@
 //!             client function (release, heartbeat, wait, clean, worktrees, history, log, inbox, keep,
 //!             unkeep ──> Shown, what the daemon rendered)
 //!       ── daemon, the one command that opens the store:
-//!             assemble ── App::new (shared: Arc) ── the use case ── driver.shutdown ──> CliOutcome
+//!             assemble ── App::new (shared: Arc) ── the use case ──> CliOutcome
 //!
-//!   daemon:  assemble (the places of the store are made private) ── into_daemon (the line in
-//!            memory, read from the store once) ── Boot { version, program, input }
-//!            ── instance lock of the state dir ──┬─ held by another ──> AlreadyRunning
-//!                                                └─ taken ── server::bind(daemon.listen) ── daemon_addr::write
-//!                                                   ── join!(App::daemon(boot) then stopping = true and stop the server,
-//!                                                            server::serve(router(Served { status_source, the App as Desk })),
-//!                                                            server::end_unclaimed)
-//!                                                   ── daemon_addr::remove ── lock dropped ──> Ended
-//!   status:  inside the daemon for GET /status:
-//!            App::daemon_run ── settings_from(the recorded input, protection, no layer of arguments) ──> Recorded
-//!            ── App::status(recorded, the program files) ── StatusDto::from
-//!   config show --daemon, inside the daemon for POST /config: the same Recorded ──> the daemon's
-//!            settings as lines, or why there are none
+//!   daemon:  assemble (the places of the store are made private) ── instance lock of the state dir
+//!            ──┬─ held by another ──> AlreadyRunning
+//!              └─ taken ── into_daemon (the state read once into memory) ── Boot { version, program }
+//!                 ── server::bind(daemon.listen) ── daemon_addr::write
+//!                 ── App::daemon_start(boot) ──┬─ failed ── daemon_addr::remove ──> the error
+//!                                              └─ Started
+//!                 ── join!(App::daemon_until_stopped(started) then stopping = true and stop the server,
+//!                          server::serve(router(Served { status_source, the App as Desk })),
+//!                          server::end_unclaimed)
+//!                 ── daemon_addr::remove ── lock dropped ──> Ended
+//!   status:  inside the daemon for GET /status: App::status(the program files) ── StatusDto::from
+//!   config show --daemon, inside the daemon for POST /config: config_show(the daemon's own
+//!            settings, origin) ──> its settings as lines
 //!   clean, worktrees: the daemon runs App::clean (every workspace) / App::remove_worktrees with its
 //!            own settings; `--dry-run` only narrows the mode; the first signal of the command is
 //!            told to the daemon, which raises the cancel (the removal closes by itself), and the
@@ -70,8 +70,11 @@
 //! - Only the daemon that holds the lock binds the server and writes
 //!   `daemon.addr`, and it does both before the use case starts: a server that
 //!   cannot start is a failure of `daemon`, and the use case is not run. The
-//!   server is told to stop when the use case has returned, so the daemon ends
-//!   on its signal as it did; the file is removed before the lock is dropped.
+//!   start of the daemon (its first beat) is recorded before the server
+//!   serves, so every request finds a daemon that has started; a start that
+//!   fails removes `daemon.addr` again. The server is told to stop when the use
+//!   case has returned, so the daemon ends on its signal as it did; the file is
+//!   removed before the lock is dropped.
 //! - The commands that are clients of the daemon ([`asks_daemon`]) reach it
 //!   before anything is assembled and stop with [`CliError::NoDaemon`] when
 //!   none answers: they never read or write the store in its place, and open
@@ -84,26 +87,18 @@
 //!   the daemon's is what `config show --daemon` beside `config show` shows.
 //! - `config show` without `--daemon` reads only the layers, so it neither
 //!   creates the state directory nor opens the store. With `--daemon` it asks
-//!   the daemon, which holds the record it shows; with no daemon to ask there is
-//!   no running daemon, so there is no record of one, and the store is not
-//!   opened to find that out.
-//! - Settings are built in one function, [`settings_from`], for the settings of
-//!   this call and for the settings of a daemon, built again from the input it
-//!   recorded: the daemon's layer of the command line is empty because `lanectl
-//!   daemon` takes no argument that is a setting (a test holds this), so it is
-//!   not recorded and the record is rebuilt with an empty one. A record that
-//!   cannot be built into settings keeps the error of the step that failed
-//!   (`Unreadable`), and is never replaced by the settings of this call.
+//!   the daemon, which answers with the settings it runs with; with no daemon
+//!   to ask there is nothing to show, and the store is not opened to find that
+//!   out.
+//! - Settings are built in one function, [`settings_from`], for every command
+//!   and for the daemon, which reads them once when it starts.
 //! - What the census must keep out of ([`Environment::protection`]: the home
 //!   from `HOME` on a platform that has such places) is read from the
-//!   environment here and handed to the settings as a value; it is no layer and
-//!   no part of the recorded input. The settings refuse a scan root in such a
-//!   place, and the use case passes the same value to the walk.
+//!   environment here and handed to the settings as a value; it is no layer.
+//!   The settings refuse a scan root in such a place, and the use case passes
+//!   the same value to the walk.
 //! - The daemon, the one command that opens the store, makes its places
 //!   private before it records anything ([`assemble`]).
-//! - The store's thread is shut down after the use case, whatever its result.
-//!   A failure to close the store is a warning: the result was already
-//!   recorded, and it must not hide what became of the work.
 //!
 //! # Errors
 //!
@@ -119,17 +114,17 @@ use lanectl::app::ports::{
 };
 use lanectl::app::settings::{PartialSettings, Settings, SettingsError, SourcedSettings};
 use lanectl::app::{
-    App, Boot, Input, Recorded, RunInput, RunRecord, ServiceMode, ServiceRequest, StatusError,
-    Unreadable, config_show, service_install, service_status, service_uninstall,
+    App, Boot, RunInput, ServiceMode, ServiceRequest, StatusError, config_show, service_install,
+    service_status, service_uninstall,
 };
 use lanectl::domain::census::Protection;
 use lanectl::domain::ids::OwnerQuery;
 use lanectl::domain::queue::WaitLimit;
-use lanectl::domain::watch::{Mark, ProgramSeen, Withheld};
+use lanectl::domain::watch::{Mark, ProgramSeen};
 use lanectl::infra::{
     AssembleError, Assembled, ConfigReadError, Environment, FsPrograms, InstanceLock,
-    InstanceLockError, Locations, Placed, assemble, assemble_client, into_daemon,
-    layers_from_input, local_service, read_input,
+    InstanceLockError, Locations, assemble, assemble_client, into_daemon, layers_from_input,
+    local_service, read_input,
 };
 use lanectl::infra::{daemon_addr, instance_lock};
 
@@ -178,8 +173,6 @@ pub async fn execute(cli: Cli, env: Environment) -> Result<(CliOutcome, Trailer)
         let app = Arc::new(App::new(ports, sourced.clone()).through(lanes));
         let called = Called {
             sourced: &sourced,
-            input: &input,
-            placed: Placed::NotChecked,
             files: &FsPrograms,
             locations: &locations,
             env: &env,
@@ -190,16 +183,9 @@ pub async fn execute(cli: Cli, env: Environment) -> Result<(CliOutcome, Trailer)
     }
     // Only `daemon` is left: the one command that opens the store. Its places
     // are made private before it records anything.
-    let Assembled {
-        ports,
-        driver,
-        files,
-        placed,
-    } = assemble(sourced.settings(), &locations).await?;
+    let Assembled { ports, files } = assemble(sourced.settings(), &locations).await?;
     let called = Called {
         sourced: &sourced,
-        input: &input,
-        placed,
         files: &files,
         locations: &locations,
         env: &env,
@@ -216,7 +202,7 @@ pub async fn execute(cli: Cli, env: Environment) -> Result<(CliOutcome, Trailer)
             .map_err(|error| CliError::from(AssembleError::Store(error)))
     })
     .await;
-    let result = match opened {
+    match opened {
         Ok(Some((lock, ports))) => {
             // Shared, because the daemon's server answers from the same `App`
             // while the daemon runs.
@@ -235,11 +221,7 @@ pub async fn execute(cli: Cli, env: Environment) -> Result<(CliOutcome, Trailer)
             Trailer::Nothing,
         )),
         Err(error) => Err(error),
-    };
-    if let Err(error) = driver.shutdown().await {
-        tracing::warn!("the store could not be closed cleanly: {error}");
     }
-    result
 }
 
 /// The one place that says which commands are clients of the daemon: every
@@ -309,27 +291,12 @@ impl From<BuildError> for CliError {
     }
 }
 
-impl From<BuildError> for Unreadable {
-    fn from(error: BuildError) -> Self {
-        match error {
-            BuildError::Layers(error) => Self::Input(Box::new(error)),
-            BuildError::Settings(error) => Self::Settings(error),
-        }
-    }
-}
-
 /// The settings that `input` and the command line's layer `args` make: the one
-/// way settings are built, for the settings of this call and, from what the
-/// daemon recorded, for the settings of the daemon.
-///
-/// The daemon has no argument that is a setting (`lanectl daemon` takes none, so
-/// its [`Cli::settings_layer`] is empty), so what it recorded has no layer of
-/// arguments and its settings are built with an empty one.
+/// way settings are built, for every command and for the daemon.
 ///
 /// `protection` is what the census must keep out of on this machine, which the
 /// environment of this process says ([`Environment::protection`]): it is not a
-/// setting and is not in the input, so a record is checked against the places of
-/// the machine that reads it.
+/// setting and is not in the input.
 fn settings_from(
     input: &RunInput,
     protection: Protection,
@@ -344,44 +311,13 @@ fn settings_from(
     )?)
 }
 
-/// What the daemon recorded of itself (`run`, from [`App::daemon_run`] or
-/// [`App::running_daemon_run`]), with its settings built again from the input
-/// it recorded; `Recorded::None` when there is no record.
-fn recorded(record: Option<RunRecord>, protection: &Protection) -> Recorded {
-    let Some(RunRecord { run, input }) = record else {
-        return Recorded::None;
-    };
-    let run = Box::new(run);
-    match &input {
-        Input::Withheld(reason) => {
-            let reason = *reason;
-            Recorded::Withheld { run, reason }
-        }
-        // The daemon's layer of the command line is empty (see `settings_from`).
-        Input::Recorded(input) => {
-            let built = settings_from(input, protection.clone(), PartialSettings::default());
-            match built {
-                Ok(sourced) => Recorded::Read {
-                    run,
-                    sourced: Box::new(sourced),
-                },
-                Err(error) => Recorded::Unreadable {
-                    run,
-                    why: error.into(),
-                },
-            }
-        }
-    }
-}
-
-/// What `daemon` starts with: this program and its version, and what the
-/// settings were built from, or why that is not recorded.
+/// What `daemon` starts with: this program and its version.
 ///
 /// A daemon does not depend on being able to say what it runs: when its own
 /// file cannot be named, a line in the log says so and it starts all the same,
 /// recording the path as far as it is known (the first word of its command line)
 /// with a mark that says the file could not be looked at.
-pub(super) async fn boot<F: ProgramFiles>(input: &RunInput, placed: Placed, files: &F) -> Boot {
+pub(super) async fn boot<F: ProgramFiles>(files: &F) -> Boot {
     let program = match files.here().await {
         Ok(program) => program,
         Err(error) => {
@@ -392,23 +328,15 @@ pub(super) async fn boot<F: ProgramFiles>(input: &RunInput, placed: Placed, file
             }
         }
     };
-    let input = match placed {
-        Placed::Private => Input::Recorded(input.clone()),
-        Placed::Withheld(reason) => Input::Withheld(reason),
-        // Not a result a daemon's `assemble` gives. A place that was not looked
-        // at is not known to be private, so nothing is recorded into it.
-        Placed::NotChecked => Input::Withheld(Withheld::CouldNotTighten),
-    };
     Boot {
         version: env!("CARGO_PKG_VERSION").to_owned(),
         program,
-        input,
     }
 }
 
 /// What `config show` shows: the settings of this call, or, with `--daemon`,
-/// what the daemon answers. With no daemon to ask there is no record of a
-/// running daemon to show (as in `status`), and no store is opened.
+/// what the daemon answers. With no daemon to ask there are no settings of a
+/// running daemon to show, and no store is opened.
 async fn config_shown(
     sourced: &SourcedSettings,
     state_dir: &Path,
@@ -424,38 +352,17 @@ async fn config_shown(
     })
 }
 
-/// `config show --daemon`, run by the daemon: the settings the running daemon
-/// was started with, or why they are not shown.
-async fn daemon_config<S, C, I, P, R, G, W, H, L, K, T>(
-    app: &App<S, C, I, P, R, G, W, H, L, K, T>,
-    protection: &Protection,
-    origin: bool,
-) -> Result<DaemonConfig, StatusError>
-where
-    S: Store,
-    C: Clock,
-    P: ProcessTable,
-{
-    let run = app.running_daemon_run().await?;
-    Ok(match recorded(run, protection) {
-        Recorded::None => DaemonConfig::NoRecord,
-        Recorded::Withheld { reason, .. } => DaemonConfig::Withheld(reason),
-        Recorded::Unreadable { why, .. } => DaemonConfig::Unreadable(why),
-        Recorded::Read { sourced, .. } => DaemonConfig::Lines(config_show(&sourced, origin)),
-    })
-}
-
-/// What `POST /config` of the daemon's server calls: [`daemon_config`], with
-/// the daemon's record.
+/// What `POST /config` of the daemon's server calls: the settings the daemon
+/// runs with, as lines ([`config_show`]), the layer of each named when
+/// `origin` is asked for. They are the settings it read once when it started.
 fn config_source<S, C, I, P, R, G, W, H, L, K, T>(
     app: &SharedApp<S, C, I, P, R, G, W, H, L, K, T>,
-    protection: Protection,
 ) -> ConfigSource
 where
-    S: Store + 'static,
-    C: Clock + 'static,
+    S: 'static,
+    C: 'static,
     I: 'static,
-    P: ProcessTable + 'static,
+    P: 'static,
     R: 'static,
     G: 'static,
     W: 'static,
@@ -467,19 +374,16 @@ where
 {
     let app = Arc::clone(app);
     Arc::new(move |origin| -> ConfigAnswer {
-        let app = Arc::clone(&app);
-        let protection = protection.clone();
-        Box::pin(async move { daemon_config(&app, &protection, origin).await })
+        let lines = config_show(app.sourced(), origin);
+        Box::pin(async move { Ok::<_, StatusError>(DaemonConfig::Lines(lines)) })
     })
 }
 
-/// What `GET /status` of the daemon's server calls: what `status` runs when no
-/// daemon answers it, here run by the daemon, with the daemon's settings and
-/// record.
+/// What `GET /status` of the daemon's server calls: the `status` use case, run
+/// by the daemon with its own settings.
 fn status_source<S, C, I, P, R, G, W, H, L, K, T, F>(
     app: &SharedApp<S, C, I, P, R, G, W, H, L, K, T>,
     files: &F,
-    protection: Protection,
 ) -> StatusSource
 where
     S: Store + 'static,
@@ -501,11 +405,7 @@ where
     Arc::new(move || -> StatusAnswer {
         let app = Arc::clone(&app);
         let files = files.clone();
-        let protection = protection.clone();
-        Box::pin(async move {
-            let recorded = recorded(app.daemon_run().await?, &protection);
-            app.status(recorded, &files).await
-        })
+        Box::pin(async move { app.status(&files).await })
     })
 }
 
@@ -514,7 +414,9 @@ where
 /// the line (see [`locked_then`]); otherwise it is taken here. A lock that
 /// another daemon holds is an outcome, not a failure: nothing is started. A
 /// server that cannot be bound, or whose address cannot be written, is a
-/// failure, and the daemon is not started.
+/// failure, and the daemon is not started. The start is recorded
+/// ([`App::daemon_start`]) before the server serves; a start that fails
+/// removes the address again and is the failure of `daemon`.
 async fn run_daemon<S, C, I, P, R, G, W, H, L, K, T>(
     app: &SharedApp<S, C, I, P, R, G, W, H, L, K, T>,
     state_dir: &Path,
@@ -553,6 +455,18 @@ where
     daemon_addr::write(state_dir, bound.addr())
         .await
         .map_err(ServeError::Addr)?;
+    // The start (the first beat, which `status` reads) is recorded before the
+    // server answers anything. A daemon that cannot start leaves no address.
+    let started = match app.daemon_start(boot).await {
+        Ok(started) => started,
+        Err(error) => {
+            if let Err(removal) = daemon_addr::remove(state_dir).await {
+                tracing::warn!(error = %removal, "the address of the daemon's server could not be removed");
+            }
+            drop(lock);
+            return Err(error.into());
+        }
+    };
     let (stopping, life_stopping) = tokio::sync::watch::channel(false);
     let desk: Arc<dyn Desk> = Arc::clone(app) as Arc<dyn Desk>;
     let served = Served::new(
@@ -573,7 +487,7 @@ where
     let removals = served.clone();
     let unclaimed = server::end_unclaimed(served);
     let daemon = async {
-        let ended = app.daemon(boot).await;
+        let ended = app.daemon_until_stopped(started).await;
         // The streams end first, ending nothing (their leases and holds stay
         // for the next daemon), so the server can stop.
         stopping.send_replace(true);
@@ -668,10 +582,6 @@ async fn service(
 struct Called<'a, F> {
     /// The settings of this call, with their layers.
     sourced: &'a SourcedSettings,
-    /// What the settings were built from.
-    input: &'a RunInput,
-    /// Whether the places of the store are private (for a daemon).
-    placed: Placed,
     /// The program files.
     files: &'a F,
     /// The places of the settings file and of the state directory.
@@ -838,10 +748,10 @@ where
             CliOutcome::Shown(client::wait(called.daemon()?, &request, say_text, signals).await?)
         }
         Command::Daemon => {
-            let boot = boot(called.input, called.placed, called.files).await;
+            let boot = boot(called.files).await;
             // The lock the entry took before it read the line (`locked_then`).
-            let status = status_source(app, called.files, called.env.protection());
-            let config = config_source(app, called.env.protection());
+            let status = status_source(app, called.files);
+            let config = config_source(app);
             let state_dir = &called.locations.state_dir;
             let lock = called
                 .lock

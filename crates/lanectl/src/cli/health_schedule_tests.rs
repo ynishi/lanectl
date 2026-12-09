@@ -100,21 +100,6 @@ fn status_says_for_each_schedule_when_it_is_next_due_or_since_when_and_why_it_wa
 }
 
 #[test]
-fn with_only_schedules_and_no_daemon_running_the_header_says_the_lines_are_from_its_last_round() {
-    let mut report = report_with(every_view());
-    report.health.current = false;
-    let outcome = CliOutcome::status(&report);
-
-    let text = stdout_text(&outcome);
-
-    assert!(
-        text.contains("health: as of the daemon's last round (the daemon is not running)\n"),
-        "{text}"
-    );
-    assert_eq!(json_of(&outcome)["health"]["current"], json!(false));
-}
-
-#[test]
 fn a_check_that_watches_nothing_and_has_no_schedule_says_so_in_one_line() {
     let text = stdout_text(&status_with(Vec::new()));
     assert!(text.ends_with("health: nothing watched\n"), "{text}");

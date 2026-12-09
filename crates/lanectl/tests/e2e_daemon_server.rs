@@ -138,7 +138,7 @@ fn status_without_a_daemon_stops_with_125_and_makes_no_store() {
 
     assert_no_daemon(&sandbox);
 
-    assert!(!sandbox.path().join("state").join("lanectl.db").exists());
+    assert!(!sandbox.path().join("state").join("state.json").exists());
 }
 
 #[test]
