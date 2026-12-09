@@ -23,7 +23,6 @@ workspace = true
 default = ["cli"]
 cli = [
     "dep:clap",
-    "dep:anyhow",
     "dep:serde",
     "dep:serde_json",
     "dep:tokio",
@@ -48,7 +47,6 @@ doc = false
 [dependencies]
 lanectl-core.workspace = true
 clap = { workspace = true, optional = true }
-anyhow = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["rt", "net", "sync", "time"], optional = true }

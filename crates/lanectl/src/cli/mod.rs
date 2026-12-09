@@ -8,7 +8,7 @@
 //!    │                                                   │
 //!    │ usage error / --help                              ├─ output::emit ──> stdout (result), stderr (why)
 //!    └──────────────────────────────────────────────────>├─ trailer::Trailer::line ─> stderr, one line, after the result
-//!                                                        ├─ error::report ─> stderr (a failure, with its causes)
+//!                                                        ├─ error::report ─> stderr, `lanectl: {"error":[...]}`
 //!                                                        └─ exit::exit_code ─> the process's exit code (of the outcome alone)
 //!
 //!   args     the clap definition: the one description of the commands
@@ -47,8 +47,10 @@
 //!   same holds for a removal that a cleaning left on that pool when the daemon
 //!   gave it up (`DaemonEnd::Abandoned`): the process ends with exit 0 and a
 //!   note on stderr, and the hold on the workspace ends by itself.
-//! - Warnings the library logs (a store that was busy, a process that could not
-//!   be read) go to stderr through `tracing`, one line each.
+//! - Every line on stderr is `lanectl: <json>`: a note, the trailer, the
+//!   error, and each warning the library logs through `tracing` (a store that
+//!   was busy, a process that could not be read), as
+//!   `{"level":"WARN","message":...}` with the warning's fields.
 //!
 //! # Errors
 //!
@@ -118,7 +120,7 @@ pub fn main_code() -> u8 {
                 let _ = writeln!(io::stderr(), "{line}");
             }
         }
-        Err(error) => eprintln!("{}", error::report(error)),
+        Err(error) => eprintln!("{}", error::report(&error)),
     }
     code
 }
@@ -145,12 +147,40 @@ fn run_blocking(cli: Cli) -> Result<(CliOutcome, Trailer), CliError> {
     result
 }
 
-/// Shows the library's warnings on stderr, one line each.
+/// Shows the library's warnings on stderr, one `lanectl: <json>` line each:
+/// the level, the message and the warning's fields, flat in one object.
 fn init_logging() {
     tracing_subscriber::fmt()
+        .json()
+        .flatten_event(true)
+        .with_current_span(false)
+        .with_span_list(false)
         .with_max_level(tracing::Level::WARN)
-        .with_writer(io::stderr)
+        .with_writer(|| NoteLine)
         .with_target(false)
         .without_time()
         .init();
+}
+
+/// stderr, with `lanectl: ` in front of each line `tracing` writes.
+///
+/// The formatter of `tracing_subscriber` writes the whole line of an event with
+/// one `write_all`, so each `write_all` here is one line and gets the prefix
+/// once; `write` goes the same way, so a part is never written without it.
+struct NoteLine;
+
+impl io::Write for NoteLine {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.write_all(buf).map(|()| buf.len())
+    }
+
+    fn write_all(&mut self, buf: &[u8]) -> io::Result<()> {
+        let mut stderr = io::stderr().lock();
+        stderr.write_all(b"lanectl: ")?;
+        stderr.write_all(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        io::stderr().flush()
+    }
 }

@@ -170,8 +170,9 @@ where
                 biased;
                 exit = child.wait() => return exit.map(|exit| (exit, overrun)),
                 signal = self.ports.signals.next() => grace = self.pass_on(grace, child, signal),
+                // The overrun is the run's report (`RunReport::OverLimit`): it is
+                // not logged as well.
                 told = &mut over_limit, if overrun.is_none() => {
-                    tracing::warn!(%lease, ?told, "the slot was held past its limit; stopping the command");
                     overrun = Some(told);
                     grace = self.pass_on(grace, child, Signal::Terminate);
                 }

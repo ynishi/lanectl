@@ -3,13 +3,14 @@
 //! A failure of lanectl (the settings, the store, the place for its files, the
 //! command line) is a [`CliError`]; what became of the work (it ran, it was
 //! refused a slot, it was cancelled) is a [`CliOutcome`](super::exit::CliOutcome)
-//! and never an error here. The outermost layer wraps the error in `anyhow` and
-//! prints it with its whole chain of causes on one line on stderr.
+//! and never an error here. The outermost layer writes it on stderr as one line
+//! of JSON, `lanectl: {"error":[...]}`: the message of the error and then the
+//! message of each of its causes, as the daemon answers a failure.
 //!
 //! # Errors
 //!
 //! Each variant forwards the message and the causes of the error it wraps, so
-//! the line on stderr names what failed and, after each colon, why:
+//! the list on stderr names what failed and, after it, why:
 //!
 //! - [`CliError::Usage`]: the arguments are wrong. The message is clap's, with
 //!   the usage; run `lanectl --help`.
@@ -158,10 +159,10 @@ pub fn causes(error: &(dyn std::error::Error + 'static)) -> Vec<String> {
     messages
 }
 
-/// The text printed on stderr for a failure: the outermost layer wraps the
-/// error in `anyhow`, and the alternate format prints the whole chain.
-pub fn report(error: CliError) -> String {
-    format!("{:#}", anyhow::Error::new(error).context("lanectl"))
+/// The line written on stderr for a failure, without its newline:
+/// `lanectl: {"error":[...]}`, the error and each of its causes.
+pub fn report(error: &CliError) -> String {
+    format!("lanectl: {}", serde_json::json!({ "error": causes(error) }))
 }
 
 #[cfg(test)]
@@ -170,12 +171,12 @@ mod tests {
     use lanectl::app::ports::StoreError;
 
     #[test]
-    fn the_report_names_the_failure_and_each_cause_on_one_line() {
-        let cause = io::Error::other("disk gone");
+    fn the_report_is_one_line_of_json_with_the_failure_and_each_cause() {
+        let cause = io::Error::other("disk \"gone\"");
         let error = CliError::Status(StatusError::Store(StoreError::Query(Box::new(cause))));
         assert_eq!(
-            report(error),
-            "lanectl: the store failed: a query failed: disk gone"
+            report(&error),
+            r#"lanectl: {"error":["the store failed","a query failed","disk \"gone\""]}"#
         );
     }
 }

@@ -343,9 +343,9 @@ for it when a worktree it had a job in is removed:
 lanectl run --owner agent-a -- cargo test --workspace
 # ... later, `lanectl worktrees` removes the worktree ...
 lanectl run --owner agent-a -- cargo test --workspace
-# lanectl: 1 unread note for agent-a; read them with: lanectl inbox --owner agent-a
+# lanectl: {"unread":{"count":1,"owner":"agent-a"}}
 lanectl inbox --owner agent-a
-# 11-30 01:02:03Z  worktree_removed  webapp: /abs/path/trees/a (branch wt-a)
+# {"owner":"agent-a","letters":[...]}   (each note with the worktree_removed event it is about)
 ```
 
 The line on stderr ends every command that names its owner (`run`, `acquire`,

@@ -13,7 +13,7 @@
 //!   heartbeat  0 renewed | 1 ended, not found
 //!   wait       0 every job followed has ended, whatever its own result (the output says how)
 //!              | 1 no record of what was named | 2 nothing to watch: the last job had ended
-//!              already (its line is printed, stderr says so) | 124 wait timeout
+//!              already (the job is printed) | 124 wait timeout
 //!              | 128+n a signal n stopped it
 //!   log --watch-seq   1 no event of the daemon is at that place (stderr says so), the code `wait --job` has for
 //!                     a job that is not there; 0 otherwise

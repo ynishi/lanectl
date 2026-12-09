@@ -98,10 +98,10 @@ For a coding agent:
   `lanectl wait` is for the end of a job that another session runs: it follows
   a job, the job of a lease, or the jobs asked for under a name, takes no slot
   and writes nothing. It ends when every job it began with has ended, and
-  prints one line for each (how long it waited and ran, and how it ended).
-  Exit {ok} means it watched them and they ended, whatever their own result (the
-  line says it). {nothing_to_watch} means there was nothing to watch, because the job had ended
-  already (stderr says so; the line is printed); {refused} means no record of what was
+  prints them as `history` does (how long each waited and ran, and how it
+  ended). Exit {ok} means it watched them and they ended, whatever their own
+  result. {nothing_to_watch} means there was nothing to watch, because the job had ended
+  already (the job is printed); {refused} means no record of what was
   named; {timeout} the time ran out (`--wait-timeout SECS`, {wait_timeout} seconds by default,
   or `none`); {signal}+n a signal. A job whose process is gone counts as ended.
   `wait --owner NAME` may see an old job of the same name when a name is used
@@ -112,12 +112,17 @@ For a coding agent:
   events of jobs and of the daemon, oldest first; `--since 2h` and `--limit N`
   narrow both.
 
+  Each command prints its result as one line of JSON on stdout (`run` after
+  the command's own output), and each line lanectl writes on stderr is
+  `lanectl: ` and one JSON value: a note while it waits, a warning, or the
+  error with its causes.
+
   When a git worktree you worked in is removed, you are told. Name yourself
   with `--owner NAME` on `run` (or `acquire`, or `keep`), the same name every
   time; a command that names an owner ends with a line on stderr when that
   owner has notes it did not read:
 
-      lanectl: 1 unread note for agent-a; read them with: lanectl inbox --owner agent-a
+      lanectl: {{\"unread\":{{\"count\":1,\"owner\":\"agent-a\"}}}}
 
   `lanectl inbox --owner NAME` prints the notes, oldest first, and marks them
   read (`--peek` does not mark them, `--all` lists the newest {all_limit} whether read or
@@ -197,7 +202,7 @@ Places (the first one that is set wins):
   must exist. A file inside a repository or the current directory is not read.
 
 The settings file:
-  Each line `config show` prints is a key of the file. For example
+  Each setting `config show` prints is a key of the file. For example
   `lanes.local.capacity.build = 2` is written as
 
       [lanes.local]
@@ -465,13 +470,15 @@ pub fn run() -> String {
 Take a slot, run a command in it, and give the slot back.
 
 Waits in line when no slot is free. The command's own output goes to \
-this process's stdout and stderr.
+this process's stdout and stderr; then the report of the run (how it \
+ended, how long it waited and ran) is printed as one line of JSON on \
+stdout.
 
-While it waits, stderr says why, one `lanectl: ...` line at a time: when \
-the wait begins, when the reason changes or another job takes the slot, \
-and every `timing.wait_notice_every` seconds ({notice_every} by default) while \
-nothing changes; a slot that came after a wait says `got a slot after` \
-and how long it took, and one that was free at once says nothing. The \
+While it waits, stderr says why, one `lanectl: <json>` note at a time: \
+when the wait begins, when the reason changes or another job takes the \
+slot, and every `timing.wait_notice_every` seconds ({notice_every} by default) \
+while nothing changes; a slot that came after a wait is told with how \
+long it took, and one that was free at once is not told. The \
 wait ends after `--wait-timeout` seconds \
 (`timing.wait_timeout` by default); the command does not run then. \
 `--wait-timeout none` never gives up because of time: the wait ends when \
@@ -479,14 +486,14 @@ the slot comes, on a signal, or when no slot can come by waiting.
 
 Called from inside a command that `lanectl run` or `acquire --pid` \
 started, for a slot of the same class, it takes no slot of its own: the \
-command runs in the slot above it, and one line on stderr says so.
+command runs in the slot above it, and a note on stderr says so.
 
 A slot is held for at most `--max-hold` seconds (`max_hold.<class>` by \
 default: {max_hold} for `build` and `rust`, none for `server` and for a \
 class the settings do not name; `--max-hold none` for no limit). At the \
 limit the daemon says so: the command's process group is sent SIGTERM, \
 then SIGKILL after `timing.signal_grace` seconds, the slot is given back, \
-and one `lanectl:` line on stderr says the limit and how long it was held.
+and the report says the limit and how long it was held.
 
 Exit codes: the command's own; {timeout} the wait ran out; {over_limit} the command \
 was stopped at its `--max-hold` limit (a command of yours may also exit {over_limit}); \
@@ -518,8 +525,9 @@ window and the limit, and the newest jobs that ended within `--since` \
 of now (a length: `90s`, `15m`, `2h`, `3d`; {back} by default), \
 at most `--limit` of them ({limit} by default, {max} at most; the limit \
 counts the jobs that ended). A job that waits or runs shows its time so \
-far with a `+`. `--owner` and `--workspace` narrow the list. The last \
-line says how many jobs were listed and when the oldest was queued.
+far. `--owner` and `--workspace` narrow the list. It prints the jobs \
+(`rows`), how many there are (`count`) and when the oldest was queued \
+(`oldest`).
 
 It reads the record and writes nothing; a job is shown as the record \
 holds it, so one whose process is gone shows as running until a command \
@@ -540,9 +548,9 @@ pub fn log() -> String {
         "\
 List what happened, oldest first: the events of jobs and of the daemon.
 
-One line for each event: its time, `job` and the job's id (or `watch` \
-for an event of the daemon, which belongs to no job), its kind and what \
-it says. The newest `--limit` events within `--since` of now are shown \
+It prints the events (`lines`), each an event of a job (with the job's \
+id) or of the daemon (which belongs to no job), with its time and kind. \
+The newest `--limit` events within `--since` of now are shown \
 ({limit} and {back} by default). `--kind` keeps only that kind of event \
 (repeat it for several; `lanectl log --help` lists the names), and \
 `--job` keeps the events of one job, and none of the daemon's.
@@ -579,16 +587,14 @@ gets a note in its inbox, written in the same transaction as the \
 `acquire --owner` or `keep --owner`; the name lanectl gives a `run` that names \
 no owner (`run-<pid>`) is never told.
 
-It prints the unread notes, oldest first, one line each (the time, the kind of \
-event and what it says, as `log` does), and marks them read in the same \
-transaction, so two commands that run at once do not both read a note. `--peek` \
-prints them and marks nothing. `--all` prints the newest {ALL_LIMIT} notes, read \
-or not, and marks nothing. With no note it says `no notes for NAME`. It prints \
-one object whose notes are the events `log` shows, \
-with `read_at_micros` (null for a note that was unread when it was listed).
+It prints the unread notes (`letters`), oldest first, each with the event \
+it is about, and marks them read in the same transaction, so two \
+commands that run at once do not both read a note. `--peek` prints them \
+and marks nothing. `--all` prints the newest {ALL_LIMIT} notes, read or not, \
+and marks nothing.
 
 A command that names an owner (`run --owner`, `acquire`, `wait --owner`, \
-`keep --owner`, `unkeep --owner`) ends with one line on stderr that says how \
+`keep --owner`, `unkeep --owner`) ends with a note on stderr that says how \
 many notes that owner has not read; it marks none.
 
 Exits {ok} (also when there is no note), and {lanectl} when lanectl itself failed.",
@@ -632,8 +638,8 @@ with `git worktree remove`, without force; git's refusal is in the \
 output, and the branch is never removed. Files git ignores (build \
 output) go with the worktree.
 
-The output has one line for each worktree, with the reason in words. \
-`--project` looks at one project. The command runs once and by hand; \
+It prints each project with each of its worktrees and why it was or was \
+not removed. `--project` looks at one project. The command runs once and by hand; \
 nothing runs by itself unless a schedule is written with `{{ do = \
 \"worktrees\" }}` (or `{{ do = \"worktrees\", project = \"NAME\" }}`). The first \
 SIGINT, SIGTERM or SIGHUP cancels the run: it finishes the worktree it is \
@@ -722,10 +728,9 @@ Name what to follow with exactly one of `--job ID`, `--lease ID` (the job \
 that lease was granted to) and `--owner NAME` (the jobs asked for under \
 that name). The jobs followed are those that had not ended when `wait` \
 began: a job that NAME asks for later is not followed. It ends when they \
-all have, and prints one line for each, as `history` does. A job whose \
-process is gone counts as ended (the line says how). While it waits, \
-stderr says so when it begins and every `timing.wait_notice_every` \
-seconds.
+all have, and prints them as `history` does. A job whose process is \
+gone counts as ended. While it waits, a note on stderr says so when it \
+begins and every `timing.wait_notice_every` seconds.
 
 The wait ends after `--wait-timeout` seconds (`timing.wait_timeout` by \
 default); `none` never gives up because of time.
@@ -736,9 +741,8 @@ gives its exit code). `--owner` may find an old job of the same name when \
 a name is used again.
 
 Exit codes: {ok} it watched the jobs and every one has ended, whatever its \
-own result (the `outcome` of each line says how); {nothing_to_watch} there was nothing to \
-watch, because the last job had ended already (its line is printed and \
-stderr says so); {refused} no job was ever asked for under that name, or no such \
+own result; {nothing_to_watch} there was nothing to watch, because the last \
+job had ended already (it is printed); {refused} no job was ever asked for under that name, or no such \
 id; {timeout} the time ran out; {lanectl} lanectl itself failed; {signal}+n ended by \
 signal n.",
         ok = EXIT_OK,

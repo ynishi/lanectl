@@ -1579,7 +1579,7 @@ mod tests {
         assert!(log.contains("LANECTL_PUSH_EXE"), "{log}");
         let inbox = long_help(&["inbox"]);
         assert!(
-            inbox.contains("--peek") && inbox.contains("no notes for"),
+            inbox.contains("--peek") && inbox.contains("marks nothing"),
             "{inbox}"
         );
         let top = long_help(&[]);

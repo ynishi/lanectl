@@ -214,25 +214,23 @@
 //! a number of seconds, so a wait with no limit is asked for by each call. For
 //! `acquire`, `--wait-timeout` without `--wait` is a usage error, `none` too.
 //!
-//! While `run` (or `acquire --wait`) waits, stderr says why, one line each, so a
-//! quiet command is not taken for a stuck one: `lanectl: waiting for a slot:
-//! every slot is held (by agent-a); 2 ahead` when the wait begins, a line again
-//! when the kind of reason changes or the holders change, and `lanectl: still
-//! waiting (1m): ...` every `timing.wait_notice_every` seconds (60 by default)
-//! while nothing changes, and `lanectl: got a slot after 1m` when the slot
+//! While `run` (or `acquire --wait`) waits, stderr says why, one note
+//! (`WaitNote`) each, so a quiet command is not taken for a stuck one:
+//! `lanectl: {"Voice":{"Began":...}}` with where the job stands when the wait
+//! begins, `NewReason` or `NewHolders` when the kind of reason or the holders
+//! change, `Still` every `timing.wait_notice_every` seconds (60 by default)
+//! while nothing changes, and `Granted` with how long it waited when the slot
 //! comes (a slot that was free at once says nothing). The reason is the one
-//! `status` shows. A wait that ran
-//! out ends with `lanectl: gave up waiting for a slot: the wait timed out:`
-//! and where the job stood. A class that no lane runs (a class other than
-//! `build` has no capacity until the settings give it one) cannot get a slot by
-//! waiting, so it is not waited for: `run` and
-//! `acquire` (with or without `--wait`) say `no slot can be had by waiting` and
+//! `status` shows. A wait that ran out ends with a report of where the job
+//! stood. A class that no lane runs (a class other than `build` has no capacity
+//! until the settings give it one) cannot get a slot by waiting, so it is not
+//! waited for: `run` and `acquire` (with or without `--wait`) report it and
 //! exit 3.
 //!
 //! A `run` called from inside a command that holds a slot of the same class (a
 //! command of an outer `run`, or of a process an `acquire --pid` named) takes no
 //! slot of its own: its command runs in the slot above it, nothing is recorded
-//! for it, and stderr says `running inside the slot of lease ...`. It ends with
+//! for it, and a `Nested` note on stderr names the lease. It ends with
 //! its command's own code. Which slot is above it is read from the chain of
 //! parent processes, the one the guard judges by; when the process list cannot
 //! be read it says so and waits for a slot of its own.
@@ -270,39 +268,34 @@
 //!
 //! **`history`** lists the jobs, the one queued first first, with how long each
 //! waited and ran and how it stands or ended. A job that has not ended is always
-//! listed (its times are so far, and end with `+`); of the jobs that have, the
-//! newest `--limit` (50 by default, 1 to 1000) that ended within `--since` (a
-//! length such as `90s`, `15m`, `2h` or `3d`; 24 hours by default) are, and the
-//! limit counts those only. `--owner` and `--workspace` narrow the list. The
-//! text is a table with the columns `queued`, `owner`, `class`, `waited`, `ran`,
-//! `end` and `work`, and ends with one line that says how many jobs are in it
-//! and when the oldest was queued. It reads the record and writes nothing, so a
-//! job whose process is gone shows as running until a command that writes, or
-//! the daemon, reclaims it. Its JSON has `rows` (each a `job` and its
-//! `course`: how long it waited and ran, and its outcome), `count` and
-//! `oldest`.
+//! listed (its times are so far); of the jobs that have, the newest `--limit`
+//! (50 by default, 1 to 1000) that ended within `--since` (a length such as
+//! `90s`, `15m`, `2h` or `3d`; 24 hours by default) are, and the limit counts
+//! those only. `--owner` and `--workspace` narrow the list. It reads the record
+//! and writes nothing, so a job whose process is gone shows as running until a
+//! command that writes, or the daemon, reclaims it. It prints `rows` (each a
+//! `job` and its `course`: how long it waited and ran, and its outcome),
+//! `count` and `oldest`.
 //!
 //! **`log`** lists the events of jobs and of the daemon as one list, oldest
-//! first: the newest `--limit` of them within `--since`. A line has the time, the
-//! job's id (or `watch` for an event of the daemon, which belongs to no job), the
-//! kind and what it says (`job_waiting  no_free_slot ahead=0`). `--kind` keeps
-//! the events of one kind (repeat it for several; `log --help` lists the names)
-//! and `--job ID` those of one job, and none of the daemon's. In JSON an event of
-//! the daemon has its place in the record (`seq`) and the owners whose inbox
-//! holds a note about it (`to`, empty when none does). `log --watch-seq SEQ`
+//! first: the newest `--limit` of them within `--since`, as `lines`, each an
+//! event of a job (with the job's id) or of the daemon (which belongs to no
+//! job). `--kind` keeps the events of one kind (repeat it for several; `log
+//! --help` lists the names) and `--job ID` those of one job, and none of the
+//! daemon's. An event of the daemon has its place in the record (`seq`) and
+//! the owners whose inbox holds a note about it (`to`, empty when none does).
+//! `log --watch-seq SEQ`
 //! shows the one event of the daemon at that place, whenever it happened (it is
 //! not cut by `--since` or `--limit`, and cannot be given with `--since`,
 //! `--kind`, `--job` or `--limit`); it is how a command that the daemon runs for
-//! a push rule reads the event it was run for. A place with no event is said on
-//! stderr and exits 1, as `wait` does for a job that is not there
-//! (the JSON is the place, `N`).
+//! a push rule reads the event it was run for. A place with no event exits 1,
+//! as `wait` does for a job that is not there (the JSON is the place, `N`).
 //!
 //! **`inbox`** prints the notes of the owner `--owner NAME`: the unread ones,
-//! oldest first, one line each (the time of the event, its kind and what it
-//! says, as `log` words it), and marks them read in the same transaction, so two
-//! commands that run at once do not both print a note. `--peek` prints them and
-//! marks nothing, and `--all` prints the newest 50 notes, read or not, and marks
-//! nothing. With no note it prints an empty list and exits 0. Its JSON has the
+//! oldest first, and marks them read in the same transaction, so two commands
+//! that run at once do not both print a note. `--peek` prints them and marks
+//! nothing, and `--all` prints the newest 50 notes, read or not, and marks
+//! nothing. With no note it prints an empty list and exits 0. It prints the
 //! `owner` and its `letters`, each the event it is about and whether it was
 //! read. A note is written for an owner who had a job in the removed
 //! worktree, or in a workspace inside it, within `notify.lookback`; nothing is
@@ -314,7 +307,7 @@
 //! changing it (the exit code and stdout are the command's own):
 //!
 //! ```text
-//! lanectl: 2 unread notes for agent-a; read them with: lanectl inbox --owner agent-a
+//! lanectl: {"unread":{"count":2,"owner":"agent-a"}}
 //! ```
 //!
 //! It marks none read, and says nothing for a command that named no owner (a
@@ -326,18 +319,18 @@
 //! and writes nothing. The jobs followed are those that had not ended when it
 //! began; a job asked for later under the same name is not followed. A job whose
 //! process is gone counts as ended, as the next command that writes would find
-//! it. When they have ended it prints one line for each, as `history` does, and
-//! exits 0, whatever their own results (the `end` of a line says how each
-//! ended): 0 means that it watched them and they ended. When there was nothing
-//! to watch, because the last job of the name (or the job or lease named) had
-//! ended already, it prints that job's line and exits 2; stderr says `nothing to
-//! wait for` and the report is `NothingLive` where the other is `Ended`. A caller that has just started a job must not take
+//! it. When they have ended it prints them, as `history` does, and exits 0,
+//! whatever their own results (the outcome of each says how it ended): 0 means
+//! that it watched them and they ended. When there was nothing to watch,
+//! because the last job of the name (or the job or lease named) had ended
+//! already, it prints that job and exits 2; the report is `NothingLive` where
+//! the other is `Ended`. A caller that has just started a job must not take
 //! that for the end of its job: the record may have been read before the job was
 //! in it, and a name that is used again matches an old job. A name that was never
 //! asked for exits 1
-//! (`"Unknown"`). While it waits, stderr says so when it begins
-//! (`lanectl: waiting for 2 jobs to end`) and every `timing.wait_notice_every`
-//! seconds. It gives up after `--wait-timeout` seconds (`timing.wait_timeout` by
+//! (`"Unknown"`). While it waits, a note on stderr says so when it begins
+//! (`lanectl: {"Watching":{"live":2}}`) and every `timing.wait_notice_every`
+//! seconds (`StillWatching`). It gives up after `--wait-timeout` seconds (`timing.wait_timeout` by
 //! default) with 124, or never with `none`; a signal ends it with 128+n.
 //!
 //! `wait` is for the end of a job that another session runs. The end of a `run`
@@ -351,67 +344,51 @@
 //! `wait --owner` may match an old job of the same name; `--job` and `--lease`
 //! name one job.
 //!
-//! **`status`** shows each lane with the leases it holds, the leases the next
-//! command will reclaim and why, and the waiting jobs in line order with where
-//! each stands (a job for a workspace that is held for a cleaning waits with
-//! `its workspace is held while build output is removed`; the held workspaces
-//! are listed under `cleaning` with their holder and the time the hold ends at
-//! the latest, when there are any; the keeps in force are listed under `keeps`,
-//! when there are any, each with its directory and who asked and until when
-//! (`until unused for 3600s (lapses at .. at the earliest)` for an idle keep), or
-//! `from the settings (cleanup.keep)`), and ends with one line about the daemon
-//! that answers (`daemon: running (pid 123), last round ..`). Under it come up
-//! to two lines about what it started with, because a daemon reads its settings
-//! once, when it starts, and runs the program it was started as: `  program:
-//! 0.1.0, /path/lanectl, unchanged since the daemon started` (or `replaced
-//! since the daemon started; it still runs the old one`, `gone since ..`, or
-//! `whether it changed since the daemon started is not known`), and `
-//! settings: the daemon's`: the guard's and the health check's blocks are
-//! built with the settings the daemon runs with. The daemon answers
-//! `status`, so an edit to the settings file shows only after the daemon has
-//! started again; `config show --daemon` beside `config show` shows the
-//! difference. After
-//! the daemon's lines comes the guard's block (`guard: shadow, nothing
-//! outside a lease`, or `guard: shadow, 1 build outside a lease` with one line
-//! per build (in the mode `enforce` the word is `enforce`, and a build that is
-//! being stopped says how far that has got: `to be asked to stop (graceful)`,
-//! `asked to stop (graceful) at ..`, for a build that was killed and a later
-//! round has seen there, `asked to stop (forced) at ..; it is still running
-//! and does not stop`, and for a build that may not be asked, `could not be
-//! stopped: it may not be asked (graceful), as of ..; it is not asked
-//! again`), a `recently cleared` list, and a `lease loads` list that says, for
-//! each lease, in how many rounds builds ran below it, in how many two or more
-//! ran at once, and the most at once). With the guard off in the settings it is
-//! built with it says `guard: off` and lists no build outside a lease, since what is
-//! stored then is left over from before. The last block is the health check's: `health: nothing watched`
-//! when the settings have no rule and no schedule, otherwise `health:` and one line for each
-//! watched resource (`  disk /: ok`, `  disk /: short since .. (alerting)`,
-//! `  memory: short since .. (not yet reported)`, `  swap: cannot be read since
-//! ..`, or `not read yet` until a read of it has worked, which stays so while
-//! its reads fail: `  disk /: not read yet (cannot be read since ..)`). After
-//! them comes a line for each
-//! reaction of an alert that waits, as the settings it is built with still write it (`  disk:
-//! command free-disk waits: a lease is active (since ..)`, `  disk: clean waits:
-//! its minimum interval is not over (since ..)`), and a line for each schedule
-//! the settings write (`  schedule "free-disk": next due ..`, `due since ..,
-//! waits: a lease is active (since ..)` when it is due and has not been
-//! started, or `not seen by a daemon yet`). It writes nothing.
+//! **`status`** prints the daemon's report (`StatusReport`) and the limit of
+//! each run it serves:
+//!
+//! - `lanes`: each lane with its capacities and the leases it holds;
+//!   `expiring`: the leases the next round will reclaim, and why;
+//! - `waiting`: the waiting jobs in line order, each with where it stands (a
+//!   job for a workspace that is held for a cleaning waits for that hold);
+//!   `cleanings`: the held workspaces, with their holder and the time the hold
+//!   ends at the latest;
+//! - `keeps`: the keeps in force, `Declared` (the directory, who asked and
+//!   until when: `Never`, `At` a time, or `Idle` for a time) or `Settings`
+//!   (`cleanup.keep`);
+//! - `daemon`: the daemon that answers (its `beat`: who it is, when it started
+//!   and last finished a round) and the `record` of what it started with: the
+//!   program and whether the file is the `Same`, `Replaced` (it still runs the
+//!   old one), `Gone` or `Unknown` since it started;
+//! - `guard`: the mode it is built with, the builds outside a lease
+//!   (`strays`, each a sighting: the process, its command, its place, and its
+//!   state: flagged, being stopped and how far that has got, or ended),
+//!   `recently_cleared`, and the `loads` of each lease (in how many rounds
+//!   builds ran below it, in how many two or more ran at once, and the most at
+//!   once). With the guard off there is no build outside a lease, since what is
+//!   stored then is left over from before;
+//! - `health`: each watched resource with its gauge (`NotRead`, `Ok`, or
+//!   `Short` with its level and since when) and whether it can be read, each
+//!   reaction of an alert that waits and why, each schedule the settings write
+//!   (`NotSeen`, `Next`, or `Overdue` and what it waits for), and the census.
+//!
+//! It writes nothing. A daemon reads its settings once, when it starts, and
+//! builds the report with them, so an edit to the settings file shows only
+//! after the daemon has started again; `config show --daemon` beside `config
+//! show` shows the difference.
 //!
 //! `status` asks the running daemon (`GET /status` at the address in
-//! `daemon.addr` in the state directory) and shows its answer, the same text
-//! and JSON. A daemon builds that answer with its own settings, so the lanes,
-//! the waiting jobs and the keeps are the daemon's; `config show --daemon`
-//! shows what the daemon runs with, to compare with `config show`. With no
+//! `daemon.addr` in the state directory) and prints its answer. With no
 //! daemon to reach (no `daemon.addr`, or nothing takes a connection at it, as
 //! after a daemon was killed) `status` says how to start one and exits 125. A
 //! daemon that was reached and answered with an error (its store failed) is
-//! an error of `status` (exit 125, the daemon's message on stderr).
+//! an error of `status` (exit 125, the daemon's causes on stderr).
 //!
 //! **`daemon`** runs in the foreground until it gets SIGINT, SIGTERM or SIGHUP,
 //! and then exits 0. It does not put itself in the background: it is meant to be
 //! started by the service manager of the platform (launchd, systemd). Only one
 //! runs per state directory, decided by a lock on `daemon.lock` in it; a second
-//! prints `lanectl: a daemon is already running for <state dir>` and exits 0, so
+//! prints that a daemon already runs for the state directory and exits 0, so
 //! a service manager that restarts a failed process does not start it again in
 //! a loop. Once at start and then at every `timing.daemon_tick` it frees the
 //! slots of holders that are gone, with the same reclaim a command runs, so a dead holder's slot is free
@@ -550,9 +527,9 @@
 //! memory and swap), with limits past the first level's: while it alerts, the
 //! first level says and runs nothing, and a thing alerts at one level at most
 //! in a round. More disks are watched with `[health.disks.<name>]` (named
-//! `disk:<name>`; no two disks may name the same path). `status` shows one line
-//! for each, at the most serious level that was reported, and `log` says
-//! `disk critical` or `disk:data`.
+//! `disk:<name>`; no two disks may name the same path). `status` shows each,
+//! at the most serious level that was reported, and `log` names the disk and
+//! the level.
 //! A resource that cannot be read is recorded as such, once, and its state is
 //! left as it was; a read that takes longer than `timing.probe_timeout` (10
 //! seconds unless set) is given up and counts as a read that cannot be done, so
@@ -1006,10 +983,6 @@
 //!
 //! ```text
 //! lanectl clean --dry-run
-//! dry run: nothing was removed; set cleanup.mode = "on" ...   (stderr)
-//! /work/project
-//!   would remove target (cargo)  1.5 GiB
-//! would remove 1 directories, 1.5 GiB
 //! ```
 //!
 //! **`worktrees`** removes the git worktrees of the projects written in the
@@ -1033,8 +1006,8 @@
 //! a cleaning hold, or when anything that decides this could not be read. It is
 //! removed with `git worktree remove`, without force, so git's refusal is in the
 //! output; the branch is never removed, and files git ignores go with the
-//! worktree. The output has one line for each worktree, with the reason in
-//! words. The command runs by hand or from a `[[health.schedule]]` entry with
+//! worktree. It prints each project with each of its worktrees and why it was
+//! or was not removed. The command runs by hand or from a `[[health.schedule]]` entry with
 //! `{ do = "worktrees" }`. When an owner had a job in a worktree that is
 //! removed, it gets a note (see `inbox`). The first SIGINT, SIGTERM or SIGHUP
 //! cancels the run: it finishes the worktree it is removing, releases every
@@ -1179,7 +1152,9 @@
 //! use case returned, an externally tagged enum where the result has variants.
 //! The notes a command gives while it works (it waits, it runs below another
 //! run, the owner has unread notes) go to stderr, each line `lanectl: ` and
-//! one JSON value. A failure of lanectl itself is a line of text on stderr.
+//! one JSON value. So do the warnings the library logs
+//! (`{"level":"WARN","message":...}` with their fields) and a failure of
+//! lanectl itself (`{"error":[...]}`: the error and each of its causes).
 //!
 //! ```text
 //! $ lanectl acquire --owner agent-1 --ttl 600 build
