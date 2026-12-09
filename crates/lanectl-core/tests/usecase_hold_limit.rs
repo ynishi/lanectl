@@ -24,14 +24,14 @@ use std::sync::{Arc, Mutex};
 
 use common::{ChildScript, EARLIER, Harness, START, killed, run_request, secs, settings, signaled};
 use lanectl_core::app::ports::{
-    Answer, Clock, HoldRequest, HoldTaken, Lanes, LanesError, LineAnswer, LineAsk, WaitNotices,
+    Answer, Clock, Lanes, LanesError, LineAnswer, LineAsk, WaitNotices,
 };
 use lanectl_core::app::{KeptRun, RunReport, Untracked};
 use lanectl_core::domain::guard::Nesting;
 use lanectl_core::domain::ids::{LeaseId, ResourceClass};
 use lanectl_core::domain::job::{ChildExit, RunOutcome, Signal};
 use lanectl_core::domain::owner::ProcessIdentity;
-use lanectl_core::domain::queue::{Cleaning, HoldLimit, Overrun};
+use lanectl_core::domain::queue::{HoldLimit, Overrun};
 use lanectl_core::domain::time::Timestamp;
 use tokio::sync::watch;
 use uuid::Uuid;
@@ -109,14 +109,6 @@ impl Lanes for FakeDaemon {
             }
             std::future::pending().await
         })
-    }
-
-    fn hold(&self, _request: HoldRequest) -> Answer<'_, Result<HoldTaken, LanesError>> {
-        Box::pin(async { Err(LanesError("no holds in this test".into())) })
-    }
-
-    fn let_go(&self, _held: Vec<Cleaning>) -> Answer<'_, ()> {
-        Box::pin(async {})
     }
 }
 

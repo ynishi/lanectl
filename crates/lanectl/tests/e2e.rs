@@ -199,6 +199,12 @@ fn a_command_that_asks_the_daemon_stops_with_125_and_says_how_to_start_one_when_
         &["wait", "--owner", "a"],
         &["clean", "--dry-run"],
         &["worktrees", "--dry-run"],
+        &["status"],
+        &["history"],
+        &["log"],
+        &["inbox", "--owner", "a"],
+        &["keep", ".", "--owner", "a"],
+        &["unkeep", ".", "--owner", "a"],
     ] {
         let ran = sandbox.lanectl(argv);
         assert_eq!(ran.code, 125, "{argv:?}: {ran:?}");
@@ -212,7 +218,7 @@ fn a_command_that_asks_the_daemon_stops_with_125_and_says_how_to_start_one_when_
             "{argv:?}: {ran:?}"
         );
     }
-    // `run` and `acquire` open no store: without a daemon nothing is made.
+    // None of these opens a store: without a daemon nothing is made.
     assert!(!sandbox.path().join("state").join("lanectl.db").exists());
 }
 
@@ -301,24 +307,6 @@ fn status_shows_the_holder_and_the_line() {
     let pretty = serde_json::to_string_pretty(&status).unwrap();
     insta::assert_snapshot!("status_json", redact(&pretty));
     drop(waiter);
-}
-
-#[test]
-fn status_says_a_lease_whose_holder_is_gone_will_be_reclaimed() {
-    let mut sandbox = Sandbox::new(LANECTL).served();
-    let mut holder = Command::new("sleep").arg("30").spawn().unwrap();
-    let pid = holder.id().to_string();
-    let held = sandbox.lanectl(&["acquire", "--owner", "alpha", "--pid", &pid, "build"]);
-    assert_eq!(held.code, 0, "{held:?}");
-    // Without the daemon, which would reclaim the lease on its next tick,
-    // `status` reads the store and says what is to come.
-    let stopped = sandbox.stop_daemon();
-    assert_eq!(stopped.code, 0, "{stopped:?}");
-    holder.kill().unwrap();
-    holder.wait().unwrap();
-    let status = sandbox.lanectl(&["status"]);
-    assert_eq!(status.code, 0, "{status:?}");
-    insta::assert_snapshot!("status_expiring_text", redact(&status.stdout));
 }
 
 #[test]

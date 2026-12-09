@@ -6,12 +6,11 @@ use std::sync::Arc;
 use lanectl::app::ports::{ProgramError, ProgramFiles};
 use lanectl::app::settings::{ConfigValue, PartialSettings, Settings, SettingsError};
 use lanectl::app::{
-    Change, ConfigLine, DaemonStatus, Drift, ProgramCheck, Record, RecordedSettings, SettingsFrom,
-    Unreadable, Why,
+    ConfigLine, DaemonStatus, ProgramCheck, Record, RecordedSettings, SettingsFrom, Unreadable, Why,
 };
 use lanectl::app::{Input, RunInput};
 use lanectl::domain::time::Span;
-use lanectl::domain::watch::{Caller, DaemonRun, Mark, ProgramMatch, ProgramSeen, Withheld};
+use lanectl::domain::watch::{DaemonRun, Mark, ProgramMatch, ProgramSeen, Withheld};
 use lanectl::infra::Placed;
 use serde_json::json;
 
@@ -47,27 +46,16 @@ fn run() -> DaemonRun {
     )
 }
 
-fn change(key: &str, daemon: Option<u64>, here: Option<u64>) -> Change {
-    Change {
-        key: key.to_owned(),
-        daemon: daemon.map(|secs| ConfigValue::Span(Span::from_secs(secs))),
-        here: here.map(|secs| ConfigValue::Span(Span::from_secs(secs))),
-    }
-}
-
-fn found(matched: ProgramMatch, caller: Caller, settings: RecordedSettings) -> Record {
+fn found(matched: ProgramMatch, settings: RecordedSettings) -> Record {
     Record::Found {
         run: Box::new(run()),
-        program: ProgramCheck { matched, caller },
+        program: ProgramCheck { matched },
         settings,
     }
 }
 
-fn read(changes: Vec<Change>) -> RecordedSettings {
-    RecordedSettings::Read {
-        settings: Box::new(defaults()),
-        drift: Drift { changes },
-    }
+fn read() -> RecordedSettings {
+    RecordedSettings::Read(Box::new(defaults()))
 }
 
 /// The text of a `status` whose daemon runs with `record`, built with `from`.
@@ -92,12 +80,6 @@ fn daemon_lines(text: &str) -> Vec<&str> {
         .collect()
 }
 
-fn same_file() -> SettingsFrom {
-    SettingsFrom::Daemon {
-        rebuilt_by: Caller::SameFile,
-    }
-}
-
 // -- the program line ---------------------------------------------------------
 
 #[test]
@@ -118,10 +100,7 @@ fn the_program_line_says_whether_the_file_was_replaced_since_the_daemon_started(
         ),
     ];
     for (matched, said) in cases {
-        let text = status_text(
-            found(matched, Caller::SameFile, read(Vec::new())),
-            same_file(),
-        );
+        let text = status_text(found(matched, read()), SettingsFrom::Daemon);
         let lines = daemon_lines(&text);
         assert_eq!(
             lines[1],
@@ -129,21 +108,6 @@ fn the_program_line_says_whether_the_file_was_replaced_since_the_daemon_started(
             "{text}"
         );
     }
-}
-
-#[test]
-fn the_program_line_says_when_this_lanectl_is_another_file() {
-    let text = status_text(
-        found(ProgramMatch::Same, Caller::Another, read(Vec::new())),
-        SettingsFrom::Daemon {
-            rebuilt_by: Caller::Another,
-        },
-    );
-    assert!(
-        daemon_lines(&text)[1]
-            .ends_with("unchanged since the daemon started (this lanectl is another file)"),
-        "{text}"
-    );
 }
 
 #[test]
@@ -162,82 +126,11 @@ fn a_daemon_that_left_no_record_has_no_program_line() {
 // -- the settings line --------------------------------------------------------
 
 #[test]
-fn the_settings_line_says_they_are_the_same_when_nothing_differs() {
-    let text = status_text(
-        found(ProgramMatch::Same, Caller::SameFile, read(Vec::new())),
-        same_file(),
-    );
-    assert_eq!(
-        daemon_lines(&text)[2],
-        "  settings: the daemon's, the same as this call reads"
-    );
-}
-
-#[test]
-fn the_settings_line_lists_what_differs_with_both_values() {
-    let text = status_text(
-        found(
-            ProgramMatch::Replaced,
-            Caller::SameFile,
-            read(vec![
-                change("guard.mode", None, None),
-                change("timing.guard_tick", Some(5), Some(2)),
-                change("timing.poll_interval", None, Some(3)),
-            ]),
-        ),
-        same_file(),
-    );
+fn the_settings_line_says_they_are_the_daemons() {
+    let text = status_text(found(ProgramMatch::Same, read()), SettingsFrom::Daemon);
     let lines = daemon_lines(&text);
-    assert_eq!(
-        lines[2],
-        "  settings: the daemon's; 3 differ from what this call reads (start the daemon again to apply); rebuilt with the defaults of this lanectl, which can differ from the daemon's"
-    );
-    assert_eq!(
-        lines[3],
-        "    guard.mode = (not set)  (this call: (not set))"
-    );
-    assert_eq!(lines[4], "    timing.guard_tick = 5s  (this call: 2s)");
-    assert_eq!(
-        lines[5],
-        "    timing.poll_interval = (not set)  (this call: 3s)"
-    );
-    assert_eq!(lines.len(), 6);
-}
-
-#[test]
-fn the_settings_line_lists_ten_differences_and_counts_the_rest() {
-    let many = |count: u64| {
-        (0..count)
-            .map(|n| change(&format!("timing.key_{n:02}"), Some(1), Some(2)))
-            .collect::<Vec<_>>()
-    };
-    let text = status_text(
-        found(ProgramMatch::Same, Caller::SameFile, read(many(10))),
-        same_file(),
-    );
-    let lines = daemon_lines(&text);
-    assert!(lines[2].contains("10 differ"), "{text}");
-    assert_eq!(
-        lines.len(),
-        3 + 10,
-        "all ten, and no line for the rest: {text}"
-    );
-    assert!(!text.contains(" more"), "{text}");
-
-    let text = status_text(
-        found(ProgramMatch::Same, Caller::SameFile, read(many(13))),
-        same_file(),
-    );
-    let lines = daemon_lines(&text);
-    assert!(lines[2].contains("13 differ"), "{text}");
-    assert_eq!(
-        lines.len(),
-        3 + 10 + 1,
-        "ten, and one line for the rest: {text}"
-    );
-    assert_eq!(lines[13], "    and 3 more");
-    assert!(text.contains("timing.key_09"), "{text}");
-    assert!(!text.contains("timing.key_10"), "{text}");
+    assert_eq!(lines[2], "  settings: the daemon's");
+    assert_eq!(lines.len(), 3, "{text}");
 }
 
 #[test]
@@ -253,11 +146,7 @@ fn the_settings_line_says_why_a_daemon_that_did_not_record_them_is_shown_with_th
         ),
     ] {
         let text = status_text(
-            found(
-                ProgramMatch::Same,
-                Caller::SameFile,
-                RecordedSettings::Withheld(reason),
-            ),
+            found(ProgramMatch::Same, RecordedSettings::Withheld(reason)),
             SettingsFrom::ThisCall(Why::Withheld(reason)),
         );
         assert_eq!(
@@ -276,7 +165,6 @@ fn the_settings_line_gives_the_error_of_a_record_that_could_not_be_read() {
     let text = status_text(
         found(
             ProgramMatch::Same,
-            Caller::SameFile,
             RecordedSettings::Unreadable(Arc::clone(&why)),
         ),
         SettingsFrom::ThisCall(Why::Unreadable(why)),
@@ -297,29 +185,6 @@ fn a_daemon_that_is_not_running_has_no_lines_under_it() {
     assert_eq!(
         daemon_lines(&text),
         ["daemon: not running (last round 1970-01-01T00:01:40Z)"]
-    );
-}
-
-#[test]
-fn the_program_line_says_when_it_is_not_known_whether_this_lanectl_is_the_daemons_file() {
-    let text = status_text(
-        found(ProgramMatch::Same, Caller::Unknown, read(Vec::new())),
-        SettingsFrom::Daemon {
-            rebuilt_by: Caller::Unknown,
-        },
-    );
-    let lines = daemon_lines(&text);
-    assert!(
-        lines[1].ends_with(
-            "unchanged since the daemon started (whether this lanectl is the same file is not known)"
-        ),
-        "{text}"
-    );
-    assert!(
-        lines[2].ends_with(
-            "rebuilt with the defaults of this lanectl, which can differ from the daemon's"
-        ),
-        "{text}"
     );
 }
 
@@ -360,59 +225,13 @@ fn daemon_json(record: Record, from: SettingsFrom) -> serde_json::Value {
 }
 
 #[test]
-fn the_json_of_a_running_daemon_has_its_program_and_every_setting_that_differs() {
-    let json = daemon_json(
-        found(
-            ProgramMatch::Replaced,
-            Caller::Another,
-            read(vec![
-                change("timing.guard_tick", Some(5), Some(2)),
-                change("timing.poll_interval", None, Some(3)),
-            ]),
-        ),
-        SettingsFrom::Daemon {
-            rebuilt_by: Caller::Another,
-        },
-    );
+fn the_json_of_a_running_daemon_has_its_program_and_where_its_settings_came_from() {
+    let json = daemon_json(found(ProgramMatch::Replaced, read()), SettingsFrom::Daemon);
     assert_eq!(
         json["program"],
-        json!({"version": "0.1.0", "path": SHOWN, "match": "replaced", "caller": "another"})
+        json!({"version": "0.1.0", "path": SHOWN, "match": "replaced"})
     );
-    assert_eq!(
-        json["settings"],
-        json!({
-            "from": "daemon",
-            "rebuilt_by": "another",
-            "defaults_may_differ": true,
-            "differs": [
-                {
-                    "key": "timing.guard_tick",
-                    "daemon": 5.0,
-                    "here": 2.0,
-                    "daemon_text": "5s",
-                    "here_text": "2s",
-                },
-                {
-                    "key": "timing.poll_interval",
-                    "daemon": null,
-                    "here": 3.0,
-                    "here_text": "3s",
-                },
-            ]
-        })
-    );
-}
-
-#[test]
-fn the_json_lists_every_difference_and_not_ten() {
-    let changes = (0..13)
-        .map(|n| change(&format!("timing.key_{n:02}"), Some(1), Some(2)))
-        .collect();
-    let json = daemon_json(
-        found(ProgramMatch::Same, Caller::SameFile, read(changes)),
-        same_file(),
-    );
-    assert_eq!(json["settings"]["differs"].as_array().unwrap().len(), 13);
+    assert_eq!(json["settings"], json!({"from": "daemon"}));
 }
 
 #[test]
@@ -423,13 +242,8 @@ fn the_json_says_which_program_match_each_value_is() {
         (ProgramMatch::Gone, "gone"),
         (ProgramMatch::Unknown, "unknown"),
     ] {
-        let json = daemon_json(
-            found(matched, Caller::SameFile, read(Vec::new())),
-            same_file(),
-        );
+        let json = daemon_json(found(matched, read()), SettingsFrom::Daemon);
         assert_eq!(json["program"]["match"], name);
-        assert_eq!(json["program"]["caller"], "same_file");
-        assert_eq!(json["settings"]["differs"], json!([]));
     }
 }
 
@@ -444,7 +258,6 @@ fn the_json_says_why_the_settings_are_this_calls() {
     let withheld = daemon_json(
         found(
             ProgramMatch::Same,
-            Caller::SameFile,
             RecordedSettings::Withheld(Withheld::NotOwner),
         ),
         SettingsFrom::ThisCall(Why::Withheld(Withheld::NotOwner)),
@@ -460,7 +273,6 @@ fn the_json_says_why_the_settings_are_this_calls() {
     let unreadable = daemon_json(
         found(
             ProgramMatch::Same,
-            Caller::SameFile,
             RecordedSettings::Unreadable(Arc::clone(&why)),
         ),
         SettingsFrom::ThisCall(Why::Unreadable(why)),

@@ -1,0 +1,59 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "dd74ae09cbea23f34b894750a5ff1cf5b4f7166a",
+      "hash": "sha256:3e34fac6815b4addd36e89e4308f79ab8524bc6781f285a78edff7630a24ab26",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/settings_guard_scope.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "484cba1c05a5b44c7f4aa81b476a607ca331f78d",
+      "hash": "sha256:b67d6bc4b4bf4fd2edb7419edf44602c26cebe0a3c730eb099bb73a034a6bdb2",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_guard_tree.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "6346d71dac113656a0f624abb815b8e0c572b81c",
+      "hash": "sha256:8a328c3a97789ca44093d4ec9a3f90a328fb776159c13009d50ed9aee2b3f94f",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_guard_tree.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796813227482,
+  "expires": null,
+  "frame": [
+    {
+      "address": "5891f51d0e21c3e85fa006057d4c217130a33e76",
+      "hash": "sha256:bd511969f8cbd85bfed05d693f827440c900eba6e54c3aec6c8fa957c2668d45",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "16"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a225bb-7210-7179-9e5e-43ca17773ef2"
+    }
+  ],
+  "id": "01a25a6a-0a96-71bb-a04b-e69923a5145f",
+  "kind": "decision",
+  "reason": "it still holds after the daemon server change (stage 3: every command asks the daemon)",
+  "revision": "9df5b71c0c14ed06ce6e4e95ba3f5b2375a4f7e6",
+  "seen": "sha256:b1408a1735781f425febd2bb454186db9bf3d62cef8878d848d39e406a77cce3",
+  "seen_address": "35ce89b5281309f533f26c184a8ac657bd9711dd",
+  "subject": "01a225bb-7210-7179-9e5e-43cb57200013",
+  "v": 1,
+  "verb": "approve"
+}

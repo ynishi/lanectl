@@ -128,7 +128,8 @@ impl Sandbox {
 
     /// This sandbox with a daemon running in it, for the commands that ask the
     /// daemon (`run`, `acquire`, `release`, `heartbeat`, `wait`, `clean`,
-    /// `worktrees`). The daemon is killed when the sandbox is dropped.
+    /// `worktrees`, `history`, `log`, `inbox`, `keep`, `unkeep`). The daemon
+    /// is killed when the sandbox is dropped.
     pub fn served(mut self) -> Self {
         self.daemon = Some(self.start_daemon());
         self
@@ -146,22 +147,16 @@ impl Sandbox {
         daemon
     }
 
-    /// Ends the daemon of [`Self::served`], with SIGTERM, and returns what it
-    /// printed and returned.
-    pub fn stop_daemon(&mut self) -> Ran {
+    /// Stops the daemon of [`Self::served`] (SIGTERM) and starts another, which
+    /// reads the settings as they are now.
+    pub fn restart_daemon(&mut self) {
         let daemon = self.daemon.take().expect("the sandbox has no daemon");
         let sent = Command::new("kill")
             .args(["-TERM", &daemon.id().to_string()])
             .status()
             .unwrap();
         assert!(sent.success());
-        daemon.finish()
-    }
-
-    /// Stops the daemon of [`Self::served`] and starts another, which reads
-    /// the settings as they are now.
-    pub fn restart_daemon(&mut self) {
-        let stopped = self.stop_daemon();
+        let stopped = daemon.finish();
         assert_eq!(stopped.code, 0, "{stopped:?}");
         self.daemon = Some(self.start_daemon());
     }

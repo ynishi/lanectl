@@ -1,0 +1,67 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "e11d406b039ad124f6564d993548cedd76e760fa",
+      "hash": "sha256:27e6386ee87ce347ae1cd8ba87fcfea2a340e709b530080e8a00082237da8ef1",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/instance_lock.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "b6c5865a4b15f5314a9d14ea08aeceae5ba47be1",
+      "hash": "sha256:20f9b83baa8cb2a22b72f4e5893630413fda3da0592e828f0c240b97776e19b5",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_daemon.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "7a63025e550c1a09e921a3d392741011ad2d3df9",
+      "hash": "sha256:4438cd12f278129afcffa3651b5a81ba8ebaa671f4eee134e9ef9ee7de05aa08",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_health.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "93ffe77f739ca87c6b98e2d213bc6690bf1a93d0",
+      "hash": "sha256:1fa8ae0c4156796cd0fb110c1431cb84169d45add64daeb641c98ac2796ff5f0",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_daemon.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796813220462,
+  "expires": null,
+  "frame": [
+    {
+      "address": "3bb573b41273c3b214eb40d19ff1bcbea2c926f8",
+      "hash": "sha256:c561ce526e64a47b9307a7741ec08eaf51a93fd579173b2de91dcc6840850f23",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "9"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a2203f-20ff-7225-8574-e30f5c8893e3"
+    }
+  ],
+  "id": "01a25a69-eedc-7157-b5ce-af7494efaa37",
+  "kind": "decision",
+  "reason": "it still holds after the daemon server change (stage 3: every command asks the daemon)",
+  "revision": "9df5b71c0c14ed06ce6e4e95ba3f5b2375a4f7e6",
+  "seen": "sha256:cfb66250b2ec4752d090e070ebf5e2fc886e142fe917d9f34a6d1739e9535e4c",
+  "seen_address": "5263fc054330abd992914fc148053c22f39e841d",
+  "subject": "01a2203f-20ff-7225-8574-e31429a0bd50",
+  "v": 1,
+  "verb": "approve"
+}

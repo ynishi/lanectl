@@ -21,13 +21,11 @@
 //!
 //!   the record of the daemon (what it started with), when it runs:
 //!     the caller: App::daemon_run ─> settings built from the record's input, the way the daemon built them ─> Recorded
-//!     status(recorded, here, files):
+//!     status(recorded, files):
 //!       Recorded::of_beat(beat)          a record the beat does not name is Recorded::None (DaemonRun::belongs_to)
 //!       ProgramFiles::mark(run.program)  ──> ProgramMatch::of ──> Same | Replaced | Gone | Unknown
-//!       ProgramFiles::here()             ──> Caller::of ──> SameFile | Another
-//!       Drift::of(the daemon's lines, this call's lines)
 //!                                        ──> DaemonStatus::Running { beat, record }
-//!       Effective::of(daemon, this call's settings) ──> Effective { settings, from: SettingsFrom }
+//!       Effective::of(daemon, the App's settings) ──> Effective { settings, from: SettingsFrom }
 //!                                        ──> GuardStatus::of and HealthStatus::of are given those settings
 //! ```
 //!
@@ -78,15 +76,12 @@
 //!   while the daemon runs, and the reactions that wait are the ones those
 //!   settings still write.
 //! - The part of the report that the daemon wrote (the guard and the health)
-//!   is built with the settings the daemon runs with, when `status` can know
-//!   them, and with the settings of this call when it cannot. [`Effective::of`]
-//!   is the one place that chooses, and [`StatusReport::from`] says which it
-//!   chose and why, so the report has one source for both parts. The daemon
-//!   reads its settings once, when it starts, so the settings of this call
-//!   (read just now) say what the daemon will do only after it is started
-//!   again. What the commands do (the lanes, the waiting, the keeps) is built
-//!   with the settings of this call, as it was: they are the settings the
-//!   command that asked runs with.
+//!   is built with the settings the daemon recorded, when they can be built
+//!   from its record, and with the settings of this call when they cannot.
+//!   [`Effective::of`] is the one place that chooses, and
+//!   [`StatusReport::from`] says which it chose and why, so the report has one
+//!   source for both parts. The daemon answers `status` itself, so the
+//!   settings of the call are the daemon's own: the two are not compared.
 //! - What the daemon recorded is taken for the running daemon's only when the
 //!   beat names it ([`DaemonRun::belongs_to`]); a record that is not is
 //!   [`Recorded::None`], whether it was left by a daemon of an older lanectl or
@@ -101,7 +96,6 @@ use std::sync::Arc;
 
 use thiserror::Error;
 
-use super::config_show::{Drift, config_show};
 use super::context::App;
 use super::error::StatusError;
 use super::health_status::{CensusView, HealthStatus, ScheduleFacts};
@@ -116,9 +110,7 @@ use crate::domain::lane::{Capacity, LaneKind};
 use crate::domain::lease::{ActiveLease, LeaseExpiry};
 use crate::domain::queue::{Cleaning, Placement, Queue, Reaped};
 use crate::domain::time::Timestamp;
-use crate::domain::watch::{
-    Caller, DaemonBeat, DaemonRun, DaemonState, Here, ProgramMatch, Withheld,
-};
+use crate::domain::watch::{DaemonBeat, DaemonRun, DaemonState, ProgramMatch, Withheld};
 
 /// One lane and the leases it holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -227,19 +219,6 @@ impl Recorded {
 pub struct ProgramCheck {
     /// Whether the file the daemon started as is still the same.
     pub matched: ProgramMatch,
-    /// Whether the lanectl that asks is run from the same file.
-    pub caller: Caller,
-}
-
-impl ProgramCheck {
-    /// Whether settings built again from the record by this lanectl can differ
-    /// from the ones the daemon runs with, because the defaults of a key the
-    /// settings do not write are this lanectl's: it is another file than the
-    /// daemon's program, or the daemon's file has been replaced since it started.
-    pub fn defaults_may_differ(&self) -> bool {
-        matches!(self.caller, Caller::Another | Caller::Unknown)
-            || self.matched == ProgramMatch::Replaced
-    }
 }
 
 /// What the record says about the settings of the daemon.
@@ -249,14 +228,8 @@ pub enum RecordedSettings {
     Withheld(Withheld),
     /// They could not be built from what it recorded.
     Unreadable(Arc<Unreadable>),
-    /// The settings the daemon started with, and how they differ from the
-    /// settings of this call.
-    Read {
-        /// The settings.
-        settings: Box<Settings>,
-        /// What differs.
-        drift: Drift,
-    },
+    /// The settings the daemon started with.
+    Read(Box<Settings>),
 }
 
 /// What `status` found of the record of a running daemon.
@@ -284,7 +257,7 @@ pub enum DaemonStatus {
     Running {
         /// What the daemon last wrote.
         beat: DaemonBeat,
-        /// What it recorded when it started, compared with this call.
+        /// What it recorded when it started.
         record: Record,
     },
     /// The process that wrote the beat is gone, or its id belongs to another
@@ -332,12 +305,7 @@ pub enum Why {
 #[derive(Debug, Clone)]
 pub enum SettingsFrom {
     /// The daemon's own, built from what it recorded when it started.
-    Daemon {
-        /// Whether the lanectl that built them (this one) is the same file as
-        /// the daemon's program. From another file, the defaults of the keys
-        /// the settings do not write are this lanectl's.
-        rebuilt_by: Caller,
-    },
+    Daemon,
     /// The settings of this call.
     ThisCall(Why),
 }
@@ -368,18 +336,14 @@ impl<'a> Effective<'a> {
                 ..
             } => this_call(Why::NoRecord),
             DaemonStatus::Running {
-                record: Record::Found {
-                    program, settings, ..
-                },
+                record: Record::Found { settings, .. },
                 ..
             } => match settings {
                 RecordedSettings::Withheld(reason) => this_call(Why::Withheld(*reason)),
                 RecordedSettings::Unreadable(why) => this_call(Why::Unreadable(Arc::clone(why))),
-                RecordedSettings::Read { settings, .. } => Self {
+                RecordedSettings::Read(settings) => Self {
                     settings,
-                    from: SettingsFrom::Daemon {
-                        rebuilt_by: program.caller,
-                    },
+                    from: SettingsFrom::Daemon,
                 },
             },
         }
@@ -616,9 +580,7 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
     ///
     /// `recorded` is what the caller made of [`App::daemon_run`]; it is used
     /// only when the daemon runs, and only when it is the record of that
-    /// daemon. The settings of this call are the ones the `App` holds (with the
-    /// layers they came from), which the daemon's are compared with, and `files`
-    /// says what the daemon's program looks like now and which program asks.
+    /// daemon. `files` says what the daemon's program looks like now.
     ///
     /// # Errors
     ///
@@ -628,12 +590,11 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
         recorded: Recorded,
         files: &F,
     ) -> Result<StatusReport, StatusError> {
-        let here = &self.settings;
         let (reclaim, beat) = self.reclaimed_with_beat().await?;
         let state = beat.as_ref().map(|beat| reclaim.daemon_state(beat));
         let record = match (&beat, state) {
             (Some(beat), Some(DaemonState::Running)) => {
-                record_of(recorded.of_beat(beat), here, files).await
+                record_of(recorded.of_beat(beat), files).await
             }
             _ => Record::None,
         };
@@ -694,39 +655,20 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
 }
 
 /// What `status` makes of the record of a daemon that runs: how its program
-/// compares with the files there are now, and how its settings differ from
-/// `here`.
-async fn record_of<F: ProgramFiles>(
-    recorded: Recorded,
-    here: &SourcedSettings,
-    files: &F,
-) -> Record {
+/// compares with the files there are now, and the settings it recorded.
+async fn record_of<F: ProgramFiles>(recorded: Recorded, files: &F) -> Record {
     let (run, settings) = match recorded {
         Recorded::None => return Record::None,
         Recorded::Withheld { run, reason } => (run, RecordedSettings::Withheld(reason)),
         Recorded::Unreadable { run, why } => (run, RecordedSettings::Unreadable(Arc::new(why))),
-        Recorded::Read { run, sourced } => {
-            let drift = Drift::of(&config_show(&sourced, false), &config_show(here, false));
-            let settings = RecordedSettings::Read {
-                settings: Box::new((*sourced).into_settings()),
-                drift,
-            };
-            (run, settings)
-        }
+        Recorded::Read { run, sourced } => (
+            run,
+            RecordedSettings::Read(Box::new((*sourced).into_settings())),
+        ),
     };
     let now = files.mark(&run.program.shown).await;
-    // A program that cannot be named does not stop `status`: it is said, and the
-    // caller is then not known.
-    let here = match files.here().await {
-        Ok(seen) => Here::Named(seen),
-        Err(error) => {
-            tracing::warn!(%error, "the program that asks could not be named");
-            Here::Unnamed
-        }
-    };
     let program = ProgramCheck {
         matched: ProgramMatch::of(&run.program, &now),
-        caller: Caller::of(&run.program, &here),
     };
     Record::Found {
         run,

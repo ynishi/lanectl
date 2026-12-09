@@ -177,7 +177,7 @@ pub use clean::{
     WorkspaceReport,
 };
 pub use clean_cancel::{CancelSwitch, CleanCancel};
-pub use config_show::{Change, ConfigLine, Drift, config_show};
+pub use config_show::{ConfigLine, config_show};
 pub use context::{App, Ports};
 pub use daemon::{Boot, DaemonEnd};
 pub use error::{

@@ -83,8 +83,9 @@ impl World {
 
     /// The settings file: the sandbox's, then a project of this repository in
     /// `mode`, that asks for `merged` and not `pushed` (the repository has no
-    /// remote) and leaves a worktree alone for one second only.
-    fn write_settings(&self, mode: &str) {
+    /// remote) and leaves a worktree alone for one second only. `worktrees`
+    /// runs with the daemon's settings, so the daemon is restarted after it.
+    fn write_settings(&mut self, mode: &str) {
         let config = self.sandbox.path().join("config.toml");
         let base = fs::read_to_string(&config).unwrap();
         let base = base.split("\n[worktrees]").next().unwrap().to_owned();
@@ -99,6 +100,7 @@ impl World {
             ),
         )
         .unwrap();
+        self.sandbox.restart_daemon();
     }
 }
 
@@ -141,7 +143,7 @@ fn json(text: &str) -> Value {
 
 #[test]
 fn it_says_what_it_would_remove_removes_what_nothing_keeps_and_leaves_the_branch() {
-    let w = world();
+    let mut w = world();
     let clean = w.add("clean");
     let holds = w.add("holds");
     let dirty = w.add("dirty");
@@ -257,7 +259,7 @@ fn it_says_what_it_would_remove_removes_what_nothing_keeps_and_leaves_the_branch
 
 #[test]
 fn a_project_in_the_default_mode_only_says_what_it_would_remove() {
-    let w = world();
+    let mut w = world();
     let clean = w.add("clean");
     w.write_settings("dry_run");
     std::thread::sleep(Duration::from_millis(2_200));
@@ -271,14 +273,12 @@ fn a_project_in_the_default_mode_only_says_what_it_would_remove() {
 
 #[test]
 fn a_worktree_newer_than_its_grace_is_kept_and_says_until_when() {
-    let w = world();
+    let mut w = world();
     let fresh = w.add("fresh");
-    let config = w.sandbox.path().join("config.toml");
     w.write_settings("on");
-    let text = fs::read_to_string(&config)
-        .unwrap()
-        .replace("\ngrace = 1\n", "\ngrace = 3600\n");
-    fs::write(&config, text).unwrap();
+    w.sandbox
+        .edit_config(|text| text.replace("\ngrace = 1\n", "\ngrace = 3600\n"));
+    w.sandbox.restart_daemon();
 
     let ran = w.sandbox.lanectl(&["worktrees"]);
     assert_eq!(ran.code, 0, "{ran:?}");
@@ -295,7 +295,7 @@ fn a_worktree_newer_than_its_grace_is_kept_and_says_until_when() {
 
 #[test]
 fn a_name_the_settings_do_not_have_fails_and_a_settings_file_without_a_project_says_so() {
-    let w = world();
+    let mut w = world();
     let none = w.sandbox.lanectl(&["worktrees"]);
     assert_eq!(none.code, 0, "{none:?}");
     assert!(

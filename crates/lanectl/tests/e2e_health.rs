@@ -53,6 +53,12 @@ fn status_text(sandbox: &Sandbox) -> String {
     ran.stdout
 }
 
+/// What `status` prints, for a wait: until the daemon listens, `status` finds
+/// no daemon and prints nothing.
+fn status_once_answered(sandbox: &Sandbox) -> String {
+    sandbox.lanectl(&["status"]).stdout
+}
+
 /// The `health` object of `status --json`.
 fn health_json(sandbox: &Sandbox) -> Value {
     let ran = sandbox.lanectl(&["status", "--json"]);
@@ -77,15 +83,12 @@ fn a_disk_that_is_short_runs_the_command_of_its_rule_and_status_shows_it_alertin
     // marker is relative to the sandbox's working directory.
     let marker = sandbox.work_dir().join(&marker);
     assert!(!marker.exists());
-    let before = status_text(&sandbox);
-    assert!(before.contains("health:\n"), "{before}");
-    assert!(before.contains(": not read yet"), "{before}");
 
     let daemon = sandbox.start(&["daemon"]);
     // arch-lint: allow(no-sync-io) reason="a test polls for a file a child process makes; no runtime is involved"
     wait_until("the command of the rule to run", || marker.exists());
     wait_until("status to show the disk alerting", || {
-        status_text(&sandbox).contains("(alerting)")
+        status_once_answered(&sandbox).contains("(alerting)")
     });
 
     let text = status_text(&sandbox);
@@ -106,12 +109,9 @@ fn a_disk_that_is_short_runs_the_command_of_its_rule_and_status_shows_it_alertin
     send("-TERM", daemon.id());
     let ended = daemon.finish();
     assert_eq!(ended.code, 0, "{ended:?}");
-    let stopped = status_text(&sandbox);
-    assert!(
-        stopped.contains("health: as of the daemon's last round (the daemon is not running)\n"),
-        "{stopped}"
-    );
-    assert_eq!(health_json(&sandbox)["current"], false);
+    // With the daemon gone there is no one to say where the disk stands.
+    let stopped = sandbox.lanectl(&["status"]);
+    assert_eq!(stopped.code, 125, "{stopped:?}");
 }
 
 #[test]
@@ -122,7 +122,7 @@ fn a_disk_that_is_never_short_runs_nothing_and_status_says_ok() {
 
     let daemon = sandbox.start(&["daemon"]);
     wait_until("status to show the disk read and ok", || {
-        status_text(&sandbox).contains(": ok\n")
+        status_once_answered(&sandbox).contains(": ok\n")
     });
 
     let text = status_text(&sandbox);
@@ -144,12 +144,18 @@ fn a_disk_that_is_never_short_runs_nothing_and_status_says_ok() {
 #[test]
 fn with_no_rule_status_says_nothing_is_watched() {
     let sandbox = Sandbox::new(LANECTL);
+    let daemon = sandbox.start(&["daemon"]);
+    wait_until("the daemon to answer", || {
+        status_once_answered(&sandbox).contains("daemon: running")
+    });
 
     let text = status_text(&sandbox);
 
     assert!(text.ends_with("health: nothing watched\n"), "{text}");
     let health = health_json(&sandbox);
     assert_eq!(health["watched"].as_array().unwrap().len(), 0);
+    send("-TERM", daemon.id());
+    assert_eq!(daemon.finish().code, 0);
 }
 
 #[test]

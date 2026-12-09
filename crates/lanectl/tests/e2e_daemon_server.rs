@@ -1,12 +1,9 @@
 //! The daemon's server, as `status` reaches it: the daemon writes where it
 //! listens into its state directory, `status` asks it there, and a `status`
-//! with no daemon to reach reads the store itself as before.
+//! with no daemon to reach stops with 125 and reads no store in its place.
 //!
-//! Which path answered is told by the settings comparison: a daemon compares
-//! its settings with its own reading and finds no difference, while a `status`
-//! that reads the store itself compares them with the caller's. A caller with
-//! `LANECTL_GUARD_MODE=off` against a daemon that runs `shadow` therefore sees
-//! `differs` empty only when the daemon answered.
+//! A caller with `LANECTL_GUARD_MODE=off` against a daemon that runs `shadow`
+//! is answered with the daemon's settings: the answer is the daemon's.
 //!
 //! Every daemon listens on port 0 (the default `daemon.listen`), so the tests
 //! run in parallel; a test waits for the address file, never for a time.
@@ -66,6 +63,15 @@ fn status_json(sandbox: &Sandbox, env: &[(&str, &str)]) -> Value {
     serde_json::from_str(ran.stdout.trim()).unwrap()
 }
 
+/// `status` with no daemon to answer: it stops with 125, says so and makes no
+/// store.
+fn assert_no_daemon(sandbox: &Sandbox) {
+    let ran = sandbox.lanectl(&["status"]);
+    assert_eq!(ran.code, 125, "{ran:?}");
+    assert_eq!(ran.stdout, "", "{ran:?}");
+    assert!(ran.stderr.contains("no daemon answers"), "{ran:?}");
+}
+
 fn terminate(daemon: Guard) {
     let sent = Command::new("kill")
         .args(["-TERM", &daemon.id().to_string()])
@@ -80,7 +86,7 @@ fn terminate(daemon: Guard) {
 const CALLER: [(&str, &str); 1] = [("LANECTL_GUARD_MODE", "off")];
 
 #[test]
-fn status_is_answered_by_the_daemon_and_read_from_the_store_once_the_daemon_is_gone() {
+fn status_is_answered_by_the_daemon_and_stops_with_125_once_the_daemon_is_gone() {
     let sandbox = Sandbox::new(LANECTL);
     let daemon = start_daemon(&sandbox);
     let pid = daemon.id();
@@ -89,21 +95,16 @@ fn status_is_answered_by_the_daemon_and_read_from_the_store_once_the_daemon_is_g
     assert_eq!(answered["daemon"]["state"], "running", "{answered}");
     assert_eq!(answered["daemon"]["pid"], pid, "{answered}");
     assert_eq!(
-        answered["daemon"]["settings"]["from"], "daemon",
-        "{answered}"
-    );
-    assert_eq!(
-        answered["daemon"]["settings"]["differs"],
-        serde_json::json!([]),
-        "the daemon compares its settings with its own reading: {answered}"
+        answered["daemon"]["settings"],
+        serde_json::json!({"from": "daemon"}),
+        "the daemon's own settings, not the caller's: {answered}"
     );
     let mut command = sandbox.command(&["status"]);
     command.envs(CALLER);
     let text = sandbox.spawn(command).finish();
     assert_eq!(text.code, 0, "{text:?}");
     assert!(
-        text.stdout
-            .contains("  settings: the daemon's, the same as this call reads"),
+        text.stdout.contains("  settings: the daemon's\n"),
         "{text:?}"
     );
 
@@ -113,62 +114,44 @@ fn status_is_answered_by_the_daemon_and_read_from_the_store_once_the_daemon_is_g
         !addr_file(&sandbox).exists(),
         "the daemon removes its address file when it stops"
     );
-    let read = status_json(&sandbox, &CALLER);
-    assert_eq!(read["daemon"]["state"], "not_running", "{read}");
+    assert_no_daemon(&sandbox);
 }
 
 #[test]
-fn the_same_call_without_the_address_file_reads_the_store_and_sees_its_own_settings_differ() {
+fn the_same_call_without_the_address_file_finds_no_daemon_and_reads_no_store() {
     let sandbox = Sandbox::new(LANECTL);
     let daemon = start_daemon(&sandbox);
     assert_eq!(
-        status_json(&sandbox, &CALLER)["daemon"]["settings"]["differs"],
-        serde_json::json!([])
+        status_json(&sandbox, &CALLER)["daemon"]["settings"]["from"],
+        "daemon"
     );
 
     fs::remove_file(addr_file(&sandbox)).unwrap();
 
-    let read = status_json(&sandbox, &CALLER);
-    assert_eq!(read["daemon"]["state"], "running", "{read}");
-    assert_eq!(
-        read["daemon"]["settings"]["differs"],
-        serde_json::json!([{
-            "key": "guard.mode",
-            "daemon": "shadow",
-            "here": "off",
-            "daemon_text": "shadow",
-            "here_text": "off"
-        }]),
-        "{read}"
-    );
+    assert_no_daemon(&sandbox);
     terminate(daemon);
 }
 
 #[test]
-fn status_without_a_daemon_reads_the_store_as_before() {
+fn status_without_a_daemon_stops_with_125_and_makes_no_store() {
     let sandbox = Sandbox::new(LANECTL);
 
-    let ran = sandbox.lanectl(&["status"]);
+    assert_no_daemon(&sandbox);
 
-    assert_eq!(ran.code, 0, "{ran:?}");
-    assert!(ran.stdout.contains("daemon: never started"), "{ran:?}");
-    assert_eq!(status_json(&sandbox, &[])["daemon"]["state"], "never_ran");
+    assert!(!sandbox.path().join("state").join("lanectl.db").exists());
 }
 
 #[test]
 fn an_address_file_left_by_a_daemon_that_is_gone_is_the_same_as_no_daemon() {
     let sandbox = Sandbox::new(LANECTL);
-    assert_eq!(sandbox.lanectl(&["status"]).code, 0);
+    fs::create_dir_all(sandbox.path().join("state")).unwrap();
     let closed = {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.local_addr().unwrap()
     };
     fs::write(addr_file(&sandbox), format!("{closed}\n")).unwrap();
 
-    let ran = sandbox.lanectl(&["status"]);
-
-    assert_eq!(ran.code, 0, "{ran:?}");
-    assert!(ran.stdout.contains("daemon: never started"), "{ran:?}");
+    assert_no_daemon(&sandbox);
 }
 
 #[test]
@@ -192,11 +175,7 @@ fn a_daemon_that_cannot_listen_does_not_start() {
         "{ran:?}"
     );
     assert!(!addr_file(&sandbox).exists());
-    let status = sandbox.lanectl(&["status"]);
-    assert!(
-        status.stdout.contains("daemon: never started"),
-        "{status:?}"
-    );
+    assert_no_daemon(&sandbox);
     drop(taken);
 }
 

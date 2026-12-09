@@ -215,11 +215,17 @@ fn the_path_of_health_env_is_where_the_program_of_a_command_is_found() {
     wait_until("the tool found through PATH to run", || marker.exists());
 
     assert_eq!(fs::read_to_string(&marker).unwrap(), "from the settings");
+    // `log` asks the daemon: it is read while the daemon runs, once the
+    // command's end is recorded.
+    wait_until("the log to say the tool ran", || {
+        sandbox
+            .lanectl(&["log", "--kind", "reaction_ran"])
+            .stdout
+            .contains("free-the-disk")
+    });
     send("-TERM", daemon.id());
     let ended = daemon.finish();
     assert_eq!(ended.code, 0, "{ended:?}");
-    let ran = sandbox.lanectl(&["log", "--kind", "reaction_ran"]);
-    assert!(ran.stdout.contains("free-the-disk"), "{}", ran.stdout);
 }
 
 #[test]

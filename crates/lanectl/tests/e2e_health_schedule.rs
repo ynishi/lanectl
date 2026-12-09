@@ -67,11 +67,12 @@ fn a_schedule_runs_its_command_every_interval_and_the_log_names_the_schedule() {
             .stdout
             .contains("schedule:free-disk: touch")
     });
+    // `log` asks the daemon, so it is read while the daemon runs.
+    let json_log = sandbox.lanectl(&["log", "--kind", "reaction_ran", "--json"]);
 
     send("-TERM", daemon.id());
     let ended = daemon.finish();
     assert_eq!(ended.code, 0, "{ended:?}");
-    let json_log = sandbox.lanectl(&["log", "--kind", "reaction_ran", "--json"]);
     let lines: Value = serde_json::from_str(json_log.stdout.trim()).unwrap();
     assert!(
         lines["lines"][0]["detail"]
@@ -98,22 +99,13 @@ fn a_schedule_runs_its_command_every_interval_and_the_log_names_the_schedule() {
 }
 
 #[test]
-fn status_says_when_a_schedule_is_next_due_and_that_a_daemon_has_not_seen_it_before_that() {
+fn status_says_when_a_schedule_is_next_due() {
     let sandbox = Sandbox::new(LANECTL);
     write_settings(
         &sandbox,
         "\n[[health.schedule]]\nname = \"nightly\"\nevery = 3600\ntimeout = 60\n\
          run = [{ do = \"clean\" }]\n",
     );
-
-    let before = sandbox.lanectl(&["status"]).stdout;
-    assert!(
-        before.contains("health:\n  schedule \"nightly\": not seen by a daemon yet\n"),
-        "{before}"
-    );
-    let before_json = status_json(&sandbox);
-    assert_eq!(before_json["health"]["schedules"][0]["name"], "nightly");
-    assert_eq!(before_json["health"]["schedules"][0]["state"], "not_seen");
 
     let daemon = sandbox.start(&["daemon"]);
     wait_until("status to say when it is due", || {
@@ -123,6 +115,7 @@ fn status_says_when_a_schedule_is_next_due_and_that_a_daemon_has_not_seen_it_bef
             .contains("  schedule \"nightly\": next due ")
     });
     let after = status_json(&sandbox);
+    assert_eq!(after["health"]["schedules"][0]["name"], "nightly");
     assert_eq!(after["health"]["schedules"][0]["state"], "scheduled");
     assert!(
         after["health"]["schedules"][0]["next_micros"]

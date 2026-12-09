@@ -9,18 +9,24 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use lanectl::app::ports::{HoldRequest, HoldTaken, LineAnswer, LineAsk, StoreError, WaitNotices};
+use lanectl::app::ports::{LineAnswer, LineAsk, StoreError, WaitNotices};
 use lanectl::app::{
-    HeartbeatError, InboxError, KeptRun, ReleaseError, StatusError, StatusReport, Untracked,
-    WatchError, WatchReport, WatchRequest,
+    CleanCancel, CleanError, CleanReport, HeartbeatError, HistoryError, HistoryReport,
+    HistoryRequest, InboxError, InboxReport, InboxRequest, KeepError, KeepRequest, KeptRun,
+    LogError, LogReport, LogRequest, ReleaseError, StatusError, StatusReport, UnkeepError,
+    UnkeepReport, UnkeepRequest, Untracked, WatchError, WatchReport, WatchRequest, WorktreeError,
+    WorktreeReport, WorktreeRequest,
 };
+use lanectl::domain::cleanup::Declaration;
 use lanectl::domain::guard::Nesting;
+use lanectl::domain::history::WatchLine;
 use lanectl::domain::ids::{LeaseId, OwnerQuery, ResourceClass};
 use lanectl::domain::job::RunOutcome;
 use lanectl::domain::listen::ListenAddr;
 use lanectl::domain::owner::ProcessIdentity;
-use lanectl::domain::queue::{Cleaning, HeartbeatDecision, HoldLimit, ReleaseDecision};
+use lanectl::domain::queue::{HeartbeatDecision, HoldLimit, ReleaseDecision};
 use lanectl::domain::time::{Span, Timestamp};
+use lanectl::domain::watch::Seq;
 use lanectl::infra::daemon_addr;
 use serde_json::{Value, json};
 use tokio::sync::{oneshot, watch};
@@ -28,8 +34,10 @@ use tokio::sync::{oneshot, watch};
 use super::api::{ErrorDto, ErrorKindDto, SchemaDto};
 use super::desk::{CallStop, Desk, Reply};
 use super::dto::StatusDto;
+use super::exit::DaemonConfig;
 use super::server::{
-    Grant, Life, PING, ServeError, Served, StatusAnswer, StatusSource, bind, router, serve,
+    ConfigAnswer, ConfigSource, Grant, Life, PING, ServeError, Served, StatusAnswer, StatusSource,
+    bind, router, serve,
 };
 use super::testkit;
 
@@ -104,21 +112,57 @@ impl Desk for Closed {
         Box::pin(async { Err(WatchError::Store(StoreError::Closed)) })
     }
 
-    fn hold(&self, _request: HoldRequest) -> Reply<'_, Result<HoldTaken, StoreError>> {
-        Box::pin(async { Err(StoreError::Closed) })
-    }
-
-    fn let_go(&self, _held: Vec<Cleaning>) -> Reply<'_, ()> {
-        Box::pin(async {})
-    }
-
     fn unread<'a>(&'a self, _owner: &'a OwnerQuery) -> Reply<'a, Result<u64, InboxError>> {
         Box::pin(async { Ok(3) })
+    }
+
+    fn history(&self, _request: HistoryRequest) -> Reply<'_, Result<HistoryReport, HistoryError>> {
+        Box::pin(async { Err(HistoryError::Store(StoreError::Closed)) })
+    }
+
+    fn log(&self, _request: LogRequest) -> Reply<'_, Result<LogReport, LogError>> {
+        Box::pin(async { Err(LogError::Store(StoreError::Closed)) })
+    }
+
+    fn log_event(&self, _seq: Seq) -> Reply<'_, Result<Option<WatchLine>, LogError>> {
+        Box::pin(async { Err(LogError::Store(StoreError::Closed)) })
+    }
+
+    fn inbox(&self, _request: InboxRequest) -> Reply<'_, Result<InboxReport, InboxError>> {
+        Box::pin(async { Err(InboxError::Store(StoreError::Closed)) })
+    }
+
+    fn keep(&self, _request: KeepRequest) -> Reply<'_, Result<Declaration, KeepError>> {
+        Box::pin(async { Err(KeepError::Store(StoreError::Closed)) })
+    }
+
+    fn unkeep(&self, _request: UnkeepRequest) -> Reply<'_, Result<UnkeepReport, UnkeepError>> {
+        Box::pin(async { Err(UnkeepError::Store(StoreError::Closed)) })
+    }
+
+    fn clean(
+        &self,
+        _dry_run: bool,
+        _cancel: CleanCancel,
+    ) -> Reply<'_, Result<CleanReport, CleanError>> {
+        Box::pin(async { Err(CleanError::Store(StoreError::Closed)) })
+    }
+
+    fn worktrees(
+        &self,
+        _request: WorktreeRequest,
+    ) -> Reply<'_, Result<WorktreeReport, WorktreeError>> {
+        Box::pin(async { Err(WorktreeError::Store(StoreError::Closed)) })
     }
 
     fn heartbeat_interval(&self) -> Span {
         Span::from_secs(1)
     }
+}
+
+/// What `config show --daemon` of a daemon that recorded nothing shows.
+fn no_record() -> ConfigSource {
+    Arc::new(|_origin| -> ConfigAnswer { Box::pin(async { Ok(DaemonConfig::NoRecord) }) })
 }
 
 pub(super) fn answering(report: fn() -> Result<StatusReport, StatusError>) -> StatusSource {
@@ -133,6 +177,7 @@ fn served(source: StatusSource) -> Served {
     std::mem::forget(running);
     Served::new(
         source,
+        no_record(),
         Arc::new(Closed),
         Life {
             grace: Duration::ZERO,
@@ -304,9 +349,16 @@ async fn schema_lists_every_endpoint_with_the_schemas_of_its_request_and_answers
             ("POST", "/release", false),
             ("POST", "/heartbeat", false),
             ("POST", "/wait", true),
-            ("POST", "/hold", true),
-            ("POST", "/let_go", false),
             ("POST", "/unread", false),
+            ("POST", "/history", false),
+            ("POST", "/log", false),
+            ("POST", "/log/event", false),
+            ("POST", "/inbox", false),
+            ("POST", "/keep", false),
+            ("POST", "/unkeep", false),
+            ("POST", "/clean", true),
+            ("POST", "/worktrees", true),
+            ("POST", "/config", false),
         ]
     );
     let status = &schema.endpoints[0];
@@ -381,8 +433,6 @@ async fn unread_answers_the_count_and_a_stop_of_a_call_that_is_over_is_done() {
         &json!({"call": "no-such-call", "signal": "interrupt"}),
     )
     .await;
-    assert_eq!(code, 200, "{body}");
-    let (code, body) = post_json(addr, "/let_go", &json!({"call": "no-such-call"})).await;
     assert_eq!(code, 200, "{body}");
 }
 

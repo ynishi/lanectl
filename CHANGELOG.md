@@ -26,9 +26,8 @@ and this project adheres to
   that cannot listen does not start (exit 125). `GET /status` answers the JSON
   of `status --json`, and `GET /schema` lists the endpoints with the JSON
   Schema of their answers.
-- `status` asks the running daemon and shows its answer; with no daemon to
-  reach it reads the store itself as before. Answered by the daemon, the
-  settings line says `settings: the daemon's, the same as this call reads`;
+- `status` asks the running daemon and shows its answer. Answered by the
+  daemon, the settings line says `settings: the daemon's`;
   `config show --daemon` shows the settings the daemon runs with. A daemon that
   answers with an error makes `status` fail (exit 125) instead of reading the
   store.
@@ -371,20 +370,29 @@ and this project adheres to
   cleanings live in its memory, read from the store once when it starts, and
   it is the only writer of the history of jobs, leases and events. `run`,
   `acquire`, `release`, `heartbeat` and `wait` ask it over its loopback server
-  and open no store; `clean` and `worktrees` take their holds from it (a dry
-  run asks it too) and do the rest themselves. With no daemon to reach these
-  commands stop with exit 125 and say to start it with `lanectl service
-  install`. `status` takes the leases and the waiting jobs from the daemon, and
-  still reads the store itself when no daemon answers. The server lists the
-  new endpoints and the schemas of their requests in `GET /schema`.
+  and open no store. With no daemon to reach these commands stop with exit
+  125 and say to start it with `lanectl service install`. The server lists
+  the new endpoints and the schemas of their requests in `GET /schema`.
+- Every command that reads or writes the store asks the daemon, so only the
+  daemon opens it: `status`, `history`, `log`, `inbox`, `keep`, `unkeep`,
+  `clean` and `worktrees` stop with exit 125 when no daemon answers, as the
+  lane commands do, and print what they printed before. `clean` and
+  `worktrees` run in the daemon, with the daemon's settings: an edit to
+  `config.toml` applies to them once `lanectl service install` has started
+  the daemon again. Their first Ctrl-C still stops the removal.
+- `status` no longer compares the daemon's settings and program file with
+  the caller's, since the daemon answers it: the lines of settings that
+  differ, `(this lanectl is another file)` and `rebuilt with the defaults ..`
+  are gone, and so are `caller`, `rebuilt_by`, `defaults_may_differ` and
+  `differs` in its JSON. `config show --daemon` beside `config show` shows
+  that difference.
 - A `run` holds its slot through its connection to the daemon, as a stream
   that stays open, and no longer renews a heartbeat: when the connection
   closes, the daemon ends the lease. When the daemon restarts, the command of
   a `run` goes on, and the `run` offers its lease again every second; the new
   daemon grants nothing new for up to 10 seconds after it starts, so returning
   runs come first, and ends the leases of runs that did not come back. A slot
-  held by a lease of `acquire` keeps its expiry across a restart. A hold of
-  `clean` or `worktrees` lasts while its connection is open.
+  held by a lease of `acquire` keeps its expiry across a restart.
 - `history` and `wait` show the jobs as stored, no longer as a reclaim would
   leave them.
 - The reactions of the health check run in an order of rank. An alert's order

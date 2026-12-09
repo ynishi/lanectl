@@ -2,7 +2,7 @@
 //! answers which port.
 //!
 //! ```text
-//!   assemble(settings, locations, purpose)
+//!   assemble(settings, locations)   the daemon's: the one command that opens the store
 //!       state dir ──create if missing, and the parents it lacks, mode 0700──> <state dir>/lanectl.db
 //!                 ──store_sqlite::open (the file is made 0600)──> StoreHandle + StoreDriver
 //!       TokioClock  UuidIds  SysinfoProcesses  LocalRunner  TokioSignals::install()  FsWorkspaces  NixStopper
@@ -11,17 +11,15 @@
 //!       MachineCleaner  (FsCleaner for Cleaner, OutputClockReader and CleanTools, ContainerEngineCli for ContainerEngine)
 //!       GitWorktrees (the `git` of worktrees.git, each read under timing.probe_timeout)
 //!       FsPrograms (the program files, for `status` and for the daemon's record of its program)
-//!       Purpose::Daemon ──> placement: the directory, the database, its -wal and -shm
+//!       placement: the directory, the database, its -wal and -shm
 //!                              private ─────────> Placed::Private
 //!                              loose ──tighten──> Placed::Private | Placed::Withheld(CouldNotTighten)
 //!                              not the user's ──> Placed::Withheld(NotOwner)
-//!       Purpose::Other  ──> Placed::NotChecked (the places that are there are left as they are)
 //!       ──> Assembled { ports: LocalPorts, driver: StoreDriver, files: FsPrograms, placed: Placed }
 //!
-//!   the command:  App::new(assembled.ports, settings) ── use case ── assembled.driver.shutdown().await
 //!   the daemon:   into_daemon(assembled.ports) ──> DaemonPorts (the store wrapped in LiveStore, read once)
 //!
-//!   assemble_client(settings, locations)     run, acquire: the ports with NoStore; no state dir, no store
+//!   assemble_client(settings, locations)     every other command: the ports with NoStore; no state dir, no store
 //!       ──> ClientPorts ── App::new(..).through(the daemon)
 //!
 //!   local_service(env)    the service manager of the platform, on its own: it needs no store
@@ -47,15 +45,15 @@
 //!   awaits after its use case.
 //! - What lanectl makes new is private to the user from the start: the state
 //!   directory, and any parent of it that was not there, are made with the mode
-//!   0700 (by whichever command makes them), and the database file with 0600 (by
-//!   the store). What was there is changed only for [`Purpose::Daemon`], which is
-//!   about to record the settings it runs with (the text of the settings file
-//!   and the `LANECTL_*` variables, which may hold a token): then every place
-//!   that is the user's and loose is made private, once, and a line in the log
-//!   says so. A place that belongs to another user is never changed, and a
-//!   place that could not be made private is not written to: the answer is a
-//!   value ([`Placed`]), the daemon starts either way, and what it did not
-//!   record is said by the record itself. Another command never changes a mode.
+//!   0700, and the database file with 0600 (by the store). The daemon, the one
+//!   caller of [`assemble`], is about to record the settings it runs with (the
+//!   text of the settings file and the `LANECTL_*` variables, which may hold a
+//!   token), so every place there that is the user's and loose is made private,
+//!   once, and a line in the log says so. A place that belongs to another user
+//!   is never changed, and a place that could not be made private is not
+//!   written to: the answer is a value ([`Placed`]), the daemon starts either
+//!   way, and what it did not record is said by the record itself. Another
+//!   command opens no store and never changes a mode.
 //!
 //! # Errors
 //!
@@ -361,17 +359,6 @@ pub fn local_service(_env: &Environment) -> LocalService {
 /// The file name of the store inside the state directory.
 pub const STORE_FILE: &str = "lanectl.db";
 
-/// What the command is for, as far as the places of the store are concerned.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Purpose {
-    /// A daemon, which records what its settings were built from in the store.
-    /// The places of the store are looked at, and made private when they are
-    /// not.
-    Daemon,
-    /// Any other command: the places that are there are left as they are.
-    Other,
-}
-
 /// What [`assemble`] made.
 #[derive(Debug)]
 pub struct Assembled {
@@ -379,11 +366,10 @@ pub struct Assembled {
     pub ports: LocalPorts,
     /// The store's thread; shut it down when the use case is done.
     pub driver: StoreDriver,
-    /// The program files, for the `status` of the same command and for the
-    /// daemon that records its program.
+    /// The program files, for the daemon's `status` and for its record of its
+    /// program.
     pub files: FsPrograms,
-    /// Whether the places of the store are private to the user, for the
-    /// [`Purpose::Daemon`]; [`Placed::NotChecked`] for any other purpose.
+    /// Whether the places of the store are private to the user.
     pub placed: Placed,
 }
 
@@ -500,9 +486,9 @@ fn guarded_dirs(locations: &Locations) -> GuardedDirs {
 }
 
 /// Builds every adapter for `settings`, with the store in the state directory
-/// of `locations`. For [`Purpose::Daemon`] the places of the store are looked
-/// at after the store is open (the files of its write-ahead log are there by
-/// then), and the result is in [`Assembled::placed`].
+/// of `locations`. The places of the store are looked at after the store is
+/// open (the files of its write-ahead log are there by then), and the result
+/// is in [`Assembled::placed`].
 ///
 /// # Errors
 ///
@@ -511,7 +497,6 @@ fn guarded_dirs(locations: &Locations) -> GuardedDirs {
 pub async fn assemble(
     settings: &Settings,
     locations: &Locations,
-    purpose: Purpose,
 ) -> Result<Assembled, AssembleError> {
     let dir = locations.state_dir.clone();
     create_dir(dir.clone())
@@ -525,10 +510,7 @@ pub async fn assemble(
     let (store, driver) = store_sqlite::open(&dir.join(STORE_FILE), busy)
         .await
         .map_err(AssembleError::Store)?;
-    let placed = match purpose {
-        Purpose::Daemon => place(dir.clone()).await,
-        Purpose::Other => Placed::NotChecked,
-    };
+    let placed = place(dir.clone()).await;
     Ok(Assembled {
         files: FsPrograms,
         placed,
@@ -686,9 +668,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("nested").join("state");
         let locations = locations_in(root.path(), dir.clone());
-        let assembled = assemble(&settings(), &locations, Purpose::Other)
-            .await
-            .unwrap();
+        let assembled = assemble(&settings(), &locations).await.unwrap();
         let live = assembled
             .ports
             .store
@@ -706,12 +686,7 @@ mod tests {
         let file = root.path().join("a-file");
         tokio::fs::write(&file, "").await.unwrap();
         let dir = file.join("state");
-        let result = assemble(
-            &settings(),
-            &locations_in(root.path(), dir.clone()),
-            Purpose::Other,
-        )
-        .await;
+        let result = assemble(&settings(), &locations_in(root.path(), dir.clone())).await;
         assert!(
             matches!(&result, Err(AssembleError::StateDir { path, .. }) if *path == dir),
             "{result:?}"
@@ -747,21 +722,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_state_directory_and_a_store_that_are_made_new_are_private_whatever_the_command() {
-        for purpose in [Purpose::Other, Purpose::Daemon] {
-            let root = tempfile::tempdir().unwrap();
-            let dir = root.path().join("parent").join("state");
-            let locations = locations_in(root.path(), dir.clone());
-            let assembled = assemble(&settings(), &locations, purpose).await.unwrap();
-            assembled.driver.shutdown().await.unwrap();
-            assert_eq!(mode_of(&dir).await, 0o700, "{purpose:?}");
-            assert_eq!(
-                mode_of(&dir.join("..")).await,
-                0o700,
-                "{purpose:?} (the parent)"
-            );
-            assert_eq!(mode_of(&dir.join(STORE_FILE)).await, 0o600, "{purpose:?}");
-        }
+    async fn a_state_directory_and_a_store_that_are_made_new_are_private() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("parent").join("state");
+        let locations = locations_in(root.path(), dir.clone());
+        let assembled = assemble(&settings(), &locations).await.unwrap();
+        assembled.driver.shutdown().await.unwrap();
+        assert_eq!(mode_of(&dir).await, 0o700);
+        assert_eq!(mode_of(&dir.join("..")).await, 0o700, "the parent");
+        assert_eq!(mode_of(&dir.join(STORE_FILE)).await, 0o600);
     }
 
     #[tokio::test]
@@ -769,9 +738,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("state");
         let locations = locations_in(root.path(), dir.clone());
-        let assembled = assemble(&settings(), &locations, Purpose::Other)
-            .await
-            .unwrap();
+        let assembled = assemble(&settings(), &locations).await.unwrap();
         let live = assembled
             .ports
             .store
@@ -791,9 +758,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let (dir, db) = loose_state(root.path()).await;
         let locations = locations_in(root.path(), dir.clone());
-        let assembled = assemble(&settings(), &locations, Purpose::Daemon)
-            .await
-            .unwrap();
+        let assembled = assemble(&settings(), &locations).await.unwrap();
         assembled.driver.shutdown().await.unwrap();
         assert_eq!(assembled.placed, Placed::Private);
         assert_eq!(mode_of(&dir).await, 0o700);
@@ -801,27 +766,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn another_command_leaves_a_loose_state_directory_and_store_as_they_are() {
-        let root = tempfile::tempdir().unwrap();
-        let (dir, db) = loose_state(root.path()).await;
-        let locations = locations_in(root.path(), dir.clone());
-        let assembled = assemble(&settings(), &locations, Purpose::Other)
-            .await
-            .unwrap();
-        assembled.driver.shutdown().await.unwrap();
-        assert_eq!(assembled.placed, Placed::NotChecked);
-        assert_eq!(mode_of(&dir).await, 0o755);
-        assert_eq!(mode_of(&db).await, 0o644);
-    }
-
-    #[tokio::test]
     async fn a_daemon_finds_a_place_it_made_private_and_records_into_it() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("state");
         let locations = locations_in(root.path(), dir);
-        let assembled = assemble(&settings(), &locations, Purpose::Daemon)
-            .await
-            .unwrap();
+        let assembled = assemble(&settings(), &locations).await.unwrap();
         assembled.driver.shutdown().await.unwrap();
         assert_eq!(assembled.placed, Placed::Private);
     }

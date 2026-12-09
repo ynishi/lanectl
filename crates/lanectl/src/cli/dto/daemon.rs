@@ -1,22 +1,18 @@
 //! The JSON of `daemon`, and of the daemon's part of `status`.
 //!
-//! A running daemon's object has `program` (its version and path, whether the file
-//! is `same`, `replaced`, `gone` or `unknown`, and whether the lanectl that asks is
-//! the same file; left out when the daemon left no record) and `settings`: which
-//! settings the guard and health parts of `status` are built with (`from`:
-//! `daemon` or `this_call`), and for the daemon's own all the settings that differ
-//! from this call's, in the value form of `config show --json`, each with the
-//! text `status` shows for it.
+//! A running daemon's object has `program` (its version and path, and whether
+//! the file is `same`, `replaced`, `gone` or `unknown`; left out when the
+//! daemon left no record) and `settings`: which settings the guard and health
+//! parts of `status` are built with (`from`: `daemon` or `this_call`, with why).
 //!
 //! The daemon's part of `status` is read back as well as written: the text of
 //! `status` is drawn from it, so every word that text has is in it.
 
-use lanectl::app::{DaemonEnd, DaemonStatus, Record, RecordedSettings, SettingsFrom, Why};
-use lanectl::domain::watch::{Caller, DaemonBeat, ProgramMatch, Withheld};
+use lanectl::app::{DaemonEnd, DaemonStatus, Record, SettingsFrom, Why};
+use lanectl::domain::watch::{DaemonBeat, ProgramMatch, Withheld};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::report::ChangeDto;
 use crate::cli::error::causes;
 use crate::cli::exit::DaemonOutcome;
 
@@ -84,26 +80,6 @@ impl From<ProgramMatch> for MatchDto {
     }
 }
 
-/// Whether the lanectl that asks is the daemon's file, as JSON names it:
-/// `same_file`, `another` or `unknown`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub(in crate::cli) enum CallerDto {
-    SameFile,
-    Another,
-    Unknown,
-}
-
-impl From<Caller> for CallerDto {
-    fn from(caller: Caller) -> Self {
-        match caller {
-            Caller::SameFile => Self::SameFile,
-            Caller::Another => Self::Another,
-            Caller::Unknown => Self::Unknown,
-        }
-    }
-}
-
 /// The program a daemon runs, and how it compares with the files there are now.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub(in crate::cli) struct ProgramDto {
@@ -112,9 +88,6 @@ pub(in crate::cli) struct ProgramDto {
     /// `same`, `replaced`, `gone` or `unknown`.
     #[serde(rename = "match")]
     pub(in crate::cli) matched: MatchDto,
-    /// `same_file` or `another`: whether the lanectl that asks is the daemon's
-    /// file.
-    pub(in crate::cli) caller: CallerDto,
 }
 
 /// Why a daemon did not record its settings, as JSON names it: the one place
@@ -172,14 +145,7 @@ impl From<&Why> for WhyDto {
 #[serde(tag = "from", rename_all = "snake_case")]
 pub(in crate::cli) enum SettingsDto {
     /// The daemon's own.
-    Daemon {
-        rebuilt_by: CallerDto,
-        /// Whether this lanectl's defaults can have changed the settings built
-        /// again from the record.
-        defaults_may_differ: bool,
-        /// The settings that differ from this call's, all of them.
-        differs: Vec<ChangeDto>,
-    },
+    Daemon,
     /// This call's, for this reason.
     ThisCall {
         #[serde(flatten)]
@@ -187,27 +153,10 @@ pub(in crate::cli) enum SettingsDto {
     },
 }
 
-impl SettingsDto {
-    fn of(from: &SettingsFrom, record: &Record) -> Self {
+impl From<&SettingsFrom> for SettingsDto {
+    fn from(from: &SettingsFrom) -> Self {
         match from {
-            SettingsFrom::Daemon { rebuilt_by } => {
-                let (differs, defaults_may_differ) = match record {
-                    Record::Found {
-                        settings: RecordedSettings::Read { drift, .. },
-                        program,
-                        ..
-                    } => (
-                        drift.changes.iter().map(ChangeDto::from).collect(),
-                        program.defaults_may_differ(),
-                    ),
-                    _ => (Vec::new(), false),
-                };
-                Self::Daemon {
-                    rebuilt_by: (*rebuilt_by).into(),
-                    defaults_may_differ,
-                    differs,
-                }
-            }
+            SettingsFrom::Daemon => Self::Daemon,
             SettingsFrom::ThisCall(why) => Self::ThisCall { why: why.into() },
         }
     }
@@ -251,10 +200,9 @@ impl DaemonStateDto {
                         version: run.version.clone(),
                         path: run.program.shown.clone(),
                         matched: program.matched.into(),
-                        caller: program.caller.into(),
                     }),
                 },
-                settings: SettingsDto::of(from, record),
+                settings: from.into(),
             },
             DaemonStatus::NotRunning { beat } => Self::NotRunning { beat: beat.into() },
             DaemonStatus::Unknown { beat } => Self::Unknown { beat: beat.into() },

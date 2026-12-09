@@ -8,28 +8,30 @@
 //!                         └─ an address ── GET /status ──┬─ no connection ──────> Asked::NoDaemon
 //!                                                        ├─ 2xx: StatusDto ────> Asked::Answered
 //!                                                        ├─ an error answer ───> ClientError::Refused
+//!                                                        ├─ 404 (an older daemon has no such path) ──> ClientError::Outdated
 //!                                                        └─ anything else ─────> ClientError::Request / Unreadable
 //!
 //!   reach(state dir)      the same address, and GET /schema ── no daemon ──> None (the command says how to start one)
-//!   Daemon::post          one JSON request, one JSON answer (nesting, child, finish, release, heartbeat, unread, stop, let_go)
+//!   Daemon::post          one JSON request, one JSON answer (nesting, child, finish, release, heartbeat, unread, stop,
+//!                         history, log, log/event, inbox, keep, unkeep, config)
 //!   Daemon::open          one JSON request, an answer of server-sent events read one at a time (Events::next)
-//!   HttpLanes             the daemon as the Lanes port of `run`, `acquire`, `clean` and `worktrees`:
+//!   HttpLanes             the daemon as the Lanes port of `run` and `acquire`:
 //!       line     POST /line: notes to the notices; the command's signal ──> POST /stop; the end event
 //!                a run that is granted: the stream is kept by a task, which passes on `over_limit`;
 //!                when it drops (the daemon restarted), the address file is read again and
 //!                POST /run/back every second until held (the stream is kept again) or gone
 //!       over_limit  resolves once the stream of the run said `over_limit`
-//!       hold     POST /hold: the taken event; a hold that was taken is kept by a task on the stream
-//!       let_go   POST /let_go for the call of each hold given back, and the stream is closed
 //!       finish   POST /finish, and the run's stream is closed
 //!       child, finish: nothing takes the connection (the daemon restarted) ──> the address file is
 //!                read again and the request is sent once more to the daemon it names
 //!   wait(daemon, request, signals)   POST /wait: notes to stderr; the signal ──> POST /stop; what `wait` shows
+//!   clean, worktrees(daemon, .., signals)   POST /clean, /worktrees: the daemon removes; the signal ──>
+//!                                    POST /stop (the removal closes by itself); what the command shows
+//!   history, log, log_event, inbox, keep, unkeep, config   one POST each: what the command shows
 //! ```
 //!
-//! `Asked::NoDaemon` sends `status` to the path that reads the store itself.
-//! The commands that are clients of the daemon have no such path: with no
-//! daemon they stop and say how to start one.
+//! `Asked::NoDaemon`, like `reach` finding none, stops the command and says
+//! how to start a daemon: no command reads the store in its place.
 //!
 //! # Invariants
 //!
@@ -59,20 +61,24 @@ use std::collections::HashMap;
 use std::fmt;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use lanectl::app::ports::{
-    Answer, HoldRequest, HoldTaken, Lanes, LanesError, LineAnswer, LineAsk, Signals, WaitNote,
-    WaitNotices,
+    Answer, Lanes, LanesError, LineAnswer, LineAsk, Signals, WaitNote, WaitNotices,
 };
-use lanectl::app::{Untracked, WatchRequest};
+use lanectl::app::{
+    HistoryRequest, InboxMode, InboxRequest, KeepRequest, LogRequest, UnkeepRequest, Untracked,
+    WatchRequest,
+};
 use lanectl::domain::guard::Nesting;
-use lanectl::domain::ids::{LeaseId, OwnerQuery, ResourceClass, WorkspaceKey};
+use lanectl::domain::ids::{LeaseId, OwnerQuery, ResourceClass};
 use lanectl::domain::job::{RunOutcome, Signal};
 use lanectl::domain::owner::ProcessIdentity;
-use lanectl::domain::queue::{Cleaning, HoldLimit, LinePosition, Overrun};
+use lanectl::domain::queue::{HoldLimit, LinePosition, Overrun};
+use lanectl::domain::watch::Seq;
+use lanectl::domain::worktree::ProjectName;
 use lanectl::infra::daemon_addr;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -83,10 +89,11 @@ use tokio::task::JoinHandle;
 use super::api::{Endpoint, ErrorDto};
 use super::dto::StatusDto;
 use super::wire::{
-    ChildRequest, ChildWire, FinishRequest, HeartbeatRequest, HoldEvent, HoldRequestWire, Invalid,
-    KeptEvent, LetGoRequest, LineEvent, LineRequest, NestingRequest, NestingWire, ReleaseRequest,
-    RenderedDto, RunBackEvent, RunBackRequest, StopRequest, UnreadDto, UnreadRequest, WaitEvent,
-    WaitRequest, hold_taken, lease_of, lease_text,
+    ChildRequest, ChildWire, CleanRequestWire, ConfigRequest, FinishRequest, HeartbeatRequest,
+    HistoryRequestWire, InboxRequestWire, Invalid, KeepRequestWire, KeptEvent, LineEvent,
+    LineRequest, LogEventRequest, LogRequestWire, NestingRequest, NestingWire, ReleaseRequest,
+    RemovalEvent, RenderedDto, RunBackEvent, RunBackRequest, StopRequest, UnkeepRequestWire,
+    UnreadDto, UnreadRequest, WaitEvent, WaitRequest, WorktreesRequestWire, lease_of, lease_text,
 };
 
 /// How long a connection to the daemon may take; on this machine it is taken
@@ -132,6 +139,15 @@ pub enum ClientError {
         code: u16,
         /// The error it answered with.
         error: ErrorDto,
+    },
+    /// The daemon has no such endpoint: it runs a lanectl older than this one.
+    #[error(
+        "the daemon at {addr} does not know this request: it runs an older lanectl; \
+         start it again with `lanectl service install`"
+    )]
+    Outdated {
+        /// Where the daemon listens.
+        addr: SocketAddr,
     },
     /// The answer is not of the type the endpoint answers with.
     #[error("the answer of the daemon at {addr} could not be read")]
@@ -239,6 +255,11 @@ async fn read_answer<A: DeserializeOwned>(
             .await
             .map_err(|source| ClientError::Unreadable { addr, source });
     }
+    // No endpoint of the server answers 404 itself: only a path the router
+    // does not have does, as in a daemon started from an older lanectl.
+    if code == reqwest::StatusCode::NOT_FOUND {
+        return Err(ClientError::Outdated { addr });
+    }
     let error = response
         .json::<ErrorDto>()
         .await
@@ -300,9 +321,28 @@ impl Daemon {
         endpoint: Endpoint,
         body: &Q,
     ) -> Result<A, ClientError> {
+        self.post_with(&self.quick, endpoint, body).await
+    }
+
+    /// [`Self::post`] with no time limit on the answer, for a request whose
+    /// effect the daemon keeps once it has made it: the answer is waited for
+    /// however long the store takes, as a stream is.
+    async fn post_unhurried<Q: Serialize, A: DeserializeOwned>(
+        &self,
+        endpoint: Endpoint,
+        body: &Q,
+    ) -> Result<A, ClientError> {
+        self.post_with(&self.streams, endpoint, body).await
+    }
+
+    async fn post_with<Q: Serialize, A: DeserializeOwned>(
+        &self,
+        client: &reqwest::Client,
+        endpoint: Endpoint,
+        body: &Q,
+    ) -> Result<A, ClientError> {
         let addr = self.addr;
-        let response = self
-            .quick
+        let response = client
             .post(self.url(endpoint))
             .json(body)
             .send()
@@ -402,11 +442,6 @@ impl Events {
             .await?
             .ok_or(ClientError::Ended { addr: self.addr })
     }
-
-    /// Reads the stream until it ends: what keeps a connection open.
-    async fn drain(&mut self) {
-        while let Ok(Some(_)) = self.next::<serde_json::Value>().await {}
-    }
 }
 
 /// A name for a call that no other call of this daemon has: the process, the
@@ -430,13 +465,6 @@ struct DaemonFailed(Vec<String>);
 enum KeptFor {
     /// The slot of a run.
     Run(LeaseId),
-    /// The holds of a call. `released` is set when this command gives them
-    /// back, so the end of their stream is not taken for a loss.
-    Hold {
-        call: String,
-        targets: Vec<WorkspaceKey>,
-        released: Arc<AtomicBool>,
-    },
 }
 
 /// What the daemon said of a run's hold: `Some` once the slot was held past
@@ -450,9 +478,6 @@ pub(super) struct HttpLanes {
     kept: Mutex<Vec<(KeptFor, JoinHandle<()>)>>,
     /// For each run that holds its slot, what the daemon said of its limit.
     overruns: Mutex<HashMap<LeaseId, OverrunSender>>,
-    /// The places of the holds whose stream ended before this command gave
-    /// them back: the daemon no longer holds them (it stopped).
-    lost: Arc<watch::Sender<Vec<WorkspaceKey>>>,
 }
 
 impl HttpLanes {
@@ -462,14 +487,7 @@ impl HttpLanes {
             daemon,
             kept: Mutex::new(Vec::new()),
             overruns: Mutex::new(HashMap::new()),
-            lost: Arc::new(watch::channel(Vec::new()).0),
         }
-    }
-
-    /// The places whose hold was lost: empty until a hold's stream ends before
-    /// the command gave it back, and then the places of every such hold.
-    pub(super) fn lost_holds(&self) -> watch::Receiver<Vec<WorkspaceKey>> {
-        self.lost.subscribe()
     }
 
     /// Starts keeping the stream of a run that was granted `lease` under
@@ -574,60 +592,6 @@ impl HttpLanes {
                 LineEvent::Failed { error } => return Err(ClientError::Failed { addr, error }),
             });
         }
-    }
-
-    async fn hold_with(&self, request: HoldRequest) -> Result<HoldTaken, ClientError> {
-        let addr = self.daemon.addr;
-        let call = new_call();
-        let wire = HoldRequestWire::of(call.clone(), &request);
-        let mut events = self.daemon.open(Endpoint::Hold, &wire).await?;
-        let taken = match events.must::<HoldEvent>().await? {
-            HoldEvent::Taken {
-                held,
-                taken_micros,
-                until_micros,
-            } => hold_taken(held, taken_micros, until_micros)
-                .map_err(|source| ClientError::Answer { addr, source })?,
-            HoldEvent::Failed { error } => return Err(ClientError::Failed { addr, error }),
-        };
-        let holds = taken.holds();
-        // A dry run stores no hold: there is nothing to keep or give back.
-        if request.mode.removes() && !holds.is_empty() {
-            let targets: Vec<WorkspaceKey> =
-                holds.iter().map(|hold| hold.target().clone()).collect();
-            let released = Arc::new(AtomicBool::new(false));
-            let task = tokio::spawn(keep_hold(
-                events,
-                targets.clone(),
-                Arc::clone(&released),
-                Arc::clone(&self.lost),
-            ));
-            self.keep(
-                KeptFor::Hold {
-                    call,
-                    targets,
-                    released,
-                },
-                task,
-            );
-        }
-        Ok(taken)
-    }
-}
-
-/// Keeps the stream of a hold open. The daemon holds the hold while it is
-/// open; when it ends before this command gave the hold back (`released`), the
-/// daemon has stopped and holds it no more: its `targets` are told as lost.
-async fn keep_hold(
-    mut events: Events,
-    targets: Vec<WorkspaceKey>,
-    released: Arc<AtomicBool>,
-    lost: Arc<watch::Sender<Vec<WorkspaceKey>>>,
-) {
-    events.drain().await;
-    if !released.load(Ordering::SeqCst) {
-        tracing::warn!(?targets, "the daemon's hold ended before it was given back");
-        lost.send_modify(|lost| lost.extend(targets));
     }
 }
 
@@ -783,37 +747,6 @@ impl Lanes for HttpLanes {
             std::future::pending().await
         })
     }
-
-    fn hold(&self, request: HoldRequest) -> Answer<'_, Result<HoldTaken, LanesError>> {
-        Box::pin(async move { self.hold_with(request).await.map_err(lanes_error) })
-    }
-
-    fn let_go(&self, held: Vec<Cleaning>) -> Answer<'_, ()> {
-        Box::pin(async move {
-            let targets: Vec<&WorkspaceKey> = held.iter().map(Cleaning::target).collect();
-            let given = self.take(|what| match what {
-                KeptFor::Hold { targets: kept, .. } => {
-                    kept.iter().any(|target| targets.contains(&target))
-                }
-                KeptFor::Run(_) => false,
-            });
-            for (what, task) in given {
-                if let KeptFor::Hold { call, released, .. } = what {
-                    // Given back by this command: the end of the stream is no loss.
-                    released.store(true, Ordering::SeqCst);
-                    let request = LetGoRequest { call };
-                    if let Err(error) = self
-                        .daemon
-                        .post::<_, super::wire::DoneDto>(Endpoint::LetGo, &request)
-                        .await
-                    {
-                        tracing::warn!(%error, "the daemon could not be asked to give a hold back; it ends when this connection closes");
-                    }
-                }
-                task.abort();
-            }
-        })
-    }
 }
 
 /// `release`, asked of the daemon: what the command shows.
@@ -897,13 +830,171 @@ pub(super) async fn wait(
     }
 }
 
+/// `history`, asked of the daemon: what the command shows.
+///
+/// # Errors
+///
+/// [`ClientError`] when the daemon fails or answers with an error.
+pub(super) async fn history(
+    daemon: &Daemon,
+    request: &HistoryRequest,
+) -> Result<RenderedDto, ClientError> {
+    let asked = HistoryRequestWire::from(request);
+    daemon.post(Endpoint::History, &asked).await
+}
+
+/// `log`, asked of the daemon: what the command shows.
+///
+/// # Errors
+///
+/// [`ClientError`] when the daemon fails or answers with an error.
+pub(super) async fn log(daemon: &Daemon, request: &LogRequest) -> Result<RenderedDto, ClientError> {
+    let asked = LogRequestWire::from(request);
+    daemon.post(Endpoint::Log, &asked).await
+}
+
+/// `log --watch-seq`, asked of the daemon: what the command shows.
+///
+/// # Errors
+///
+/// [`ClientError`] when the daemon fails or answers with an error.
+pub(super) async fn log_event(daemon: &Daemon, seq: Seq) -> Result<RenderedDto, ClientError> {
+    let asked = LogEventRequest { seq: seq.get() };
+    daemon.post(Endpoint::LogEvent, &asked).await
+}
+
+/// `inbox`, asked of the daemon: what the command shows. A call that takes
+/// the notes waits for the answer with no time limit: the daemon marks them
+/// read when it takes them, so a call that gave up after that would lose them.
+///
+/// # Errors
+///
+/// [`ClientError`] when the daemon fails or answers with an error.
+pub(super) async fn inbox(
+    daemon: &Daemon,
+    request: &InboxRequest,
+) -> Result<RenderedDto, ClientError> {
+    let asked = InboxRequestWire::from(request);
+    if takes_notes(request) {
+        daemon.post_unhurried(Endpoint::Inbox, &asked).await
+    } else {
+        daemon.post(Endpoint::Inbox, &asked).await
+    }
+}
+
+/// Whether `request` marks the notes it lists read.
+fn takes_notes(request: &InboxRequest) -> bool {
+    matches!(request.mode, InboxMode::Take)
+}
+
+/// `keep`, asked of the daemon: what the command shows.
+///
+/// # Errors
+///
+/// [`ClientError`] when the daemon fails or answers with an error.
+pub(super) async fn keep(
+    daemon: &Daemon,
+    request: &KeepRequest,
+) -> Result<RenderedDto, ClientError> {
+    let asked = KeepRequestWire::from(request);
+    daemon.post(Endpoint::Keep, &asked).await
+}
+
+/// `unkeep`, asked of the daemon: what the command shows.
+///
+/// # Errors
+///
+/// [`ClientError`] when the daemon fails or answers with an error.
+pub(super) async fn unkeep(
+    daemon: &Daemon,
+    request: &UnkeepRequest,
+) -> Result<RenderedDto, ClientError> {
+    let asked = UnkeepRequestWire::from(request);
+    daemon.post(Endpoint::Unkeep, &asked).await
+}
+
+/// `config show --daemon`, asked of the daemon: what the command shows.
+///
+/// # Errors
+///
+/// [`ClientError`] when the daemon fails or answers with an error.
+pub(super) async fn config(daemon: &Daemon, origin: bool) -> Result<RenderedDto, ClientError> {
+    daemon
+        .post(Endpoint::Config, &ConfigRequest { origin })
+        .await
+}
+
+/// `clean`, run by the daemon: the first signal of `signals` passed to it
+/// (the cleaning closes by itself), and what the command shows.
+///
+/// # Errors
+///
+/// [`ClientError`] when the daemon fails, answers with an error, or stopped
+/// before the cleaning was done.
+pub(super) async fn clean(
+    daemon: &Daemon,
+    dry_run: bool,
+    signals: &impl Signals,
+) -> Result<RenderedDto, ClientError> {
+    let call = new_call();
+    let asked = CleanRequestWire {
+        call: call.clone(),
+        dry_run,
+    };
+    removal(daemon, Endpoint::Clean, &call, &asked, signals).await
+}
+
+/// `worktrees`, run by the daemon, as [`clean`] is.
+///
+/// # Errors
+///
+/// [`ClientError`] as for [`clean`].
+pub(super) async fn worktrees(
+    daemon: &Daemon,
+    project: Option<&ProjectName>,
+    dry_run: bool,
+    signals: &impl Signals,
+) -> Result<RenderedDto, ClientError> {
+    let call = new_call();
+    let asked = WorktreesRequestWire::of(call.clone(), project, dry_run);
+    removal(daemon, Endpoint::Worktrees, &call, &asked, signals).await
+}
+
+/// Reads the stream of a removal of `call` until its end; the first signal is
+/// told to the daemon.
+async fn removal<Q: Serialize>(
+    daemon: &Daemon,
+    endpoint: Endpoint,
+    call: &str,
+    request: &Q,
+    signals: &impl Signals,
+) -> Result<RenderedDto, ClientError> {
+    let addr = daemon.addr;
+    let mut events = daemon.open(endpoint, request).await?;
+    let mut stopped = false;
+    loop {
+        let event = tokio::select! {
+            biased;
+            signal = signals.next(), if !stopped => {
+                stopped = true;
+                daemon.stop(call, signal).await;
+                continue;
+            }
+            event = events.must::<RemovalEvent>() => event?,
+        };
+        return match event {
+            RemovalEvent::Ended { shown } => Ok(shown),
+            RemovalEvent::Failed { error } => Err(ClientError::Failed { addr, error }),
+        };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::io;
 
     use lanectl::app::ports::StoreError;
     use lanectl::app::{StatusError, StatusReport};
-    use tokio::sync::oneshot;
 
     use super::super::api::ErrorKindDto;
     use super::super::server_tests::{answering, daemon_in, refused_listen};
@@ -913,96 +1004,6 @@ mod tests {
     fn holding() -> Result<StatusReport, StatusError> {
         let (_, lease) = testkit::granted();
         Ok(testkit::status_holding(lease))
-    }
-
-    /// A stream of events like the daemon's for a hold: one connection is
-    /// taken, answered with a stream and one event, and kept open until
-    /// `close` is sent; then it ends, as when the daemon stops.
-    async fn hold_stream() -> (Events, oneshot::Sender<()>) {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let (close, closed) = oneshot::channel::<()>();
-        tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut request = Vec::new();
-            while !request.windows(4).any(|four| four == b"\r\n\r\n") {
-                stream.readable().await.unwrap();
-                let mut chunk = [0_u8; 1024];
-                match stream.try_read(&mut chunk) {
-                    Ok(read) => request.extend_from_slice(&chunk[..read]),
-                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
-                    Err(error) => panic!("{error}"),
-                }
-            }
-            let mut answer: &[u8] = b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
-                connection: close\r\n\r\ndata: {}\n\n";
-            while !answer.is_empty() {
-                stream.writable().await.unwrap();
-                match stream.try_write(answer) {
-                    Ok(written) => answer = &answer[written..],
-                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
-                    Err(error) => panic!("{error}"),
-                }
-            }
-            let _ = closed.await;
-        });
-        let http = reqwest::Client::builder().no_proxy().build().unwrap();
-        let response = http
-            .post(format!("http://{addr}/hold"))
-            .send()
-            .await
-            .unwrap();
-        let events = Events {
-            addr,
-            response,
-            buffer: Vec::new(),
-        };
-        (events, close)
-    }
-
-    fn places() -> Vec<WorkspaceKey> {
-        vec![
-            WorkspaceKey::new("/work/a").unwrap(),
-            WorkspaceKey::new("/work/b").unwrap(),
-        ]
-    }
-
-    #[tokio::test]
-    async fn a_hold_whose_stream_ends_before_it_is_given_back_is_told_as_lost() {
-        let (events, close) = hold_stream().await;
-        let (lost, mut told) = watch::channel(Vec::new());
-        let released = Arc::new(AtomicBool::new(false));
-        let kept = tokio::spawn(keep_hold(
-            events,
-            places(),
-            Arc::clone(&released),
-            Arc::new(lost),
-        ));
-
-        // The daemon stops: the stream ends.
-        close.send(()).unwrap();
-        kept.await.unwrap();
-
-        assert_eq!(*told.borrow_and_update(), places());
-    }
-
-    #[tokio::test]
-    async fn a_hold_given_back_by_the_command_is_not_lost_when_its_stream_ends() {
-        let (events, close) = hold_stream().await;
-        let (lost, told) = watch::channel(Vec::new());
-        let released = Arc::new(AtomicBool::new(false));
-        let kept = tokio::spawn(keep_hold(
-            events,
-            places(),
-            Arc::clone(&released),
-            Arc::new(lost),
-        ));
-
-        released.store(true, Ordering::SeqCst);
-        close.send(()).unwrap();
-        kept.await.unwrap();
-
-        assert!(told.borrow().is_empty());
     }
 
     fn busy() -> Result<StatusReport, StatusError> {
@@ -1039,6 +1040,48 @@ mod tests {
             serde_json::to_value(&sent).unwrap()
         );
         assert!(reach(dir.path()).await.unwrap().is_some());
+    }
+
+    /// A daemon that answers every request with the same rendered answer, but
+    /// only after `after`.
+    async fn slow_daemon(after: Duration) -> SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = axum::Router::new().fallback(move || async move {
+            tokio::time::sleep(after).await;
+            axum::Json(serde_json::json!({
+                "json": null, "text": "taken\n", "said": "", "code": 0
+            }))
+        });
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        addr
+    }
+
+    #[tokio::test]
+    async fn an_inbox_that_takes_its_notes_waits_for_the_answer_past_the_quick_limit() {
+        let addr = slow_daemon(Duration::from_millis(400)).await;
+        // The quick client gives up long before the daemon answers.
+        let daemon = Daemon {
+            state_dir: PathBuf::from("/nowhere"),
+            addr,
+            quick: http(addr, Some(Duration::from_millis(100))).unwrap(),
+            streams: http(addr, None).unwrap(),
+        };
+        let owner = OwnerQuery::new("a").unwrap();
+        let ask = |mode| InboxRequest {
+            owner: owner.clone(),
+            mode,
+        };
+
+        let taken = inbox(&daemon, &ask(InboxMode::Take)).await.unwrap();
+        assert_eq!(taken.text, "taken\n");
+
+        // A peek marks nothing, so it keeps the quick limit.
+        let peeked = inbox(&daemon, &ask(InboxMode::Peek)).await;
+        assert!(
+            matches!(&peeked, Err(ClientError::Request { source, .. }) if source.is_timeout()),
+            "{peeked:?}"
+        );
     }
 
     #[tokio::test]

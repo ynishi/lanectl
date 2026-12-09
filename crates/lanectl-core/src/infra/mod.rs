@@ -104,8 +104,8 @@ pub mod workspace_fs;
 pub mod worktrees_git;
 
 pub use assemble::{
-    AssembleError, Assembled, ClientPorts, DaemonPorts, LocalPorts, LocalService, Purpose,
-    assemble, assemble_client, into_daemon, local_service,
+    AssembleError, Assembled, ClientPorts, DaemonPorts, LocalPorts, LocalService, assemble,
+    assemble_client, into_daemon, local_service,
 };
 pub use config_toml::{
     ConfigFile, ConfigOrigin, ConfigReadError, Environment, Layers, LocationError, Locations,

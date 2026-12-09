@@ -148,12 +148,6 @@ impl Drop for Stray {
     }
 }
 
-fn status_text(sandbox: &Sandbox) -> String {
-    let ran = sandbox.lanectl(&["status"]);
-    assert_eq!(ran.code, 0, "{ran:?}");
-    ran.stdout
-}
-
 /// The `status --json` object.
 fn status_json(sandbox: &Sandbox) -> Value {
     let ran = sandbox.lanectl(&["status", "--json"]);
@@ -199,8 +193,12 @@ fn what_a_tool_starts_under_a_hold_is_covered_while_a_build_nothing_holds_is_sto
     .unwrap();
     let sandbox = fenced_sandbox(&marker, &tool);
     let _daemon = sandbox.start(&["daemon"]);
+    // Until the daemon listens, `status` finds no daemon and prints nothing.
     wait_until("the daemon to be running", || {
-        status_text(&sandbox).contains("daemon: running")
+        sandbox
+            .lanectl(&["status"])
+            .stdout
+            .contains("daemon: running")
     });
 
     // A work tree lanectl has run a job in, and a cleaning that runs the tool.

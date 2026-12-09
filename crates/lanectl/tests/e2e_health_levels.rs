@@ -45,6 +45,12 @@ fn status_text(sandbox: &Sandbox) -> String {
     ran.stdout
 }
 
+/// What `status` prints, for a wait: until the daemon listens, `status` finds
+/// no daemon and prints nothing.
+fn status_once_answered(sandbox: &Sandbox) -> String {
+    sandbox.lanectl(&["status"]).stdout
+}
+
 fn health_json(sandbox: &Sandbox) -> Value {
     let ran = sandbox.lanectl(&["status", "--json"]);
     assert_eq!(ran.code, 0, "{ran:?}");
@@ -86,7 +92,7 @@ fn a_disk_short_past_both_levels_is_shown_critical_and_runs_the_critical_command
         made(&critical_marker)
     });
     wait_until("status to show the disk critical", || {
-        status_text(&sandbox).contains("critical since")
+        status_once_answered(&sandbox).contains("critical since")
     });
 
     let text = status_text(&sandbox);
@@ -136,7 +142,7 @@ fn a_rule_with_one_level_is_shown_as_it_always_was() {
 
     let daemon = sandbox.start(&["daemon"]);
     wait_until("status to show the disk alerting", || {
-        status_text(&sandbox).contains("(alerting)")
+        status_once_answered(&sandbox).contains("(alerting)")
     });
 
     let text = status_text(&sandbox);

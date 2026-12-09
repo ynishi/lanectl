@@ -62,9 +62,8 @@ pub struct Ports<S, C, I, P, R, G, W, H, L, K, T> {
 pub struct App<S, C, I, P, R, G, W, H, L, K, T> {
     pub(super) ports: Ports<S, C, I, P, R, G, W, H, L, K, T>,
     pub(super) settings: SourcedSettings,
-    /// The daemon, for a command that is its client: the slots and the holds
-    /// are asked of it. `None` for the daemon itself, which decides on its
-    /// own store.
+    /// The daemon, for a command that is its client: the slots are asked of
+    /// it. `None` for the daemon itself, which decides on its own store.
     pub(super) lanes: Option<Arc<dyn Lanes>>,
 }
 
@@ -80,8 +79,8 @@ impl<S, C, I, P, R, G, W, H, L, K, T> App<S, C, I, P, R, G, W, H, L, K, T> {
         }
     }
 
-    /// This `App` as a client of the daemon: the slots and the holds it needs
-    /// are asked of `lanes`, and its store is not read for them.
+    /// This `App` as a client of the daemon: the slots it needs are asked of
+    /// `lanes`, and its store is not read for them.
     #[must_use]
     pub fn through(self, lanes: Arc<dyn Lanes>) -> Self {
         Self {

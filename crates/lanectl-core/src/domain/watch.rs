@@ -56,8 +56,6 @@
 //!        ├─ belongs_to(beat) ──> whether this record was written by the daemon the beat names
 //!        └─ program: ProgramSeen { shown, mark: Read(text) | Missing | Unread }
 //!              ProgramMatch::of(recorded, mark now) ──> Same | Replaced | Gone | Unknown
-//!              Caller::of(recorded, here)           ──> SameFile | Another | Unknown
-//!                    (here: Named(program) | Unnamed)
 //!   Withheld { NotOwner | CouldNotTighten }   why a daemon did not record what its settings were built from
 //! ```
 //!
@@ -76,8 +74,8 @@
 //!   (size and time, or anything else) is the adapter's, and this module
 //!   compares. A file that is not there ([`Mark::Missing`]) and a file that
 //!   could not be read ([`Mark::Unread`]) are different marks.
-//!   [`ProgramMatch::of`] and [`Caller::of`] are the one place each of the two
-//!   questions about a program is decided.
+//!   [`ProgramMatch::of`] is the one place that decides whether a program
+//!   file is still the one the daemon started as.
 //! - [`DaemonBeat::state`] has no liveness rule of its own. It calls
 //!   [`Owner::assess`] on the holder and renames the answer, so a process that
 //!   could not be read is [`DaemonState::Unknown`] here exactly as it is
@@ -943,39 +941,6 @@ impl ProgramMatch {
     }
 }
 
-/// Whether the lanectl that asks is the same file as the daemon's program.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Caller {
-    /// It is run from the path the daemon was started from.
-    SameFile,
-    /// It is run from another path.
-    Another,
-    /// The program that asks could not be named, so nothing can be said.
-    Unknown,
-}
-
-/// The program that asks, as far as it could be named.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Here {
-    /// The program that asks, by its path and what the file looks like.
-    Named(ProgramSeen),
-    /// It could not be named.
-    Unnamed,
-}
-
-impl Caller {
-    /// Compares the program the daemon recorded with `here`, the program that
-    /// asks, by the path each is shown by. A program that could not be named is
-    /// [`Caller::Unknown`], never [`Caller::Another`].
-    pub fn of(recorded: &ProgramSeen, here: &Here) -> Self {
-        match here {
-            Here::Unnamed => Self::Unknown,
-            Here::Named(here) if recorded.shown == here.shown => Self::SameFile,
-            Here::Named(_) => Self::Another,
-        }
-    }
-}
-
 /// Why a daemon did not record what its settings were built from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Withheld {
@@ -1568,29 +1533,6 @@ mod tests {
             ProgramMatch::of(&missing, &Mark::Read("1:2".to_owned())),
             ProgramMatch::Unknown
         );
-    }
-
-    #[test]
-    fn the_caller_is_the_same_file_when_it_is_shown_by_the_same_path() {
-        let recorded = seen_program(Mark::Read("1:2".to_owned()));
-        let here = seen_program(Mark::Read("9:9".to_owned()));
-        assert_eq!(Caller::of(&recorded, &Here::Named(here)), Caller::SameFile);
-    }
-
-    #[test]
-    fn a_caller_that_could_not_be_named_is_unknown_and_not_another() {
-        let recorded = seen_program(Mark::Read("1:2".to_owned()));
-        assert_eq!(Caller::of(&recorded, &Here::Unnamed), Caller::Unknown);
-    }
-
-    #[test]
-    fn the_caller_is_another_when_it_is_shown_by_another_path() {
-        let recorded = seen_program(Mark::Read("1:2".to_owned()));
-        let here = ProgramSeen {
-            shown: "/abs/path/other/lanectl".to_owned(),
-            mark: Mark::Read("1:2".to_owned()),
-        };
-        assert_eq!(Caller::of(&recorded, &Here::Named(here)), Caller::Another);
     }
 
     #[test]

@@ -26,10 +26,14 @@
 //!                   heartbeat interval; the connection closes ──> Desk::lose_run
 //!            POST /run/back  the lease is a run's and active ──> held, and as above; else gone
 //!            POST /stop      the call's stop is set to the signal
-//!            POST /hold      Desk::hold ── taken; a hold that was taken is kept until POST /let_go
-//!                            or the connection closes ──> Desk::let_go
 //!            POST /wait      Desk::wait (notes as events, the call's stop) ── what `wait` shows
-//!            POST /nesting, /child, /finish, /release, /heartbeat, /unread, /let_go: one JSON answer
+//!            POST /clean, /worktrees   Desk::clean / Desk::worktrees, run here while the stream is open;
+//!                            the call's stop, a closed connection (a hang-up) or the daemon's stop
+//!                            raises the cancel, and the removal closes by itself ── what the command
+//!                            shows; when the daemon stopped, a failure that says so
+//!            POST /history, /log, /log/event, /inbox, /keep, /unkeep: the use case ── what the command shows
+//!            POST /config    ConfigSource(origin) ── what `config show --daemon` shows
+//!            POST /nesting, /child, /finish, /release, /heartbeat, /unread: one JSON answer
 //!            any other path ──> 404, another method ──> 405 (axum's own answers)
 //! ```
 //!
@@ -41,13 +45,17 @@
 //!   machine as any user can read what `lanectl status` shows, and take a slot.
 //! - What an endpoint answers is decided by the use case, as for the command:
 //!   the router calls it and maps its result, and decides nothing.
-//! - A run's slot and a cleaning's hold are kept by the connection that took
-//!   them: when it closes, the daemon ends them. When the daemon itself
+//! - A run's slot is kept by the connection that took it: when it closes,
+//!   the daemon ends it. When the daemon itself
 //!   stops, nothing is ended: every stream ends at once (so the server can
 //!   stop), the leases stay in the store, and the next daemon gives their runs
 //!   [`RETURN_GRACE`] to come back before it grants anything new.
 //! - The server runs beside the loops of the daemon and does not change how
 //!   they end: the stop of the daemon is its signal, as before.
+//! - A cleaning or a removal of worktrees that a client asked for is the
+//!   daemon's own work, with the daemon's settings: it is cancelled, never
+//!   dropped half way, so the directory being removed is finished and its hold
+//!   is given back before the server stops.
 //!
 //! # Errors
 //!
@@ -75,30 +83,38 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use futures_util::stream::Stream;
-use lanectl::app::ports::{LineAnswer, StoreError, WaitNote, WaitNotices};
-use lanectl::app::{KeptRun, StatusError, StatusReport, WatchRequest};
+use lanectl::app::ports::{LineAnswer, Signals as _, StoreError, WaitNote, WaitNotices};
+use lanectl::app::{
+    CancelSwitch, CleanCancel, CleanEnd, HistoryError, HistoryRequest, InboxError, InboxRequest,
+    KeepError, KeepRequest, KeptRun, LogError, LogReport, LogRequest, StatusError, StatusReport,
+    UnkeepError, UnkeepRequest, WatchRequest, WorktreeRequest,
+};
+use lanectl::domain::history::LogLine;
 use lanectl::domain::ids::{LeaseId, OwnerQuery, ResourceClass};
 use lanectl::domain::job::Signal;
 use lanectl::domain::listen::ListenAddr;
 use lanectl::domain::queue::HoldLimit;
 use lanectl::domain::time::Timestamp;
+use lanectl::domain::watch::Seq;
 use lanectl::infra::daemon_addr::{self, DaemonAddrError};
 use serde::Serialize;
 use thiserror::Error;
 use tokio::net::TcpListener;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, watch};
 
 use super::api::{Endpoint, ErrorDto, ErrorKindDto, SchemaDto};
 use super::desk::{CallStop, Desk};
 use super::dto::StatusDto;
 use super::error::causes;
-use super::exit::CliOutcome;
+use super::exit::{CliOutcome, DaemonConfig};
 use super::notices::note_text;
 use super::wire::{
-    ChildRequest, ChildWire, DoneDto, FinishRequest, HeartbeatRequest, HoldEvent, HoldRequestWire,
-    Invalid, KeptEvent, LetGoRequest, LineEvent, LineRequest, NestingRequest, NestingWire,
-    ReleaseRequest, RenderedDto, RunBackEvent, RunBackRequest, StopRequest, UnreadDto,
-    UnreadRequest, VoiceWire, WaitEvent, WaitRequest, lease_of,
+    ChildRequest, ChildWire, CleanRequestWire, ConfigRequest, DoneDto, FinishRequest,
+    HeartbeatRequest, HistoryRequestWire, InboxRequestWire, Invalid, KeepRequestWire, KeptEvent,
+    LineEvent, LineRequest, LogEventRequest, LogRequestWire, NestingRequest, NestingWire,
+    ReleaseRequest, RemovalEvent, RenderedDto, RunBackEvent, RunBackRequest, StopRequest,
+    UnkeepRequestWire, UnreadDto, UnreadRequest, VoiceWire, WaitEvent, WaitRequest,
+    WorktreesRequestWire, lease_of,
 };
 
 /// How long a daemon that has just started grants nothing new: the runs whose
@@ -120,6 +136,23 @@ pub(super) type StatusAnswer =
 
 /// How the router reaches the `status` use case of the daemon.
 pub(super) type StatusSource = Arc<dyn Fn() -> StatusAnswer + Send + Sync>;
+
+/// What `POST /config` answers with: the settings the daemon recorded when it
+/// started, read again for each request.
+pub(super) type ConfigAnswer =
+    Pin<Box<dyn Future<Output = Result<DaemonConfig, StatusError>> + Send>>;
+
+/// How the router reaches what `config show --daemon` shows; the argument is
+/// whether to name the layer of each value.
+pub(super) type ConfigSource = Arc<dyn Fn(bool) -> ConfigAnswer + Send + Sync>;
+
+/// The daemon stopped while it ran a removal a client asked for.
+#[derive(Debug, Error)]
+#[error(
+    "the daemon stopped before the removal was done; the removal stopped (the directory \
+     being removed was finished, and no other was started)"
+)]
+struct StoppedEarly;
 
 /// Why the daemon's server could not start.
 #[derive(Debug, Error)]
@@ -219,28 +252,48 @@ struct Shared {
     returning: Mutex<HashSet<LeaseId>>,
     /// The stop of each call that waits, by the caller's name for it.
     calls: Mutex<HashMap<String, watch::Sender<Option<Signal>>>>,
-    /// The holds that are kept, by call: the sender asks for them to be given
-    /// back and is answered when they are.
-    holds: Mutex<HashMap<String, oneshot::Sender<oneshot::Sender<()>>>>,
     /// The runs a connection keeps, each with the number of that connection
     /// and the limit of its hold.
     runs: Mutex<HashMap<LeaseId, (u64, HoldLimit)>>,
     next: AtomicU64,
+    /// How many removals that clients asked for are still running, whether or
+    /// not their client is still connected: the daemon waits for none to be
+    /// left before it stops ([`Served::removals_closed`]).
+    removals: watch::Sender<usize>,
+}
+
+/// A removal that a client asked for, counted as running until this is
+/// dropped.
+struct RemovalRunning(Arc<Shared>);
+
+impl Drop for RemovalRunning {
+    fn drop(&mut self) {
+        self.0
+            .removals
+            .send_modify(|running| *running = running.saturating_sub(1));
+    }
 }
 
 /// The state of the router: the use cases and what the requests share.
 #[derive(Clone)]
 pub(super) struct Served {
     status: StatusSource,
+    config: ConfigSource,
     desk: Arc<dyn Desk>,
     shared: Arc<Shared>,
 }
 
 impl Served {
-    /// The state of a server that answers with `status` and `desk`.
-    pub(super) fn new(status: StatusSource, desk: Arc<dyn Desk>, life: Life) -> Self {
+    /// The state of a server that answers with `status`, `config` and `desk`.
+    pub(super) fn new(
+        status: StatusSource,
+        config: ConfigSource,
+        desk: Arc<dyn Desk>,
+        life: Life,
+    ) -> Self {
         Self {
             status,
+            config,
             desk,
             shared: Arc::new(Shared {
                 life,
@@ -248,15 +301,29 @@ impl Served {
                 graced: watch::Sender::new(false),
                 returning: Mutex::new(HashSet::new()),
                 calls: Mutex::new(HashMap::new()),
-                holds: Mutex::new(HashMap::new()),
                 runs: Mutex::new(HashMap::new()),
                 next: AtomicU64::new(0),
+                removals: watch::Sender::new(0),
             }),
         }
     }
 
     fn life(&self) -> &Life {
         &self.shared.life
+    }
+
+    /// Counts a removal as running until the value returned is dropped.
+    fn removal_running(&self) -> RemovalRunning {
+        self.shared.removals.send_modify(|running| *running += 1);
+        RemovalRunning(Arc::clone(&self.shared))
+    }
+
+    /// Resolves once no removal that a client asked for is running: one whose
+    /// client hung up runs on with no connection to keep the server open, and
+    /// is still closed by itself before the daemon stops.
+    pub(super) async fn removals_closed(&self) {
+        let mut running = self.shared.removals.subscribe();
+        let _ = running.wait_for(|running| *running == 0).await;
     }
 
     /// The stop of a call, kept until the call ends.
@@ -374,9 +441,16 @@ pub(super) fn router(served: Served) -> Router {
             Endpoint::Release => router.route(path, post(release)),
             Endpoint::Heartbeat => router.route(path, post(heartbeat)),
             Endpoint::Wait => router.route(path, post(wait)),
-            Endpoint::Hold => router.route(path, post(hold)),
-            Endpoint::LetGo => router.route(path, post(let_go)),
             Endpoint::Unread => router.route(path, post(unread)),
+            Endpoint::History => router.route(path, post(history)),
+            Endpoint::Log => router.route(path, post(log)),
+            Endpoint::LogEvent => router.route(path, post(log_event)),
+            Endpoint::Inbox => router.route(path, post(inbox)),
+            Endpoint::Keep => router.route(path, post(keep)),
+            Endpoint::Unkeep => router.route(path, post(unkeep)),
+            Endpoint::Clean => router.route(path, post(clean)),
+            Endpoint::Worktrees => router.route(path, post(worktrees)),
+            Endpoint::Config => router.route(path, post(config)),
         };
     }
     router.with_state(served)
@@ -459,12 +533,27 @@ impl ApiError {
     }
 
     fn invalid(error: &Invalid) -> Self {
+        Self::refused(error)
+    }
+
+    /// A request the use case refused: a value it cannot use, not a failure
+    /// of the store.
+    fn refused(error: &(dyn std::error::Error + 'static)) -> Self {
         Self {
             code: StatusCode::UNPROCESSABLE_ENTITY,
             body: ErrorDto {
                 kind: ErrorKindDto::Invalid,
                 error: causes(error),
             },
+        }
+    }
+
+    /// A use case that failed: in its store (`store`), or because it refused
+    /// the request.
+    fn failed(error: &(dyn std::error::Error + 'static), store: Option<&StoreError>) -> Self {
+        match store {
+            Some(store) => Self::of(error, store),
+            None => Self::refused(error),
         }
     }
 
@@ -881,89 +970,6 @@ async fn wait(
     Ok(events(receiver, ping))
 }
 
-async fn hold(
-    State(served): State<Served>,
-    Json(request): Json<HoldRequestWire>,
-) -> Result<Response, ApiError> {
-    let call = request.call.clone();
-    let asked = request
-        .into_request()
-        .map_err(|error| ApiError::invalid(&error))?;
-    let removes = asked.mode.removes();
-    let (sender, receiver) = mpsc::channel(EVENTS);
-    let ping = served.life().ping;
-    tokio::spawn(async move {
-        let taken = match served.desk.hold(asked).await {
-            Ok(taken) => taken,
-            Err(error) => {
-                let _ = send(
-                    &sender,
-                    &HoldEvent::Failed {
-                        error: causes(&error),
-                    },
-                )
-                .await;
-                return;
-            }
-        };
-        let held = taken.holds();
-        // A dry run stores no hold, and a refusal holds nothing.
-        let kept = removes && !held.is_empty();
-        let (give_back, asked_back) = oneshot::channel::<oneshot::Sender<()>>();
-        if kept && let Ok(mut holds) = served.shared.holds.lock() {
-            holds.insert(call.clone(), give_back);
-        }
-        if !send(&sender, &HoldEvent::from(&taken)).await {
-            if kept {
-                forget_hold(&served, &call);
-                served.desk.let_go(held).await;
-            }
-            return;
-        }
-        if !kept {
-            return;
-        }
-        tokio::select! {
-            biased;
-            () = served.life().stopped() => {}
-            () = sender.closed() => {
-                forget_hold(&served, &call);
-                served.desk.let_go(held).await;
-            }
-            asked = asked_back => {
-                served.desk.let_go(held).await;
-                if let Ok(done) = asked {
-                    let _ = done.send(());
-                }
-            }
-        }
-    });
-    Ok(events(receiver, ping))
-}
-
-fn forget_hold(served: &Served, call: &str) {
-    if let Ok(mut holds) = served.shared.holds.lock() {
-        holds.remove(call);
-    }
-}
-
-async fn let_go(State(served): State<Served>, Json(request): Json<LetGoRequest>) -> Json<DoneDto> {
-    let asked = served
-        .shared
-        .holds
-        .lock()
-        .ok()
-        .and_then(|mut holds| holds.remove(&request.call));
-    if let Some(give_back) = asked {
-        let (done, given) = oneshot::channel();
-        if give_back.send(done).is_ok() {
-            // Answered once the holds are given back.
-            let _ = given.await;
-        }
-    }
-    Json(DoneDto {})
-}
-
 async fn unread(
     State(served): State<Served>,
     Json(request): Json<UnreadRequest>,
@@ -978,4 +984,247 @@ async fn unread(
             lanectl::app::InboxError::Store(store) => ApiError::of(&error, store),
         })?;
     Ok(Json(UnreadDto { count }))
+}
+
+/// What the command shows of `outcome`, as the answer.
+fn rendered(outcome: CliOutcome) -> Result<Json<RenderedDto>, ApiError> {
+    RenderedDto::of(outcome)
+        .map(Json)
+        .map_err(|error| ApiError::output(&error))
+}
+
+async fn history(
+    State(served): State<Served>,
+    Json(request): Json<HistoryRequestWire>,
+) -> Result<Json<RenderedDto>, ApiError> {
+    let request = HistoryRequest::try_from(request).map_err(|error| ApiError::invalid(&error))?;
+    let report = served
+        .desk
+        .history(request)
+        .await
+        .map_err(|error| match &error {
+            HistoryError::Store(store) => ApiError::failed(&error, Some(store)),
+            _ => ApiError::failed(&error, None),
+        })?;
+    rendered(CliOutcome::History(report))
+}
+
+async fn log(
+    State(served): State<Served>,
+    Json(request): Json<LogRequestWire>,
+) -> Result<Json<RenderedDto>, ApiError> {
+    let request = LogRequest::try_from(request).map_err(|error| ApiError::invalid(&error))?;
+    let report = served
+        .desk
+        .log(request)
+        .await
+        .map_err(|error| match &error {
+            LogError::Store(store) => ApiError::of(&error, store),
+        })?;
+    rendered(CliOutcome::Log(report))
+}
+
+async fn log_event(
+    State(served): State<Served>,
+    Json(request): Json<LogEventRequest>,
+) -> Result<Json<RenderedDto>, ApiError> {
+    let seq = Seq::new(request.seq);
+    let line = served
+        .desk
+        .log_event(seq)
+        .await
+        .map_err(|error| match &error {
+            LogError::Store(store) => ApiError::of(&error, store),
+        })?;
+    rendered(match line {
+        Some(line) => CliOutcome::Log(LogReport {
+            lines: vec![LogLine::Watch(line)],
+        }),
+        None => CliOutcome::NoSuchWatchEvent(seq),
+    })
+}
+
+async fn inbox(
+    State(served): State<Served>,
+    Json(request): Json<InboxRequestWire>,
+) -> Result<Json<RenderedDto>, ApiError> {
+    let request = InboxRequest::try_from(request).map_err(|error| ApiError::invalid(&error))?;
+    let report = served
+        .desk
+        .inbox(request)
+        .await
+        .map_err(|error| match &error {
+            InboxError::Store(store) => ApiError::of(&error, store),
+        })?;
+    rendered(CliOutcome::Inbox(report))
+}
+
+async fn keep(
+    State(served): State<Served>,
+    Json(request): Json<KeepRequestWire>,
+) -> Result<Json<RenderedDto>, ApiError> {
+    let request = KeepRequest::try_from(request).map_err(|error| ApiError::invalid(&error))?;
+    let declared = served
+        .desk
+        .keep(request)
+        .await
+        .map_err(|error| match &error {
+            KeepError::Store(store) => ApiError::failed(&error, Some(store)),
+            _ => ApiError::failed(&error, None),
+        })?;
+    rendered(CliOutcome::Keep(declared))
+}
+
+async fn unkeep(
+    State(served): State<Served>,
+    Json(request): Json<UnkeepRequestWire>,
+) -> Result<Json<RenderedDto>, ApiError> {
+    let request = UnkeepRequest::try_from(request).map_err(|error| ApiError::invalid(&error))?;
+    let report = served
+        .desk
+        .unkeep(request)
+        .await
+        .map_err(|error| match &error {
+            UnkeepError::Store(store) => ApiError::failed(&error, Some(store)),
+            _ => ApiError::failed(&error, None),
+        })?;
+    rendered(CliOutcome::Unkeep(report))
+}
+
+async fn config(
+    State(served): State<Served>,
+    Json(request): Json<ConfigRequest>,
+) -> Result<Json<RenderedDto>, ApiError> {
+    let shown = (served.config)(request.origin)
+        .await
+        .map_err(|error| match &error {
+            StatusError::Store(store) => ApiError::of(&error, store),
+        })?;
+    rendered(CliOutcome::ConfigShowDaemon(shown))
+}
+
+/// What stopped a removal before its own end.
+#[derive(Debug, Default)]
+struct Stopped {
+    /// The client's first signal: `POST /stop`, or a hang-up when its
+    /// connection closed.
+    signal: Option<Signal>,
+    /// The daemon stopped.
+    daemon: bool,
+}
+
+/// Waits for the removal `work` of `call` to end. On the client's first signal
+/// and when the daemon stops it raises `switch`: the removal then closes by
+/// itself (what is being removed is finished and nothing after it is started),
+/// and this goes on waiting for it.
+async fn closed_when_stopped<O>(
+    served: &Served,
+    call: &str,
+    sender: &mpsc::Sender<Event>,
+    stop: &CallStop,
+    switch: &CancelSwitch,
+    work: impl Future<Output = O>,
+) -> (O, Stopped) {
+    tokio::pin!(work);
+    let mut stopped = Stopped::default();
+    let mut hung_up = false;
+    loop {
+        tokio::select! {
+            biased;
+            done = &mut work => return (done, stopped),
+            signal = stop.next(), if stopped.signal.is_none() => {
+                switch.raise();
+                stopped.signal = Some(signal);
+            }
+            () = sender.closed(), if !hung_up => {
+                hung_up = true;
+                served.stop_call(call, Signal::Hangup);
+            }
+            () = served.life().stopped(), if !stopped.daemon => {
+                switch.raise();
+                stopped.daemon = true;
+            }
+        }
+    }
+}
+
+/// The last event of a removal: what the command shows of `outcome`, or why
+/// there is nothing to show. A removal that `finished` before the daemon's
+/// stop could cancel it is shown as it ended.
+fn removal_event<E: std::error::Error + 'static>(
+    outcome: Result<CliOutcome, E>,
+    finished: bool,
+    stopped: &Stopped,
+) -> RemovalEvent {
+    if stopped.daemon && !finished {
+        return RemovalEvent::Failed {
+            error: causes(&StoppedEarly),
+        };
+    }
+    let shown = match outcome {
+        Ok(outcome) => RenderedDto::of(outcome).map_err(|error| causes(&error)),
+        Err(error) => Err(causes(&error)),
+    };
+    match shown {
+        Ok(shown) => RemovalEvent::Ended { shown },
+        Err(error) => RemovalEvent::Failed { error },
+    }
+}
+
+async fn clean(State(served): State<Served>, Json(request): Json<CleanRequestWire>) -> Response {
+    let CleanRequestWire { call, dry_run } = request;
+    let (sender, receiver) = mpsc::channel(EVENTS);
+    let stop = served.open_call(&call);
+    let ping = served.life().ping;
+    let running = served.removal_running();
+    tokio::spawn(async move {
+        let _running = running;
+        let (switch, cancel) = CleanCancel::new();
+        let work = served.desk.clean(dry_run, cancel);
+        let (done, stopped) =
+            closed_when_stopped(&served, &call, &sender, &stop, &switch, work).await;
+        served.close_call(&call);
+        let finished = matches!(&done, Ok(report) if matches!(report.end, CleanEnd::Finished));
+        let outcome = done.map(|report| match (report.end, stopped.signal) {
+            (CleanEnd::Cancelled, Some(signal)) => CliOutcome::CleanCancelled { report, signal },
+            (CleanEnd::Cancelled | CleanEnd::Finished, _) => CliOutcome::Clean(report),
+        });
+        let _ = send(&sender, &removal_event(outcome, finished, &stopped)).await;
+    });
+    events(receiver, ping)
+}
+
+async fn worktrees(
+    State(served): State<Served>,
+    Json(request): Json<WorktreesRequestWire>,
+) -> Result<Response, ApiError> {
+    let project = request
+        .project()
+        .map_err(|error| ApiError::invalid(&error))?;
+    let WorktreesRequestWire { call, dry_run, .. } = request;
+    let (sender, receiver) = mpsc::channel(EVENTS);
+    let stop = served.open_call(&call);
+    let ping = served.life().ping;
+    let running = served.removal_running();
+    tokio::spawn(async move {
+        let _running = running;
+        let (switch, cancel) = CleanCancel::new();
+        let work = served.desk.worktrees(WorktreeRequest {
+            project,
+            dry_run,
+            cancel,
+        });
+        let (done, stopped) =
+            closed_when_stopped(&served, &call, &sender, &stop, &switch, work).await;
+        served.close_call(&call);
+        let finished = matches!(&done, Ok(report) if matches!(report.end, CleanEnd::Finished));
+        let outcome = done.map(|report| match (report.end, stopped.signal) {
+            (CleanEnd::Cancelled, Some(signal)) => {
+                CliOutcome::WorktreesCancelled { report, signal }
+            }
+            (CleanEnd::Cancelled | CleanEnd::Finished, _) => CliOutcome::Worktrees(report),
+        });
+        let _ = send(&sender, &removal_event(outcome, finished, &stopped)).await;
+    });
+    Ok(events(receiver, ping))
 }

@@ -139,10 +139,8 @@ For a coding agent:
   directory do not undo each other: name yourself with `--owner NAME` on both
   commands (the default owner is `user`).
 
-  The commands above that take, hold, give back or follow a slot (`run`,
-  `acquire`, `release`, `heartbeat`, `wait`, `clean`, `worktrees`) ask the
-  daemon, which keeps the line; with no daemon running they exit {lanectl} and
-  say so. The daemon is not started by them. A person runs it once to
+  Every command above but `config` asks the daemon, which keeps the line and
+  the record; with no daemon running they exit {lanectl} and say so. The daemon is not started by them. A person runs it once to
   keep it running: `lanectl service install` registers it with launchd or
   systemd as a service of the user (no root), `lanectl service status` shows
   whether it runs and whether the registration is out of date after an
@@ -643,6 +641,9 @@ SIGINT, SIGTERM or SIGHUP cancels the run: it finishes the worktree it is \
 removing, releases every hold, starts no other and exits {signal} plus the \
 signal number.
 
+The daemon runs it, with the daemon's settings: an edit to the settings \
+file applies once `lanectl service install` has started the daemon again.
+
 Exits {ok} when it ran, also when nothing was removed or git refused a \
 worktree, and {lanectl} when lanectl itself failed.",
         grace = DEFAULT_GRACE.as_secs(),
@@ -903,6 +904,9 @@ when any of that could not be read. It is held in the queue while it is \
 removed, what changes fast is read again under the hold, and `--dry-run` \
 says which copies would be removed and holds and removes nothing. A removal \
 is recorded as `work_copy_removed`.
+
+The daemon runs it, with the daemon's settings: an edit to the settings \
+file applies once `lanectl service install` has started the daemon again.
 
 Exits {ok} when it ran, also when nothing was removed or a tool failed, \
 and {lanectl} when lanectl itself failed.",

@@ -12,9 +12,10 @@ cargo install --path crates/lanectl --locked
 lanectl service install
 ```
 
-`run`, `acquire`, `release`, `heartbeat`, `wait`, `clean` and `worktrees` ask
-the daemon; with no daemon running they stop with exit 125 and say how to
-start one.
+Every command but `config` and `service` asks the daemon; with no daemon
+running they stop with exit 125 and say how to start one. `clean` and
+`worktrees` run in the daemon with its settings: after an edit to
+`config.toml`, run `lanectl service install` to start it again.
 
 Put `lanectl run --` in front of a heavy build or test command. It waits for a
 slot, runs the command and gives the slot back; the output and the exit code

@@ -3,8 +3,8 @@
 //!
 //! The daemon's `App` runs on the store whose live part is its memory, and
 //! answers each question with the use case's own code: the place in the line
-//! is [`App::line_for`], a hold is [`App::hold_for`], a wait for other jobs is
-//! [`App::wait_until`]. This module gives the rest a public name.
+//! is [`App::line_for`], a wait for other jobs is [`App::wait_until`]. This
+//! module gives the rest a public name.
 //!
 //! ```text
 //!   nesting_for(own, class)     nesting                   (the process table read here)
@@ -14,7 +14,6 @@
 //!   keep_run(lease, limit, g)   renew                      Queue::heartbeat    (while the run is connected)
 //!                               and HoldLimit::overrun(g, steady_now) ──> KeptRun::Kept | Over | Gone
 //!   lose_run(lease)             one write: Queue::lose_run (the run's connection closed)
-//!   let_go_holds(held)          release_and_record         Queue::release_held
 //!   run_leases()                one read: the active leases of runs
 //! ```
 //!
@@ -35,7 +34,7 @@ use crate::domain::ids::{LeaseId, ResourceClass};
 use crate::domain::job::RunOutcome;
 use crate::domain::lease::Lease;
 use crate::domain::owner::ProcessIdentity;
-use crate::domain::queue::{Cleaning, HeartbeatDecision, HoldLimit, LoseDecision, Overrun};
+use crate::domain::queue::{HeartbeatDecision, HoldLimit, LoseDecision, Overrun};
 use crate::domain::time::Timestamp;
 
 /// What a round of keeping a connected run's lease found.
@@ -70,13 +69,6 @@ where
         wanted: &ResourceClass,
     ) -> Result<Nesting, StoreError> {
         self.nesting(Own::of(own), wanted).await
-    }
-
-    /// Gives back holds a command took through the daemon. A failure is a
-    /// warning, and the hold ends at its time limit.
-    pub async fn let_go_holds(&self, held: Vec<Cleaning>) {
-        self.release_and_record(held, Vec::new(), &"the holds of a command")
-            .await;
     }
 }
 

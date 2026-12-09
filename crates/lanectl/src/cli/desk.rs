@@ -10,27 +10,34 @@
 //!
 //! - A method calls one use case and returns its answer; nothing is decided
 //!   here.
-//! - The signal that stops a wait of a client is the client's, carried by a
-//!   [`CallStop`]: `POST /stop` sets it, and a connection that closes sets it
-//!   to a hang-up.
+//! - The signal that stops a wait, a cleaning or a removal of worktrees of a
+//!   client is the client's, carried by a [`CallStop`]: `POST /stop` sets it,
+//!   and a connection that closes sets it to a hang-up.
 
 use std::future::Future;
 use std::pin::Pin;
 
 use lanectl::app::ports::{
-    Clock, HoldRequest, HoldTaken, IdSource, LineAnswer, LineAsk, ProcessTable, Runner, Signals,
-    Store, StoreError, WaitNotices,
+    CleanTools, Cleaner, Clock, ContainerEngine, DiskLedgerProbe, IdSource, LineAnswer, LineAsk,
+    OutputClockReader, Probe, ProcessTable, Runner, Signals, Store, StoreError, WaitNotices,
+    WorkspaceFinder, WorkspaceInspector, Worktrees,
 };
 use lanectl::app::{
-    App, HeartbeatError, InboxError, KeptRun, ReleaseError, Untracked, WatchError, WatchReport,
-    WatchRequest,
+    App, CleanCancel, CleanError, CleanReport, CleanRequest, HeartbeatError, HistoryError,
+    HistoryReport, HistoryRequest, InboxError, InboxReport, InboxRequest, KeepError, KeepRequest,
+    KeptRun, LogError, LogReport, LogRequest, ReleaseError, UnkeepError, UnkeepReport,
+    UnkeepRequest, Untracked, WatchError, WatchReport, WatchRequest, WorktreeError, WorktreeReport,
+    WorktreeRequest,
 };
+use lanectl::domain::cleanup::{CleanScope, Declaration, Urgency};
 use lanectl::domain::guard::Nesting;
+use lanectl::domain::history::WatchLine;
 use lanectl::domain::ids::{LeaseId, OwnerQuery, ResourceClass};
 use lanectl::domain::job::{RunOutcome, Signal};
 use lanectl::domain::owner::ProcessIdentity;
-use lanectl::domain::queue::{Cleaning, HeartbeatDecision, HoldLimit, ReleaseDecision};
+use lanectl::domain::queue::{HeartbeatDecision, HoldLimit, ReleaseDecision};
 use lanectl::domain::time::{Span, Timestamp};
+use lanectl::domain::watch::Seq;
 use tokio::sync::watch;
 
 /// A future a method of the desk returns.
@@ -124,14 +131,39 @@ pub(super) trait Desk: Send + Sync {
         stop: &'a CallStop,
     ) -> Reply<'a, Result<WatchReport, WatchError>>;
 
-    /// A hold for a cleaning.
-    fn hold(&self, request: HoldRequest) -> Reply<'_, Result<HoldTaken, StoreError>>;
-
-    /// Holds given back.
-    fn let_go(&self, held: Vec<Cleaning>) -> Reply<'_, ()>;
-
     /// How many notes `owner` has not read.
     fn unread<'a>(&'a self, owner: &'a OwnerQuery) -> Reply<'a, Result<u64, InboxError>>;
+
+    /// The jobs `history` shows.
+    fn history(&self, request: HistoryRequest) -> Reply<'_, Result<HistoryReport, HistoryError>>;
+
+    /// The events `log` shows.
+    fn log(&self, request: LogRequest) -> Reply<'_, Result<LogReport, LogError>>;
+
+    /// The one event of the daemon at `seq`.
+    fn log_event(&self, seq: Seq) -> Reply<'_, Result<Option<WatchLine>, LogError>>;
+
+    /// The notes of an owner.
+    fn inbox(&self, request: InboxRequest) -> Reply<'_, Result<InboxReport, InboxError>>;
+
+    /// A keep declared.
+    fn keep(&self, request: KeepRequest) -> Reply<'_, Result<Declaration, KeepError>>;
+
+    /// A keep taken back.
+    fn unkeep(&self, request: UnkeepRequest) -> Reply<'_, Result<UnkeepReport, UnkeepError>>;
+
+    /// A cleaning of every workspace, cancelled when `cancel` is raised.
+    fn clean(
+        &self,
+        dry_run: bool,
+        cancel: CleanCancel,
+    ) -> Reply<'_, Result<CleanReport, CleanError>>;
+
+    /// The removal of the worktrees no longer used.
+    fn worktrees(
+        &self,
+        request: WorktreeRequest,
+    ) -> Reply<'_, Result<WorktreeReport, WorktreeError>>;
 
     /// How often a connected run's lease is renewed.
     fn heartbeat_interval(&self) -> Span;
@@ -145,6 +177,10 @@ where
     P: ProcessTable,
     R: Runner,
     G: Signals,
+    W: WorkspaceInspector + WorkspaceFinder,
+    H: Probe + DiskLedgerProbe,
+    L: Cleaner + OutputClockReader + CleanTools + ContainerEngine,
+    T: Worktrees,
     Self: Send + Sync,
 {
     fn nesting<'a>(
@@ -214,16 +250,56 @@ where
         Box::pin(self.wait_until(request, notices, stop))
     }
 
-    fn hold(&self, request: HoldRequest) -> Reply<'_, Result<HoldTaken, StoreError>> {
-        Box::pin(self.hold_for(request))
-    }
-
-    fn let_go(&self, held: Vec<Cleaning>) -> Reply<'_, ()> {
-        Box::pin(self.let_go_holds(held))
-    }
-
     fn unread<'a>(&'a self, owner: &'a OwnerQuery) -> Reply<'a, Result<u64, InboxError>> {
         Box::pin(App::unread(self, owner))
+    }
+
+    fn history(&self, request: HistoryRequest) -> Reply<'_, Result<HistoryReport, HistoryError>> {
+        Box::pin(App::history(self, request))
+    }
+
+    fn log(&self, request: LogRequest) -> Reply<'_, Result<LogReport, LogError>> {
+        Box::pin(App::log(self, request))
+    }
+
+    fn log_event(&self, seq: Seq) -> Reply<'_, Result<Option<WatchLine>, LogError>> {
+        Box::pin(self.log_watch_event(seq))
+    }
+
+    fn inbox(&self, request: InboxRequest) -> Reply<'_, Result<InboxReport, InboxError>> {
+        Box::pin(App::inbox(self, request))
+    }
+
+    fn keep(&self, request: KeepRequest) -> Reply<'_, Result<Declaration, KeepError>> {
+        Box::pin(App::keep(self, request))
+    }
+
+    fn unkeep(&self, request: UnkeepRequest) -> Reply<'_, Result<UnkeepReport, UnkeepError>> {
+        Box::pin(App::unkeep(self, request))
+    }
+
+    fn clean(
+        &self,
+        dry_run: bool,
+        cancel: CleanCancel,
+    ) -> Reply<'_, Result<CleanReport, CleanError>> {
+        // What `lanectl clean` asks: every workspace, at the routine urgency.
+        Box::pin(App::clean(
+            self,
+            CleanRequest {
+                scope: CleanScope::All,
+                dry_run,
+                cancel,
+                urgency: Urgency::Routine,
+            },
+        ))
+    }
+
+    fn worktrees(
+        &self,
+        request: WorktreeRequest,
+    ) -> Reply<'_, Result<WorktreeReport, WorktreeError>> {
+        Box::pin(self.remove_worktrees(request))
     }
 
     fn heartbeat_interval(&self) -> Span {
