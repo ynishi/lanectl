@@ -146,10 +146,13 @@ fn clean_in_json_names_the_keep_that_stood_for_the_workspace() {
     assert_eq!(cleaned.code, 0, "{cleaned:?}");
     let report = json(&cleaned.stdout);
     let entry = &report["workspaces"][0]["kept"][0];
-    assert_eq!(entry["kind"], "workspace");
-    assert_eq!(entry["reason"], "declared");
-    assert_eq!(entry["keep"]["id"], Value::String(id));
-    assert_eq!(entry["keep"]["owner"], "agent-1");
+    assert_eq!(
+        entry["Workspace"]["Declared"]["Declared"],
+        Value::String(id),
+        "{entry}"
+    );
+    let keeps = report["workspaces"][0]["keeps"].to_string();
+    assert!(keeps.contains("agent-1"), "{keeps}");
     assert!(exists(&project.join("target")));
 
     let status = json(&sandbox.lanectl(&["status", "--json"]).stdout);

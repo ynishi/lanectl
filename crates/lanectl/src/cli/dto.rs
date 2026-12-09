@@ -84,7 +84,6 @@ use lanectl::domain::queue::WaitReason;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use self::clean::CleanDto;
 use self::daemon::DaemonDto;
 use self::history::{HistoryDto, InboxDto, LogDto, NoSuchEventDto, WaitDto};
 use self::keep::{KeptDto, UnkeptDto};
@@ -117,7 +116,7 @@ pub fn to_json(outcome: &CliOutcome) -> Result<Option<String>, serde_json::Error
         CliOutcome::Wait { report, .. } => serde_json::to_string(&WaitDto::from(report)),
         CliOutcome::Daemon(outcome) => serde_json::to_string(&DaemonDto::from(outcome)),
         CliOutcome::Clean(report) | CliOutcome::CleanCancelled { report, .. } => {
-            serde_json::to_string(&CleanDto::from(report))
+            serde_json::to_string(report)
         }
         CliOutcome::Worktrees(report) | CliOutcome::WorktreesCancelled { report, .. } => {
             serde_json::to_string(&WorktreesDto::from(report))

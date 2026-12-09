@@ -174,6 +174,7 @@ pub enum KeepUse {
 
 /// A place whose build output stays, by where the word came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum Keep {
     /// One line of the setting `cleanup.keep`. Never stored.
     Settings {
@@ -327,6 +328,7 @@ impl KeepAnswer {
 /// The keeps of one moment: the declarations in the store and the lines of
 /// the settings.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct Keeps(Vec<Keep>);
 
 /// What declaring a keep did.

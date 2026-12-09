@@ -236,8 +236,7 @@ fn a_work_tree_with_a_build_system_whose_time_is_not_trusted_is_kept_as_not_trac
     let json: Value =
         serde_json::from_str(sandbox.lanectl(&["clean", "--json"]).stdout.trim()).unwrap();
     let kept = &json["workspaces"][0]["kept"][0];
-    assert_eq!(kept["kind"], "workspace");
-    assert_eq!(kept["reason"], "not_tracked");
+    assert_eq!(kept["Workspace"], "NotTracked", "{kept}");
 }
 
 #[test]
@@ -404,9 +403,9 @@ fn an_output_directory_that_holds_a_kept_directory_is_not_removed_and_says_so() 
         .as_array()
         .unwrap()
         .iter()
-        .find(|kept| kept["kind"] == "directory")
+        .find_map(|kept| kept.get("Directory"))
         .unwrap();
-    assert_eq!(kept["why"], "holds_boundary");
+    assert_eq!(kept["why"], "HoldsBoundary", "{kept}");
 }
 
 #[test]

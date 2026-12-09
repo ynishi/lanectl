@@ -142,12 +142,10 @@ fn a_tool_given_the_workspace_removes_the_output_of_a_work_tree_and_the_report_s
     let json = sandbox.lanectl(&["--json", "clean"]);
     assert_eq!(json.code, 0, "{json:?}");
     let report: Value = serde_json::from_str(json.stdout.trim()).unwrap();
-    assert_eq!(report["outcome"], "clean");
     let run = &report["workspaces"][0]["tools"][0];
-    assert_eq!(run["recipe"], "cargo", "{run}");
+    assert_eq!(run["by"]["Recipe"], "cargo", "{run}");
     assert_eq!(run["program"], "/bin/sh", "{run}");
-    assert_eq!(run["end"], "exited", "{run}");
-    assert_eq!(run["code"], 0, "{run}");
+    assert_eq!(run["result"]["Ran"]["Exited"], 0, "{run}");
 }
 
 #[test]

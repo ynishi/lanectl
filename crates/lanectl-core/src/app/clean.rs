@@ -329,6 +329,7 @@ pub struct CleanRequest {
 
 /// What `clean` did to one workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct WorkspaceReport {
     /// The workspace.
     pub workspace: WorkspaceKey,
@@ -352,6 +353,7 @@ pub struct WorkspaceReport {
 
 /// How a cleaning ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum CleanEnd {
     /// It went through every workspace it knew.
     Finished,
@@ -362,6 +364,7 @@ pub enum CleanEnd {
 
 /// What `clean` did.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct CleanReport {
     /// The mode the run went by: the one in the settings, narrowed by the
     /// command line. With `DryRun`, nothing was removed and `removed` lists

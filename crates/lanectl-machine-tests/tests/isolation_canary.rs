@@ -109,16 +109,17 @@ fn the_process_of_another_user_is_seen_or_not_as_the_run_expects() {
     let sweep = &json["sweeps"][0];
     match expect {
         CanaryExpect::Visible => {
-            assert_eq!(
-                sweep["skipped"]["why"], "builds_running",
+            assert!(
+                sweep["result"]["Skipped"]["BuildsRunning"]
+                    .as_u64()
+                    .is_some_and(|builds| builds >= 1),
                 "on {CURRENT:?}: the process with the foreign marker is not seen, so the \
                  canary sees nothing and proves nothing about the isolation: {json}"
             );
-            assert!(sweep["skipped"]["builds"].as_u64().unwrap() >= 1, "{json}");
         }
         CanaryExpect::Hidden => {
             assert_eq!(
-                sweep["would_run"], true,
+                sweep["result"], "WouldRun",
                 "on {CURRENT:?}: the process with the foreign marker is seen (or \
                  something is not known), so the run is not isolated: {json}"
             );

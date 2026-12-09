@@ -378,6 +378,7 @@ pub enum TargetMatch {
 
 /// Who asked for a run of a tool.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum ToolBy {
     /// A target rule.
     Target,

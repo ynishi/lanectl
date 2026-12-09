@@ -65,6 +65,7 @@ use crate::domain::watch::SweepPath;
 /// What `clean` did to one holding: what was decided, and the sweeps that were
 /// run, would be run or were refused for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct HoldingRun {
     /// The holding.
     pub holding: HoldingName,

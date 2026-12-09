@@ -32,6 +32,7 @@ use crate::domain::time::Timestamp;
 
 /// Whether another work tree is inside a worktree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum Inner {
     /// None, and every directory was looked into.
     None,

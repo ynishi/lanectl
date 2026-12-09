@@ -91,6 +91,7 @@ pub struct RemoveFacts {
 
 /// Why a work copy stays.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum StayWhy {
     /// Nothing is at the root: there is nothing to remove.
     Missing,

@@ -47,6 +47,7 @@ use crate::domain::time::Timestamp;
 /// is not empty. The domain does not look into it; that it is absolute is the
 /// entry's, and what it leads to is the adapter's.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct ScanDir(String);
 
 impl ScanDir {

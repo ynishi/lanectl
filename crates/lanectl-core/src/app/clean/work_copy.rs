@@ -109,6 +109,7 @@ use crate::domain::worktree::{Inner, Read};
 /// What `clean` found of one work copy of the ledger as a candidate: the size
 /// and the root of one that is, and why one that is not stays.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum RemovePlanView {
     /// A candidate for removal.
     Candidate {
@@ -123,6 +124,7 @@ pub enum RemovePlanView {
 
 /// How the removal of a candidate came out.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum RemoveOutcome {
     /// It was removed whole. This many processes that are not the user's own
     /// (or whose owner could not be read) could not be placed when it was
@@ -152,6 +154,7 @@ pub enum RemoveOutcome {
 
 /// What `clean` did to one work copy of the ledger.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct WorkCopyRun {
     /// The holding.
     pub holding: HoldingName,

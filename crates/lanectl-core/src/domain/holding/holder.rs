@@ -118,6 +118,7 @@ impl HolderSeen {
 
 /// Why it is not known whether the owner has ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum HolderDoubt {
     /// No job of the session's name, or no use of the workspaces, was ever
     /// recorded, so there is nothing to say when it ended.

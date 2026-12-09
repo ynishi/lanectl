@@ -43,6 +43,7 @@ pub enum InvalidContainerVolume {
 /// letters, digits, `_`, `.` and `-`, the first a letter or a digit: never read
 /// as an option by the program it is given to.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct ContainerVolume(String);
 
 impl ContainerVolume {
@@ -97,6 +98,7 @@ pub(super) enum InvalidVolumes {
 
 /// One or more volumes, each once.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct Volumes(Vec<ContainerVolume>);
 
 impl Volumes {

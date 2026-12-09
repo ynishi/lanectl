@@ -64,6 +64,7 @@ pub struct WarnFacts {
 
 /// What is done with a holding that is reclaimed.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum Action {
     /// A cache: run its sweep once, as written.
     Sweep(SweepName),
@@ -81,6 +82,7 @@ pub enum Action {
 /// Why a holding is kept. Only a reclaim has these; a warning has its own
 /// doubts ([`WarnDoubt`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum KeepWhy {
     /// A keep covers its root.
     Kept(KeepRef),
@@ -114,6 +116,7 @@ pub enum KeepWhy {
 
 /// What [`plan_reclaim`] says.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum ReclaimDecision {
     /// It is reclaimed this way, through the sweep gates.
     Reclaim(Action),

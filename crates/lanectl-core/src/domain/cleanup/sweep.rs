@@ -267,6 +267,7 @@ impl fmt::Display for SweepEntry {
 /// The entries of a sweep that removes named things: not none, none twice, and
 /// none inside another. Only [`RemovalSpec::entries`] makes one.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct Entries(Vec<SweepEntry>);
 
 impl Entries {
@@ -283,6 +284,7 @@ impl Entries {
 
 /// What a sweep that removes removes.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum RemovalSpec {
     /// These entries, relative to the directory the sweep frees space on.
     Entries(Entries),
@@ -343,6 +345,7 @@ fn inside(inner: &SweepEntry, outer: &SweepEntry) -> bool {
 
 /// What a sweep does: starts a program, or removes itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum SweepAction {
     /// Starts this program with these arguments, in the directory it frees
     /// space on. What it removes is its own promise.
@@ -965,6 +968,7 @@ impl SweepSkip {
 
 /// What came of one sweep.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum SweepResult {
     /// It did not run, for this reason.
     Skipped(SweepSkip),
@@ -978,6 +982,7 @@ pub enum SweepResult {
 
 /// One sweep, for the report: what it is and what came of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct SweepRun {
     /// The sweep's name.
     pub name: SweepName,

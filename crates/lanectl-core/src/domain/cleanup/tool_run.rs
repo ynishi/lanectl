@@ -85,6 +85,7 @@ impl ToolEnd {
 
 /// What came of one run of a tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum ToolResult {
     /// It would run, and was not started: a dry run.
     WouldRun,
@@ -94,6 +95,7 @@ pub enum ToolResult {
 
 /// One run of a tool, for the report.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct ToolRun {
     /// Who asked for it.
     pub by: ToolBy,

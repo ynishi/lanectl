@@ -34,6 +34,7 @@ use crate::domain::owner::ProcessIdentity;
 
 /// Why which processes are inside could not be told.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum InsideDoubt {
     /// The process table could not be listed.
     Listing,

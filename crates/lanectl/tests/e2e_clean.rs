@@ -196,7 +196,7 @@ fn clean_prints_one_json_object_that_lists_what_was_removed_and_kept() {
 
     assert_eq!(ran.code, 0, "{ran:?}");
     let json: Value = serde_json::from_str(ran.stdout.trim()).unwrap();
-    assert_eq!(json["outcome"], "clean");
+    assert_eq!(json["end"], "Finished");
     assert_eq!(json["mode"], "on");
     let workspaces = json["workspaces"].as_array().unwrap();
     assert_eq!(workspaces.len(), 1);

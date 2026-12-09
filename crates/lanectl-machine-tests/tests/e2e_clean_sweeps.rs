@@ -147,7 +147,7 @@ fn fenced(script_body: &str) -> Fenced {
 fn wait_until_the_build_is_seen(sandbox: &Sandbox) {
     wait_until("the build to be in the process list", || {
         let (_, json) = clean_json(sandbox, &["--dry-run"]);
-        json["sweeps"][0]["skipped"]["builds"] == 1
+        json["sweeps"][0]["result"]["Skipped"]["BuildsRunning"] == 1
     });
 }
 
@@ -249,9 +249,8 @@ fn a_sweep_runs_in_the_directory_it_frees_when_nothing_builds_and_says_so_and_ho
     );
     let sweep = &json["sweeps"][0];
     assert_eq!(sweep["name"], "caches");
-    assert_eq!(sweep["program"], "/bin/sh");
-    assert_eq!(sweep["end"], "exited");
-    assert_eq!(sweep["code"], 0);
+    assert_eq!(sweep["action"]["Program"]["program"], "/bin/sh");
+    assert_eq!(sweep["result"]["Ran"]["Exited"], 0);
     assert!(
         json["workspaces"]
             .as_array()
@@ -291,8 +290,7 @@ fn a_sweep_is_not_run_while_a_build_runs_and_is_run_when_it_ends() {
     let (_, json) = clean_json(&test.sandbox, &[]);
 
     let sweep = &json["sweeps"][0];
-    assert_eq!(sweep["skipped"]["why"], "builds_running", "{json}");
-    assert_eq!(sweep["skipped"]["builds"], 1, "{json}");
+    assert_eq!(sweep["result"]["Skipped"]["BuildsRunning"], 1, "{json}");
     assert!(log_lines(&test.log).is_empty(), "the sweep did not run");
     let text = test.sandbox.lanectl(&["clean"]);
     assert_eq!(text.code, 0, "{text:?}");
@@ -312,7 +310,10 @@ fn a_sweep_is_not_run_while_a_build_runs_and_is_run_when_it_ends() {
     build.end();
     let (_, json) = clean_json(&test.sandbox, &[]);
 
-    assert_eq!(json["sweeps"][0]["end"], "exited", "{json}");
+    assert!(
+        json["sweeps"][0]["result"]["Ran"].get("Exited").is_some(),
+        "{json}"
+    );
     assert_eq!(log_lines(&test.log).len(), 2, "it ran once, now");
 }
 
@@ -324,7 +325,7 @@ fn a_dry_run_says_it_would_run_the_sweep_and_starts_nothing() {
 
     let (_, json) = clean_json(&test.sandbox, &["--dry-run"]);
 
-    assert_eq!(json["sweeps"][0]["would_run"], true, "{json}");
+    assert_eq!(json["sweeps"][0]["result"], "WouldRun", "{json}");
     assert!(log_lines(&test.log).is_empty(), "nothing was started");
     let text = test.sandbox.lanectl(&["clean", "--dry-run"]);
     assert_eq!(text.code, 0, "{text:?}");
@@ -344,7 +345,7 @@ fn a_dry_run_says_it_would_run_the_sweep_and_starts_nothing() {
     wait_until_the_build_is_seen(&test.sandbox);
     let (_, json) = clean_json(&test.sandbox, &["--dry-run"]);
     assert_eq!(
-        json["sweeps"][0]["skipped"]["why"], "builds_running",
+        json["sweeps"][0]["result"]["Skipped"]["BuildsRunning"], 1,
         "{json}"
     );
 }
@@ -357,8 +358,7 @@ fn a_sweep_that_fails_is_told_and_does_not_make_the_command_fail() {
 
     let (_, json) = clean_json(&test.sandbox, &[]);
 
-    assert_eq!(json["sweeps"][0]["end"], "exited", "{json}");
-    assert_eq!(json["sweeps"][0]["code"], 3, "{json}");
+    assert_eq!(json["sweeps"][0]["result"]["Ran"]["Exited"], 3, "{json}");
     let text = test.sandbox.lanectl(&["clean"]);
     assert_eq!(text.code, 0, "{text:?}");
     assert!(
