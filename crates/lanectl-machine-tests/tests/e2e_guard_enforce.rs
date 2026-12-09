@@ -173,9 +173,13 @@ fn sleeps(list: &Value, pid: u64) -> Vec<&Value> {
         .collect()
 }
 
+/// Until the daemon listens, `status` finds no daemon and prints nothing.
 fn wait_until_the_daemon_runs(sandbox: &Sandbox) {
     wait_until("the daemon to be running", || {
-        status_text(sandbox).contains("daemon: running")
+        sandbox
+            .lanectl(&["status"])
+            .stdout
+            .contains("daemon: running")
     });
 }
 

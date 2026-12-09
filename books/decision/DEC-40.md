@@ -1,0 +1,9 @@
+---
+id: "01a25a3c-bd19-7798-9251-275e07de17ef"
+key: "DEC-40"
+rejected: ["Holding the places over a stream while the command removes with its own store and settings, as DEC-39 did", "One generic endpoint that runs any command line in the daemon"]
+replaces: ["DEC-39"]
+serves: ["REQ-41"]
+title: "Every command that uses the store is a client of the daemon: one endpoint per use case, and clean and worktrees remove in the daemon over an event stream"
+---
+This replaces DEC-39 and keeps all of it but the holds: no command takes a hold any more, so the hold endpoints and the hold methods of the lanes port are gone, and a removal holds on the daemon's store as the daemon's own cleaning does. status is GET /status alone; since the daemon is the caller of its use case, the report no longer compares the daemon's settings or program file with the caller's, and config show --daemon beside config show shows that difference. history, log, inbox, keep, unkeep and config show --daemon are one POST each; the daemon calls the same use case the command called before and answers the rendered output (the JSON, the text, the exit code), so the command prints what it printed. clean and worktrees are one POST each answered by a stream of events: the daemon runs the removal with its own settings and sends the rendered end; the command's first signal posts /stop, which stops the removal, and a closed connection stops it too; a daemon that stops cancels the removal, waits for it to close and says so. The request and event types are in the schema at /schema. With no daemon these commands exit 125, as the lane commands do; config show --daemon then says no daemon record, as before. Only the daemon opens the store. Rejected: keeping the holds of DEC-39, where the command removed with its own store and settings while the daemon held the places, since the command then still opened the store; one generic endpoint that runs a command line, which leaves the API without types.

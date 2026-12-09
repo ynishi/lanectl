@@ -255,6 +255,9 @@ fn the_command_of_a_push_rule_is_run_for_the_event_with_no_lanectl_on_its_path()
     wait_until("the event to be pushed", || {
         fs::read_to_string(&pushed).is_ok_and(|text| text.contains("worktree_removed"))
     });
+    // `log` asks the daemon, so it is read while the daemon runs.
+    let failed = w.sandbox.lanectl(&["log", "--kind", "push_failed"]);
+    assert_eq!((failed.code, failed.stdout.as_str()), (0, ""), "{failed:?}");
     send_term(daemon.id());
     assert_eq!(daemon.finish().code, 0);
 
@@ -265,8 +268,6 @@ fn the_command_of_a_push_rule_is_run_for_the_event_with_no_lanectl_on_its_path()
     assert_eq!(event["kind"], "worktree_removed");
     assert_eq!(event["to"], serde_json::json!(["agent-a"]));
     assert_eq!(text.lines().count(), 1, "{text}");
-    let failed = w.sandbox.lanectl(&["log", "--kind", "push_failed"]);
-    assert_eq!(failed.stdout, "", "{failed:?}");
 }
 
 #[test]
@@ -309,14 +310,22 @@ fn a_push_that_a_stop_cut_short_is_not_a_failure_and_the_next_daemon_delivers_it
         fs::metadata(&delivered).is_err(),
         "the command was cut short"
     );
-    let failed = w.sandbox.lanectl(&["log", "--kind", "push_failed"]);
-    assert_eq!(failed.stdout, "", "a stop is not a failure: {failed:?}");
 
     fs::remove_file(&block).unwrap();
-    let second = w.sandbox.start(&["daemon"]);
+    // `log` asks the daemon: what the first daemon recorded at its stop is read
+    // from the second.
+    let second = w.sandbox.start_daemon();
+    let failed = w.sandbox.lanectl(&["log", "--kind", "push_failed"]);
+    assert_eq!(
+        (failed.code, failed.stdout.as_str()),
+        (0, ""),
+        "a stop is not a failure: {failed:?}"
+    );
     wait_until("the event to be delivered", || {
         fs::metadata(&delivered).is_ok()
     });
+    let failed = w.sandbox.lanectl(&["log", "--kind", "push_failed"]);
+    assert_eq!((failed.code, failed.stdout.as_str()), (0, ""), "{failed:?}");
     send_term(second.id());
     assert_eq!(second.finish().code, 0);
     let seqs: Vec<String> = fs::read_to_string(&started)
@@ -326,8 +335,6 @@ fn a_push_that_a_stop_cut_short_is_not_a_failure_and_the_next_daemon_delivers_it
         .collect();
     assert_eq!(seqs.len(), 2, "{seqs:?}");
     assert_eq!(seqs[0], seqs[1], "the same event was run again");
-    let failed = w.sandbox.lanectl(&["log", "--kind", "push_failed"]);
-    assert_eq!(failed.stdout, "", "{failed:?}");
 }
 
 #[test]

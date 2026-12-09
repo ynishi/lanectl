@@ -5,12 +5,11 @@
 //! change after it started: a daemon reads its settings once, so what it runs with
 //! and what the next command reads are then two different things.
 //!
-//! A `status` that a running daemon answers compares the daemon's settings with
-//! the daemon's own reading, so it shows no difference; `config show --daemon`
-//! shows them. The comparison with the caller's settings is made only on the
-//! path that reads the store itself, which these tests take by removing the
-//! file that says where the daemon listens ([`without_the_daemon`]); that path
-//! stays until every command asks the daemon.
+//! `status` is answered by the daemon with its own settings; what the daemon
+//! runs with beside what the next command reads is `config show --daemon`
+//! beside `config show`.
+//! With no daemon `status` stops with 125 and opens no store, so only the
+//! daemon makes the state directory and the store.
 
 #![allow(
     clippy::unwrap_used,
@@ -37,9 +36,14 @@ fn status_text(sandbox: &Sandbox) -> String {
     ran.stdout
 }
 
+/// Waits until the daemon answers `status` and says it runs: until it listens,
+/// `status` finds no daemon and prints nothing.
 fn wait_until_running(sandbox: &Sandbox) {
     wait_until("the daemon to be running", || {
-        status_text(sandbox).contains("daemon: running")
+        sandbox
+            .lanectl(&["status"])
+            .stdout
+            .contains("daemon: running")
     });
 }
 
@@ -64,12 +68,6 @@ fn under_the_daemon_line(text: &str) -> Vec<&str> {
         .collect()
 }
 
-/// Removes the file that says where the running daemon listens, so the next
-/// `status` reads the store itself, as it does with no daemon to ask.
-fn without_the_daemon(sandbox: &Sandbox) {
-    fs::remove_file(sandbox.path().join("state").join("daemon.addr")).unwrap();
-}
-
 fn terminate(daemon: Guard) {
     let pid = daemon.id();
     let sent = Command::new("kill")
@@ -82,7 +80,7 @@ fn terminate(daemon: Guard) {
 }
 
 #[test]
-fn a_settings_file_changed_after_the_daemon_started_shows_as_a_difference() {
+fn a_settings_file_changed_after_the_daemon_started_shows_in_config_show_and_not_in_status() {
     let sandbox = Sandbox::new(LANECTL);
     let daemon = sandbox.start(&["daemon"]);
     wait_until_running(&sandbox);
@@ -94,10 +92,7 @@ fn a_settings_file_changed_after_the_daemon_started_shows_as_a_difference() {
             && lines[0].ends_with("unchanged since the daemon started"),
         "{before}"
     );
-    assert_eq!(
-        lines[1], "  settings: the daemon's, the same as this call reads",
-        "{before}"
-    );
+    assert_eq!(lines[1], "  settings: the daemon's", "{before}");
     assert!(before.contains("guard: shadow, "), "{before}");
 
     append_to_settings(&sandbox, "\n[guard]\nmode = \"enforce\"\n");
@@ -105,27 +100,11 @@ fn a_settings_file_changed_after_the_daemon_started_shows_as_a_difference() {
     let answered = status_text(&sandbox);
     assert_eq!(
         under_the_daemon_line(&answered)[1],
-        "  settings: the daemon's, the same as this call reads",
+        "  settings: the daemon's",
         "the daemon answers with its own reading: {answered}"
     );
 
-    without_the_daemon(&sandbox);
-    let after = status_text(&sandbox);
-    let lines = under_the_daemon_line(&after);
-    assert_eq!(
-        lines[1],
-        "  settings: the daemon's; 1 differ from what this call reads (start the daemon again to apply)",
-        "{after}"
-    );
-    assert_eq!(
-        lines[2], "    guard.mode = shadow  (this call: enforce)",
-        "{after}"
-    );
-    assert!(
-        after.contains("guard: shadow, "),
-        "the guard block is the daemon's, not what this call reads: {after}"
-    );
-
+    // `config show --daemon` asks the daemon, so it is read while it is reached.
     let daemons = sandbox.lanectl(&["config", "show", "--daemon"]);
     let this_calls = sandbox.lanectl(&["config", "show"]);
     assert_eq!(daemons.code, 0, "{daemons:?}");
@@ -145,21 +124,17 @@ fn a_settings_file_changed_after_the_daemon_started_shows_as_a_difference() {
         "{}",
         this_calls.stdout
     );
+    assert!(
+        answered.contains("guard: shadow, "),
+        "the guard block is the daemon's, not what this call reads: {answered}"
+    );
 
     let json = sandbox.lanectl(&["status", "--json"]);
     let status: Value = serde_json::from_str(json.stdout.trim()).unwrap();
-    let differs = &status["daemon"]["settings"]["differs"];
     assert_eq!(
-        differs[0],
-        serde_json::json!({
-            "key": "guard.mode",
-            "daemon": "shadow",
-            "here": "enforce",
-            "daemon_text": "shadow",
-            "here_text": "enforce"
-        })
+        status["daemon"]["settings"],
+        serde_json::json!({"from": "daemon"})
     );
-    assert_eq!(status["daemon"]["settings"]["from"], "daemon");
     assert_eq!(status["daemon"]["program"]["match"], "same");
 
     terminate(daemon);
@@ -211,7 +186,7 @@ fn config_show_daemon_with_no_daemon_says_there_is_no_record_and_exits_0() {
 }
 
 #[test]
-fn config_show_without_daemon_does_not_open_the_store_and_with_daemon_does() {
+fn config_show_with_or_without_daemon_does_not_open_the_store() {
     let sandbox = Sandbox::new(LANECTL);
     let state = sandbox.path().join("state");
 
@@ -219,9 +194,14 @@ fn config_show_without_daemon_does_not_open_the_store_and_with_daemon_does() {
     assert_eq!(plain.code, 0, "{plain:?}");
     assert!(!state.exists(), "config show made the state directory");
 
+    // With no daemon to ask there is no record of a running one: the store is
+    // not opened to find that out.
     let daemons = sandbox.lanectl(&["config", "show", "--daemon"]);
     assert_eq!(daemons.code, 0, "{daemons:?}");
-    assert!(state.join("lanectl.db").exists(), "the store was opened");
+    assert!(
+        !state.join("lanectl.db").exists(),
+        "config show --daemon opened the store"
+    );
 }
 
 #[test]
@@ -252,44 +232,39 @@ fn the_variables_the_daemon_had_are_part_of_what_it_shows() {
         "this call does not have it: {}",
         this_calls.stdout
     );
-    without_the_daemon(&sandbox);
-    let status = status_text(&sandbox);
-    assert!(
-        status.contains("1 differ from what this call reads"),
-        "{status}"
-    );
-    assert!(
-        status.contains("defaults.priority = 7  (this call: 0)"),
-        "{status}"
-    );
     terminate(daemon);
 }
 
 #[test]
-fn a_state_directory_and_a_store_that_a_command_makes_are_private() {
+fn a_state_directory_and_a_store_that_the_daemon_makes_are_private() {
     let sandbox = Sandbox::new(LANECTL);
     let state = sandbox.path().join("state");
 
-    let ran = sandbox.lanectl(&["status"]);
+    let daemon = sandbox.start(&["daemon"]);
+    wait_until_running(&sandbox);
 
-    assert_eq!(ran.code, 0, "{ran:?}");
     assert_eq!(mode_of(&state), 0o700);
     assert_eq!(mode_of(&state.join("lanectl.db")), 0o600);
+    terminate(daemon);
 }
 
 #[test]
 fn a_daemon_makes_a_loose_place_private_and_a_status_leaves_it_as_it_is() {
     let sandbox = Sandbox::new(LANECTL);
     let state = sandbox.path().join("state");
-    fs::create_dir(&state).unwrap();
-    fs::set_permissions(&state, fs::Permissions::from_mode(0o755)).unwrap();
-
-    let ran = sandbox.lanectl(&["status"]);
-    assert_eq!(ran.code, 0, "{ran:?}");
-    assert_eq!(mode_of(&state), 0o755, "status does not change a mode");
     let db = state.join("lanectl.db");
+    terminate({
+        let first = sandbox.start(&["daemon"]);
+        wait_until_running(&sandbox);
+        first
+    });
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o755)).unwrap();
     fs::set_permissions(&db, fs::Permissions::from_mode(0o644)).unwrap();
-    assert!(status_text(&sandbox).contains("daemon: never started"));
+
+    // With no daemon `status` stops before it opens anything.
+    let ran = sandbox.lanectl(&["status"]);
+    assert_eq!(ran.code, 125, "{ran:?}");
+    assert_eq!(mode_of(&state), 0o755, "status does not change a mode");
     assert_eq!(mode_of(&db), 0o644, "status does not change a mode");
 
     let daemon = sandbox.start(&["daemon"]);
@@ -319,9 +294,6 @@ fn a_program_that_was_replaced_or_removed_after_the_daemon_started_says_so() {
     copy_program(&program);
     let daemon = sandbox.spawn(sandbox.command_of(&program, &["daemon"]));
     wait_until_running(&sandbox);
-    // What this call's own program is is known only to a status that reads the
-    // store itself.
-    without_the_daemon(&sandbox);
     let shown = program.display().to_string();
 
     let same = status_text(&sandbox);
@@ -340,16 +312,6 @@ fn a_program_that_was_replaced_or_removed_after_the_daemon_started_says_so() {
     let lines = under_the_daemon_line(&replaced);
     assert!(
         lines[0].contains("replaced since the daemon started; it still runs the old one"),
-        "{replaced}"
-    );
-    assert!(
-        lines[0].ends_with("(this lanectl is another file)"),
-        "{replaced}"
-    );
-    assert!(
-        lines[1].ends_with(
-            "rebuilt with the defaults of this lanectl, which can differ from the daemon's"
-        ),
         "{replaced}"
     );
 

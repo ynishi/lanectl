@@ -1,0 +1,33 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796813213724,
+  "expires": null,
+  "frame": [
+    {
+      "address": "1bf213eb69264f5b6010796a48263628b6481b5c",
+      "hash": "sha256:8c4b5249e5b21d93d32c966e06fecff13ef00b4138c3578592658896f6c1244f",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "20"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a22a13-a8d0-766e-b133-3c80758176d6"
+    }
+  ],
+  "id": "01a25a69-d385-7004-adc6-076638cea0e5",
+  "kind": "decision",
+  "reason": "it still holds after the daemon server change (stage 3: every command asks the daemon)",
+  "revision": "9df5b71c0c14ed06ce6e4e95ba3f5b2375a4f7e6",
+  "seen": "sha256:e9d27313713d265e20621c58053bd88743c3b799c9d0d2f64a96fbcdb9a4a628",
+  "seen_address": "6d4b419c02d3bcd3a5f2f6f765915f19325f6bb3",
+  "subject": "01a22a13-a8d0-766e-b133-3c810fa34a15",
+  "v": 1,
+  "verb": "approve"
+}

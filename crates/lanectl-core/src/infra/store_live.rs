@@ -31,7 +31,8 @@
 //!   mixed with another, and no read runs while a write does: a read never
 //!   sees a change whose commit then fails and is put back.
 //! - The holds for a cleaning live only here: a daemon that starts holds
-//!   none, and the clients whose holds they were have lost their connection.
+//!   none, and the removals that held them ended with the daemon that ran
+//!   them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;

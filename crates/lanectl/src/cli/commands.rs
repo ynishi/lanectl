@@ -5,16 +5,20 @@
 //!       ── settings_from(input, env.protection(), the command line's layer)   the one way settings are built
 //!             = layers_from_input ── Settings::layered_with(protection, file, env, the command line's layer)
 //!       ── config show (without --daemon)? ───────────────────> ConfigShow
+//!       ── config show --daemon? ── client::reach ── none ──> ConfigShowDaemon(NoRecord)   (no store)
+//!                                                └─ a daemon ── client::config ──> Shown
 //!       ── service? ── local_service(env) ── one service function ──> CliOutcome   (no store)
 //!       ── status? ── client::status(state dir) ── the daemon answered ──> Status(its StatusDto)   (no store)
-//!       ── asks_daemon: Only (run, acquire, release, heartbeat, wait) or Holds (clean, worktrees)
-//!             ── client::reach(state dir) ── none ──> CliError::NoDaemon (exit 125)
-//!             Only:  assemble_client (no store) ── App::new(..).through(HttpLanes) ── one use case
-//!                    (release, heartbeat, wait: client::release / heartbeat / wait ──> Shown, what the daemon rendered)
-//!             Holds: assemble ── App::new(..).through(HttpLanes): the holds are the daemon's, the rest the store's
-//!       ── assemble(purpose) ── App::new (shared: Arc) ── one use case ── driver.shutdown ──> CliOutcome
+//!                                              └─ no daemon ──> CliError::NoDaemon (exit 125)
+//!       ── asks_daemon (run, acquire, release, heartbeat, wait, clean, worktrees, history, log, inbox,
+//!          keep, unkeep) ── client::reach(state dir) ── none ──> CliError::NoDaemon (exit 125)
+//!             assemble_client (no store) ── App::new(..).through(HttpLanes) ── one use case, or one
+//!             client function (release, heartbeat, wait, clean, worktrees, history, log, inbox, keep,
+//!             unkeep ──> Shown, what the daemon rendered)
+//!       ── daemon, the one command that opens the store:
+//!             assemble ── App::new (shared: Arc) ── the use case ── driver.shutdown ──> CliOutcome
 //!
-//!   daemon:  assemble(Purpose::Daemon: the places of the store are made private) ── into_daemon (the line in
+//!   daemon:  assemble (the places of the store are made private) ── into_daemon (the line in
 //!            memory, read from the store once) ── Boot { version, program, input }
 //!            ── instance lock of the state dir ──┬─ held by another ──> AlreadyRunning
 //!                                                └─ taken ── server::bind(daemon.listen) ── daemon_addr::write
@@ -22,21 +26,22 @@
 //!                                                            server::serve(router(Served { status_source, the App as Desk })),
 //!                                                            server::end_unclaimed)
 //!                                                   ── daemon_addr::remove ── lock dropped ──> Ended
-//!   status:  no daemon reached (client::Asked::NoDaemon), and inside the daemon for GET /status:
+//!   status:  inside the daemon for GET /status:
 //!            App::daemon_run ── settings_from(the recorded input, protection, no layer of arguments) ──> Recorded
-//!            ── App::status(recorded, the settings of this call, the program files) ── StatusDto::from
-//!   config show --daemon: the same Recorded ──> the daemon's settings as lines, or why there are none
-//!   clean:   App::clean over every workspace (CleanScope::All); `--dry-run` only narrows the mode;
-//!            the first signal raises the cleaning's cancel (it closes by itself) and the command
-//!            ends with the code of a signalled run
-//!   keep, unkeep: the directory made absolute against the working directory (as `service` does
-//!            for its paths), then App::keep / App::unkeep
+//!            ── App::status(recorded, the program files) ── StatusDto::from
+//!   config show --daemon, inside the daemon for POST /config: the same Recorded ──> the daemon's
+//!            settings as lines, or why there are none
+//!   clean, worktrees: the daemon runs App::clean (every workspace) / App::remove_worktrees with its
+//!            own settings; `--dry-run` only narrows the mode; the first signal of the command is
+//!            told to the daemon, which raises the cancel (the removal closes by itself), and the
+//!            command ends with the code of a signalled run
+//!   keep, unkeep, history --workspace: the directory made absolute against the working directory
+//!            (as `service` does for its paths), then asked of the daemon
 //!   trailer: `dispatch` runs the command, then, for a command that named its owner (`run`, `acquire`,
-//!            `wait --owner`, `keep`, `unkeep`: `owner_choice`), asks App::unread before the store is
-//!            closed (a client of the daemon asks the daemon: POST /unread); the answer is a Trailer,
-//!            returned beside the CliOutcome and never inside it
-//!   inbox, log --watch-seq: App::inbox / App::log_watch_event; a place with no event is
-//!            CliOutcome::NoSuchWatchEvent (exit 1, as `wait` has for a job that is not there)
+//!            `wait --owner`, `keep`, `unkeep`: `owner_choice`), asks the daemon (POST /unread); the
+//!            answer is a Trailer, returned beside the CliOutcome and never inside it
+//!   log --watch-seq: a place with no event is CliOutcome::NoSuchWatchEvent (exit 1, as `wait` has
+//!            for a job that is not there), rendered by the daemon
 //!   service: ServiceRequest { the running executable, the state directory, the variables the
 //!            service is given } ── service_install | service_uninstall | service_status
 //!            over the service manager alone (`--print` is ServiceMode::Print: the plan is
@@ -46,9 +51,9 @@
 //! # Invariants
 //!
 //! - What a command says about the notes of its owner is a [`Trailer`] that
-//!   [`execute`] returns beside the outcome. It is read in `dispatch`, before the
-//!   store is closed, and a count that cannot be read is no trailer and a
-//!   warning. The exit code and the JSON are made from the outcome alone.
+//!   [`execute`] returns beside the outcome. It is asked of the daemon in
+//!   `dispatch`, and a count that cannot be read is no trailer and a warning.
+//!   The exit code and the JSON are made from the outcome alone.
 //! - Which adapter answers which port is `assemble`'s decision (and, for the
 //!   service manager, `local_service`'s); nothing here names an adapter.
 //! - What `service` reads from the process (the path of the running `lanectl`
@@ -69,22 +74,19 @@
 //!   on its signal as it did; the file is removed before the lock is dropped.
 //! - The commands that are clients of the daemon ([`asks_daemon`]) reach it
 //!   before anything is assembled and stop with [`CliError::NoDaemon`] when
-//!   none answers: they never take a slot or a hold from the store in its
-//!   place. `run`, `acquire`, `release`, `heartbeat` and `wait` open no store.
-//! - `status` asks the daemon first, before anything is assembled; only when
-//!   no daemon can be reached does it read the store itself (see the `client`
-//!   module). That direct path is temporary: it goes once every command asks
-//!   the daemon. A daemon that answers reports with its own settings (it is the
-//!   caller of the use case), so the lanes, the waiting jobs and the keeps are
-//!   the daemon's, and the settings it shows for its guard and health blocks are
-//!   compared with its own: the line says `settings: the daemon's, the same as
-//!   this call reads`. How the settings of the caller differ from the daemon's is
-//!   what `config show --daemon` shows.
+//!   none answers: they never read or write the store in its place, and open
+//!   none. Only `daemon` opens the store.
+//! - `status` asks the daemon, before anything is assembled, and stops with
+//!   [`CliError::NoDaemon`] when none can be reached; it never reads the store
+//!   itself. The daemon reports with its own settings (it is the caller of the
+//!   use case), so the lanes, the waiting jobs, the keeps and the guard and
+//!   health blocks are the daemon's. How the settings of the caller differ from
+//!   the daemon's is what `config show --daemon` beside `config show` shows.
 //! - `config show` without `--daemon` reads only the layers, so it neither
-//!   creates the state directory nor opens the store. With `--daemon` it is
-//!   assembled like any command that reads the store (the same `assemble`, which
-//!   migrates the store as it does for them), because the record it shows is in
-//!   the store.
+//!   creates the state directory nor opens the store. With `--daemon` it asks
+//!   the daemon, which holds the record it shows; with no daemon to ask there is
+//!   no running daemon, so there is no record of one, and the store is not
+//!   opened to find that out.
 //! - Settings are built in one function, [`settings_from`], for the settings of
 //!   this call and for the settings of a daemon, built again from the input it
 //!   recorded: the daemon's layer of the command line is empty because `lanectl
@@ -97,8 +99,8 @@
 //!   environment here and handed to the settings as a value; it is no layer and
 //!   no part of the recorded input. The settings refuse a scan root in such a
 //!   place, and the use case passes the same value to the walk.
-//! - Whether a command is the daemon, which makes the places of the store
-//!   private before it records anything, is decided in one place ([`purpose`]).
+//! - The daemon, the one command that opens the store, makes its places
+//!   private before it records anything ([`assemble`]).
 //! - The store's thread is shut down after the use case, whatever its result.
 //!   A failure to close the store is a warning: the result was already
 //!   recorded, and it must not hide what became of the work.
@@ -117,25 +119,19 @@ use lanectl::app::ports::{
 };
 use lanectl::app::settings::{PartialSettings, Settings, SettingsError, SourcedSettings};
 use lanectl::app::{
-    App, Boot, CancelSwitch, CleanCancel, CleanEnd, CleanRequest, Input, LogReport, Recorded,
-    RunInput, RunRecord, ServiceMode, ServiceRequest, Unreadable, WorktreeRequest, config_show,
-    service_install, service_status, service_uninstall,
+    App, Boot, Input, Recorded, RunInput, RunRecord, ServiceMode, ServiceRequest, StatusError,
+    Unreadable, config_show, service_install, service_status, service_uninstall,
 };
 use lanectl::domain::census::Protection;
-use lanectl::domain::cleanup::{CleanScope, Urgency};
-use lanectl::domain::history::LogLine;
-use lanectl::domain::ids::{OwnerQuery, WorkspaceKey};
-use lanectl::domain::job::Signal;
+use lanectl::domain::ids::OwnerQuery;
 use lanectl::domain::queue::WaitLimit;
 use lanectl::domain::watch::{Mark, ProgramSeen, Withheld};
-use lanectl::domain::worktree::ProjectName;
 use lanectl::infra::{
     AssembleError, Assembled, ConfigReadError, Environment, FsPrograms, InstanceLock,
-    InstanceLockError, Locations, Placed, Purpose, assemble, assemble_client, into_daemon,
+    InstanceLockError, Locations, Placed, assemble, assemble_client, into_daemon,
     layers_from_input, local_service, read_input,
 };
 use lanectl::infra::{daemon_addr, instance_lock};
-use tokio::sync::watch;
 
 use super::args::{Cli, Command, ConfigCommand, ServiceCommand};
 use super::client::{self, Asked, Daemon, HttpLanes};
@@ -143,7 +139,9 @@ use super::desk::Desk;
 use super::error::CliError;
 use super::exit::{CliOutcome, DaemonConfig, DaemonOutcome};
 use super::notices::{StderrNotices, say_text};
-use super::server::{self, Life, ServeError, Served, StatusAnswer, StatusSource};
+use super::server::{
+    self, ConfigAnswer, ConfigSource, Life, ServeError, Served, StatusAnswer, StatusSource,
+};
 use super::trailer::{OwnerChoice, Trailer};
 
 /// The use cases, shared by a command and, for `daemon`, its server.
@@ -159,31 +157,22 @@ pub async fn execute(cli: Cli, env: Environment) -> Result<(CliOutcome, Trailer)
     let input = read_input(&env, &locations).await?;
     let sourced = settings_from(&input, env.protection(), cli.settings_layer())?;
     if let Command::Config {
-        action: ConfigCommand::Show {
-            origin,
-            daemon: false,
-        },
+        action: ConfigCommand::Show { origin, daemon },
     } = &cli.command
     {
-        return Ok((
-            CliOutcome::ConfigShow(config_show(&sourced, *origin)),
-            Trailer::Nothing,
-        ));
+        let shown = config_shown(&sourced, &locations.state_dir, *origin, *daemon).await?;
+        return Ok((shown, Trailer::Nothing));
     }
     if let Command::Service { action } = cli.command {
         return Ok((service(&locations, &env, action).await?, Trailer::Nothing));
     }
-    if matches!(cli.command, Command::Status)
-        && let Asked::Answered(answer) = client::status(&locations.state_dir).await?
-    {
-        return Ok((CliOutcome::Status(Box::new(answer)), Trailer::Nothing));
+    if matches!(cli.command, Command::Status) {
+        let shown = status_asked(&locations.state_dir).await?;
+        return Ok((shown, Trailer::Nothing));
     }
-    let daemon = match asks_daemon(&cli.command) {
-        Asks::Nothing => None,
-        Asks::Only | Asks::Holds => Some(reached(&locations.state_dir).await?),
-    };
-    if let (Asks::Only, Some(daemon)) = (asks_daemon(&cli.command), &daemon) {
+    if asks_daemon(&cli.command) {
         // Everything this command needs is the daemon's: no store is opened.
+        let daemon = reached(&locations.state_dir).await?;
         let ports = assemble_client(sourced.settings(), &locations)?;
         let lanes: Arc<dyn Lanes> = Arc::new(HttpLanes::new(daemon.clone()));
         let app = Arc::new(App::new(ports, sourced.clone()).through(lanes));
@@ -194,22 +183,19 @@ pub async fn execute(cli: Cli, env: Environment) -> Result<(CliOutcome, Trailer)
             files: &FsPrograms,
             locations: &locations,
             env: &env,
-            daemon: Some(daemon),
+            daemon: Some(&daemon),
             lock: None,
-            lost_holds: None,
         };
         return dispatch(&app, &called, cli.command).await;
     }
+    // Only `daemon` is left: the one command that opens the store. Its places
+    // are made private before it records anything.
     let Assembled {
         ports,
         driver,
         files,
         placed,
-    } = assemble(sourced.settings(), &locations, purpose(&cli.command)).await?;
-    // `clean` and `worktrees` take their holds from the daemon.
-    let lanes = daemon
-        .as_ref()
-        .map(|daemon| Arc::new(HttpLanes::new(daemon.clone())));
+    } = assemble(sourced.settings(), &locations).await?;
     let called = Called {
         sourced: &sourced,
         input: &input,
@@ -217,48 +203,38 @@ pub async fn execute(cli: Cli, env: Environment) -> Result<(CliOutcome, Trailer)
         files: &files,
         locations: &locations,
         env: &env,
-        daemon: daemon.as_ref(),
+        daemon: None,
         lock: None,
-        lost_holds: lanes.as_ref().map(|lanes| lanes.lost_holds()),
     };
-    let result = if matches!(cli.command, Command::Daemon) {
-        // The daemon keeps the line in its memory, read from the store once,
-        // and only once it holds the instance lock: a daemon that is still
-        // finishing may be writing the line until it lets the lock go.
-        let state_dir = &locations.state_dir;
-        let opened = locked_then(state_dir, || async {
-            into_daemon(ports)
-                .await
-                .map_err(|error| CliError::from(AssembleError::Store(error)))
-        })
-        .await;
-        match opened {
-            Ok(Some((lock, ports))) => {
-                // Shared, because the daemon's server answers from the same
-                // `App` while the daemon runs.
-                let app = Arc::new(App::new(ports, sourced.clone()));
-                let held = std::sync::Mutex::new(Some(lock));
-                let called = Called {
-                    lock: Some(&held),
-                    ..called
-                };
-                dispatch(&app, &called, cli.command).await
-            }
-            Ok(None) => Ok((
-                CliOutcome::Daemon(DaemonOutcome::AlreadyRunning {
-                    state_dir: state_dir.clone(),
-                }),
-                Trailer::Nothing,
-            )),
-            Err(error) => Err(error),
+    // The daemon keeps the line in its memory, read from the store once, and
+    // only once it holds the instance lock: a daemon that is still finishing
+    // may be writing the line until it lets the lock go.
+    let state_dir = &locations.state_dir;
+    let opened = locked_then(state_dir, || async {
+        into_daemon(ports)
+            .await
+            .map_err(|error| CliError::from(AssembleError::Store(error)))
+    })
+    .await;
+    let result = match opened {
+        Ok(Some((lock, ports))) => {
+            // Shared, because the daemon's server answers from the same `App`
+            // while the daemon runs.
+            let app = Arc::new(App::new(ports, sourced.clone()));
+            let held = std::sync::Mutex::new(Some(lock));
+            let called = Called {
+                lock: Some(&held),
+                ..called
+            };
+            dispatch(&app, &called, cli.command).await
         }
-    } else {
-        let app = App::new(ports, sourced.clone());
-        let app = match lanes {
-            Some(lanes) => app.through(lanes),
-            None => app,
-        };
-        dispatch(&Arc::new(app), &called, cli.command).await
+        Ok(None) => Ok((
+            CliOutcome::Daemon(DaemonOutcome::AlreadyRunning {
+                state_dir: state_dir.clone(),
+            }),
+            Trailer::Nothing,
+        )),
+        Err(error) => Err(error),
     };
     if let Err(error) = driver.shutdown().await {
         tracing::warn!("the store could not be closed cleanly: {error}");
@@ -266,36 +242,28 @@ pub async fn execute(cli: Cli, env: Environment) -> Result<(CliOutcome, Trailer)
     result
 }
 
-/// What a command asks of the daemon.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Asks {
-    /// Nothing: it reads or writes the store itself.
-    Nothing,
-    /// Everything: `run`, `acquire`, `release`, `heartbeat` and `wait`. They
-    /// open no store.
-    Only,
-    /// Its holds: `clean` and `worktrees`, which do the rest on the store.
-    Holds,
-}
-
-/// The one place that says which commands are clients of the daemon.
-fn asks_daemon(command: &Command) -> Asks {
+/// The one place that says which commands are clients of the daemon: every
+/// command that reads or writes what the daemon keeps. They open no store.
+/// `status` asks the daemon too, with `GET /status` alone
+/// ([`status_asked`]); `config show --daemon` asks it when there is one.
+/// `daemon` is the daemon, and `service` and `config` need nothing it keeps.
+fn asks_daemon(command: &Command) -> bool {
     match command {
         Command::Run(_)
         | Command::Acquire(_)
         | Command::Release(_)
         | Command::Heartbeat(_)
-        | Command::Wait(_) => Asks::Only,
-        Command::Clean(_) | Command::Worktrees(_) => Asks::Holds,
-        Command::Status
+        | Command::Wait(_)
+        | Command::Clean(_)
+        | Command::Worktrees(_)
         | Command::History(_)
         | Command::Log(_)
         | Command::Inbox(_)
-        | Command::Daemon
         | Command::Keep(_)
-        | Command::Unkeep(_)
-        | Command::Service { .. }
-        | Command::Config { .. } => Asks::Nothing,
+        | Command::Unkeep(_) => true,
+        Command::Status | Command::Daemon | Command::Service { .. } | Command::Config { .. } => {
+            false
+        }
     }
 }
 
@@ -308,13 +276,15 @@ async fn reached(state_dir: &Path) -> Result<Daemon, CliError> {
         })
 }
 
-/// What the places of the store are looked at for: the one decision of whether
-/// a command is a daemon (which records what its settings were built from, and so
-/// makes its places private first).
-fn purpose(command: &Command) -> Purpose {
-    match command {
-        Command::Daemon => Purpose::Daemon,
-        _ => Purpose::Other,
+/// What `status` shows, asked of the daemon of `state_dir` (`GET /status`),
+/// or the error that says how to start one: the store is never read in its
+/// place.
+async fn status_asked(state_dir: &Path) -> Result<CliOutcome, CliError> {
+    match client::status(state_dir).await? {
+        Asked::Answered(answer) => Ok(CliOutcome::Status(Box::new(answer))),
+        Asked::NoDaemon => Err(CliError::NoDaemon {
+            state_dir: state_dir.to_path_buf(),
+        }),
     }
 }
 
@@ -436,26 +406,71 @@ pub(super) async fn boot<F: ProgramFiles>(input: &RunInput, placed: Placed, file
     }
 }
 
-/// `config show --daemon`: the settings the running daemon was started with,
-/// or why they are not shown. A daemon that has stopped has no record to show
-/// (as in `status`).
-async fn show_daemon_config<S, C, I, P, R, G, W, H, L, K, T>(
+/// What `config show` shows: the settings of this call, or, with `--daemon`,
+/// what the daemon answers. With no daemon to ask there is no record of a
+/// running daemon to show (as in `status`), and no store is opened.
+async fn config_shown(
+    sourced: &SourcedSettings,
+    state_dir: &Path,
+    origin: bool,
+    daemon: bool,
+) -> Result<CliOutcome, CliError> {
+    if !daemon {
+        return Ok(CliOutcome::ConfigShow(config_show(sourced, origin)));
+    }
+    Ok(match client::reach(state_dir).await? {
+        None => CliOutcome::ConfigShowDaemon(DaemonConfig::NoRecord),
+        Some(daemon) => CliOutcome::Shown(client::config(&daemon, origin).await?),
+    })
+}
+
+/// `config show --daemon`, run by the daemon: the settings the running daemon
+/// was started with, or why they are not shown.
+async fn daemon_config<S, C, I, P, R, G, W, H, L, K, T>(
     app: &App<S, C, I, P, R, G, W, H, L, K, T>,
     protection: &Protection,
     origin: bool,
-) -> Result<CliOutcome, CliError>
+) -> Result<DaemonConfig, StatusError>
 where
     S: Store,
     C: Clock,
     P: ProcessTable,
 {
-    let shown = match recorded(app.running_daemon_run().await?, protection) {
+    let run = app.running_daemon_run().await?;
+    Ok(match recorded(run, protection) {
         Recorded::None => DaemonConfig::NoRecord,
         Recorded::Withheld { reason, .. } => DaemonConfig::Withheld(reason),
         Recorded::Unreadable { why, .. } => DaemonConfig::Unreadable(why),
         Recorded::Read { sourced, .. } => DaemonConfig::Lines(config_show(&sourced, origin)),
-    };
-    Ok(CliOutcome::ConfigShowDaemon(shown))
+    })
+}
+
+/// What `POST /config` of the daemon's server calls: [`daemon_config`], with
+/// the daemon's record.
+fn config_source<S, C, I, P, R, G, W, H, L, K, T>(
+    app: &SharedApp<S, C, I, P, R, G, W, H, L, K, T>,
+    protection: Protection,
+) -> ConfigSource
+where
+    S: Store + 'static,
+    C: Clock + 'static,
+    I: 'static,
+    P: ProcessTable + 'static,
+    R: 'static,
+    G: 'static,
+    W: 'static,
+    H: 'static,
+    L: 'static,
+    K: 'static,
+    T: 'static,
+    App<S, C, I, P, R, G, W, H, L, K, T>: Send + Sync,
+{
+    let app = Arc::clone(app);
+    Arc::new(move |origin| -> ConfigAnswer {
+        let app = Arc::clone(&app);
+        let protection = protection.clone();
+        Box::pin(async move { daemon_config(&app, &protection, origin).await })
+    })
 }
 
 /// What `GET /status` of the daemon's server calls: what `status` runs when no
@@ -505,6 +520,7 @@ async fn run_daemon<S, C, I, P, R, G, W, H, L, K, T>(
     state_dir: &Path,
     held: Option<InstanceLock>,
     status: StatusSource,
+    config: ConfigSource,
     boot: Boot,
 ) -> Result<DaemonOutcome, CliError>
 where
@@ -541,6 +557,7 @@ where
     let desk: Arc<dyn Desk> = Arc::clone(app) as Arc<dyn Desk>;
     let served = Served::new(
         status,
+        config,
         desk,
         Life {
             grace: server::RETURN_GRACE,
@@ -553,6 +570,7 @@ where
         // A sender dropped without a word stops the server as well.
         let _ = stopped.await;
     });
+    let removals = served.clone();
     let unclaimed = server::end_unclaimed(served);
     let daemon = async {
         let ended = app.daemon(boot).await;
@@ -567,6 +585,10 @@ where
     if let Err(error) = served {
         tracing::warn!(%error, "the daemon's server failed while it ran");
     }
+    // A removal whose client hung up keeps no connection open for the server
+    // to wait on: it is cancelled by the stop and closes by itself, and the
+    // store stays open until it has.
+    removals.removals_closed().await;
     if let Err(error) = daemon_addr::remove(state_dir).await {
         tracing::warn!(%error, "the address of the daemon's server could not be removed");
     }
@@ -642,153 +664,6 @@ async fn service(
     })
 }
 
-/// Runs `clean` over every workspace, and cancels it on the first signal
-/// (SIGINT, SIGTERM or SIGHUP): the cleaning then closes by itself, as the
-/// use case says (the directory being removed is finished or the tool is asked
-/// to end, the hold is released, and no workspace after it is started), and the
-/// command ends as a run that a signal ended does. A later signal is not acted
-/// on while the cleaning closes: it is kept by the signal adapter and nothing
-/// more.
-///
-/// It is cancelled the same way when the daemon's hold on the places it
-/// removes is lost (`lost`, the daemon stopped): the command then fails with
-/// [`CliError::HoldLost`], whatever the cleaning says.
-async fn clean_until_signalled<S, C, I, P, R, G, W, H, L, K, T>(
-    app: &App<S, C, I, P, R, G, W, H, L, K, T>,
-    dry_run: bool,
-    lost: Option<watch::Receiver<Vec<WorkspaceKey>>>,
-) -> Result<CliOutcome, CliError>
-where
-    S: Store,
-    C: Clock,
-    P: ProcessTable,
-    G: Signals,
-    W: WorkspaceInspector + WorkspaceFinder,
-    H: Probe + DiskLedgerProbe,
-    L: Cleaner + OutputClockReader + CleanTools + ContainerEngine,
-{
-    let (switch, cancel) = CleanCancel::new();
-    let clean = app.clean(CleanRequest {
-        scope: CleanScope::All,
-        dry_run,
-        cancel,
-        urgency: Urgency::Routine,
-    });
-    let (done, stopped) = close_when_stopped(clean, &switch, &app.ports().signals, lost).await;
-    let report = stopped.held(done?)?;
-    let signalled = stopped.signal;
-    Ok(match (report.end, signalled) {
-        (CleanEnd::Cancelled, Some(signal)) => CliOutcome::CleanCancelled { report, signal },
-        (CleanEnd::Cancelled | CleanEnd::Finished, _) => CliOutcome::Clean(report),
-    })
-}
-
-/// Runs `worktrees`, and cancels it on the first signal (SIGINT, SIGTERM or
-/// SIGHUP): the worktree being removed is finished (git's child leads a
-/// process group of its own, so a Ctrl-C at the terminal does not reach it),
-/// every hold is released and no worktree after it is started; the command
-/// then ends as a run that a signal ended does. A later signal is not acted on
-/// while it closes. A lost hold cancels it too, as for `clean`.
-async fn worktrees_until_signalled<S, C, I, P, R, G, W, H, L, K, T>(
-    app: &App<S, C, I, P, R, G, W, H, L, K, T>,
-    project: Option<ProjectName>,
-    dry_run: bool,
-    lost: Option<watch::Receiver<Vec<WorkspaceKey>>>,
-) -> Result<CliOutcome, CliError>
-where
-    S: Store,
-    C: Clock,
-    P: ProcessTable,
-    G: Signals,
-    W: WorkspaceInspector,
-    T: Worktrees,
-{
-    let (switch, cancel) = CleanCancel::new();
-    let run = app.remove_worktrees(WorktreeRequest {
-        project,
-        dry_run,
-        cancel,
-    });
-    let (done, stopped) = close_when_stopped(run, &switch, &app.ports().signals, lost).await;
-    let report = stopped.held(done?)?;
-    let signalled = stopped.signal;
-    Ok(match (report.end, signalled) {
-        (CleanEnd::Cancelled, Some(signal)) => CliOutcome::WorktreesCancelled { report, signal },
-        (CleanEnd::Cancelled | CleanEnd::Finished, _) => CliOutcome::Worktrees(report),
-    })
-}
-
-/// What stopped a removal before its own end.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub(super) struct Stopped {
-    /// The first signal received, if any.
-    pub(super) signal: Option<Signal>,
-    /// The places whose hold the daemon lost; empty when none was.
-    pub(super) lost: Vec<WorkspaceKey>,
-}
-
-impl Stopped {
-    /// What the removal ended with, when it kept its holds to the end.
-    ///
-    /// # Errors
-    ///
-    /// [`CliError::HoldLost`] naming the places, when a hold was lost.
-    pub(super) fn held<O>(&self, done: O) -> Result<O, CliError> {
-        if self.lost.is_empty() {
-            Ok(done)
-        } else {
-            Err(CliError::HoldLost {
-                left: self.lost.iter().map(ToString::to_string).collect(),
-            })
-        }
-    }
-}
-
-/// Waits for `work` to end. On the first signal, and when the daemon's hold on
-/// the places it removes is lost (`lost` is told their keys), it raises
-/// `switch`: the work then closes by itself (what is being removed is finished
-/// and nothing after it is started), and this goes on waiting for it.
-pub(super) async fn close_when_stopped<O>(
-    work: impl Future<Output = O>,
-    switch: &CancelSwitch,
-    signals: &impl Signals,
-    mut lost: Option<watch::Receiver<Vec<WorkspaceKey>>>,
-) -> (O, Stopped) {
-    tokio::pin!(work);
-    let mut stopped = Stopped::default();
-    loop {
-        tokio::select! {
-            biased;
-            done = &mut work => {
-                // Every hold lost by the end, not only the first that was told.
-                if let Some(lost) = &lost && !stopped.lost.is_empty() {
-                    stopped.lost = lost.borrow().clone();
-                }
-                return (done, stopped);
-            }
-            signal = signals.next(), if stopped.signal.is_none() => {
-                switch.raise();
-                stopped.signal = Some(signal);
-            }
-            told = first_lost(&mut lost), if stopped.lost.is_empty() => {
-                switch.raise();
-                stopped.lost = told;
-            }
-        }
-    }
-}
-
-/// The places of the first holds that are lost; never resolves when none is,
-/// or when nothing tells it.
-async fn first_lost(lost: &mut Option<watch::Receiver<Vec<WorkspaceKey>>>) -> Vec<WorkspaceKey> {
-    if let Some(lost) = lost
-        && let Ok(places) = lost.wait_for(|places| !places.is_empty()).await
-    {
-        return places.clone();
-    }
-    std::future::pending().await
-}
-
 /// What the entry read and made before the use case, which a command may need.
 struct Called<'a, F> {
     /// The settings of this call, with their layers.
@@ -808,9 +683,6 @@ struct Called<'a, F> {
     /// For `daemon`: the instance lock it took before it read the line, for
     /// [`run_daemon`] to hold while it runs.
     lock: Option<&'a std::sync::Mutex<Option<InstanceLock>>>,
-    /// For `clean` and `worktrees`: the places whose hold the daemon lost
-    /// ([`HttpLanes::lost_holds`]).
-    lost_holds: Option<watch::Receiver<Vec<WorkspaceKey>>>,
 }
 
 /// Takes the instance lock of `state_dir` and, only then, runs `open` (the
@@ -872,9 +744,9 @@ fn owner_choice(command: &Command) -> OwnerChoice {
     }
 }
 
-/// Runs the command, and reads how many notes its owner has not read, before
-/// the store is closed. The count is a value of its own, never a part of the
-/// outcome: see [`Trailer`].
+/// Runs the command, and asks the daemon how many notes its owner has not
+/// read. The count is a value of its own, never a part of the outcome: see
+/// [`Trailer`].
 async fn dispatch<S, C, I, P, R, G, W, H, L, K, T, F>(
     app: &SharedApp<S, C, I, P, R, G, W, H, L, K, T>,
     called: &Called<'_, F>,
@@ -897,9 +769,11 @@ where
 {
     let choice = owner_choice(&command);
     let outcome = run_command(app, called, command).await?;
+    // Only a client of the daemon names an owner (`owner_choice`): `status` and
+    // `daemon`, which open the store, name none.
     let trailer = match called.daemon {
         Some(daemon) => Trailer::asked(daemon, choice).await,
-        None => Trailer::of(&**app, choice).await,
+        None => Trailer::Nothing,
     };
     Ok((outcome, trailer))
 }
@@ -941,23 +815,18 @@ where
         Command::Heartbeat(args) => {
             CliOutcome::Shown(client::heartbeat(called.daemon()?, args.lease).await?)
         }
-        Command::Status => {
-            let recorded = recorded(app.daemon_run().await?, &called.env.protection());
-            CliOutcome::status(&app.status(recorded, called.files).await?)
-        }
+        Command::Status => status_asked(&called.locations.state_dir).await?,
         Command::History(args) => {
-            CliOutcome::History(app.history(args.into_request(made_absolute)).await?)
+            let request = args.into_request(made_absolute)?;
+            CliOutcome::Shown(client::history(called.daemon()?, &request).await?)
         }
-        Command::Log(args) => match args.watch_seq {
-            Some(seq) => match app.log_watch_event(seq).await? {
-                Some(line) => CliOutcome::Log(LogReport {
-                    lines: vec![LogLine::Watch(line)],
-                }),
-                None => CliOutcome::NoSuchWatchEvent(seq),
-            },
-            None => CliOutcome::Log(app.log(args.into_request()).await?),
-        },
-        Command::Inbox(args) => CliOutcome::Inbox(app.inbox(args.into_request()).await?),
+        Command::Log(args) => CliOutcome::Shown(match args.watch_seq {
+            Some(seq) => client::log_event(called.daemon()?, seq).await?,
+            None => client::log(called.daemon()?, &args.into_request()).await?,
+        }),
+        Command::Inbox(args) => {
+            CliOutcome::Shown(client::inbox(called.daemon()?, &args.into_request()).await?)
+        }
         Command::Wait(args) => {
             let mut request = args.into_request()?;
             // The limit is this command's, as `run` and `acquire` make theirs:
@@ -972,41 +841,37 @@ where
             let boot = boot(called.input, called.placed, called.files).await;
             // The lock the entry took before it read the line (`locked_then`).
             let status = status_source(app, called.files, called.env.protection());
+            let config = config_source(app, called.env.protection());
             let state_dir = &called.locations.state_dir;
             let lock = called
                 .lock
                 .and_then(|held| held.lock().ok().and_then(|mut slot| slot.take()));
-            CliOutcome::Daemon(run_daemon(app, state_dir, lock, status, boot).await?)
+            CliOutcome::Daemon(run_daemon(app, state_dir, lock, status, config, boot).await?)
         }
         Command::Clean(args) => {
-            clean_until_signalled(&**app, args.dry_run, called.lost_holds.clone()).await?
+            let signals = &app.ports().signals;
+            CliOutcome::Shown(client::clean(called.daemon()?, args.dry_run, signals).await?)
         }
         Command::Worktrees(args) => {
-            worktrees_until_signalled(
-                &**app,
-                args.project,
-                args.dry_run,
-                called.lost_holds.clone(),
-            )
-            .await?
+            let signals = &app.ports().signals;
+            let daemon = called.daemon()?;
+            let project = args.project.as_ref();
+            CliOutcome::Shown(client::worktrees(daemon, project, args.dry_run, signals).await?)
         }
         Command::Keep(args) => {
             let request = args.into_request(made_absolute)?;
-            CliOutcome::Keep(app.keep(request).await?)
+            CliOutcome::Shown(client::keep(called.daemon()?, &request).await?)
         }
         Command::Unkeep(args) => {
             let request = args.into_request(made_absolute)?;
-            CliOutcome::Unkeep(app.unkeep(request).await?)
+            CliOutcome::Shown(client::unkeep(called.daemon()?, &request).await?)
         }
         Command::Service { action } => service(called.locations, called.env, action).await?,
         Command::Config {
             action: ConfigCommand::Show { origin, daemon },
         } => {
-            if daemon {
-                show_daemon_config(&**app, &called.env.protection(), origin).await?
-            } else {
-                CliOutcome::ConfigShow(config_show(called.sourced, origin))
-            }
+            let state_dir = &called.locations.state_dir;
+            config_shown(called.sourced, state_dir, origin, daemon).await?
         }
     })
 }

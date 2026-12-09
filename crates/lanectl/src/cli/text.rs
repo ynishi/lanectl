@@ -98,7 +98,7 @@ use lanectl::domain::time::{Span, Timestamp};
 
 use super::dto::StatusDto;
 use super::dto::clean::CleaningDto;
-use super::dto::daemon::{CallerDto, DaemonStateDto, MatchDto, SettingsDto, WhyDto, WithheldDto};
+use super::dto::daemon::{DaemonStateDto, MatchDto, SettingsDto, WhyDto, WithheldDto};
 use super::dto::guard::{
     GuardDto, GuardModeDto, LoadDto, PlaceDto, PlaceKindDto, SightingDto, SightingEndDto,
     StopKindDto, StoppingDto,
@@ -1408,15 +1408,10 @@ fn guard_text(text: &mut String, guard: &GuardDto) {
     }
 }
 
-/// How many of the settings that differ are listed in the text of `status`; the
-/// rest are counted.
-const DRIFT_LISTED: usize = 10;
-
 /// What the daemon started with, under its line: which program it runs (and
 /// whether that file has been replaced since) and which settings its guard and
 /// health lines are built with. Nothing for a daemon that is not running. Which
-/// settings are used and whether they differ was decided in the use case; this
-/// only words it.
+/// settings are used was decided in the use case; this only words it.
 fn record_text(text: &mut String, daemon: &DaemonStateDto) {
     let DaemonStateDto::Running {
         program, settings, ..
@@ -1431,14 +1426,9 @@ fn record_text(text: &mut String, daemon: &DaemonStateDto) {
             MatchDto::Gone => "gone since the daemon started; it still runs the old one",
             MatchDto::Unknown => "whether it changed since the daemon started is not known",
         };
-        let another = match program.caller {
-            CallerDto::SameFile => "",
-            CallerDto::Another => " (this lanectl is another file)",
-            CallerDto::Unknown => " (whether this lanectl is the same file is not known)",
-        };
         let _ = writeln!(
             text,
-            "  program: {}, {}, {state}{another}",
+            "  program: {}, {}, {state}",
             program.version, program.path
         );
     }
@@ -1471,41 +1461,7 @@ fn record_text(text: &mut String, daemon: &DaemonStateDto) {
                 error.join(": ")
             );
         }
-        SettingsDto::Daemon {
-            defaults_may_differ,
-            differs: changes,
-            ..
-        } => {
-            let rebuilt = if *defaults_may_differ {
-                "; rebuilt with the defaults of this lanectl, which can differ from the daemon's"
-            } else {
-                ""
-            };
-            if changes.is_empty() {
-                let _ = writeln!(
-                    text,
-                    "  settings: the daemon's, the same as this call reads{rebuilt}"
-                );
-                return;
-            }
-            let _ = writeln!(
-                text,
-                "  settings: the daemon's; {} differ from what this call reads (start the daemon again to apply){rebuilt}",
-                changes.len()
-            );
-            for change in changes.iter().take(DRIFT_LISTED) {
-                let _ = writeln!(
-                    text,
-                    "    {} = {}  (this call: {})",
-                    change.key,
-                    change.daemon_text.as_deref().unwrap_or(NOT_SET),
-                    change.here_text.as_deref().unwrap_or(NOT_SET),
-                );
-            }
-            if changes.len() > DRIFT_LISTED {
-                let _ = writeln!(text, "    and {} more", changes.len() - DRIFT_LISTED);
-            }
-        }
+        SettingsDto::Daemon => text.push_str("  settings: the daemon's\n"),
     }
 }
 
@@ -1518,9 +1474,6 @@ fn withheld_text(reason: WithheldDto) -> &'static str {
         }
     }
 }
-
-/// What a setting that one side does not have is shown as.
-const NOT_SET: &str = "(not set)";
 
 /// The one line about the daemon that ends the text of `status`.
 fn daemon_text(daemon: &DaemonStateDto) -> String {
@@ -1701,9 +1654,8 @@ pub(in crate::cli) fn hold_limit_text(limit: HoldLimit) -> String {
     }
 }
 
-/// A setting's value as `config show` writes it; `status` carries it beside
-/// the value of a setting that differs.
-pub(in crate::cli) fn value_text(value: &ConfigValue) -> String {
+/// A setting's value as `config show` writes it.
+fn value_text(value: &ConfigValue) -> String {
     match value {
         ConfigValue::Class(class) => class.to_string(),
         ConfigValue::Priority(priority) => priority.get().to_string(),

@@ -47,6 +47,12 @@ fn status_text(sandbox: &Sandbox) -> String {
     ran.stdout
 }
 
+/// What `status` prints, for a wait: until the daemon listens, `status` finds
+/// no daemon and prints nothing.
+fn status_once_answered(sandbox: &Sandbox) -> String {
+    sandbox.lanectl(&["status"]).stdout
+}
+
 fn health_json(sandbox: &Sandbox) -> Value {
     let ran = sandbox.lanectl(&["status", "--json"]);
     assert_eq!(ran.code, 0, "{ran:?}");
@@ -113,7 +119,7 @@ fn a_daemon_finds_the_process_a_pattern_names_and_alerts_and_recovers_when_it_en
     let daemon = sandbox.start(&["daemon"]);
     wait_until("the command of the group's alert to run", || made(&marker));
     wait_until("status to show the group alerting", || {
-        status_text(&sandbox).contains("(alerting)")
+        status_once_answered(&sandbox).contains("(alerting)")
     });
 
     let text = status_text(&sandbox);
@@ -155,7 +161,7 @@ fn a_group_that_matches_nothing_is_ok() {
 
     let daemon = sandbox.start(&["daemon"]);
     wait_until("status to show the group read and ok", || {
-        status_text(&sandbox).contains("  processes:nothing: ok\n")
+        status_once_answered(&sandbox).contains("  processes:nothing: ok\n")
     });
 
     let health = health_json(&sandbox);

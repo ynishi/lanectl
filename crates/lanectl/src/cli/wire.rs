@@ -19,10 +19,16 @@
 //! - Times are microseconds since the epoch and lengths are microseconds, as
 //!   the JSON of the commands has them.
 
-use lanectl::app::ports::{Held, HoldAsk, HoldRequest, HoldTaken, LineAnswer, LineAsk, LineWait};
-use lanectl::app::{Untracked, WaitEnd, WaiterGone};
-use lanectl::domain::cleanup::{CleanMode, HoldScope, WorkspaceGroup};
+use std::path::PathBuf;
+
+use lanectl::app::ports::{LineAnswer, LineAsk, LineWait};
+use lanectl::app::{
+    HistoryRequest, InboxMode, InboxRequest, KeepRequest, LogRequest, UnkeepRequest, Untracked,
+    WaitEnd, WaiterGone,
+};
+use lanectl::domain::cleanup::KeepEnd;
 use lanectl::domain::guard::{Nesting, NestingUnknown};
+use lanectl::domain::history::{LogFilter, LogKind, RecordLimit};
 use lanectl::domain::ids::{
     InvalidName, JobId, LeaseId, OwnerName, OwnerQuery, ResourceClass, WorkspaceKey,
 };
@@ -32,12 +38,10 @@ use lanectl::domain::job::{
 };
 use lanectl::domain::lease::{LeaseEnd, LeaseExpiry, LeaseTerms};
 use lanectl::domain::owner::{Evidence, Owner, ProcessIdentity};
-use lanectl::domain::queue::{
-    AllHold, Cleaning, HoldDecision, HoldLimit, InUse, LinePosition, Overrun, Voice, WaitLimit,
-    WaitReason,
-};
+use lanectl::domain::queue::{HoldLimit, LinePosition, Overrun, Voice, WaitLimit, WaitReason};
 use lanectl::domain::time::{Span, Timestamp};
 use lanectl::domain::watched::Watched;
+use lanectl::domain::worktree::ProjectName;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -67,19 +71,6 @@ fn job_of(text: &str) -> Result<JobId, Invalid> {
 
 pub(super) fn lease_text(lease: LeaseId) -> String {
     lease.as_uuid().to_string()
-}
-
-fn keys_of(texts: Vec<String>) -> Result<Vec<WorkspaceKey>, Invalid> {
-    texts
-        .into_iter()
-        .map(|text| Ok(WorkspaceKey::new(text)?))
-        .collect()
-}
-
-fn texts_of<'a>(keys: impl IntoIterator<Item = &'a WorkspaceKey>) -> Vec<String> {
-    keys.into_iter()
-        .map(|key| key.as_str().to_owned())
-        .collect()
 }
 
 /// A process: its id and when it started.
@@ -1031,238 +1022,289 @@ pub(super) struct UnreadDto {
     pub(super) count: u64,
 }
 
-/// What a hold is asked for.
+fn limit_of(count: usize) -> Result<RecordLimit, Invalid> {
+    RecordLimit::new(count).map_err(|error| Invalid(error.to_string()))
+}
+
+/// `POST /history`: the jobs `history` shows.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub(super) enum HoldAskWire {
-    /// One group: its target and the workspaces overlapping it.
-    Group {
-        target: String,
-        overlapping: Vec<String>,
-    },
-    /// The known workspaces with the ones found: all, or the idle ones.
-    Known {
-        found: Vec<String>,
-        scope: HoldScopeWire,
-    },
+pub(super) struct HistoryRequestWire {
+    /// How far back to look, from now.
+    back_micros: u64,
+    /// How many jobs that ended, the newest first.
+    limit: usize,
+    owner: Option<String>,
+    /// An absolute path: the command made it so against its working directory.
+    workspace: Option<PathBuf>,
 }
 
-/// Which known workspaces a hold takes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum HoldScopeWire {
-    All,
-    Idle,
-}
-
-/// `POST /hold`: take a hold for a cleaning, or in a dry run ask whether it
-/// would be taken. The hold is kept while the stream is open.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub(super) struct HoldRequestWire {
-    pub(super) call: String,
-    /// The mode of the cleaning: `off`, `dry_run` or `on`.
-    mode: String,
-    ask: HoldAskWire,
-    name: String,
-    process: ProcessWire,
-}
-
-impl HoldRequestWire {
-    /// The request of `request`, under the call `call`.
-    pub(super) fn of(call: String, request: &HoldRequest) -> Self {
-        let ask = match &request.ask {
-            HoldAsk::Group(group) => HoldAskWire::Group {
-                target: group.target().as_str().to_owned(),
-                overlapping: texts_of(group.overlapping()),
-            },
-            HoldAsk::Known { found, scope } => HoldAskWire::Known {
-                found: texts_of(found),
-                scope: match scope {
-                    HoldScope::All => HoldScopeWire::All,
-                    HoldScope::Idle => HoldScopeWire::Idle,
-                },
-            },
-        };
+impl From<&HistoryRequest> for HistoryRequestWire {
+    fn from(request: &HistoryRequest) -> Self {
         Self {
-            call,
-            mode: request.mode.name().to_owned(),
-            ask,
-            name: request.name.as_str().to_owned(),
-            process: request.process.into(),
+            back_micros: request.back.as_micros(),
+            limit: request.limit.get(),
+            owner: request
+                .owner
+                .as_ref()
+                .map(|owner| owner.as_str().to_owned()),
+            workspace: request.workspace.clone(),
         }
     }
+}
 
-    /// The request this carries.
-    pub(super) fn into_request(self) -> Result<HoldRequest, Invalid> {
-        let mode = CleanMode::from_name(&self.mode)
-            .ok_or_else(|| Invalid(format!("{:?} is not a mode of a cleaning", self.mode)))?;
-        let ask = match self.ask {
-            HoldAskWire::Group {
-                target,
-                overlapping,
-            } => HoldAsk::Group(WorkspaceGroup::new(
-                WorkspaceKey::new(target)?,
-                keys_of(overlapping)?,
-            )),
-            HoldAskWire::Known { found, scope } => HoldAsk::Known {
-                found: keys_of(found)?,
-                scope: match scope {
-                    HoldScopeWire::All => HoldScope::All,
-                    HoldScopeWire::Idle => HoldScope::Idle,
-                },
-            },
-        };
-        Ok(HoldRequest {
-            mode,
-            ask,
-            name: OwnerName::new(self.name)?,
-            process: self.process.into(),
+impl TryFrom<HistoryRequestWire> for HistoryRequest {
+    type Error = Invalid;
+
+    fn try_from(wire: HistoryRequestWire) -> Result<Self, Invalid> {
+        Ok(Self {
+            back: Span::from_micros(wire.back_micros),
+            limit: limit_of(wire.limit)?,
+            owner: wire.owner.map(OwnerQuery::new).transpose()?,
+            workspace: wire.workspace,
         })
     }
 }
 
-/// A hold for a cleaning.
+/// `POST /log`: the events `log` shows.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub(super) struct CleaningWire {
-    target: String,
-    overlapping: Vec<String>,
-    holder: OwnerWire,
-    began_at_micros: i64,
-    until_micros: i64,
+pub(super) struct LogRequestWire {
+    /// How far back to look, from now.
+    back_micros: u64,
+    /// How many events, the newest first.
+    limit: usize,
+    /// Only the events of this job.
+    job: Option<String>,
+    /// Only these kinds, by the names the record keeps; every kind when empty.
+    kinds: Vec<String>,
 }
 
-impl From<&Cleaning> for CleaningWire {
-    fn from(cleaning: &Cleaning) -> Self {
+impl From<&LogRequest> for LogRequestWire {
+    fn from(request: &LogRequest) -> Self {
         Self {
-            target: cleaning.target().as_str().to_owned(),
-            overlapping: texts_of(cleaning.group().overlapping()),
-            holder: cleaning.holder().into(),
-            began_at_micros: cleaning.began_at().as_micros(),
-            until_micros: cleaning.until().as_micros(),
+            back_micros: request.back.as_micros(),
+            limit: request.limit.get(),
+            job: request.filter.job.map(|job| job.as_uuid().to_string()),
+            kinds: request
+                .filter
+                .kinds
+                .iter()
+                .map(|kind| kind.name().to_owned())
+                .collect(),
         }
     }
 }
 
-impl TryFrom<CleaningWire> for Cleaning {
+impl TryFrom<LogRequestWire> for LogRequest {
     type Error = Invalid;
 
-    fn try_from(wire: CleaningWire) -> Result<Self, Invalid> {
-        let group =
-            WorkspaceGroup::new(WorkspaceKey::new(wire.target)?, keys_of(wire.overlapping)?);
-        Self::told(
-            group,
-            wire.holder.try_into()?,
-            Timestamp::from_micros(wire.began_at_micros),
-            Timestamp::from_micros(wire.until_micros),
-        )
-        .map_err(|error| Invalid(error.to_string()))
+    fn try_from(wire: LogRequestWire) -> Result<Self, Invalid> {
+        let kinds = wire
+            .kinds
+            .iter()
+            .map(|name| LogKind::parse(name).map_err(|error| Invalid(error.to_string())))
+            .collect::<Result<_, _>>()?;
+        Ok(Self {
+            back: Span::from_micros(wire.back_micros),
+            limit: limit_of(wire.limit)?,
+            filter: LogFilter {
+                job: wire.job.as_deref().map(job_of).transpose()?,
+                kinds,
+            },
+        })
     }
 }
 
-/// What is using a workspace that was to be held.
+/// `POST /log/event`: the one event of the daemon at a place of the record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub(super) struct LogEventRequest {
+    pub(super) seq: i64,
+}
+
+/// What `inbox` does with the notes it lists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum InUseWire {
-    Leased,
-    Waiting,
-    AlreadyHeld,
+pub(super) enum InboxModeWire {
+    Take,
+    Peek,
+    All,
 }
 
-impl From<InUse> for InUseWire {
-    fn from(why: InUse) -> Self {
-        match why {
-            InUse::Leased => Self::Leased,
-            InUse::Waiting => Self::Waiting,
-            InUse::AlreadyHeld => Self::AlreadyHeld,
-        }
-    }
-}
-
-impl From<InUseWire> for InUse {
-    fn from(wire: InUseWire) -> Self {
-        match wire {
-            InUseWire::Leased => Self::Leased,
-            InUseWire::Waiting => Self::Waiting,
-            InUseWire::AlreadyHeld => Self::AlreadyHeld,
-        }
-    }
-}
-
-/// What the domain answered a hold with.
+/// `POST /inbox`: the notes of an owner.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub(super) enum HeldWire {
-    /// One group is held.
-    Held { hold: CleaningWire },
-    /// One group is not: it is in use.
-    InUse { why: InUseWire },
-    /// The known workspaces are held, as these holds.
-    AllHeld { holds: Vec<CleaningWire> },
-    /// The known workspaces are not: one is in use.
-    Refused { why: InUseWire },
+pub(super) struct InboxRequestWire {
+    owner: String,
+    mode: InboxModeWire,
 }
 
-/// One event of `POST /hold`: what was taken, or the failure. After `taken`,
-/// a hold that was taken is kept while the stream is open.
+impl From<&InboxRequest> for InboxRequestWire {
+    fn from(request: &InboxRequest) -> Self {
+        Self {
+            owner: request.owner.as_str().to_owned(),
+            mode: match request.mode {
+                InboxMode::Take => InboxModeWire::Take,
+                InboxMode::Peek => InboxModeWire::Peek,
+                InboxMode::All => InboxModeWire::All,
+            },
+        }
+    }
+}
+
+impl TryFrom<InboxRequestWire> for InboxRequest {
+    type Error = Invalid;
+
+    fn try_from(wire: InboxRequestWire) -> Result<Self, Invalid> {
+        Ok(Self {
+            owner: OwnerQuery::new(wire.owner)?,
+            mode: match wire.mode {
+                InboxModeWire::Take => InboxMode::Take,
+                InboxModeWire::Peek => InboxMode::Peek,
+                InboxModeWire::All => InboxMode::All,
+            },
+        })
+    }
+}
+
+/// How a declared keep ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(super) enum KeepEndWire {
+    Never,
+    At { at_micros: i64 },
+    Idle { idle_micros: u64 },
+}
+
+impl From<KeepEnd> for KeepEndWire {
+    fn from(end: KeepEnd) -> Self {
+        match end {
+            KeepEnd::Never => Self::Never,
+            KeepEnd::At(at) => Self::At {
+                at_micros: at.as_micros(),
+            },
+            KeepEnd::Idle(idle) => Self::Idle {
+                idle_micros: idle.as_micros(),
+            },
+        }
+    }
+}
+
+impl From<KeepEndWire> for KeepEnd {
+    fn from(wire: KeepEndWire) -> Self {
+        match wire {
+            KeepEndWire::Never => Self::Never,
+            KeepEndWire::At { at_micros } => Self::At(Timestamp::from_micros(at_micros)),
+            KeepEndWire::Idle { idle_micros } => Self::Idle(Span::from_micros(idle_micros)),
+        }
+    }
+}
+
+/// `POST /keep`: a keep declared.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub(super) struct KeepRequestWire {
+    /// An absolute path: the command made it so against its working directory.
+    path: PathBuf,
+    owner: String,
+    end: KeepEndWire,
+}
+
+impl From<&KeepRequest> for KeepRequestWire {
+    fn from(request: &KeepRequest) -> Self {
+        Self {
+            path: request.path.clone(),
+            owner: request.owner.as_str().to_owned(),
+            end: request.end.into(),
+        }
+    }
+}
+
+impl TryFrom<KeepRequestWire> for KeepRequest {
+    type Error = Invalid;
+
+    fn try_from(wire: KeepRequestWire) -> Result<Self, Invalid> {
+        Ok(Self {
+            path: wire.path,
+            owner: OwnerName::new(wire.owner)?,
+            end: wire.end.into(),
+        })
+    }
+}
+
+/// `POST /unkeep`: a keep taken back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub(super) struct UnkeepRequestWire {
+    /// An absolute path: the command made it so against its working directory.
+    path: PathBuf,
+    owner: String,
+}
+
+impl From<&UnkeepRequest> for UnkeepRequestWire {
+    fn from(request: &UnkeepRequest) -> Self {
+        Self {
+            path: request.path.clone(),
+            owner: request.owner.as_str().to_owned(),
+        }
+    }
+}
+
+impl TryFrom<UnkeepRequestWire> for UnkeepRequest {
+    type Error = Invalid;
+
+    fn try_from(wire: UnkeepRequestWire) -> Result<Self, Invalid> {
+        Ok(Self {
+            path: wire.path,
+            owner: OwnerQuery::new(wire.owner)?,
+        })
+    }
+}
+
+/// `POST /clean`: a cleaning of every workspace, run by the daemon.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub(super) struct CleanRequestWire {
+    pub(super) call: String,
+    pub(super) dry_run: bool,
+}
+
+/// `POST /worktrees`: a removal of the worktrees no longer used, run by the
+/// daemon.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub(super) struct WorktreesRequestWire {
+    pub(super) call: String,
+    /// Only this project; every project when left out.
+    pub(super) project: Option<String>,
+    pub(super) dry_run: bool,
+}
+
+impl WorktreesRequestWire {
+    /// The request of `call` for `project`.
+    pub(super) fn of(call: String, project: Option<&ProjectName>, dry_run: bool) -> Self {
+        Self {
+            call,
+            project: project.map(|name| name.as_str().to_owned()),
+            dry_run,
+        }
+    }
+
+    /// The project asked for.
+    pub(super) fn project(&self) -> Result<Option<ProjectName>, Invalid> {
+        self.project
+            .as_ref()
+            .map(|name| ProjectName::new(name.as_str()).map_err(|error| Invalid(error.to_string())))
+            .transpose()
+    }
+}
+
+/// One event of `POST /clean` and `POST /worktrees`: the end.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "event", rename_all = "snake_case")]
-pub(super) enum HoldEvent {
-    Taken {
-        held: HeldWire,
-        taken_micros: i64,
-        until_micros: i64,
-    },
-    Failed {
-        error: Vec<String>,
-    },
+pub(super) enum RemovalEvent {
+    /// The removal ended; what the command shows.
+    Ended { shown: RenderedDto },
+    /// The removal failed, or the daemon stopped before it was done.
+    Failed { error: Vec<String> },
 }
 
-impl From<&HoldTaken> for HoldEvent {
-    fn from(taken: &HoldTaken) -> Self {
-        let held = match &taken.held {
-            Held::Group(HoldDecision::Held(cleaning)) => HeldWire::Held {
-                hold: cleaning.into(),
-            },
-            Held::Group(HoldDecision::InUse(why)) => HeldWire::InUse { why: (*why).into() },
-            Held::Known(AllHold::AllHeld(holds)) => HeldWire::AllHeld {
-                holds: holds.iter().map(Into::into).collect(),
-            },
-            Held::Known(AllHold::Refused(why)) => HeldWire::Refused { why: (*why).into() },
-        };
-        Self::Taken {
-            held,
-            taken_micros: taken.taken.as_micros(),
-            until_micros: taken.until.as_micros(),
-        }
-    }
-}
-
-/// The answer a `taken` event carries.
-pub(super) fn hold_taken(
-    held: HeldWire,
-    taken_micros: i64,
-    until_micros: i64,
-) -> Result<HoldTaken, Invalid> {
-    let held = match held {
-        HeldWire::Held { hold } => Held::Group(HoldDecision::Held(hold.try_into()?)),
-        HeldWire::InUse { why } => Held::Group(HoldDecision::InUse(why.into())),
-        HeldWire::AllHeld { holds } => Held::Known(AllHold::AllHeld(
-            holds
-                .into_iter()
-                .map(Cleaning::try_from)
-                .collect::<Result<_, _>>()?,
-        )),
-        HeldWire::Refused { why } => Held::Known(AllHold::Refused(why.into())),
-    };
-    Ok(HoldTaken {
-        held,
-        taken: Timestamp::from_micros(taken_micros),
-        until: Timestamp::from_micros(until_micros),
-    })
-}
-
-/// `POST /let_go`: give back the holds of a call.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub(super) struct LetGoRequest {
-    pub(super) call: String,
+/// `POST /config`: the settings the daemon was started with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub(super) struct ConfigRequest {
+    /// Name the layer each value came from.
+    pub(super) origin: bool,
 }

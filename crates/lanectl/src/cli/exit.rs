@@ -78,10 +78,10 @@
 
 use std::path::PathBuf;
 
+#[cfg(test)]
+use lanectl::app::StatusReport;
 use lanectl::app::ports::ServiceState;
-use lanectl::app::{
-    AcquireReport, DaemonEnd, RunReport, StatusReport, Unreadable, WaitEnd, signal_number,
-};
+use lanectl::app::{AcquireReport, DaemonEnd, RunReport, Unreadable, WaitEnd, signal_number};
 use lanectl::app::{
     CleanReport, ConfigLine, HistoryReport, InboxReport, InstallReport, LogReport, UninstallReport,
     UnkeepReport, WatchReport, WorktreeReport,
@@ -207,8 +207,10 @@ pub enum CliOutcome {
     Shown(RenderedDto),
 }
 
+#[cfg(test)]
 impl CliOutcome {
-    /// The outcome of `status` for `report`.
+    /// The outcome of `status` for `report`, as the daemon's answer makes it
+    /// (`StatusDto::from`); the command itself only shows that answer.
     pub fn status(report: &StatusReport) -> Self {
         Self::Status(Box::new(StatusDto::from(report)))
     }

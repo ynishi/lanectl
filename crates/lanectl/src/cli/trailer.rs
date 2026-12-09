@@ -3,8 +3,7 @@
 //!
 //! ```text
 //!   argv (the Option of --owner) ──OwnerChoice::of──> Named(owner) | Default
-//!   dispatch: the command ran ──Trailer::of(app, choice)──> read: unread(owner) ──> Trailer
-//!             (a client of the daemon: Trailer::asked(daemon, choice) ──> POST /unread)
+//!   dispatch: the command ran ──Trailer::asked(daemon, choice)──> POST /unread ──> Trailer
 //!       Default ──────────────────────────────────────────> Nothing   (nothing is asked)
 //!       Named, none unread ──────────────────────────────> Nothing
 //!       Named, count unread ─────────────────────────────> Unread { owner, count }
@@ -22,7 +21,7 @@
 //!   of the command's `--owner`. The form of a name is not looked at, so an
 //!   owner that named itself `run-4242` is told as any other, and a run that
 //!   named nobody is not.
-//! - A [`Trailer`] is a value of its own, made before the store is closed and
+//! - A [`Trailer`] is a value of its own, made after the command ran and
 //!   written after the result is. It is never given to [`exit_code`] or to a
 //!   DTO, so it cannot change an exit code or the JSON: the type that those take
 //!   does not have it.
@@ -33,8 +32,6 @@
 //!
 //! [`exit_code`]: super::exit::exit_code
 
-use lanectl::app::App;
-use lanectl::app::ports::{Clock, Store};
 use lanectl::domain::ids::OwnerQuery;
 
 use super::client::{self, Daemon};
@@ -73,24 +70,7 @@ pub enum Trailer {
 }
 
 impl Trailer {
-    /// The trailer of a command whose owner choice was `choice`, with the count
-    /// read from the store. Call it before the store is closed.
-    pub async fn of<S, C, I, P, R, G, W, H, L, K, T>(
-        app: &App<S, C, I, P, R, G, W, H, L, K, T>,
-        choice: OwnerChoice,
-    ) -> Self
-    where
-        S: Store,
-        C: Clock,
-    {
-        let OwnerChoice::Named(owner) = choice else {
-            return Self::Nothing;
-        };
-        let counted = app.unread(&owner).await;
-        Self::from_count(owner, counted)
-    }
-
-    /// The trailer of a command that is a client of the daemon: the count is
+    /// The trailer of a command whose owner choice was `choice`: the count is
     /// asked of `daemon`, which holds the store.
     pub(super) async fn asked(daemon: &Daemon, choice: OwnerChoice) -> Self {
         let OwnerChoice::Named(owner) = choice else {

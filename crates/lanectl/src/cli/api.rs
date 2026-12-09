@@ -21,10 +21,19 @@
 //!   POST /release    ReleaseRequest    -> RenderedDto (what `release` shows)
 //!   POST /heartbeat  HeartbeatRequest  -> RenderedDto (what `heartbeat` shows)
 //!   POST /wait       WaitRequest       -> events WaitEvent: notes, then what `wait` shows
-//!   POST /hold       HoldRequestWire   -> events HoldEvent: taken (the stream stays open while it holds)
-//!   POST /let_go     LetGoRequest      -> DoneDto
 //!   POST /unread     UnreadRequest     -> UnreadDto
-//!   a body that is not of the request's type: axum's own 4xx; a value the domain refuses: 422 ErrorDto "invalid"
+//!   POST /history    HistoryRequestWire   -> RenderedDto (what `history` shows)
+//!   POST /log        LogRequestWire       -> RenderedDto (what `log` shows)
+//!   POST /log/event  LogEventRequest      -> RenderedDto (what `log --watch-seq` shows)
+//!   POST /inbox      InboxRequestWire     -> RenderedDto (what `inbox` shows)
+//!   POST /keep       KeepRequestWire      -> RenderedDto (what `keep` shows)
+//!   POST /unkeep     UnkeepRequestWire    -> RenderedDto (what `unkeep` shows)
+//!   POST /clean      CleanRequestWire     -> events RemovalEvent: what `clean` shows (the daemon cleans
+//!                                            while the stream is open; POST /stop cancels it)
+//!   POST /worktrees  WorktreesRequestWire -> events RemovalEvent: what `worktrees` shows (likewise)
+//!   POST /config     ConfigRequest        -> RenderedDto (what `config show --daemon` shows)
+//!   a body that is not of the request's type: axum's own 4xx; a value the domain refuses, or a
+//!   request the use case refuses (a keep already over): 422 ErrorDto "invalid"
 //! ```
 //!
 //! # Invariants
@@ -72,17 +81,33 @@ pub(super) enum Endpoint {
     Heartbeat,
     /// `POST /wait`: `lanectl wait`.
     Wait,
-    /// `POST /hold`: a hold for a cleaning, kept while the stream is open.
-    Hold,
-    /// `POST /let_go`: the holds of a call given back.
-    LetGo,
     /// `POST /unread`: how many notes an owner has not read.
     Unread,
+    /// `POST /history`: `lanectl history`.
+    History,
+    /// `POST /log`: `lanectl log`.
+    Log,
+    /// `POST /log/event`: `lanectl log --watch-seq`.
+    LogEvent,
+    /// `POST /inbox`: `lanectl inbox`.
+    Inbox,
+    /// `POST /keep`: `lanectl keep`.
+    Keep,
+    /// `POST /unkeep`: `lanectl unkeep`.
+    Unkeep,
+    /// `POST /clean`: `lanectl clean`, run by the daemon while the stream is
+    /// open.
+    Clean,
+    /// `POST /worktrees`: `lanectl worktrees`, run by the daemon while the
+    /// stream is open.
+    Worktrees,
+    /// `POST /config`: `lanectl config show --daemon`.
+    Config,
 }
 
 impl Endpoint {
     /// Every endpoint, in the order `GET /schema` lists them.
-    pub(super) const ALL: [Self; 14] = [
+    pub(super) const ALL: [Self; 21] = [
         Self::Status,
         Self::Schema,
         Self::Line,
@@ -94,9 +119,16 @@ impl Endpoint {
         Self::Release,
         Self::Heartbeat,
         Self::Wait,
-        Self::Hold,
-        Self::LetGo,
         Self::Unread,
+        Self::History,
+        Self::Log,
+        Self::LogEvent,
+        Self::Inbox,
+        Self::Keep,
+        Self::Unkeep,
+        Self::Clean,
+        Self::Worktrees,
+        Self::Config,
     ];
 
     /// The method it answers.
@@ -112,9 +144,16 @@ impl Endpoint {
             | Self::Release
             | Self::Heartbeat
             | Self::Wait
-            | Self::Hold
-            | Self::LetGo
-            | Self::Unread => "POST",
+            | Self::Unread
+            | Self::History
+            | Self::Log
+            | Self::LogEvent
+            | Self::Inbox
+            | Self::Keep
+            | Self::Unkeep
+            | Self::Clean
+            | Self::Worktrees
+            | Self::Config => "POST",
         }
     }
 
@@ -132,16 +171,26 @@ impl Endpoint {
             Self::Release => "/release",
             Self::Heartbeat => "/heartbeat",
             Self::Wait => "/wait",
-            Self::Hold => "/hold",
-            Self::LetGo => "/let_go",
             Self::Unread => "/unread",
+            Self::History => "/history",
+            Self::Log => "/log",
+            Self::LogEvent => "/log/event",
+            Self::Inbox => "/inbox",
+            Self::Keep => "/keep",
+            Self::Unkeep => "/unkeep",
+            Self::Clean => "/clean",
+            Self::Worktrees => "/worktrees",
+            Self::Config => "/config",
         }
     }
 
     /// Whether the answer is a stream of server-sent events, each the JSON of
     /// the answer's type.
     const fn streams(self) -> bool {
-        matches!(self, Self::Line | Self::RunBack | Self::Wait | Self::Hold)
+        matches!(
+            self,
+            Self::Line | Self::RunBack | Self::Wait | Self::Clean | Self::Worktrees
+        )
     }
 
     /// The method, the path and the schemas of the request and the answers of
@@ -196,19 +245,54 @@ impl Endpoint {
                 schemars::schema_for!(wire::WaitEvent).to_value(),
                 error,
             ),
-            Self::Hold => (
-                Some(schemars::schema_for!(wire::HoldRequestWire).to_value()),
-                schemars::schema_for!(wire::HoldEvent).to_value(),
-                error,
-            ),
-            Self::LetGo => (
-                Some(schemars::schema_for!(wire::LetGoRequest).to_value()),
-                schemars::schema_for!(wire::DoneDto).to_value(),
-                error,
-            ),
             Self::Unread => (
                 Some(schemars::schema_for!(wire::UnreadRequest).to_value()),
                 schemars::schema_for!(wire::UnreadDto).to_value(),
+                error,
+            ),
+            Self::History => (
+                Some(schemars::schema_for!(wire::HistoryRequestWire).to_value()),
+                rendered(),
+                error,
+            ),
+            Self::Log => (
+                Some(schemars::schema_for!(wire::LogRequestWire).to_value()),
+                rendered(),
+                error,
+            ),
+            Self::LogEvent => (
+                Some(schemars::schema_for!(wire::LogEventRequest).to_value()),
+                rendered(),
+                error,
+            ),
+            Self::Inbox => (
+                Some(schemars::schema_for!(wire::InboxRequestWire).to_value()),
+                rendered(),
+                error,
+            ),
+            Self::Keep => (
+                Some(schemars::schema_for!(wire::KeepRequestWire).to_value()),
+                rendered(),
+                error,
+            ),
+            Self::Unkeep => (
+                Some(schemars::schema_for!(wire::UnkeepRequestWire).to_value()),
+                rendered(),
+                error,
+            ),
+            Self::Clean => (
+                Some(schemars::schema_for!(wire::CleanRequestWire).to_value()),
+                schemars::schema_for!(wire::RemovalEvent).to_value(),
+                error,
+            ),
+            Self::Worktrees => (
+                Some(schemars::schema_for!(wire::WorktreesRequestWire).to_value()),
+                schemars::schema_for!(wire::RemovalEvent).to_value(),
+                error,
+            ),
+            Self::Config => (
+                Some(schemars::schema_for!(wire::ConfigRequest).to_value()),
+                rendered(),
                 error,
             ),
         };
@@ -223,6 +307,11 @@ impl Endpoint {
     }
 }
 
+/// The schema of what a command shows, made by the daemon.
+fn rendered() -> serde_json::Value {
+    schemars::schema_for!(wire::RenderedDto).to_value()
+}
+
 /// What kind of failure an [`ErrorDto`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -233,7 +322,8 @@ pub(crate) enum ErrorKindDto {
     /// The store failed otherwise.
     Store,
     /// The request was read, and a value in it is not valid (a name the
-    /// domain refuses, an id that is not a UUID).
+    /// domain refuses, an id that is not a UUID), or the use case refused it
+    /// (a keep whose end is already over, a place that cannot be read).
     Invalid,
 }
 

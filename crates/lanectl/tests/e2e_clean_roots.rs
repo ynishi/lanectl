@@ -30,6 +30,12 @@ const SIGNATURE: &str = "Signature: 8a477f597d28d172789f06886806bc55";
 /// A sandbox whose settings file has the mode `on`, no idle time, the sandbox's
 /// `projects` directory as the only root, and `more` after them.
 fn sandbox_with(more: &str) -> (Sandbox, PathBuf) {
+    sandbox_idle(0, more)
+}
+
+/// As [`sandbox_with`], with an idle time of `idle_after` seconds. The settings
+/// are written before the daemon starts: `clean` runs with the daemon's.
+fn sandbox_idle(idle_after: u32, more: &str) -> (Sandbox, PathBuf) {
     let sandbox = Sandbox::new(LANECTL);
     let projects = fs::canonicalize(sandbox.path()).unwrap().join("projects");
     fs::create_dir_all(&projects).unwrap();
@@ -38,7 +44,7 @@ fn sandbox_with(more: &str) -> (Sandbox, PathBuf) {
     fs::write(
         config,
         format!(
-            "{base}\n[cleanup]\nmode = \"on\"\nidle_after = 0\nroots = [{:?}]\n{more}\n",
+            "{base}\n[cleanup]\nmode = \"on\"\nidle_after = {idle_after}\nroots = [{:?}]\n{more}\n",
             projects.to_str().unwrap()
         ),
     )
@@ -250,10 +256,7 @@ fn trusting_the_clock_of_a_recipe_in_the_settings_makes_its_work_trees_cleanable
 
 #[test]
 fn an_output_written_just_now_keeps_a_work_tree_as_used_when_the_idle_time_is_long() {
-    let (sandbox, projects) = sandbox_with("");
-    let config = sandbox.path().join("config.toml");
-    let text = fs::read_to_string(&config).unwrap();
-    fs::write(&config, text.replace("idle_after = 0", "idle_after = 3600")).unwrap();
+    let (sandbox, projects) = sandbox_idle(3600, "");
     let repo = projects.join("repo");
     work_tree(&repo);
     cargo_package(&repo);

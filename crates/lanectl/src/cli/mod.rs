@@ -12,14 +12,15 @@
 //!                                                        └─ exit::exit_code ─> the process's exit code (of the outcome alone)
 //!
 //!   args     the clap definition: the one description of the commands
-//!   commands settings layers, `assemble`, one use case, shutdown (`daemon` also takes the instance lock
-//!            and runs the server; `status` asks the daemon first)
+//!   commands settings layers, then the daemon asked for what it keeps (`assemble` and the store only
+//!            for `daemon`), one use case, shutdown (`daemon` also takes the instance lock and runs
+//!            the server)
 //!   api      the endpoints of the daemon's server and the types of their answers
 //!   wire     the requests and answers of the clients' endpoints, and their conversions to the domain
 //!   server   the daemon's HTTP server (axum, on a loopback address; streams as server-sent events)
 //!   desk     what the server asks the daemon's App, as a trait object
-//!   client   a command asking that server (reqwest); the daemon as the `Lanes` port of `run`,
-//!            `acquire`, `clean` and `worktrees`
+//!   client   a command asking that server (reqwest); the daemon as the `Lanes` port of `run` and
+//!            `acquire`
 //!   exit     CliOutcome and `exit_code`
 //!   dto      the shape of `--json`
 //!   text     the text of stdout
@@ -89,8 +90,6 @@ mod health_schedule_tests;
 mod health_terms_tests;
 #[cfg(test)]
 mod health_tests;
-#[cfg(test)]
-mod hold_lost_tests;
 #[cfg(test)]
 mod notify_tests;
 #[cfg(test)]

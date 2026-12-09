@@ -35,7 +35,7 @@ use lanectl_core::domain::job::Signal;
 use lanectl_core::domain::owner::ProcessIdentity;
 use lanectl_core::domain::time::Span;
 use lanectl_core::domain::watch::{
-    Caller, DaemonBeat, DaemonRun, Mark, ProgramMatch, ProgramSeen, Withheld,
+    DaemonBeat, DaemonRun, Mark, ProgramMatch, ProgramSeen, Withheld,
 };
 
 const TICK: Span = Span::from_secs(5);
@@ -346,7 +346,6 @@ fn found(settings: RecordedSettings) -> Record {
         run: Box::new(run_of(&beat(700))),
         program: ProgramCheck {
             matched: ProgramMatch::Same,
-            caller: Caller::SameFile,
         },
         settings,
     }
@@ -416,17 +415,9 @@ fn the_settings_of_the_daemon_part_are_this_calls_when_the_record_could_not_be_r
 fn the_settings_of_the_daemon_part_are_the_daemons_when_its_record_was_read() {
     let here = defaults().into_settings();
     let daemons = guarding(GuardMode::Enforce).into_settings();
-    let daemon = running_with(found(RecordedSettings::Read {
-        settings: Box::new(daemons),
-        drift: lanectl_core::app::Drift::default(),
-    }));
+    let daemon = running_with(found(RecordedSettings::Read(Box::new(daemons))));
     let effective = Effective::of(&daemon, &here);
-    assert!(matches!(
-        effective.from,
-        SettingsFrom::Daemon {
-            rebuilt_by: Caller::SameFile
-        }
-    ));
+    assert!(matches!(effective.from, SettingsFrom::Daemon));
     assert_eq!(effective.settings.guard().mode(), GuardMode::Enforce);
 }
 
@@ -445,7 +436,7 @@ async fn a_stray_stays_listed_when_the_daemon_enforces_and_this_call_has_the_gua
 
     assert_eq!(daemons.guard.mode, GuardMode::Enforce);
     assert_eq!(daemons.guard.strays.len(), 1);
-    assert!(matches!(daemons.from, SettingsFrom::Daemon { .. }));
+    assert!(matches!(daemons.from, SettingsFrom::Daemon));
     assert_eq!(without.guard.mode, GuardMode::Off, "no record: this call's");
     assert!(without.guard.strays.is_empty());
     assert!(matches!(
@@ -569,61 +560,6 @@ async fn a_daemon_that_is_not_running_shows_no_record() {
     ));
 }
 
-// -- the settings that differ -------------------------------------------------
-
-#[tokio::test]
-async fn the_settings_that_differ_from_this_calls_are_listed_with_both_values() {
-    let h = Harness::with_settings(sourced(|args| args.timing.guard_tick = Some(secs(2))));
-    let beat = running_daemon(&h, 700, None).await;
-    let run = run_of(&beat);
-    let daemons = sourced(|args| {
-        args.guard.mode = Some(GuardMode::Enforce);
-        args.timing.guard_tick = Some(secs(5));
-    });
-
-    let status = h.status_with(read(run, daemons)).await.unwrap();
-
-    let DaemonStatus::Running {
-        record:
-            Record::Found {
-                settings: RecordedSettings::Read { drift, .. },
-                ..
-            },
-        ..
-    } = &status.daemon
-    else {
-        panic!("{:?}", status.daemon);
-    };
-    let keys: Vec<&str> = drift
-        .changes
-        .iter()
-        .map(|change| change.key.as_str())
-        .collect();
-    assert_eq!(keys, ["guard.mode", "timing.guard_tick"]);
-}
-
-#[tokio::test]
-async fn settings_that_are_the_same_do_not_differ() {
-    let h = Harness::new();
-    let beat = running_daemon(&h, 700, None).await;
-    let run = run_of(&beat);
-
-    let status = h.status_with(read(run, defaults())).await.unwrap();
-
-    let DaemonStatus::Running {
-        record:
-            Record::Found {
-                settings: RecordedSettings::Read { drift, .. },
-                ..
-            },
-        ..
-    } = &status.daemon
-    else {
-        panic!("{:?}", status.daemon);
-    };
-    assert!(drift.is_empty(), "{drift:?}");
-}
-
 // -- the program --------------------------------------------------------------
 
 /// The program check `status` made for a daemon that started as `recorded`.
@@ -646,8 +582,6 @@ async fn a_program_whose_file_is_as_it_was_is_the_same() {
     let h = Harness::new();
     let check = program_check(&h, Mark::Read(HERE_MARK.to_owned())).await;
     assert_eq!(check.matched, ProgramMatch::Same);
-    assert_eq!(check.caller, Caller::SameFile);
-    assert!(!check.defaults_may_differ());
 }
 
 #[tokio::test]
@@ -655,7 +589,6 @@ async fn a_program_whose_file_was_replaced_since_the_daemon_started_is_replaced(
     let h = Harness::new();
     let check = program_check(&h, Mark::Read("1:1".to_owned())).await;
     assert_eq!(check.matched, ProgramMatch::Replaced);
-    assert!(check.defaults_may_differ());
 }
 
 #[tokio::test]
@@ -681,31 +614,6 @@ async fn a_program_that_could_not_be_looked_at_is_unknown_and_so_is_one_that_was
         program_check(&h, Mark::Missing).await.matched,
         ProgramMatch::Unknown,
         "a file that was not there when the daemon started is not one that is gone"
-    );
-}
-
-#[tokio::test]
-async fn a_lanectl_that_is_another_file_than_the_daemons_program_says_so() {
-    let h = Harness::new();
-    h.programs
-        .ask_from("/abs/path/other/lanectl", Mark::Read("5:5".to_owned()));
-    let check = program_check(&h, Mark::Read(HERE_MARK.to_owned())).await;
-    assert_eq!(check.caller, Caller::Another);
-    assert!(check.defaults_may_differ());
-}
-
-#[tokio::test]
-async fn status_is_made_whole_when_the_program_that_asks_cannot_be_named() {
-    let h = Harness::new();
-    h.programs.cannot_name_the_caller();
-
-    let check = program_check(&h, Mark::Read(HERE_MARK.to_owned())).await;
-
-    assert_eq!(check.matched, ProgramMatch::Same);
-    assert_eq!(check.caller, Caller::Unknown, "not another file");
-    assert!(
-        check.defaults_may_differ(),
-        "this lanectl's defaults may be other than the daemon's"
     );
 }
 

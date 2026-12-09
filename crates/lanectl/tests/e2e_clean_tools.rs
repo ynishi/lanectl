@@ -47,7 +47,8 @@ fn configured(lines: &str) -> Sandbox {
     sandbox
 }
 
-/// The settings of a sandbox with this text written after what it has.
+/// The settings of a sandbox with this text written after what it has. `clean`
+/// runs with the daemon's settings, so the daemon is restarted after it.
 fn append(sandbox: &Sandbox, text: &str) {
     let config = sandbox.path().join("config.toml");
     let base = fs::read_to_string(&config).unwrap();
@@ -103,7 +104,7 @@ fn cargo_by(script: &Path) -> String {
 
 #[test]
 fn a_tool_given_the_workspace_removes_the_output_of_a_work_tree_and_the_report_says_so() {
-    let sandbox = sandbox_with("");
+    let mut sandbox = sandbox_with("");
     let project = project_with_a_job(&sandbox);
     let log = sandbox.path().join("log.txt");
     let tool = script(
@@ -115,6 +116,7 @@ fn a_tool_given_the_workspace_removes_the_output_of_a_work_tree_and_the_report_s
         ),
     );
     append(&sandbox, &cargo_by(&tool));
+    sandbox.restart_daemon();
 
     let ran = sandbox.lanectl(&["clean"]);
 
@@ -150,7 +152,7 @@ fn a_tool_given_the_workspace_removes_the_output_of_a_work_tree_and_the_report_s
 
 #[test]
 fn a_target_rule_gives_the_work_trees_under_a_directory_to_a_tool() {
-    let sandbox = sandbox_with("");
+    let mut sandbox = sandbox_with("");
     let project = project_with_a_job(&sandbox);
     let tool = script(&sandbox, "tool.sh", "rm -rf \"$1/target\"\n");
     append(
@@ -161,6 +163,7 @@ fn a_target_rule_gives_the_work_trees_under_a_directory_to_a_tool() {
             tool.display()
         ),
     );
+    sandbox.restart_daemon();
 
     let ran = sandbox.lanectl(&["clean"]);
 
@@ -175,7 +178,7 @@ fn a_target_rule_gives_the_work_trees_under_a_directory_to_a_tool() {
 
 #[test]
 fn a_dry_run_starts_no_tool_and_says_which_would_run() {
-    let sandbox = sandbox_with("");
+    let mut sandbox = sandbox_with("");
     let project = project_with_a_job(&sandbox);
     let marker = sandbox.path().join("ran.txt");
     let tool = script(
@@ -184,6 +187,7 @@ fn a_dry_run_starts_no_tool_and_says_which_would_run() {
         &format!("echo ran > {}\n", marker.display()),
     );
     append(&sandbox, &cargo_by(&tool));
+    sandbox.restart_daemon();
 
     let ran = sandbox.lanectl(&["clean", "--dry-run"]);
 
@@ -221,7 +225,7 @@ fn a_program_that_is_not_an_absolute_path_is_refused_naming_the_key() {
 
 #[test]
 fn a_signal_during_a_long_tool_ends_the_cleaning_cleanly_and_leaves_no_hold() {
-    let sandbox = sandbox_with("");
+    let mut sandbox = sandbox_with("");
     let project = project_with_a_job(&sandbox);
     let started = sandbox.path().join("started.txt");
     let pid_file = sandbox.path().join("tool.pid");
@@ -235,6 +239,7 @@ fn a_signal_during_a_long_tool_ends_the_cleaning_cleanly_and_leaves_no_hold() {
         ),
     );
     append(&sandbox, &cargo_by(&tool));
+    sandbox.restart_daemon();
 
     let clean = sandbox.start(&["clean"]);
     wait_until("the tool to start", || exists(&started));

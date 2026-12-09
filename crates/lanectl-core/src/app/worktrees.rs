@@ -93,7 +93,6 @@ use super::clean::CleanEnd;
 use super::clean_cancel::CleanCancel;
 use super::context::App;
 use super::error::WorktreeError;
-use super::hold::HoldFailure;
 use super::own::Own;
 use super::ports::{
     Clock, Listing, ProcessTable, Store, StoreError, WorkspaceInspector, Worktrees, WorktreesError,
@@ -685,7 +684,7 @@ where
         run: &Run<'_>,
         group: crate::domain::cleanup::WorkspaceGroup,
         process: ProcessIdentity,
-    ) -> Result<(HoldDecision, Stored, Timestamp), HoldFailure> {
+    ) -> Result<(HoldDecision, Stored, Timestamp), StoreError> {
         let target = group.target().clone();
         let (decision, taken) = self
             .hold_group(run.mode, group, run.holder.clone(), process)
@@ -707,7 +706,7 @@ where
                     self.release_and_record(vec![cleaning], Vec::new(), &target)
                         .await;
                 }
-                Err(HoldFailure::Store(error))
+                Err(error)
             }
         }
     }

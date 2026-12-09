@@ -143,7 +143,8 @@ pub enum Placed {
     /// They are not, and could not be made so: nothing is recorded, for this
     /// reason.
     Withheld(Withheld),
-    /// The places were not looked at, because the command was not a daemon.
+    /// The places were not looked at: the command is not the daemon and
+    /// opens no store.
     NotChecked,
 }
 

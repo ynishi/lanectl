@@ -133,15 +133,10 @@ pub enum Command {
     /// (and whether the file has been replaced since: a daemon that runs an old
     /// program needs to be started again) and which settings its guard and
     /// health parts are built with. A daemon reads its settings once, when it
-    /// starts, so those are the settings it recorded then, not the ones this
-    /// call reads; the lines say which settings differ. A daemon that left no
-    /// record (one of an older lanectl, or one that could not keep its record
-    /// private) is shown with the settings of this call, and the line says so.
+    /// starts, so an edit to the settings file applies once it has started
+    /// again; `config show --daemon` shows what the daemon runs with.
     ///
-    /// A running daemon is asked first, and its answer is shown: it is built
-    /// with the daemon's settings and reading, so no setting differs; `config
-    /// show --daemon` shows what the daemon runs with. With no daemon to reach,
-    /// the store is read here.
+    /// The daemon answers it; with no daemon running it stops with 125.
     Status,
     /// List the jobs, with how long each waited and ran, oldest queued first.
     #[command(long_about = help::history())]
@@ -619,6 +614,26 @@ fn usage(kind: ErrorKind, message: &str) -> CliError {
     CliError::Usage(clap::Error::raw(kind, message))
 }
 
+/// `path`, when it is UTF-8: the daemon is asked in JSON, which carries text
+/// only, so a path that is not text is refused here, before anything is sent.
+///
+/// # Errors
+///
+/// [`CliError::Usage`] naming the path (its bytes that are not UTF-8 shown as
+/// `�`).
+fn utf8_path(path: PathBuf) -> Result<PathBuf, CliError> {
+    if path.to_str().is_some() {
+        return Ok(path);
+    }
+    Err(usage(
+        ErrorKind::InvalidUtf8,
+        &format!(
+            "the path {} is not UTF-8: lanectl takes UTF-8 paths only\n",
+            path.to_string_lossy()
+        ),
+    ))
+}
+
 impl Cli {
     /// What the command line says about the settings: the layer above the
     /// environment.
@@ -676,13 +691,20 @@ impl RunArgs {
 impl HistoryArgs {
     /// The request for the use case. `absolute` makes the workspace absolute
     /// against the working directory; the entry passes it, as `keep` does.
-    pub fn into_request(self, absolute: fn(PathBuf) -> PathBuf) -> HistoryRequest {
-        HistoryRequest {
+    ///
+    /// # Errors
+    ///
+    /// [`CliError::Usage`] when the workspace is not a UTF-8 path.
+    pub fn into_request(
+        self,
+        absolute: fn(PathBuf) -> PathBuf,
+    ) -> Result<HistoryRequest, CliError> {
+        Ok(HistoryRequest {
             back: self.since.unwrap_or(DEFAULT_BACK),
             limit: self.limit.unwrap_or_default(),
             owner: self.owner,
-            workspace: self.workspace.map(absolute),
-        }
+            workspace: self.workspace.map(absolute).map(utf8_path).transpose()?,
+        })
     }
 }
 
@@ -757,7 +779,8 @@ impl KeepArgs {
     ///
     /// # Errors
     ///
-    /// [`CliError::Name`] when the default owner name is refused.
+    /// [`CliError::Name`] when the default owner name is refused;
+    /// [`CliError::Usage`] when the directory is not a UTF-8 path.
     pub fn into_request(self, absolute: fn(PathBuf) -> PathBuf) -> Result<KeepRequest, CliError> {
         // Clap refuses `--until` with `--idle`, so at most one is given.
         let end = match (self.until, self.idle) {
@@ -766,7 +789,7 @@ impl KeepArgs {
             (None, None) => KeepEnd::Never,
         };
         Ok(KeepRequest {
-            path: absolute(self.dir),
+            path: utf8_path(absolute(self.dir))?,
             owner: keep_owner(self.owner)?,
             end,
         })
@@ -778,14 +801,15 @@ impl UnkeepArgs {
     ///
     /// # Errors
     ///
-    /// [`CliError::Name`] when the default owner name is refused.
+    /// [`CliError::Name`] when the default owner name is refused;
+    /// [`CliError::Usage`] when the directory is not a UTF-8 path.
     pub fn into_request(self, absolute: fn(PathBuf) -> PathBuf) -> Result<UnkeepRequest, CliError> {
         let owner = match self.owner {
             Some(owner) => owner,
             None => OwnerQuery::new(DEFAULT_KEEP_OWNER)?,
         };
         Ok(UnkeepRequest {
-            path: absolute(self.dir),
+            path: utf8_path(absolute(self.dir))?,
             owner,
         })
     }
@@ -1362,7 +1386,7 @@ mod tests {
         let Command::History(history) = parse(&["history"]).unwrap().command else {
             panic!("not history");
         };
-        let request = history.into_request(|path| path);
+        let request = history.into_request(|path| path).unwrap();
         assert_eq!(request.back, DEFAULT_BACK);
         assert_eq!(request.back, Span::from_secs(86_400));
         assert_eq!(request.limit.get(), 50);
@@ -1385,9 +1409,47 @@ mod tests {
         else {
             panic!("not history");
         };
-        let request = args.into_request(|path| PathBuf::from("/srv/u").join(path));
+        let request = args
+            .into_request(|path| PathBuf::from("/srv/u").join(path))
+            .unwrap();
         assert_eq!(request.owner, Some(OwnerQuery::new("a").unwrap()));
         assert_eq!(request.workspace, Some(PathBuf::from("/srv/u/w")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn keep_unkeep_and_history_refuse_a_path_that_is_not_utf8_before_asking() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let bad = OsStr::from_bytes(b"/work/a\xff");
+        let cli = |command: &str, flag: Option<&str>| {
+            let mut words = vec![OsStr::new("lanectl"), OsStr::new(command)];
+            words.extend(flag.map(OsStr::new));
+            words.push(bad);
+            Cli::try_parse_from(words).unwrap().command
+        };
+        let refused = |result: Result<(), CliError>| {
+            let Err(CliError::Usage(error)) = result else {
+                panic!("not refused as a usage error: {result:?}");
+            };
+            assert_eq!(error.kind(), ErrorKind::InvalidUtf8);
+            let message = error.to_string();
+            assert!(message.contains("/work/a\u{fffd}"), "{message}");
+            assert!(message.contains("lanectl takes UTF-8 paths"), "{message}");
+        };
+        let Command::Keep(keep) = cli("keep", None) else {
+            panic!("not keep");
+        };
+        refused(keep.into_request(|path| path).map(drop));
+        let Command::Unkeep(unkeep) = cli("unkeep", None) else {
+            panic!("not unkeep");
+        };
+        refused(unkeep.into_request(|path| path).map(drop));
+        let Command::History(history) = cli("history", Some("--workspace")) else {
+            panic!("not history");
+        };
+        refused(history.into_request(|path| path).map(drop));
     }
 
     #[test]

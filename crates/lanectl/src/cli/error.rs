@@ -20,12 +20,12 @@
 //! - [`CliError::Assemble`]: the state directory or the store could not be set
 //!   up.
 //! - [`CliError::Run`], [`CliError::Acquire`], [`CliError::Release`],
-//!   [`CliError::Heartbeat`], [`CliError::Status`], [`CliError::History`],
-//!   [`CliError::Log`], [`CliError::Inbox`], [`CliError::Wait`], [`CliError::Daemon`],
-//!   [`CliError::Clean`], [`CliError::Keep`] and [`CliError::Unkeep`]: the use
-//!   case failed (the store, the workspace, the recipes, the process named by
-//!   `--pid`, the process the daemon runs as, a path that is not an absolute
-//!   path, an `--until` that is already past).
+//!   [`CliError::Heartbeat`], [`CliError::Status`], [`CliError::Wait`] and
+//!   [`CliError::Daemon`]: the use case failed (the store, the workspace, the
+//!   recipes, the process named by `--pid`, the process the daemon runs as). A
+//!   use case the daemon runs for a command and that fails there (a path that
+//!   cannot be read, an `--until` that is already past) is a
+//!   [`CliError::Client`] whose message is the daemon's.
 //! - [`CliError::Service`]: `service install`, `uninstall` or `status` failed:
 //!   the platform has no launchd or systemd, the home directory is not known, a
 //!   file could not be written or removed, or the service manager's own command
@@ -45,13 +45,11 @@
 //!   error or no answer; the command does not read the store in its place (see
 //!   the `client` module).
 //! - [`CliError::NoDaemon`]: `run`, `acquire`, `release`, `heartbeat`, `wait`,
-//!   `clean` and `worktrees` ask the daemon, and none answers for the state
-//!   directory (no address file, or nothing takes a connection at it). The
-//!   message says to start it with `lanectl service install`.
-//! - [`CliError::HoldLost`]: `clean` or `worktrees` held places through the
-//!   daemon, and the daemon stopped before the removal was done. The removal
-//!   stops (the directory being removed is finished) and the message lists the
-//!   places whose hold was lost.
+//!   `status`, `clean`, `worktrees`, `history`, `log`, `inbox`, `keep` and
+//!   `unkeep` ask the daemon, and none answers for the state directory (no address file, or
+//!   nothing takes a connection at it). The message says to start it with
+//!   `lanectl service install`. A `clean` or `worktrees` whose daemon stopped
+//!   before the removal was done is a [`CliError::Client`] that says so.
 //! - [`CliError::Name`]: a name made by the command was refused by the domain.
 //! - [`CliError::Runtime`]: the async runtime could not be started.
 //! - [`CliError::Output`]: the result could not be written to stdout.
@@ -62,8 +60,7 @@ use std::path::PathBuf;
 use lanectl::app::ports::ServiceError;
 use lanectl::app::settings::SettingsError;
 use lanectl::app::{
-    AcquireError, CleanError, DaemonError, HeartbeatError, HistoryError, InboxError, KeepError,
-    LogError, ReleaseError, RunError, StatusError, UnkeepError, WatchError, WorktreeError,
+    AcquireError, DaemonError, HeartbeatError, ReleaseError, RunError, StatusError, WatchError,
 };
 use lanectl::domain::ids::InvalidName;
 use lanectl::infra::{AssembleError, ConfigReadError, InstanceLockError, LocationError};
@@ -105,33 +102,12 @@ pub enum CliError {
     /// `status` failed.
     #[error(transparent)]
     Status(#[from] StatusError),
-    /// `history` failed.
-    #[error(transparent)]
-    History(#[from] HistoryError),
-    /// `log` failed.
-    #[error(transparent)]
-    Log(#[from] LogError),
-    /// `inbox` failed.
-    #[error(transparent)]
-    Inbox(#[from] InboxError),
     /// `wait` failed.
     #[error(transparent)]
     Wait(#[from] WatchError),
     /// `daemon` failed.
     #[error(transparent)]
     Daemon(#[from] DaemonError),
-    /// `clean` failed.
-    #[error(transparent)]
-    Clean(#[from] CleanError),
-    /// `worktrees` failed.
-    #[error(transparent)]
-    Worktrees(#[from] WorktreeError),
-    /// `keep` failed.
-    #[error(transparent)]
-    Keep(#[from] KeepError),
-    /// `unkeep` failed.
-    #[error(transparent)]
-    Unkeep(#[from] UnkeepError),
     /// `service` failed.
     #[error(transparent)]
     Service(#[from] ServiceError),
@@ -159,17 +135,6 @@ pub enum CliError {
     NoDaemon {
         /// The state directory whose daemon was looked for.
         state_dir: PathBuf,
-    },
-    /// The daemon's hold on places that `clean` or `worktrees` was removing
-    /// ended before the removal was done (the daemon stopped).
-    #[error(
-        "the daemon's hold was lost before the removal was done (the daemon stopped); \
-         the removal stopped, and these places were left: {}",
-        .left.join(", ")
-    )]
-    HoldLost {
-        /// The places whose hold was lost, as their keys.
-        left: Vec<String>,
     },
     /// A name the command made was refused by the domain.
     #[error(transparent)]

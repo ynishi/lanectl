@@ -372,26 +372,18 @@
 //! once, when it starts, and runs the program it was started as: `  program:
 //! 0.1.0, /path/lanectl, unchanged since the daemon started` (or `replaced
 //! since the daemon started; it still runs the old one`, `gone since ..`, or
-//! `whether it changed since the daemon started is not known`, and `(this
-//! lanectl is another file)` when the lanectl that asks is not the daemon's
-//! file, or `(whether this lanectl is the same file is not known)` when it
-//! cannot name its own file, which does not stop `status`), and `  settings: the daemon's, the same as this call reads` or `the
-//! daemon's; 2 differ from what this call reads (start the daemon again to
-//! apply)` followed by a line for each that differs, `    guard.mode = shadow
-//! (this call: enforce)`, ten at most and `and N more` for the rest (`--json`
-//! lists them all, in the form `config show --json` gives its values). The guard's and the
-//! health check's blocks are built with the daemon's settings when `status` can
-//! know them, and then `settings` says so; when it cannot, they are built with
-//! the settings of this call, and the line says why: `settings: this call's; the
-//! running daemon left no record of its own` (a daemon of an older lanectl), `..;
-//! the daemon did not record its settings: ..` (see Security), or `..; the
-//! daemon's record could not be read: ..`, never the settings of this call
-//! given as the daemon's. The settings are the daemon's own, built again from
-//! what it recorded when it started (the text of its settings file and its
-//! `LANECTL_*` variables) by the code that builds the settings of this call; a
-//! settings file or variable changed since is the difference the line shows.
-//! The lanes, the waiting jobs and the keeps are always the settings of this
-//! call, which are the ones the command that asks runs with. After
+//! `whether it changed since the daemon started is not known`), and `
+//! settings: the daemon's`. The guard's and the health check's blocks are
+//! built with the settings the daemon recorded when it started (the text of
+//! its settings file and its `LANECTL_*` variables), and then `settings` says
+//! so; when they cannot be built from its record, they are built with the
+//! settings the daemon read, and the line says why: `settings: this call's;
+//! the running daemon left no record of its own` (a daemon of an older
+//! lanectl), `..; the daemon did not record its settings: ..` (see Security),
+//! or `..; the daemon's record could not be read: ..`. The daemon answers
+//! `status`, so an edit to the settings file shows only after the daemon has
+//! started again; `config show --daemon` beside `config show` shows the
+//! difference. After
 //! the daemon's lines comes the guard's block (`guard: shadow, nothing
 //! outside a lease`, or `guard: shadow, 1 build outside a lease` with one line
 //! per build (in the mode `enforce` the word is `enforce`, and a build that is
@@ -1296,13 +1288,9 @@
 //! `PATH` of the definition, left out when it gives none or could not be read
 //! back); `service_installed` has the same `differs` for the definition it
 //! replaced. The `daemon` object of `status`, while the daemon runs, has
-//! `program` (`version`, `path`, `match`: `same`, `replaced`, `gone` or
-//! `unknown`, and `caller`: `same_file` or `another`; left out when the daemon
-//! left no record) and `settings`: `from` is `daemon` (with `rebuilt_by`,
-//! `defaults_may_differ` and `differs`, a list of `{"key", "daemon", "here"}`
-//! with the values as `config show --json` gives them, null for a side that has
-//! none, and `daemon_text` and `here_text`, each value as `config show` writes
-//! it, left out for a side that has none) or `this_call` (with `why`: `no_record`, `withheld` with `reason`
+//! `program` (`version`, `path` and `match`: `same`, `replaced`, `gone` or
+//! `unknown`; left out when the daemon left no record) and `settings`: `from`
+//! is `daemon` or `this_call` (with `why`: `no_record`, `withheld` with `reason`
 //! `not_owner` or `could_not_tighten`, or `unreadable` with `error`, the error
 //! and its causes). `config show --daemon --json` gives the same `config`
 //! object, or `{"outcome":"config_unavailable","why":..}` with the same

@@ -1,5 +1,6 @@
 //! `lanectl daemon`, run as a service manager runs it: one per state directory,
-//! rounds at the tick, a signal to end it, and `status` saying whether it runs.
+//! rounds at the tick, a signal to end it, and `status` saying that it runs,
+//! or, with no daemon to ask, stopping with 125.
 //!
 //! The settings file of a [`lanectl_test_support::Sandbox`] sets `timing.daemon_tick` to one
 //! second, so a round takes one second and no test waits longer than a few.
@@ -35,10 +36,24 @@ fn daemon_json(sandbox: &Sandbox) -> Value {
     status["daemon"].clone()
 }
 
+/// Waits until the daemon answers `status` and says it runs: until it listens,
+/// `status` finds no daemon and prints nothing.
 fn wait_until_running(sandbox: &Sandbox) {
     wait_until("the daemon to be running", || {
-        status_text(sandbox).contains("daemon: running")
+        sandbox
+            .lanectl(&["status"])
+            .stdout
+            .contains("daemon: running")
     });
+}
+
+/// `status` with no daemon to answer: it stops with 125, says so and reads
+/// no store in its place.
+fn assert_no_daemon(sandbox: &Sandbox) {
+    let ran = sandbox.lanectl(&["status"]);
+    assert_eq!(ran.code, 125, "{ran:?}");
+    assert_eq!(ran.stdout, "", "{ran:?}");
+    assert!(ran.stderr.contains("no daemon answers"), "{ran:?}");
 }
 
 fn send(signal: &str, pid: u32) {
@@ -52,7 +67,7 @@ fn send(signal: &str, pid: u32) {
 #[test]
 fn a_daemon_runs_until_a_sigterm_and_status_follows_it() {
     let sandbox = Sandbox::new(LANECTL);
-    assert!(status_text(&sandbox).contains("daemon: never started"));
+    assert_no_daemon(&sandbox);
 
     let daemon = sandbox.start(&["daemon"]);
     wait_until_running(&sandbox);
@@ -70,12 +85,7 @@ fn a_daemon_runs_until_a_sigterm_and_status_follows_it() {
 
     assert_eq!(ended.code, 0, "{ended:?}");
     assert_eq!(ended.stdout, "", "{ended:?}");
-    let after = status_text(&sandbox);
-    assert!(
-        after.contains("daemon: not running (last round "),
-        "{after}"
-    );
-    assert_eq!(daemon_json(&sandbox)["state"], "not_running");
+    assert_no_daemon(&sandbox);
 }
 
 #[test]
@@ -89,7 +99,7 @@ fn sigint_and_sighup_end_a_daemon_too() {
         let ended = daemon.finish();
 
         assert_eq!(ended.code, 0, "{signal}: {ended:?}");
-        assert!(status_text(&sandbox).contains("daemon: not running"));
+        assert_no_daemon(&sandbox);
     }
 }
 
@@ -127,7 +137,9 @@ fn a_daemon_that_was_killed_leaves_the_lock_free_for_the_next_one() {
     first.kill().unwrap();
     first.wait().unwrap();
 
-    assert!(status_text(&sandbox).contains("daemon: not running"));
+    // A daemon that was killed leaves its address file: nothing takes a
+    // connection there, which is no daemon.
+    assert_no_daemon(&sandbox);
     let second = sandbox.start(&["daemon"]);
     wait_until_running(&sandbox);
     assert!(status_text(&sandbox).contains(&format!("daemon: running (pid {})", second.id())));

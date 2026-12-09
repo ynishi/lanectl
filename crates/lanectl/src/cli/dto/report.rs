@@ -13,13 +13,8 @@
 //! and it carries what the text says that the use case decided, not only the
 //! values the decision was made from:
 //!
-//! - a setting that differs between the daemon and this call has
-//!   `daemon_text` and `here_text` beside `daemon` and `here`: the value as
-//!   `config show` writes it in text, left out for a side that has none (the
-//!   value form of `--json` cannot always tell; `null` is both a cleaning tool
-//!   of `none` and a side with no setting);
-//! - see the modules of the daemon's, the guard's and the health check's parts
-//!   for theirs (`root_started_at_micros`, `stale`).
+//! - see the modules of the guard's and the health check's parts for theirs
+//!   (`root_started_at_micros`, `stale`).
 //!
 //! # Invariants
 //!
@@ -33,7 +28,7 @@
 use std::collections::BTreeMap;
 
 use lanectl::app::settings::ConfigValue;
-use lanectl::app::{Change, ConfigLine, ExpiringLease, LaneStatus, StatusReport, WaitingEntry};
+use lanectl::app::{ConfigLine, ExpiringLease, LaneStatus, StatusReport, WaitingEntry};
 use lanectl::domain::cleanup::{ArtifactRule, CleanTool, ParsedSweep, TargetRule, ToolScope};
 use lanectl::domain::guard::ProcessPattern;
 use lanectl::domain::health::{
@@ -57,7 +52,7 @@ use super::keep::KeepDto;
 use super::{LeaseExpiryDto, WaitReasonDto};
 use crate::cli::error::causes;
 use crate::cli::exit::DaemonConfig;
-use crate::cli::text::{lane_kind, value_text};
+use crate::cli::text::lane_kind;
 
 /// Whether lanectl runs the work of a job (`command`) or its requester does
 /// (`manual`).
@@ -621,8 +616,7 @@ impl From<&Holding> for HoldingDto {
 
 /// A value of a setting, in the form `config show --json` writes it. A value
 /// is told by its shape alone (`untagged`), so it is read back as the first
-/// variant its shape fits; what the text of a value says is carried beside it
-/// where that matters ([`ChangeDto`]).
+/// variant its shape fits.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub(in crate::cli) enum ValueDto {
@@ -792,35 +786,6 @@ impl From<&[ConfigLine]> for ConfigDto {
     }
 }
 
-/// A setting that differs between the daemon and this call, with its value on
-/// each side in the form `config show --json` gives (`null` when that side has
-/// none), and the same value as `config show` writes it in text
-/// (`daemon_text`, `here_text`; left out when that side has none).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-pub(in crate::cli) struct ChangeDto {
-    pub(in crate::cli) key: String,
-    pub(in crate::cli) daemon: Option<ValueDto>,
-    pub(in crate::cli) here: Option<ValueDto>,
-    /// The daemon's value as `config show` writes it in text.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(in crate::cli) daemon_text: Option<String>,
-    /// This call's value as `config show` writes it in text.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(in crate::cli) here_text: Option<String>,
-}
-
-impl From<&Change> for ChangeDto {
-    fn from(change: &Change) -> Self {
-        Self {
-            key: change.key.clone(),
-            daemon: change.daemon.as_ref().map(ValueDto::from),
-            here: change.here.as_ref().map(ValueDto::from),
-            daemon_text: change.daemon.as_ref().map(value_text),
-            here_text: change.here.as_ref().map(value_text),
-        }
-    }
-}
-
 /// The JSON of `config show --daemon`: the settings in the form of `config show
 /// --json`, or, when there are none, why (`no_record`, `withheld` with its
 /// `reason`, or `unreadable` with the `error` and its causes).
@@ -871,9 +836,9 @@ mod tests {
     use crate::cli::text::status_text;
     use lanectl::app::settings::{PartialSettings, Settings, SettingsError};
     use lanectl::app::{
-        CensusView, DaemonStatus, Drift, HealthStatus, Layer, ProgramCheck, Record,
-        RecordedSettings, ScheduleStatus, ScheduleView, SettingsFrom, Unreadable, WaitingReaction,
-        WatchedStatus, Why,
+        CensusView, DaemonStatus, HealthStatus, Layer, ProgramCheck, Record, RecordedSettings,
+        ScheduleStatus, ScheduleView, SettingsFrom, Unreadable, WaitingReaction, WatchedStatus,
+        Why,
     };
     use lanectl::domain::census::{
         DirPath, Mismatch, Unaccounted, Withheld as CensusWithheld, WithheldWhy,
@@ -892,7 +857,7 @@ mod tests {
     use lanectl::domain::owner::ProcessIdentity;
     use lanectl::domain::queue::WaitReason;
     use lanectl::domain::time::{Span, Timestamp};
-    use lanectl::domain::watch::{Caller, DaemonRun, Mark, ProgramMatch, ProgramSeen, Withheld};
+    use lanectl::domain::watch::{DaemonRun, Mark, ProgramMatch, ProgramSeen, Withheld};
     use serde_json::json;
 
     #[test]
@@ -1104,7 +1069,7 @@ mod tests {
         }
     }
 
-    fn found(matched: ProgramMatch, caller: Caller, settings: RecordedSettings) -> Record {
+    fn found(matched: ProgramMatch, settings: RecordedSettings) -> Record {
         let beat = testkit::beat(100);
         Record::Found {
             run: Box::new(DaemonRun::of_beat(
@@ -1115,40 +1080,8 @@ mod tests {
                     mark: Mark::Read("1:2".to_owned()),
                 },
             )),
-            program: ProgramCheck { matched, caller },
+            program: ProgramCheck { matched },
             settings,
-        }
-    }
-
-    /// A drift of every shape a value's text and JSON can take that matters
-    /// here: a length of time, a list, a flag, a count, a side with no value
-    /// and a cleaning tool of `none`, whose JSON is `null` as a side without a
-    /// value is.
-    fn drift() -> RecordedSettings {
-        let change = |key: &str, daemon, here| lanectl::app::Change {
-            key: key.to_owned(),
-            daemon,
-            here,
-        };
-        RecordedSettings::Read {
-            settings: Box::new(defaults()),
-            drift: Drift {
-                changes: vec![
-                    change(
-                        "timing.guard_tick",
-                        Some(ConfigValue::Span(Span::from_micros(1_500_000))),
-                        Some(ConfigValue::Span(Span::from_secs(2))),
-                    ),
-                    change(
-                        "guard.exempt",
-                        Some(ConfigValue::Patterns(vec!["a b".to_owned()])),
-                        Some(ConfigValue::Patterns(Vec::new())),
-                    ),
-                    change("x.flag", Some(ConfigValue::Bool(true)), None),
-                    change("x.count", None, Some(ConfigValue::Count(7))),
-                    change("recipes.x.tool", Some(ConfigValue::Tool(None)), None),
-                ],
-            },
         }
     }
 
@@ -1234,10 +1167,11 @@ mod tests {
             declared(2, KeepEnd::At(at(9_000))),
             declared(3, KeepEnd::Idle(Span::from_secs(3_600))),
         ];
-        report.daemon = running(found(ProgramMatch::Replaced, Caller::Another, drift()));
-        report.from = SettingsFrom::Daemon {
-            rebuilt_by: Caller::Another,
-        };
+        report.daemon = running(found(
+            ProgramMatch::Replaced,
+            RecordedSettings::Read(Box::new(defaults())),
+        ));
+        report.from = SettingsFrom::Daemon;
 
         let mut guard = testkit::quiet_guard();
         guard.mode = GuardMode::Enforce;
@@ -1430,7 +1364,6 @@ mod tests {
         let mut withheld = testkit::empty_status();
         withheld.daemon = running(found(
             ProgramMatch::Gone,
-            Caller::Unknown,
             RecordedSettings::Withheld(Withheld::CouldNotTighten),
         ));
         withheld.from = SettingsFrom::ThisCall(Why::Withheld(Withheld::CouldNotTighten));
@@ -1442,7 +1375,6 @@ mod tests {
         let mut unreadable = testkit::empty_status();
         unreadable.daemon = running(found(
             ProgramMatch::Unknown,
-            Caller::SameFile,
             RecordedSettings::Unreadable(Arc::clone(&why)),
         ));
         unreadable.from = SettingsFrom::ThisCall(Why::Unreadable(why));
@@ -1450,15 +1382,9 @@ mod tests {
         let mut same = testkit::empty_status();
         same.daemon = running(found(
             ProgramMatch::Same,
-            Caller::SameFile,
-            RecordedSettings::Read {
-                settings: Box::new(defaults()),
-                drift: Drift::default(),
-            },
+            RecordedSettings::Read(Box::new(defaults())),
         ));
-        same.from = SettingsFrom::Daemon {
-            rebuilt_by: Caller::SameFile,
-        };
+        same.from = SettingsFrom::Daemon;
         reports.push(same);
         let mut off = testkit::empty_status();
         off.guard.mode = GuardMode::Off;
@@ -1491,37 +1417,6 @@ mod tests {
                 .iter()
                 .any(|line| line.starts_with("  pid 125 ") && line.contains("below pid 123, ")),
             "a process whose root has the pid of a stray but not its start time is not under it: {text}"
-        );
-    }
-
-    #[test]
-    fn a_setting_that_differs_carries_its_text_on_each_side_that_has_one() {
-        let json = round_trip(&full());
-        let differs = &json["daemon"]["settings"]["differs"];
-        assert_eq!(
-            differs[0],
-            json!({
-                "key": "timing.guard_tick",
-                "daemon": 1.5,
-                "here": 2.0,
-                "daemon_text": "1.5s",
-                "here_text": "2s",
-            })
-        );
-        assert_eq!(differs[2]["here"], json!(null));
-        assert!(differs[2].get("here_text").is_none());
-        assert_eq!(
-            differs[4],
-            json!({"key": "recipes.x.tool", "daemon": null, "here": null, "daemon_text": "none"})
-        );
-        let text = status_text(&StatusDto::from(&full()));
-        assert!(
-            text.contains("    recipes.x.tool = none  (this call: (not set))\n"),
-            "{text}"
-        );
-        assert!(
-            text.contains("    timing.guard_tick = 1.5s  (this call: 2s)\n"),
-            "{text}"
         );
     }
 

@@ -1,12 +1,12 @@
 //! The lanes port: the daemon, as a command that is its client asks it for a
-//! slot or a hold.
+//! slot.
 //!
 //! The daemon holds the line of waiting jobs, the leases and the holds for a
 //! cleaning in its memory, and is the one that decides on them. A command that
-//! runs work (`run`, `acquire`) or removes it (`clean`, `worktrees`) does the
-//! rest of its work itself (it locates the workspace, starts the child, removes
-//! the directories) and asks the daemon through this port for what the daemon
-//! holds. An [`App`](crate::app::App) that is given a value of this port
+//! runs work (`run`, `acquire`) does the rest of its work itself (it locates
+//! the workspace, starts the child) and asks the daemon through this port for
+//! a slot. `clean` and `worktrees` run in the daemon and need no port. An
+//! [`App`](crate::app::App) that is given a value of this port
 //! ([`App::through`](crate::app::App::through)) asks it; one that is not, the
 //! daemon's own, decides on what its store holds.
 //!
@@ -17,17 +17,14 @@
 //!            finish_run(lease, outcome)     the run's end                    (a warning when it fails)
 //!            over_limit(lease)              the daemon says the slot was held past its limit ──> Overrun
 //!   acquire  line(ask, notices, stop)
-//!   clean,   hold(request)                  hold a group, or the known workspaces ──> HoldTaken
-//!   worktrees let_go(holds)                 give the holds back             (a warning when it fails)
 //! ```
 //!
 //! # Invariants
 //!
 //! - Every decision is the daemon's, made by the domain there; an adapter
 //!   carries the question and the answer and decides nothing.
-//! - A `run` keeps its slot by staying connected to the daemon, and a hold is
-//!   kept the same way: the daemon takes the lease or the hold away when the
-//!   connection closes. So the slot of a run needs no heartbeat from the
+//! - A `run` keeps its slot by staying connected to the daemon: the daemon
+//!   takes the lease away when the connection closes. So the slot of a run needs no heartbeat from the
 //!   command.
 //! - Whether a run has held its slot past its limit is the daemon's decision
 //!   alone; the command stops its child when it is told, and gives the slot
@@ -50,16 +47,12 @@ use thiserror::Error;
 
 use super::SourceError;
 use crate::app::report::{Untracked, WaitEnd, WaiterGone};
-use crate::domain::cleanup::{CleanMode, HoldScope, WorkspaceGroup};
 use crate::domain::guard::Nesting;
-use crate::domain::ids::{JobId, LeaseId, OwnerName, ResourceClass, WorkspaceKey};
+use crate::domain::ids::{JobId, LeaseId, ResourceClass};
 use crate::domain::job::{JobSpec, RunOutcome, Signal};
 use crate::domain::lease::LeaseTerms;
 use crate::domain::owner::{Owner, ProcessIdentity};
-use crate::domain::queue::{
-    AllHold, Cleaning, HoldDecision, HoldLimit, LinePosition, Overrun, WaitLimit, WaitReason,
-};
-use crate::domain::time::Timestamp;
+use crate::domain::queue::{HoldLimit, LinePosition, Overrun, WaitLimit, WaitReason};
 
 /// A future a method of the port returns.
 pub type Answer<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -125,69 +118,6 @@ pub enum LineAnswer {
     Gone(WaiterGone),
 }
 
-/// What to hold for a cleaning.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HoldAsk {
-    /// One group of workspaces
-    /// ([`Queue::hold_for_cleaning`](crate::domain::queue::Queue::hold_for_cleaning)).
-    Group(WorkspaceGroup),
-    /// The workspaces the store knows together with the ones a run found under
-    /// its roots: all of them
-    /// ([`Queue::hold_all`](crate::domain::queue::Queue::hold_all)) or the ones
-    /// nothing uses ([`Queue::hold_idle`](crate::domain::queue::Queue::hold_idle)).
-    Known {
-        /// The work trees the run found.
-        found: Vec<WorkspaceKey>,
-        /// All of them, or the idle ones.
-        scope: HoldScope,
-    },
-}
-
-/// A hold to take: what, in which mode, and for whom.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HoldRequest {
-    /// The mode of the cleaning: a mode that removes takes the hold, a dry run
-    /// only asks.
-    pub mode: CleanMode,
-    /// What to hold.
-    pub ask: HoldAsk,
-    /// The name the hold is held under.
-    pub name: OwnerName,
-    /// The process that holds it.
-    pub process: ProcessIdentity,
-}
-
-/// What the domain answered.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Held {
-    /// The answer for one group.
-    Group(HoldDecision),
-    /// The answer for the known workspaces.
-    Known(AllHold),
-}
-
-/// A hold taken, or asked about in a dry run.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HoldTaken {
-    /// What the domain answered.
-    pub held: Held,
-    /// When it was asked.
-    pub taken: Timestamp,
-    /// When the hold ends, whether or not its holder is alive.
-    pub until: Timestamp,
-}
-
-impl HoldTaken {
-    /// The holds of the answer: none when it was refused.
-    pub fn holds(&self) -> Vec<Cleaning> {
-        match &self.held {
-            Held::Group(HoldDecision::Held(cleaning)) => vec![cleaning.clone()],
-            Held::Group(HoldDecision::InUse(_)) => Vec::new(),
-            Held::Known(all) => all.holds().to_vec(),
-        }
-    }
-}
-
 /// The daemon, as a command that is its client asks it.
 pub trait Lanes: Send + Sync + std::fmt::Debug {
     /// Whether the process `own` (`None`: it could not be read) is inside the
@@ -219,13 +149,4 @@ pub trait Lanes: Send + Sync + std::fmt::Debug {
     /// Resolves when the daemon says that the run of `lease` has held its slot
     /// past its limit; never, while it has not.
     fn over_limit(&self, lease: LeaseId) -> Answer<'_, Overrun>;
-
-    /// Takes the hold `request` asks for, or, in a dry run, asks whether it
-    /// would be taken.
-    fn hold(&self, request: HoldRequest) -> Answer<'_, Result<HoldTaken, LanesError>>;
-
-    /// Gives back the holds `held`, taken by [`hold`](Self::hold). A failure is
-    /// a warning: the daemon ends a hold whose holder is gone, and at its time
-    /// limit.
-    fn let_go(&self, held: Vec<Cleaning>) -> Answer<'_, ()>;
 }

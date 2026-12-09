@@ -83,12 +83,14 @@ fn the_census_lists_what_no_holding_accounts_for_and_the_warnings_and_removes_no
             .stdout
             .contains("census: as of ")
     });
+    // `log` and `status` ask the daemon, so they are read while the daemon runs.
+    let json = sandbox.lanectl(&["log", "--kind", "disk_unaccounted", "--json"]);
+    let status = sandbox.lanectl(&["status", "--json"]);
 
     send("-TERM", daemon.id());
     let ended = daemon.finish();
     assert_eq!(ended.code, 0, "{ended:?}");
 
-    let json = sandbox.lanectl(&["log", "--kind", "disk_unaccounted", "--json"]);
     let lines: Value = serde_json::from_str(json.stdout.trim()).unwrap();
     let details: Vec<&str> = lines["lines"]
         .as_array()
@@ -110,7 +112,7 @@ fn the_census_lists_what_no_holding_accounts_for_and_the_warnings_and_removes_no
         "the census removed something"
     );
 
-    let status = sandbox.lanectl(&["status", "--json"]);
+    assert_eq!(status.code, 0, "{status:?}");
     let status: Value = serde_json::from_str(status.stdout.trim()).unwrap();
     assert!(
         status["health"]["census"]["unaccounted"]
