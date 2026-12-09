@@ -1,0 +1,43 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "35c83176032ee1fe0884e5b26618b3adfb6ce335",
+      "hash": "sha256:8ba0f4587ffedd0ba2e2c1c7a53d7f36801cc01140b76dfa6b37c0e3a8bb21fd",
+      "link": "tests",
+      "name": "crates/lanectl/src/cli/args.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796860653788,
+  "expires": null,
+  "frame": [
+    {
+      "address": "e23b5d04cb7be394737cb750f787d6e731081598",
+      "hash": "sha256:34ac480cd7c3e61e154ad340172c63bdec5fa2b45c42872a523cc52a513019ba",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "27"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a234e5-3d6a-77c8-a08f-69bfd701257a"
+    }
+  ],
+  "id": "01a25d3d-b211-7494-bbfd-95ad54c19010",
+  "kind": "decision",
+  "reason": "the help says which JSON is printed instead of the text lines, and the error and warnings on stderr are JSON; the behaviour the tests check is the same",
+  "revision": "b8d88bc336735c759a4c86a22bb9775de3459f2e",
+  "seen": "sha256:08df24296f292cdcc5c821655a2b17da11d161c05a4fbb456aac61fe8991704e",
+  "seen_address": "fb9f5ee5acd2414a7579933531912a0de75be9c6",
+  "subject": "01a234e5-3d6a-77c8-a08f-69c093da2944",
+  "v": 1,
+  "verb": "approve"
+}

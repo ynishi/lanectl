@@ -1,0 +1,67 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "3eb248fe54c3e788be5763d0c71d815c32836886",
+      "hash": "sha256:102d292838d28e38b581ee7aee0d1bc390f8fd55a0828f9247c5ff2f20b5321a",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/app/settings/key.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "74373685c428dc357876a1e61434a1eb7585d07b",
+      "hash": "sha256:2b46eb4a3de85843d5fce32017d99f656fc848519642b941428a2d112f0314f7",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/infra/config_toml/env.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "dd74ae09cbea23f34b894750a5ff1cf5b4f7166a",
+      "hash": "sha256:3e34fac6815b4addd36e89e4308f79ab8524bc6781f285a78edff7630a24ab26",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/settings_guard_scope.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "35c83176032ee1fe0884e5b26618b3adfb6ce335",
+      "hash": "sha256:8ba0f4587ffedd0ba2e2c1c7a53d7f36801cc01140b76dfa6b37c0e3a8bb21fd",
+      "link": "tests",
+      "name": "crates/lanectl/src/cli/args.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796860653788,
+  "expires": null,
+  "frame": [
+    {
+      "address": "de66730d6b607f5b7ffd35b097b896716ed12c03",
+      "hash": "sha256:4065be9e8f5cc4ddc91d9f75654dfdb50030303966dbde3c612ba3a630fcc95e",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "28"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a2353c-c5b6-706c-aed5-eaabda10ed6b"
+    }
+  ],
+  "id": "01a25d3d-b24c-76e1-9938-2bbc820daef4",
+  "kind": "decision",
+  "reason": "the help says which JSON is printed instead of the text lines, and the error and warnings on stderr are JSON; the behaviour the tests check is the same",
+  "revision": "b8d88bc336735c759a4c86a22bb9775de3459f2e",
+  "seen": "sha256:2292bc7db4ecfa3580abe5a19ba93d7bacd07795f42bdcfdd0c28e112368428c",
+  "seen_address": "04eae0a2623a64e6570ece78ec2888e9f0751e0b",
+  "subject": "01a2353c-c5b6-706c-aed5-eaacc27e4379",
+  "v": 1,
+  "verb": "approve"
+}
