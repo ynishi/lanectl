@@ -18,7 +18,6 @@ use std::fs;
 use std::process::Command;
 
 use lanectl_test_support::{Sandbox, wait_until};
-use serde_json::Value;
 
 /// The lanectl program these tests run.
 const LANECTL: &str = env!("CARGO_BIN_EXE_lanectl");
@@ -65,39 +64,36 @@ fn the_census_lists_what_no_holding_accounts_for_and_the_warnings_and_removes_no
     );
 
     let daemon = sandbox.start(&["daemon"]);
+    sandbox.wait_until_daemon_runs();
+    let events = |kind: &str| -> Vec<String> {
+        sandbox.json(&["log", "--kind", kind])["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|line| line["Watch"]["event"].to_string())
+            .collect()
+    };
     wait_until("the log to name the directory under no holding", || {
-        sandbox
-            .lanectl(&["log", "--kind", "disk_unaccounted"])
-            .stdout
-            .contains("stray")
+        events("disk_unaccounted")
+            .iter()
+            .any(|event| event.contains("stray"))
     });
     wait_until("the log to say the transcript is over its cap", || {
-        sandbox
-            .lanectl(&["log", "--kind", "holding_warned"])
-            .stdout
-            .contains("claude: ")
+        events("holding_warned")
+            .iter()
+            .any(|event| event.contains("claude"))
     });
     wait_until("status to show the last census", || {
-        sandbox
-            .lanectl(&["status"])
-            .stdout
-            .contains("census: as of ")
+        !sandbox.status()["health"]["census"].is_null()
     });
     // `log` and `status` ask the daemon, so they are read while the daemon runs.
-    let json = sandbox.lanectl(&["log", "--kind", "disk_unaccounted", "--json"]);
-    let status = sandbox.lanectl(&["status", "--json"]);
+    let details = events("disk_unaccounted");
+    let status = sandbox.status();
 
     send("-TERM", daemon.id());
     let ended = daemon.finish();
     assert_eq!(ended.code, 0, "{ended:?}");
 
-    let lines: Value = serde_json::from_str(json.stdout.trim()).unwrap();
-    let details: Vec<&str> = lines["lines"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|line| line["detail"].as_str().unwrap())
-        .collect();
     assert!(
         details.iter().any(|detail| detail.contains("stray")),
         "{details:?}"
@@ -112,8 +108,6 @@ fn the_census_lists_what_no_holding_accounts_for_and_the_warnings_and_removes_no
         "the census removed something"
     );
 
-    assert_eq!(status.code, 0, "{status:?}");
-    let status: Value = serde_json::from_str(status.stdout.trim()).unwrap();
     assert!(
         status["health"]["census"]["unaccounted"]
             .as_array()

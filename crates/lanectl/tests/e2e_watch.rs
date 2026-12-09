@@ -15,14 +15,28 @@ use std::process::Command;
 
 use lanectl_test_support::reading::Reading;
 use lanectl_test_support::{Ran, Sandbox, wait_until};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// The lanectl program these tests run.
 const LANECTL: &str = env!("CARGO_BIN_EXE_lanectl");
 
-fn json(ran: &Ran) -> Value {
-    assert_eq!(ran.stdout.lines().count(), 1, "{ran:?}");
-    serde_json::from_str(&ran.stdout).unwrap()
+/// The note a wait writes when it starts to follow one job.
+const WATCHING_ONE: &str = r#"lanectl: {"Watching":{"live":1}}"#;
+
+/// The note a `run` or `acquire` writes when it starts to wait for a slot.
+const BEGAN: &str = r#"lanectl: {"Voice":{"Began""#;
+
+/// The report of a `wait`.
+fn report(ran: &Ran) -> Value {
+    ran.json()["report"].clone()
+}
+
+/// The jobs of `history --owner owner`.
+fn rows_of(sandbox: &Sandbox, owner: &str) -> Vec<Value> {
+    sandbox.json(&["history", "--owner", owner])["rows"]
+        .as_array()
+        .unwrap()
+        .clone()
 }
 
 #[test]
@@ -33,38 +47,22 @@ fn a_wait_ends_with_0_when_the_job_it_follows_is_given_back_and_prints_how_it_en
         &sandbox,
         &["wait", "--owner", "alpha", "--wait-timeout", "30"],
     );
-    wait.until_it_says("waiting for 1 job to end");
+    wait.until_it_says(WATCHING_ONE);
 
     let released = sandbox.lanectl(&["release", "--lease", &lease, "--result", "done"]);
     assert_eq!(released.code, 0, "{released:?}");
     let ran = wait.finish();
 
     assert_eq!(ran.code, 0, "{ran:?}");
-    assert_eq!(ran.stdout.lines().count(), 1, "{ran:?}");
-    assert!(ran.stdout.contains("alpha"), "{ran:?}");
-    assert!(ran.stdout.contains("released"), "{ran:?}");
-    assert!(
-        ran.stderr.contains("lanectl: waiting for 1 job to end\n"),
-        "{ran:?}"
+    let value = ran.json();
+    assert_eq!(value["watched"], json!({"Owner": "alpha"}));
+    let ended = value["report"]["Ended"].as_array().unwrap();
+    assert_eq!(ended.len(), 1, "{value}");
+    assert_eq!(ended[0]["job"]["spec"]["owner"]["name"], "alpha");
+    assert_eq!(
+        ended[0]["job"]["state"]["end"],
+        json!({"released": {"result": "done"}})
     );
-    assert!(!ran.stderr.contains("nothing to wait for"), "{ran:?}");
-}
-
-#[test]
-fn a_wait_as_json_says_ended_with_each_job_followed() {
-    let sandbox = Sandbox::new(LANECTL).served();
-    let lease = sandbox.hold("alpha");
-    let mut wait = Reading::start(&sandbox, &["wait", "--lease", &lease, "--json"]);
-    wait.until_it_says("waiting for 1 job to end");
-
-    sandbox.lanectl(&["release", "--lease", &lease]);
-    let ran = wait.finish();
-
-    assert_eq!(ran.code, 0, "{ran:?}");
-    let value = json(&ran);
-    assert_eq!(value["outcome"], "ended");
-    assert_eq!(value["jobs"][0]["owner"], "alpha");
-    assert_eq!(value["jobs"][0]["end"]["kind"], "finished");
 }
 
 #[test]
@@ -79,24 +77,24 @@ fn a_wait_ends_with_0_also_when_the_job_it_followed_failed() {
     );
     let run = sandbox.start(&["run", "--owner", "bg", "--", "sh", "-c", &job]);
     wait_until("the job to be recorded", || {
-        sandbox
-            .lanectl(&["history", "--owner", "bg"])
-            .stdout
-            .contains("bg")
+        !rows_of(&sandbox, "bg").is_empty()
     });
     let mut wait = Reading::start(&sandbox, &["wait", "--owner", "bg", "--wait-timeout", "30"]);
-    wait.until_it_says("waiting for 1 job to end");
+    wait.until_it_says(WATCHING_ONE);
 
     fs::write(&go, "").unwrap();
     let ran = wait.finish();
 
     assert_eq!(ran.code, 0, "{ran:?}");
-    assert!(ran.stdout.contains("exit 7"), "{ran:?}");
+    assert_eq!(
+        report(&ran)["Ended"][0]["job"]["state"]["end"],
+        json!({"ran": {"completed": {"exited": 7}}})
+    );
     assert_eq!(run.finish().code, 7);
 }
 
 #[test]
-fn a_wait_for_a_job_that_had_ended_already_says_so_prints_its_line_and_exits_2() {
+fn a_wait_for_a_job_that_had_ended_already_prints_it_and_exits_2() {
     let sandbox = Sandbox::new(LANECTL).served();
     let first = sandbox.lanectl(&["run", "--owner", "done", "--", "true"]);
     assert_eq!(first.code, 0, "{first:?}");
@@ -104,14 +102,10 @@ fn a_wait_for_a_job_that_had_ended_already_says_so_prints_its_line_and_exits_2()
     let ran = sandbox.lanectl(&["wait", "--owner", "done"]);
 
     assert_eq!(ran.code, 2, "{ran:?}");
-    assert!(ran.stdout.contains("exit 0"), "{ran:?}");
     assert_eq!(
-        ran.stderr,
-        "lanectl: nothing to wait for: the jobs asked for under the name done had ended already (exit 0)\n"
+        report(&ran)["NothingLive"]["job"]["state"]["end"],
+        json!({"ran": {"completed": {"exited": 0}}})
     );
-    let as_json = sandbox.lanectl(&["wait", "--owner", "done", "--json"]);
-    assert_eq!(as_json.code, 2, "{as_json:?}");
-    assert_eq!(json(&as_json)["outcome"], "nothing_to_wait_for");
 }
 
 #[test]
@@ -119,8 +113,8 @@ fn a_wait_finds_the_job_of_a_run_that_named_no_owner_by_its_default_name() {
     let sandbox = Sandbox::new(LANECTL).served();
     let first = sandbox.lanectl(&["run", "--", "true"]);
     assert_eq!(first.code, 0, "{first:?}");
-    let history = sandbox.lanectl(&["history", "--json"]);
-    let owner = json(&history)["jobs"][0]["owner"]
+    let history = sandbox.json(&["history"]);
+    let owner = history["rows"][0]["job"]["spec"]["owner"]["name"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -130,17 +124,16 @@ fn a_wait_finds_the_job_of_a_run_that_named_no_owner_by_its_default_name() {
     let ran = sandbox.lanectl(&["wait", "--owner", &owner]);
 
     assert_eq!(ran.code, 2, "{ran:?}");
-    assert!(ran.stdout.contains("exit 0"), "{ran:?}");
+    assert!(report(&ran)["NothingLive"].is_object(), "{ran:?}");
 }
 
 #[test]
-fn a_wait_for_a_job_or_a_lease_that_had_ended_already_exits_2_with_the_line_of_the_job() {
+fn a_wait_for_a_job_or_a_lease_that_had_ended_already_exits_2_with_the_job() {
     let sandbox = Sandbox::new(LANECTL).served();
     let lease = sandbox.hold("alpha");
     let released = sandbox.lanectl(&["release", "--lease", &lease]);
     assert_eq!(released.code, 0, "{released:?}");
-    let history = sandbox.lanectl(&["history", "--json"]);
-    let job = json(&history)["jobs"][0]["job"]
+    let job = rows_of(&sandbox, "alpha")[0]["job"]["id"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -151,9 +144,9 @@ fn a_wait_for_a_job_or_a_lease_that_had_ended_already_exits_2_with_the_line_of_t
     ] {
         let ran = sandbox.lanectl(&args);
         assert_eq!(ran.code, 2, "{args:?}: {ran:?}");
-        assert!(ran.stdout.contains("alpha"), "{args:?}: {ran:?}");
-        assert!(
-            ran.stderr.contains("nothing to wait for"),
+        assert_eq!(
+            report(&ran)["NothingLive"]["job"]["spec"]["owner"]["name"],
+            "alpha",
             "{args:?}: {ran:?}"
         );
     }
@@ -172,15 +165,8 @@ fn a_wait_for_what_has_no_record_exits_1() {
     ] {
         let ran = sandbox.lanectl(args);
         assert_eq!(ran.code, 1, "{args:?}: {ran:?}");
-        assert!(
-            ran.stderr.starts_with("lanectl: no record of "),
-            "{args:?}: {ran:?}"
-        );
-        assert_eq!(ran.stdout, "", "{args:?}: {ran:?}");
+        assert_eq!(report(&ran), json!("Unknown"), "{args:?}: {ran:?}");
     }
-    let as_json = sandbox.lanectl(&["wait", "--owner", "nobody", "--json"]);
-    assert_eq!(as_json.code, 1, "{as_json:?}");
-    assert_eq!(json(&as_json)["outcome"], "unknown");
 }
 
 #[test]
@@ -191,12 +177,10 @@ fn a_wait_whose_time_runs_out_exits_124_and_leaves_the_job_alone() {
     let ran = sandbox.lanectl(&["wait", "--lease", &lease, "--wait-timeout", "1"]);
 
     assert_eq!(ran.code, 124, "{ran:?}");
-    assert!(
-        ran.stderr
-            .contains("lanectl: gave up waiting for 1 job to end: the wait timed out\n"),
-        "{ran:?}"
+    assert_eq!(
+        report(&ran),
+        json!({"Stopped": {"end": "Timeout", "live": 1}})
     );
-    assert_eq!(ran.stdout, "");
     let heartbeat = sandbox.lanectl(&["heartbeat", "--lease", &lease]);
     assert_eq!(heartbeat.code, 0, "the lease is still held: {heartbeat:?}");
 }
@@ -209,15 +193,16 @@ fn a_signal_stops_a_wait_with_128_plus_the_signal() {
         &sandbox,
         &["wait", "--owner", "alpha", "--wait-timeout", "none"],
     );
-    wait.until_it_says("waiting for 1 job to end");
+    wait.until_it_says(WATCHING_ONE);
 
     wait.signal("TERM");
     let ran = wait.finish();
 
     assert_eq!(ran.code, 143, "{ran:?}");
-    assert!(
-        ran.stderr
-            .contains("lanectl: stopped waiting for 1 job to end: received SIGTERM\n"),
+    assert_eq!(report(&ran)["Stopped"]["live"], 1, "{ran:?}");
+    assert_eq!(
+        report(&ran)["Stopped"]["end"]["Signal"],
+        "terminate",
         "{ran:?}"
     );
 }
@@ -231,26 +216,23 @@ fn a_job_whose_process_died_is_ended_by_the_daemon_and_found_ended() {
     assert_eq!(held.code, 0, "{held:?}");
     holder.kill().unwrap();
     holder.wait().unwrap();
+    let expired = || {
+        sandbox.json(&["log", "--kind", "lease_expired"])["lines"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
     // The daemon frees the slots of holders that are gone, and records it.
-    wait_until("the daemon to expire the lease", || {
-        sandbox
-            .lanectl(&["log", "--kind", "lease_expired"])
-            .stdout
-            .contains("lease_expired")
-    });
+    wait_until("the daemon to expire the lease", || expired() > 0);
 
-    let ran = sandbox.lanectl(&["wait", "--owner", "mortal", "--json"]);
+    let ran = sandbox.lanectl(&["wait", "--owner", "mortal"]);
 
     assert_eq!(ran.code, 2, "{ran:?}");
-    let value = json(&ran);
-    assert_eq!(value["outcome"], "nothing_to_wait_for");
-    assert_eq!(
-        value["job"]["end"],
-        serde_json::json!({"kind": "expired", "why": "owner_gone"})
-    );
+    let state = &report(&ran)["NothingLive"]["job"]["state"];
+    assert_eq!(state["status"], "expired", "{state}");
+    assert_eq!(state["reason"], "owner_gone", "{state}");
     // The one record of the expiry is the daemon's.
-    let log = sandbox.lanectl(&["log", "--kind", "lease_expired"]);
-    assert_eq!(log.stdout.lines().count(), 1, "{log:?}");
+    assert_eq!(expired(), 1);
 }
 
 #[test]
@@ -258,7 +240,7 @@ fn a_run_with_no_limit_on_its_wait_waits_for_the_slot_and_runs() {
     let sandbox = Sandbox::new(LANECTL).served();
     let lease = sandbox.hold("alpha");
     let mut run = Reading::start(&sandbox, &["run", "--wait-timeout", "none", "--", "true"]);
-    run.until_it_says("waiting for a slot");
+    run.until_it_says(BEGAN);
 
     let released = sandbox.lanectl(&["release", "--lease", &lease]);
     assert_eq!(released.code, 0, "{released:?}");
@@ -266,10 +248,11 @@ fn a_run_with_no_limit_on_its_wait_waits_for_the_slot_and_runs() {
 
     assert_eq!(ran.code, 0, "{ran:?}");
     assert!(
-        ran.stderr.contains("lanectl: waiting for a slot: "),
+        ran.notes()
+            .iter()
+            .any(|note| note["Voice"]["Granted"]["waited"].is_u64()),
         "{ran:?}"
     );
-    assert!(ran.stderr.contains("lanectl: got a slot after "), "{ran:?}");
 }
 
 /// The lease is never released: its holder does nothing, and the slot comes to
@@ -293,13 +276,13 @@ fn a_run_with_no_limit_on_its_wait_ends_on_a_signal_with_128_plus_the_signal() {
     let sandbox = Sandbox::new(LANECTL).served();
     sandbox.hold("alpha");
     let mut run = Reading::start(&sandbox, &["run", "--wait-timeout", "none", "--", "true"]);
-    run.until_it_says("waiting for a slot");
+    run.until_it_says(BEGAN);
 
     run.signal("TERM");
     let ran = run.finish();
 
     assert_eq!(ran.code, 143, "{ran:?}");
-    assert!(ran.stderr.contains("stopped waiting for a slot"), "{ran:?}");
+    assert!(ran.json()["Cancelled"].is_object(), "{ran:?}");
 }
 
 #[test]
@@ -320,14 +303,14 @@ fn an_acquire_with_no_limit_on_its_wait_gets_the_slot_when_it_comes() {
             "work",
         ],
     );
-    acquire.until_it_says("waiting for a slot");
+    acquire.until_it_says(BEGAN);
 
     let released = sandbox.lanectl(&["release", "--lease", &lease]);
     assert_eq!(released.code, 0, "{released:?}");
     let ran = acquire.finish();
 
     assert_eq!(ran.code, 0, "{ran:?}");
-    assert_eq!(ran.stdout.trim().len(), 36, "{ran:?}");
+    assert!(ran.json()["Granted"]["lease"].is_string(), "{ran:?}");
 }
 
 #[test]

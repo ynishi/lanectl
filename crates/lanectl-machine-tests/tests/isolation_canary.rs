@@ -80,9 +80,7 @@ fn project_with_a_job(sandbox: &Sandbox) {
 
 /// What a dry run of `lanectl clean` says, as JSON.
 fn dry_run(sandbox: &Sandbox) -> Value {
-    let ran = sandbox.lanectl(&["--json", "clean", "--dry-run"]);
-    assert_eq!(ran.code, 0, "{ran:?}");
-    serde_json::from_str(ran.stdout.trim()).unwrap()
+    sandbox.json(&["clean", "--dry-run"])
 }
 
 #[test]

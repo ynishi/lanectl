@@ -39,7 +39,7 @@ use std::time::Duration;
 use lanectl_test_support::fence::{self, OwnRecipe};
 use lanectl_test_support::isolation::{Isolation, lanectl_bin};
 use lanectl_test_support::marker::marker;
-use lanectl_test_support::{Sandbox, wait_until};
+use lanectl_test_support::{Sandbox, setting, wait_until};
 use serde_json::Value;
 
 const SIGTERM: i32 = 15;
@@ -97,14 +97,11 @@ fn fenced_sandbox(marker: &str, tool: &Path) -> Sandbox {
             table: &OWN_TABLE.replace("@MARKER@", marker),
         },
     );
-    let ran = sandbox.lanectl(&["config", "show"]);
-    assert_eq!(ran.code, 0, "{ran:?}");
-    assert!(
-        ran.stdout.contains("guard.mode = enforce"),
-        "{}",
-        ran.stdout
-    );
-    assert!(ran.stdout.contains("cleanup.mode = on"), "{}", ran.stdout);
+    let entries = sandbox.json(&["config", "show"]);
+    let (guard, _) = setting(&entries, "guard.mode");
+    assert!(guard.to_string().contains("enforce"), "{guard}");
+    let (cleanup, _) = setting(&entries, "cleanup.mode");
+    assert!(cleanup.to_string().contains("on"), "{cleanup}");
     sandbox
 }
 
@@ -147,14 +144,7 @@ impl Drop for Stray {
     }
 }
 
-/// The `status --json` object.
-fn status_json(sandbox: &Sandbox) -> Value {
-    let ran = sandbox.lanectl(&["status", "--json"]);
-    assert_eq!(ran.code, 0, "{ran:?}");
-    serde_json::from_str(ran.stdout.trim()).unwrap()
-}
-
-/// The builds of a list of `status --json` that are `sleep`s, with their pid.
+/// The builds of a list of `status` that are `sleep`s, with their pid.
 fn sleeps(list: &Value, pid: u64) -> Vec<&Value> {
     list.as_array()
         .unwrap()
@@ -192,13 +182,7 @@ fn what_a_tool_starts_under_a_hold_is_covered_while_a_build_nothing_holds_is_sto
     .unwrap();
     let sandbox = fenced_sandbox(&marker, &tool);
     let _daemon = sandbox.start(&["daemon"]);
-    // Until the daemon listens, `status` finds no daemon and prints nothing.
-    wait_until("the daemon to be running", || {
-        sandbox
-            .lanectl(&["status"])
-            .stdout
-            .contains("daemon: running")
-    });
+    sandbox.wait_until_daemon_runs();
 
     // A work tree lanectl has run a job in, and a cleaning that runs the tool.
     let project = sandbox.path().join("project");
@@ -222,7 +206,7 @@ fn what_a_tool_starts_under_a_hold_is_covered_while_a_build_nothing_holds_is_sto
         .parse()
         .unwrap();
     assert_eq!(
-        status_json(&sandbox)["cleaning"].as_array().unwrap().len(),
+        sandbox.status()["cleaning"].as_array().unwrap().len(),
         1,
         "the tool runs under the hold"
     );
@@ -241,7 +225,7 @@ fn what_a_tool_starts_under_a_hold_is_covered_while_a_build_nothing_holds_is_sto
         alive(tools_sleep),
         "the guard stopped what the tool started"
     );
-    let guard = status_json(&sandbox)["guard"].clone();
+    let guard = sandbox.status()["guard"].clone();
     assert!(sleeps(&guard["strays"], tools_sleep).is_empty(), "{guard}");
     assert!(
         sleeps(&guard["recently_cleared"], tools_sleep).is_empty(),
@@ -264,10 +248,7 @@ fn what_a_tool_starts_under_a_hold_is_covered_while_a_build_nothing_holds_is_sto
     assert_eq!(ran.code, 128 + SIGTERM, "{ran:?}");
     wait_until("what the tool started to be gone", || !alive(tools_sleep));
     assert!(
-        status_json(&sandbox)["cleaning"]
-            .as_array()
-            .unwrap()
-            .is_empty(),
+        sandbox.status()["cleaning"].as_array().unwrap().is_empty(),
         "no hold is left"
     );
 }

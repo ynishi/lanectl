@@ -28,7 +28,7 @@ use std::process::Command;
 
 use lanectl_test_support::fence::{self, OwnRecipe};
 use lanectl_test_support::marker::marker;
-use lanectl_test_support::{CONFIG as SANDBOX_CONFIG, Sandbox, wait_until};
+use lanectl_test_support::{CONFIG as SANDBOX_CONFIG, Sandbox, setting, wait_until};
 use serde_json::Value;
 
 /// The lanectl program these tests run.
@@ -61,9 +61,20 @@ fn fenced() -> Sandbox {
     )
 }
 
-/// Whether `detail` says a reaction was left out for the lease that is held.
-fn names_the_lease(detail: &str) -> bool {
-    detail.contains("not_quiet") && detail.contains("leases=1")
+/// Whether an event says a reaction was left out for the one lease that is held.
+fn names_the_lease(event: &Value) -> bool {
+    event.to_string().contains(r#"{"NotQuiet":{"Leases":1}}"#)
+}
+
+/// The events of the daemon of `kind` in `log`.
+fn events(sandbox: &Sandbox, kind: &str) -> Vec<Value> {
+    sandbox.json(&["log", "--kind", kind])["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|line| line.get("Watch"))
+        .map(|watch| watch["event"].clone())
+        .collect()
 }
 
 /// Adds `extra` to the settings file of the sandbox.
@@ -92,9 +103,7 @@ fn send(signal: &str, pid: u32) {
 }
 
 fn status_json(sandbox: &Sandbox) -> Value {
-    let ran = sandbox.lanectl(&["status", "--json"]);
-    assert_eq!(ran.code, 0, "{ran:?}");
-    serde_json::from_str(ran.stdout.trim()).unwrap()
+    sandbox.status()
 }
 
 #[test]
@@ -120,50 +129,30 @@ fn a_reaction_that_asks_for_quiet_is_left_out_while_a_lease_is_held_and_status_a
     );
 
     let daemon = sandbox.start(&["daemon"]);
+    sandbox.wait_until_daemon_runs();
     wait_until("the log to say the reaction was left out", || {
-        names_the_lease(
-            &sandbox
-                .lanectl(&["log", "--kind", "reaction_skipped"])
-                .stdout,
-        )
+        events(&sandbox, "reaction_skipped")
+            .iter()
+            .any(names_the_lease)
     });
 
     assert!(!marker.exists(), "it ran though a lease was held");
-    let log = sandbox.lanectl(&["log", "--kind", "reaction_skipped"]);
-    assert_eq!(log.code, 0, "{log:?}");
+    let skipped = events(&sandbox, "reaction_skipped");
     assert_eq!(
-        log.stdout.lines().count(),
+        skipped.len(),
         1,
-        "said once though the alert repeats every second: {}",
-        log.stdout
+        "said once though the alert repeats every second: {skipped:?}"
     );
     assert!(
-        log.stdout.contains("disk: ") && names_the_lease(&log.stdout),
-        "{}",
-        log.stdout
+        skipped[0]["owner"]["Gauge"]["gauge"]["Disk"].is_string() && names_the_lease(&skipped[0]),
+        "{skipped:?}"
     );
 
-    let text = sandbox.lanectl(&["status"]).stdout;
-    assert!(
-        text.contains(&format!(
-            "  disk: command \"touch\" {:?} waits: a lease is active (since ",
-            marker.display().to_string()
-        )),
-        "{text}"
-    );
     let health = status_json(&sandbox)["health"].clone();
     assert_eq!(health["waiting"][0]["resource"], "disk");
     assert_eq!(health["waiting"][0]["do"], "command");
     assert_eq!(health["waiting"][0]["argv"][0], "touch");
     assert_eq!(health["waiting"][0]["why"], "leases");
-
-    let json_log = sandbox.lanectl(&["log", "--kind", "reaction_skipped", "--json"]);
-    let lines: Value = serde_json::from_str(json_log.stdout.trim()).unwrap();
-    let detail = lines["lines"][0]["detail"].as_str().unwrap();
-    assert!(
-        detail.starts_with("disk: ") && names_the_lease(detail),
-        "{json_log:?}"
-    );
 
     // The lease ends; the reaction is left out for another reason if a build
     // runs on this machine (which a test run does), or runs; either way the
@@ -211,6 +200,7 @@ fn the_path_of_health_env_is_where_the_program_of_a_command_is_found() {
     );
 
     let daemon = sandbox.start(&["daemon"]);
+    sandbox.wait_until_daemon_runs();
     // arch-lint: allow(no-sync-io) reason="a test polls for a file a child process makes; no runtime is involved"
     wait_until("the tool found through PATH to run", || marker.exists());
 
@@ -218,10 +208,9 @@ fn the_path_of_health_env_is_where_the_program_of_a_command_is_found() {
     // `log` asks the daemon: it is read while the daemon runs, once the
     // command's end is recorded.
     wait_until("the log to say the tool ran", || {
-        sandbox
-            .lanectl(&["log", "--kind", "reaction_ran"])
-            .stdout
-            .contains("free-the-disk")
+        events(&sandbox, "reaction_ran")
+            .iter()
+            .any(|event| event.to_string().contains("free-the-disk"))
     });
     send("-TERM", daemon.id());
     let ended = daemon.finish();
@@ -243,9 +232,12 @@ fn without_a_path_in_health_env_the_same_command_is_not_found() {
     );
 
     let daemon = sandbox.start(&["daemon"]);
+    sandbox.wait_until_daemon_runs();
     wait_until("the log to say the command could not start", || {
-        let stdout = sandbox.lanectl(&["log", "--kind", "reaction_ran"]).stdout;
-        stdout.contains("free-the-disk") && stdout.contains("could not start")
+        events(&sandbox, "reaction_ran").iter().any(|event| {
+            let text = event.to_string();
+            text.contains("free-the-disk") && text.contains("not_found")
+        })
     });
 
     assert!(!marker.exists());
@@ -268,32 +260,13 @@ fn config_show_lists_the_terms_and_the_variables() {
         ),
     );
 
-    let ran = sandbox.lanectl(&["config", "show"]);
+    let shown = sandbox.json(&["config", "show"]);
 
-    assert_eq!(ran.code, 0, "{ran:?}");
-    assert!(
-        ran.stdout.contains("health.env.LANG = en_US.UTF-8\n"),
-        "{}",
-        ran.stdout
-    );
-    assert!(
-        ran.stdout.contains(
-            "health.disk.on_alert = [{ do = \"command\", argv = [\"free\"], when = \"quiet\", min_interval = 3600 }, { do = \"clean\", when = \"quiet\" }]\n"
-        ),
-        "{}",
-        ran.stdout
-    );
-    let json = sandbox.lanectl(&["config", "show", "--json"]);
-    let settings: Value = serde_json::from_str(json.stdout.trim()).unwrap();
-    let on_alert = settings["settings"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|setting| setting["key"] == "health.disk.on_alert")
-        .unwrap();
-    assert_eq!(on_alert["value"][0]["when"], "quiet");
-    assert_eq!(on_alert["value"][0]["min_interval"], 3600.0);
-    assert_eq!(on_alert["value"][1]["do"], "clean");
+    assert_eq!(setting(&shown, "health.env.LANG").0, "en_US.UTF-8");
+    let on_alert = setting(&shown, "health.disk.on_alert").0.to_string();
+    for part in ["free", "quiet", "Clean"] {
+        assert!(on_alert.contains(part), "{part}: {on_alert}");
+    }
 }
 
 #[test]

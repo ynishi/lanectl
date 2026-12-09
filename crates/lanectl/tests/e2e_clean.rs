@@ -18,7 +18,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use lanectl_test_support::Sandbox;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// The lanectl program these tests run.
 const LANECTL: &str = env!("CARGO_BIN_EXE_lanectl");
@@ -69,6 +69,13 @@ fn exists(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
 }
 
+/// The one workspace of a `clean` report.
+fn the_workspace(report: &Value) -> Value {
+    let workspaces = report["workspaces"].as_array().unwrap();
+    assert_eq!(workspaces.len(), 1, "{report}");
+    workspaces[0].clone()
+}
+
 #[test]
 fn with_the_default_mode_clean_says_what_it_would_remove_and_removes_nothing() {
     let sandbox = Sandbox::new(LANECTL);
@@ -78,24 +85,12 @@ fn with_the_default_mode_clean_says_what_it_would_remove_and_removes_nothing() {
     let sandbox = sandbox.served();
     let project = project_with_a_job(&sandbox);
 
-    let ran = sandbox.lanectl(&["clean"]);
+    let report = sandbox.json(&["clean"]);
 
-    assert_eq!(ran.code, 0, "{ran:?}");
-    assert!(
-        ran.stdout.contains("would remove target (cargo)"),
-        "{}",
-        ran.stdout
-    );
-    assert!(
-        ran.stdout.contains("would remove 1 directories"),
-        "{}",
-        ran.stdout
-    );
-    assert!(
-        ran.stderr.contains("dry run: nothing was removed"),
-        "{}",
-        ran.stderr
-    );
+    assert_eq!(report["mode"], "dry_run");
+    let removed = &the_workspace(&report)["removed"];
+    assert_eq!(removed.as_array().unwrap().len(), 1, "{report}");
+    assert_eq!(removed[0]["dir"], "target", "{report}");
     assert!(exists(&project.join("target").join("debug").join("x.bin")));
     assert!(exists(&project.join("Cargo.toml")));
 }
@@ -109,11 +104,7 @@ fn with_the_mode_on_clean_removes_the_target_and_keeps_the_rest() {
     let ran = sandbox.lanectl(&["clean"]);
 
     assert_eq!(ran.code, 0, "{ran:?}");
-    assert!(
-        ran.stdout.contains("removed target (cargo)"),
-        "{}",
-        ran.stdout
-    );
+    assert_eq!(the_workspace(&ran.json())["removed"][0]["dir"], "target");
     assert_eq!(ran.stderr, "", "{}", ran.stderr);
     assert!(!exists(&project.join("target")), "target is gone");
     assert!(exists(&project.join("Cargo.toml")));
@@ -126,14 +117,10 @@ fn the_dry_run_flag_shows_what_would_go_even_when_the_mode_is_on() {
     let sandbox = sandbox_with("mode = \"on\"");
     let project = project_with_a_job(&sandbox);
 
-    let ran = sandbox.lanectl(&["clean", "--dry-run"]);
+    let report = sandbox.json(&["clean", "--dry-run"]);
 
-    assert_eq!(ran.code, 0, "{ran:?}");
-    assert!(
-        ran.stdout.contains("would remove target (cargo)"),
-        "{}",
-        ran.stdout
-    );
+    assert_eq!(report["mode"], "dry_run");
+    assert_eq!(the_workspace(&report)["removed"][0]["dir"], "target");
     assert!(exists(&project.join("target")));
 }
 
@@ -142,11 +129,10 @@ fn the_mode_off_does_nothing() {
     let sandbox = sandbox_with("mode = \"off\"");
     let project = project_with_a_job(&sandbox);
 
-    let ran = sandbox.lanectl(&["clean"]);
+    let report = sandbox.json(&["clean"]);
 
-    assert_eq!(ran.code, 0, "{ran:?}");
-    assert!(ran.stdout.contains("nothing to remove"), "{}", ran.stdout);
-    assert!(ran.stderr.contains("cleanup is off"), "{}", ran.stderr);
+    assert_eq!(report["mode"], "off");
+    assert_eq!(the_workspace(&report)["removed"], json!([]), "{report}");
     assert!(exists(&project.join("target")));
 }
 
@@ -166,20 +152,15 @@ fn a_workspace_with_a_lease_is_kept_while_another_process_holds_it() {
     ]);
     assert_eq!(held.code, 0, "{held:?}");
 
-    let ran = sandbox.lanectl(&["clean"]);
+    let report = sandbox.json(&["clean"]);
 
-    assert_eq!(ran.code, 0, "{ran:?}");
-    assert!(
-        ran.stdout.contains("a lease runs a job in it"),
-        "{}",
-        ran.stdout
-    );
+    assert_eq!(the_workspace(&report)["removed"], json!([]), "{report}");
     assert!(
         exists(&project.join("target")),
         "kept while the lease is held"
     );
 
-    let lease = held.stdout.trim().to_owned();
+    let lease = held.json()["Granted"]["lease"].as_str().unwrap().to_owned();
     let released = sandbox.lanectl(&["release", "--lease", &lease]);
     assert_eq!(released.code, 0, "{released:?}");
     let again = sandbox.lanectl(&["clean"]);
@@ -192,15 +173,11 @@ fn clean_prints_one_json_object_that_lists_what_was_removed_and_kept() {
     let sandbox = sandbox_with("mode = \"on\"");
     let project = project_with_a_job(&sandbox);
 
-    let ran = sandbox.lanectl(&["clean", "--json"]);
+    let json = sandbox.json(&["clean"]);
 
-    assert_eq!(ran.code, 0, "{ran:?}");
-    let json: Value = serde_json::from_str(ran.stdout.trim()).unwrap();
     assert_eq!(json["end"], "Finished");
     assert_eq!(json["mode"], "on");
-    let workspaces = json["workspaces"].as_array().unwrap();
-    assert_eq!(workspaces.len(), 1);
-    let removed = &workspaces[0]["removed"][0];
+    let removed = &the_workspace(&json)["removed"][0];
     assert_eq!(removed["recipe"], "cargo");
     assert_eq!(removed["dir"], "target");
     assert!(removed["bytes"].as_u64().unwrap() >= 1000);
@@ -227,14 +204,11 @@ fn a_target_that_is_a_link_is_kept_and_what_it_points_to_survives() {
     ]);
     assert_eq!(ran.code, 0, "{ran:?}");
 
-    let cleaned = sandbox.lanectl(&["clean"]);
+    let report = sandbox.json(&["clean"]);
 
-    assert_eq!(cleaned.code, 0, "{cleaned:?}");
-    assert!(
-        cleaned.stdout.contains("it is a link"),
-        "{}",
-        cleaned.stdout
-    );
+    let workspace = the_workspace(&report);
+    assert_eq!(workspace["removed"], json!([]), "{report}");
+    assert!(workspace["kept"].to_string().contains("target"), "{report}");
     assert!(exists(&project.join("target")));
     assert_eq!(
         fs::read_to_string(elsewhere.join("keep.txt")).unwrap(),
@@ -245,10 +219,7 @@ fn a_target_that_is_a_link_is_kept_and_what_it_points_to_survives() {
 #[test]
 fn status_has_no_hold_to_show_when_nothing_is_being_cleaned_and_the_help_names_the_command() {
     let sandbox = sandbox_with("mode = \"on\"");
-    let status = sandbox.lanectl(&["status", "--json"]);
-    assert_eq!(status.code, 0, "{status:?}");
-    let json: Value = serde_json::from_str(status.stdout.trim()).unwrap();
-    assert_eq!(json["cleaning"], serde_json::json!([]));
+    assert_eq!(sandbox.status()["cleaning"], json!([]));
     let help = sandbox.lanectl(&["clean", "--help"]);
     assert_eq!(help.code, 0, "{help:?}");
     assert!(help.stdout.contains("--dry-run"), "{}", help.stdout);

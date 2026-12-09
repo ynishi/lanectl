@@ -24,28 +24,11 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::process::Command;
 
-use lanectl_test_support::{Guard, Sandbox, wait_until};
-use serde_json::Value;
+use lanectl_test_support::{Guard, Sandbox, setting};
+use serde_json::{Value, json};
 
 /// The lanectl program these tests run.
 const LANECTL: &str = env!("CARGO_BIN_EXE_lanectl");
-
-fn status_text(sandbox: &Sandbox) -> String {
-    let ran = sandbox.lanectl(&["status"]);
-    assert_eq!(ran.code, 0, "{ran:?}");
-    ran.stdout
-}
-
-/// Waits until the daemon answers `status` and says it runs: until it listens,
-/// `status` finds no daemon and prints nothing.
-fn wait_until_running(sandbox: &Sandbox) {
-    wait_until("the daemon to be running", || {
-        sandbox
-            .lanectl(&["status"])
-            .stdout
-            .contains("daemon: running")
-    });
-}
 
 fn mode_of(path: &Path) -> u32 {
     fs::metadata(path).unwrap().permissions().mode() & 0o777
@@ -59,13 +42,11 @@ fn append_to_settings(sandbox: &Sandbox, more: &str) {
     fs::write(&path, text).unwrap();
 }
 
-/// The lines under `daemon:` in the text of `status`.
-fn under_the_daemon_line(text: &str) -> Vec<&str> {
-    text.lines()
-        .skip_while(|line| !line.starts_with("daemon:"))
-        .skip(1)
-        .take_while(|line| line.starts_with("  "))
-        .collect()
+/// The settings the daemon runs with, from `config show --daemon [extra]`.
+fn daemons_settings(sandbox: &Sandbox, extra: &[&str]) -> Value {
+    let mut args = vec!["config", "show", "--daemon"];
+    args.extend_from_slice(extra);
+    sandbox.json(&args)["Lines"].clone()
 }
 
 fn terminate(daemon: Guard) {
@@ -83,59 +64,27 @@ fn terminate(daemon: Guard) {
 fn a_settings_file_changed_after_the_daemon_started_shows_in_config_show_and_not_in_status() {
     let sandbox = Sandbox::new(LANECTL);
     let daemon = sandbox.start(&["daemon"]);
-    wait_until_running(&sandbox);
+    sandbox.wait_until_daemon_runs();
 
-    let before = status_text(&sandbox);
-    let lines = under_the_daemon_line(&before);
-    assert!(
-        lines[0].starts_with("  program: ")
-            && lines[0].ends_with("unchanged since the daemon started"),
-        "{before}"
-    );
-    assert_eq!(lines[1], "  settings: the daemon's", "{before}");
-    assert!(before.contains("guard: shadow, "), "{before}");
+    let before = sandbox.status();
+    assert_eq!(before["daemon"]["settings"], json!({"from": "daemon"}));
+    assert_eq!(before["daemon"]["program"]["match"], "same");
+    assert_eq!(before["guard"]["mode"], "shadow");
 
     append_to_settings(&sandbox, "\n[guard]\nmode = \"enforce\"\n");
 
-    let answered = status_text(&sandbox);
+    let answered = sandbox.status();
     assert_eq!(
-        under_the_daemon_line(&answered)[1],
-        "  settings: the daemon's",
-        "the daemon answers with its own reading: {answered}"
+        answered["guard"]["mode"], "shadow",
+        "the guard is the daemon's, not what this call reads: {answered}"
     );
+    assert_eq!(answered["daemon"]["settings"], json!({"from": "daemon"}));
 
     // `config show --daemon` asks the daemon, so it is read while it is reached.
-    let daemons = sandbox.lanectl(&["config", "show", "--daemon"]);
-    let this_calls = sandbox.lanectl(&["config", "show"]);
-    assert_eq!(daemons.code, 0, "{daemons:?}");
-    assert!(
-        daemons
-            .stdout
-            .lines()
-            .any(|line| line == "guard.mode = shadow"),
-        "the value the daemon started with: {}",
-        daemons.stdout
-    );
-    assert!(
-        this_calls
-            .stdout
-            .lines()
-            .any(|line| line == "guard.mode = enforce"),
-        "{}",
-        this_calls.stdout
-    );
-    assert!(
-        answered.contains("guard: shadow, "),
-        "the guard block is the daemon's, not what this call reads: {answered}"
-    );
-
-    let json = sandbox.lanectl(&["status", "--json"]);
-    let status: Value = serde_json::from_str(json.stdout.trim()).unwrap();
-    assert_eq!(
-        status["daemon"]["settings"],
-        serde_json::json!({"from": "daemon"})
-    );
-    assert_eq!(status["daemon"]["program"]["match"], "same");
+    let daemons = daemons_settings(&sandbox, &[]);
+    let this_calls = sandbox.json(&["config", "show"]);
+    assert_eq!(setting(&daemons, "guard.mode").0, "shadow");
+    assert_eq!(setting(&this_calls, "guard.mode").0, "enforce");
 
     terminate(daemon);
 }
@@ -144,26 +93,16 @@ fn a_settings_file_changed_after_the_daemon_started_shows_in_config_show_and_not
 fn config_show_daemon_shows_what_the_origin_of_each_value_was_when_the_daemon_started() {
     let sandbox = Sandbox::new(LANECTL);
     let daemon = sandbox.start(&["daemon"]);
-    wait_until_running(&sandbox);
+    sandbox.wait_until_daemon_runs();
     append_to_settings(&sandbox, "\n[guard]\nmode = \"enforce\"\n");
 
-    let ran = sandbox.lanectl(&["config", "show", "--daemon", "--origin"]);
+    let daemons = daemons_settings(&sandbox, &["--origin"]);
 
-    assert_eq!(ran.code, 0, "{ran:?}");
-    assert!(
-        ran.stdout
-            .lines()
-            .any(|line| line == "guard.mode = shadow  (default)"),
-        "{}",
-        ran.stdout
+    assert_eq!(
+        setting(&daemons, "guard.mode"),
+        (json!("shadow"), json!("Default"))
     );
-    assert!(
-        ran.stdout
-            .lines()
-            .any(|line| line == "timing.daemon_tick = 1s  (file)"),
-        "{}",
-        ran.stdout
-    );
+    assert_eq!(setting(&daemons, "timing.daemon_tick").1, "File");
     terminate(daemon);
 }
 
@@ -171,17 +110,9 @@ fn config_show_daemon_shows_what_the_origin_of_each_value_was_when_the_daemon_st
 fn config_show_daemon_with_no_daemon_says_there_is_no_record_and_exits_0() {
     let sandbox = Sandbox::new(LANECTL);
 
-    let ran = sandbox.lanectl(&["config", "show", "--daemon"]);
-
-    assert_eq!(ran.code, 0, "{ran:?}");
-    assert!(ran.stdout.starts_with("no record:"), "{ran:?}");
-    assert!(!ran.stdout.contains(" = "), "no setting is shown: {ran:?}");
-    let json = sandbox.lanectl(&["config", "show", "--daemon", "--json"]);
-    assert_eq!(json.code, 0, "{json:?}");
-    let shown: Value = serde_json::from_str(json.stdout.trim()).unwrap();
     assert_eq!(
-        shown,
-        serde_json::json!({"outcome": "config_unavailable", "why": "no_record"})
+        sandbox.json(&["config", "show", "--daemon"]),
+        json!("NoRecord")
     );
 }
 
@@ -210,27 +141,20 @@ fn the_variables_the_daemon_had_are_part_of_what_it_shows() {
     let mut command = sandbox.command(&["daemon"]);
     command.env("LANECTL_DEFAULTS_PRIORITY", "7");
     let daemon = sandbox.spawn(command);
-    wait_until_running(&sandbox);
+    sandbox.wait_until_daemon_runs();
 
-    let daemons = sandbox.lanectl(&["config", "show", "--daemon"]);
-    let this_calls = sandbox.lanectl(&["config", "show"]);
+    let daemons = daemons_settings(&sandbox, &[]);
+    let this_calls = sandbox.json(&["config", "show"]);
 
-    assert_eq!(daemons.code, 0, "{daemons:?}");
-    assert!(
-        daemons
-            .stdout
-            .lines()
-            .any(|line| line == "defaults.priority = 7"),
-        "the variable the daemon had is in the record: {}",
-        daemons.stdout
+    assert_eq!(
+        setting(&daemons, "defaults.priority").0,
+        7,
+        "the variable the daemon had is in the record"
     );
-    assert!(
-        !this_calls
-            .stdout
-            .lines()
-            .any(|line| line == "defaults.priority = 7"),
-        "this call does not have it: {}",
-        this_calls.stdout
+    assert_ne!(
+        setting(&this_calls, "defaults.priority").0,
+        7,
+        "this call does not have it"
     );
     terminate(daemon);
 }
@@ -241,7 +165,7 @@ fn a_state_directory_and_a_store_that_the_daemon_makes_are_private() {
     let state = sandbox.path().join("state");
 
     let daemon = sandbox.start(&["daemon"]);
-    wait_until_running(&sandbox);
+    sandbox.wait_until_daemon_runs();
 
     assert_eq!(mode_of(&state), 0o700);
     assert_eq!(mode_of(&state.join("state.json")), 0o600);
@@ -255,7 +179,7 @@ fn a_daemon_makes_a_loose_place_private_and_a_status_leaves_it_as_it_is() {
     let db = state.join("state.json");
     terminate({
         let first = sandbox.start(&["daemon"]);
-        wait_until_running(&sandbox);
+        sandbox.wait_until_daemon_runs();
         first
     });
     fs::set_permissions(&state, fs::Permissions::from_mode(0o755)).unwrap();
@@ -268,14 +192,13 @@ fn a_daemon_makes_a_loose_place_private_and_a_status_leaves_it_as_it_is() {
     assert_eq!(mode_of(&db), 0o644, "status does not change a mode");
 
     let daemon = sandbox.start(&["daemon"]);
-    wait_until_running(&sandbox);
+    sandbox.wait_until_daemon_runs();
 
     assert_eq!(mode_of(&state), 0o700);
     assert_eq!(mode_of(&db), 0o600);
-    let after = status_text(&sandbox);
-    assert!(
-        under_the_daemon_line(&after)[1].starts_with("  settings: the daemon's"),
-        "the daemon recorded its settings once the place was private: {after}"
+    assert_eq!(
+        sandbox.status()["daemon"]["settings"],
+        json!({"from": "daemon"})
     );
     terminate(daemon);
 }
@@ -293,35 +216,22 @@ fn a_program_that_was_replaced_or_removed_after_the_daemon_started_says_so() {
     let program = sandbox.path().join("bin").join("lanectl");
     copy_program(&program);
     let daemon = sandbox.spawn(sandbox.command_of(&program, &["daemon"]));
-    wait_until_running(&sandbox);
+    sandbox.wait_until_daemon_runs();
     let shown = program.display().to_string();
 
-    let same = status_text(&sandbox);
-    assert!(
-        under_the_daemon_line(&same)[0]
-            .contains(&format!("{shown}, unchanged since the daemon started")),
-        "{same}"
-    );
+    let same = sandbox.status()["daemon"]["program"].clone();
+    assert_eq!(same["path"], shown.as_str(), "{same}");
+    assert_eq!(same["match"], "same", "{same}");
 
     // Another file takes the place of the program, as an upgrade does it: the
     // daemon goes on with the file it was started from.
     let replacement = sandbox.path().join("bin").join("lanectl.new");
     fs::write(&replacement, b"not the program").unwrap();
     fs::rename(&replacement, &program).unwrap();
-    let replaced = status_text(&sandbox);
-    let lines = under_the_daemon_line(&replaced);
-    assert!(
-        lines[0].contains("replaced since the daemon started; it still runs the old one"),
-        "{replaced}"
-    );
+    assert_eq!(sandbox.status()["daemon"]["program"]["match"], "replaced");
 
     fs::remove_file(&program).unwrap();
-    let gone = status_text(&sandbox);
-    assert!(
-        under_the_daemon_line(&gone)[0]
-            .contains("gone since the daemon started; it still runs the old one"),
-        "{gone}"
-    );
+    assert_eq!(sandbox.status()["daemon"]["program"]["match"], "gone");
 
     terminate(daemon);
 }

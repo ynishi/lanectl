@@ -18,8 +18,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use lanectl_test_support::Sandbox;
-use serde_json::Value;
+use lanectl_test_support::{Sandbox, setting};
+use serde_json::{Value, json};
 
 /// The lanectl program these tests run.
 const LANECTL: &str = env!("CARGO_BIN_EXE_lanectl");
@@ -71,8 +71,21 @@ fn exists(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
 }
 
-fn json(text: &str) -> Value {
-    serde_json::from_str(text.trim()).unwrap()
+/// The one workspace of a `clean` report.
+fn the_workspace(report: &Value) -> Value {
+    let workspaces = report["workspaces"].as_array().unwrap();
+    assert_eq!(workspaces.len(), 1, "{report}");
+    workspaces[0].clone()
+}
+
+/// The owners of the declared keeps `status` shows.
+fn keep_owners(sandbox: &Sandbox) -> Vec<String> {
+    sandbox.status()["keeps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|keep| keep["owner"].as_str().map(str::to_owned))
+        .collect()
 }
 
 #[test]
@@ -83,43 +96,26 @@ fn a_kept_workspace_is_not_cleaned_until_the_keep_is_taken_back() {
 
     let kept = sandbox.lanectl(&["keep", dir, "--owner", "agent-1"]);
     assert_eq!(kept.code, 0, "{kept:?}");
-    assert!(kept.stdout.starts_with("kept "), "{}", kept.stdout);
-    assert!(kept.stdout.contains("by agent-1"), "{}", kept.stdout);
+    assert_eq!(kept.json()["keep"]["owner"], "agent-1", "{kept:?}");
     assert_eq!(kept.stderr, "", "{}", kept.stderr);
 
-    let cleaned = sandbox.lanectl(&["clean"]);
-    assert_eq!(cleaned.code, 0, "{cleaned:?}");
+    let workspace = the_workspace(&sandbox.json(&["clean"]));
+    assert_eq!(workspace["removed"], json!([]), "{workspace}");
     assert!(
-        cleaned.stdout.contains("kept: agent-1 asked to keep"),
-        "{}",
-        cleaned.stdout
-    );
-    assert!(
-        cleaned.stdout.contains("nothing to remove"),
-        "{}",
-        cleaned.stdout
+        workspace["kept"][0]["Workspace"]["Declared"].is_object(),
+        "{workspace}"
     );
     assert!(exists(&project.join("target")), "the kept output stays");
+    assert_eq!(keep_owners(&sandbox), ["agent-1"]);
 
-    let status = sandbox.lanectl(&["status"]);
-    assert_eq!(status.code, 0, "{status:?}");
-    assert!(status.stdout.contains("keeps\n"), "{}", status.stdout);
-    assert!(status.stdout.contains("by agent-1"), "{}", status.stdout);
+    let unkept = sandbox.json(&["unkeep", dir, "--owner", "agent-1"]);
+    assert!(unkept["removed"].is_object(), "{unkept}");
 
-    let unkept = sandbox.lanectl(&["unkeep", dir, "--owner", "agent-1"]);
-    assert_eq!(unkept.code, 0, "{unkept:?}");
-    assert!(unkept.stdout.starts_with("unkept "), "{}", unkept.stdout);
-
-    let dry = sandbox.lanectl(&["clean", "--dry-run"]);
-    assert_eq!(dry.code, 0, "{dry:?}");
-    assert!(
-        dry.stdout.contains("would remove target (cargo)"),
-        "{}",
-        dry.stdout
-    );
+    let dry = the_workspace(&sandbox.json(&["clean", "--dry-run"]));
+    assert_eq!(dry["removed"][0]["dir"], "target", "{dry}");
+    assert_eq!(dry["removed"][0]["recipe"], "cargo", "{dry}");
     assert!(exists(&project.join("target")), "a dry run removes nothing");
-    let status = sandbox.lanectl(&["status"]);
-    assert!(!status.stdout.contains("keeps\n"), "{}", status.stdout);
+    assert_eq!(keep_owners(&sandbox), Vec::<String>::new());
 
     let real = sandbox.lanectl(&["clean"]);
     assert_eq!(real.code, 0, "{real:?}");
@@ -127,37 +123,29 @@ fn a_kept_workspace_is_not_cleaned_until_the_keep_is_taken_back() {
 }
 
 #[test]
-fn clean_in_json_names_the_keep_that_stood_for_the_workspace() {
+fn clean_names_the_keep_that_stood_for_the_workspace() {
     let sandbox = sandbox_with("");
     let project = project_with_a_job(&sandbox);
     let dir = project.to_str().unwrap();
-    let kept = sandbox.lanectl(&["keep", dir, "--owner", "agent-1", "--json"]);
-    assert_eq!(kept.code, 0, "{kept:?}");
-    let declared = json(&kept.stdout);
-    assert_eq!(declared["outcome"], "kept");
-    assert_eq!(declared["keep"]["origin"], "declared");
+    let declared = sandbox.json(&["keep", dir, "--owner", "agent-1"]);
     assert_eq!(declared["keep"]["owner"], "agent-1");
-    assert_eq!(declared["keep"]["until_micros"], Value::Null);
+    assert_eq!(declared["keep"]["end"], "Never");
     assert_eq!(declared["replaced"], Value::Null);
     let id = declared["keep"]["id"].as_str().unwrap().to_owned();
 
-    let cleaned = sandbox.lanectl(&["clean", "--json"]);
+    let workspace = the_workspace(&sandbox.json(&["clean"]));
 
-    assert_eq!(cleaned.code, 0, "{cleaned:?}");
-    let report = json(&cleaned.stdout);
-    let entry = &report["workspaces"][0]["kept"][0];
     assert_eq!(
-        entry["Workspace"]["Declared"]["Declared"],
+        workspace["kept"][0]["Workspace"]["Declared"]["Declared"],
         Value::String(id),
-        "{entry}"
+        "{workspace}"
     );
-    let keeps = report["workspaces"][0]["keeps"].to_string();
-    assert!(keeps.contains("agent-1"), "{keeps}");
+    assert_eq!(
+        workspace["keeps"][0]["Declared"]["owner"], "agent-1",
+        "{workspace}"
+    );
     assert!(exists(&project.join("target")));
-
-    let status = json(&sandbox.lanectl(&["status", "--json"]).stdout);
-    assert_eq!(status["keeps"].as_array().unwrap().len(), 1);
-    assert_eq!(status["keeps"][0]["owner"], "agent-1");
+    assert_eq!(keep_owners(&sandbox), ["agent-1"]);
 }
 
 #[test]
@@ -170,35 +158,23 @@ fn a_keep_given_through_a_link_is_taken_back_by_the_place_itself_and_the_other_w
     let canonical = fs::canonicalize(&project).unwrap();
 
     // Kept through the link: stored as the place it leads to, and honoured.
-    let kept = sandbox.lanectl(&["keep", link, "--owner", "agent-1", "--json"]);
-    assert_eq!(kept.code, 0, "{kept:?}");
-    assert_eq!(
-        json(&kept.stdout)["keep"]["path"],
-        Value::String(canonical.to_str().unwrap().to_owned())
-    );
-    let cleaned = sandbox.lanectl(&["clean"]);
+    let kept = sandbox.json(&["keep", link, "--owner", "agent-1"]);
+    assert_eq!(kept["keep"]["path"], canonical.to_str().unwrap());
+    let workspace = the_workspace(&sandbox.json(&["clean"]));
     assert!(
-        cleaned.stdout.contains("kept: agent-1 asked to keep"),
-        "{}",
-        cleaned.stdout
+        workspace["kept"][0]["Workspace"]["Declared"].is_object(),
+        "{workspace}"
     );
     // Taken back by the place itself: it was found, and it is gone.
-    let unkept = sandbox.lanectl(&["unkeep", real, "--owner", "agent-1", "--json"]);
-    assert_eq!(unkept.code, 0, "{unkept:?}");
-    let report = json(&unkept.stdout);
-    assert_eq!(report["outcome"], "unkept");
-    assert_ne!(report["removed"], Value::Null, "{report}");
-    let status = sandbox.lanectl(&["status"]);
-    assert!(!status.stdout.contains("keeps\n"), "{}", status.stdout);
+    let unkept = sandbox.json(&["unkeep", real, "--owner", "agent-1"]);
+    assert_ne!(unkept["removed"], Value::Null, "{unkept}");
+    assert_eq!(keep_owners(&sandbox), Vec::<String>::new());
 
     // Kept by the place, taken back through the link.
-    let kept = sandbox.lanectl(&["keep", real, "--owner", "agent-1"]);
-    assert_eq!(kept.code, 0, "{kept:?}");
-    let unkept = sandbox.lanectl(&["unkeep", link, "--owner", "agent-1"]);
-    assert_eq!(unkept.code, 0, "{unkept:?}");
-    assert!(unkept.stdout.starts_with("unkept "), "{}", unkept.stdout);
-    let status = sandbox.lanectl(&["status"]);
-    assert!(!status.stdout.contains("keeps\n"), "{}", status.stdout);
+    sandbox.json(&["keep", real, "--owner", "agent-1"]);
+    let unkept = sandbox.json(&["unkeep", link, "--owner", "agent-1"]);
+    assert_ne!(unkept["removed"], Value::Null, "{unkept}");
+    assert_eq!(keep_owners(&sandbox), Vec::<String>::new());
     let real_clean = sandbox.lanectl(&["clean"]);
     assert_eq!(real_clean.code, 0, "{real_clean:?}");
     assert!(!exists(&project.join("target")), "{}", real_clean.stdout);
@@ -210,25 +186,14 @@ fn the_default_owner_is_the_same_for_keep_and_unkeep_and_unkeep_of_nothing_says_
     let project = project_with_a_job(&sandbox);
     let dir = project.to_str().unwrap();
 
-    let kept = sandbox.lanectl(&["keep", dir]);
-    assert_eq!(kept.code, 0, "{kept:?}");
-    assert!(kept.stdout.contains("by user"), "{}", kept.stdout);
-    let first = sandbox.lanectl(&["unkeep", dir]);
-    assert_eq!(first.code, 0, "{first:?}");
-    assert!(first.stdout.starts_with("unkept "), "{}", first.stdout);
+    let kept = sandbox.json(&["keep", dir]);
+    assert_eq!(kept["keep"]["owner"], "user", "{kept}");
+    let first = sandbox.json(&["unkeep", dir]);
+    assert_ne!(first["removed"], Value::Null, "{first}");
 
-    let again = sandbox.lanectl(&["unkeep", dir]);
-    assert_eq!(again.code, 0, "{again:?}");
-    assert!(
-        again
-            .stdout
-            .starts_with("nothing to unkeep: user has no keep on"),
-        "{}",
-        again.stdout
-    );
-    let in_json = json(&sandbox.lanectl(&["unkeep", dir, "--json"]).stdout);
-    assert_eq!(in_json["outcome"], "unkept");
-    assert_eq!(in_json["removed"], Value::Null);
+    let again = sandbox.json(&["unkeep", dir]);
+    assert_eq!(again["owner"], "user", "{again}");
+    assert_eq!(again["removed"], Value::Null, "{again}");
 }
 
 #[test]
@@ -240,14 +205,9 @@ fn keep_refuses_the_default_form_of_a_name_and_unkeep_still_accepts_it() {
     let kept = sandbox.lanectl(&["keep", dir, "--owner", "run-123"]);
     assert_eq!(kept.code, 125, "{kept:?}");
 
-    let unkept = sandbox.lanectl(&["unkeep", dir, "--owner", "run-123"]);
-    assert_eq!(unkept.code, 0, "{unkept:?}");
-    assert!(
-        unkept
-            .stdout
-            .contains("nothing to unkeep: run-123 has no keep"),
-        "{unkept:?}"
-    );
+    let unkept = sandbox.json(&["unkeep", dir, "--owner", "run-123"]);
+    assert_eq!(unkept["owner"], "run-123", "{unkept}");
+    assert_eq!(unkept["removed"], Value::Null, "{unkept}");
 }
 
 #[test]
@@ -256,24 +216,19 @@ fn another_owners_keep_still_stands_after_one_is_taken_back_and_unkeep_says_so()
     let project = project_with_a_job(&sandbox);
     let dir = project.to_str().unwrap();
     for owner in ["alpha", "beta"] {
-        let kept = sandbox.lanectl(&["keep", dir, "--owner", owner]);
-        assert_eq!(kept.code, 0, "{kept:?}");
+        sandbox.json(&["keep", dir, "--owner", owner]);
     }
 
-    let unkept = sandbox.lanectl(&["unkeep", dir, "--owner", "alpha"]);
+    let unkept = sandbox.json(&["unkeep", dir, "--owner", "alpha"]);
 
-    assert_eq!(unkept.code, 0, "{unkept:?}");
+    assert_eq!(unkept["standing"].as_array().unwrap().len(), 1, "{unkept}");
+    assert!(unkept["standing"].to_string().contains("beta"), "{unkept}");
+    let workspace = the_workspace(&sandbox.json(&["clean"]));
     assert!(
-        unkept.stdout.contains("still kept:") && unkept.stdout.contains("by beta"),
-        "{}",
-        unkept.stdout
+        workspace["keeps"].to_string().contains("beta"),
+        "{workspace}"
     );
-    let cleaned = sandbox.lanectl(&["clean"]);
-    assert!(
-        cleaned.stdout.contains("kept: beta asked to keep"),
-        "{}",
-        cleaned.stdout
-    );
+    assert_eq!(workspace["removed"], json!([]), "{workspace}");
     assert!(exists(&project.join("target")));
 }
 
@@ -282,19 +237,13 @@ fn a_keep_inside_an_output_directory_leaves_that_output_alone() {
     let sandbox = sandbox_with("");
     let project = project_with_a_job(&sandbox);
     let inner = project.join("target").join("release");
-    let kept = sandbox.lanectl(&["keep", inner.to_str().unwrap()]);
-    assert_eq!(kept.code, 0, "{kept:?}");
+    sandbox.json(&["keep", inner.to_str().unwrap()]);
 
-    let cleaned = sandbox.lanectl(&["clean"]);
+    let workspace = the_workspace(&sandbox.json(&["clean"]));
 
-    assert_eq!(cleaned.code, 0, "{cleaned:?}");
-    assert!(
-        cleaned
-            .stdout
-            .contains("kept target (cargo): a keep, or another workspace, is inside it"),
-        "{}",
-        cleaned.stdout
-    );
+    let directory = &workspace["kept"][0]["Directory"];
+    assert_eq!(directory["dir"], "target", "{workspace}");
+    assert_eq!(directory["why"], "HoldsBoundary", "{workspace}");
     assert!(exists(&project.join("target").join("debug")));
 }
 
@@ -315,44 +264,28 @@ fn a_keep_of_the_settings_keeps_the_workspace_and_is_marked_as_the_settings_in_s
     // `status` is the daemon's: one that reads the keep.
     sandbox.restart_daemon();
 
-    let cleaned = sandbox.lanectl(&["clean"]);
+    let workspace = the_workspace(&sandbox.json(&["clean"]));
 
-    assert_eq!(cleaned.code, 0, "{cleaned:?}");
-    assert!(
-        cleaned
-            .stdout
-            .contains("kept: the settings (cleanup.keep) say to keep"),
-        "{}",
-        cleaned.stdout
-    );
+    assert_eq!(workspace["removed"], json!([]), "{workspace}");
+    assert!(workspace["kept"][0]["Workspace"].is_object(), "{workspace}");
     assert!(exists(&project.join("target")));
-    let status = sandbox.lanectl(&["status"]);
-    assert!(
-        status.stdout.contains("from the settings (cleanup.keep)"),
-        "{}",
-        status.stdout
+    let status = sandbox.status();
+    assert_eq!(status["keeps"][0]["origin"], "settings", "{status}");
+    let (value, layer) = setting(
+        &sandbox.json(&["config", "show", "--origin"]),
+        "cleanup.keep",
     );
-    let shown = sandbox.lanectl(&["config", "show", "--origin"]);
-    let line = shown
-        .stdout
-        .lines()
-        .find(|line| line.starts_with("cleanup.keep = "))
-        .unwrap();
-    assert!(line.ends_with("(file)"), "{line}");
-    assert!(line.contains("project"), "{line}");
+    assert_eq!(layer, "File");
+    assert!(value.to_string().contains("project"), "{value}");
 }
 
 #[test]
 fn a_relative_directory_is_made_absolute_against_the_working_directory() {
     let sandbox = sandbox_with("");
 
-    let kept = sandbox.lanectl(&["keep", ".", "--json"]);
+    let kept = sandbox.json(&["keep", "."]);
 
-    assert_eq!(kept.code, 0, "{kept:?}");
-    let path = json(&kept.stdout)["keep"]["path"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let path = kept["keep"]["path"].as_str().unwrap().to_owned();
     assert!(Path::new(&path).is_absolute(), "{path}");
     assert!(path.ends_with("/work"), "{path}");
 }
@@ -363,24 +296,14 @@ fn an_end_in_the_future_is_kept_and_shown_and_an_end_in_the_past_is_refused() {
     let project = project_with_a_job(&sandbox);
     let dir = project.to_str().unwrap();
 
-    let kept = sandbox.lanectl(&["keep", dir, "--until", "2099-01-01T00:00:00Z", "--json"]);
-    assert_eq!(kept.code, 0, "{kept:?}");
+    let kept = sandbox.json(&["keep", dir, "--until", "2099-01-01T00:00:00Z"]);
+    let until = json!(4_070_908_800_000_000_i64);
+    assert_eq!(kept["keep"]["end"]["At"], until, "{kept}");
+    assert_eq!(sandbox.status()["keeps"][0]["until_micros"], until);
+    let again = sandbox.json(&["keep", dir]);
     assert_eq!(
-        json(&kept.stdout)["keep"]["until_micros"],
-        Value::from(4_070_908_800_000_000_i64)
-    );
-    let status = sandbox.lanectl(&["status"]);
-    assert!(
-        status.stdout.contains("until 2099-01-01T00:00:00Z"),
-        "{}",
-        status.stdout
-    );
-    let again = sandbox.lanectl(&["keep", dir, "--json"]);
-    assert_eq!(again.code, 0, "{again:?}");
-    assert_eq!(
-        json(&again.stdout)["replaced"]["until_micros"],
-        Value::from(4_070_908_800_000_000_i64),
-        "the same owner keeping it again replaces its own keep"
+        again["replaced"]["end"]["At"], until,
+        "the same owner keeping it again replaces its own keep: {again}"
     );
 
     let past = sandbox.lanectl(&["keep", dir, "--until", "2001-01-01T00:00:00Z"]);

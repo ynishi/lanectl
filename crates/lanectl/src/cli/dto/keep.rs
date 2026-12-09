@@ -1,5 +1,4 @@
-//! The JSON of `keep` and `unkeep`, and of a keep wherever it is shown
-//! (`status`, and the workspaces `clean` left alone).
+//! The JSON of a keep as `status` shows it.
 
 use lanectl::domain::cleanup::{DeclaredKeep, Keep, KeepEnd};
 use schemars::JsonSchema;
@@ -10,13 +9,10 @@ use serde::{Deserialize, Serialize};
 /// for a keep that ends at a time (null otherwise), and for a keep that lapses
 /// once its place goes unused, `idle_micros` (its span) and
 /// `lapses_if_unused_micros` (when it lapses if its place is not used after it
-/// was declared), both left out for any other keep. `Unlisted` is
-/// a declaration that a reason names and that is not among the keeps the
-/// workspace was judged against (the use case does not produce one): all there
-/// is of it is its id.
+/// was declared), both left out for any other keep.
 ///
-/// `status` lists the keeps in force with it, and its text is drawn from it, so
-/// it is read back as well as written.
+/// `status` lists the keeps in force with it, so it is read back as well as
+/// written.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "origin", rename_all = "snake_case")]
 pub(in crate::cli) enum KeepDto {
@@ -34,12 +30,7 @@ pub(in crate::cli) enum KeepDto {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         lapses_if_unused_micros: Option<i64>,
     },
-    Unlisted {
-        id: String,
-    },
 }
-
-impl KeepDto {}
 
 impl From<&DeclaredKeep> for KeepDto {
     fn from(keep: &DeclaredKeep) -> Self {
@@ -73,42 +64,35 @@ impl From<&Keep> for KeepDto {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::json_of;
-    use crate::cli::exit::CliOutcome;
-    use lanectl::app::UnkeepReport;
-    use lanectl::domain::cleanup::{Declaration, DeclaredKeep, Keep, KeepEnd, KeepPath};
+    use super::KeepDto;
+    use lanectl::domain::cleanup::{DeclaredKeep, Keep, KeepEnd, KeepPath};
     use lanectl::domain::ids::{KeepId, OwnerName};
     use lanectl::domain::time::{Span, Timestamp};
     use serde_json::json;
     use uuid::Uuid;
 
-    fn declared(n: u128, path: &str, owner: &str, until: Option<i64>) -> DeclaredKeep {
+    fn declared(end: KeepEnd) -> DeclaredKeep {
         DeclaredKeep {
-            id: KeepId::new(Uuid::from_u128(n)),
-            path: KeepPath::new(path).unwrap(),
-            owner: OwnerName::new(owner).unwrap(),
+            id: KeepId::new(Uuid::from_u128(1)),
+            path: KeepPath::new("/w/a").unwrap(),
+            owner: OwnerName::new("alpha").unwrap(),
             at: Timestamp::from_micros(1_000_000),
-            end: until.map_or(KeepEnd::Never, |until| {
-                KeepEnd::At(Timestamp::from_micros(until))
-            }),
+            end,
         }
+    }
+
+    fn json_of(keep: &Keep) -> serde_json::Value {
+        serde_json::to_value(KeepDto::from(keep)).unwrap()
     }
 
     #[test]
     fn an_idle_keep_gives_its_span_and_when_it_lapses_if_unused() {
-        let idle = DeclaredKeep {
-            end: KeepEnd::Idle(Span::from_secs(60)),
-            ..declared(1, "/w/a", "alpha", None)
-        };
-        let json = json_of(CliOutcome::Keep(Declaration {
-            keep: idle,
-            replaced: Some(declared(1, "/w/a", "alpha", None)),
-        }));
+        let idle = Keep::Declared(declared(KeepEnd::Idle(Span::from_secs(60))));
         assert_eq!(
-            json["keep"],
+            json_of(&idle),
             json!({
                 "origin": "declared",
-                "id": id_text(1),
+                "id": Uuid::from_u128(1).to_string(),
                 "path": "/w/a",
                 "owner": "alpha",
                 "at_micros": 1_000_000,
@@ -117,80 +101,26 @@ mod tests {
                 "lapses_if_unused_micros": 61_000_000,
             })
         );
-        // A keep that does not lapse so has neither field.
-        assert_eq!(json["replaced"].get("idle_micros"), None);
-        assert_eq!(json["replaced"].get("lapses_if_unused_micros"), None);
-    }
-
-    fn id_text(n: u128) -> String {
-        Uuid::from_u128(n).to_string()
     }
 
     #[test]
-    fn keep_gives_the_declaration_and_what_it_replaced() {
-        let fresh = Declaration {
-            keep: declared(1, "/w/a", "alpha", Some(9_000_000)),
-            replaced: None,
-        };
-        assert_eq!(
-            json_of(CliOutcome::Keep(fresh)),
-            json!({
-                "outcome": "kept",
-                "keep": {
-                    "origin": "declared",
-                    "id": id_text(1),
-                    "path": "/w/a",
-                    "owner": "alpha",
-                    "at_micros": 1_000_000,
-                    "until_micros": 9_000_000,
-                },
-                "replaced": null,
-            })
-        );
-        let again = Declaration {
-            keep: declared(1, "/w/a", "alpha", None),
-            replaced: Some(declared(1, "/w/a", "alpha", Some(500))),
-        };
-        let json = json_of(CliOutcome::Keep(again));
-        assert_eq!(json["keep"]["until_micros"], json!(null));
-        assert_eq!(json["replaced"]["until_micros"], json!(500));
+    fn a_keep_that_ends_at_a_time_gives_the_time_and_nothing_of_idleness() {
+        let json = json_of(&Keep::Declared(declared(KeepEnd::At(
+            Timestamp::from_micros(9_000_000),
+        ))));
+        assert_eq!(json["until_micros"], json!(9_000_000));
+        assert_eq!(json.get("idle_micros"), None);
+        assert_eq!(json.get("lapses_if_unused_micros"), None);
     }
 
     #[test]
-    fn unkeep_gives_what_was_removed_and_what_still_stands() {
-        let report = UnkeepReport {
+    fn a_keep_of_the_settings_gives_its_path_only() {
+        let settings = Keep::Settings {
             path: KeepPath::new("/w/a").unwrap(),
-            owner: lanectl::domain::ids::OwnerQuery::new("alpha").unwrap(),
-            removed: Some(declared(1, "/w/a", "alpha", None)),
-            standing: vec![
-                Keep::Declared(declared(2, "/w/a", "beta", None)),
-                Keep::Settings {
-                    path: KeepPath::new("/w/a").unwrap(),
-                },
-            ],
         };
-        let json = json_of(CliOutcome::Unkeep(report));
-        assert_eq!(json["outcome"], json!("unkept"));
-        assert_eq!(json["path"], json!("/w/a"));
-        assert_eq!(json["owner"], json!("alpha"));
-        assert_eq!(json["removed"]["id"], json!(id_text(1)));
-        assert_eq!(json["standing"][0]["owner"], json!("beta"));
         assert_eq!(
-            json["standing"][1],
+            json_of(&settings),
             json!({"origin": "settings", "path": "/w/a"})
         );
-    }
-
-    #[test]
-    fn unkeep_of_nothing_removed_nothing() {
-        let report = UnkeepReport {
-            path: KeepPath::new("/w/a").unwrap(),
-            owner: lanectl::domain::ids::OwnerQuery::new("alpha").unwrap(),
-            removed: None,
-            standing: Vec::new(),
-        };
-        let json = json_of(CliOutcome::Unkeep(report));
-        assert_eq!(json["removed"], json!(null));
-        assert_eq!(json["standing"], json!([]));
     }
 }

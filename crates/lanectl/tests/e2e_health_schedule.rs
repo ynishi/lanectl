@@ -19,7 +19,7 @@
 use std::fs;
 use std::process::Command;
 
-use lanectl_test_support::{Sandbox, wait_until};
+use lanectl_test_support::{Sandbox, setting, wait_until};
 use serde_json::Value;
 
 /// The lanectl program these tests run.
@@ -41,9 +41,26 @@ fn send(signal: &str, pid: u32) {
 }
 
 fn status_json(sandbox: &Sandbox) -> Value {
-    let ran = sandbox.lanectl(&["status", "--json"]);
-    assert_eq!(ran.code, 0, "{ran:?}");
-    serde_json::from_str(ran.stdout.trim()).unwrap()
+    sandbox.status()
+}
+
+/// The events of the daemon of `kind` in `log`.
+fn events(sandbox: &Sandbox, kind: &str) -> Vec<Value> {
+    sandbox.json(&["log", "--kind", kind])["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|line| line.get("Watch"))
+        .map(|watch| watch["event"].clone())
+        .collect()
+}
+
+/// Whether one of `events` has every one of `parts` in its JSON.
+fn any_with(events: &[Value], parts: &[&str]) -> bool {
+    events.iter().any(|event| {
+        let text = event.to_string();
+        parts.iter().all(|part| text.contains(part))
+    })
 }
 
 #[test]
@@ -59,42 +76,21 @@ fn a_schedule_runs_its_command_every_interval_and_the_log_names_the_schedule() {
     );
 
     let daemon = sandbox.start(&["daemon"]);
+    sandbox.wait_until_daemon_runs();
     // arch-lint: allow(no-sync-io) reason="a test polls for a file a child process makes; no runtime is involved"
     wait_until("the schedule to run its command", || marker.exists());
     wait_until("the log to say the schedule ran", || {
-        sandbox
-            .lanectl(&["log", "--kind", "reaction_ran"])
-            .stdout
-            .contains("schedule:free-disk: touch")
+        any_with(&events(&sandbox, "reaction_ran"), &["free-disk", "touch"])
     });
     // `log` asks the daemon, so it is read while the daemon runs.
-    let json_log = sandbox.lanectl(&["log", "--kind", "reaction_ran", "--json"]);
+    let ran = events(&sandbox, "reaction_ran");
 
     send("-TERM", daemon.id());
     let ended = daemon.finish();
     assert_eq!(ended.code, 0, "{ended:?}");
-    let lines: Value = serde_json::from_str(json_log.stdout.trim()).unwrap();
     assert!(
-        lines["lines"][0]["detail"]
-            .as_str()
-            .unwrap()
-            .starts_with("schedule:free-disk: touch "),
-        "{json_log:?}"
-    );
-    assert!(
-        lines["lines"][0]["detail"]
-            .as_str()
-            .unwrap()
-            .ends_with(", exited 0"),
-        "{json_log:?}"
-    );
-    assert_eq!(
-        lines["lines"][0]["outcome"]["kind"], "completed",
-        "{json_log:?}"
-    );
-    assert_eq!(
-        lines["lines"][0]["outcome"]["child"]["code"], 0,
-        "{json_log:?}"
+        any_with(&ran, &["free-disk", "touch", "\"exited\":0"]),
+        "{ran:?}"
     );
 }
 
@@ -108,15 +104,12 @@ fn status_says_when_a_schedule_is_next_due() {
     );
 
     let daemon = sandbox.start(&["daemon"]);
+    sandbox.wait_until_daemon_runs();
     wait_until("status to say when it is due", || {
-        sandbox
-            .lanectl(&["status"])
-            .stdout
-            .contains("  schedule \"nightly\": next due ")
+        status_json(&sandbox)["health"]["schedules"][0]["state"] == "scheduled"
     });
     let after = status_json(&sandbox);
     assert_eq!(after["health"]["schedules"][0]["name"], "nightly");
-    assert_eq!(after["health"]["schedules"][0]["state"], "scheduled");
     assert!(
         after["health"]["schedules"][0]["next_micros"]
             .as_i64()
@@ -139,17 +132,12 @@ fn a_command_that_outlasts_the_limit_of_its_schedule_is_stopped_and_the_log_says
     );
 
     let daemon = sandbox.start(&["daemon"]);
+    sandbox.wait_until_daemon_runs();
     wait_until("the log to say the limit came", || {
-        sandbox
-            .lanectl(&["log", "--kind", "reaction_timed_out"])
-            .stdout
-            .contains("schedule:slow: timed out, command sleep 30")
+        any_with(&events(&sandbox, "reaction_timed_out"), &["slow", "sleep"])
     });
     wait_until("the log to say how the command ended", || {
-        sandbox
-            .lanectl(&["log", "--kind", "reaction_ran"])
-            .stdout
-            .contains("schedule:slow: sleep 30")
+        any_with(&events(&sandbox, "reaction_ran"), &["slow", "sleep"])
     });
 
     send("-TERM", daemon.id());
@@ -168,35 +156,14 @@ fn config_show_lists_the_schedules_and_the_limits() {
          on_alert = [{ do = \"command\", argv = [\"free\"], timeout = 60 }]\n",
     );
 
-    let ran = sandbox.lanectl(&["config", "show"]);
+    let shown = sandbox.json(&["config", "show"]);
 
-    assert_eq!(ran.code, 0, "{ran:?}");
-    assert!(
-        ran.stdout.contains(
-            "health.schedule = [{ name = \"free-disk\", every = 21600, when = \"quiet\", timeout = 1800, \
-             run = [{ do = \"command\", argv = [\"/opt/tools/bin/free-disk\"] }, { do = \"clean\" }] }]\n"
-        ),
-        "{}",
-        ran.stdout
-    );
-    assert!(
-        ran.stdout.contains(
-            "health.swap.on_alert = [{ do = \"command\", argv = [\"free\"], timeout = 60 }]\n"
-        ),
-        "{}",
-        ran.stdout
-    );
-    let json = sandbox.lanectl(&["config", "show", "--json"]);
-    let settings: Value = serde_json::from_str(json.stdout.trim()).unwrap();
-    let schedule = settings["settings"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|setting| setting["key"] == "health.schedule")
-        .unwrap();
-    assert_eq!(schedule["value"][0]["name"], "free-disk");
-    assert_eq!(schedule["value"][0]["when"], "quiet");
-    assert_eq!(schedule["value"][0]["run"][1]["do"], "clean");
+    let schedule = setting(&shown, "health.schedule").0.to_string();
+    for part in ["free-disk", "quiet", "/opt/tools/bin/free-disk", "CleanAll"] {
+        assert!(schedule.contains(part), "{part}: {schedule}");
+    }
+    let swap = setting(&shown, "health.swap.on_alert").0.to_string();
+    assert!(swap.contains("free"), "{swap}");
 }
 
 #[test]

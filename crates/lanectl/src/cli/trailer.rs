@@ -12,7 +12,7 @@
 //! ```
 //!
 //! ```text
-//!   lanectl: 2 unread notes for agent-a; read them with: lanectl inbox --owner agent-a
+//!   lanectl: {"unread":{"count":2,"owner":"agent-a"}}
 //! ```
 //!
 //! # Invariants
@@ -103,12 +103,10 @@ impl Trailer {
     pub fn line(&self) -> Option<String> {
         match self {
             Self::Nothing => None,
-            Self::Unread { owner, count } => {
-                let notes = if *count == 1 { "note" } else { "notes" };
-                Some(format!(
-                    "lanectl: {count} unread {notes} for {owner}; read them with: lanectl inbox --owner {owner}"
-                ))
-            }
+            Self::Unread { owner, count } => Some(format!(
+                "lanectl: {}",
+                serde_json::json!({ "unread": { "owner": owner.to_string(), "count": count } })
+            )),
         }
     }
 }
@@ -160,28 +158,14 @@ mod tests {
     }
 
     #[test]
-    fn unread_notes_say_how_many_and_how_to_read_them() {
+    fn unread_notes_say_whose_and_how_many() {
         let trailer = Trailer::Unread {
             owner: owner("agent-a"),
             count: 2,
         };
         assert_eq!(
             trailer.line().unwrap(),
-            "lanectl: 2 unread notes for agent-a; read them with: lanectl inbox --owner agent-a"
-        );
-    }
-
-    #[test]
-    fn one_unread_note_is_said_in_the_singular() {
-        let trailer = Trailer::Unread {
-            owner: owner("agent-a"),
-            count: 1,
-        };
-        assert!(
-            trailer
-                .line()
-                .unwrap()
-                .starts_with("lanectl: 1 unread note for agent-a;")
+            r#"lanectl: {"unread":{"count":2,"owner":"agent-a"}}"#
         );
     }
 }

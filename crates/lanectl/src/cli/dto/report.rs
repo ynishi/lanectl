@@ -1,16 +1,13 @@
 //! The JSON of `status` and `config show`.
 //!
 //! ```text
-//!   StatusReport ──From──> StatusDto ──serde──> the JSON of `status --json`
-//!                              │  ^
-//!                              │  └──serde── the JSON a client reads back
-//!                              └──> text::status_text ──> the text of `status`
+//!   StatusReport ──From──> StatusDto ──serde──> the JSON of `status`
+//!                                 ^
+//!                                 └──serde── the JSON a client reads back
 //! ```
 //!
-//! [`StatusDto`] is the one form `status` is shown from: the JSON is it
-//! written, and the text is drawn from it (by the command that made the report,
-//! or by one that read the JSON back). So it is read back as well as written,
-//! and it carries what the text says that the use case decided, not only the
+//! [`StatusDto`] is the one form `status` is shown from. It is read back as
+//! well as written, and it carries what the use case decided, not only the
 //! values the decision was made from:
 //!
 //! - see the modules of the guard's and the health check's parts for theirs
@@ -22,8 +19,7 @@
 //!   keys above were added, but for them; each is left out where it says
 //!   nothing.
 //! - Writing a [`StatusDto`], reading it back and writing it again gives the
-//!   same text, and the text drawn from what was read back is the text drawn
-//!   from what was written.
+//!   same text.
 
 use std::collections::BTreeMap;
 
@@ -302,9 +298,8 @@ impl From<&WaitingEntry> for WaitingDto {
     }
 }
 
-/// The JSON of `status`, and the one form its text is drawn from
-/// ([`status_text`](crate::cli::text::status_text)). It is read back from the
-/// JSON as well as written to it.
+/// The JSON of `status`. It is read back from the JSON as well as written to
+/// it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub(in crate::cli) enum StatusDto {

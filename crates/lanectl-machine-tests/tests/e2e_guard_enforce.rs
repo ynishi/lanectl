@@ -34,7 +34,7 @@ use std::time::Duration;
 use lanectl_test_support::fence::{self, OwnRecipe};
 use lanectl_test_support::isolation::{Isolation, lanectl_bin};
 use lanectl_test_support::marker::marker;
-use lanectl_test_support::{Sandbox, wait_until};
+use lanectl_test_support::{Sandbox, setting, wait_until};
 use serde_json::Value;
 
 const SIGTERM: i32 = 15;
@@ -82,10 +82,8 @@ fn fenced_sandbox(marker: &str, mode: &str) -> Sandbox {
             table: &OWN_TABLE.replace("@MARKER@", marker),
         },
     );
-    let ran = sandbox.lanectl(&["config", "show"]);
-    assert_eq!(ran.code, 0, "{ran:?}");
-    let mode_line = format!("guard.mode = {mode}");
-    assert!(ran.stdout.contains(&mode_line), "{}", ran.stdout);
+    let (shown, _) = setting(&sandbox.json(&["config", "show"]), "guard.mode");
+    assert!(shown.to_string().contains(mode), "{shown}");
     sandbox
 }
 
@@ -149,37 +147,18 @@ impl SpawnQuietly for Command {
     }
 }
 
-fn status_text(sandbox: &Sandbox) -> String {
-    let ran = sandbox.lanectl(&["status"]);
-    assert_eq!(ran.code, 0, "{ran:?}");
-    ran.stdout
-}
-
-/// The `guard` object of `status --json`.
+/// The `guard` object of `status`.
 fn guard_json(sandbox: &Sandbox) -> Value {
-    let ran = sandbox.lanectl(&["status", "--json"]);
-    assert_eq!(ran.code, 0, "{ran:?}");
-    let status: Value = serde_json::from_str(ran.stdout.trim()).unwrap();
-    status["guard"].clone()
+    sandbox.status()["guard"].clone()
 }
 
-/// The builds of a list of `status --json` that are `sleep`s, with their pid.
+/// The builds of a list of `status` that are `sleep`s, with their pid.
 fn sleeps(list: &Value, pid: u64) -> Vec<&Value> {
     list.as_array()
         .unwrap()
         .iter()
         .filter(|build| build["program"] == "sleep" && build["pid"].as_u64() == Some(pid))
         .collect()
-}
-
-/// Until the daemon listens, `status` finds no daemon and prints nothing.
-fn wait_until_the_daemon_runs(sandbox: &Sandbox) {
-    wait_until("the daemon to be running", || {
-        sandbox
-            .lanectl(&["status"])
-            .stdout
-            .contains("daemon: running")
-    });
 }
 
 fn terminate(pid: u32) {
@@ -196,8 +175,8 @@ fn a_build_outside_a_lease_is_asked_to_stop_and_is_shown_as_stopped() {
     let marker = marker(1);
     let sandbox = fenced_sandbox(&marker, "enforce");
     let _daemon = sandbox.start(&["daemon"]);
-    wait_until_the_daemon_runs(&sandbox);
-    assert!(status_text(&sandbox).contains("guard: enforce, "));
+    sandbox.wait_until_daemon_runs();
+    assert_eq!(guard_json(&sandbox)["mode"], "enforce");
 
     let mut stray = Stray::start(&marker);
 
@@ -212,11 +191,6 @@ fn a_build_outside_a_lease_is_asked_to_stop_and_is_shown_as_stopped() {
     assert!(sleeps(&guard["strays"], stray.pid()).is_empty(), "{guard}");
     let cleared = sleeps(&guard["recently_cleared"], stray.pid())[0].clone();
     assert_eq!(cleared["end"], "stopped_graceful", "{cleared}");
-    let text = status_text(&sandbox);
-    assert!(
-        text.contains("it was asked to stop (graceful) and is gone"),
-        "{text}"
-    );
 }
 
 #[test]
@@ -225,7 +199,7 @@ fn a_build_that_does_not_end_when_asked_is_forced_after_the_grace() {
     let marker = marker(2);
     let sandbox = fenced_sandbox(&marker, "enforce");
     let _daemon = sandbox.start(&["daemon"]);
-    wait_until_the_daemon_runs(&sandbox);
+    sandbox.wait_until_daemon_runs();
 
     let mut stray = Stray::start_ignoring_the_gentle_request(&marker);
 
@@ -237,8 +211,6 @@ fn a_build_that_does_not_end_when_asked_is_forced_after_the_grace() {
             .is_some_and(|build| build["stopping"]["state"] == "asked")
     });
     assert!(stray.is_running(), "the gentle request was not ignored");
-    let text = status_text(&sandbox);
-    assert!(text.contains("asked to stop (graceful) at "), "{text}");
 
     wait_until("the build to be forced to stop", || !stray.is_running());
     assert_eq!(stray.ended_by(), Some(SIGKILL));
@@ -258,11 +230,15 @@ fn a_build_below_run_is_never_asked_to_stop() {
     let marker = marker(3);
     let sandbox = fenced_sandbox(&marker, "enforce");
     let _daemon = sandbox.start(&["daemon"]);
-    wait_until_the_daemon_runs(&sandbox);
+    sandbox.wait_until_daemon_runs();
 
     let run = sandbox.start(&["run", "--", "sleep", &marker]);
     wait_until("the run to hold a lease", || {
-        status_text(&sandbox).contains("build  command")
+        sandbox.status()["lanes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|lane| !lane["leases"].as_array().unwrap().is_empty())
     });
 
     // Several ticks and the confirming time, and the grace, with the build running.
@@ -284,7 +260,7 @@ fn in_the_mode_shadow_the_same_build_is_shown_and_left_running() {
     let marker = marker(4);
     let sandbox = fenced_sandbox(&marker, "shadow");
     let _daemon = sandbox.start(&["daemon"]);
-    wait_until_the_daemon_runs(&sandbox);
+    sandbox.wait_until_daemon_runs();
 
     let mut stray = Stray::start(&marker);
 
@@ -297,5 +273,5 @@ fn in_the_mode_shadow_the_same_build_is_shown_and_left_running() {
     let guard = guard_json(&sandbox);
     let build = sleeps(&guard["strays"], stray.pid())[0].clone();
     assert!(build.get("stopping").is_none(), "{build}");
-    assert!(status_text(&sandbox).contains("guard: shadow, "));
+    assert_eq!(guard["mode"], "shadow", "{guard}");
 }

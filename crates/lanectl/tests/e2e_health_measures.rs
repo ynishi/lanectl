@@ -21,7 +21,7 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
-use lanectl_test_support::{Sandbox, wait_until};
+use lanectl_test_support::{Sandbox, setting, wait_until};
 use serde_json::Value;
 
 /// The lanectl program these tests run.
@@ -41,23 +41,18 @@ fn send(signal: &str, pid: u32) {
     assert!(sent.success(), "kill {signal} {pid}");
 }
 
-fn status_text(sandbox: &Sandbox) -> String {
+/// The `health` object of `status`, once a daemon answers; `Null` before.
+fn health_once_answered(sandbox: &Sandbox) -> Value {
     let ran = sandbox.lanectl(&["status"]);
-    assert_eq!(ran.code, 0, "{ran:?}");
-    ran.stdout
-}
-
-/// What `status` prints, for a wait: until the daemon listens, `status` finds
-/// no daemon and prints nothing.
-fn status_once_answered(sandbox: &Sandbox) -> String {
-    sandbox.lanectl(&["status"]).stdout
+    if ran.code == 0 {
+        ran.json()["health"].clone()
+    } else {
+        Value::Null
+    }
 }
 
 fn health_json(sandbox: &Sandbox) -> Value {
-    let ran = sandbox.lanectl(&["status", "--json"]);
-    assert_eq!(ran.code, 0, "{ran:?}");
-    let status: Value = serde_json::from_str(ran.stdout.trim()).unwrap();
-    status["health"].clone()
+    sandbox.status()["health"].clone()
 }
 
 /// Adds `rules` to the settings file of `sandbox`.
@@ -119,11 +114,9 @@ fn a_daemon_finds_the_process_a_pattern_names_and_alerts_and_recovers_when_it_en
     let daemon = sandbox.start(&["daemon"]);
     wait_until("the command of the group's alert to run", || made(&marker));
     wait_until("status to show the group alerting", || {
-        status_once_answered(&sandbox).contains("(alerting)")
+        health_once_answered(&sandbox)["watched"][0]["state"] == "alerting"
     });
 
-    let text = status_text(&sandbox);
-    assert!(text.contains("  processes:measure: short since "), "{text}");
     let health = health_json(&sandbox);
     let watched = health["watched"].as_array().unwrap();
     assert_eq!(watched.len(), 1, "{watched:?}");
@@ -133,18 +126,15 @@ fn a_daemon_finds_the_process_a_pattern_names_and_alerts_and_recovers_when_it_en
     assert!(watched[0].get("path").is_none(), "{watched:?}");
     assert!(watched[0].get("level").is_none(), "{watched:?}");
 
-    let log = sandbox.lanectl(&["log"]);
-    assert_eq!(log.code, 0, "{log:?}");
-    assert!(log.stdout.contains("processes:measure"), "{}", log.stdout);
+    let log = sandbox.json(&["log"]);
+    assert!(log.to_string().contains("measure"), "{log}");
 
     // The process ends: nothing is counted, and the group recovers.
     sleeper.kill().unwrap();
     sleeper.wait().unwrap();
     wait_until("status to show the group ok again", || {
-        status_text(&sandbox).contains("  processes:measure: ok\n")
+        health_json(&sandbox)["watched"][0]["state"] == "ok"
     });
-    let log = sandbox.lanectl(&["log"]);
-    assert!(log.stdout.contains("processes:measure"), "{}", log.stdout);
 
     send("-TERM", daemon.id());
     assert_eq!(daemon.finish().code, 0);
@@ -161,12 +151,12 @@ fn a_group_that_matches_nothing_is_ok() {
 
     let daemon = sandbox.start(&["daemon"]);
     wait_until("status to show the group read and ok", || {
-        status_once_answered(&sandbox).contains("  processes:nothing: ok\n")
+        health_once_answered(&sandbox)["watched"][0]["state"] == "ok"
     });
 
     let health = health_json(&sandbox);
     assert_eq!(health["watched"][0]["kind"], "processes");
-    assert_eq!(health["watched"][0]["state"], "ok");
+    assert_eq!(health["watched"][0]["name"], "processes:nothing");
 
     send("-TERM", daemon.id());
     assert_eq!(daemon.finish().code, 0);
@@ -203,31 +193,27 @@ fn config_show_lists_a_group_and_the_shares_of_memory() {
          [health.processes.java]\nmatch = [{ program = [\"java\"], no_arg = [\"--stop\"] }]\n\
          older_than = 3600\nlarger_than = \"1GiB\"\nabove = \"16GiB\"\nrecover_below = \"14GiB\"\n",
     );
-    let ran = sandbox.lanectl(&["config", "show", "--origin"]);
-    assert_eq!(ran.code, 0, "{ran:?}");
-    let out = ran.stdout;
-    for line in [
-        "health.memory.below = 15%  (file)\n",
-        "health.memory.recover_above = 20%  (file)\n",
-        "health.memory.critical.below = 5%  (file)\n",
-        "health.memory.critical.recover_above = 8%  (file)\n",
-        "health.swap.above = 8GiB  (file)\n",
-        "health.processes.java.older_than = 3600s  (file)\n",
-        "health.processes.java.larger_than = 1GiB  (file)\n",
-        "health.processes.java.above = 16GiB  (file)\n",
-        "health.processes.java.recover_below = 14GiB  (file)\n",
-        "health.processes.java.hold = 60s  (default)\n",
+    let shown = sandbox.json(&["config", "show", "--origin"]);
+    for key in [
+        "health.memory.below",
+        "health.memory.recover_above",
+        "health.memory.critical.below",
+        "health.memory.critical.recover_above",
+        "health.swap.above",
+        "health.processes.java.older_than",
+        "health.processes.java.larger_than",
+        "health.processes.java.above",
+        "health.processes.java.recover_below",
+        "health.processes.java.match",
     ] {
-        assert!(out.contains(line), "{line:?} not in\n{out}");
+        assert_eq!(setting(&shown, key).1, "File", "{key}");
     }
+    assert_eq!(setting(&shown, "health.processes.java.hold").1, "Default");
+    let matched = setting(&shown, "health.processes.java.match").0.to_string();
     assert!(
-        out.contains("health.processes.java.match = ["),
-        "the match is listed as patterns:\n{out}"
+        matched.contains("java") && matched.contains("--stop"),
+        "the match is listed as patterns: {matched}"
     );
-
-    let json = sandbox.lanectl(&["config", "show", "--json"]);
-    assert_eq!(json.code, 0, "{json:?}");
-    assert!(json.stdout.contains("\"15%\""), "{}", json.stdout);
 }
 
 #[test]

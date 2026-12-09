@@ -19,8 +19,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use lanectl_test_support::Sandbox;
-use serde_json::Value;
+use lanectl_test_support::{Sandbox, setting};
+use serde_json::{Value, json};
 
 /// The lanectl program these tests run.
 const LANECTL: &str = env!("CARGO_BIN_EXE_lanectl");
@@ -90,6 +90,37 @@ fn gradle_project(path: &Path) {
 fn exists(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
 }
+/// The workspace of a `clean` report at `path`.
+fn workspace_at(report: &Value, path: &Path) -> Value {
+    report["workspaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["workspace"] == path.to_str().unwrap())
+        .unwrap_or_else(|| panic!("no workspace {}: {report}", path.display()))
+        .clone()
+}
+
+/// The directories a workspace of a `clean` report removed (or would), as
+/// `place/dir` with the place left out when it is the workspace itself.
+fn removed(workspace: &Value) -> Vec<String> {
+    workspace["removed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            let (place, dir) = (
+                entry["place"].as_str().unwrap(),
+                entry["dir"].as_str().unwrap(),
+            );
+            if place.is_empty() {
+                dir.to_owned()
+            } else {
+                format!("{place}/{dir}")
+            }
+        })
+        .collect()
+}
 
 #[test]
 fn a_work_tree_under_a_root_that_no_job_ran_in_is_found_and_its_cargo_target_is_removed() {
@@ -102,18 +133,12 @@ fn a_work_tree_under_a_root_that_no_job_ran_in_is_found_and_its_cargo_target_is_
     let stranger = projects.join("stranger");
     cargo_package(&stranger);
 
-    let cleaned = sandbox.lanectl(&["clean"]);
+    let report = sandbox.json(&["clean"]);
 
-    assert_eq!(cleaned.code, 0, "{cleaned:?}");
-    assert!(
-        cleaned.stdout.contains(&format!("{}\n", repo.display())),
-        "{}",
-        cleaned.stdout
-    );
-    assert!(
-        cleaned.stdout.contains("removed target (cargo)"),
-        "{}",
-        cleaned.stdout
+    assert_eq!(
+        removed(&workspace_at(&report, &repo)),
+        ["target"],
+        "{report}"
     );
     assert!(!exists(&repo.join("target")));
     assert!(exists(&repo.join("Cargo.toml")) && exists(&repo.join("main.rs")));
@@ -127,13 +152,13 @@ fn a_dry_run_names_what_it_found_and_removes_nothing() {
     work_tree(&repo);
     cargo_package(&repo);
 
-    let said = sandbox.lanectl(&["clean", "--dry-run"]);
+    let report = sandbox.json(&["clean", "--dry-run"]);
 
-    assert_eq!(said.code, 0, "{said:?}");
-    assert!(
-        said.stdout.contains("would remove target (cargo)"),
-        "{}",
-        said.stdout
+    assert_eq!(report["mode"], "dry_run");
+    assert_eq!(
+        removed(&workspace_at(&report, &repo)),
+        ["target"],
+        "{report}"
     );
     assert!(exists(&repo.join("target").join("debug").join("x.bin")));
 }
@@ -155,15 +180,10 @@ fn without_roots_a_work_tree_is_not_looked_for() {
     work_tree(&repo);
     cargo_package(&repo);
 
-    let cleaned = sandbox.lanectl(&["clean"]);
+    let report = sandbox.json(&["clean"]);
 
-    assert_eq!(cleaned.code, 0, "{cleaned:?}");
     assert!(exists(&repo.join("target")));
-    assert!(
-        cleaned.stdout.contains("nothing to remove"),
-        "{}",
-        cleaned.stdout
-    );
+    assert_eq!(report["workspaces"], json!([]), "{report}");
 }
 
 #[test]
@@ -189,24 +209,25 @@ fn a_work_tree_nested_in_a_workspace_is_never_cleaned_as_part_of_it_when_no_root
     let ran = sandbox.lanectl(&["run", "--workspace", outer.to_str().unwrap(), "--", "true"]);
     assert_eq!(ran.code, 0, "{ran:?}");
 
-    let cleaned = sandbox.lanectl(&["clean"]);
+    let report = sandbox.json(&["clean"]);
 
-    assert_eq!(cleaned.code, 0, "{cleaned:?}");
     assert!(
         !exists(&outer.join("target")),
-        "the outer target is its own and goes: {}",
-        cleaned.stdout
+        "the outer target is its own and goes: {report}"
     );
     assert!(
         exists(&nested.join("target").join("debug").join("x.bin")),
-        "the nested work tree's target is not the outer one's: {}",
-        cleaned.stdout
+        "the nested work tree's target is not the outer one's: {report}"
     );
     assert!(exists(&nested.join("Cargo.toml")));
+    assert_eq!(
+        removed(&workspace_at(&report, &outer)),
+        ["target"],
+        "{report}"
+    );
     assert!(
-        !cleaned.stdout.contains("trees/feat"),
-        "nothing is said of the nested work tree: {}",
-        cleaned.stdout
+        !report["workspaces"].to_string().contains("trees/feat\""),
+        "nothing is said of the nested work tree: {report}"
     );
 }
 
@@ -217,25 +238,10 @@ fn a_work_tree_with_a_build_system_whose_time_is_not_trusted_is_kept_as_not_trac
     work_tree(&repo);
     gradle_project(&repo);
 
-    let cleaned = sandbox.lanectl(&["clean"]);
+    let report = sandbox.json(&["clean"]);
 
-    assert_eq!(cleaned.code, 0, "{cleaned:?}");
-    assert!(
-        cleaned
-            .stdout
-            .contains("kept: no job of lanectl is known in it"),
-        "{}",
-        cleaned.stdout
-    );
-    assert!(
-        cleaned.stdout.contains("recipes.<recipe>.output_clock"),
-        "{}",
-        cleaned.stdout
-    );
     assert!(exists(&repo.join("build").join("x.class")));
-    let json: Value =
-        serde_json::from_str(sandbox.lanectl(&["clean", "--json"]).stdout.trim()).unwrap();
-    let kept = &json["workspaces"][0]["kept"][0];
+    let kept = &workspace_at(&report, &repo)["kept"][0];
     assert_eq!(kept["Workspace"], "NotTracked", "{kept}");
 }
 
@@ -246,10 +252,9 @@ fn trusting_the_clock_of_a_recipe_in_the_settings_makes_its_work_trees_cleanable
     work_tree(&repo);
     gradle_project(&repo);
 
-    let cleaned = sandbox.lanectl(&["clean"]);
+    let report = sandbox.json(&["clean"]);
 
-    assert_eq!(cleaned.code, 0, "{cleaned:?}");
-    assert!(!exists(&repo.join("build")), "{}", cleaned.stdout);
+    assert!(!exists(&repo.join("build")), "{report}");
     assert!(exists(&repo.join("build.gradle")));
 }
 
@@ -260,16 +265,10 @@ fn an_output_written_just_now_keeps_a_work_tree_as_used_when_the_idle_time_is_lo
     work_tree(&repo);
     cargo_package(&repo);
 
-    let cleaned = sandbox.lanectl(&["clean"]);
+    let report = sandbox.json(&["clean"]);
 
-    assert_eq!(cleaned.code, 0, "{cleaned:?}");
-    assert!(
-        cleaned
-            .stdout
-            .contains("kept: used less than cleanup.idle_after ago"),
-        "{}",
-        cleaned.stdout
-    );
+    let kept = &workspace_at(&report, &repo)["kept"][0];
+    assert_eq!(kept["Workspace"], "RecentlyUsed", "{kept}");
     assert!(exists(&repo.join("target")));
 }
 
@@ -284,23 +283,17 @@ fn a_work_tree_nested_in_another_survives_the_cleaning_of_the_outer_one() {
     cargo_package(&nested);
     // Keep the nested one: it is a boundary of the outer one, which is cleaned
     // around it, and the keep stands for it.
-    let kept = sandbox.lanectl(&["keep", nested.to_str().unwrap()]);
-    assert_eq!(kept.code, 0, "{kept:?}");
+    sandbox.json(&["keep", nested.to_str().unwrap()]);
 
-    let cleaned = sandbox.lanectl(&["clean"]);
+    let report = sandbox.json(&["clean"]);
 
-    assert_eq!(cleaned.code, 0, "{cleaned:?}");
-    assert!(!exists(&outer.join("target")), "{}", cleaned.stdout);
+    assert!(!exists(&outer.join("target")), "{report}");
     assert!(
         exists(&nested.join("target").join("debug").join("x.bin")),
-        "{}",
-        cleaned.stdout
+        "{report}"
     );
-    assert!(
-        cleaned.stdout.contains("asked to keep"),
-        "{}",
-        cleaned.stdout
-    );
+    let kept = &workspace_at(&report, &nested)["kept"][0];
+    assert!(kept["Workspace"]["Declared"].is_object(), "{kept}");
 }
 
 #[test]
@@ -313,22 +306,22 @@ fn a_work_tree_nested_in_another_is_cleaned_as_a_workspace_of_its_own() {
     linked_work_tree(&nested);
     cargo_package(&nested);
 
-    let cleaned = sandbox.lanectl(&["clean"]);
+    let report = sandbox.json(&["clean"]);
 
-    assert_eq!(cleaned.code, 0, "{cleaned:?}");
-    assert!(!exists(&outer.join("target")), "{}", cleaned.stdout);
-    assert!(!exists(&nested.join("target")), "{}", cleaned.stdout);
+    assert!(!exists(&outer.join("target")), "{report}");
+    assert!(!exists(&nested.join("target")), "{report}");
     assert!(exists(&nested.join("Cargo.toml")));
     // It was cleaned as its own workspace, not as a place of the outer one.
-    let json: Value =
-        serde_json::from_str(sandbox.lanectl(&["clean", "--json"]).stdout.trim()).unwrap();
-    assert!(json["workspaces"].as_array().unwrap().iter().all(|entry| {
-        entry["removed"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|removed| removed.get("place").is_none())
-    }));
+    assert_eq!(
+        removed(&workspace_at(&report, &outer)),
+        ["target"],
+        "{report}"
+    );
+    assert_eq!(
+        removed(&workspace_at(&report, &nested)),
+        ["target"],
+        "{report}"
+    );
 }
 
 #[test]
@@ -339,25 +332,17 @@ fn a_keep_inside_a_workspace_is_gone_around_the_rest_is_cleaned_and_the_kept_dir
     cargo_package(&repo);
     cargo_package(&repo.join("services").join("api"));
     cargo_package(&repo.join("services").join("web"));
-    let kept = sandbox.lanectl(&["keep", repo.join("services").join("api").to_str().unwrap()]);
-    assert_eq!(kept.code, 0, "{kept:?}");
+    sandbox.json(&["keep", repo.join("services").join("api").to_str().unwrap()]);
 
-    let cleaned = sandbox.lanectl(&["clean"]);
+    let report = sandbox.json(&["clean"]);
 
-    assert_eq!(cleaned.code, 0, "{cleaned:?}");
-    assert!(!exists(&repo.join("target")), "{}", cleaned.stdout);
+    assert!(!exists(&repo.join("target")), "{report}");
     assert!(
         !exists(&repo.join("services").join("web").join("target")),
-        "{}",
-        cleaned.stdout
+        "{report}"
     );
-    assert!(
-        cleaned
-            .stdout
-            .contains("removed services/web/target (cargo)"),
-        "{}",
-        cleaned.stdout
-    );
+    let gone = removed(&workspace_at(&report, &repo));
+    assert!(gone.contains(&"services/web/target".to_owned()), "{gone:?}");
     assert!(
         exists(
             &repo
@@ -367,8 +352,7 @@ fn a_keep_inside_a_workspace_is_gone_around_the_rest_is_cleaned_and_the_kept_dir
                 .join("debug")
                 .join("x.bin")
         ),
-        "{}",
-        cleaned.stdout
+        "{report}"
     );
 }
 
@@ -381,30 +365,21 @@ fn an_output_directory_that_holds_a_kept_directory_is_not_removed_and_says_so() 
     cargo_package(&repo.join("services").join("web"));
     let release = repo.join("target").join("release");
     fs::create_dir_all(&release).unwrap();
-    let kept = sandbox.lanectl(&["keep", release.to_str().unwrap()]);
-    assert_eq!(kept.code, 0, "{kept:?}");
+    sandbox.json(&["keep", release.to_str().unwrap()]);
 
-    let cleaned = sandbox.lanectl(&["clean"]);
+    let report = sandbox.json(&["clean"]);
 
-    assert_eq!(cleaned.code, 0, "{cleaned:?}");
     assert!(exists(&repo.join("target").join("debug").join("x.bin")));
     assert!(exists(&release));
     assert!(!exists(&repo.join("services").join("web").join("target")));
-    assert!(
-        cleaned
-            .stdout
-            .contains("kept target (cargo): a keep, or another workspace, is inside it"),
-        "{}",
-        cleaned.stdout
-    );
-    let json: Value =
-        serde_json::from_str(sandbox.lanectl(&["clean", "--json"]).stdout.trim()).unwrap();
-    let kept = json["workspaces"][0]["kept"]
+    let kept = workspace_at(&report, &repo)["kept"]
         .as_array()
         .unwrap()
         .iter()
         .find_map(|kept| kept.get("Directory"))
-        .unwrap();
+        .unwrap()
+        .clone();
+    assert_eq!(kept["dir"], "target", "{kept}");
     assert_eq!(kept["why"], "HoldsBoundary", "{kept}");
 }
 
@@ -413,51 +388,27 @@ fn a_root_that_is_not_there_is_reported_and_is_not_an_error() {
     let (sandbox, projects) = sandbox_with("");
     fs::remove_dir(&projects).unwrap();
 
-    let cleaned = sandbox.lanectl(&["clean"]);
+    let report = sandbox.json(&["clean"]);
 
-    assert_eq!(cleaned.code, 0, "{cleaned:?}");
-    assert!(
-        cleaned
-            .stdout
-            .contains(&format!("could not read {}", projects.display())),
-        "{}",
-        cleaned.stdout
-    );
-    let json: Value =
-        serde_json::from_str(sandbox.lanectl(&["clean", "--json"]).stdout.trim()).unwrap();
-    assert_eq!(
-        json["unreadable"],
-        serde_json::json!([projects.to_str().unwrap()])
-    );
+    assert_eq!(report["unreadable"], json!([projects.to_str().unwrap()]));
 }
 
 #[test]
 fn config_show_names_the_roots_and_the_output_clock_of_each_recipe() {
     let (sandbox, projects) = sandbox_with("");
 
-    let shown = sandbox.lanectl(&["config", "show", "--origin"]);
+    let shown = sandbox.json(&["config", "show", "--origin"]);
 
-    assert_eq!(shown.code, 0, "{shown:?}");
-    assert!(
-        shown.stdout.contains(&format!(
-            "cleanup.roots = [{:?}]  (file)",
-            projects.to_str().unwrap()
-        )),
-        "{}",
-        shown.stdout
+    assert_eq!(
+        setting(&shown, "cleanup.roots"),
+        (json!([projects.to_str().unwrap()]), json!("File"))
     );
-    assert!(
-        shown
-            .stdout
-            .contains("recipes.cargo.output_clock = trusted  (default)"),
-        "{}",
-        shown.stdout
+    assert_eq!(
+        setting(&shown, "recipes.cargo.output_clock"),
+        (json!("trusted"), json!("Default"))
     );
-    assert!(
-        shown
-            .stdout
-            .contains("recipes.gradle.output_clock = untrusted  (default)"),
-        "{}",
-        shown.stdout
+    assert_eq!(
+        setting(&shown, "recipes.gradle.output_clock"),
+        (json!("untrusted"), json!("Default"))
     );
 }

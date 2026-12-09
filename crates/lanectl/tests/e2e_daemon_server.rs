@@ -56,7 +56,7 @@ fn addr_of(sandbox: &Sandbox) -> SocketAddr {
 
 /// `status --json` with the variables `env` added to the sandbox's.
 fn status_json(sandbox: &Sandbox, env: &[(&str, &str)]) -> Value {
-    let mut command = sandbox.command(&["status", "--json"]);
+    let mut command = sandbox.command(&["status"]);
     command.envs(env.iter().copied());
     let ran = sandbox.spawn(command).finish();
     assert_eq!(ran.code, 0, "{ran:?}");
@@ -98,14 +98,6 @@ fn status_is_answered_by_the_daemon_and_stops_with_125_once_the_daemon_is_gone()
         answered["daemon"]["settings"],
         serde_json::json!({"from": "daemon"}),
         "the daemon's own settings, not the caller's: {answered}"
-    );
-    let mut command = sandbox.command(&["status"]);
-    command.envs(CALLER);
-    let text = sandbox.spawn(command).finish();
-    assert_eq!(text.code, 0, "{text:?}");
-    assert!(
-        text.stdout.contains("  settings: the daemon's\n"),
-        "{text:?}"
     );
 
     terminate(daemon);
@@ -244,7 +236,11 @@ fn a_run_keeps_its_slot_and_its_command_when_the_daemon_restarts() {
     // slot again: the same lease.
     let busy = sandbox.lanectl(&["acquire", "--owner", "b", "--ttl", "600", "next"]);
     assert_eq!(busy.code, 2, "{busy:?}");
-    assert!(busy.stderr.contains("(by agent-a)"), "{busy:?}");
+    assert_eq!(
+        busy.json()["Busy"]["reason"],
+        serde_json::json!({"NoFreeSlot": {"holders": ["agent-a"]}}),
+        "{busy:?}"
+    );
     assert_eq!(leases(&sandbox), held);
 
     fs::write(&go, "").unwrap();
@@ -285,8 +281,9 @@ fn a_run_past_its_max_hold_is_stopped_and_gives_its_slot_back() {
     let ran = run.finish();
 
     assert_eq!(ran.code, 123, "{ran:?}");
-    assert!(
-        ran.stderr.contains("past its limit of 2s (max_hold)"),
+    assert_eq!(
+        ran.json()["OverLimit"]["overrun"]["limit"],
+        2_000_000,
         "{ran:?}"
     );
     assert!(leases(&sandbox).is_empty(), "the slot was given back");

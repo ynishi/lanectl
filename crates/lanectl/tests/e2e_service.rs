@@ -110,80 +110,76 @@ fn a_misspelt_service_command_is_a_usage_error() {
     }
 }
 
-#[test]
-fn install_print_shows_the_file_its_content_and_the_commands_and_writes_nothing() {
-    if !SUPPORTED {
-        return;
-    }
-    let sandbox = Sandbox::new(LANECTL);
+/// The steps of an install plan (`{"Planned": {"steps": [..]}}`), each as its
+/// kind and its fields.
+fn install_steps(ran: &Ran) -> Vec<(String, Value)> {
+    let plan = json(ran);
+    kinds(&plan["Planned"]["steps"])
+}
 
-    let ran = printed(&sandbox, &["service", "install", "--print"]);
+/// Each externally tagged step of `steps` as its kind and its fields.
+fn kinds(steps: &Value) -> Vec<(String, Value)> {
+    steps
+        .as_array()
+        .unwrap_or_else(|| panic!("no steps: {steps}"))
+        .iter()
+        .map(|step| {
+            let (kind, body) = step.as_object().unwrap().iter().next().unwrap();
+            (kind.clone(), body.clone())
+        })
+        .collect()
+}
 
-    let dir = sandbox.path().join(platform::DIR_IN_HOME);
-    let file = dir.join(platform::FILE_NAME);
-    assert!(
-        ran.stdout
-            .contains(&format!("create directory {}", dir.display())),
-        "{}",
-        ran.stdout
-    );
-    assert!(
-        ran.stdout.contains(&format!("write {}:", file.display())),
-        "{}",
-        ran.stdout
-    );
-    assert!(ran.stdout.contains(&format!("run {} ", platform::MANAGER)));
-    assert!(ran.stdout.contains("daemon"), "{}", ran.stdout);
-    let state = sandbox.path().join("state");
-    assert!(
-        ran.stdout
-            .contains(&format!("{}/daemon.log", state.display())),
-        "the log goes to the state directory: {}",
-        ran.stdout
-    );
-    assert!(
-        ran.stdout.contains("LANECTL_STATE_DIR"),
-        "the places in effect are given to the service: {}",
-        ran.stdout
-    );
-    assert!(ran.stdout.contains("LANECTL_CONFIG"), "{}", ran.stdout);
-    assert!(ran.stdout.contains("PATH"), "{}", ran.stdout);
-    assert_eq!(ran.stderr, "", "{ran:?}");
-    assert_nothing_installed(&sandbox);
+/// The content of the one file an install plan writes.
+fn written(steps: &[(String, Value)]) -> String {
+    steps
+        .iter()
+        .find(|(kind, _)| kind == "WriteFile")
+        .unwrap()
+        .1["content"]
+        .as_str()
+        .unwrap()
+        .to_owned()
 }
 
 #[test]
-fn install_print_in_json_has_the_plan_with_the_same_steps_and_writes_nothing() {
+fn install_print_has_the_plan_and_writes_nothing() {
     if !SUPPORTED {
         return;
     }
     let sandbox = Sandbox::new(LANECTL);
 
-    let ran = printed(&sandbox, &["--json", "service", "install", "--print"]);
+    let steps = install_steps(&printed(&sandbox, &["service", "install", "--print"]));
 
-    let plan = json(&ran);
-    assert_eq!(plan["outcome"], "service_install_plan", "{plan}");
-    let steps = plan["steps"].as_array().unwrap();
-    let kinds: Vec<&str> = steps.iter().map(|s| s["step"].as_str().unwrap()).collect();
-    assert_eq!(kinds.first(), Some(&"create_dir"));
-    assert!(kinds.contains(&"write_file"), "{kinds:?}");
-    assert_eq!(kinds.last(), Some(&"run"));
-    let write = steps.iter().find(|s| s["step"] == "write_file").unwrap();
-    let file = sandbox
-        .path()
-        .join(platform::DIR_IN_HOME)
-        .join(platform::FILE_NAME);
-    assert_eq!(write["path"], file.display().to_string());
-    let content = write["content"].as_str().unwrap();
-    assert!(
-        content.contains(sandbox.path().join("state").to_str().unwrap()),
-        "{content}"
+    let names: Vec<&str> = steps.iter().map(|(kind, _)| kind.as_str()).collect();
+    assert_eq!(names.first(), Some(&"CreateDir"), "{names:?}");
+    assert!(names.contains(&"WriteFile"), "{names:?}");
+    assert_eq!(names.last(), Some(&"Run"), "{names:?}");
+    let dir = sandbox.path().join(platform::DIR_IN_HOME);
+    assert_eq!(steps[0].1["path"], dir.to_str().unwrap());
+    let write = &steps
+        .iter()
+        .find(|(kind, _)| kind == "WriteFile")
+        .unwrap()
+        .1;
+    assert_eq!(
+        write["path"],
+        dir.join(platform::FILE_NAME).to_str().unwrap()
     );
+    let content = written(&steps);
+    let state = sandbox.path().join("state");
+    assert!(
+        content.contains(&format!("{}/daemon.log", state.display())),
+        "the log goes to the state directory: {content}"
+    );
+    for name in ["LANECTL_STATE_DIR", "LANECTL_CONFIG", "PATH"] {
+        assert!(content.contains(name), "{name}: {content}");
+    }
     assert!(
         steps
             .iter()
-            .filter(|s| s["step"] == "run")
-            .all(|s| s["program"] == platform::MANAGER),
+            .filter(|(kind, _)| kind == "Run")
+            .all(|(_, run)| run["invocation"]["program"] == platform::MANAGER),
         "{steps:?}"
     );
     assert_nothing_installed(&sandbox);
@@ -196,16 +192,11 @@ fn the_definition_of_a_print_runs_this_lanectl_with_daemon() {
     }
     let sandbox = Sandbox::new(LANECTL);
 
-    let ran = printed(&sandbox, &["--json", "service", "install", "--print"]);
+    let content = written(&install_steps(&printed(
+        &sandbox,
+        &["service", "install", "--print"],
+    )));
 
-    let plan = json(&ran);
-    let write = plan["steps"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["step"] == "write_file")
-        .unwrap();
-    let content = write["content"].as_str().unwrap();
     let program = std::path::Path::new(env!("CARGO_BIN_EXE_lanectl"));
     assert!(
         content.contains(program.file_name().unwrap().to_str().unwrap()),
@@ -224,20 +215,13 @@ fn without_a_named_settings_file_xdg_config_home_is_given_so_the_default_file_is
         return;
     }
     let sandbox = Sandbox::new(LANECTL);
-    let mut command = sandbox.command(&["--json", "service", "install", "--print"]);
+    let mut command = sandbox.command(&["service", "install", "--print"]);
     command.env_remove("LANECTL_CONFIG");
 
     let ran = finish(command.spawn().unwrap());
 
     assert_eq!(ran.code, 0, "{ran:?}");
-    let plan = json(&ran);
-    let write = plan["steps"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["step"] == "write_file")
-        .unwrap();
-    let content = write["content"].as_str().unwrap();
+    let content = written(&install_steps(&ran));
     assert!(
         !content.contains("LANECTL_CONFIG"),
         "that would make the file required: {content}"
@@ -264,16 +248,10 @@ fn uninstall_print_with_nothing_installed_says_so_exactly_as_the_real_run_would(
     }
     let sandbox = Sandbox::new(LANECTL);
 
-    let text = printed(&sandbox, &["service", "uninstall", "--print"]);
-    let json_ran = printed(&sandbox, &["--json", "service", "uninstall", "--print"]);
+    let ran = printed(&sandbox, &["service", "uninstall", "--print"]);
 
-    assert_eq!(text.stdout, "not installed\n");
-    assert_eq!(
-        json(&json_ran),
-        serde_json::json!({"outcome": "service_not_installed"}),
-        "the same answer that a real uninstall gives"
-    );
-    assert_eq!(text.stderr, "");
+    assert_eq!(json(&ran), serde_json::json!({"Planned": "NotInstalled"}));
+    assert_eq!(ran.stderr, "");
     assert_nothing_installed(&sandbox);
 }
 
@@ -288,29 +266,15 @@ fn uninstall_print_with_a_definition_installed_shows_the_commands_and_the_remova
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     fs::write(&file, "a definition an earlier install wrote").unwrap();
 
-    let text = printed(&sandbox, &["service", "uninstall", "--print"]);
-    let json_ran = printed(&sandbox, &["--json", "service", "uninstall", "--print"]);
+    let plan = json(&printed(&sandbox, &["service", "uninstall", "--print"]));
 
-    assert!(
-        text.stdout.contains(&format!("remove {}", file.display())),
-        "{}",
-        text.stdout
-    );
-    assert!(
-        text.stdout.contains(&format!("run {} ", platform::MANAGER)),
-        "{}",
-        text.stdout
-    );
-    assert!(
-        text.stdout.contains("not a failure when:"),
-        "it says which answers of the manager are passed over: {}",
-        text.stdout
-    );
-    let plan = json(&json_ran);
-    assert_eq!(plan["outcome"], "service_uninstall_plan", "{plan}");
-    let steps = plan["steps"].as_array().unwrap();
-    assert!(steps.iter().any(|s| s["step"] == "remove_file"));
-    let run = steps.iter().find(|s| s["step"] == "run").unwrap();
+    let remove = &plan["Planned"]["Remove"];
+    assert_eq!(remove["file"], file.to_str().unwrap(), "{plan}");
+    let steps = kinds(&remove["plan"]["steps"]);
+    let removal = steps.iter().find(|(kind, _)| kind == "RemoveFile").unwrap();
+    assert_eq!(removal.1["path"], file.to_str().unwrap());
+    let run = &steps.iter().find(|(kind, _)| kind == "Run").unwrap().1;
+    assert_eq!(run["invocation"]["program"], platform::MANAGER, "{run}");
     assert!(
         !run["absent"].as_array().unwrap().is_empty(),
         "the answers that mean 'it was not there' are data of the step: {run}"
@@ -343,7 +307,6 @@ fn the_service_commands_do_not_make_the_state_directory_or_open_the_store() {
 
     printed(&sandbox, &["service", "install", "--print"]);
     printed(&sandbox, &["service", "uninstall", "--print"]);
-    printed(&sandbox, &["--json", "service", "install", "--print"]);
 
     assert!(
         !sandbox.path().join("state").exists(),
@@ -373,7 +336,7 @@ fn an_uninstall_does_not_need_a_store_that_can_be_opened() {
 
     let ran = printed(&sandbox, &["service", "uninstall", "--print"]);
 
-    assert_eq!(ran.stdout, "not installed\n");
+    assert_eq!(json(&ran), serde_json::json!({"Planned": "NotInstalled"}));
     assert_eq!(
         fs::read_to_string(state.join("state.json")).unwrap(),
         "this is not a state",
@@ -397,7 +360,7 @@ fn a_relative_settings_file_and_state_directory_are_made_absolute_in_what_the_se
         sandbox.work_dir().join("rel.toml"),
     )
     .unwrap();
-    let mut command = sandbox.command(&["--json", "service", "install", "--print"]);
+    let mut command = sandbox.command(&["service", "install", "--print"]);
     command
         .env("LANECTL_CONFIG", "rel.toml")
         .env("LANECTL_STATE_DIR", "rel-state");
@@ -405,16 +368,7 @@ fn a_relative_settings_file_and_state_directory_are_made_absolute_in_what_the_se
     let ran = finish(command.spawn().unwrap());
 
     assert_eq!(ran.code, 0, "{ran:?}");
-    let plan = json(&ran);
-    let content = plan["steps"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["step"] == "write_file")
-        .unwrap()["content"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let content = written(&install_steps(&ran));
     // The working directory as the child sees it (a temporary directory may be
     // reached through a link).
     let work = fs::canonicalize(sandbox.work_dir()).unwrap();

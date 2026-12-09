@@ -20,7 +20,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use lanectl_test_support::{Sandbox, wait_until};
-use serde_json::Value;
 
 /// The lanectl program these tests run.
 const LANECTL: &str = env!("CARGO_BIN_EXE_lanectl");
@@ -128,23 +127,17 @@ fn a_tool_given_the_workspace_removes_the_output_of_a_work_tree_and_the_report_s
         project.to_str().unwrap(),
         "the tool was given the workspace"
     );
-    assert!(
-        ran.stdout.contains(&format!(
-            "tool /bin/sh {} {}  (for cargo, in .): ended with status 0",
-            tool.display(),
-            project.display()
-        )),
-        "{}",
-        ran.stdout
-    );
-    assert!(ran.stdout.contains("ran 1 tools"), "{}", ran.stdout);
-
-    let json = sandbox.lanectl(&["--json", "clean"]);
-    assert_eq!(json.code, 0, "{json:?}");
-    let report: Value = serde_json::from_str(json.stdout.trim()).unwrap();
-    let run = &report["workspaces"][0]["tools"][0];
+    let report = ran.json();
+    let tools = report["workspaces"][0]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 1, "{report}");
+    let run = &tools[0];
     assert_eq!(run["by"]["Recipe"], "cargo", "{run}");
     assert_eq!(run["program"], "/bin/sh", "{run}");
+    assert_eq!(
+        run["args"],
+        serde_json::json!([tool.to_str().unwrap(), project.to_str().unwrap()]),
+        "{run}"
+    );
     assert_eq!(run["result"]["Ran"]["Exited"], 0, "{run}");
 }
 
@@ -167,11 +160,8 @@ fn a_target_rule_gives_the_work_trees_under_a_directory_to_a_tool() {
 
     assert_eq!(ran.code, 0, "{ran:?}");
     assert!(!exists(&project.join("target")), "{ran:?}");
-    assert!(
-        ran.stdout.contains("(for a target rule, in .)"),
-        "{}",
-        ran.stdout
-    );
+    let run = &ran.json()["workspaces"][0]["tools"][0];
+    assert!(run["by"].to_string().contains("Target"), "{run}");
 }
 
 #[test]
@@ -190,16 +180,11 @@ fn a_dry_run_starts_no_tool_and_says_which_would_run() {
     let ran = sandbox.lanectl(&["clean", "--dry-run"]);
 
     assert_eq!(ran.code, 0, "{ran:?}");
-    assert!(
-        ran.stdout.contains(&format!(
-            "tool /bin/sh {} {}  (for cargo, in .): would run",
-            tool.display(),
-            project.display()
-        )),
-        "{}",
-        ran.stdout
-    );
-    assert!(ran.stdout.contains("would run 1 tools"), "{}", ran.stdout);
+    let report = ran.json();
+    let tools = report["workspaces"][0]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 1, "{report}");
+    assert_eq!(tools[0]["by"]["Recipe"], "cargo", "{report}");
+    assert!(tools[0]["result"].get("Ran").is_none(), "{report}");
     assert!(!exists(&marker), "nothing was started");
     assert!(exists(&project.join("target")));
 }
@@ -241,8 +226,7 @@ fn a_signal_during_a_long_tool_ends_the_cleaning_cleanly_and_leaves_no_hold() {
 
     let clean = sandbox.start(&["clean"]);
     wait_until("the tool to start", || exists(&started));
-    let held = sandbox.lanectl(&["status", "--json"]);
-    let status: Value = serde_json::from_str(held.stdout.trim()).unwrap();
+    let status = sandbox.status();
     assert_eq!(
         status["cleaning"].as_array().unwrap().len(),
         1,
@@ -260,19 +244,9 @@ fn a_signal_during_a_long_tool_ends_the_cleaning_cleanly_and_leaves_no_hold() {
         128 + 2,
         "ended as a run that SIGINT ended: {ran:?}"
     );
-    assert!(
-        ran.stderr.contains("cleaning stopped: received SIGINT"),
-        "{}",
-        ran.stderr
-    );
-    assert!(
-        ran.stdout.contains("stopped: the cleaning was cancelled"),
-        "{}",
-        ran.stdout
-    );
+    assert_ne!(ran.json()["end"], "Finished", "{ran:?}");
     assert!(exists(&project.join("Cargo.toml")));
-    let after = sandbox.lanectl(&["status", "--json"]);
-    let status: Value = serde_json::from_str(after.stdout.trim()).unwrap();
+    let status = sandbox.status();
     assert!(
         status["cleaning"].as_array().unwrap().is_empty(),
         "no hold is left: {status}"

@@ -38,7 +38,7 @@ use std::process::{Child, Command, Stdio};
 use lanectl_test_support::fence::{self, OwnRecipe};
 use lanectl_test_support::isolation::{Isolation, lanectl_bin};
 use lanectl_test_support::marker::marker;
-use lanectl_test_support::{Ran, Sandbox, wait_until};
+use lanectl_test_support::{Ran, Sandbox, setting, wait_until};
 use serde_json::Value;
 use tempfile::TempDir;
 
@@ -124,14 +124,11 @@ fn fenced(script_body: &str) -> Fenced {
     )
     // `run` and `clean` ask the daemon.
     .served();
-    let ran = sandbox.lanectl(&["config", "show"]);
-    assert_eq!(ran.code, 0, "{ran:?}");
-    assert!(ran.stdout.contains("cleanup.mode = on"), "{}", ran.stdout);
-    assert!(
-        ran.stdout.contains("cleanup.sweeps = [{ name = \"caches\""),
-        "{}",
-        ran.stdout
-    );
+    let entries = sandbox.json(&["config", "show"]);
+    let (mode, _) = setting(&entries, "cleanup.mode");
+    assert!(mode.to_string().contains("on"), "{mode}");
+    let (sweeps, _) = setting(&entries, "cleanup.sweeps");
+    assert!(sweeps.to_string().contains("\"caches\""), "{sweeps}");
     Fenced {
         sandbox,
         marker,
@@ -206,20 +203,13 @@ fn project_with_a_job(sandbox: &Sandbox) -> PathBuf {
     fs::canonicalize(project).unwrap()
 }
 
-/// The `status --json` object.
-fn status_json(sandbox: &Sandbox) -> Value {
-    let ran = sandbox.lanectl(&["status", "--json"]);
-    assert_eq!(ran.code, 0, "{ran:?}");
-    serde_json::from_str(ran.stdout.trim()).unwrap()
-}
-
 /// What `lanectl clean` with these arguments says as JSON, from one run. A
 /// process whose command cannot be read for a moment (one between `fork` and
 /// `exec`) makes the answer "not known"; the use case looks again, a fraction of
 /// a second apart, so a run on a machine with nothing in it that is a build is
 /// not told "not known", and this does not make the run again to hide it.
 fn clean_json(sandbox: &Sandbox, extra: &[&str]) -> (Ran, Value) {
-    let mut args = vec!["--json", "clean"];
+    let mut args = vec!["clean"];
     args.extend_from_slice(extra);
     let ran = sandbox.lanectl(&args);
     assert_eq!(ran.code, 0, "{ran:?}");
@@ -242,6 +232,7 @@ fn a_sweep_runs_in_the_directory_it_frees_when_nothing_builds_and_says_so_and_ho
 
     let (ran, json) = clean_json(&test.sandbox, &[]);
 
+    assert!(ran.stderr.is_empty(), "{ran:?}");
     assert_eq!(
         log_lines(&test.log),
         ["ran".to_owned(), test.frees.display().to_string()],
@@ -260,23 +251,12 @@ fn a_sweep_runs_in_the_directory_it_frees_when_nothing_builds_and_says_so_and_ho
         "the work tree was looked at as well: {json}"
     );
     assert!(
-        status_json(&test.sandbox)["cleaning"]
+        test.sandbox.status()["cleaning"]
             .as_array()
             .unwrap()
             .is_empty(),
         "every hold was released"
     );
-
-    let text = test.sandbox.lanectl(&["clean"]);
-    assert_eq!(text.code, 0, "{text:?}");
-    assert!(
-        text.stdout.contains("sweep caches  /bin/sh ")
-            && text.stdout.contains("ended with status 0"),
-        "{}",
-        text.stdout
-    );
-    assert!(text.stdout.contains("ran 1 sweeps"), "{}", text.stdout);
-    assert!(ran.stderr.is_empty(), "{ran:?}");
 }
 
 #[test]
@@ -292,15 +272,8 @@ fn a_sweep_is_not_run_while_a_build_runs_and_is_run_when_it_ends() {
     let sweep = &json["sweeps"][0];
     assert_eq!(sweep["result"]["Skipped"]["BuildsRunning"], 1, "{json}");
     assert!(log_lines(&test.log).is_empty(), "the sweep did not run");
-    let text = test.sandbox.lanectl(&["clean"]);
-    assert_eq!(text.code, 0, "{text:?}");
     assert!(
-        text.stdout.contains("not run: a build runs on the machine"),
-        "{}",
-        text.stdout
-    );
-    assert!(
-        status_json(&test.sandbox)["cleaning"]
+        test.sandbox.status()["cleaning"]
             .as_array()
             .unwrap()
             .is_empty(),
@@ -327,18 +300,6 @@ fn a_dry_run_says_it_would_run_the_sweep_and_starts_nothing() {
 
     assert_eq!(json["sweeps"][0]["result"], "WouldRun", "{json}");
     assert!(log_lines(&test.log).is_empty(), "nothing was started");
-    let text = test.sandbox.lanectl(&["clean", "--dry-run"]);
-    assert_eq!(text.code, 0, "{text:?}");
-    assert!(
-        text.stdout.contains("sweep caches  /bin/sh ") && text.stdout.contains(": would run"),
-        "{}",
-        text.stdout
-    );
-    assert!(
-        text.stdout.contains("would run 1 sweeps"),
-        "{}",
-        text.stdout
-    );
 
     // With a build running, a dry run decides as a real run does.
     let _build = Build::start(&test.marker);
@@ -359,15 +320,8 @@ fn a_sweep_that_fails_is_told_and_does_not_make_the_command_fail() {
     let (_, json) = clean_json(&test.sandbox, &[]);
 
     assert_eq!(json["sweeps"][0]["result"]["Ran"]["Exited"], 3, "{json}");
-    let text = test.sandbox.lanectl(&["clean"]);
-    assert_eq!(text.code, 0, "{text:?}");
     assert!(
-        text.stdout.contains("failed: it ended with status 3"),
-        "{}",
-        text.stdout
-    );
-    assert!(
-        status_json(&test.sandbox)["cleaning"]
+        test.sandbox.status()["cleaning"]
             .as_array()
             .unwrap()
             .is_empty(),
@@ -384,22 +338,15 @@ fn a_sweep_is_shown_by_config_and_a_wrong_one_is_refused_naming_its_key() {
     let sandbox = Sandbox::new(lanectl_bin());
     let config = sandbox.path().join("config.toml");
     fs::write(&config, scratch.settings()).unwrap();
-    let shown = sandbox.lanectl(&["config", "show", "--origin"]);
-    assert_eq!(shown.code, 0, "{shown:?}");
+    let shown = sandbox.json(&["config", "show", "--origin"]);
+    let (_, layer) = setting(&shown, "cleanup.sweep_budget");
+    assert_eq!(layer, "Default", "{shown}");
+    let (sweeps, _) = setting(&shown, "cleanup.sweeps");
     assert!(
-        shown
-            .stdout
-            .contains("cleanup.sweep_budget = 900s  (default)"),
-        "{}",
-        shown.stdout
-    );
-    assert!(
-        shown.stdout.contains(&format!(
-            "frees = {:?}",
-            scratch.frees.display().to_string()
-        )),
-        "{}",
-        shown.stdout
+        sweeps
+            .to_string()
+            .contains(&scratch.frees.display().to_string()),
+        "{sweeps}"
     );
 
     let base = fs::read_to_string(&config).unwrap();

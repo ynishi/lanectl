@@ -96,17 +96,11 @@ fn directory(sandbox: &Sandbox, name: &str) -> PathBuf {
     fs::canonicalize(dir).unwrap()
 }
 
-fn status_text(sandbox: &Sandbox) -> String {
-    let ran = sandbox.lanectl(&["status"]);
-    assert_eq!(ran.code, 0, "{ran:?}");
-    ran.stdout
-}
-
 fn strays(sandbox: &Sandbox) -> Vec<Value> {
-    let ran = sandbox.lanectl(&["status", "--json"]);
-    assert_eq!(ran.code, 0, "{ran:?}");
-    let status: Value = serde_json::from_str(ran.stdout.trim()).unwrap();
-    status["guard"]["strays"].as_array().unwrap().clone()
+    sandbox.status()["guard"]["strays"]
+        .as_array()
+        .unwrap()
+        .clone()
 }
 
 fn the_stray(sandbox: &Sandbox, pid: u64) -> Option<Value> {
@@ -115,31 +109,21 @@ fn the_stray(sandbox: &Sandbox, pid: u64) -> Option<Value> {
         .find(|build| build["pid"].as_u64() == Some(pid))
 }
 
+/// The `stray_seen` events of `log` for the process `pid`.
 fn log_lines(sandbox: &Sandbox, pid: u64) -> Vec<Value> {
-    let ran = sandbox.lanectl(&["--json", "log", "--kind", "stray_seen"]);
-    assert_eq!(ran.code, 0, "{ran:?}");
-    let log: Value = serde_json::from_str(ran.stdout.trim()).unwrap();
-    log["lines"]
+    sandbox.json(&["log", "--kind", "stray_seen"])["lines"]
         .as_array()
         .unwrap()
         .iter()
-        .filter(|line| {
-            line["detail"]
-                .as_str()
-                .is_some_and(|detail| detail.contains(&format!("pid {pid}")))
-        })
-        .cloned()
+        .filter_map(|line| line.get("Watch"))
+        .map(|watch| watch["event"].clone())
+        .filter(|event| event["process"]["pid"].as_u64() == Some(pid))
         .collect()
 }
 
-/// Until the daemon listens, `status` finds no daemon and prints nothing.
-fn wait_until_the_daemon_runs(sandbox: &Sandbox) {
-    wait_until("the daemon to be running", || {
-        sandbox
-            .lanectl(&["status"])
-            .stdout
-            .contains("daemon: running")
-    });
+/// The place an event recorded: `{"cwd", "workspace"}`.
+fn recorded_at(event: &Value) -> Value {
+    event["place"]["recorded"]["at"].clone()
 }
 
 /// A job has run in `workspace`, so lanectl knows it.
@@ -161,7 +145,7 @@ fn a_stray_in_a_known_workspace_is_shown_with_the_workspace_in_status_and_in_log
     let workspace = directory(&sandbox, "project");
     let below = directory(&sandbox, "project/crates");
     let _daemon = sandbox.start(&["daemon"]);
-    wait_until_the_daemon_runs(&sandbox);
+    sandbox.wait_until_daemon_runs();
     make_known(&sandbox, &workspace);
 
     let stray = Stray::start(&marker, &below);
@@ -173,38 +157,16 @@ fn a_stray_in_a_known_workspace_is_shown_with_the_workspace_in_status_and_in_log
     assert_eq!(shown["place"], "at", "{shown}");
     assert_eq!(shown["workspace"], workspace.to_str().unwrap(), "{shown}");
     assert_eq!(shown["cwd"], below.to_str().unwrap(), "{shown}");
-    let text = status_text(&sandbox);
-    assert!(
-        text.contains(&format!(
-            "  pid {} sleep {marker} (recipe sleeper), outside since ",
-            stray.pid()
-        )),
-        "{text}"
-    );
-    assert!(
-        text.contains(&format!(", in {}\n", workspace.display())),
-        "{text}"
-    );
+    assert_eq!(shown["recipe"], "sleeper", "{shown}");
 
     wait_until("the flagged event to be in the log", || {
         !log_lines(&sandbox, stray.pid()).is_empty()
     });
     let lines = log_lines(&sandbox, stray.pid());
-    assert_eq!(lines[0]["kind"], "stray_seen");
-    assert_eq!(lines[0]["place"], "at", "{}", lines[0]);
-    assert_eq!(lines[0]["workspace"], workspace.to_str().unwrap());
-    assert_eq!(lines[0]["cwd"], below.to_str().unwrap());
-    let ran = sandbox.lanectl(&["log", "--kind", "stray_seen"]);
-    assert_eq!(ran.code, 0, "{ran:?}");
-    let line = ran
-        .stdout
-        .lines()
-        .find(|line| line.contains(&format!("pid {}", stray.pid())))
-        .unwrap();
-    assert!(
-        line.ends_with(&format!(", in {}", workspace.display())),
-        "{line}"
-    );
+    assert_eq!(lines[0]["type"], "stray_seen");
+    let at = recorded_at(&lines[0]);
+    assert_eq!(at["workspace"], workspace.to_str().unwrap(), "{}", lines[0]);
+    assert_eq!(at["cwd"], below.to_str().unwrap(), "{}", lines[0]);
 }
 
 #[test]
@@ -213,7 +175,7 @@ fn a_stray_outside_every_known_workspace_is_shown_with_its_directory() {
     let sandbox = sandbox(&marker);
     let elsewhere = directory(&sandbox, "elsewhere");
     let _daemon = sandbox.start(&["daemon"]);
-    wait_until_the_daemon_runs(&sandbox);
+    sandbox.wait_until_daemon_runs();
 
     let stray = Stray::start(&marker, &elsewhere);
 
@@ -224,33 +186,26 @@ fn a_stray_outside_every_known_workspace_is_shown_with_its_directory() {
     assert_eq!(shown["place"], "at", "{shown}");
     assert_eq!(shown["cwd"], elsewhere.to_str().unwrap(), "{shown}");
     assert!(shown.get("workspace").is_none(), "{shown}");
-    let text = status_text(&sandbox);
-    assert!(
-        text.contains(&format!(", at {}, in no workspace\n", elsewhere.display())),
-        "{text}"
-    );
     wait_until("the flagged event to be in the log", || {
         !log_lines(&sandbox, stray.pid()).is_empty()
     });
     let lines = log_lines(&sandbox, stray.pid());
-    assert_eq!(lines[0]["place"], "at", "{}", lines[0]);
-    assert_eq!(lines[0]["cwd"], elsewhere.to_str().unwrap());
-    assert!(lines[0].get("workspace").is_none(), "{}", lines[0]);
+    let at = recorded_at(&lines[0]);
+    assert_eq!(at["cwd"], elsewhere.to_str().unwrap(), "{}", lines[0]);
+    assert!(at["workspace"].is_null(), "{}", lines[0]);
 }
 
 #[test]
 fn an_event_that_is_not_the_guards_has_no_place_in_the_json_of_log() {
     let sandbox = sandbox(&marker(3));
     let _daemon = sandbox.start(&["daemon"]);
-    wait_until_the_daemon_runs(&sandbox);
+    sandbox.wait_until_daemon_runs();
 
-    let ran = sandbox.lanectl(&["--json", "log", "--kind", "daemon_started"]);
+    let log = sandbox.json(&["log", "--kind", "daemon_started"]);
 
-    assert_eq!(ran.code, 0, "{ran:?}");
-    let log: Value = serde_json::from_str(ran.stdout.trim()).unwrap();
     let lines = log["lines"].as_array().unwrap();
     assert!(!lines.is_empty(), "{log}");
     for line in lines {
-        assert!(line.get("place").is_none(), "{line}");
+        assert!(line["Watch"]["event"].get("place").is_none(), "{line}");
     }
 }

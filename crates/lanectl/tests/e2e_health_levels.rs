@@ -19,8 +19,8 @@
 use std::fs;
 use std::process::Command;
 
-use lanectl_test_support::{Sandbox, wait_until};
-use serde_json::Value;
+use lanectl_test_support::{Sandbox, setting, wait_until};
+use serde_json::{Value, json};
 
 /// The lanectl program these tests run.
 const LANECTL: &str = env!("CARGO_BIN_EXE_lanectl");
@@ -39,23 +39,18 @@ fn send(signal: &str, pid: u32) {
     assert!(sent.success(), "kill {signal} {pid}");
 }
 
-fn status_text(sandbox: &Sandbox) -> String {
+/// The `health` object of `status`, once a daemon answers; `Null` before.
+fn health_once_answered(sandbox: &Sandbox) -> Value {
     let ran = sandbox.lanectl(&["status"]);
-    assert_eq!(ran.code, 0, "{ran:?}");
-    ran.stdout
-}
-
-/// What `status` prints, for a wait: until the daemon listens, `status` finds
-/// no daemon and prints nothing.
-fn status_once_answered(sandbox: &Sandbox) -> String {
-    sandbox.lanectl(&["status"]).stdout
+    if ran.code == 0 {
+        ran.json()["health"].clone()
+    } else {
+        Value::Null
+    }
 }
 
 fn health_json(sandbox: &Sandbox) -> Value {
-    let ran = sandbox.lanectl(&["status", "--json"]);
-    assert_eq!(ran.code, 0, "{ran:?}");
-    let status: Value = serde_json::from_str(ran.stdout.trim()).unwrap();
-    status["health"].clone()
+    sandbox.status()["health"].clone()
 }
 
 /// Adds `rules` to the settings file of `sandbox`.
@@ -92,15 +87,10 @@ fn a_disk_short_past_both_levels_is_shown_critical_and_runs_the_critical_command
         made(&critical_marker)
     });
     wait_until("status to show the disk critical", || {
-        status_once_answered(&sandbox).contains("critical since")
+        health_once_answered(&sandbox)["watched"][0]["level"] == "critical"
     });
-
-    let text = status_text(&sandbox);
-    let line = format!("  disk {}: critical since ", sandbox.path().display());
-    assert!(text.contains(&line), "{text}");
-    assert!(text.contains("(alerting)\n"), "{text}");
     wait_until("the added disk to be read", || {
-        status_text(&sandbox).contains(&format!("  disk:data {}: ok\n", added.display()))
+        health_json(&sandbox)["watched"][1]["state"] == "ok"
     });
     assert!(
         !made(&warning_marker),
@@ -120,9 +110,8 @@ fn a_disk_short_past_both_levels_is_shown_critical_and_runs_the_critical_command
     assert!(watched[1].get("level").is_none(), "{watched:?}");
     assert_eq!(watched[1]["path"], added.to_str().unwrap());
 
-    let log = sandbox.lanectl(&["log"]);
-    assert_eq!(log.code, 0, "{log:?}");
-    assert!(log.stdout.contains("disk critical"), "{}", log.stdout);
+    let log = sandbox.json(&["log"]);
+    assert!(log.to_string().contains("critical"), "{log}");
 
     send("-TERM", daemon.id());
     assert_eq!(daemon.finish().code, 0);
@@ -142,24 +131,16 @@ fn a_rule_with_one_level_is_shown_as_it_always_was() {
 
     let daemon = sandbox.start(&["daemon"]);
     wait_until("status to show the disk alerting", || {
-        status_once_answered(&sandbox).contains("(alerting)")
+        health_once_answered(&sandbox)["watched"][0]["state"] == "alerting"
     });
 
-    let text = status_text(&sandbox);
-    assert!(
-        text.contains(&format!(
-            "  disk {}: short since ",
-            sandbox.path().display()
-        )),
-        "{text}"
-    );
-    assert!(!text.contains("critical"), "{text}");
     let health = health_json(&sandbox);
     let entry = &health["watched"][0];
+    assert_eq!(entry["path"], sandbox.path().to_str().unwrap());
     assert!(entry.get("level").is_none(), "{entry:?}");
     assert!(entry.get("name").is_none(), "{entry:?}");
-    let log = sandbox.lanectl(&["log"]);
-    assert!(!log.stdout.contains("critical"), "{}", log.stdout);
+    let log = sandbox.json(&["log"]);
+    assert!(!log.to_string().contains("critical"), "{log}");
 
     send("-TERM", daemon.id());
     assert_eq!(daemon.finish().code, 0);
@@ -178,25 +159,27 @@ fn config_show_lists_the_keys_of_the_critical_level_and_of_an_added_disk() {
          [health.swap.critical]\nabove = \"16GiB\"\nrecover_below = \"12GiB\"\n",
     );
 
-    let ran = sandbox.lanectl(&["config", "show", "--origin"]);
+    let shown = sandbox.json(&["config", "show", "--origin"]);
 
-    assert_eq!(ran.code, 0, "{ran:?}");
-    let out = ran.stdout;
-    for line in [
-        "health.disk.critical.below = 10GiB  (file)\n",
-        "health.disk.critical.recover_above = 12GiB  (file)\n",
-        "health.disk.critical.hold = 30s  (file)\n",
-        "health.disk.critical.on_alert = []  (default)\n",
-        "health.disks.data.path = /vol/data  (file)\n",
-        "health.disks.data.below = 50GiB  (file)\n",
-        "health.disks.data.critical.below = 20GiB  (file)\n",
-        "health.disks.data.critical.hold = 0s  (file)\n",
-        "health.swap.critical.above = 16GiB  (file)\n",
-        "health.swap.critical.recover_below = 12GiB  (file)\n",
+    for key in [
+        "health.disk.critical.below",
+        "health.disk.critical.recover_above",
+        "health.disk.critical.hold",
+        "health.disks.data.path",
+        "health.disks.data.below",
+        "health.disks.data.critical.below",
+        "health.disks.data.critical.hold",
+        "health.swap.critical.above",
+        "health.swap.critical.recover_below",
     ] {
-        assert!(out.contains(line), "{line:?} not in\n{out}");
+        assert_eq!(setting(&shown, key).1, "File", "{key}");
     }
-    assert!(!out.contains("health.memory"), "{out}");
+    assert_eq!(
+        setting(&shown, "health.disk.critical.on_alert"),
+        (json!([]), json!("Default"))
+    );
+    assert_eq!(setting(&shown, "health.disks.data.path").0, "/vol/data");
+    assert!(!shown.to_string().contains("health.memory"), "{shown}");
 }
 
 #[test]

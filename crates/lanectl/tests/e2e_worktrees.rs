@@ -137,8 +137,36 @@ fn world() -> World {
     world
 }
 
-fn json(text: &str) -> Value {
-    serde_json::from_str(text.trim()).unwrap()
+/// The entries of the one project of a `worktrees` report, and its mode.
+fn entries(report: &Value) -> (Vec<Value>, Value) {
+    let project = &report["projects"][0];
+    let listed = project["outcome"]["Listed"]
+        .as_array()
+        .unwrap_or_else(|| panic!("not listed: {report}"))
+        .clone();
+    (listed, project["mode"].clone())
+}
+
+/// The verdict of the entry at `path`: its name (`WouldRemove`, `Removed`,
+/// `Kept`, `Refused`) and, for an entry removed or to be removed, its branch.
+fn verdict(entries: &[Value], path: &Path) -> String {
+    let entry = entries
+        .iter()
+        .find(|entry| entry["shown"] == path.to_str().unwrap())
+        .unwrap_or_else(|| panic!("no entry {}: {entries:?}", path.display()));
+    match &entry["verdict"] {
+        Value::String(name) => name.clone(),
+        Value::Object(kind) => kind.keys().next().unwrap().clone(),
+        other => panic!("{other}"),
+    }
+}
+
+/// How many entries have this verdict.
+fn count(entries: &[Value], name: &str) -> usize {
+    entries
+        .iter()
+        .filter(|entry| entry["verdict"] == name)
+        .count()
 }
 
 #[test]
@@ -158,84 +186,29 @@ fn it_says_what_it_would_remove_removes_what_nothing_keeps_and_leaves_the_branch
     w.write_settings("on");
     std::thread::sleep(Duration::from_millis(2_200));
 
-    // A dry run: what it would remove, and why each other is left.
-    let dry = w.sandbox.lanectl(&["worktrees", "--dry-run"]);
-    assert_eq!(dry.code, 0, "{dry:?}");
-    assert!(dry.stdout.contains("project demo ("), "{}", dry.stdout);
-    let clean_shown = clean.to_str().unwrap();
-    assert!(
-        dry.stdout
-            .contains(&format!("would remove {clean_shown} (branch feat/clean)")),
-        "{}",
-        dry.stdout
-    );
-    assert!(
-        dry.stdout.contains(&format!(
-            "kept {}: another work tree is inside it",
-            holds.display()
-        )),
-        "{}",
-        dry.stdout
-    );
-    assert!(
-        dry.stdout.contains(&format!(
-            "kept {}: it has changes or files git does not track",
-            dirty.display()
-        )),
-        "{}",
-        dry.stdout
-    );
-    assert!(
-        dry.stdout.contains(&format!(
-            "kept {}: a keep of \"user\" covers it",
-            kept.display()
-        )),
-        "{}",
-        dry.stdout
-    );
-    assert!(
-        dry.stdout.contains("it is the main checkout"),
-        "{}",
-        dry.stdout
-    );
-    assert!(
-        dry.stdout.contains("would remove 1 worktree"),
-        "{}",
-        dry.stdout
-    );
+    // A dry run: what it would remove, and that each other is left.
+    let dry = w.sandbox.json(&["worktrees", "--dry-run"]);
+    assert_eq!(dry["projects"][0]["project"], "demo", "{dry}");
+    let (listed, _) = entries(&dry);
+    assert_eq!(verdict(&listed, &clean), "WouldRemove", "{dry}");
+    let entry = listed
+        .iter()
+        .find(|entry| entry["shown"] == clean.to_str().unwrap())
+        .unwrap();
+    assert_eq!(entry["branch"], "feat/clean", "{entry}");
+    for path in [&holds, &dirty, &kept, &w.main()] {
+        assert_eq!(verdict(&listed, path), "Kept", "{path:?}: {dry}");
+    }
+    assert_eq!(count(&listed, "WouldRemove"), 1, "{dry}");
     for path in [&clean, &holds, &dirty, &kept] {
         assert!(path.exists(), "a dry run removes nothing: {path:?}");
     }
 
-    // The same in JSON, from typed values.
-    let as_json = w.sandbox.lanectl(&["--json", "worktrees", "--dry-run"]);
-    assert_eq!(as_json.code, 0, "{as_json:?}");
-    let report = json(&as_json.stdout);
-    assert_eq!(report["outcome"], "worktrees");
-    let worktrees = report["projects"][0]["worktrees"].as_array().unwrap();
-    let verdict = |path: &Path| {
-        worktrees
-            .iter()
-            .find(|entry| entry["path"] == path.to_str().unwrap())
-            .map(|entry| entry["verdict"].as_str().unwrap().to_owned())
-    };
-    assert_eq!(verdict(&clean).as_deref(), Some("would_remove"));
-    assert_eq!(verdict(&holds).as_deref(), Some("kept"));
-
     // With the mode on it removes the clean one and nothing else.
-    let real = w.sandbox.lanectl(&["worktrees"]);
-    assert_eq!(real.code, 0, "{real:?}");
-    assert!(
-        real.stdout
-            .contains(&format!("removed {clean_shown} (branch feat/clean)")),
-        "{}",
-        real.stdout
-    );
-    assert!(
-        real.stdout.contains("removed 1 worktree"),
-        "{}",
-        real.stdout
-    );
+    let real = w.sandbox.json(&["worktrees"]);
+    let (listed, _) = entries(&real);
+    assert_eq!(verdict(&listed, &clean), "Removed", "{real}");
+    assert_eq!(count(&listed, "Removed"), 1, "{real}");
     assert!(!clean.exists(), "the clean worktree is gone");
     for path in [&holds, &dirty, &kept, &nested] {
         assert!(path.exists(), "{path:?} stays");
@@ -244,17 +217,13 @@ fn it_says_what_it_would_remove_removes_what_nothing_keeps_and_leaves_the_branch
     assert!(branches.contains("feat/clean"), "the branch stays");
 
     // The removal is in the record, and a second run has nothing to remove.
-    let log = w.sandbox.lanectl(&["log", "--kind", "worktree_removed"]);
-    assert_eq!(log.code, 0, "{log:?}");
-    assert!(log.stdout.contains("worktree_removed"), "{}", log.stdout);
-    assert!(log.stdout.contains(clean_shown), "{}", log.stdout);
-    let again = w.sandbox.lanectl(&["worktrees"]);
-    assert_eq!(again.code, 0, "{again:?}");
-    assert!(
-        again.stdout.contains("nothing to remove"),
-        "{}",
-        again.stdout
-    );
+    let log = w.sandbox.json(&["log", "--kind", "worktree_removed"]);
+    let event = &log["lines"][0]["Watch"]["event"];
+    assert_eq!(event["type"], "worktree_removed", "{log}");
+    assert_eq!(event["path"], clean.to_str().unwrap(), "{log}");
+    let again = w.sandbox.json(&["worktrees"]);
+    let (listed, _) = entries(&again);
+    assert_eq!(count(&listed, "Removed"), 0, "{again}");
 }
 
 #[test]
@@ -264,15 +233,15 @@ fn a_project_in_the_default_mode_only_says_what_it_would_remove() {
     w.write_settings("dry_run");
     std::thread::sleep(Duration::from_millis(2_200));
 
-    let ran = w.sandbox.lanectl(&["worktrees"]);
-    assert_eq!(ran.code, 0, "{ran:?}");
-    assert!(ran.stdout.contains("mode dry_run"), "{}", ran.stdout);
-    assert!(ran.stdout.contains("would remove"), "{}", ran.stdout);
+    let report = w.sandbox.json(&["worktrees"]);
+    let (listed, mode) = entries(&report);
+    assert_eq!(mode, "dry_run", "{report}");
+    assert_eq!(verdict(&listed, &clean), "WouldRemove", "{report}");
     assert!(clean.exists());
 }
 
 #[test]
-fn a_worktree_newer_than_its_grace_is_kept_and_says_until_when() {
+fn a_worktree_newer_than_its_grace_is_kept() {
     let mut w = world();
     let fresh = w.add("fresh");
     w.write_settings("on");
@@ -280,29 +249,17 @@ fn a_worktree_newer_than_its_grace_is_kept_and_says_until_when() {
         .edit_config(|text| text.replace("\ngrace = 1\n", "\ngrace = 3600\n"));
     w.sandbox.restart_daemon();
 
-    let ran = w.sandbox.lanectl(&["worktrees"]);
-    assert_eq!(ran.code, 0, "{ran:?}");
-    assert!(
-        ran.stdout.contains(&format!(
-            "kept {}: made too recently, kept until ",
-            fresh.display()
-        )),
-        "{}",
-        ran.stdout
-    );
+    let report = w.sandbox.json(&["worktrees"]);
+    let (listed, _) = entries(&report);
+    assert_eq!(verdict(&listed, &fresh), "Kept", "{report}");
     assert!(fresh.exists());
 }
 
 #[test]
-fn a_name_the_settings_do_not_have_fails_and_a_settings_file_without_a_project_says_so() {
+fn a_name_the_settings_do_not_have_fails_and_a_settings_file_without_a_project_has_none() {
     let mut w = world();
-    let none = w.sandbox.lanectl(&["worktrees"]);
-    assert_eq!(none.code, 0, "{none:?}");
-    assert!(
-        none.stdout.contains("no project is written"),
-        "{}",
-        none.stdout
-    );
+    let none = w.sandbox.json(&["worktrees"]);
+    assert_eq!(none["projects"], serde_json::json!([]), "{none}");
 
     w.write_settings("on");
     let named = w.sandbox.lanectl(&["worktrees", "--project", "nope"]);

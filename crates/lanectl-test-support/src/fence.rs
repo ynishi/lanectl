@@ -14,17 +14,19 @@ use std::fs;
 use std::path::Path;
 use std::sync::OnceLock;
 
+use serde_json::Value;
+
 use super::Sandbox;
 
 /// One recipe list that holds process patterns, as `config show` prints it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PatternList {
     /// The recipe's name; it may contain dots.
     pub recipe: String,
     /// The list's key in the recipe.
     pub key: String,
-    /// The value as printed, starting with `[`.
-    pub value: String,
+    /// The patterns.
+    pub patterns: Vec<Value>,
 }
 
 /// The recipe a test names for itself: the one list that may hold a process
@@ -39,27 +41,34 @@ pub struct OwnRecipe<'a> {
     pub table: &'a str,
 }
 
-/// Reads one line of `config show` as a list of process patterns:
-/// `recipes.<name>.<key> = <value>` where the value starts with `[` and has an
-/// element with `program =`. Any other line is `None`.
-pub fn pattern_list(line: &str) -> Option<PatternList> {
-    let rest = line.strip_prefix("recipes.")?;
-    let (path, value) = rest.split_once(" = ")?;
-    if !value.starts_with('[') || !value.contains("program =") {
+/// The entries of `config show` of `sandbox`.
+fn entries(sandbox: &Sandbox) -> Vec<Value> {
+    let ran = sandbox.lanectl(&["config", "show"]);
+    assert_eq!(ran.code, 0, "{ran:?}");
+    serde_json::from_str(ran.stdout.trim()).unwrap()
+}
+
+/// Reads one entry of `config show` as a list of process patterns: key
+/// `recipes.<name>.<key>` and a non-empty `Processes` value. Any other entry
+/// is `None`.
+pub fn pattern_list(entry: &Value) -> Option<PatternList> {
+    let rest = entry["key"].as_str()?.strip_prefix("recipes.")?;
+    let patterns = entry["value"]["Processes"].as_array()?;
+    if patterns.is_empty() {
         return None;
     }
-    let (recipe, key) = path.rsplit_once('.')?;
+    let (recipe, key) = rest.rsplit_once('.')?;
     Some(PatternList {
         recipe: recipe.to_owned(),
         key: key.to_owned(),
-        value: value.to_owned(),
+        patterns: patterns.clone(),
     })
 }
 
 /// The pattern lists the built-in recipes have, from one `config show` of a
 /// sandbox with an empty settings file, run with the lanectl at `program`. Run
 /// once per test binary, with the program of the first call. Panics if a list
-/// is not directly in a recipe (the recipe has a `class` line in the same
+/// is not directly in a recipe (the recipe has a `class` entry in the same
 /// output), as one below a sub-table of a recipe would be: the fence could not
 /// empty it.
 pub fn builtin_lists(program: &Path) -> &'static [PatternList] {
@@ -67,18 +76,16 @@ pub fn builtin_lists(program: &Path) -> &'static [PatternList] {
     LISTS.get_or_init(|| {
         let sandbox = Sandbox::new(program);
         fs::write(sandbox.path().join("config.toml"), "").unwrap();
-        let ran = sandbox.lanectl(&["config", "show"]);
-        assert_eq!(ran.code, 0, "{ran:?}");
-        let lists: Vec<PatternList> = ran.stdout.lines().filter_map(pattern_list).collect();
+        let entries = entries(&sandbox);
+        let lists: Vec<PatternList> = entries.iter().filter_map(pattern_list).collect();
         for list in &lists {
-            let head = format!("recipes.{}.class = ", list.recipe);
+            let class = format!("recipes.{}.class", list.recipe);
             assert!(
-                ran.stdout.lines().any(|line| line.starts_with(&head)),
+                entries.iter().any(|entry| entry["key"] == class.as_str()),
                 "a pattern list below a sub-table of a recipe: the fence cannot empty it: \
-                 recipes.{}.{} = {}",
+                 recipes.{}.{}",
                 list.recipe,
                 list.key,
-                list.value
             );
         }
         lists
@@ -122,25 +129,20 @@ pub fn sandbox(program: impl AsRef<Path>, body: &str, own: &OwnRecipe<'_>) -> Sa
 /// Panics unless the settings of `sandbox` have exactly one process pattern
 /// list, that of `own`, with one pattern that carries the marker.
 fn assert_holds(sandbox: &Sandbox, own: &OwnRecipe<'_>) {
-    let ran = sandbox.lanectl(&["config", "show"]);
-    assert_eq!(ran.code, 0, "{ran:?}");
-    let mut own_lines = 0;
-    for line in ran.stdout.lines() {
-        let Some(list) = pattern_list(line) else {
-            continue;
-        };
+    let lists: Vec<PatternList> = entries(sandbox).iter().filter_map(pattern_list).collect();
+    for list in &lists {
         assert!(
             list.recipe == own.name
-                && list.value.contains(own.marker)
-                && list.value.matches("program =").count() == 1,
+                && list.patterns.len() == 1
+                && list.patterns[0].to_string().contains(own.marker),
             "the fence does not hold, and a build of another session could be seen by \
-             this test's lanectl: {line}"
+             this test's lanectl: {list:?}"
         );
-        own_lines += 1;
     }
     assert_eq!(
-        own_lines, 1,
-        "the test's own recipe {} is not in the settings exactly once:\n{}",
-        own.name, ran.stdout
+        lists.len(),
+        1,
+        "the test's own recipe {} is not in the settings exactly once: {lists:?}",
+        own.name
     );
 }

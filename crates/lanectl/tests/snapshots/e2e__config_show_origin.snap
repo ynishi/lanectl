@@ -1,77 +1,723 @@
 ---
 source: crates/lanectl/tests/e2e.rs
-expression: origin.stdout
+expression: "serde_json::to_string_pretty(&origin).unwrap()"
 ---
-cleanup.idle_after = 1800s  (default)
-cleanup.keep = []  (default)
-cleanup.max_hold = 1800s  (default)
-cleanup.mode = dry_run  (default)
-cleanup.roots = []  (default)
-cleanup.sweep_budget = 900s  (default)
-cleanup.sweeps = []  (default)
-cleanup.targets = []  (default)
-cleanup.work_budget = 900s  (default)
-daemon.listen = 127.0.0.1:0  (default)
-defaults.class = build  (default)
-defaults.priority = 0  (default)
-guard.confirm_after = 15s  (default)
-guard.exempt_ancestors = [{ program = ["rust-analyzer"] }]  (default)
-guard.mode = shadow  (default)
-guard.stop_grace = 10s  (default)
-guard.stop_scope = process  (default)
-health.repeat_after = 900s  (default)
-holdings = []  (default)
-lanes.local.capacity.build = 1  (default)
-lanes.local.kind = local  (default)
-max_hold.build = 3600s  (default)
-max_hold.rust = 3600s  (default)
-max_hold.server = none  (default)
-notify.every = 5s  (default)
-notify.lookback = 604800s  (default)
-recipes.cargo.artifacts = [{ dir = "target", beside = ["Cargo.toml"], cachedir_tag = true }]  (default)
-recipes.cargo.class = build  (default)
-recipes.cargo.clean.tool = none  (default)
-recipes.cargo.daemons = []  (default)
-recipes.cargo.detect = ["Cargo.toml"]  (default)
-recipes.cargo.heavy = [{ program = ["cargo"], lead = ["build", "b", "test", "t", "run", "r", "bench", "doc", "nextest", "install"] }]  (default)
-recipes.cargo.light = [{ program = ["cargo"], lead = ["check", "c", "clippy"] }]  (default)
-recipes.cargo.output_clock = trusted  (default)
-recipes.cargo.value_flags = ["-C", "--config", "--color", "-Z"]  (default)
-recipes.dotnet.artifacts = [{ dir = "bin", beside = ["*.csproj", "*.fsproj"], cachedir_tag = false }, { dir = "obj", beside = ["*.csproj", "*.fsproj"], cachedir_tag = false }]  (default)
-recipes.dotnet.class = build  (default)
-recipes.dotnet.clean.tool = none  (default)
-recipes.dotnet.daemons = []  (default)
-recipes.dotnet.detect = ["*.csproj", "*.fsproj"]  (default)
-recipes.dotnet.heavy = [{ program = ["dotnet"], any_arg = ["build", "test", "restore", "publish", "pack", "run", "msbuild", "vstest"] }]  (default)
-recipes.dotnet.light = []  (default)
-recipes.dotnet.output_clock = untrusted  (default)
-recipes.dotnet.value_flags = []  (default)
-recipes.gradle.artifacts = [{ dir = "build", beside = ["build.gradle", "build.gradle.kts"], cachedir_tag = false }, { dir = ".gradle", beside = ["settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts"], cachedir_tag = false }]  (default)
-recipes.gradle.class = build  (default)
-recipes.gradle.clean.tool = none  (default)
-recipes.gradle.daemons = [{ program = ["java"], any_arg = ["org.gradle.launcher.daemon.bootstrap.GradleDaemon", "org.jetbrains.kotlin.daemon.KotlinCompileDaemon"] }]  (default)
-recipes.gradle.detect = ["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"]  (default)
-recipes.gradle.heavy = [{ program = ["java"], any_arg = ["org.gradle.wrapper.GradleWrapperMain", "org.gradle.launcher.GradleMain"], no_arg = ["--status", "--stop", "--version", "-v", "--help", "-h", "-?"] }, { program = ["gradle", "gradlew"], no_arg = ["--status", "--stop", "--version", "-v", "--help", "-h", "-?"] }]  (default)
-recipes.gradle.light = []  (default)
-recipes.gradle.output_clock = untrusted  (default)
-recipes.gradle.value_flags = []  (default)
-recipes.node.artifacts = []  (default)
-recipes.node.class = build  (default)
-recipes.node.clean.tool = none  (default)
-recipes.node.daemons = []  (default)
-recipes.node.detect = ["package.json"]  (default)
-recipes.node.heavy = [{ program = ["npm", "pnpm", "yarn"], any_arg = ["build", "test", "ci", "install"] }]  (default)
-recipes.node.light = []  (default)
-recipes.node.output_clock = untrusted  (default)
-recipes.node.value_flags = []  (default)
-timing.burst_settle = 60s  (default)
-timing.daemon_tick = 1s  (file)
-timing.guard_tick = 5s  (default)
-timing.heartbeat_interval = 0.2s  (file)
-timing.heartbeat_within = 5s  (file)
-timing.poll_interval = 0.1s  (file)
-timing.probe_timeout = 10s  (default)
-timing.signal_grace = 1s  (file)
-timing.wait_notice_every = 60s  (default)
-timing.wait_timeout = 10s  (file)
-timing.waiter_stale_after = 5s  (file)
+[
+  {
+    "key": "cleanup.idle_after",
+    "layer": "Default",
+    "value": {
+      "Span": 1800000000
+    }
+  },
+  {
+    "key": "cleanup.keep",
+    "layer": "Default",
+    "value": {
+      "Paths": []
+    }
+  },
+  {
+    "key": "cleanup.max_hold",
+    "layer": "Default",
+    "value": {
+      "Span": 1800000000
+    }
+  },
+  {
+    "key": "cleanup.mode",
+    "layer": "Default",
+    "value": {
+      "CleanMode": "dry_run"
+    }
+  },
+  {
+    "key": "cleanup.roots",
+    "layer": "Default",
+    "value": {
+      "Paths": []
+    }
+  },
+  {
+    "key": "cleanup.sweep_budget",
+    "layer": "Default",
+    "value": {
+      "Span": 900000000
+    }
+  },
+  {
+    "key": "cleanup.sweeps",
+    "layer": "Default",
+    "value": {
+      "Sweeps": []
+    }
+  },
+  {
+    "key": "cleanup.targets",
+    "layer": "Default",
+    "value": {
+      "Targets": []
+    }
+  },
+  {
+    "key": "cleanup.work_budget",
+    "layer": "Default",
+    "value": {
+      "Span": 900000000
+    }
+  },
+  {
+    "key": "daemon.listen",
+    "layer": "Default",
+    "value": {
+      "Text": "127.0.0.1:0"
+    }
+  },
+  {
+    "key": "defaults.class",
+    "layer": "Default",
+    "value": {
+      "Class": "build"
+    }
+  },
+  {
+    "key": "defaults.priority",
+    "layer": "Default",
+    "value": {
+      "Priority": 0
+    }
+  },
+  {
+    "key": "guard.confirm_after",
+    "layer": "Default",
+    "value": {
+      "Span": 15000000
+    }
+  },
+  {
+    "key": "guard.exempt_ancestors",
+    "layer": "Default",
+    "value": {
+      "Processes": [
+        {
+          "any_arg": [],
+          "lead": [],
+          "loose_lead": [],
+          "no_arg": [],
+          "program": [
+            "rust-analyzer"
+          ],
+          "script": []
+        }
+      ]
+    }
+  },
+  {
+    "key": "guard.mode",
+    "layer": "Default",
+    "value": {
+      "GuardMode": "shadow"
+    }
+  },
+  {
+    "key": "guard.stop_grace",
+    "layer": "Default",
+    "value": {
+      "Span": 10000000
+    }
+  },
+  {
+    "key": "guard.stop_scope",
+    "layer": "Default",
+    "value": {
+      "StopScope": "process"
+    }
+  },
+  {
+    "key": "health.repeat_after",
+    "layer": "Default",
+    "value": {
+      "Span": 900000000
+    }
+  },
+  {
+    "key": "holdings",
+    "layer": "Default",
+    "value": {
+      "Holdings": []
+    }
+  },
+  {
+    "key": "lanes.local.capacity.build",
+    "layer": "Default",
+    "value": {
+      "Capacity": 1
+    }
+  },
+  {
+    "key": "lanes.local.kind",
+    "layer": "Default",
+    "value": {
+      "Kind": "local"
+    }
+  },
+  {
+    "key": "max_hold.build",
+    "layer": "Default",
+    "value": {
+      "HoldLimit": {
+        "Within": 3600000000
+      }
+    }
+  },
+  {
+    "key": "max_hold.rust",
+    "layer": "Default",
+    "value": {
+      "HoldLimit": {
+        "Within": 3600000000
+      }
+    }
+  },
+  {
+    "key": "max_hold.server",
+    "layer": "Default",
+    "value": {
+      "HoldLimit": "Unlimited"
+    }
+  },
+  {
+    "key": "notify.every",
+    "layer": "Default",
+    "value": {
+      "Span": 5000000
+    }
+  },
+  {
+    "key": "notify.lookback",
+    "layer": "Default",
+    "value": {
+      "Span": 604800000000
+    }
+  },
+  {
+    "key": "recipes.cargo.artifacts",
+    "layer": "Default",
+    "value": {
+      "Artifacts": [
+        {
+          "beside": [
+            "Cargo.toml"
+          ],
+          "cachedir_tag": true,
+          "dir": "target"
+        }
+      ]
+    }
+  },
+  {
+    "key": "recipes.cargo.class",
+    "layer": "Default",
+    "value": {
+      "Class": "build"
+    }
+  },
+  {
+    "key": "recipes.cargo.clean.tool",
+    "layer": "Default",
+    "value": {
+      "Tool": null
+    }
+  },
+  {
+    "key": "recipes.cargo.daemons",
+    "layer": "Default",
+    "value": {
+      "Processes": []
+    }
+  },
+  {
+    "key": "recipes.cargo.detect",
+    "layer": "Default",
+    "value": {
+      "Patterns": [
+        "Cargo.toml"
+      ]
+    }
+  },
+  {
+    "key": "recipes.cargo.heavy",
+    "layer": "Default",
+    "value": {
+      "Processes": [
+        {
+          "any_arg": [],
+          "lead": [
+            "build",
+            "b",
+            "test",
+            "t",
+            "run",
+            "r",
+            "bench",
+            "doc",
+            "nextest",
+            "install"
+          ],
+          "loose_lead": [],
+          "no_arg": [],
+          "program": [
+            "cargo"
+          ],
+          "script": []
+        }
+      ]
+    }
+  },
+  {
+    "key": "recipes.cargo.light",
+    "layer": "Default",
+    "value": {
+      "Processes": [
+        {
+          "any_arg": [],
+          "lead": [
+            "check",
+            "c",
+            "clippy"
+          ],
+          "loose_lead": [],
+          "no_arg": [],
+          "program": [
+            "cargo"
+          ],
+          "script": []
+        }
+      ]
+    }
+  },
+  {
+    "key": "recipes.cargo.output_clock",
+    "layer": "Default",
+    "value": {
+      "OutputClock": "trusted"
+    }
+  },
+  {
+    "key": "recipes.cargo.value_flags",
+    "layer": "Default",
+    "value": {
+      "Patterns": [
+        "-C",
+        "--config",
+        "--color",
+        "-Z"
+      ]
+    }
+  },
+  {
+    "key": "recipes.dotnet.artifacts",
+    "layer": "Default",
+    "value": {
+      "Artifacts": [
+        {
+          "beside": [
+            "*.csproj",
+            "*.fsproj"
+          ],
+          "cachedir_tag": false,
+          "dir": "bin"
+        },
+        {
+          "beside": [
+            "*.csproj",
+            "*.fsproj"
+          ],
+          "cachedir_tag": false,
+          "dir": "obj"
+        }
+      ]
+    }
+  },
+  {
+    "key": "recipes.dotnet.class",
+    "layer": "Default",
+    "value": {
+      "Class": "build"
+    }
+  },
+  {
+    "key": "recipes.dotnet.clean.tool",
+    "layer": "Default",
+    "value": {
+      "Tool": null
+    }
+  },
+  {
+    "key": "recipes.dotnet.daemons",
+    "layer": "Default",
+    "value": {
+      "Processes": []
+    }
+  },
+  {
+    "key": "recipes.dotnet.detect",
+    "layer": "Default",
+    "value": {
+      "Patterns": [
+        "*.csproj",
+        "*.fsproj"
+      ]
+    }
+  },
+  {
+    "key": "recipes.dotnet.heavy",
+    "layer": "Default",
+    "value": {
+      "Processes": [
+        {
+          "any_arg": [
+            "build",
+            "test",
+            "restore",
+            "publish",
+            "pack",
+            "run",
+            "msbuild",
+            "vstest"
+          ],
+          "lead": [],
+          "loose_lead": [],
+          "no_arg": [],
+          "program": [
+            "dotnet"
+          ],
+          "script": []
+        }
+      ]
+    }
+  },
+  {
+    "key": "recipes.dotnet.light",
+    "layer": "Default",
+    "value": {
+      "Processes": []
+    }
+  },
+  {
+    "key": "recipes.dotnet.output_clock",
+    "layer": "Default",
+    "value": {
+      "OutputClock": "untrusted"
+    }
+  },
+  {
+    "key": "recipes.dotnet.value_flags",
+    "layer": "Default",
+    "value": {
+      "Patterns": []
+    }
+  },
+  {
+    "key": "recipes.gradle.artifacts",
+    "layer": "Default",
+    "value": {
+      "Artifacts": [
+        {
+          "beside": [
+            "build.gradle",
+            "build.gradle.kts"
+          ],
+          "cachedir_tag": false,
+          "dir": "build"
+        },
+        {
+          "beside": [
+            "settings.gradle",
+            "settings.gradle.kts",
+            "build.gradle",
+            "build.gradle.kts"
+          ],
+          "cachedir_tag": false,
+          "dir": ".gradle"
+        }
+      ]
+    }
+  },
+  {
+    "key": "recipes.gradle.class",
+    "layer": "Default",
+    "value": {
+      "Class": "build"
+    }
+  },
+  {
+    "key": "recipes.gradle.clean.tool",
+    "layer": "Default",
+    "value": {
+      "Tool": null
+    }
+  },
+  {
+    "key": "recipes.gradle.daemons",
+    "layer": "Default",
+    "value": {
+      "Processes": [
+        {
+          "any_arg": [
+            "org.gradle.launcher.daemon.bootstrap.GradleDaemon",
+            "org.jetbrains.kotlin.daemon.KotlinCompileDaemon"
+          ],
+          "lead": [],
+          "loose_lead": [],
+          "no_arg": [],
+          "program": [
+            "java"
+          ],
+          "script": []
+        }
+      ]
+    }
+  },
+  {
+    "key": "recipes.gradle.detect",
+    "layer": "Default",
+    "value": {
+      "Patterns": [
+        "build.gradle",
+        "build.gradle.kts",
+        "settings.gradle",
+        "settings.gradle.kts"
+      ]
+    }
+  },
+  {
+    "key": "recipes.gradle.heavy",
+    "layer": "Default",
+    "value": {
+      "Processes": [
+        {
+          "any_arg": [
+            "org.gradle.wrapper.GradleWrapperMain",
+            "org.gradle.launcher.GradleMain"
+          ],
+          "lead": [],
+          "loose_lead": [],
+          "no_arg": [
+            "--status",
+            "--stop",
+            "--version",
+            "-v",
+            "--help",
+            "-h",
+            "-?"
+          ],
+          "program": [
+            "java"
+          ],
+          "script": []
+        },
+        {
+          "any_arg": [],
+          "lead": [],
+          "loose_lead": [],
+          "no_arg": [
+            "--status",
+            "--stop",
+            "--version",
+            "-v",
+            "--help",
+            "-h",
+            "-?"
+          ],
+          "program": [
+            "gradle",
+            "gradlew"
+          ],
+          "script": []
+        }
+      ]
+    }
+  },
+  {
+    "key": "recipes.gradle.light",
+    "layer": "Default",
+    "value": {
+      "Processes": []
+    }
+  },
+  {
+    "key": "recipes.gradle.output_clock",
+    "layer": "Default",
+    "value": {
+      "OutputClock": "untrusted"
+    }
+  },
+  {
+    "key": "recipes.gradle.value_flags",
+    "layer": "Default",
+    "value": {
+      "Patterns": []
+    }
+  },
+  {
+    "key": "recipes.node.artifacts",
+    "layer": "Default",
+    "value": {
+      "Artifacts": []
+    }
+  },
+  {
+    "key": "recipes.node.class",
+    "layer": "Default",
+    "value": {
+      "Class": "build"
+    }
+  },
+  {
+    "key": "recipes.node.clean.tool",
+    "layer": "Default",
+    "value": {
+      "Tool": null
+    }
+  },
+  {
+    "key": "recipes.node.daemons",
+    "layer": "Default",
+    "value": {
+      "Processes": []
+    }
+  },
+  {
+    "key": "recipes.node.detect",
+    "layer": "Default",
+    "value": {
+      "Patterns": [
+        "package.json"
+      ]
+    }
+  },
+  {
+    "key": "recipes.node.heavy",
+    "layer": "Default",
+    "value": {
+      "Processes": [
+        {
+          "any_arg": [
+            "build",
+            "test",
+            "ci",
+            "install"
+          ],
+          "lead": [],
+          "loose_lead": [],
+          "no_arg": [],
+          "program": [
+            "npm",
+            "pnpm",
+            "yarn"
+          ],
+          "script": []
+        }
+      ]
+    }
+  },
+  {
+    "key": "recipes.node.light",
+    "layer": "Default",
+    "value": {
+      "Processes": []
+    }
+  },
+  {
+    "key": "recipes.node.output_clock",
+    "layer": "Default",
+    "value": {
+      "OutputClock": "untrusted"
+    }
+  },
+  {
+    "key": "recipes.node.value_flags",
+    "layer": "Default",
+    "value": {
+      "Patterns": []
+    }
+  },
+  {
+    "key": "timing.burst_settle",
+    "layer": "Default",
+    "value": {
+      "Span": 60000000
+    }
+  },
+  {
+    "key": "timing.daemon_tick",
+    "layer": "File",
+    "value": {
+      "Span": 1000000
+    }
+  },
+  {
+    "key": "timing.guard_tick",
+    "layer": "Default",
+    "value": {
+      "Span": 5000000
+    }
+  },
+  {
+    "key": "timing.heartbeat_interval",
+    "layer": "File",
+    "value": {
+      "Span": 200000
+    }
+  },
+  {
+    "key": "timing.heartbeat_within",
+    "layer": "File",
+    "value": {
+      "Span": 5000000
+    }
+  },
+  {
+    "key": "timing.poll_interval",
+    "layer": "File",
+    "value": {
+      "Span": 100000
+    }
+  },
+  {
+    "key": "timing.probe_timeout",
+    "layer": "Default",
+    "value": {
+      "Span": 10000000
+    }
+  },
+  {
+    "key": "timing.signal_grace",
+    "layer": "File",
+    "value": {
+      "Span": 1000000
+    }
+  },
+  {
+    "key": "timing.wait_notice_every",
+    "layer": "Default",
+    "value": {
+      "Span": 60000000
+    }
+  },
+  {
+    "key": "timing.wait_timeout",
+    "layer": "File",
+    "value": {
+      "Span": 10000000
+    }
+  },
+  {
+    "key": "timing.waiter_stale_after",
+    "layer": "File",
+    "value": {
+      "Span": 5000000
+    }
+  }
+]

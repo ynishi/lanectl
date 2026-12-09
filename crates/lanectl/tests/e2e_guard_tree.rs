@@ -29,7 +29,7 @@ use std::time::Duration;
 
 use lanectl_test_support::fence::{self, OwnRecipe};
 use lanectl_test_support::marker::marker;
-use lanectl_test_support::{Sandbox, wait_until};
+use lanectl_test_support::{Sandbox, setting, wait_until};
 use serde_json::Value;
 
 /// The lanectl program these tests run.
@@ -81,14 +81,9 @@ fn fenced_sandbox(marker: &str, mode: &str, scope: &str) -> Sandbox {
             table: &OWN_TABLE.replace("@MARKER@", marker),
         },
     );
-    let ran = sandbox.lanectl(&["config", "show"]);
-    assert_eq!(ran.code, 0, "{ran:?}");
-    for line in [
-        format!("guard.mode = {mode}"),
-        format!("guard.stop_scope = {scope}"),
-    ] {
-        assert!(ran.stdout.contains(&line), "{}", ran.stdout);
-    }
+    let shown = sandbox.json(&["config", "show"]);
+    assert_eq!(setting(&shown, "guard.mode").0, mode);
+    assert_eq!(setting(&shown, "guard.stop_scope").0, scope);
     sandbox
 }
 
@@ -167,18 +162,22 @@ fn is_alive(pid: u32) -> bool {
         .success()
 }
 
-fn status_text(sandbox: &Sandbox) -> String {
-    let ran = sandbox.lanectl(&["status"]);
-    assert_eq!(ran.code, 0, "{ran:?}");
-    ran.stdout
+/// The `guard` object of `status`.
+fn guard_json(sandbox: &Sandbox) -> Value {
+    sandbox.status()["guard"].clone()
 }
 
-/// The `guard` object of `status --json`.
-fn guard_json(sandbox: &Sandbox) -> Value {
-    let ran = sandbox.lanectl(&["status", "--json"]);
-    assert_eq!(ran.code, 0, "{ran:?}");
-    let status: Value = serde_json::from_str(ran.stdout.trim()).unwrap();
-    status["guard"].clone()
+/// The events of the daemon in `log` with `args`.
+fn watch_events(sandbox: &Sandbox, args: &[&str]) -> Vec<Value> {
+    let mut all = vec!["log"];
+    all.extend_from_slice(args);
+    sandbox.json(&all)["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|line| line.get("Watch"))
+        .map(|watch| watch["event"].clone())
+        .collect()
 }
 
 fn the_build(list: &Value, pid: u64) -> Option<Value> {
@@ -192,17 +191,8 @@ fn the_build(list: &Value, pid: u64) -> Option<Value> {
 /// How many events of each kind `log` holds: `(stray_seen, stop_asked,
 /// process_stopped)`. This is what the guard recorded, counted.
 fn recorded(sandbox: &Sandbox) -> (usize, usize, usize) {
-    let ran = sandbox.lanectl(&["--json", "log"]);
-    assert_eq!(ran.code, 0, "{ran:?}");
-    let log: Value = serde_json::from_str(ran.stdout.trim()).unwrap();
-    let count = |kind: &str| {
-        log["lines"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|line| line["kind"] == kind)
-            .count()
-    };
+    let events = watch_events(sandbox, &[]);
+    let count = |kind: &str| events.iter().filter(|event| event["type"] == kind).count();
     (
         count("stray_seen"),
         count("stop_asked"),
@@ -210,22 +200,12 @@ fn recorded(sandbox: &Sandbox) -> (usize, usize, usize) {
     )
 }
 
-/// Until the daemon listens, `status` finds no daemon and prints nothing.
-fn wait_until_the_daemon_runs(sandbox: &Sandbox) {
-    wait_until("the daemon to be running", || {
-        sandbox
-            .lanectl(&["status"])
-            .stdout
-            .contains("daemon: running")
-    });
-}
-
 #[test]
 fn in_shadow_a_process_below_a_build_is_shown_under_it_and_nothing_is_stopped() {
     let marker = marker(1);
     let sandbox = fenced_sandbox(&marker, "shadow", "tree");
     let _daemon = sandbox.start(&["daemon"]);
-    wait_until_the_daemon_runs(&sandbox);
+    sandbox.wait_until_daemon_runs();
 
     let mut build = Build::start(&marker);
 
@@ -254,25 +234,6 @@ fn in_shadow_a_process_below_a_build_is_shown_under_it_and_nothing_is_stopped() 
     assert!(shell.get("origin").is_none(), "a build of its own: {shell}");
     assert_eq!(guard["strays"].as_array().unwrap().len(), 2, "{guard}");
 
-    let text = status_text(&sandbox);
-    assert!(
-        text.contains(&format!("below pid {}", build.pid())),
-        "{text}"
-    );
-    let shell_line = text
-        .lines()
-        .position(|line| line.starts_with(&format!("  pid {} ", build.pid())))
-        .unwrap();
-    let sleep_line = text
-        .lines()
-        .position(|line| line.starts_with(&format!("    pid {} ", build.sleeper())))
-        .unwrap();
-    assert_eq!(
-        sleep_line,
-        shell_line + 1,
-        "under its build, indented:\n{text}"
-    );
-
     assert_eq!(recorded(&sandbox), (2, 0, 0), "two sightings, two events");
 }
 
@@ -281,7 +242,7 @@ fn in_enforce_with_the_scope_tree_the_build_and_what_is_below_it_are_asked_and_s
     let marker = marker(2);
     let sandbox = fenced_sandbox(&marker, "enforce", "tree");
     let _daemon = sandbox.start(&["daemon"]);
-    wait_until_the_daemon_runs(&sandbox);
+    sandbox.wait_until_daemon_runs();
 
     let mut build = Build::start(&marker);
 
@@ -315,7 +276,7 @@ fn in_enforce_with_the_default_scope_the_process_below_the_build_is_left_alone()
     let marker = marker(3);
     let sandbox = fenced_sandbox(&marker, "enforce", "process");
     let _daemon = sandbox.start(&["daemon"]);
-    wait_until_the_daemon_runs(&sandbox);
+    sandbox.wait_until_daemon_runs();
 
     let mut build = Build::start(&marker);
 
@@ -380,7 +341,7 @@ fn a_real_cargo_test_below_the_guard_in_shadow_records_how_many_rows() {
     let sandbox = Sandbox::new(LANECTL);
     fs::write(sandbox.path().join("config.toml"), MEASURING_CONFIG).unwrap();
     let _daemon = sandbox.start(&["daemon"]);
-    wait_until_the_daemon_runs(&sandbox);
+    sandbox.wait_until_daemon_runs();
 
     let mut cargo = Command::new("cargo")
         .args(["test", "-p", "lanectl", "--test", "e2e_guard_enforce"])
@@ -400,22 +361,16 @@ fn a_real_cargo_test_below_the_guard_in_shadow_records_how_many_rows() {
     }
     sleep(Duration::from_millis(1500));
 
-    let ran = sandbox.lanectl(&["--json", "log", "--limit", "1000"]);
-    assert_eq!(ran.code, 0, "{ran:?}");
-    let log: Value = serde_json::from_str(ran.stdout.trim()).unwrap();
-    let lines = log["lines"].as_array().unwrap();
-    let seen = |place: &str| {
-        lines
-            .iter()
-            .filter(|line| line["kind"] == "stray_seen" && line["place"] == place)
-            .count()
-    };
-    let below = seen("not_read");
-    let of_their_own = lines
+    let lines = watch_events(&sandbox, &["--limit", "1000"]);
+    let seen: Vec<&Value> = lines
         .iter()
-        .filter(|line| line["kind"] == "stray_seen")
-        .count()
-        - below;
+        .filter(|event| event["type"] == "stray_seen")
+        .collect();
+    let below = seen
+        .iter()
+        .filter(|event| event["origin"].to_string().contains("below"))
+        .count();
+    let of_their_own = seen.len() - below;
     let events = lines.len();
     eprintln!(
         "nested cargo test of e2e_guard_enforce, shadow + tree, confirm_after 0.5 s: \

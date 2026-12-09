@@ -21,8 +21,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use lanectl_test_support::{Sandbox, wait_until};
-use serde_json::Value;
+use lanectl_test_support::{Sandbox, setting, wait_until};
+use serde_json::{Value, json};
 
 /// The lanectl program these tests run.
 const LANECTL: &str = env!("CARGO_BIN_EXE_lanectl");
@@ -47,24 +47,19 @@ fn sandbox_with_rule(below: &str, recover_above: &str, marker: &Path) -> Sandbox
     sandbox
 }
 
-fn status_text(sandbox: &Sandbox) -> String {
+/// The `health` object of `status`, once a daemon answers; `Null` before.
+fn health_once_answered(sandbox: &Sandbox) -> Value {
     let ran = sandbox.lanectl(&["status"]);
-    assert_eq!(ran.code, 0, "{ran:?}");
-    ran.stdout
+    if ran.code == 0 {
+        ran.json()["health"].clone()
+    } else {
+        Value::Null
+    }
 }
 
-/// What `status` prints, for a wait: until the daemon listens, `status` finds
-/// no daemon and prints nothing.
-fn status_once_answered(sandbox: &Sandbox) -> String {
-    sandbox.lanectl(&["status"]).stdout
-}
-
-/// The `health` object of `status --json`.
+/// The `health` object of `status`.
 fn health_json(sandbox: &Sandbox) -> Value {
-    let ran = sandbox.lanectl(&["status", "--json"]);
-    assert_eq!(ran.code, 0, "{ran:?}");
-    let status: Value = serde_json::from_str(ran.stdout.trim()).unwrap();
-    status["health"].clone()
+    sandbox.status()["health"].clone()
 }
 
 fn send(signal: &str, pid: u32) {
@@ -88,14 +83,9 @@ fn a_disk_that_is_short_runs_the_command_of_its_rule_and_status_shows_it_alertin
     // arch-lint: allow(no-sync-io) reason="a test polls for a file a child process makes; no runtime is involved"
     wait_until("the command of the rule to run", || marker.exists());
     wait_until("status to show the disk alerting", || {
-        status_once_answered(&sandbox).contains("(alerting)")
+        health_once_answered(&sandbox)["watched"][0]["state"] == "alerting"
     });
 
-    let text = status_text(&sandbox);
-    let line = format!("  disk {}: short since ", sandbox.path().display());
-    assert!(text.contains(&line), "{text}");
-    assert!(text.contains("(alerting)\n"), "{text}");
-    assert!(!text.contains("the daemon is not running"), "{text}");
     let health = health_json(&sandbox);
     assert_eq!(health["current"], true);
     assert_eq!(health["watched"][0]["kind"], "disk");
@@ -122,19 +112,18 @@ fn a_disk_that_is_never_short_runs_nothing_and_status_says_ok() {
 
     let daemon = sandbox.start(&["daemon"]);
     wait_until("status to show the disk read and ok", || {
-        status_once_answered(&sandbox).contains(": ok\n")
+        health_once_answered(&sandbox)["watched"][0]["state"] == "ok"
     });
 
-    let text = status_text(&sandbox);
-    assert!(
-        text.contains(&format!("  disk {}: ok\n", sandbox.path().display())),
-        "{text}"
+    let health = health_json(&sandbox);
+    assert_eq!(
+        health["watched"][0]["path"],
+        sandbox.path().to_str().unwrap()
     );
     assert!(
         !marker.exists(),
         "the command ran though the disk was not short"
     );
-    assert_eq!(health_json(&sandbox)["watched"][0]["state"], "ok");
 
     send("-TERM", daemon.id());
     assert_eq!(daemon.finish().code, 0);
@@ -145,15 +134,11 @@ fn a_disk_that_is_never_short_runs_nothing_and_status_says_ok() {
 fn with_no_rule_status_says_nothing_is_watched() {
     let sandbox = Sandbox::new(LANECTL);
     let daemon = sandbox.start(&["daemon"]);
-    wait_until("the daemon to answer", || {
-        status_once_answered(&sandbox).contains("daemon: running")
-    });
+    sandbox.wait_until_daemon_runs();
 
-    let text = status_text(&sandbox);
-
-    assert!(text.ends_with("health: nothing watched\n"), "{text}");
     let health = health_json(&sandbox);
-    assert_eq!(health["watched"].as_array().unwrap().len(), 0);
+
+    assert_eq!(health["watched"], json!([]), "{health}");
     send("-TERM", daemon.id());
     assert_eq!(daemon.finish().code, 0);
 }
@@ -162,34 +147,28 @@ fn with_no_rule_status_says_nothing_is_watched() {
 fn config_show_lists_the_rule_as_the_file_wrote_it() {
     let sandbox = sandbox_with_rule("10GiB", "12GiB", Path::new("/tmp/marker"));
 
-    let ran = sandbox.lanectl(&["config", "show", "--origin"]);
+    let shown = sandbox.json(&["config", "show", "--origin"]);
 
-    assert_eq!(ran.code, 0, "{ran:?}");
-    let out = ran.stdout;
-    assert!(
-        out.contains("health.repeat_after = 900s  (default)\n"),
-        "{out}"
+    assert_eq!(setting(&shown, "health.repeat_after").1, "Default");
+    for key in [
+        "health.disk.path",
+        "health.disk.below",
+        "health.disk.recover_above",
+        "health.disk.hold",
+        "health.disk.on_alert",
+    ] {
+        assert_eq!(setting(&shown, key).1, "File", "{key}");
+    }
+    assert_eq!(
+        setting(&shown, "health.disk.path").0,
+        sandbox.path().to_str().unwrap()
     );
+    let on_alert = setting(&shown, "health.disk.on_alert").0.to_string();
     assert!(
-        out.contains(&format!(
-            "health.disk.path = {}  (file)\n",
-            sandbox.path().display()
-        )),
-        "{out}"
+        on_alert.contains("touch") && on_alert.contains("/tmp/marker"),
+        "{on_alert}"
     );
-    assert!(out.contains("health.disk.below = 10GiB  (file)\n"), "{out}");
-    assert!(
-        out.contains("health.disk.recover_above = 12GiB  (file)\n"),
-        "{out}"
-    );
-    assert!(out.contains("health.disk.hold = 0s  (file)\n"), "{out}");
-    assert!(
-        out.contains(
-            "health.disk.on_alert = [{ do = \"command\", argv = [\"touch\", \"/tmp/marker\"] }]  (file)\n"
-        ),
-        "{out}"
-    );
-    assert!(!out.contains("health.memory"), "{out}");
+    assert!(!shown.to_string().contains("health.memory"), "{shown}");
 }
 
 #[test]

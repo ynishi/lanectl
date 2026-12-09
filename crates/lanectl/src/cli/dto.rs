@@ -1,70 +1,26 @@
-//! The shape of `--json`: one serializable type per command, mapped from the
-//! use case's result.
+//! The JSON a command prints: the serde of the domain's value of its result.
 //!
-//! The domain's types carry no serde. What a script reads is these types, so
-//! changing the JSON is a change here and the domain is untouched. The result
-//! of `status` is held as its type, [`StatusDto`], from the moment it is made:
-//! the JSON is it written, its text is drawn from it
-//! ([`status_text`](super::text::status_text)), and it is also read back from
-//! the JSON (it derives `Deserialize` and `JsonSchema`), so the text a JSON
-//! that was read back gives is the text of the report it was written from (see
-//! [`report`] for the keys that carry what the text says). The name of the
-//! variant of a result is the value of its `"outcome"` field:
+//! Every command prints one line, the JSON of the value its use case returned
+//! (an externally tagged enum, as serde writes it). `status` is the one result
+//! that is not a domain value: its report is mapped to [`StatusDto`], which is
+//! also read back by a client.
 //!
 //! ```text
-//!   {"outcome":"granted","lease":"<uuid>"}
-//!   {"outcome":"busy","ahead":0,"reason":{"kind":"no_free_slot","holders":["alpha"]}}
-//!   {"outcome":"ran","child":{"state":"exited","code":7}}
-//!   {"outcome":"cancelled","reason":{"kind":"timeout"}}
-//!   {"outcome":"released","lease":"<uuid>"}
-//!   {"outcome":"status","lanes":[..],"expiring":[..],"waiting":[..],"cleaning":[..],"keeps":[..],
-//!    "daemon":{"state":"running","pid":4242,"started_at_micros":..,"beat_at_micros":..,"settings":{"from":"daemon"}},
-//!    "guard":{"mode":"shadow","current":true,"strays":[..],"recently_cleared":[..],"loads":[..]},
-//!    "health":{"current":true,"watched":[{"kind":"disk","path":"/","state":"ok","probe":{"state":"readable"}}]}}
-//!   {"outcome":"history","jobs":[..],"count":2,"oldest_queued_at_micros":0}
-//!   {"outcome":"log","lines":[{"source":"job","at_micros":0,"job":"<uuid>","kind":"job_queued","detail":null},..]}
-//!   {"outcome":"ended","jobs":[..]}   {"outcome":"nothing_to_wait_for","job":{..}}   {"outcome":"unknown"}
-//!   {"outcome":"stopped","reason":{"kind":"timeout"},"live":1}
-//!   {"outcome":"daemon_finished"}
-//!   {"outcome":"daemon_abandoned"}
-//!   {"outcome":"daemon_already_running","state_dir":".."}
-//!   {"outcome":"clean","mode":"dry_run","workspaces":[{"workspace":"..","removed":[{"recipe":"cargo","dir":"target","bytes":0}],"kept":[{"kind":"workspace","reason":"recently_used"}]}]}
-//!   {"outcome":"clean",..,"kept":[{"kind":"workspace","reason":"declared","keep":{"origin":"declared","id":"<uuid>","path":"..","owner":"..","at_micros":0,"until_micros":null}}]}
-//!   {"outcome":"clean",..,"kept":[{"kind":"workspace","reason":"keep_unknown","keep":{"origin":"settings","path":".."}}]}
-//!   {"outcome":"kept","keep":{"origin":"declared","id":"<uuid>","path":"..","owner":"..","at_micros":0,"until_micros":null},"replaced":null}
-//!   {"outcome":"unkept","path":"..","owner":"..","removed":null,"standing":[{"origin":"settings","path":".."}]}
-//!   {"outcome":"config","settings":[{"key":"..","value":..,"origin":".."}]}
-//!   {"outcome":"service_installed","file":"..","before":"nothing"}
-//!   {"outcome":"service_install_plan","steps":[{"step":"write_file","path":"..","content":".."},
-//!    {"step":"run","program":"launchctl","arguments":[".."],"absent":[{"exit":{"kind":"code","code":113},"stderr_contains":null}]}]}
-//!   {"outcome":"service_uninstalled","file":".."}
-//!   {"outcome":"service_not_installed"}
-//!   {"outcome":"service_uninstall_plan","steps":[..]}
-//!   {"outcome":"service_status","state":"installed","file":"..","run":{"state":"running","pid":123},"definition":"current"}
-//!
 //!   dto.rs          to_json, and the reasons several results share
-//!   dto/results     run, acquire, release, heartbeat
-//!   dto/report      status, config show
-//!   dto/history     history, log, inbox, wait
-//!   dto/clean       clean, and the holds of status
-//!   dto/keep        keep, unkeep, and a keep wherever it is shown
-//!   dto/daemon      daemon, and the daemon's part of status
+//!   dto/report      status
+//!   dto/clean       the holds of status
+//!   dto/keep        a keep, as status shows it
+//!   dto/daemon      the daemon's part of status
 //!   dto/guard       the guard's part of status
 //!   dto/health      the health check's part of status
-//!   dto/service     service install, uninstall, status
 //! ```
 //!
 //! # Invariants
 //!
-//! - Every JSON object printed has an `"outcome"` field first.
-//! - Times are microseconds since the Unix epoch in fields ending in
-//!   `_micros`; lengths of time in settings are seconds.
-//! - A cause is the list of messages from the failure down to its root cause.
 //! - The JSON describes the result only. The exit code is not part of it: it
 //!   is decided by [`exit_code`](super::exit::exit_code) and given to the
 //!   shell.
-//! - The JSON of `status` read back and written again is the same text, and
-//!   the text drawn from it is the same.
+//! - The JSON of `status` read back and written again is the same text.
 
 pub(in crate::cli) mod clean;
 pub(in crate::cli) mod daemon;
@@ -174,12 +130,6 @@ impl From<&WaitReason> for WaitReasonDto {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The JSON an outcome prints, parsed.
-    pub(super) fn json_of(outcome: CliOutcome) -> serde_json::Value {
-        let text = to_json(&outcome).unwrap().unwrap();
-        serde_json::from_str(&text).unwrap()
-    }
 
     #[test]
     fn a_wait_for_memory_or_swap_is_written_by_its_kind() {

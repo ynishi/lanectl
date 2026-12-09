@@ -96,18 +96,19 @@ fn sandbox(marker: &str, mode: &str) -> Sandbox {
     sandbox
 }
 
-fn status_text(sandbox: &Sandbox) -> String {
-    let ran = sandbox.lanectl(&["status"]);
-    assert_eq!(ran.code, 0, "{ran:?}");
-    ran.stdout
+/// The `guard` object of `status`.
+fn guard_json(sandbox: &Sandbox) -> Value {
+    sandbox.status()["guard"].clone()
 }
 
-/// The `guard` object of `status --json`.
-fn guard_json(sandbox: &Sandbox) -> Value {
-    let ran = sandbox.lanectl(&["status", "--json"]);
-    assert_eq!(ran.code, 0, "{ran:?}");
-    let status: Value = serde_json::from_str(ran.stdout.trim()).unwrap();
-    status["guard"].clone()
+/// The build of `pid` in a list of builds of `status`.
+fn build_of(list: &Value, pid: u64) -> Value {
+    list.as_array()
+        .unwrap()
+        .iter()
+        .find(|build| build["pid"].as_u64() == Some(pid))
+        .unwrap_or_else(|| panic!("no build {pid}: {list}"))
+        .clone()
 }
 
 /// The process ids of the `sleep`s in a list of builds of `status --json`.
@@ -118,16 +119,6 @@ fn sleeps(list: &Value) -> Vec<u64> {
         .filter(|build| build["program"] == "sleep")
         .map(|build| build["pid"].as_u64().unwrap())
         .collect()
-}
-
-/// Until the daemon listens, `status` finds no daemon and prints nothing.
-fn wait_until_the_daemon_runs(sandbox: &Sandbox) {
-    wait_until("the daemon to be running", || {
-        sandbox
-            .lanectl(&["status"])
-            .stdout
-            .contains("daemon: running")
-    });
 }
 
 fn terminate(pid: u32) {
@@ -143,7 +134,7 @@ fn a_build_started_without_run_is_shown_as_outside_a_lease_and_cleared_when_it_e
     let marker = marker(1);
     let sandbox = sandbox(&marker, "shadow");
     let _daemon = sandbox.start(&["daemon"]);
-    wait_until_the_daemon_runs(&sandbox);
+    sandbox.wait_until_daemon_runs();
     assert!(sleeps(&guard_json(&sandbox)["strays"]).is_empty());
 
     let mut stray = Stray::start(&marker);
@@ -151,16 +142,11 @@ fn a_build_started_without_run_is_shown_as_outside_a_lease_and_cleared_when_it_e
     wait_until("the build to be shown outside a lease", || {
         sleeps(&guard_json(&sandbox)["strays"]).contains(&stray.pid())
     });
-    let text = status_text(&sandbox);
-    assert!(text.contains("guard: shadow, "), "{text}");
-    assert!(text.contains(" outside a lease\n"), "{text}");
-    assert!(
-        text.contains(&format!(
-            "  pid {} sleep {marker} (recipe sleeper), outside since ",
-            stray.pid()
-        )),
-        "{text}"
-    );
+    let guard = guard_json(&sandbox);
+    assert_eq!(guard["mode"], "shadow");
+    let outside = build_of(&guard["strays"], stray.pid());
+    assert_eq!(outside["recipe"], "sleeper", "{outside}");
+    assert_eq!(outside["args"][0], marker.as_str(), "{outside}");
 
     stray.kill();
 
@@ -169,23 +155,8 @@ fn a_build_started_without_run_is_shown_as_outside_a_lease_and_cleared_when_it_e
         sleeps(&guard["recently_cleared"]).contains(&stray.pid())
             && !sleeps(&guard["strays"]).contains(&stray.pid())
     });
-    let text = status_text(&sandbox);
-    assert!(text.contains("recently cleared\n"), "{text}");
-    assert!(
-        text.contains(&format!(
-            "  pid {} sleep {marker} (recipe sleeper)",
-            stray.pid()
-        )),
-        "{text}"
-    );
-    assert!(text.contains("(it ended)"), "{text}");
-    let guard = guard_json(&sandbox);
-    let cleared = guard["recently_cleared"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|build| build["pid"].as_u64() == Some(stray.pid()))
-        .unwrap();
+    let cleared = build_of(&guard_json(&sandbox)["recently_cleared"], stray.pid());
+    assert_eq!(cleared["recipe"], "sleeper", "{cleared}");
     assert_eq!(cleared["end"], "exited_itself");
 }
 
@@ -194,14 +165,15 @@ fn a_build_below_run_is_not_shown_and_is_counted_below_its_lease() {
     let marker = marker(2);
     let sandbox = sandbox(&marker, "shadow");
     let _daemon = sandbox.start(&["daemon"]);
-    wait_until_the_daemon_runs(&sandbox);
+    sandbox.wait_until_daemon_runs();
 
     let run = sandbox.start(&["run", "--", "sleep", &marker]);
     wait_until(
         "the run to hold a lease and the guard to count its build",
         || {
-            let text = status_text(&sandbox);
-            text.contains("build  command") && text.contains("build entries seen in")
+            let status = sandbox.status();
+            status["lanes"][0]["leases"].as_array().unwrap().len() == 1
+                && !status["guard"]["loads"].as_array().unwrap().is_empty()
         },
     );
 
@@ -216,8 +188,6 @@ fn a_build_below_run_is_not_shown_and_is_counted_below_its_lease() {
     assert_eq!(loads[0]["max_entries"], 1, "{guard}");
     assert_eq!(loads[0]["work"], "command", "{guard}");
     assert_eq!(loads[0]["ticks_shared"], 0, "{guard}");
-    let text = status_text(&sandbox);
-    assert!(!text.contains(&format!("sleep {marker}")), "{text}");
 
     terminate(run.id());
     run.finish();
@@ -228,13 +198,10 @@ fn with_the_guard_off_nothing_is_recorded() {
     let marker = marker(3);
     let sandbox = sandbox(&marker, "off");
     let _daemon = sandbox.start(&["daemon"]);
-    wait_until_the_daemon_runs(&sandbox);
+    sandbox.wait_until_daemon_runs();
     let _stray = Stray::start(&marker);
     sleep(Duration::from_millis(1500));
 
-    let text = status_text(&sandbox);
-
-    assert!(text.contains("guard: off\n"), "{text}");
     let guard = guard_json(&sandbox);
     assert_eq!(guard["mode"], "off");
     assert!(sleeps(&guard["strays"]).is_empty(), "{guard}");

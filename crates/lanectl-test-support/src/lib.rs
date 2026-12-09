@@ -44,6 +44,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use serde_json::Value;
 use tempfile::TempDir;
 
 pub mod busy;
@@ -233,7 +234,65 @@ impl Sandbox {
     pub fn hold(&self, owner: &str) -> String {
         let ran = self.lanectl(&["acquire", "--owner", owner, "--ttl", "600", "holding"]);
         assert_eq!(ran.code, 0, "{ran:?}");
-        ran.stdout.trim().to_owned()
+        ran.json()["Granted"]["lease"]
+            .as_str()
+            .unwrap_or_else(|| panic!("not granted: {ran:?}"))
+            .to_owned()
+    }
+
+    /// Runs lanectl, asserts that it exits 0, and returns its JSON.
+    pub fn json(&self, args: &[&str]) -> Value {
+        let ran = self.lanectl(args);
+        assert_eq!(ran.code, 0, "{ran:?}");
+        ran.json()
+    }
+
+    /// The JSON of `status`.
+    pub fn status(&self) -> Value {
+        self.json(&["status"])
+    }
+
+    /// Waits until a daemon answers `status` and says it runs.
+    pub fn wait_until_daemon_runs(&self) {
+        wait_until("the daemon to be running", || {
+            let ran = self.lanectl(&["status"]);
+            ran.code == 0 && ran.json()["daemon"]["state"] == "running"
+        });
+    }
+}
+
+/// The value of `key` among the entries of `config show` (a list of
+/// `{"key", "value": {"<Kind>": <value>}, "layer"}`): the value inside its
+/// kind, and the layer. Panics if the key is not there.
+pub fn setting(entries: &Value, key: &str) -> (Value, Value) {
+    let entry = entries
+        .as_array()
+        .unwrap_or_else(|| panic!("not a list of settings: {entries}"))
+        .iter()
+        .find(|entry| entry["key"] == key)
+        .unwrap_or_else(|| panic!("no setting {key}: {entries}"));
+    let value = match &entry["value"] {
+        Value::Object(kind) if kind.len() == 1 => kind.values().next().unwrap().clone(),
+        other => other.clone(),
+    };
+    (value, entry["layer"].clone())
+}
+
+impl Ran {
+    /// Standard output read as one JSON value; panics if it is not one.
+    pub fn json(&self) -> Value {
+        serde_json::from_str(self.stdout.trim())
+            .unwrap_or_else(|error| panic!("stdout is not JSON ({error}): {self:?}"))
+    }
+
+    /// Each line of standard error that lanectl wrote as `lanectl: <json>`,
+    /// read as JSON.
+    pub fn notes(&self) -> Vec<Value> {
+        self.stderr
+            .lines()
+            .filter_map(|line| line.strip_prefix("lanectl: "))
+            .filter_map(|json| serde_json::from_str(json).ok())
+            .collect()
     }
 }
 

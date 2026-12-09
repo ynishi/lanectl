@@ -22,11 +22,36 @@ fn ran(sandbox: &Sandbox, owner: &str) {
     assert_eq!(ran.code, 0, "{ran:?}");
 }
 
-fn json(sandbox: &Sandbox, args: &[&str]) -> Value {
-    let ran = sandbox.lanectl(args);
-    assert_eq!(ran.code, 0, "{ran:?}");
-    assert_eq!(ran.stdout.lines().count(), 1, "{ran:?}");
-    serde_json::from_str(&ran.stdout).unwrap()
+/// The rows of `history` with `args`.
+fn rows(sandbox: &Sandbox, args: &[&str]) -> Vec<Value> {
+    let mut all = vec!["history"];
+    all.extend_from_slice(args);
+    sandbox.json(&all)["rows"].as_array().unwrap().clone()
+}
+
+/// The owner of a row of `history`.
+fn owner(row: &Value) -> &str {
+    row["job"]["spec"]["owner"]["name"].as_str().unwrap()
+}
+
+/// The owners of the rows of `history` with `args`.
+fn owners(sandbox: &Sandbox, args: &[&str]) -> Vec<String> {
+    rows(sandbox, args)
+        .iter()
+        .map(|row| owner(row).to_owned())
+        .collect()
+}
+
+/// The events of jobs in `log` with `args`.
+fn job_events(sandbox: &Sandbox, args: &[&str]) -> Vec<Value> {
+    let mut all = vec!["log"];
+    all.extend_from_slice(args);
+    sandbox.json(&all)["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|line| line.get("Job").cloned())
+        .collect()
 }
 
 #[test]
@@ -41,31 +66,23 @@ fn history_lists_the_jobs_oldest_first_with_how_each_ended_and_how_many_there_ar
 
     assert_eq!(history.code, 0, "{history:?}");
     assert_eq!(history.stderr, "", "{history:?}");
-    let lines: Vec<&str> = history.stdout.lines().collect();
-    assert_eq!(lines.len(), 5, "{history:?}");
-    let head: Vec<&str> = lines[0].split_whitespace().collect();
-    assert_eq!(
-        head,
-        ["queued", "owner", "class", "waited", "ran", "end", "work"]
+    let value = history.json();
+    assert_eq!(value["count"], 3, "{value}");
+    let rows = value["rows"].as_array().unwrap();
+    let names: Vec<&str> = rows.iter().map(owner).collect();
+    assert_eq!(names, ["first", "second", "third"]);
+    assert!(
+        rows[0]["course"]["outcome"].to_string().contains("0"),
+        "{value}"
     );
     assert!(
-        lines[1].contains("first") && lines[1].contains("exit 0"),
-        "{lines:?}"
+        rows[1]["course"]["outcome"].to_string().contains("3"),
+        "{value}"
     );
-    assert!(
-        lines[2].contains("second") && lines[2].contains("exit 3"),
-        "{lines:?}"
-    );
-    // A job that holds its slot shows its time so far, with a plus.
-    assert!(
-        lines[3].contains("third") && lines[3].contains("running"),
-        "{lines:?}"
-    );
-    assert!(lines[3].contains("s+"), "{lines:?}");
-    assert!(
-        lines[4].starts_with("record: 3 jobs, the oldest queued 20"),
-        "{lines:?}"
-    );
+    // A job that holds its slot has run for a time so far.
+    assert_eq!(rows[2]["job"]["state"]["status"], "running", "{value}");
+    assert!(rows[2]["course"]["ran"].get("SoFar").is_some(), "{value}");
+    assert_eq!(value["oldest"], rows[0]["job"]["state"]["queued_at"]);
 }
 
 #[test]
@@ -87,7 +104,7 @@ fn history_shows_a_waiting_job_whose_process_was_killed_as_dropped_and_the_daemo
         .unwrap();
     let mut stderr = BufReader::new(child.stderr.take().unwrap());
     let mut line = String::new();
-    while !line.contains("waiting for a slot") {
+    while !line.contains("Began") {
         line.clear();
         assert!(stderr.read_line(&mut line).unwrap() > 0, "it ended early");
     }
@@ -97,29 +114,24 @@ fn history_shows_a_waiting_job_whose_process_was_killed_as_dropped_and_the_daemo
     // The daemon holds the line: it takes the wait out when the waiter is
     // gone, and records it.
     wait_until("the daemon to record the dropped wait", || {
-        sandbox
-            .lanectl(&["log", "--kind", "waiter_dropped"])
-            .stdout
-            .contains("owner gone")
+        !job_events(&sandbox, &["--kind", "waiter_dropped"]).is_empty()
     });
-    let history = sandbox.lanectl(&["history", "--owner", "dead"]);
+    let rows = rows(&sandbox, &["--owner", "dead"]);
 
-    assert_eq!(history.code, 0, "{history:?}");
-    assert!(
-        history.stdout.contains("dropped: owner gone"),
-        "{history:?}"
-    );
-    assert!(!history.stdout.contains("waiting"), "{history:?}");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["job"]["state"]["status"], "dropped", "{rows:?}");
+    assert!(rows[0].to_string().contains("owner_gone"), "{rows:?}");
 }
 
 #[test]
-fn history_with_nothing_recorded_says_so_in_its_last_line() {
+fn history_with_nothing_recorded_has_no_rows() {
     let sandbox = Sandbox::new(LANECTL).served();
 
-    let history = sandbox.lanectl(&["history"]);
+    let value = sandbox.json(&["history"]);
 
-    assert_eq!(history.code, 0, "{history:?}");
-    assert_eq!(history.stdout, "record: no jobs\n");
+    assert_eq!(value["rows"], serde_json::json!([]));
+    assert_eq!(value["count"], 0);
+    assert_eq!(value["oldest"], Value::Null);
 }
 
 #[test]
@@ -129,16 +141,12 @@ fn history_is_narrowed_by_owner_and_by_how_far_back_and_how_many() {
     ran(&sandbox, "second");
     ran(&sandbox, "third");
 
-    let owner = sandbox.lanectl(&["history", "--owner", "second"]);
-    assert_eq!(owner.stdout.lines().count(), 3, "{owner:?}");
-    assert!(owner.stdout.contains("second"), "{owner:?}");
-    assert!(!owner.stdout.contains("first"), "{owner:?}");
-
-    let limited = sandbox.lanectl(&["history", "--limit", "2", "--since", "1h"]);
-    assert_eq!(limited.code, 0, "{limited:?}");
+    assert_eq!(owners(&sandbox, &["--owner", "second"]), ["second"]);
     // The newest two that ended: `second` and `third`.
-    assert!(!limited.stdout.contains("first"), "{limited:?}");
-    assert!(limited.stdout.contains("third"), "{limited:?}");
+    assert_eq!(
+        owners(&sandbox, &["--limit", "2", "--since", "1h"]),
+        ["second", "third"]
+    );
 }
 
 #[test]
@@ -159,36 +167,7 @@ fn history_of_a_workspace_shows_only_the_jobs_run_in_it() {
     ]);
     assert_eq!(other.code, 0, "{other:?}");
 
-    let history = sandbox.lanectl(&["history", "--workspace", &elsewhere]);
-
-    assert_eq!(history.code, 0, "{history:?}");
-    assert!(history.stdout.contains("inbox"), "{history:?}");
-    assert!(!history.stdout.contains("inwork"), "{history:?}");
-}
-
-#[test]
-fn history_as_json_is_one_object_with_each_job_and_its_lengths() {
-    let sandbox = Sandbox::new(LANECTL).served();
-    ran(&sandbox, "first");
-    sandbox.hold("second");
-
-    let value = json(&sandbox, &["history", "--json"]);
-
-    assert_eq!(value["outcome"], "history");
-    assert_eq!(value["count"], 2);
-    let jobs = value["jobs"].as_array().unwrap();
-    assert_eq!(jobs[0]["owner"], "first");
-    assert_eq!(jobs[0]["waited"]["state"], "done");
-    assert_eq!(jobs[0]["ran"]["state"], "done");
-    assert_eq!(jobs[0]["end"]["kind"], "finished");
-    assert_eq!(jobs[0]["end"]["end"]["kind"], "ran");
-    assert_eq!(jobs[1]["owner"], "second");
-    assert_eq!(jobs[1]["ran"]["state"], "so_far");
-    assert_eq!(jobs[1]["end"], serde_json::json!({"kind": "running"}));
-    assert_eq!(
-        value["oldest_queued_at_micros"],
-        jobs[0]["queued_at_micros"]
-    );
+    assert_eq!(owners(&sandbox, &["--workspace", &elsewhere]), ["inbox"]);
 }
 
 #[test]
@@ -214,30 +193,14 @@ fn log_lists_the_events_of_a_job_oldest_first() {
     let sandbox = Sandbox::new(LANECTL).served();
     ran(&sandbox, "first");
 
-    let log = sandbox.lanectl(&["log"]);
-
-    assert_eq!(log.code, 0, "{log:?}");
     // The lines of the job; the daemon that serves has lines of its own.
-    let of_job: Vec<&str> = log
-        .stdout
-        .lines()
-        .filter(|line| line.split_whitespace().nth(2) == Some("job"))
-        .collect();
-    let kinds: Vec<&str> = of_job
+    let events = job_events(&sandbox, &[]);
+
+    let kinds: Vec<&str> = events
         .iter()
-        .map(|line| {
-            line.split_whitespace()
-                .find(|word| word.starts_with("job_") || word.starts_with("lease_"))
-                .unwrap()
-        })
+        .map(|event| event["kind"].as_str().unwrap())
         .collect();
-    assert_eq!(
-        kinds,
-        ["job_queued", "lease_granted", "job_finished"],
-        "{log:?}"
-    );
-    let finished = of_job.last().unwrap();
-    assert!(finished.ends_with("exit 0"), "{finished}");
+    assert_eq!(kinds, ["job_queued", "lease_granted", "job_finished"]);
 }
 
 #[test]
@@ -245,26 +208,23 @@ fn log_of_one_job_and_of_one_kind_keeps_only_those() {
     let sandbox = Sandbox::new(LANECTL).served();
     ran(&sandbox, "first");
     ran(&sandbox, "second");
-    let history = json(&sandbox, &["history", "--json"]);
-    let first = history["jobs"][0]["job"].as_str().unwrap().to_owned();
+    let first = rows(&sandbox, &[])[0]["job"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
 
-    let of_job = sandbox.lanectl(&["log", "--job", &first]);
-    assert_eq!(of_job.code, 0, "{of_job:?}");
-    assert_eq!(of_job.stdout.lines().count(), 3, "{of_job:?}");
-    assert!(of_job.stdout.lines().all(|line| line.contains(&first)));
+    let of_job = job_events(&sandbox, &["--job", &first]);
+    assert_eq!(of_job.len(), 3, "{of_job:?}");
+    assert!(of_job.iter().all(|event| event["job"] == first.as_str()));
 
-    let of_kind = sandbox.lanectl(&["log", "--kind", "job_finished"]);
-    assert_eq!(of_kind.stdout.lines().count(), 2, "{of_kind:?}");
-    assert!(
-        of_kind
-            .stdout
-            .lines()
-            .all(|line| line.contains("job_finished"))
-    );
+    let of_kind = job_events(&sandbox, &["--kind", "job_finished"]);
+    assert_eq!(of_kind.len(), 2, "{of_kind:?}");
+    assert!(of_kind.iter().all(|event| event["kind"] == "job_finished"));
 
-    let limited = sandbox.lanectl(&["log", "--limit", "1"]);
-    assert_eq!(limited.stdout.lines().count(), 1, "{limited:?}");
-    assert!(limited.stdout.contains("job_finished"), "{limited:?}");
+    let limited = sandbox.json(&["log", "--limit", "1"]);
+    let lines = limited["lines"].as_array().unwrap();
+    assert_eq!(lines.len(), 1, "{limited}");
+    assert_eq!(lines[0]["Job"]["kind"], "job_finished", "{limited}");
 }
 
 #[test]
@@ -282,48 +242,38 @@ fn log_of_a_wait_that_had_to_wait_has_the_reason_it_waited() {
     ]);
     assert_eq!(timed_out.code, 124, "{timed_out:?}");
 
-    let log = sandbox.lanectl(&["log", "--kind", "job_waiting", "--kind", "job_cancelled"]);
-
-    assert_eq!(log.code, 0, "{log:?}");
-    assert!(
-        log.stdout.contains("job_waiting") && log.stdout.contains("no_free_slot ahead=0"),
-        "{log:?}"
+    let events = job_events(
+        &sandbox,
+        &["--kind", "job_waiting", "--kind", "job_cancelled"],
     );
-    assert!(
-        log.stdout.contains("job_cancelled") && log.stdout.contains("wait timeout"),
-        "{log:?}"
-    );
-}
 
-#[test]
-fn log_as_json_has_each_event_with_its_source_and_kind() {
-    let sandbox = Sandbox::new(LANECTL).served();
-    ran(&sandbox, "first");
-
-    let value = json(&sandbox, &["log", "--json"]);
-
-    assert_eq!(value["outcome"], "log");
-    // The lines of the job; the daemon that serves has lines of its own.
-    let lines: Vec<&Value> = value["lines"]
-        .as_array()
-        .unwrap()
+    let waiting = events
         .iter()
-        .filter(|line| line["source"] == "job")
-        .collect();
-    assert_eq!(lines.len(), 3, "{value}");
-    assert_eq!(lines[0]["kind"], "job_queued");
-    assert_eq!(lines[2]["kind"], "job_finished");
-    assert_eq!(lines[2]["detail"]["end"]["kind"], "ran");
+        .find(|event| event["kind"] == "job_waiting")
+        .unwrap();
+    assert_eq!(
+        waiting["waiting"],
+        serde_json::json!({"kind": "no_free_slot", "ahead": 0}),
+        "{waiting}"
+    );
+    let cancelled = events
+        .iter()
+        .find(|event| event["kind"] == "job_cancelled")
+        .unwrap();
+    assert!(
+        cancelled.to_string().contains("wait_timeout"),
+        "{cancelled}"
+    );
 }
 
 #[test]
-fn history_and_log_write_nothing_and_do_not_need_a_daemon() {
+fn history_and_log_write_nothing() {
     let sandbox = Sandbox::new(LANECTL).served();
     ran(&sandbox, "first");
     let before = sandbox.lanectl(&["log"]).stdout;
 
     sandbox.lanectl(&["history"]);
-    sandbox.lanectl(&["log", "--json"]);
+    sandbox.lanectl(&["log"]);
 
     assert_eq!(sandbox.lanectl(&["log"]).stdout, before);
 }
@@ -335,14 +285,10 @@ fn history_of_an_owner_returns_that_owners_jobs_up_to_the_limit_whoever_ran_betw
         ran(&sandbox, owner);
     }
 
-    let value = json(
-        &sandbox,
-        &["--json", "history", "--owner", "a", "--limit", "2"],
+    assert_eq!(
+        owners(&sandbox, &["--owner", "a", "--limit", "2"]),
+        ["a", "a"]
     );
-
-    let jobs = value["jobs"].as_array().unwrap();
-    assert_eq!(jobs.len(), 2, "{value}");
-    assert!(jobs.iter().all(|job| job["owner"] == "a"), "{value}");
 }
 
 #[test]
