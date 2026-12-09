@@ -16,7 +16,7 @@
 //!       │
 //!     daemon_addr::remove(state dir) ── the instance lock is dropped
 //!
-//!   router:  GET /status ── StatusSource() ── Ok(StatusReport) ──> 200 StatusDto (StatusDto::from)
+//!   router:  GET /status ── StatusSource() ── Ok(StatusReport) ──> 200 RenderedDto (its JSON)
 //!                                         └─ Err(StatusError) ──> 503 / 500 ErrorDto
 //!            GET /schema ──> 200 SchemaDto
 //!            POST /line   the request read into its type (axum refuses any other) ──> LineAsk
@@ -104,9 +104,8 @@ use tokio::sync::{mpsc, watch};
 
 use super::api::{Endpoint, ErrorDto, ErrorKindDto, SchemaDto};
 use super::desk::{CallStop, Desk};
-use super::dto::StatusDto;
 use super::error::causes;
-use super::exit::{CliOutcome, DaemonConfig};
+use super::exit::{CliOutcome, DaemonConfig, StatusShown};
 use super::notices::note_text;
 use super::wire::{
     ChildRequest, ChildWire, CleanRequestWire, ConfigRequest, DoneDto, FinishRequest,
@@ -631,14 +630,15 @@ impl WaitNotices for WaitNotes {
     }
 }
 
-async fn status_answer(State(served): State<Served>) -> Result<Json<StatusDto>, ApiError> {
+async fn status_answer(State(served): State<Served>) -> Result<Json<RenderedDto>, ApiError> {
     let report = (served.status)().await.map_err(|error| match &error {
         StatusError::Store(_) => ApiError::of(&error),
     })?;
-    let limits = served.limits();
-    Ok(Json(
-        StatusDto::from(&report).with_limits(|lease| limits.get(lease).copied()),
-    ))
+    let max_holds = served.limits().into_iter().collect();
+    rendered(CliOutcome::Status(Box::new(StatusShown {
+        report,
+        max_holds,
+    })))
 }
 
 async fn schema_answer() -> Json<SchemaDto> {

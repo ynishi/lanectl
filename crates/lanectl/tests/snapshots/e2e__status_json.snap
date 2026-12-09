@@ -3,60 +3,96 @@ source: crates/lanectl/tests/e2e.rs
 expression: redact(&pretty)
 ---
 {
-  "cleaning": [],
+  "cleanings": [],
   "expiring": [],
   "guard": {
-    "current": true,
     "loads": [],
     "mode": "shadow",
     "recently_cleared": [],
     "strays": []
   },
   "health": {
-    "current": true,
+    "census": null,
+    "schedules": [],
+    "waiting": [],
     "watched": []
   },
   "keeps": [],
   "lanes": [
     {
+      "burst_leases": [],
+      "bursts": {},
       "capacities": {
         "build": 1
       },
       "kind": "local",
       "leases": [
         {
-          "class": "build",
-          "granted_at_micros": [micros],
-          "heartbeat_at_micros": [micros],
-          "lease": "[id1]",
-          "owner": "alpha",
-          "work": "manual"
+          "core": {
+            "class": "build",
+            "granted_at": "[n]",
+            "holder": {
+              "evidence": "heartbeat_only",
+              "name": "alpha"
+            },
+            "id": "[id1]",
+            "job": "[id2]",
+            "kind": "manual",
+            "lane": "local"
+          },
+          "heartbeat_at": "[n]",
+          "terms": {
+            "heartbeat_within": 600000000
+          }
         }
       ],
       "name": "local"
     }
   ],
-  "outcome": "status",
+  "max_holds": {},
   "waiting": [
     {
-      "class": "build",
-      "job": "[id2]",
-      "owner": "beta",
-      "placement": {
-        "ahead": 0,
-        "kind": "waiting",
-        "reason": {
-          "holders": [
-            "alpha"
-          ],
-          "kind": "no_free_slot"
+      "job": {
+        "id": "[id3]",
+        "spec": {
+          "class": "build",
+          "owner": {
+            "evidence": {
+              "processes": {
+                "first": {
+                  "pid": "[n]",
+                  "started_at": "[n]"
+                },
+                "rest": []
+              }
+            },
+            "name": "beta"
+          },
+          "priority": 5,
+          "work": {
+            "manual": {
+              "what": "queued work"
+            }
+          },
+          "workspace": "[dir]"
+        },
+        "state": {
+          "queued_at": "[n]",
+          "seen_at": "[n]",
+          "status": "queued"
         }
       },
-      "priority": 5,
-      "queued_at_micros": [micros],
-      "work": {
-        "kind": "manual",
-        "what": "queued work"
+      "placement": {
+        "Waiting": {
+          "ahead": 0,
+          "reason": {
+            "NoFreeSlot": {
+              "holders": [
+                "alpha"
+              ]
+            }
+          }
+        }
       }
     }
   ]

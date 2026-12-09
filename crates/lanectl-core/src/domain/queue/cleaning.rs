@@ -90,6 +90,7 @@ use crate::domain::time::Timestamp;
 
 /// A group of workspaces held for a cleaning.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct Cleaning {
     group: WorkspaceGroup,
     holder: Owner,

@@ -8,7 +8,7 @@
 //!       ── config show --daemon? ── client::reach ── none ──> ConfigShowDaemon(NoRecord)   (no store)
 //!                                                └─ a daemon ── client::config ──> Shown
 //!       ── service? ── local_service(env) ── one service function ──> CliOutcome   (no store)
-//!       ── status? ── client::status(state dir) ── the daemon answered ──> Status(its StatusDto)   (no store)
+//!       ── status? ── client::status(state dir) ── the daemon answered ──> Shown   (no store)
 //!                                              └─ no daemon ──> CliError::NoDaemon (exit 125)
 //!       ── asks_daemon (run, acquire, release, heartbeat, wait, clean, worktrees, history, log, inbox,
 //!          keep, unkeep) ── client::reach(state dir) ── none ──> CliError::NoDaemon (exit 125)
@@ -28,7 +28,7 @@
 //!                          server::serve(router(Served { status_source, the App as Desk })),
 //!                          server::end_unclaimed)
 //!                 ── daemon_addr::remove ── lock dropped ──> Ended
-//!   status:  inside the daemon for GET /status: App::status(the program files) ── StatusDto::from
+//!   status:  inside the daemon for GET /status: App::status(the program files) ── RenderedDto of the report
 //!   config show --daemon, inside the daemon for POST /config: config_show(the daemon's own
 //!            settings, origin) ──> its settings as lines
 //!   clean, worktrees: the daemon runs App::clean (every workspace) / App::remove_worktrees with its
@@ -263,7 +263,7 @@ async fn reached(state_dir: &Path) -> Result<Daemon, CliError> {
 /// place.
 async fn status_asked(state_dir: &Path) -> Result<CliOutcome, CliError> {
     match client::status(state_dir).await? {
-        Asked::Answered(answer) => Ok(CliOutcome::Status(Box::new(answer))),
+        Asked::Answered(answer) => Ok(CliOutcome::Shown(answer)),
         Asked::NoDaemon => Err(CliError::NoDaemon {
             state_dir: state_dir.to_path_buf(),
         }),

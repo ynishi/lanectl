@@ -22,10 +22,8 @@
 //!   client   a command asking that server (reqwest); the daemon as the `Lanes` port of `run` and
 //!            `acquire`
 //!   exit     CliOutcome and `exit_code`
-//!   dto      the shape of `--json`
-//!   text     the text of stdout
-//!   explain  the words of stderr for a result that did not go as asked
-//!   output   writes both
+//!   dto      the JSON of status
+//!   output   writes the JSON and the notes
 //!   error    CliError and its report
 //!   until    the time of `keep --until`, as RFC 3339
 //!   trailer  the last line about the unread notes of the owner a command named

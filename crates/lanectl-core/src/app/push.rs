@@ -72,8 +72,8 @@
 //!   in, with the daemon's environment and the three variables
 //!   `LANECTL_PUSH_SEQ` (the `seq` of the event), `LANECTL_PUSH_KIND` (its kind's
 //!   name) and `LANECTL_PUSH_EXE` (the path the daemon was started as, which a
-//!   command may call as `"$LANECTL_PUSH_EXE" log --watch-seq "$LANECTL_PUSH_SEQ"
-//!   --json` to read the event and its addressees). The last is given only when
+//!   command may call as `"$LANECTL_PUSH_EXE" log --watch-seq "$LANECTL_PUSH_SEQ"`
+//!   to read the event and its addressees). The last is given only when
 //!   the daemon could name its program file ([`PushExe::Named`]: an absolute
 //!   path); otherwise it is not set. Nothing about the event is passed on in any
 //!   other way.

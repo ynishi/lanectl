@@ -67,8 +67,7 @@ fn a_settings_file_changed_after_the_daemon_started_shows_in_config_show_and_not
     sandbox.wait_until_daemon_runs();
 
     let before = sandbox.status();
-    assert_eq!(before["daemon"]["settings"], json!({"from": "daemon"}));
-    assert_eq!(before["daemon"]["program"]["match"], "same");
+    assert_eq!(program_match(&before), "Same");
     assert_eq!(before["guard"]["mode"], "shadow");
 
     append_to_settings(&sandbox, "\n[guard]\nmode = \"enforce\"\n");
@@ -78,7 +77,6 @@ fn a_settings_file_changed_after_the_daemon_started_shows_in_config_show_and_not
         answered["guard"]["mode"], "shadow",
         "the guard is the daemon's, not what this call reads: {answered}"
     );
-    assert_eq!(answered["daemon"]["settings"], json!({"from": "daemon"}));
 
     // `config show --daemon` asks the daemon, so it is read while it is reached.
     let daemons = daemons_settings(&sandbox, &[]);
@@ -196,11 +194,13 @@ fn a_daemon_makes_a_loose_place_private_and_a_status_leaves_it_as_it_is() {
 
     assert_eq!(mode_of(&state), 0o700);
     assert_eq!(mode_of(&db), 0o600);
-    assert_eq!(
-        sandbox.status()["daemon"]["settings"],
-        json!({"from": "daemon"})
-    );
     terminate(daemon);
+}
+
+/// How the daemon's program compares with the file there is now, as `status`
+/// says it.
+fn program_match(status: &Value) -> Value {
+    status["daemon"]["record"]["Found"]["program"]["matched"].clone()
 }
 
 /// A copy of lanectl at `to`, for a daemon that is started from a file the test
@@ -219,19 +219,20 @@ fn a_program_that_was_replaced_or_removed_after_the_daemon_started_says_so() {
     sandbox.wait_until_daemon_runs();
     let shown = program.display().to_string();
 
-    let same = sandbox.status()["daemon"]["program"].clone();
-    assert_eq!(same["path"], shown.as_str(), "{same}");
-    assert_eq!(same["match"], "same", "{same}");
+    let same = sandbox.status();
+    let found = &same["daemon"]["record"]["Found"];
+    assert_eq!(found["run"]["program"]["shown"], shown.as_str(), "{same}");
+    assert_eq!(program_match(&same), "Same", "{same}");
 
     // Another file takes the place of the program, as an upgrade does it: the
     // daemon goes on with the file it was started from.
     let replacement = sandbox.path().join("bin").join("lanectl.new");
     fs::write(&replacement, b"not the program").unwrap();
     fs::rename(&replacement, &program).unwrap();
-    assert_eq!(sandbox.status()["daemon"]["program"]["match"], "replaced");
+    assert_eq!(program_match(&sandbox.status()), "Replaced");
 
     fs::remove_file(&program).unwrap();
-    assert_eq!(sandbox.status()["daemon"]["program"]["match"], "gone");
+    assert_eq!(program_match(&sandbox.status()), "Gone");
 
     terminate(daemon);
 }

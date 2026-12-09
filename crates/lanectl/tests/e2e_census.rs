@@ -116,7 +116,7 @@ fn the_census_lists_what_no_holding_accounts_for_and_the_warnings_and_removes_no
             .any(|found| found["dir"].as_str().unwrap().ends_with("stray")),
         "{status}"
     );
-    assert_eq!(status["health"]["census"]["warned"][0]["holding"], "claude");
+    assert_eq!(status["health"]["census"]["warned"][0][0], "claude");
 }
 
 #[test]

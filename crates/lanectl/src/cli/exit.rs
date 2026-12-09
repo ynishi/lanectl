@@ -76,9 +76,9 @@
 //!   service manager that restarts a process that failed does not start it
 //!   again in a loop.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-#[cfg(test)]
 use lanectl::app::StatusReport;
 use lanectl::app::ports::ServiceState;
 use lanectl::app::{AcquireReport, DaemonEnd, RunReport, WaitEnd, signal_number};
@@ -88,11 +88,11 @@ use lanectl::app::{
 };
 use lanectl::domain::cleanup::Declaration;
 use lanectl::domain::job::{ChildExit, Signal, SpawnFailure};
+use lanectl::domain::queue::HoldLimit;
 use lanectl::domain::queue::{HeartbeatDecision, ReleaseDecision};
 use lanectl::domain::watch::Seq;
 use lanectl::domain::watched::Watched;
 
-use super::dto::StatusDto;
 use super::error::CliError;
 use super::wire::RenderedDto;
 
@@ -146,10 +146,8 @@ pub enum CliOutcome {
     Release(ReleaseDecision),
     /// What became of a lease handed to `heartbeat`.
     Heartbeat(HeartbeatDecision),
-    /// What `status` found, as its JSON and its text show it: the one form
-    /// both are drawn from, whether the report was made here or read back
-    /// from the JSON of another lanectl.
-    Status(Box<StatusDto>),
+    /// What `status` found, made inside the daemon (`GET /status`).
+    Status(Box<StatusShown>),
     /// The jobs `history` listed.
     History(HistoryReport),
     /// The events `log` listed.
@@ -207,12 +205,25 @@ pub enum CliOutcome {
     Shown(RenderedDto),
 }
 
+/// What `status` shows: the report, and the limit of each lease whose run the
+/// daemon serves, by the lease's id.
+#[derive(Debug, serde::Serialize)]
+pub struct StatusShown {
+    /// What the use case reported.
+    #[serde(flatten)]
+    pub report: StatusReport,
+    /// The limit of each run the daemon serves that has one.
+    pub max_holds: BTreeMap<String, HoldLimit>,
+}
+
 #[cfg(test)]
 impl CliOutcome {
-    /// The outcome of `status` for `report`, as the daemon's answer makes it
-    /// (`StatusDto::from`); the command itself only shows that answer.
-    pub fn status(report: &StatusReport) -> Self {
-        Self::Status(Box::new(StatusDto::from(report)))
+    /// The outcome of `status` for `report`, with no limits.
+    pub fn status(report: StatusReport) -> Self {
+        Self::Status(Box::new(StatusShown {
+            report,
+            max_holds: BTreeMap::new(),
+        }))
     }
 }
 
@@ -605,7 +616,7 @@ mod tests {
 
     #[test]
     fn status_config_and_help_give_0() {
-        let status = CliOutcome::status(&testkit::empty_status());
+        let status = CliOutcome::status(testkit::empty_status());
         assert_eq!(exit_code(&Ok(status)), 0);
         assert_eq!(exit_code(&Ok(CliOutcome::ConfigShow(Vec::new()))), 0);
         assert_eq!(exit_code(&Ok(CliOutcome::Help("usage".into()))), 0);

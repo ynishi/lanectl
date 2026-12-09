@@ -84,7 +84,7 @@ fn keep_owners(sandbox: &Sandbox) -> Vec<String> {
         .as_array()
         .unwrap()
         .iter()
-        .filter_map(|keep| keep["owner"].as_str().map(str::to_owned))
+        .filter_map(|keep| keep["Declared"]["owner"].as_str().map(str::to_owned))
         .collect()
 }
 
@@ -270,7 +270,7 @@ fn a_keep_of_the_settings_keeps_the_workspace_and_is_marked_as_the_settings_in_s
     assert!(workspace["kept"][0]["Workspace"].is_object(), "{workspace}");
     assert!(exists(&project.join("target")));
     let status = sandbox.status();
-    assert_eq!(status["keeps"][0]["origin"], "settings", "{status}");
+    assert!(status["keeps"][0]["Settings"].is_object(), "{status}");
     let (value, layer) = setting(
         &sandbox.json(&["config", "show", "--origin"]),
         "cleanup.keep",
@@ -299,7 +299,7 @@ fn an_end_in_the_future_is_kept_and_shown_and_an_end_in_the_past_is_refused() {
     let kept = sandbox.json(&["keep", dir, "--until", "2099-01-01T00:00:00Z"]);
     let until = json!(4_070_908_800_000_000_i64);
     assert_eq!(kept["keep"]["end"]["At"], until, "{kept}");
-    assert_eq!(sandbox.status()["keeps"][0]["until_micros"], until);
+    assert_eq!(sandbox.status()["keeps"][0]["Declared"]["end"]["At"], until);
     let again = sandbox.json(&["keep", dir]);
     assert_eq!(
         again["replaced"]["end"]["At"], until,

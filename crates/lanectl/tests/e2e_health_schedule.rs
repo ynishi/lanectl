@@ -106,12 +106,12 @@ fn status_says_when_a_schedule_is_next_due() {
     let daemon = sandbox.start(&["daemon"]);
     sandbox.wait_until_daemon_runs();
     wait_until("status to say when it is due", || {
-        status_json(&sandbox)["health"]["schedules"][0]["state"] == "scheduled"
+        status_json(&sandbox)["health"]["schedules"][0]["view"]["Next"].is_i64()
     });
     let after = status_json(&sandbox);
     assert_eq!(after["health"]["schedules"][0]["name"], "nightly");
     assert!(
-        after["health"]["schedules"][0]["next_micros"]
+        after["health"]["schedules"][0]["view"]["Next"]
             .as_i64()
             .unwrap()
             > 0

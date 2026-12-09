@@ -15,7 +15,7 @@
 
 use std::process::Command;
 
-use lanectl_test_support::{Sandbox, wait_until};
+use lanectl_test_support::{Sandbox, daemon_pid, wait_until};
 use serde_json::{Value, json};
 
 /// The lanectl program these tests run.
@@ -50,9 +50,7 @@ fn a_daemon_runs_until_a_sigterm_and_status_follows_it() {
 
     let daemon = sandbox.start(&["daemon"]);
     sandbox.wait_until_daemon_runs();
-    let state = daemon_json(&sandbox);
-    assert_eq!(state["state"], "running");
-    assert_eq!(state["pid"], daemon.id());
+    assert_eq!(daemon_pid(&sandbox.status()), daemon.id());
 
     send("-TERM", daemon.id());
     let ended = daemon.finish();
@@ -91,7 +89,7 @@ fn a_second_daemon_exits_0_and_says_one_already_runs() {
         sandbox.path().join("state").to_str().unwrap(),
         "{second:?}"
     );
-    assert_eq!(daemon_json(&sandbox)["pid"], first.id());
+    assert_eq!(daemon_pid(&sandbox.status()), first.id());
 }
 
 #[test]
@@ -108,7 +106,7 @@ fn a_daemon_that_was_killed_leaves_the_lock_free_for_the_next_one() {
     assert_no_daemon(&sandbox);
     let second = sandbox.start(&["daemon"]);
     sandbox.wait_until_daemon_runs();
-    assert_eq!(daemon_json(&sandbox)["pid"], second.id());
+    assert_eq!(daemon_pid(&sandbox.status()), second.id());
 }
 
 /// The owners of the leases `status` shows.
@@ -118,7 +116,7 @@ fn holders(status: &Value) -> Vec<String> {
         .unwrap()
         .iter()
         .flat_map(|lane| lane["leases"].as_array().unwrap().clone())
-        .map(|lease| lease.to_string())
+        .map(|lease| lease["core"]["holder"]["name"].to_string())
         .collect()
 }
 
@@ -147,9 +145,8 @@ fn a_daemon_frees_the_slot_of_a_holder_that_died_with_no_other_command_writing()
         holders(&status).is_empty() && status["expiring"] == json!([])
     });
     let now = daemon_json(&sandbox);
-    assert_eq!(now["state"], "running");
     assert!(
-        now["beat_at_micros"].as_i64().unwrap() > started["started_at_micros"].as_i64().unwrap(),
+        now["beat"]["beat_at"].as_i64().unwrap() > started["beat"]["started_at"].as_i64().unwrap(),
         "the round that freed the slot moved the beat: {started} then {now}"
     );
     drop(daemon);

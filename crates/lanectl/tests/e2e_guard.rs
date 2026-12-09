@@ -106,18 +106,18 @@ fn build_of(list: &Value, pid: u64) -> Value {
     list.as_array()
         .unwrap()
         .iter()
-        .find(|build| build["pid"].as_u64() == Some(pid))
+        .find(|build| build["subject"]["process"]["pid"].as_u64() == Some(pid))
         .unwrap_or_else(|| panic!("no build {pid}: {list}"))
         .clone()
 }
 
-/// The process ids of the `sleep`s in a list of builds of `status --json`.
+/// The process ids of the `sleep`s in a list of builds of `status`.
 fn sleeps(list: &Value) -> Vec<u64> {
     list.as_array()
         .unwrap()
         .iter()
-        .filter(|build| build["program"] == "sleep")
-        .map(|build| build["pid"].as_u64().unwrap())
+        .filter(|build| build["subject"]["command"]["program"] == "sleep")
+        .map(|build| build["subject"]["process"]["pid"].as_u64().unwrap())
         .collect()
 }
 
@@ -145,8 +145,12 @@ fn a_build_started_without_run_is_shown_as_outside_a_lease_and_cleared_when_it_e
     let guard = guard_json(&sandbox);
     assert_eq!(guard["mode"], "shadow");
     let outside = build_of(&guard["strays"], stray.pid());
-    assert_eq!(outside["recipe"], "sleeper", "{outside}");
-    assert_eq!(outside["args"][0], marker.as_str(), "{outside}");
+    assert_eq!(outside["subject"]["recipe"], "sleeper", "{outside}");
+    assert_eq!(
+        outside["subject"]["command"]["args"][0],
+        marker.as_str(),
+        "{outside}"
+    );
 
     stray.kill();
 
@@ -156,8 +160,11 @@ fn a_build_started_without_run_is_shown_as_outside_a_lease_and_cleared_when_it_e
             && !sleeps(&guard["strays"]).contains(&stray.pid())
     });
     let cleared = build_of(&guard_json(&sandbox)["recently_cleared"], stray.pid());
-    assert_eq!(cleared["recipe"], "sleeper", "{cleared}");
-    assert_eq!(cleared["end"], "exited_itself");
+    assert_eq!(cleared["subject"]["recipe"], "sleeper", "{cleared}");
+    assert_eq!(
+        cleared["state"]["ended"]["end"], "exited_itself",
+        "{cleared}"
+    );
 }
 
 #[test]
@@ -185,9 +192,9 @@ fn a_build_below_run_is_not_shown_and_is_counted_below_its_lease() {
     assert!(sleeps(&guard["recently_cleared"]).is_empty(), "{guard}");
     let loads = guard["loads"].as_array().unwrap();
     assert_eq!(loads.len(), 1, "{guard}");
-    assert_eq!(loads[0]["max_entries"], 1, "{guard}");
-    assert_eq!(loads[0]["work"], "command", "{guard}");
-    assert_eq!(loads[0]["ticks_shared"], 0, "{guard}");
+    assert_eq!(loads[0]["load"]["max_entries"], 1, "{guard}");
+    assert_eq!(loads[0]["kind"], "command", "{guard}");
+    assert_eq!(loads[0]["load"]["ticks_shared"], 0, "{guard}");
 
     terminate(run.id());
     run.finish();

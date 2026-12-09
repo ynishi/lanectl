@@ -72,6 +72,7 @@ use crate::domain::time::Timestamp;
 
 /// One watched resource.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct WatchedStatus {
     /// What is watched: the resource, and the disk's path.
     pub subject: Subject,
@@ -84,6 +85,7 @@ pub struct WatchedStatus {
 /// A reaction of an alert that is waiting: it was left out of an alert for a
 /// reason that has not changed since it was said.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct WaitingReaction {
     /// The resource and the level whose alert asked for it.
     pub alarm: Alarm,
@@ -97,6 +99,7 @@ pub struct WaitingReaction {
 
 /// Where one schedule stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum ScheduleView {
     /// No daemon has found the schedule in its settings yet, so it has no
     /// next due moment.
@@ -115,6 +118,7 @@ pub enum ScheduleView {
 
 /// One schedule of the settings and where it stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct ScheduleStatus {
     /// The schedule.
     pub name: ScheduleName,
@@ -125,6 +129,7 @@ pub struct ScheduleStatus {
 /// What the last census found, as `status` shows it: classified again from the
 /// snapshot the census kept, against the ledger and the terms of the settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct CensusView {
     /// When the last census was made.
     pub at: Timestamp,
@@ -171,6 +176,7 @@ impl CensusView {
 
 /// What `status` reports about the health check.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct HealthStatus {
     /// The watched resources, in the order of their names
     /// ([`GaugeId`](crate::domain::health::GaugeId)): the disks, memory, swap.

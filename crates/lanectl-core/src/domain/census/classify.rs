@@ -9,6 +9,7 @@ use crate::domain::worktree::Read;
 /// A directory under no root of the ledger, with what no holding accounts for
 /// in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct Unaccounted {
     /// The directory.
     pub dir: DirPath,
@@ -21,6 +22,7 @@ pub struct Unaccounted {
 /// more than it takes. The adapter's way of counting and the domain's
 /// assumption disagree, and that is recorded, not hidden.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct Mismatch {
     /// The directory.
     pub dir: DirPath,

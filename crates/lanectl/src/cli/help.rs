@@ -109,8 +109,8 @@ For a coding agent:
 
   `lanectl history` lists the jobs (those that have not ended, and the newest
   that have, with how long each waited and ran) and `lanectl log` lists the
-  events of jobs and of the daemon, oldest first; `--since 2h`, `--limit N`
-  and `--json` narrow and shape both.
+  events of jobs and of the daemon, oldest first; `--since 2h` and `--limit N`
+  narrow both.
 
   When a git worktree you worked in is removed, you are told. Name yourself
   with `--owner NAME` on `run` (or `acquire`, or `keep`), the same name every
@@ -423,7 +423,7 @@ The settings file:
 
       #!/bin/sh
       # /abs/path/to/notify: keep one line of JSON for each event
-      \"$LANECTL_PUSH_EXE\" log --watch-seq \"$LANECTL_PUSH_SEQ\" --json >> /abs/path/to/pushed.jsonl
+      \"$LANECTL_PUSH_EXE\" log --watch-seq \"$LANECTL_PUSH_SEQ\" >> /abs/path/to/pushed.jsonl
 
   A command that cannot be started, ends with a status other than 0 or runs
   past its `timeout` is not run again for that event: `push_failed` is
@@ -523,8 +523,7 @@ line says how many jobs were listed and when the oldest was queued.
 
 It reads the record and writes nothing; a job is shown as the record \
 holds it, so one whose process is gone shows as running until a command \
-that writes (or the daemon) reclaims it. With `--json` the same, as one \
-object.
+that writes (or the daemon) reclaims it.
 
 Exit codes: {ok} it listed (also nothing); {lanectl} lanectl itself failed.",
         back = length(DEFAULT_BACK),
@@ -551,9 +550,9 @@ it says. The newest `--limit` events within `--since` of now are shown \
 `--watch-seq N` shows the one event of the daemon that is at place N \
 of the record, whenever it happened: it is the way a command that the \
 daemon runs for a `[[notify.push]]` rule reads the event it was run for \
-(`\"$LANECTL_PUSH_EXE\" log --watch-seq \"$LANECTL_PUSH_SEQ\" --json`). It \
-cannot be given with `--since`, `--kind`, `--job` or `--limit`. With \
-`--json` every event of the daemon carries its place (`seq`) and the \
+(`\"$LANECTL_PUSH_EXE\" log --watch-seq \"$LANECTL_PUSH_SEQ\"`). It \
+cannot be given with `--since`, `--kind`, `--job` or `--limit`. \
+Every event of the daemon carries its place (`seq`) and the \
 owners whose inbox holds a note about it (`to`, empty when none does).
 
 Exit codes: {ok} it listed (also nothing); {refused} `--watch-seq` names a place \
@@ -584,8 +583,8 @@ It prints the unread notes, oldest first, one line each (the time, the kind of \
 event and what it says, as `log` does), and marks them read in the same \
 transaction, so two commands that run at once do not both read a note. `--peek` \
 prints them and marks nothing. `--all` prints the newest {ALL_LIMIT} notes, read \
-or not, and marks nothing. With no note it says `no notes for NAME`. With \
-`--json` the same, as one object whose notes are the events `log --json` shows, \
+or not, and marks nothing. With no note it says `no notes for NAME`. It prints \
+one object whose notes are the events `log` shows, \
 with `read_at_micros` (null for a note that was unread when it was listed).
 
 A command that names an owner (`run --owner`, `acquire`, `wait --owner`, \
@@ -819,8 +818,8 @@ It serves HTTP on `daemon.listen` (by default `127.0.0.1:0`, a port the \
 system picks; only a loopback address is accepted, and there is no access \
 control: any local process can read it) and writes the address it got to \
 `daemon.addr` in the state directory before its first round. `lanectl \
-status` asks it there. `GET /status` answers the JSON of `lanectl status \
---json`; `GET /schema` lists the endpoints and the JSON Schema of their \
+status` asks it there. `GET /status` answers the JSON of `lanectl \
+status`; `GET /schema` lists the endpoints and the JSON Schema of their \
 answers. A daemon that cannot listen there does not start and exits \
 {lanectl}.
 

@@ -21,7 +21,7 @@ use std::net::{SocketAddr, TcpListener};
 use std::path::PathBuf;
 use std::process::Command;
 
-use lanectl_test_support::{CONFIG, Guard, Sandbox, wait_until};
+use lanectl_test_support::{CONFIG, Guard, Sandbox, daemon_pid, wait_until};
 use serde_json::Value;
 
 /// The lanectl program these tests run.
@@ -41,7 +41,7 @@ fn start_daemon(sandbox: &Sandbox) -> Guard {
         file.exists()
     });
     wait_until("the daemon to be running", || {
-        status_json(sandbox, &[])["daemon"]["state"] == "running"
+        status_json(sandbox, &[])["daemon"]["beat"].is_object()
     });
     daemon
 }
@@ -54,7 +54,7 @@ fn addr_of(sandbox: &Sandbox) -> SocketAddr {
         .unwrap()
 }
 
-/// `status --json` with the variables `env` added to the sandbox's.
+/// `status` with the variables `env` added to the sandbox's.
 fn status_json(sandbox: &Sandbox, env: &[(&str, &str)]) -> Value {
     let mut command = sandbox.command(&["status"]);
     command.envs(env.iter().copied());
@@ -92,11 +92,9 @@ fn status_is_answered_by_the_daemon_and_stops_with_125_once_the_daemon_is_gone()
     let pid = daemon.id();
 
     let answered = status_json(&sandbox, &CALLER);
-    assert_eq!(answered["daemon"]["state"], "running", "{answered}");
-    assert_eq!(answered["daemon"]["pid"], pid, "{answered}");
-    assert_eq!(
-        answered["daemon"]["settings"],
-        serde_json::json!({"from": "daemon"}),
+    assert_eq!(daemon_pid(&answered), pid, "{answered}");
+    assert_ne!(
+        answered["guard"]["mode"], "off",
         "the daemon's own settings, not the caller's: {answered}"
     );
 
@@ -113,10 +111,7 @@ fn status_is_answered_by_the_daemon_and_stops_with_125_once_the_daemon_is_gone()
 fn the_same_call_without_the_address_file_finds_no_daemon_and_reads_no_store() {
     let sandbox = Sandbox::new(LANECTL);
     let daemon = start_daemon(&sandbox);
-    assert_eq!(
-        status_json(&sandbox, &CALLER)["daemon"]["settings"]["from"],
-        "daemon"
-    );
+    assert_ne!(status_json(&sandbox, &CALLER)["guard"]["mode"], "off");
 
     fs::remove_file(addr_file(&sandbox)).unwrap();
 
@@ -180,11 +175,8 @@ fn two_daemons_listen_on_two_ports_and_each_answers_for_its_own_state() {
 
     assert_ne!(addr_of(&first), addr_of(&second));
     assert!(addr_of(&first).ip().is_loopback());
-    assert_eq!(status_json(&first, &[])["daemon"]["pid"], first_daemon.id());
-    assert_eq!(
-        status_json(&second, &[])["daemon"]["pid"],
-        second_daemon.id()
-    );
+    assert_eq!(daemon_pid(&status_json(&first, &[])), first_daemon.id());
+    assert_eq!(daemon_pid(&status_json(&second, &[])), second_daemon.id());
 
     terminate(first_daemon);
     terminate(second_daemon);
@@ -196,7 +188,7 @@ fn leases(sandbox: &Sandbox) -> Vec<String> {
         .as_array()
         .unwrap()
         .iter()
-        .map(|lease| lease["lease"].as_str().unwrap().to_owned())
+        .map(|lease| lease["core"]["id"].as_str().unwrap().to_owned())
         .collect()
 }
 
@@ -272,9 +264,13 @@ fn a_run_past_its_max_hold_is_stopped_and_gives_its_slot_back() {
     // arch-lint: allow(no-sync-io) reason="a test polls for a file a child process makes; no runtime is involved"
     wait_until("the command to start", || started.exists());
     let status = status_json(&sandbox, &[]);
+    let lease = status["lanes"][0]["leases"][0]["core"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     assert_eq!(
-        status["lanes"][0]["leases"][0]["max_hold"],
-        serde_json::json!({"kind": "within", "secs": 2.0}),
+        status["max_holds"][&lease],
+        serde_json::json!({"Within": 2_000_000}),
         "status shows the limit: {status}"
     );
 

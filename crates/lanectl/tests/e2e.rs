@@ -18,7 +18,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use lanectl_test_support::{Sandbox, finish, redact, wait_until};
+use lanectl_test_support::{Sandbox, finish, redact, redact_value, wait_until};
 use serde_json::json;
 
 /// The lanectl program these tests run.
@@ -279,8 +279,8 @@ fn status_shows_the_holder_and_the_line() {
         sandbox.status()["waiting"] != json!([])
     });
     let mut status = sandbox.status();
-    assert_eq!(status["daemon"]["state"], "running", "{status}");
     status.as_object_mut().unwrap().remove("daemon");
+    redact_value(&mut status);
     let pretty = serde_json::to_string_pretty(&status).unwrap();
     insta::assert_snapshot!("status_json", redact(&pretty));
     drop(waiter);

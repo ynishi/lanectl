@@ -373,7 +373,7 @@ timeout = 30
 #!/bin/sh
 # /abs/path/to/notify-agent: keep one line of JSON for each event; `to` lists the
 # owners that have a note about it
-"$LANECTL_PUSH_EXE" log --watch-seq "$LANECTL_PUSH_SEQ" --json >> /abs/path/to/pushed.jsonl
+"$LANECTL_PUSH_EXE" log --watch-seq "$LANECTL_PUSH_SEQ" >> /abs/path/to/pushed.jsonl
 ```
 
 A command that fails or runs out of time is recorded (`lanectl log --kind

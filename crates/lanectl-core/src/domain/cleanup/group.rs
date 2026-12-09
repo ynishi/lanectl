@@ -22,6 +22,7 @@ use crate::domain::ids::WorkspaceKey;
 
 /// A workspace and the workspaces that overlap it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct WorkspaceGroup {
     target: WorkspaceKey,
     overlapping: Vec<WorkspaceKey>,

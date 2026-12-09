@@ -87,6 +87,7 @@ use crate::domain::watch::{DaemonBeat, DaemonRun, ProgramMatch};
 
 /// One lane and the leases it holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct LaneStatus {
     /// The lane's name.
     pub name: LaneName,
@@ -106,6 +107,7 @@ pub struct LaneStatus {
 
 /// A lease that the next command will reclaim.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct ExpiringLease {
     /// The lease, as it stands.
     pub lease: ActiveLease,
@@ -115,6 +117,7 @@ pub struct ExpiringLease {
 
 /// A waiting job and where it stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct WaitingEntry {
     /// The job.
     pub job: Job,
@@ -124,6 +127,7 @@ pub struct WaitingEntry {
 
 /// How the program a daemon runs compares with the files there are now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct ProgramCheck {
     /// Whether the file the daemon started as is still the same.
     pub matched: ProgramMatch,
@@ -132,6 +136,7 @@ pub struct ProgramCheck {
 /// What `status` found of the record the daemon made of itself when it
 /// started.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum Record {
     /// The daemon left no record.
     None,
@@ -146,6 +151,7 @@ pub enum Record {
 
 /// The daemon that answers `status`, and the record it made of itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct DaemonStatus {
     /// Its beat: its process, when it started and its last round.
     pub beat: DaemonBeat,
@@ -160,6 +166,7 @@ struct NoBeat;
 
 /// How many build entries were seen below one active lease.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct LoadStatus {
     /// The lease.
     pub lease: LeaseId,
@@ -174,6 +181,7 @@ pub struct LoadStatus {
 /// What the guard has seen: the builds outside a lease and the builds below
 /// each lease.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct GuardStatus {
     /// What the guard does with what it sees.
     pub mode: GuardMode,
@@ -193,6 +201,7 @@ pub const RECENTLY_CLEARED: usize = 10;
 
 /// What `status` reports.
 #[derive(Debug)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct StatusReport {
     /// Each lane with its leases.
     pub lanes: Vec<LaneStatus>,

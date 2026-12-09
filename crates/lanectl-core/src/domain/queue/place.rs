@@ -113,6 +113,7 @@ pub enum WaitReason {
 
 /// Where a waiting job stands with regard to a slot.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum Placement {
     /// A slot within the capacity is free for it now, on this lane.
     Open {

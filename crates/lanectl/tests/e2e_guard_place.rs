@@ -106,7 +106,7 @@ fn strays(sandbox: &Sandbox) -> Vec<Value> {
 fn the_stray(sandbox: &Sandbox, pid: u64) -> Option<Value> {
     strays(sandbox)
         .into_iter()
-        .find(|build| build["pid"].as_u64() == Some(pid))
+        .find(|build| build["subject"]["process"]["pid"].as_u64() == Some(pid))
 }
 
 /// The `stray_seen` events of `log` for the process `pid`.
@@ -154,10 +154,10 @@ fn a_stray_in_a_known_workspace_is_shown_with_the_workspace_in_status_and_in_log
         the_stray(&sandbox, stray.pid()).is_some()
     });
     let shown = the_stray(&sandbox, stray.pid()).unwrap();
-    assert_eq!(shown["place"], "at", "{shown}");
-    assert_eq!(shown["workspace"], workspace.to_str().unwrap(), "{shown}");
-    assert_eq!(shown["cwd"], below.to_str().unwrap(), "{shown}");
-    assert_eq!(shown["recipe"], "sleeper", "{shown}");
+    let at = recorded_at(&shown["subject"]);
+    assert_eq!(at["workspace"], workspace.to_str().unwrap(), "{shown}");
+    assert_eq!(at["cwd"], below.to_str().unwrap(), "{shown}");
+    assert_eq!(shown["subject"]["recipe"], "sleeper", "{shown}");
 
     wait_until("the flagged event to be in the log", || {
         !log_lines(&sandbox, stray.pid()).is_empty()
@@ -183,8 +183,11 @@ fn a_stray_outside_every_known_workspace_is_shown_with_its_directory() {
         the_stray(&sandbox, stray.pid()).is_some()
     });
     let shown = the_stray(&sandbox, stray.pid()).unwrap();
-    assert_eq!(shown["place"], "at", "{shown}");
-    assert_eq!(shown["cwd"], elsewhere.to_str().unwrap(), "{shown}");
+    assert_eq!(
+        recorded_at(&shown["subject"])["cwd"],
+        elsewhere.to_str().unwrap(),
+        "{shown}"
+    );
     assert!(shown.get("workspace").is_none(), "{shown}");
     wait_until("the flagged event to be in the log", || {
         !log_lines(&sandbox, stray.pid()).is_empty()

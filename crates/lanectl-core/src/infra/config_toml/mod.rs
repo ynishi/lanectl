@@ -411,11 +411,11 @@
 //! `push_failed`), a program that is not an absolute path, and a length of zero. A command is run for
 //! an event with the variables `LANECTL_PUSH_SEQ`, `LANECTL_PUSH_KIND` and `LANECTL_PUSH_EXE` added
 //! to the daemon's environment (see the `push` module of the use cases), and reads the event with
-//! `"$LANECTL_PUSH_EXE" log --watch-seq "$LANECTL_PUSH_SEQ" --json`, for example from a script:
+//! `"$LANECTL_PUSH_EXE" log --watch-seq "$LANECTL_PUSH_SEQ"`, for example from a script:
 //!
 //! ```sh
 //! #!/bin/sh
-//! "$LANECTL_PUSH_EXE" log --watch-seq "$LANECTL_PUSH_SEQ" --json >> /abs/path/to/pushed.jsonl
+//! "$LANECTL_PUSH_EXE" log --watch-seq "$LANECTL_PUSH_SEQ" >> /abs/path/to/pushed.jsonl
 //! ```
 //!
 //! `daemon.listen` is the address the daemon's local server listens on,

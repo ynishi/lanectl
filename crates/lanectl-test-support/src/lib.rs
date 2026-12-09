@@ -252,13 +252,17 @@ impl Sandbox {
         self.json(&["status"])
     }
 
-    /// Waits until a daemon answers `status` and says it runs.
+    /// Waits until a daemon answers `status`: only a running daemon does.
     pub fn wait_until_daemon_runs(&self) {
         wait_until("the daemon to be running", || {
-            let ran = self.lanectl(&["status"]);
-            ran.code == 0 && ran.json()["daemon"]["state"] == "running"
+            self.lanectl(&["status"]).code == 0
         });
     }
+}
+
+/// The process id of the daemon that answered `status`.
+pub fn daemon_pid(status: &Value) -> Value {
+    status["daemon"]["beat"]["holder"]["evidence"]["processes"]["first"]["pid"].clone()
 }
 
 /// The value of `key` among the entries of `config show` (a list of
@@ -324,6 +328,27 @@ pub fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
     while !done() {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
         std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Replaces in `value` what changes from run to run and is not an id or a
+/// time of the text: a number under a key that is `pid` or ends in `_at` by
+/// `"[n]"`, and the string under `workspace` by `"[dir]"`.
+pub fn redact_value(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            for (key, inner) in map.iter_mut() {
+                if inner.is_number() && (key == "pid" || key.ends_with("_at")) {
+                    *inner = Value::from("[n]");
+                } else if inner.is_string() && key == "workspace" {
+                    *inner = Value::from("[dir]");
+                } else {
+                    redact_value(inner);
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(redact_value),
+        _ => {}
     }
 }
 

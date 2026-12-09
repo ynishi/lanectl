@@ -219,7 +219,7 @@ fn a_target_that_is_a_link_is_kept_and_what_it_points_to_survives() {
 #[test]
 fn status_has_no_hold_to_show_when_nothing_is_being_cleaned_and_the_help_names_the_command() {
     let sandbox = sandbox_with("mode = \"on\"");
-    assert_eq!(sandbox.status()["cleaning"], json!([]));
+    assert_eq!(sandbox.status()["cleanings"], json!([]));
     let help = sandbox.lanectl(&["clean", "--help"]);
     assert_eq!(help.code, 0, "{help:?}");
     assert!(help.stdout.contains("--dry-run"), "{}", help.stdout);

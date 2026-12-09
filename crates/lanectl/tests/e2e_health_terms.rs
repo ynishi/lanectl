@@ -149,10 +149,13 @@ fn a_reaction_that_asks_for_quiet_is_left_out_while_a_lease_is_held_and_status_a
     );
 
     let health = status_json(&sandbox)["health"].clone();
-    assert_eq!(health["waiting"][0]["resource"], "disk");
-    assert_eq!(health["waiting"][0]["do"], "command");
-    assert_eq!(health["waiting"][0]["argv"][0], "touch");
-    assert_eq!(health["waiting"][0]["why"], "leases");
+    let waiting = &health["waiting"][0];
+    assert!(waiting["alarm"]["gauge"]["Disk"].is_string(), "{health}");
+    assert!(
+        waiting["what"]["Command"].to_string().contains("touch"),
+        "{health}"
+    );
+    assert_eq!(waiting["why"], "leases", "{health}");
 
     // The lease ends; the reaction is left out for another reason if a build
     // runs on this machine (which a test run does), or runs; either way the

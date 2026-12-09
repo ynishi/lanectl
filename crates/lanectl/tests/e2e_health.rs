@@ -83,18 +83,21 @@ fn a_disk_that_is_short_runs_the_command_of_its_rule_and_status_shows_it_alertin
     // arch-lint: allow(no-sync-io) reason="a test polls for a file a child process makes; no runtime is involved"
     wait_until("the command of the rule to run", || marker.exists());
     wait_until("status to show the disk alerting", || {
-        health_once_answered(&sandbox)["watched"][0]["state"] == "alerting"
+        health_once_answered(&sandbox)["watched"][0]["gauge"]["Short"]["reported"] == true
     });
 
     let health = health_json(&sandbox);
-    assert_eq!(health["current"], true);
-    assert_eq!(health["watched"][0]["kind"], "disk");
-    assert_eq!(health["watched"][0]["state"], "alerting");
+    assert!(
+        health["watched"][0]["subject"]["Disk"].is_object(),
+        "{}",
+        health["watched"][0]
+    );
+    assert_eq!(health["watched"][0]["gauge"]["Short"]["reported"], true);
     assert_eq!(
-        health["watched"][0]["path"],
+        health["watched"][0]["subject"]["Disk"]["path"],
         sandbox.path().to_str().unwrap()
     );
-    assert_eq!(health["watched"][0]["probe"]["state"], "readable");
+    assert_eq!(health["watched"][0]["probe"], "Readable");
 
     send("-TERM", daemon.id());
     let ended = daemon.finish();
@@ -112,12 +115,12 @@ fn a_disk_that_is_never_short_runs_nothing_and_status_says_ok() {
 
     let daemon = sandbox.start(&["daemon"]);
     wait_until("status to show the disk read and ok", || {
-        health_once_answered(&sandbox)["watched"][0]["state"] == "ok"
+        health_once_answered(&sandbox)["watched"][0]["gauge"] == "Ok"
     });
 
     let health = health_json(&sandbox);
     assert_eq!(
-        health["watched"][0]["path"],
+        health["watched"][0]["subject"]["Disk"]["path"],
         sandbox.path().to_str().unwrap()
     );
     assert!(

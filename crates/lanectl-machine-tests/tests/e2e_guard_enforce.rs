@@ -157,7 +157,11 @@ fn sleeps(list: &Value, pid: u64) -> Vec<&Value> {
     list.as_array()
         .unwrap()
         .iter()
-        .filter(|build| build["program"] == "sleep" && build["pid"].as_u64() == Some(pid))
+        .filter(|build| {
+            let subject = &build["subject"];
+            subject["command"]["program"] == "sleep"
+                && subject["process"]["pid"].as_u64() == Some(pid)
+        })
         .collect()
 }
 
@@ -190,7 +194,11 @@ fn a_build_outside_a_lease_is_asked_to_stop_and_is_shown_as_stopped() {
     let guard = guard_json(&sandbox);
     assert!(sleeps(&guard["strays"], stray.pid()).is_empty(), "{guard}");
     let cleared = sleeps(&guard["recently_cleared"], stray.pid())[0].clone();
-    assert_eq!(cleared["end"], "stopped_graceful", "{cleared}");
+    assert_eq!(
+        cleared["state"]["ended"]["end"],
+        serde_json::json!({"stopped": {"by": "graceful"}}),
+        "{cleared}"
+    );
 }
 
 #[test]
@@ -208,7 +216,7 @@ fn a_build_that_does_not_end_when_asked_is_forced_after_the_grace() {
         let guard = guard_json(&sandbox);
         sleeps(&guard["strays"], stray.pid())
             .first()
-            .is_some_and(|build| build["stopping"]["state"] == "asked")
+            .is_some_and(|build| build["state"]["terminating"].is_object())
     });
     assert!(stray.is_running(), "the gentle request was not ignored");
 
@@ -221,7 +229,11 @@ fn a_build_that_does_not_end_when_asked_is_forced_after_the_grace() {
     });
     let guard = guard_json(&sandbox);
     let cleared = sleeps(&guard["recently_cleared"], stray.pid())[0].clone();
-    assert_eq!(cleared["end"], "stopped_forced", "{cleared}");
+    assert_eq!(
+        cleared["state"]["ended"]["end"],
+        serde_json::json!({"stopped": {"by": "forced"}}),
+        "{cleared}"
+    );
 }
 
 #[test]
@@ -272,6 +284,6 @@ fn in_the_mode_shadow_the_same_build_is_shown_and_left_running() {
     assert!(stray.is_running(), "a guard that only records stopped it");
     let guard = guard_json(&sandbox);
     let build = sleeps(&guard["strays"], stray.pid())[0].clone();
-    assert!(build.get("stopping").is_none(), "{build}");
+    assert!(build["state"]["flagged"].is_object(), "{build}");
     assert_eq!(guard["mode"], "shadow", "{guard}");
 }

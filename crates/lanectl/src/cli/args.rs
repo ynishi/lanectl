@@ -10,25 +10,25 @@
 //! by the domain's own constructor.
 //!
 //! ```text
-//!   lanectl [--json] run [..] [--wait-timeout SECS|none] -- <command>...
-//!   lanectl [--json] acquire --owner NAME (--pid PID | --ttl SECS) [--wait [--wait-timeout SECS|none]] <what>
-//!   lanectl [--json] release --lease ID [--result TEXT]
-//!   lanectl [--json] heartbeat --lease ID
-//!   lanectl [--json] status
-//!   lanectl [--json] history [--since LENGTH] [--owner NAME] [--workspace DIR] [--limit N]
-//!   lanectl [--json] log [--since LENGTH] [--kind KIND]... [--job ID] [--limit N]
-//!   lanectl [--json] log --watch-seq SEQ
-//!   lanectl [--json] inbox --owner NAME [--peek] [--all]
-//!   lanectl [--json] wait (--job ID | --lease ID | --owner NAME) [--wait-timeout SECS|none]
-//!   lanectl [--json] daemon
-//!   lanectl [--json] clean [--dry-run]
-//!   lanectl [--json] worktrees [--project NAME] [--dry-run]
-//!   lanectl [--json] keep <DIR> [--until TIME | --idle SECS] [--owner NAME]
-//!   lanectl [--json] unkeep <DIR> [--owner NAME]
-//!   lanectl [--json] service install [--print]
-//!   lanectl [--json] service uninstall [--print]
-//!   lanectl [--json] service status
-//!   lanectl [--json] config show [--origin] [--daemon]
+//!   lanectl run [..] [--wait-timeout SECS|none] -- <command>...
+//!   lanectl acquire --owner NAME (--pid PID | --ttl SECS) [--wait [--wait-timeout SECS|none]] <what>
+//!   lanectl release --lease ID [--result TEXT]
+//!   lanectl heartbeat --lease ID
+//!   lanectl status
+//!   lanectl history [--since LENGTH] [--owner NAME] [--workspace DIR] [--limit N]
+//!   lanectl log [--since LENGTH] [--kind KIND]... [--job ID] [--limit N]
+//!   lanectl log --watch-seq SEQ
+//!   lanectl inbox --owner NAME [--peek] [--all]
+//!   lanectl wait (--job ID | --lease ID | --owner NAME) [--wait-timeout SECS|none]
+//!   lanectl daemon
+//!   lanectl clean [--dry-run]
+//!   lanectl worktrees [--project NAME] [--dry-run]
+//!   lanectl keep <DIR> [--until TIME | --idle SECS] [--owner NAME]
+//!   lanectl unkeep <DIR> [--owner NAME]
+//!   lanectl service install [--print]
+//!   lanectl service uninstall [--print]
+//!   lanectl service status
+//!   lanectl config show [--origin] [--daemon]
 //! ```
 //!
 //! # Invariants
@@ -103,9 +103,6 @@ const MAX_SECS: u64 = 31_536_000;
 #[command(subcommand_required = true, arg_required_else_help = true)]
 #[command(after_long_help = help::agent())]
 pub struct Cli {
-    /// Print the result as one JSON object on stdout.
-    #[arg(long, global = true)]
-    pub json: bool,
     /// What to do.
     #[command(subcommand)]
     pub command: Command,
@@ -206,8 +203,7 @@ pub enum ServiceCommand {
     /// it differs (the program, a variable, or something else in the file) and
     /// the hint to run `service install` again. The `PATH` the definition gives
     /// is the one of the shell that ran `install`, for the commands the daemon
-    /// starts, and is not compared with the `PATH` of the shell that asks; `--json`
-    /// shows it.
+    /// starts, and is not compared with the `PATH` of the shell that asks.
     Status,
 }
 
@@ -1016,8 +1012,6 @@ mod tests {
         // take as an argument would have to be recorded first.
         let daemon = parse(&["daemon"]).unwrap();
         assert_eq!(daemon.settings_layer(), PartialSettings::default());
-        let with_json = parse(&["--json", "daemon"]).unwrap();
-        assert_eq!(with_json.settings_layer(), PartialSettings::default());
     }
 
     #[test]
@@ -1035,11 +1029,6 @@ mod tests {
             show(&["config", "show", "--daemon", "--origin"]),
             (true, true)
         );
-        assert!(
-            parse(&["config", "show", "--daemon", "--json"])
-                .unwrap()
-                .json
-        );
     }
 
     #[test]
@@ -1050,17 +1039,6 @@ mod tests {
         assert_eq!(layer.default_priority, None);
         let other = parse(&["status"]).unwrap().settings_layer();
         assert_eq!(other, PartialSettings::default());
-    }
-
-    #[test]
-    fn json_is_accepted_before_and_after_the_command_name() {
-        assert!(parse(&["--json", "status"]).unwrap().json);
-        assert!(parse(&["status", "--json"]).unwrap().json);
-        assert!(
-            parse(&["config", "show", "--origin", "--json"])
-                .unwrap()
-                .json
-        );
     }
 
     #[test]
@@ -1075,7 +1053,6 @@ mod tests {
         assert!(dry.dry_run);
         assert!(parse(&["clean", "--workspace", "/x"]).is_err());
         assert!(parse(&["clean", "/x"]).is_err());
-        assert!(parse(&["--json", "clean"]).unwrap().json);
     }
 
     #[test]
@@ -1141,7 +1118,6 @@ mod tests {
         assert!(parse(&["keep", "a", "b"]).is_err());
         assert!(parse(&["keep", "a", "--until", "tomorrow"]).is_err());
         assert!(parse(&["keep", "a", "--owner", "has space"]).is_err());
-        assert!(parse(&["--json", "keep", "a"]).unwrap().json);
     }
 
     #[test]

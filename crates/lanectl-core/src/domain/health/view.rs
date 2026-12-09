@@ -22,6 +22,7 @@ use crate::domain::time::Timestamp;
 
 /// Whether a resource is short, as `status` shows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum GaugeView {
     /// No reading of it was ever taken.
     NotRead,
@@ -40,6 +41,7 @@ pub enum GaugeView {
 
 /// Whether a resource can be read, as `status` shows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum ProbeView {
     /// The last read worked.
     Readable,

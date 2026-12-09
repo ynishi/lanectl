@@ -149,7 +149,11 @@ fn sleeps(list: &Value, pid: u64) -> Vec<&Value> {
     list.as_array()
         .unwrap()
         .iter()
-        .filter(|build| build["program"] == "sleep" && build["pid"].as_u64() == Some(pid))
+        .filter(|build| {
+            let subject = &build["subject"];
+            subject["command"]["program"] == "sleep"
+                && subject["process"]["pid"].as_u64() == Some(pid)
+        })
         .collect()
 }
 
@@ -206,7 +210,7 @@ fn what_a_tool_starts_under_a_hold_is_covered_while_a_build_nothing_holds_is_sto
         .parse()
         .unwrap();
     assert_eq!(
-        sandbox.status()["cleaning"].as_array().unwrap().len(),
+        sandbox.status()["cleanings"].as_array().unwrap().len(),
         1,
         "the tool runs under the hold"
     );
@@ -248,7 +252,7 @@ fn what_a_tool_starts_under_a_hold_is_covered_while_a_build_nothing_holds_is_sto
     assert_eq!(ran.code, 128 + SIGTERM, "{ran:?}");
     wait_until("what the tool started to be gone", || !alive(tools_sleep));
     assert!(
-        sandbox.status()["cleaning"].as_array().unwrap().is_empty(),
+        sandbox.status()["cleanings"].as_array().unwrap().is_empty(),
         "no hold is left"
     );
 }

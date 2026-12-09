@@ -6,7 +6,7 @@
 //!     daemon_addr::read ──┬─ no file ───────────────────────────────> Asked::NoDaemon
 //!                         ├─ a file that cannot be read (a warning) ──> Asked::NoDaemon
 //!                         └─ an address ── GET /status ──┬─ no connection ──────> Asked::NoDaemon
-//!                                                        ├─ 2xx: StatusDto ────> Asked::Answered
+//!                                                        ├─ 2xx: RenderedDto ──> Asked::Answered
 //!                                                        ├─ an error answer ───> ClientError::Refused
 //!                                                        ├─ 404 (an older daemon has no such path) ──> ClientError::Outdated
 //!                                                        └─ anything else ─────> ClientError::Request / Unreadable
@@ -87,7 +87,6 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use super::api::{Endpoint, ErrorDto};
-use super::dto::StatusDto;
 use super::wire::{
     ChildRequest, ChildWire, CleanRequestWire, ConfigRequest, FinishRequest, HeartbeatRequest,
     HistoryRequestWire, InboxRequestWire, Invalid, KeepRequestWire, KeptEvent, LineEvent,
@@ -228,7 +227,7 @@ async fn address(state_dir: &Path) -> Option<SocketAddr> {
 /// # Errors
 ///
 /// [`ClientError`] when a daemon was reached and gave no answer.
-pub(super) async fn status(state_dir: &Path) -> Result<Asked<StatusDto>, ClientError> {
+pub(super) async fn status(state_dir: &Path) -> Result<Asked<RenderedDto>, ClientError> {
     let Some(addr) = address(state_dir).await else {
         return Ok(Asked::NoDaemon);
     };
@@ -997,6 +996,7 @@ mod tests {
     use lanectl::app::{StatusError, StatusReport};
 
     use super::super::api::ErrorKindDto;
+    use super::super::exit::CliOutcome;
     use super::super::server_tests::{answering, daemon_in, refused_listen};
     use super::*;
     use crate::cli::testkit;
@@ -1028,17 +1028,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_answer_of_a_daemon_is_the_dto_it_sent() {
+    async fn the_answer_of_a_daemon_is_what_it_rendered() {
         let dir = tempfile::tempdir().unwrap();
         let _daemon = daemon_in(dir.path(), answering(holding)).await;
         let Asked::Answered(answer) = status(dir.path()).await.unwrap() else {
             panic!("the daemon was not reached");
         };
-        let sent = StatusDto::from(&holding().unwrap());
-        assert_eq!(
-            serde_json::to_value(&answer).unwrap(),
-            serde_json::to_value(&sent).unwrap()
-        );
+        let sent = RenderedDto::of(CliOutcome::status(holding().unwrap())).unwrap();
+        assert_eq!(answer, sent);
         assert!(reach(dir.path()).await.unwrap().is_some());
     }
 

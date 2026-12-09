@@ -814,6 +814,7 @@ impl WatchEvent {
 /// The daemon that runs: its process, when it started, and when it last
 /// finished a round.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct DaemonBeat {
     holder: Owner,
     started_at: Timestamp,
@@ -865,6 +866,7 @@ impl DaemonBeat {
 /// What a file looked like when it was looked at, as an adapter makes it. Two
 /// marks are equal when the adapter takes the files to be the same.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum Mark {
     /// The file was read; this is what it looked like.
     Read(String),
@@ -877,6 +879,7 @@ pub enum Mark {
 /// The program a daemon runs as: the path it is shown by, and what the file
 /// looked like when the daemon started.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct ProgramSeen {
     /// The path of the executable, as text.
     pub shown: String,
@@ -886,6 +889,7 @@ pub struct ProgramSeen {
 
 /// Whether the program a daemon started as is the file there is now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum ProgramMatch {
     /// The file looks as it did when the daemon started.
     Same,
@@ -917,6 +921,7 @@ impl ProgramMatch {
 /// Which daemon a [`DaemonRun`] was written by: the same two values the beat
 /// of that daemon starts with.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct RunOf {
     /// The daemon's name and process.
     pub holder: Owner,
@@ -926,6 +931,7 @@ pub struct RunOf {
 
 /// What a daemon recorded about itself when it started.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct DaemonRun {
     /// The daemon that wrote it.
     pub of: RunOf,

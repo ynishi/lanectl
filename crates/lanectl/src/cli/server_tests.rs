@@ -33,13 +33,13 @@ use tokio::sync::{oneshot, watch};
 
 use super::api::{ErrorDto, ErrorKindDto, SchemaDto};
 use super::desk::{CallStop, Desk, Reply};
-use super::dto::StatusDto;
-use super::exit::DaemonConfig;
+use super::exit::{CliOutcome, DaemonConfig};
 use super::server::{
     ConfigAnswer, ConfigSource, Grant, Life, PING, ServeError, Served, StatusAnswer, StatusSource,
     bind, router, serve,
 };
 use super::testkit;
+use super::wire::RenderedDto;
 
 /// A desk whose use cases fail as a closed store does; `unread` counts 3.
 struct Closed;
@@ -278,13 +278,15 @@ fn a_grant_that_could_not_be_read_is_read_again_and_is_not_taken_for_a_lease_tha
 }
 
 #[tokio::test]
-async fn status_answers_the_json_of_status_json() {
+async fn status_answers_what_the_command_shows() {
     let (addr, _stop) = serving(answering(holding)).await;
     let (code, body) = get_json(addr, "/status").await;
     assert_eq!(code, 200);
-    let expected = serde_json::to_value(StatusDto::from(&holding().unwrap())).unwrap();
+    let expected =
+        serde_json::to_value(RenderedDto::of(CliOutcome::status(holding().unwrap())).unwrap())
+            .unwrap();
     assert_eq!(body, expected);
-    assert_eq!(body["outcome"], "status");
+    assert_eq!(body["code"], 0);
 }
 
 #[tokio::test]
@@ -347,7 +349,7 @@ async fn schema_lists_every_endpoint_with_the_schemas_of_its_request_and_answers
         ]
     );
     let status = &schema.endpoints[0];
-    assert_eq!(status.response["title"], "StatusDto");
+    assert_eq!(status.response["title"], "RenderedDto");
     assert_eq!(status.request, None);
     assert_eq!(status.error.as_ref().unwrap()["title"], "ErrorDto");
     assert_eq!(schema.endpoints[1].response["title"], "SchemaDto");

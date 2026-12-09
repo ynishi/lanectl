@@ -167,27 +167,27 @@
 //! # Command line
 //!
 //! ```text
-//! lanectl [--json] run [--class C] [--priority N] [--owner NAME] [--workspace DIR]
+//! lanectl run [--class C] [--priority N] [--owner NAME] [--workspace DIR]
 //!                      [--recipe R]... [--wait-timeout SECS|none] -- <command>...
-//! lanectl [--json] acquire --owner NAME (--pid PID | --ttl SECS) [--class C] [--priority N]
+//! lanectl acquire --owner NAME (--pid PID | --ttl SECS) [--class C] [--priority N]
 //!                      [--workspace DIR] [--recipe R]... [--wait [--wait-timeout SECS|none]] <what>
-//! lanectl [--json] release --lease ID [--result TEXT]
-//! lanectl [--json] heartbeat --lease ID
-//! lanectl [--json] status
-//! lanectl [--json] history [--since LENGTH] [--owner NAME] [--workspace DIR] [--limit N]
-//! lanectl [--json] log [--since LENGTH] [--kind KIND]... [--job ID] [--limit N]
-//! lanectl [--json] log --watch-seq SEQ
-//! lanectl [--json] inbox --owner NAME [--peek] [--all]
-//! lanectl [--json] wait (--job ID | --lease ID | --owner NAME) [--wait-timeout SECS|none]
-//! lanectl [--json] daemon
-//! lanectl [--json] clean [--dry-run]
-//! lanectl [--json] worktrees [--project NAME] [--dry-run]
-//! lanectl [--json] keep <DIR> [--until TIME | --idle SECS] [--owner NAME]
-//! lanectl [--json] unkeep <DIR> [--owner NAME]
-//! lanectl [--json] service install [--print]
-//! lanectl [--json] service uninstall [--print]
-//! lanectl [--json] service status
-//! lanectl [--json] config show [--origin] [--daemon]
+//! lanectl release --lease ID [--result TEXT]
+//! lanectl heartbeat --lease ID
+//! lanectl status
+//! lanectl history [--since LENGTH] [--owner NAME] [--workspace DIR] [--limit N]
+//! lanectl log [--since LENGTH] [--kind KIND]... [--job ID] [--limit N]
+//! lanectl log --watch-seq SEQ
+//! lanectl inbox --owner NAME [--peek] [--all]
+//! lanectl wait (--job ID | --lease ID | --owner NAME) [--wait-timeout SECS|none]
+//! lanectl daemon
+//! lanectl clean [--dry-run]
+//! lanectl worktrees [--project NAME] [--dry-run]
+//! lanectl keep <DIR> [--until TIME | --idle SECS] [--owner NAME]
+//! lanectl unkeep <DIR> [--owner NAME]
+//! lanectl service install [--print]
+//! lanectl service uninstall [--print]
+//! lanectl service status
+//! lanectl config show [--origin] [--daemon]
 //! ```
 //!
 //! `lanectl --help` and `lanectl <command> --help` describe every option; the
@@ -278,12 +278,9 @@
 //! `end` and `work`, and ends with one line that says how many jobs are in it
 //! and when the oldest was queued. It reads the record and writes nothing, so a
 //! job whose process is gone shows as running until a command that writes, or
-//! the daemon, reclaims it. In JSON it is `{"outcome":"history","jobs":[..],
-//! "count":N,"oldest_queued_at_micros":T}`; each job has its `job` id, `owner`,
-//! `class`, `workspace`, `work`, `queued_at_micros`, `waited` and `ran` (each a
-//! `state` of `done`, `so_far` or, for `ran`, `not_started`, with `micros`) and
-//! `end` (a `kind` of `waiting`, `running`, `finished`, `cancelled`, `dropped`
-//! or `expired`, with what says why).
+//! the daemon, reclaims it. Its JSON has `rows` (each a `job` and its
+//! `course`: how long it waited and ran, and its outcome), `count` and
+//! `oldest`.
 //!
 //! **`log`** lists the events of jobs and of the daemon as one list, oldest
 //! first: the newest `--limit` of them within `--since`. A line has the time, the
@@ -298,17 +295,16 @@
 //! `--kind`, `--job` or `--limit`); it is how a command that the daemon runs for
 //! a push rule reads the event it was run for. A place with no event is said on
 //! stderr and exits 1, as `wait` does for a job that is not there
-//! (`{"outcome":"no_such_event","seq":N}` in JSON).
+//! (the JSON is the place, `N`).
 //!
 //! **`inbox`** prints the notes of the owner `--owner NAME`: the unread ones,
 //! oldest first, one line each (the time of the event, its kind and what it
 //! says, as `log` words it), and marks them read in the same transaction, so two
 //! commands that run at once do not both print a note. `--peek` prints them and
 //! marks nothing, and `--all` prints the newest 50 notes, read or not, and marks
-//! nothing. With no note it prints `no notes for NAME` and exits 0. In JSON it is
-//! `{"outcome":"inbox","owner":"..","notes":[..]}`, each note the event as `log
-//! --json` shows it with `read_at_micros` (null for a note that was unread when
-//! it was listed). A note is written for an owner who had a job in the removed
+//! nothing. With no note it prints an empty list and exits 0. Its JSON has the
+//! `owner` and its `letters`, each the event it is about and whether it was
+//! read. A note is written for an owner who had a job in the removed
 //! worktree, or in a workspace inside it, within `notify.lookback`; nothing is
 //! written for a dry run, a cleaning or a sweep.
 //!
@@ -335,12 +331,11 @@
 //! ended): 0 means that it watched them and they ended. When there was nothing
 //! to watch, because the last job of the name (or the job or lease named) had
 //! ended already, it prints that job's line and exits 2; stderr says `nothing to
-//! wait for` and the JSON has `"outcome":"nothing_to_wait_for"` where the other
-//! has `"outcome":"ended"`. A caller that has just started a job must not take
+//! wait for` and the report is `NothingLive` where the other is `Ended`. A caller that has just started a job must not take
 //! that for the end of its job: the record may have been read before the job was
 //! in it, and a name that is used again matches an old job. A name that was never
 //! asked for exits 1
-//! (`"outcome":"unknown"`). While it waits, stderr says so when it begins
+//! (`"Unknown"`). While it waits, stderr says so when it begins
 //! (`lanectl: waiting for 2 jobs to end`) and every `timing.wait_notice_every`
 //! seconds. It gives up after `--wait-timeout` seconds (`timing.wait_timeout` by
 //! default) with 124, or never with `none`; a signal ends it with 128+n.
@@ -437,7 +432,7 @@
 //! it cannot (the port is taken), it does not start and exits 125, and a start
 //! that cannot be recorded removes `daemon.addr` again. On its signal it ends
 //! its loops first, then stops the server and removes `daemon.addr`. The server
-//! answers `GET /status` with the JSON of `status --json` (an error with
+//! answers `GET /status` with the JSON of `status` (an error with
 //! `{"kind": "store", "error": [..]}` and 500) and `GET /schema` with each
 //! endpoint, its method, its path and the JSON Schema of its answers.
 //!
@@ -646,7 +641,7 @@
 //! which a command can call so that it does not depend on a `PATH` that holds
 //! another lanectl; it is not given when the daemon could not name its own
 //! program file by an absolute path). It reads the event with `"$LANECTL_PUSH_EXE" log --watch-seq
-//! "$LANECTL_PUSH_SEQ" --json`. The `detail` of a `sweep_removed` event is the
+//! "$LANECTL_PUSH_SEQ"`. The `detail` of a `sweep_removed` event is the
 //! sweep's name (and the holding that names it), as for `sweep_ran`. The `detail` of a `sweep_skipped` event is
 //! `<name>: <why it did not run>`, the sweep's name and the reason in the words
 //! `clean` uses (for a build that could not be told, the processes whose command
@@ -1133,10 +1128,10 @@
 //! something else in the file differs, which is also what a file that cannot be
 //! read back says; `install` says the same of the definition it replaced, and
 //! says so when it was the same apart from the `PATH`, which it writes again as
-//! the one of its shell: `--json` `"changed":"path"`). The
+//! the one of its shell: `"changed":"path"`). The
 //! `PATH` in the definition is the one of the shell that ran `install`, for the
 //! commands the daemon starts, and is not compared with the `PATH` of the shell
-//! that asks, so it makes no difference of its own; `--json` gives it as
+//! that asks, so it makes no difference of its own; the JSON gives it as
 //! `installed_path`. `service uninstall` stops the service and removes the definition,
 //! and says `not installed` and succeeds when there is none. The manager's
 //! `launchctl bootout` or `systemctl disable --now` may be passed over only
@@ -1180,238 +1175,24 @@
 //!
 //! ## Output
 //!
-//! Results go to stdout; warnings and explanations go to stderr, each line
-//! starting with `lanectl: `.
-//!
-//! Text (the default) is short and made to be read by a script:
-//!
-//! ```text
-//! $ lanectl acquire --owner agent-1 --ttl 600 "build"
-//! 0192f3a0-6b1c-7d3e-9a41-5c2b8e0f1a77
-//!
-//! $ lanectl status
-//! lane local (local) capacity: build 1
-//!   0192f3a0-6b1c-7d3e-9a41-5c2b8e0f1a77  agent-1  build  manual  since 2026-01-05T09:30:00Z, last heartbeat 2026-01-05T09:30:00Z
-//! waiting
-//!   1. 0192f3a1-0000-7000-8000-000000000001  agent-2  build  priority 5  manual: image build, queued 2026-01-05T09:30:12Z
-//!      every slot is held (by agent-1); 0 ahead
-//! ```
-//!
-//! `acquire` prints the lease id and nothing else on stdout. `run` prints
-//! nothing of its own. A lease that will be reclaimed is listed under
-//! `expiring`, with the reason and "the daemon reclaims it". A lease
-//! granted above its lane's capacity (a burst) has `burst` after its class, and
-//! `"slot":"burst"` in the JSON; one within the capacity has neither.
-//!
-//! `--json` prints one JSON object on one line instead. Its `"outcome"` field
-//! is the name of the result variant, and the other fields depend on it:
+//! Every command prints one line of JSON on stdout: the serde of the value its
+//! use case returned, an externally tagged enum where the result has variants.
+//! The notes a command gives while it works (it waits, it runs below another
+//! run, the owner has unread notes) go to stderr, each line `lanectl: ` and
+//! one JSON value. A failure of lanectl itself is a line of text on stderr.
 //!
 //! ```text
-//! {"outcome":"granted","lease":"0192f3a0-6b1c-7d3e-9a41-5c2b8e0f1a77"}
-//! {"outcome":"busy","ahead":0,"reason":{"kind":"no_free_slot","holders":["agent-1"]}}
-//! {"outcome":"ran","child":{"state":"exited","code":7}}
-//! {"outcome":"cancelled","reason":{"kind":"timeout"}}
-//! {"outcome":"status","lanes":[],"expiring":[],"waiting":[],"cleaning":[],"keeps":[],"daemon":{"state":"running","pid":4242,"started_at_micros":1700000000000000,"beat_at_micros":1700000005000000,"settings":{"from":"daemon"}},"guard":{"mode":"shadow","current":true,"strays":[],"recently_cleared":[],"loads":[]},"health":{"current":true,"watched":[]}}
-//! {"outcome":"daemon_already_running","state_dir":"/var/lib/example/lanectl"}
-//! {"outcome":"clean","mode":"dry_run","workspaces":[{"workspace":"/work/project","removed":[{"recipe":"cargo","dir":"target","bytes":1610612736}],"kept":[]}],"unreadable":[]}
-//! {"outcome":"kept","keep":{"origin":"declared","id":"0192f3a0-6b1c-7d3e-9a41-5c2b8e0f1a78","path":"/work/main","owner":"user","at_micros":1700000000000000,"until_micros":null},"replaced":null}
-//! {"outcome":"unkept","path":"/work/main","owner":"user","removed":null,"standing":[{"origin":"settings","path":"/work/main"}]}
-//! {"outcome":"service_installed","file":"/srv/u/Library/LaunchAgents/local.lanectl.daemon.plist","before":"nothing"}
-//! {"outcome":"service_status","state":"installed","file":"/srv/u/Library/LaunchAgents/local.lanectl.daemon.plist","run":{"state":"running","pid":4242},"definition":"current"}
+//! $ lanectl acquire --owner agent-1 --ttl 600 build
+//! {"Granted":{"lease":"0192f3a0-6b1c-7d3e-9a41-5c2b8e0f1a77"}}
+//! $ lanectl acquire --owner agent-2 --ttl 600 build
+//! {"Busy":{"ahead":0,"reason":{"NoFreeSlot":{"holders":["agent-1"]}}}}
 //! ```
 //!
-//! Every `outcome`, by command:
-//!
-//! - `run`: `ran` (with `child`), `not_started` (`failure`, `causes`),
-//!   `cancelled` (`reason`, `last`), `unservable` (`position`: no slot can come
-//!   by waiting), `waiter_gone` (the place in the line was lost) and
-//!   `child_untracked` (the child could not be recorded and was stopped).
-//! - `acquire`: `granted`, `busy`, `unservable`, `cancelled` and `waiter_gone`.
-//! - `release`: `released`, `already_released`, `already_expired`,
-//!   `not_releasable` and `not_found`.
-//! - `heartbeat`: `renewed`, `ended` and `not_found`.
-//! - `status`, `history`, `log` and `inbox`: the outcome of the same name;
-//!   `log --watch-seq` with no event at that place: `no_such_event`.
-//! - `wait`: `ended`, `nothing_to_wait_for`, `unknown`, and `stopped` (`reason`,
-//!   `live`: the wait ended by time or signal while jobs were still live).
-//! - `daemon`: `daemon_finished`, `daemon_abandoned` (a cleaning was given up)
-//!   and `daemon_already_running`.
-//! - `clean` and `worktrees`: the outcome of the same name.
-//! - `keep` and `unkeep`: `kept` and `unkept`.
-//! - `config show`: `config`, and with `--daemon` also `config_unavailable`.
-//! - `service`: `service_install_plan`, `service_installed`,
-//!   `service_uninstall_plan`, `service_uninstalled`, `service_not_installed` and
-//!   `service_status`.
-//!
-//! The `service` objects: `service install` gives `service_installed` with the
-//! `file` and what the file held `before` (`nothing`, `same` or `different`), or
-//! with `--print` `service_install_plan`; `service uninstall` gives
-//! `service_uninstalled` with the `file`, `service_not_installed` (also with
-//! `--print`: with nothing installed the plan has no step and says so, as the
-//! real run does), or `service_uninstall_plan`. A plan has `steps`, each with a
-//! `step` of `create_dir`, `write_file` (with `path` and `content`),
-//! `remove_file` or `run` (with `program`, `arguments` and `absent`: the ends of
-//! the command that mean the thing it acts on was not there, each an `exit` and
-//! the `stderr_contains` that must go with it, or null; any other end but exit
-//! status 0 is a failure that stops the plan).
-//! `service_status` has a `state` of `not_installed` or `installed`; the
-//! latter also has the `file`, a `run` object whose `state` is `running` (with
-//! `pid`), `not_running` (with `last_exit`, null or `{"kind":"code","code":..}`
-//! or `{"kind":"signal","signal":..}`), `unknown` (the answer was not
-//! understood) or `manager_failed` (the manager's command ran and failed, with
-//! its `program`, `arguments`, `exit` and `stderr`), and `definition`,
-//! `current` or `differs`, with `differs` (the same word, a list of `{"kind":
-//! "program", "installed", "now"}`, `{"kind":"environment", "name",
-//! "installed", "now"}` (null for a variable that one side does not give) and
-//! `{"kind":"other"}`, left out unless it differs) and `installed_path` (the
-//! `PATH` of the definition, left out when it gives none or could not be read
-//! back); `service_installed` has the same `differs` for the definition it
-//! replaced. The `daemon` object of `status` has `program` (`version`, `path`
-//! and `match`: `same`, `replaced`, `gone` or `unknown`; left out when the
-//! daemon left no record) and `settings`, which is always `{"from":"daemon"}`.
-//! `config show --daemon --json` gives the same `config` object, or
-//! `{"outcome":"config_unavailable","why":"no_record"}` when no daemon answers.
-//!
-//! The `clean` object has the `mode` the run went by (`off`, `dry_run` or `on`;
-//! with `dry_run`, `removed` lists what would be removed), one entry in
-//! `workspaces` for each workspace lanectl knows that has something to say (a
-//! work tree under a root with no job and nothing to clean has none), and the
-//! `unreadable` directories under the roots, as paths (none when every root was
-//! read): the directories in `removed` with their `recipe`, `dir` and `bytes`
-//! (and, for one beside a marker below the workspace, its `place`, a path from
-//! the workspace; the workspace itself has none), and what was left alone in
-//! `kept`, each item with a `kind` (`workspace` with a `reason`, `in_use` with a
-//! `why`, `own_process_unreadable`, `directory` with its `recipe`, `place` when
-//! it has one, `dir` and `why` (`holds_boundary` for an output directory that
-//! holds a keep or another workspace), `failed`, `tool_would_reach` (a tool
-//! was not run for its `place`, when it has one, because a boundary is in it) or
-//! `stopped` with a `cause`, `budget` or `cancelled`). A workspace that ran or
-//! would run tools has `tools`, each with its `program`, `args`, `place` when it
-//! has one, the `recipe` whose tool it is (none for a target rule), and either
-//! `would_run: true` (a dry run) or an `end`: `exited` with its `code`,
-//! `signaled` with its `signal`, `stopped` with its `cause`, `not_started`
-//! with its `failure` (`not_found`, `not_executable` or `other`) or
-//! `end_unknown`. When the settings name sweeps, the object has `sweeps`, one
-//! entry for each with its `name`, its `action` (`kind`: `program` with its
-//! `program` and `args`, `remove` with its `entries`, or `empty`; a program sweep
-//! also keeps `program` and `args` at the top of the entry, which a future
-//! version will drop in favour of `action`), and what came of it:
-//! the same `end` fields as a tool's, for one that removes itself an `end` of
-//! `removed` (with `removed`, `absent`, `left`, the `count` of names left and
-//! the `first` of them with their `why`, and `kept_mounts`), `unlisted` (with the
-//! `refusal`), `refused` (with the `entry`, the `refusal` and `removed`), `failed`
-//! (with the `entry`, the `failure` and `removed`) or `stopped` (with the `cause`:
-//! `budget`, `cancelled` or `no_room`, and `removed`), `would_run: true` (a dry run), or
-//! `skipped`, an object whose `why` says why it did not run and that carries
-//! only what that reason has: `in_use` (with `in_use`: `leased`, `waiting` or
-//! `already_held`, what in the queue uses a workspace), `builds_running` (with
-//! `builds`, how many builds run), `stopped` (with `cause`, `budget` or
-//! `cancelled`, for a budget that was over or a cancel raised before the
-//! program was started), `builds_unknown` (with `unsure`, the reasons it could
-//! not be told whether a build runs, at most eight, by process id, and `more`,
-//! how many more there were; each reason has a `why`: `command`, a process whose
-//! command could not be read, with its `pid`, its `started_at_micros` and
-//! `name`, the name the process table gives it, or `null`, which is shown and
-//! never decides anything, or `listing`, that the processes could not be
-//! listed), `unplaced` (a sweep that removes, with `place`: its `problem`,
-//! `missing`, `not_plain_dir`, `overlaps` (with `with`: `holding`, `home`,
-//! `config` or `state`, and the `holding` for the first) or `unknown`), or one of
-//! `mode_off`, `discovery_incomplete`, `other_volume`,
-//! `volume_unknown` and `own_process_unreadable` (no other field). When the
-//! ledger has a cache or a container store, the object has `holdings`, before
-//! `sweeps`, one entry for each with its `holding` name and a `decision`, `keep`
-//! (with a `why` that carries only what its reason has: `kept`, `keep_inside`,
-//! `keep_unknown`, `not_read` and `unreadable` with the `fact` that was not
-//! read, `busy` with the volumes `in_use`, `recently_written`, `nothing_written`
-//! or `under_cap`) or `reclaim` (with the `sweep` and, for a container store, the
-//! `volumes` that run and the ones `held_back`), and `sweeps`, what came of each
-//! sweep run for it, as above. When the ledger has a work copy, the object has
-//! `work_copies` after `holdings`, one entry for each with its `holding` name and
-//! a `plan`: `candidate` (with its `root` and its `size_bytes`, and an `outcome`
-//! whose `result` is `removed` with the `unplaced` processes that could not be
-//! placed, `would_remove`, `refused` with the `in_use` that stopped the hold,
-//! `replanned` with `stays`, the reason that kept it under the hold,
-//! `own_process_unreadable`, `store_unread`, or `failed` with the `error` in
-//! words) or `keep` (with `stays`, an object whose `why` says why it stays and
-//! carries only what that reason has: `missing`, `not_plain_dir`, `overlaps`
-//! with `with`, `holding` (and the `holding` name) or `home`, `config` or `state`,
-//! `place_unknown`, `kept`, `keep_inside`, `keep_unknown`, `other_volume`,
-//! `volume_unknown`, `unreadable`, `inner_work_tree` with `inner` and its
-//! `count` for `some`, `processes_inside` with the `count`, `inside_unknown`
-//! with its `doubt`, `holder_active`, `holder_unknown`, `holder_unread`,
-//! `in_grace` with `ended_micros` and `until_micros`, `key_unread`, `not_held`,
-//! `root_moved` and `no_room`). `status --json` has `health.census` when a census
-//! has run: `at_micros`, `unaccounted` (`dir`, `residual_bytes`), `warned`
-//! (`holding`, `since_micros`) and, when there are any, `stale`, `incomplete`,
-//! `withheld` (`dir` and `why`: `protected`, `short_of_protected` or
-//! `home_unknown`) and `mismatch`. The object has `cancelled: true` when a
-//! signal cancelled the cleaning, and no such field otherwise. The `reason` of a
-//! `workspace` item is one of `mode_off`, `declared`, `keep_unknown`,
-//! `activity_unknown` (a directory, or the time of the output, could not be
-//! read), `not_tracked` (no job is known and the time of the output is not
-//! trusted), `recently_used`, `other_volume`, `volume_unknown`, `busy` and
-//! `busy_unknown`. A `workspace` item whose `reason` is `declared` also has `keep`,
-//! the keep that stood for it; one whose `reason` is `keep_unknown` has `keep`
-//! too, the keep whose path could not be read, so whether a keep covers the
-//! workspace could not be told. No other `reason` has a `keep`. A keep, wherever
-//! it is shown, has an `origin`:
-//! `declared` with its `id`, `path`, `owner`, `at_micros` and `until_micros`
-//! (null when it does not end), or `settings` with its `path` only (a keep a
-//! `reason` names that is not among the ones the workspace was judged against,
-//! which `clean` does not produce, has the `origin` `unlisted` with its `id`). The
-//! `keep` object has the `keep` declared and the `replaced` one of the same
-//! owner and path (or null); the `unkept` object has the `path` and `owner`,
-//! the declaration `removed` (null when there was none) and the keeps still
-//! `standing` on the path. The `keeps` array of `status` has the keeps in force.
-//! The `cleaning` array of `status` has the holds: each with its
-//! `workspace`, the workspaces that `overlapping` it, its `holder`, the `pid`,
-//! and `began_at_micros` and `until_micros`. A job waiting for a held workspace
-//! has the reason `workspace_being_cleaned`.
-//!
-//! The `daemon` object of `status` has the `state` `running` (the daemon that
-//! answers), with `pid`, `started_at_micros` and `beat_at_micros`. Its `guard`
-//! object has the `mode` (`off`, `shadow` or `enforce`), `current` (always
-//! `true`: the strays are what the running daemon found), the flagged builds in
-//! `strays` (none when the mode is `off`), the last ended ones in
-//! `recently_cleared` (newest first, each with an `end`: why it ended, one of
-//! `covered_later`, `no_longer_judged`, `exited_itself`, `guard_off`,
-//! `stopped_graceful`, `stopped_forced` and `gone_while_stopping`) and, in
-//! `loads`, the counts of each lease that has any. A
-//! build there has its `pid`, `program`, `args`, `recipe`,
-//! `outside_since_micros` and its place (`place`, and `cwd` and `workspace` when
-//! there are any, as described with the guard); one that is flagged has `flagged_at_micros`, and one
-//! that is being asked to stop, or that could not be, has a `stopping` object
-//! with its `state` (`pending` until the request is recorded, then `asked`, or
-//! `refused` for a build that may not be asked), its `kind` (`graceful` or
-//! `forced`), `asked_at_micros` once asked, `refused_at_micros` when refused
-//! and `not_stopping: true` when it was killed and a later round has seen it
-//! there. Its
-//! `health` object has `current` (always `true`) and `watched`, one entry for each
-//! resource with a rule: its `kind` (`disk`, `memory`, `swap` or `processes`),
-//! its `name` for a disk that was added (`disk:data`) and for a group of
-//! processes (`processes:java`), left out otherwise, the `path` for a disk, its
-//! `state` (`not_read` until a read of it has worked, `ok`,
-//! `pending` for a shortage not yet reported, or `alerting`), `since_micros`
-//! for `pending` and `alerting` only, `level` (`critical`) for those two when
-//! the shortage is at a level after the first, and a `probe` whose `state` is `readable`
-//! or `failing` (with `since_micros`). When a reaction of an alert waits,
-//! `health` also has `waiting`, one entry for each: its `resource`, what it
-//! does (`do` is `command` with its `argv`, or `clean`), the kind of reason that
-//! keeps it (`why`: `too_soon`, `leases`, `waiting`, `cleaning`,
-//! `builds_running` or `builds_unknown`) and `since_micros`; the list is left
-//! out when none waits. When the settings write schedules, `health` has
-//! `schedules`, one entry for each: its `name` and its `state`: `not_seen`,
-//! `scheduled` (with `next_micros`) or `due` (with `since_micros`, and `why` and
-//! `why_since_micros` when it waits). In `config show --json` an `on_alert`
-//! entry has `when` (`quiet`) and `min_interval` and `timeout` (seconds) only
-//! when it has those, and `health.schedule` lists each schedule with its
-//! `name`, `every` (seconds) or `at` (the time of day and its offset; exactly
-//! one of the two), `when` (only when `quiet`), `timeout` and `run`.
-//!
-//! For `run`, the JSON follows the command's own output as the last line.
-//! Times in it are microseconds since the Unix epoch, in fields ending in
-//! `_micros`. A failure of lanectl itself is never JSON: it is a line on
-//! stderr.
+//! `status` prints the report of its use case (`lanes`, `expiring`, `waiting`,
+//! `cleanings`, `keeps`, `daemon`, `guard`, `health`) and `max_holds`, the
+//! limit of each run the daemon serves, by lease id. `GET /schema` of the
+//! daemon gives the JSON Schema of each answer of its server. Times are
+//! microseconds since the Unix epoch; lengths of time are microseconds too.
 //!
 //! ## Exit codes
 //!

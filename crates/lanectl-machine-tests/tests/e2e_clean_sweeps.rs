@@ -251,7 +251,7 @@ fn a_sweep_runs_in_the_directory_it_frees_when_nothing_builds_and_says_so_and_ho
         "the work tree was looked at as well: {json}"
     );
     assert!(
-        test.sandbox.status()["cleaning"]
+        test.sandbox.status()["cleanings"]
             .as_array()
             .unwrap()
             .is_empty(),
@@ -273,7 +273,7 @@ fn a_sweep_is_not_run_while_a_build_runs_and_is_run_when_it_ends() {
     assert_eq!(sweep["result"]["Skipped"]["BuildsRunning"], 1, "{json}");
     assert!(log_lines(&test.log).is_empty(), "the sweep did not run");
     assert!(
-        test.sandbox.status()["cleaning"]
+        test.sandbox.status()["cleanings"]
             .as_array()
             .unwrap()
             .is_empty(),
@@ -321,7 +321,7 @@ fn a_sweep_that_fails_is_told_and_does_not_make_the_command_fail() {
 
     assert_eq!(json["sweeps"][0]["result"]["Ran"]["Exited"], 3, "{json}");
     assert!(
-        test.sandbox.status()["cleaning"]
+        test.sandbox.status()["cleanings"]
             .as_array()
             .unwrap()
             .is_empty(),

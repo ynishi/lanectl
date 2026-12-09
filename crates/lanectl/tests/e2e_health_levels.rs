@@ -87,10 +87,10 @@ fn a_disk_short_past_both_levels_is_shown_critical_and_runs_the_critical_command
         made(&critical_marker)
     });
     wait_until("status to show the disk critical", || {
-        health_once_answered(&sandbox)["watched"][0]["level"] == "critical"
+        health_once_answered(&sandbox)["watched"][0]["gauge"]["Short"]["level"] == "critical"
     });
     wait_until("the added disk to be read", || {
-        health_json(&sandbox)["watched"][1]["state"] == "ok"
+        health_json(&sandbox)["watched"][1]["gauge"] == "Ok"
     });
     assert!(
         !made(&warning_marker),
@@ -100,15 +100,21 @@ fn a_disk_short_past_both_levels_is_shown_critical_and_runs_the_critical_command
     let health = health_json(&sandbox);
     let watched = health["watched"].as_array().unwrap();
     assert_eq!(watched.len(), 2);
-    assert_eq!(watched[0]["kind"], "disk");
-    assert_eq!(watched[0]["state"], "alerting");
-    assert_eq!(watched[0]["level"], "critical");
-    assert!(watched[0].get("name").is_none(), "{watched:?}");
-    assert_eq!(watched[1]["kind"], "disk");
-    assert_eq!(watched[1]["name"], "disk:data");
-    assert_eq!(watched[1]["state"], "ok");
-    assert!(watched[1].get("level").is_none(), "{watched:?}");
-    assert_eq!(watched[1]["path"], added.to_str().unwrap());
+    assert!(watched[0]["subject"]["Disk"].is_object(), "{}", watched[0]);
+    assert_eq!(watched[0]["gauge"]["Short"]["reported"], true);
+    assert_eq!(watched[0]["gauge"]["Short"]["level"], "critical");
+    assert!(watched[1]["subject"]["Disk"].is_object(), "{}", watched[1]);
+    assert!(
+        watched[1]["subject"]["Disk"]["slot"]
+            .to_string()
+            .contains("data"),
+        "{watched:?}"
+    );
+    assert_eq!(watched[1]["gauge"], "Ok");
+    assert_eq!(
+        watched[1]["subject"]["Disk"]["path"],
+        added.to_str().unwrap()
+    );
 
     let log = sandbox.json(&["log"]);
     assert!(log.to_string().contains("critical"), "{log}");
@@ -131,14 +137,15 @@ fn a_rule_with_one_level_is_shown_as_it_always_was() {
 
     let daemon = sandbox.start(&["daemon"]);
     wait_until("status to show the disk alerting", || {
-        health_once_answered(&sandbox)["watched"][0]["state"] == "alerting"
+        health_once_answered(&sandbox)["watched"][0]["gauge"]["Short"]["reported"] == true
     });
 
     let health = health_json(&sandbox);
     let entry = &health["watched"][0];
-    assert_eq!(entry["path"], sandbox.path().to_str().unwrap());
-    assert!(entry.get("level").is_none(), "{entry:?}");
-    assert!(entry.get("name").is_none(), "{entry:?}");
+    assert_eq!(
+        entry["subject"]["Disk"]["path"],
+        sandbox.path().to_str().unwrap()
+    );
     let log = sandbox.json(&["log"]);
     assert!(!log.to_string().contains("critical"), "{log}");
 

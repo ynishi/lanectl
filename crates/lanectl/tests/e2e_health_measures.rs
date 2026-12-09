@@ -114,17 +114,19 @@ fn a_daemon_finds_the_process_a_pattern_names_and_alerts_and_recovers_when_it_en
     let daemon = sandbox.start(&["daemon"]);
     wait_until("the command of the group's alert to run", || made(&marker));
     wait_until("status to show the group alerting", || {
-        health_once_answered(&sandbox)["watched"][0]["state"] == "alerting"
+        health_once_answered(&sandbox)["watched"][0]["gauge"]["Short"]["reported"] == true
     });
 
     let health = health_json(&sandbox);
     let watched = health["watched"].as_array().unwrap();
     assert_eq!(watched.len(), 1, "{watched:?}");
-    assert_eq!(watched[0]["kind"], "processes");
-    assert_eq!(watched[0]["name"], "processes:measure");
-    assert_eq!(watched[0]["state"], "alerting");
-    assert!(watched[0].get("path").is_none(), "{watched:?}");
-    assert!(watched[0].get("level").is_none(), "{watched:?}");
+    assert!(
+        watched[0]["subject"]["Processes"].is_object(),
+        "{}",
+        watched[0]
+    );
+    assert_eq!(watched[0]["subject"]["Processes"]["name"], "measure");
+    assert_eq!(watched[0]["gauge"]["Short"]["reported"], true);
 
     let log = sandbox.json(&["log"]);
     assert!(log.to_string().contains("measure"), "{log}");
@@ -133,7 +135,7 @@ fn a_daemon_finds_the_process_a_pattern_names_and_alerts_and_recovers_when_it_en
     sleeper.kill().unwrap();
     sleeper.wait().unwrap();
     wait_until("status to show the group ok again", || {
-        health_json(&sandbox)["watched"][0]["state"] == "ok"
+        health_json(&sandbox)["watched"][0]["gauge"] == "Ok"
     });
 
     send("-TERM", daemon.id());
@@ -151,12 +153,19 @@ fn a_group_that_matches_nothing_is_ok() {
 
     let daemon = sandbox.start(&["daemon"]);
     wait_until("status to show the group read and ok", || {
-        health_once_answered(&sandbox)["watched"][0]["state"] == "ok"
+        health_once_answered(&sandbox)["watched"][0]["gauge"] == "Ok"
     });
 
     let health = health_json(&sandbox);
-    assert_eq!(health["watched"][0]["kind"], "processes");
-    assert_eq!(health["watched"][0]["name"], "processes:nothing");
+    assert!(
+        health["watched"][0]["subject"]["Processes"].is_object(),
+        "{}",
+        health["watched"][0]
+    );
+    assert_eq!(
+        health["watched"][0]["subject"]["Processes"]["name"],
+        "nothing"
+    );
 
     send("-TERM", daemon.id());
     assert_eq!(daemon.finish().code, 0);

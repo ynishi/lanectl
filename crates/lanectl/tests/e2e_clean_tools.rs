@@ -228,7 +228,7 @@ fn a_signal_during_a_long_tool_ends_the_cleaning_cleanly_and_leaves_no_hold() {
     wait_until("the tool to start", || exists(&started));
     let status = sandbox.status();
     assert_eq!(
-        status["cleaning"].as_array().unwrap().len(),
+        status["cleanings"].as_array().unwrap().len(),
         1,
         "the tool runs under the hold: {status}"
     );
@@ -248,7 +248,7 @@ fn a_signal_during_a_long_tool_ends_the_cleaning_cleanly_and_leaves_no_hold() {
     assert!(exists(&project.join("Cargo.toml")));
     let status = sandbox.status();
     assert!(
-        status["cleaning"].as_array().unwrap().is_empty(),
+        status["cleanings"].as_array().unwrap().is_empty(),
         "no hold is left: {status}"
     );
     let pid = fs::read_to_string(&pid_file).unwrap().trim().to_owned();

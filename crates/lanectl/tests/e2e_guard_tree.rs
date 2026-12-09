@@ -184,7 +184,7 @@ fn the_build(list: &Value, pid: u64) -> Option<Value> {
     list.as_array()
         .unwrap()
         .iter()
-        .find(|build| build["pid"].as_u64() == Some(pid))
+        .find(|build| build["subject"]["process"]["pid"].as_u64() == Some(pid))
         .cloned()
 }
 
@@ -225,10 +225,17 @@ fn in_shadow_a_process_below_a_build_is_shown_under_it_and_nothing_is_stopped() 
 
     let guard = guard_json(&sandbox);
     let below = the_build(&guard["strays"], build.sleeper()).unwrap();
-    assert_eq!(below["program"], "sleep", "{below}");
-    assert_eq!(below["origin"], "below", "{below}");
-    assert_eq!(below["root_pid"].as_u64(), Some(build.pid()), "{below}");
-    assert_eq!(below["place"], "not_read", "{below}");
+    let subject = &below["subject"];
+    assert_eq!(subject["command"]["program"], "sleep", "{below}");
+    assert_eq!(
+        subject["origin"]["below"]["root"]["pid"].as_u64(),
+        Some(build.pid()),
+        "{below}"
+    );
+    assert_eq!(
+        subject["place"]["recorded"]["unknown"], "not_read",
+        "{below}"
+    );
     assert!(below.get("stopping").is_none(), "{below}");
     let shell = the_build(&guard["strays"], build.pid()).unwrap();
     assert!(shell.get("origin").is_none(), "a build of its own: {shell}");
@@ -259,10 +266,14 @@ fn in_enforce_with_the_scope_tree_the_build_and_what_is_below_it_are_asked_and_s
     assert!(guard["strays"].as_array().unwrap().is_empty(), "{guard}");
     let shell = the_build(&guard["recently_cleared"], build.pid()).unwrap();
     let below = the_build(&guard["recently_cleared"], build.sleeper()).unwrap();
-    assert_eq!(shell["end"], "stopped_graceful", "{shell}");
-    assert_eq!(below["end"], "stopped_graceful", "{below}");
-    assert_eq!(below["origin"], "below", "{below}");
-    assert_eq!(below["root_pid"].as_u64(), Some(build.pid()), "{below}");
+    let graceful = serde_json::json!({"stopped": {"by": "graceful"}});
+    assert_eq!(shell["state"]["ended"]["end"], graceful, "{shell}");
+    assert_eq!(below["state"]["ended"]["end"], graceful, "{below}");
+    assert_eq!(
+        below["subject"]["origin"]["below"]["root"]["pid"].as_u64(),
+        Some(build.pid()),
+        "{below}"
+    );
 
     assert_eq!(
         recorded(&sandbox),

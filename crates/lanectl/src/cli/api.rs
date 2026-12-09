@@ -6,7 +6,7 @@
 //!                ──> GET /schema (the method, the path and the JSON Schema of each answer)
 //!                ──> client (the path it asks)
 //!
-//!   GET /status  200 StatusDto   (the JSON of `lanectl status --json`)
+//!   GET /status  200 RenderedDto (the JSON of `lanectl status` and its exit code)
 //!                500 ErrorDto    { "kind": "store", "error": [..] }        a failure of the store
 //!   GET /schema  200 SchemaDto   { "endpoints": [{ "method", "path", "request"?, "response", "stream", "error"? }] }
 //!
@@ -49,7 +49,6 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::dto::StatusDto;
 use super::wire;
 
 /// One endpoint of the daemon's server.
@@ -197,7 +196,7 @@ impl Endpoint {
     fn described(self) -> EndpointDto {
         let error = Some(schemars::schema_for!(ErrorDto).to_value());
         let (request, response, error) = match self {
-            Self::Status => (None, schemars::schema_for!(StatusDto).to_value(), error),
+            Self::Status => (None, rendered(), error),
             Self::Schema => (None, schemars::schema_for!(SchemaDto).to_value(), None),
             Self::Line => (
                 Some(schemars::schema_for!(wire::LineRequest).to_value()),
