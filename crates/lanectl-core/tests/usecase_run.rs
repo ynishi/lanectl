@@ -292,13 +292,11 @@ async fn a_failed_write_that_adds_the_child_stops_the_child() {
 }
 
 #[tokio::test]
-async fn a_heartbeat_that_cannot_be_written_does_not_stop_the_child() {
+async fn a_running_command_writes_nothing_until_it_ends() {
     let h = Harness::new();
     h.processes.set_present(CHILD, EARLIER);
     h.runner
         .script_child(ChildScript::exits(CHILD, secs(35), 0));
-    h.store.fail_write(3, Failure::Busy);
-    h.store.fail_write(4, Failure::Query);
 
     let report = h.app.run(run_request("make", &[])).await.unwrap();
 
@@ -306,10 +304,8 @@ async fn a_heartbeat_that_cannot_be_written_does_not_stop_the_child() {
         matches!(report, RunReport::Ran(ChildExit::Exited(0))),
         "{report:?}"
     );
-    assert!(
-        h.store.writes() > 5,
-        "heartbeats went on after the failures"
-    );
+    // Entering the line, adding the child, and the end: no heartbeat between.
+    assert_eq!(h.store.writes(), 3);
     assert_eq!(
         ended(&the_lease(&h.store, "agent")).end(),
         LeaseEnd::Finished
@@ -318,7 +314,7 @@ async fn a_heartbeat_that_cannot_be_written_does_not_stop_the_child() {
 }
 
 #[tokio::test]
-async fn a_lease_lost_while_running_stops_the_heartbeats_and_the_child_goes_on() {
+async fn a_lease_lost_while_running_does_not_stop_the_child() {
     let h = Harness::new();
     h.processes.set_present(CHILD, EARLIER);
     h.runner
@@ -334,9 +330,8 @@ async fn a_lease_lost_while_running_stops_the_heartbeats_and_the_child_goes_on()
         matches!(report, RunReport::Ran(ChildExit::Exited(0))),
         "{report:?}"
     );
-    // First write, adding the child, one heartbeat that found the lease ended,
-    // and the attempt to finish it.
-    assert_eq!(h.store.writes(), 4);
+    // Entering the line, adding the child, and the attempt to finish it.
+    assert_eq!(h.store.writes(), 3);
     assert!(matches!(
         the_job(&h.store, "agent").state(),
         JobState::Expired { .. }

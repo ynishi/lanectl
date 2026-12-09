@@ -103,7 +103,7 @@ impl World {
 }
 
 fn world() -> World {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
     let root = fs::canonicalize(sandbox.path()).unwrap().join("repos");
     fs::create_dir(&root).unwrap();
     let wrapper = root.join("git-wrapper");

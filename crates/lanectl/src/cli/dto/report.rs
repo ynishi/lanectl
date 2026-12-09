@@ -44,7 +44,7 @@ use lanectl::domain::inbox::PushRule;
 use lanectl::domain::job::{CommandLine, JobState, Work, WorkKind};
 use lanectl::domain::lane::{LaneKind, Slot};
 use lanectl::domain::lease::ActiveLease;
-use lanectl::domain::queue::Placement;
+use lanectl::domain::queue::{HoldLimit, Placement};
 use lanectl::domain::time::Span;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -116,6 +116,44 @@ pub(in crate::cli) struct LeaseDto {
     /// within it, so such a lease is written as it always was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(in crate::cli) slot: Option<SlotDto>,
+    /// How long a run may hold the slot, from its grant: the daemon writes it
+    /// for each run it keeps; left out for a manual lease, and when the store
+    /// was read without the daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::cli) max_hold: Option<MaxHoldDto>,
+}
+
+/// The limit of a run's hold: seconds, or none.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(in crate::cli) enum MaxHoldDto {
+    Within { secs: f64 },
+    Unlimited,
+}
+
+impl From<HoldLimit> for MaxHoldDto {
+    fn from(limit: HoldLimit) -> Self {
+        match limit {
+            HoldLimit::Within(span) => Self::Within {
+                secs: span.as_micros() as f64 / 1_000_000.0,
+            },
+            HoldLimit::Unlimited => Self::Unlimited,
+        }
+    }
+}
+
+impl StatusDto {
+    /// The status with the limit of each lease that `limit_of` knows.
+    pub(in crate::cli) fn with_limits(
+        mut self,
+        limit_of: impl Fn(&str) -> Option<HoldLimit>,
+    ) -> Self {
+        let Self::Status { lanes, .. } = &mut self;
+        for lease in lanes.iter_mut().flat_map(|lane| lane.leases.iter_mut()) {
+            lease.max_hold = limit_of(&lease.lease).map(MaxHoldDto::from);
+        }
+        self
+    }
 }
 
 impl LeaseDto {
@@ -132,6 +170,7 @@ impl LeaseDto {
                 Slot::Capacity => None,
                 Slot::Burst => Some(SlotDto::Burst),
             },
+            max_hold: None,
         }
     }
 }
@@ -636,6 +675,10 @@ impl From<&ConfigValue> for ValueDto {
             ConfigValue::Class(class) => Self::Text(class.to_string()),
             ConfigValue::Priority(priority) => Self::Integer(i64::from(priority.get())),
             ConfigValue::Span(span) => Self::Seconds(span.as_micros() as f64 / 1_000_000.0),
+            ConfigValue::HoldLimit(HoldLimit::Within(span)) => {
+                Self::Seconds(span.as_micros() as f64 / 1_000_000.0)
+            }
+            ConfigValue::HoldLimit(HoldLimit::Unlimited) => Self::Text("none".to_owned()),
             ConfigValue::Capacity(capacity) => Self::Integer(i64::from(capacity.get())),
             ConfigValue::Kind(kind) => Self::Text(lane_kind(*kind).to_owned()),
             ConfigValue::Patterns(patterns) => Self::List(patterns.clone()),

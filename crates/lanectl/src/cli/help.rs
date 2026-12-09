@@ -20,7 +20,7 @@ use lanectl::infra::config_toml::environment_settings;
 
 use super::exit::{
     EXIT_BUSY, EXIT_LANECTL, EXIT_NOT_EXECUTABLE, EXIT_NOT_FOUND, EXIT_NOTHING_TO_WATCH, EXIT_OK,
-    EXIT_REFUSED, EXIT_SIGNAL_BASE, EXIT_UNSERVABLE, EXIT_WAIT_TIMEOUT,
+    EXIT_OVER_LIMIT, EXIT_REFUSED, EXIT_SIGNAL_BASE, EXIT_UNSERVABLE, EXIT_WAIT_TIMEOUT,
 };
 
 /// The units a length is told in, the largest first, with the number of
@@ -139,7 +139,10 @@ For a coding agent:
   directory do not undo each other: name yourself with `--owner NAME` on both
   commands (the default owner is `user`).
 
-  The daemon is not started by the commands above. A person runs it once to
+  The commands above that take, hold, give back or follow a slot (`run`,
+  `acquire`, `release`, `heartbeat`, `wait`, `clean`, `worktrees`) ask the
+  daemon, which keeps the line; with no daemon running they exit {lanectl} and
+  say so. The daemon is not started by them. A person runs it once to
   keep it running: `lanectl service install` registers it with launchd or
   systemd as a service of the user (no root), `lanectl service status` shows
   whether it runs and whether the registration is out of date after an
@@ -208,6 +211,9 @@ The settings file:
       probe_timeout = 10                  # seconds the daemon waits for one read of disk, memory or swap
       wait_notice_every = 60              # seconds between \"still waiting\" lines of a wait that has nothing new to say
       burst_settle = 60                   # seconds after a slot above the capacity before the next one
+
+      [max_hold]                          # seconds a run may hold its slot, by class; \"none\" for no limit
+      rust = 1800                         # not written: 3600 for build and rust, none for server and others
 
       [recipes.cargo]                     # applies where Cargo.toml is found
       env = {{ CARGO_BUILD_JOBS = \"4\" }}    # added to the command `run` starts
@@ -477,12 +483,23 @@ Called from inside a command that `lanectl run` or `acquire --pid` \
 started, for a slot of the same class, it takes no slot of its own: the \
 command runs in the slot above it, and one line on stderr says so.
 
-Exit codes: the command's own; {timeout} the wait ran out; {unservable} no slot can come \
+A slot is held for at most `--max-hold` seconds (`max_hold.<class>` by \
+default: {max_hold} for `build` and `rust`, none for `server` and for a \
+class the settings do not name; `--max-hold none` for no limit). At the \
+limit the daemon says so: the command's process group is sent SIGTERM, \
+then SIGKILL after `timing.signal_grace` seconds, the slot is given back, \
+and one `lanectl:` line on stderr says the limit and how long it was held.
+
+Exit codes: the command's own; {timeout} the wait ran out; {over_limit} the command \
+was stopped at its `--max-hold` limit (a command of yours may also exit {over_limit}); \
+{unservable} no slot can come \
 by waiting, because no lane runs the class (the command did not run, and a \
 command of yours may also exit {unservable}); \
 {lanectl} lanectl itself failed or the place in the line was lost; {not_executable} and {not_found} \
 the command could not be started; {signal}+n ended by signal n.",
         notice_every = Timing::default().wait_notice_every().as_secs(),
+        max_hold = lanectl::app::settings::DEFAULT_MAX_HOLD.as_secs(),
+        over_limit = EXIT_OVER_LIMIT,
         timeout = EXIT_WAIT_TIMEOUT,
         unservable = EXIT_UNSERVABLE,
         lanectl = EXIT_LANECTL,
@@ -744,7 +761,7 @@ It is meant to be started by the service manager of the platform \
 runs per state directory: a second one prints that a daemon already runs \
 and exits {ok}, so a service manager that restarts on failure does not loop. \
 Once at start and then at every `timing.daemon_tick` it frees the slots \
-of holders that are gone, so they do not wait for the next command.
+of holders that are gone; no other command frees them.
 
 It reads its settings once, when it starts, and records in the store what \
 they were built from (the text of the settings file and the `LANECTL_*` \

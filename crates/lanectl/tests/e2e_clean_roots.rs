@@ -43,7 +43,7 @@ fn sandbox_with(more: &str) -> (Sandbox, PathBuf) {
         ),
     )
     .unwrap();
-    (sandbox, projects)
+    (sandbox.served(), projects)
 }
 
 /// A git work tree: a directory with a `.git` directory.
@@ -142,6 +142,7 @@ fn without_roots_a_work_tree_is_not_looked_for() {
         format!("{base}\n[cleanup]\nmode = \"on\"\nidle_after = 0\n"),
     )
     .unwrap();
+    let sandbox = sandbox.served();
     let repo = fs::canonicalize(sandbox.path())
         .unwrap()
         .join("projects/repo");
@@ -172,6 +173,7 @@ fn a_work_tree_nested_in_a_workspace_is_never_cleaned_as_part_of_it_when_no_root
         format!("{base}\n[cleanup]\nmode = \"on\"\nidle_after = 0\n"),
     )
     .unwrap();
+    let sandbox = sandbox.served();
     let outer = fs::canonicalize(sandbox.path()).unwrap().join("outer");
     work_tree(&outer);
     cargo_package(&outer);

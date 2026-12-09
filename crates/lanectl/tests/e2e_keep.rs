@@ -37,7 +37,7 @@ fn sandbox_with(lines: &str) -> Sandbox {
         format!("{base}\n[cleanup]\nmode = \"on\"\nidle_after = 0\n{lines}\n"),
     )
     .unwrap();
-    sandbox
+    sandbox.served()
 }
 
 /// A project in the sandbox: a `Cargo.toml` and a `target` directory with a
@@ -297,7 +297,7 @@ fn a_keep_inside_an_output_directory_leaves_that_output_alone() {
 
 #[test]
 fn a_keep_of_the_settings_keeps_the_workspace_and_is_marked_as_the_settings_in_status() {
-    let sandbox = sandbox_with("");
+    let mut sandbox = sandbox_with("");
     let project = project_with_a_job(&sandbox);
     let config = sandbox.path().join("config.toml");
     let base = fs::read_to_string(&config).unwrap();
@@ -309,6 +309,8 @@ fn a_keep_of_the_settings_keeps_the_workspace_and_is_marked_as_the_settings_in_s
         ),
     )
     .unwrap();
+    // `status` is the daemon's: one that reads the keep.
+    sandbox.restart_daemon();
 
     let cleaned = sandbox.lanectl(&["clean"]);
 

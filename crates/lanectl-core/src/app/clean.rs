@@ -942,38 +942,48 @@ where
 
     /// Step 4: holds the group. Mode On stores the hold; a dry run asks the
     /// same function of the same reaped queue and stores nothing. Also gives
-    /// what the same transaction reads again: the target's job time, and the
-    /// keeps that were declared, so a keep declared after the first plan is
-    /// seen by the second.
+    /// what is read again once the hold is taken: the target's job time, and
+    /// the keeps that were declared, so a keep declared after the first plan
+    /// is seen by the second. A hold that the read fails after is given back.
     async fn hold(
         &self,
         run: &Run,
         group: &WorkspaceGroup,
         process: ProcessIdentity,
-    ) -> Result<(HoldDecision, Fresh), StoreError> {
-        let (group, name) = (group.clone(), run.holder.clone());
+    ) -> Result<(HoldDecision, Fresh), CleanError> {
         let target = group.target().clone();
-        let (answer, _) = self
-            .take_hold(run.mode, move |tx, queue, taken, until| {
-                let decision = queue.hold_for_cleaning(group, name, process, taken, until);
+        let (decision, taken) = self
+            .hold_group(run.mode, group.clone(), run.holder.clone(), process)
+            .await?;
+        let read = self
+            .ports
+            .store
+            .read(move |tx| {
                 let job = tx
                     .workspace_uses()?
                     .into_iter()
                     .find(|use_| use_.workspace == target)
                     .map(|use_| use_.last_used);
-                let fresh = Fresh {
-                    job,
-                    declared: tx.keeps()?,
-                    taken,
-                };
-                let holds = match &decision {
-                    HoldDecision::Held(cleaning) => vec![cleaning.clone()],
-                    HoldDecision::InUse(_) => Vec::new(),
-                };
-                Ok(((decision, fresh), holds))
+                Ok((job, tx.keeps()?))
             })
-            .await?;
-        Ok(answer)
+            .await;
+        match read {
+            Ok((job, declared)) => Ok((
+                decision,
+                Fresh {
+                    job,
+                    declared,
+                    taken,
+                },
+            )),
+            Err(error) => {
+                if let HoldDecision::Held(cleaning) = decision {
+                    self.release_and_record(vec![cleaning], Vec::new(), group.target())
+                        .await;
+                }
+                Err(CleanError::Store(error))
+            }
+        }
     }
 
     /// What the second look at `workspace` found, for the second plan: the

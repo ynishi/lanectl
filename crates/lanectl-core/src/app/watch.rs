@@ -1,12 +1,12 @@
 //! `wait`: follow other jobs until they end.
 //!
-//! It takes no slot and writes nothing. It reads the jobs it follows as the
-//! next writing command would find them, once at the start and then at every
-//! poll, and ends when they have ended, the time is up, or a signal comes.
+//! It takes no slot and writes nothing. It reads the jobs it follows as they
+//! are recorded, once at the start and then at every poll, and ends when they
+//! have ended, the time is up, or a signal comes.
 //!
 //! ```text
 //!   wait ─ deadline = WaitLimit::deadline(now)        (the limit given, else `timing.wait_timeout`)
-//!        ─ first read ── reclaimed() ─> one read: preview ─ the jobs named ─ Reaped::settle
+//!        ─ first read ── one read: the jobs named
 //!              │ Watched::begin
 //!              │   Unknown ──────────────> WatchReport::Unknown
 //!              │   NothingLive(job) ─────> WatchReport::NothingLive
@@ -16,7 +16,7 @@
 //!              │   signal / time is up ──> WatchReport::Stopped { end, live }
 //!              │   poll interval passed
 //!              ▼
-//!             reclaimed() ─> one read: preview ─ each job of the set by id ─ Reaped::settle
+//!             one read: each job of the set by id
 //!              │ WatchSet::step
 //!              │   Live(n) ── Reminder::due ─> say StillWatching { live: n, waited }
 //!              │   Ended(jobs) ──────────────> WatchReport::Ended
@@ -24,15 +24,13 @@
 //!
 //! # Invariants
 //!
-//! - Nothing is written: not the jobs it follows, and not what the reaping it
-//!   previews would end. A job whose owner has died is shown as ended
-//!   ([`Reaped::settle`](crate::domain::queue::Reaped::settle)) before anything
-//!   has written that; the next writing command writes it.
-//! - Whether the jobs are alive is the reap's, previewed in the same read as
-//!   the jobs are read (`Reclaim::preview`), exactly as `status` previews it.
-//!   This module does not build a job's state by hand. The reading is the
-//!   shared one of `jobs_read`, which the removal of a work copy asks its
-//!   owner's jobs through as well.
+//! - Nothing is written, and nothing is reaped: a job whose owner has died is
+//!   seen as ended once the writer (the daemon) has reaped it and recorded
+//!   that, at the next poll after.
+//! - Whether the jobs are alive is the reap's, made where it is written. This
+//!   module does not build a job's state by hand. The reading is the shared
+//!   one of `jobs_read`, which the removal of a work copy asks its owner's
+//!   jobs through as well.
 //! - Whether there is anything to follow is [`Watched::begin`], and whether
 //!   what is followed has ended is [`WatchSet::step`]. The set is fixed at the
 //!   start: a job queued later under the same owner is not followed, and the
@@ -147,9 +145,30 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G: Signals, W, H, L, K, T>
         request: WatchRequest,
         notices: &dyn WaitNotices,
     ) -> Result<WatchReport, WatchError> {
+        self.wait_until(request, notices, &self.ports.signals).await
+    }
+}
+
+impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
+    App<S, C, I, P, R, G, W, H, L, K, T>
+{
+    /// [`wait`](Self::wait), stopped by the signals of `stop` instead of this
+    /// process's own: the daemon follows the jobs for a command that asks it,
+    /// and the command's signal stops the wait.
+    ///
+    /// # Errors
+    ///
+    /// As [`wait`](Self::wait).
+    pub async fn wait_until(
+        &self,
+        request: WatchRequest,
+        notices: &dyn WaitNotices,
+        stop: &impl Signals,
+    ) -> Result<WatchReport, WatchError> {
         let timing = *self.settings.timing();
+        // On the steady clock, as `pause` reads it.
         let deadline = wait_limit(request.wait_timeout, timing.wait_timeout())
-            .deadline(self.ports.clock.now());
+            .deadline(self.ports.clock.steady_now());
         let found = loop {
             match self.find_watched(&request.watched).await {
                 Err(WatchError::Store(StoreError::Busy(source))) => {
@@ -157,7 +176,7 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G: Signals, W, H, L, K, T>
                     // Nothing is known of the jobs, so a wait that is over
                     // before they are read has no count to stop with: it is
                     // the store's failure.
-                    if let Pause::Over(_) = self.pause(deadline).await {
+                    if let Pause::Over(_) = self.pause(deadline, stop).await {
                         return Err(WatchError::Store(StoreError::Busy(source)));
                     }
                 }
@@ -176,21 +195,22 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G: Signals, W, H, L, K, T>
         };
         notices.say(&WaitNote::Watching { live: set.len() });
         let reminder = Reminder::new(timing.wait_notice_every(), found.now);
-        self.follow(&set, deadline, reminder, notices).await
+        self.follow(&set, deadline, reminder, notices, stop).await
     }
 
-    /// Polls the jobs of `set` until they have ended, the time is up or a
-    /// signal comes.
+    /// Polls the jobs of `set` until they have ended, the time is up or
+    /// `stop` gives a signal.
     async fn follow(
         &self,
         set: &WatchSet,
         deadline: Deadline,
         mut reminder: Reminder,
         notices: &dyn WaitNotices,
+        stop: &impl Signals,
     ) -> Result<WatchReport, WatchError> {
         let mut live = set.len();
         loop {
-            if let Pause::Over(end) = self.pause(deadline).await {
+            if let Pause::Over(end) = self.pause(deadline, stop).await {
                 return Ok(WatchReport::Stopped { end, live });
             }
             let found = match self.find_set(set).await {

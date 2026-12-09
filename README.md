@@ -4,11 +4,17 @@ Build/Test lane manager for local coding agents
 
 ## Use
 
-Install the command from a checkout:
+Install the command from a checkout, and start the daemon, which keeps the
+slots, as a service of your user (see [Run it always](#run-it-always)):
 
 ```sh
 cargo install --path crates/lanectl --locked
+lanectl service install
 ```
+
+`run`, `acquire`, `release`, `heartbeat`, `wait`, `clean` and `worktrees` ask
+the daemon; with no daemon running they stop with exit 125 and say how to
+start one.
 
 Put `lanectl run --` in front of a heavy build or test command. It waits for a
 slot, runs the command and gives the slot back; the output and the exit code
@@ -29,6 +35,21 @@ slot, and learn its end from the shell, which has its exit code:
 ```sh
 lanectl run --wait-timeout none -- cargo test --workspace &
 wait $!
+```
+
+A command that hangs does not keep its slot for ever. A run holds its slot for
+at most an hour in the classes `build` and `rust` (no limit for `server` and
+for classes the settings do not name); at the limit the command is sent
+SIGTERM, then SIGKILL, the slot is given back and `run` exits with 123. Set the
+limit per class, or per run:
+
+```toml
+[max_hold]
+rust = 1800          # seconds; "none" for no limit
+```
+
+```sh
+lanectl run --max-hold none -- ./serve-docs
 ```
 
 A lane counts its slots per class, so kinds of work can have limits of their
@@ -359,10 +380,12 @@ push_failed`) and not run again for that event.
 
 ### Run it always
 
-`lanectl daemon` frees the slots of holders that died, records builds that run
-outside a lease and watches the disk, memory and swap, but only while it runs.
-To have it run whenever you are logged in, register it once as a service of
-your own user (launchd on macOS, `systemd --user` on Linux; no root):
+`lanectl daemon` keeps the line for the slots: `run`, `acquire`, `release`,
+`heartbeat` and `wait` ask it, and `clean` and `worktrees` take their holds
+from it. It also frees the slots of holders that died, records builds that run
+outside a lease and watches the disk, memory and swap. To have it run whenever
+you are logged in, register it once as a service of your own user (launchd on
+macOS, `systemd --user` on Linux; no root):
 
 ```sh
 lanectl service install --print   # shows what would be written and run; does neither
@@ -375,6 +398,11 @@ differs, and how: run `lanectl service install` again. The `PATH` of the shell
 that asks is not compared with the one the service was installed with.
 `lanectl service uninstall` removes it. The crate documentation says what the
 service is given and when it is started again.
+
+A `run` holds its slot through its connection to the daemon: when the `run`
+is gone, the daemon frees the slot. When the daemon restarts, a `run` keeps
+its command running and offers its slot again every second; the new daemon
+grants nothing new for up to 10 seconds, so that the runs come back first.
 
 A daemon reads its settings once, when it starts. While it runs, `lanectl
 status` asks it and shows its answer: which program it runs and whether that
@@ -478,7 +506,8 @@ Add this to the instructions the agent reads (`AGENTS.md`, `CLAUDE.md`):
 Run every build and test command through lanectl, so that agents on this
 machine take turns: `lanectl run -- <command>`. Never start a build or a test
 run without it. The exit code is the command's own; 124 means no slot came free
-in time and the command did not run (see `lanectl status`, try again later).
+in time and the command did not run (see `lanectl status`, try again later);
+123 means the command held its slot past its limit and was stopped.
 Read `lanectl --help` once before the first use.
 ```
 

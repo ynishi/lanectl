@@ -15,8 +15,11 @@
 //!   commands settings layers, `assemble`, one use case, shutdown (`daemon` also takes the instance lock
 //!            and runs the server; `status` asks the daemon first)
 //!   api      the endpoints of the daemon's server and the types of their answers
-//!   server   the daemon's HTTP server (axum, on a loopback address)
-//!   client   a command asking that server (reqwest)
+//!   wire     the requests and answers of the clients' endpoints, and their conversions to the domain
+//!   server   the daemon's HTTP server (axum, on a loopback address; streams as server-sent events)
+//!   desk     what the server asks the daemon's App, as a trait object
+//!   client   a command asking that server (reqwest); the daemon as the `Lanes` port of `run`,
+//!            `acquire`, `clean` and `worktrees`
 //!   exit     CliOutcome and `exit_code`
 //!   dto      the shape of `--json`
 //!   text     the text of stdout
@@ -56,6 +59,7 @@ mod api;
 mod args;
 mod client;
 mod commands;
+mod desk;
 mod dto;
 mod error;
 mod exit;
@@ -67,6 +71,7 @@ mod server;
 mod text;
 mod trailer;
 mod until;
+mod wire;
 
 #[cfg(test)]
 mod daemon_tests;
@@ -85,7 +90,11 @@ mod health_terms_tests;
 #[cfg(test)]
 mod health_tests;
 #[cfg(test)]
+mod hold_lost_tests;
+#[cfg(test)]
 mod notify_tests;
+#[cfg(test)]
+mod server_tests;
 #[cfg(test)]
 mod service_tests;
 #[cfg(test)]

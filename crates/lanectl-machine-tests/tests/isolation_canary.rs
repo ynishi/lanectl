@@ -99,7 +99,9 @@ fn the_process_of_another_user_is_seen_or_not_as_the_run_expects() {
             marker: &marker,
             table: &OWN_TABLE.replace("@MARKER@", &marker),
         },
-    );
+    )
+    // `run` and `clean` ask the daemon.
+    .served();
     project_with_a_job(&sandbox);
 
     let json = dry_run(&sandbox);

@@ -53,20 +53,19 @@ impl Grace {
         }
     }
 
-    /// Whether the grace period is over at `now`.
-    pub(super) fn kill_due(self, now: Timestamp) -> bool {
-        matches!(self, Self::Forwarded { kill_at } if now >= kill_at)
-    }
-
     /// The first moment something is due: when the child is killed, while the
-    /// grace period runs, and `also`, a moment of the caller's own (the next
-    /// heartbeat of `run`). `None` when neither is. This is the one place the
-    /// moment of the kill is turned into the moment to wake up at.
+    /// grace period runs, and `also`, a moment of the caller's own (the time
+    /// limit of a reaction). `None` when neither is.
     pub(super) fn due(self, also: Option<Timestamp>) -> Option<Timestamp> {
         match (self.kill_at(), also) {
             (Some(kill_at), Some(also)) => Some(kill_at.min(also)),
             (kill_at, also) => kill_at.or(also),
         }
+    }
+
+    /// Whether the grace period is over at `now`.
+    pub(super) fn kill_due(self, now: Timestamp) -> bool {
+        matches!(self, Self::Forwarded { kill_at } if now >= kill_at)
     }
 }
 

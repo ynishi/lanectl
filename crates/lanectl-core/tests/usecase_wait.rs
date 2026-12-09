@@ -89,6 +89,43 @@ async fn the_wait_ends_at_its_deadline() {
 }
 
 #[tokio::test]
+async fn a_step_of_the_wall_clock_does_not_end_the_wait_before_its_limit() {
+    let h = Harness::new();
+    h.occupy("holder", 3600).await;
+    // While the wait sleeps for the first time, the time of the machine is set
+    // three seconds ahead: a deadline on the wall clock would end the wait of
+    // five seconds after two (short of the time a waiter or a holder is stale).
+    let clock = h.clock.clone();
+    h.clock
+        .after_sleep_asked(1, move || clock.step_wall(secs(3)));
+    let request = lanectl_core::app::RunRequest {
+        wait_timeout: Some(WaitLimit::Within(secs(5))),
+        ..run_request("cargo", &["build"])
+    };
+
+    let report = h.app.run(request).await.unwrap();
+
+    assert!(
+        matches!(
+            report,
+            RunReport::Cancelled {
+                end: WaitEnd::Timeout,
+                ..
+            }
+        ),
+        "{report:?}"
+    );
+    // The whole limit was waited, on the clock that does not step.
+    assert_eq!(h.clock.steady_now(), START.saturating_add(secs(5)));
+    let slept = h
+        .clock
+        .sleeps()
+        .iter()
+        .fold(0, |total, span| total + span.as_micros());
+    assert_eq!(slept, secs(5).as_micros());
+}
+
+#[tokio::test]
 async fn a_busy_store_at_a_poll_does_not_end_the_wait() {
     let h = Harness::new();
     h.occupy("holder", 5).await;

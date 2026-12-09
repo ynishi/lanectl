@@ -79,6 +79,19 @@ named! {
     }
 }
 
+impl WorkKind {
+    /// Whether a job of this kind keeps its slot through the connection of
+    /// the call that asked for it: a run does (lanectl runs the command, and
+    /// the call stays open while it does, so the lease lives as long as the
+    /// connection). Manual work keeps its slot by its lease and heartbeats.
+    pub fn keeps_a_connection(self) -> bool {
+        match self {
+            Self::Command => true,
+            Self::Manual => false,
+        }
+    }
+}
+
 /// The work a job stands for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Work {
@@ -166,6 +179,12 @@ mod tests {
         assert!(Priority::new(5) > Priority::new(0));
         assert!(Priority::new(-1) < Priority::default());
         assert_eq!(Priority::new(i8::MIN).get(), i8::MIN);
+    }
+
+    #[test]
+    fn only_a_run_keeps_its_slot_through_its_connection() {
+        assert!(command_work().kind().keeps_a_connection());
+        assert!(!manual_work().kind().keeps_a_connection());
     }
 
     #[test]

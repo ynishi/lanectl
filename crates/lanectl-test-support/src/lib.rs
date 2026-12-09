@@ -105,6 +105,9 @@ impl Drop for Guard {
 
 /// A temporary home, settings file and state directory for lanectl.
 pub struct Sandbox {
+    /// The daemon of [`Self::served`]; declared first, so it is killed before
+    /// the directory it uses is removed.
+    daemon: Option<Guard>,
     dir: TempDir,
     program: PathBuf,
 }
@@ -117,9 +120,58 @@ impl Sandbox {
         fs::write(dir.path().join("config.toml"), CONFIG).unwrap();
         fs::create_dir(dir.path().join("work")).unwrap();
         Self {
+            daemon: None,
             dir,
             program: program.as_ref().to_path_buf(),
         }
+    }
+
+    /// This sandbox with a daemon running in it, for the commands that ask the
+    /// daemon (`run`, `acquire`, `release`, `heartbeat`, `wait`, `clean`,
+    /// `worktrees`). The daemon is killed when the sandbox is dropped.
+    pub fn served(mut self) -> Self {
+        self.daemon = Some(self.start_daemon());
+        self
+    }
+
+    /// Starts a daemon in this sandbox and returns once it takes connections:
+    /// it binds its address before it writes the file that names it.
+    pub fn start_daemon(&self) -> Guard {
+        let daemon = self.start(&["daemon"]);
+        let file = self.path().join("state").join("daemon.addr");
+        wait_until("the daemon's address file", || {
+            // arch-lint: allow(no-sync-io) reason="a test looks for a file a child process makes; no runtime is involved"
+            fs::read_to_string(&file).is_ok_and(|text| text.ends_with('\n'))
+        });
+        daemon
+    }
+
+    /// Ends the daemon of [`Self::served`], with SIGTERM, and returns what it
+    /// printed and returned.
+    pub fn stop_daemon(&mut self) -> Ran {
+        let daemon = self.daemon.take().expect("the sandbox has no daemon");
+        let sent = Command::new("kill")
+            .args(["-TERM", &daemon.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(sent.success());
+        daemon.finish()
+    }
+
+    /// Stops the daemon of [`Self::served`] and starts another, which reads
+    /// the settings as they are now.
+    pub fn restart_daemon(&mut self) {
+        let stopped = self.stop_daemon();
+        assert_eq!(stopped.code, 0, "{stopped:?}");
+        self.daemon = Some(self.start_daemon());
+    }
+
+    /// Rewrites the sandbox's settings file with `edit`. A daemon that is
+    /// already running reads the change only when it is restarted.
+    pub fn edit_config(&self, edit: impl FnOnce(String) -> String) {
+        let config = self.path().join("config.toml");
+        let text = fs::read_to_string(&config).unwrap();
+        fs::write(&config, edit(text)).unwrap();
     }
 
     /// The lanectl program this sandbox runs.

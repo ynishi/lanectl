@@ -19,7 +19,7 @@
 //!
 //!   with_burst(BurstGate)  what the machine has room for, read in the same transaction
 //!   reap(observations) ──> expires leases, drops waiters, ends holds ──> Reaped
-//!   heartbeat / attach_child / finish_run / release  (by lease id)
+//!   heartbeat / attach_child / finish_run / release / lose_run  (by lease id)
 //!   keep_waiting(job id) ──> Waiter | Dropped | NotFound
 //!   hold_for_cleaning / release_cleaning  (a workspace held for a cleaning)
 //!   hold_all  (every known workspace held at once, for a sweep)
@@ -90,9 +90,9 @@ pub use cleaning::{
     AllHold, AllHoldReceipt, Cleaning, CleaningExpiry, CleaningLiveness, HoldDecision, HoldReceipt,
     InUse,
 };
-pub use ending::{FinishDecision, ReleaseDecision};
+pub use ending::{FinishDecision, LoseDecision, ReleaseDecision};
 pub use lease_ops::{AttachDecision, HeartbeatDecision, LeaseLookup};
-pub use limit::{Deadline, WaitLimit};
+pub use limit::{Deadline, HoldLimit, Overrun, WaitLimit};
 pub use narration::{Narration, Voice};
 pub use outlook::{LinePosition, WaitKind, WaitOutlook};
 pub use place::{Placement, WaitReason};

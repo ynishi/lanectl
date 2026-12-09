@@ -252,6 +252,18 @@ impl OwnerName {
         Self(format!("{UNNAMED_RUN_PREFIX}{pid}"))
     }
 
+    /// The process id of a name [`Self::unnamed_run`] gave; `None` for a name
+    /// somebody chose (and for one of that form whose number is not a process
+    /// id).
+    pub fn unnamed_run_pid(&self) -> Option<u32> {
+        if !is_unnamed_run_form(&self.0) {
+            return None;
+        }
+        self.0
+            .strip_prefix(UNNAMED_RUN_PREFIX)
+            .and_then(|digits| digits.parse().ok())
+    }
+
     /// Reads a stored name back. It accepts both the claimed names and the
     /// `run-<digits>` form, because a row may hold either. Only the store's
     /// row readers call it.
@@ -388,6 +400,40 @@ impl ResourceClass {
     }
 }
 
+/// A class the code itself names: the built-in one, and those the settings
+/// give a default to. Each name keeps the name rules (a test checks every
+/// one), so the [`ResourceClass`] made from it cannot be invalid and needs no
+/// check when it is made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KnownClass {
+    /// `build`, the built-in class ([`ResourceClass::BUILTIN`]).
+    Build,
+    /// `rust`.
+    Rust,
+    /// `server`.
+    Server,
+}
+
+impl KnownClass {
+    /// Every class the code names.
+    pub const ALL: [Self; 3] = [Self::Build, Self::Rust, Self::Server];
+
+    /// Its name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Build => ResourceClass::BUILTIN,
+            Self::Rust => "rust",
+            Self::Server => "server",
+        }
+    }
+}
+
+impl From<KnownClass> for ResourceClass {
+    fn from(known: KnownClass) -> Self {
+        Self(known.name().to_owned())
+    }
+}
+
 name_type! {
     /// The name of a lane, unique among the lanes of one queue.
     LaneName, "lane name"
@@ -466,6 +512,15 @@ mod tests {
         let name = OwnerName::new("run-4242_a.b").unwrap();
         assert_eq!(name.as_str(), "run-4242_a.b");
         assert_eq!(name.to_string(), "run-4242_a.b");
+    }
+
+    #[test]
+    fn every_class_the_code_names_keeps_the_name_rules() {
+        for known in KnownClass::ALL {
+            let checked = ResourceClass::new(known.name()).unwrap();
+            assert_eq!(ResourceClass::from(known), checked);
+        }
+        assert_eq!(KnownClass::Build.name(), ResourceClass::BUILTIN);
     }
 
     #[test]

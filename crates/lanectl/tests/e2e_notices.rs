@@ -164,6 +164,7 @@ fn an_owner_that_worked_in_a_removed_worktree_reads_a_note_once_and_is_told_at_t
     let w = world();
     let tree = w.add("a");
     w.write_settings("");
+    let _daemon = w.sandbox.start_daemon();
     w.run_in("agent-a", &tree);
     w.remove_unused();
 
@@ -237,7 +238,6 @@ fn the_command_of_a_push_rule_is_run_for_the_event_with_no_lanectl_on_its_path()
         "[notify]\nevery = 0.2\n[[notify.push]]\nname = \"tell\"\nkinds = [\"worktree_removed\"]\n\
          argv = [{script:?}]\ntimeout = 10\n"
     ));
-    w.run_in("agent-a", &tree);
 
     // A path with no lanectl on it: the command finds the program only through
     // `LANECTL_PUSH_EXE`.
@@ -250,6 +250,7 @@ fn the_command_of_a_push_rule_is_run_for_the_event_with_no_lanectl_on_its_path()
             .stdout
             .contains("daemon: running")
     });
+    w.run_in("agent-a", &tree);
     w.remove_unused();
     wait_until("the event to be pushed", || {
         fs::read_to_string(&pushed).is_ok_and(|text| text.contains("worktree_removed"))
@@ -289,7 +290,6 @@ fn a_push_that_a_stop_cut_short_is_not_a_failure_and_the_next_daemon_delivers_it
         "[notify]\nevery = 0.2\n[[notify.push]]\nname = \"tell\"\nkinds = [\"worktree_removed\"]\n\
          argv = [{script:?}]\ntimeout = 20\n"
     ));
-    w.run_in("agent-a", &tree);
     fs::write(&block, "").unwrap();
 
     let first = w.sandbox.start(&["daemon"]);
@@ -299,6 +299,7 @@ fn a_push_that_a_stop_cut_short_is_not_a_failure_and_the_next_daemon_delivers_it
             .stdout
             .contains("daemon: running")
     });
+    w.run_in("agent-a", &tree);
     w.remove_unused();
     wait_until("the command to start", || fs::metadata(&started).is_ok());
     send_term(first.id());
@@ -334,6 +335,7 @@ fn log_watch_seq_names_one_event_and_a_place_with_no_event_is_a_refusal() {
     let w = world();
     let tree = w.add("a");
     w.write_settings("");
+    let _daemon = w.sandbox.start_daemon();
     w.run_in("agent-a", &tree);
     w.remove_unused();
     let log = w

@@ -5,18 +5,23 @@
 //! ```text
 //!   take_hold(mode, ask)       reclaim ─ mode removes ─> write transaction: reaped queue ─ ask ─ put_cleaning
 //!                                       └ else ────────> read transaction:  reaped queue ─ ask   (stores nothing: a preview)
+//!   hold_asked(request)        a client of the daemon: Lanes::hold (the daemon runs hold_for)
+//!                              else: hold_for ─> take_hold with the question the request names
+//!   hold_group(mode, group, name, process)
+//!                              hold_asked with Queue::hold_for_cleaning as its question
 //!   take_hold_for_removal(mode, group, name, process)
-//!                              take_hold with Queue::hold_for_cleaning as its question, and what the hold is:
+//!                              hold_group, and what the hold is:
 //!                              mode removes, the write has returned Ok ─> Taken::Stored(HoldReceipt)  (the one place a receipt is made)
 //!                              a dry run, the preview ───────────────────> Taken::Preview(Cleaning)
 //!                              the queue says it is in use ──────────────> Taken::Refused(InUse)
 //!   take_all_hold(mode, name, process, discovery, scope)
-//!                              take_hold with Queue::hold_all (every known workspace; HoldScope::All) or
+//!                              hold_asked with Queue::hold_all (every known workspace; HoldScope::All) or
 //!                              Queue::hold_idle (those nothing uses; HoldScope::Idle) as its question:
 //!                              mode removes, the write has returned Ok ─> AllTaken::Stored(AllHoldReceipt)  (the one place it is made)
 //!                              a dry run, the preview ───────────────────> AllTaken::Preview(holds)
 //!                              the queue says it is in use ──────────────> AllTaken::Refused(InUse)
 //!   release_and_record(held, events, what)
+//!                              a client of the daemon: Lanes::let_go(held), then the events alone in the write below
 //!                              one write transaction: Queue::release_held for each, delete_cleaning, append each
 //!                              Recorded event; for one About::Group, the owners who used the group
 //!                              (owners_who_used) ─ Addressees::of ─> put_letters, in the same transaction
@@ -28,6 +33,10 @@
 //!
 //! # Invariants
 //!
+//! - The holds live where the queue lives: in the daemon. A client of the
+//!   daemon asks it for a hold and gives it back through
+//!   [`Lanes`](super::ports::Lanes), and keeps it by staying connected; the
+//!   decision is the same function of the same reaped queue, made there.
 //! - There is one way a hold is taken and one way it ends, whatever holds:
 //!   a cleaning, a sweep, or a removal of a worktree. A dry run asks the same
 //!   question of the same reaped queue and stores nothing, so every reason it
@@ -72,7 +81,11 @@
 use std::future::Future;
 
 use super::context::App;
-use super::ports::{Clock, ProcessTable, Store, StoreError, StoreTx};
+use super::error::CleanError;
+use super::ports::{
+    Clock, Held, HoldAsk, HoldRequest, HoldTaken, LanesError, ProcessTable, Store, StoreError,
+    StoreTx,
+};
 use super::reclaim::{Scope, load_queue};
 use crate::domain::cleanup::{CleanMode, Discovery, HoldScope, KnownSet, WorkspaceGroup};
 use crate::domain::ids::OwnerName;
@@ -122,6 +135,32 @@ pub(super) enum AllTaken {
     Preview(Vec<Cleaning>),
     /// The queue does not: something uses a workspace.
     Refused(InUse),
+}
+
+/// Why a hold could not be taken: the store of this process, or the daemon it
+/// asked. Nothing is held then.
+#[derive(Debug)]
+pub(super) enum HoldFailure {
+    Store(StoreError),
+    Daemon(LanesError),
+}
+
+impl From<HoldFailure> for CleanError {
+    fn from(failure: HoldFailure) -> Self {
+        match failure {
+            HoldFailure::Store(error) => Self::Store(error),
+            HoldFailure::Daemon(error) => Self::Daemon(error),
+        }
+    }
+}
+
+/// The daemon answered a hold of one kind with an answer of the other.
+#[derive(Debug, thiserror::Error)]
+#[error("the daemon answered a hold with an answer of another kind")]
+struct WrongAnswer;
+
+fn wrong_answer() -> HoldFailure {
+    HoldFailure::Daemon(LanesError(Box::new(WrongAnswer)))
 }
 
 impl AllTaken {
@@ -238,17 +277,8 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
         group: WorkspaceGroup,
         name: OwnerName,
         process: ProcessIdentity,
-    ) -> Result<Taken, StoreError> {
-        let (decision, _) = self
-            .take_hold(mode, move |_tx, queue, taken, until| {
-                let decision = queue.hold_for_cleaning(group, name, process, taken, until);
-                let holds = match &decision {
-                    HoldDecision::Held(cleaning) => vec![cleaning.clone()],
-                    HoldDecision::InUse(_) => Vec::new(),
-                };
-                Ok((decision, holds))
-            })
-            .await?;
+    ) -> Result<Taken, HoldFailure> {
+        let (decision, _) = self.hold_group(mode, group, name, process).await?;
         Ok(match decision {
             HoldDecision::InUse(why) => Taken::Refused(why),
             HoldDecision::Held(cleaning) if mode.removes() => {
@@ -281,18 +311,22 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
         process: ProcessIdentity,
         discovery: Discovery,
         scope: HoldScope,
-    ) -> Result<(AllTaken, Timestamp), StoreError> {
-        let ((hold, until), taken) = self
-            .take_hold(mode, move |tx, queue, taken, until| {
-                let known = KnownSet::of(&tx.workspace_uses()?, &discovery).keys();
-                let hold = match scope {
-                    HoldScope::All => queue.hold_all(&known, name, process, taken, until),
-                    HoldScope::Idle => queue.hold_idle(&known, name, process, taken, until),
-                };
-                let holds = hold.holds().to_vec();
-                Ok(((hold, until), holds))
-            })
-            .await?;
+    ) -> Result<(AllTaken, Timestamp), HoldFailure> {
+        let request = HoldRequest {
+            mode,
+            ask: HoldAsk::Known {
+                found: discovery.found,
+                scope,
+            },
+            name,
+            process,
+        };
+        let answer = self.hold_asked(request).await?;
+        let (taken, until) = (answer.taken, answer.until);
+        let hold = match answer.held {
+            Held::Known(hold) => hold,
+            Held::Group(_) => return Err(wrong_answer()),
+        };
         let all = match hold {
             AllHold::Refused(why) => AllTaken::Refused(why),
             AllHold::AllHeld(holds) if mode.removes() => {
@@ -301,6 +335,84 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
             AllHold::AllHeld(holds) => AllTaken::Preview(holds),
         };
         Ok((all, taken))
+    }
+
+    /// The hold of one group for a cleaning ([`Queue::hold_for_cleaning`]):
+    /// what the queue answered, and the moment it was taken. A cleaning of a
+    /// workspace, the removal of a work copy and of a worktree all hold a
+    /// group this way.
+    pub(super) async fn hold_group(
+        &self,
+        mode: CleanMode,
+        group: WorkspaceGroup,
+        name: OwnerName,
+        process: ProcessIdentity,
+    ) -> Result<(HoldDecision, Timestamp), HoldFailure> {
+        let request = HoldRequest {
+            mode,
+            ask: HoldAsk::Group(group),
+            name,
+            process,
+        };
+        let answer = self.hold_asked(request).await?;
+        match answer.held {
+            Held::Group(decision) => Ok((decision, answer.taken)),
+            Held::Known(_) => Err(wrong_answer()),
+        }
+    }
+
+    /// The one place that chooses where a hold is taken: from the daemon when
+    /// this `App` is its client, else on this store.
+    async fn hold_asked(&self, request: HoldRequest) -> Result<HoldTaken, HoldFailure> {
+        match &self.lanes {
+            Some(lanes) => lanes.hold(request).await.map_err(HoldFailure::Daemon),
+            None => self.hold_for(request).await.map_err(HoldFailure::Store),
+        }
+    }
+
+    /// Takes the hold `request` asks for on this store, as
+    /// `take_hold` takes it, or in a dry run asks whether it
+    /// would be taken. The daemon calls this for each command that asks it for
+    /// a hold.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`] when the store cannot be read or written; nothing is
+    /// held then.
+    pub async fn hold_for(&self, request: HoldRequest) -> Result<HoldTaken, StoreError> {
+        let HoldRequest {
+            mode,
+            ask,
+            name,
+            process,
+        } = request;
+        let ((held, until), taken) = self
+            .take_hold(mode, move |tx, queue, taken, until| {
+                let held = match ask {
+                    HoldAsk::Group(group) => {
+                        Held::Group(queue.hold_for_cleaning(group, name, process, taken, until))
+                    }
+                    HoldAsk::Known { found, scope } => {
+                        let discovery = Discovery {
+                            found,
+                            unreadable: Vec::new(),
+                        };
+                        let known = KnownSet::of(&tx.workspace_uses()?, &discovery).keys();
+                        Held::Known(match scope {
+                            HoldScope::All => queue.hold_all(&known, name, process, taken, until),
+                            HoldScope::Idle => queue.hold_idle(&known, name, process, taken, until),
+                        })
+                    }
+                };
+                let holds = match &held {
+                    Held::Group(HoldDecision::Held(cleaning)) => vec![cleaning.clone()],
+                    Held::Group(HoldDecision::InUse(_)) => Vec::new(),
+                    Held::Known(all) => all.holds().to_vec(),
+                };
+                Ok(((held, until), holds))
+            })
+            .await?;
+        Ok(HoldTaken { held, taken, until })
     }
 
     /// The one way a hold ends, for a workspace, for a sweep and for a
@@ -317,6 +429,20 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
         events: Vec<Recorded>,
         what: &(impl std::fmt::Display + Sync),
     ) {
+        if held.is_empty() && events.is_empty() {
+            return;
+        }
+        // A client of the daemon gives its holds back to the daemon, which
+        // holds them; what it records stays its own write.
+        let held = match &self.lanes {
+            Some(daemon) => {
+                if !held.is_empty() {
+                    daemon.let_go(held).await;
+                }
+                Vec::new()
+            }
+            None => held,
+        };
         if held.is_empty() && events.is_empty() {
             return;
         }

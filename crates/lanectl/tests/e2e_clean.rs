@@ -35,7 +35,7 @@ fn sandbox_with(lines: &str) -> Sandbox {
         format!("{base}\n[cleanup]\nidle_after = 0\n{lines}\n"),
     )
     .unwrap();
-    sandbox
+    sandbox.served()
 }
 
 /// A project in the sandbox: a `Cargo.toml` and a `target` directory that holds a valid
@@ -75,6 +75,7 @@ fn with_the_default_mode_clean_says_what_it_would_remove_and_removes_nothing() {
     let config = sandbox.path().join("config.toml");
     let base = fs::read_to_string(&config).unwrap();
     fs::write(config, format!("{base}\n[cleanup]\nidle_after = 0\n")).unwrap();
+    let sandbox = sandbox.served();
     let project = project_with_a_job(&sandbox);
 
     let ran = sandbox.lanectl(&["clean"]);

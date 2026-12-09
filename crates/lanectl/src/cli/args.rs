@@ -83,7 +83,7 @@ use lanectl::domain::ids::{
     InvalidName, JobId, LeaseId, OwnerName, OwnerQuery, RecipeName, ResourceClass,
 };
 use lanectl::domain::job::{CommandLine, Priority};
-use lanectl::domain::queue::WaitLimit;
+use lanectl::domain::queue::{HoldLimit, WaitLimit};
 use lanectl::domain::time::{Span, Timestamp};
 use lanectl::domain::watch::Seq;
 use lanectl::domain::watched::Watched;
@@ -288,6 +288,11 @@ pub struct RunArgs {
     /// `none`. The default comes from the settings.
     #[arg(long, value_name = "SECS|none", value_parser = wait_limit)]
     pub wait_timeout: Option<WaitLimit>,
+    /// Stop the command and give the slot back after it has held the slot
+    /// this many seconds, or never with `none`. The default is the setting
+    /// `max_hold.<class>`.
+    #[arg(long, value_name = "SECS|none", value_parser = hold_limit)]
+    pub max_hold: Option<HoldLimit>,
     /// The command and its arguments, after `--`.
     #[arg(last = true, required = true, value_name = "COMMAND")]
     pub command: Vec<String>,
@@ -549,6 +554,15 @@ fn wait_limit(raw: &str) -> Result<WaitLimit, String> {
     }
 }
 
+/// How long a run may hold its slot: whole seconds, or `none`, as a wait
+/// limit is written.
+fn hold_limit(raw: &str) -> Result<HoldLimit, String> {
+    Ok(match wait_limit(raw)? {
+        WaitLimit::Within(span) => HoldLimit::Within(span),
+        WaitLimit::Unlimited => HoldLimit::Unlimited,
+    })
+}
+
 /// A length to look back: a whole number and a unit, `s`, `m`, `h` or `d`.
 fn lookback(raw: &str) -> Result<Span, String> {
     let unit = raw.chars().last().and_then(|unit| match unit {
@@ -654,6 +668,7 @@ impl RunArgs {
             class: self.request.class,
             priority: self.request.priority,
             wait_timeout: self.wait_timeout,
+            max_hold: self.max_hold,
         })
     }
 }
@@ -1189,6 +1204,31 @@ mod tests {
         }
         let settings = long_help(&["config", "show"]);
         assert!(settings.contains("keep = ["), "{settings}");
+    }
+
+    #[test]
+    fn max_hold_is_the_runs_own_limit_in_seconds_or_none_and_the_setting_when_left_out() {
+        let request = |args: &[&str]| {
+            let Command::Run(run) = parse(args).unwrap().command else {
+                panic!("not run");
+            };
+            run.into_request(1).unwrap().max_hold
+        };
+        assert_eq!(
+            request(&["run", "--max-hold", "30", "--", "x"]),
+            Some(HoldLimit::Within(Span::from_secs(30)))
+        );
+        assert_eq!(
+            request(&["run", "--max-hold", "none", "--", "x"]),
+            Some(HoldLimit::Unlimited)
+        );
+        assert_eq!(request(&["run", "--", "x"]), None);
+        assert!(parse(&["run", "--max-hold", "0", "--", "x"]).is_err());
+        assert!(parse(&["run", "--max-hold", "soon", "--", "x"]).is_err());
+        let layer = parse(&["run", "--max-hold", "30", "--", "x"])
+            .unwrap()
+            .settings_layer();
+        assert_eq!(layer, PartialSettings::default(), "it is no setting");
     }
 
     #[test]

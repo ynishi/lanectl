@@ -1,8 +1,9 @@
 //! The clock port over the system's wall clock and tokio's timer.
 //!
 //! ```text
-//!   now()        SystemTime::now() ──since the Unix epoch──> Timestamp (µs)
-//!   sleep(span)  tokio::time::sleep(span)                     resolves later, cancel safe
+//!   now()         SystemTime::now() ──since the Unix epoch──> Timestamp (µs)
+//!   steady_now()  tokio::time::Instant ──since the first reading──> Timestamp (µs)
+//!   sleep(span)   tokio::time::sleep(span)                     resolves later, cancel safe
 //! ```
 //!
 //! # Invariants
@@ -11,11 +12,17 @@
 //!   store; it can step, which the domain treats as no time having passed.
 //!   A time before 1970 is negative, and one past the range of a
 //!   [`Timestamp`] is clamped to its end instead of wrapping.
+//! - `steady_now` is tokio's monotonic clock, the one `sleep` is measured on,
+//!   counted from the first reading in the process: it never steps, and it
+//!   agrees with `sleep` (a paused tokio clock moves both).
 //! - `sleep` is tokio's timer: dropping it cancels the wait and blocks
 //!   nothing. It needs a tokio runtime with the timer enabled.
 
 use std::future::Future;
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use tokio::time::Instant;
 
 use crate::app::ports::Clock;
 use crate::domain::time::{Span, Timestamp};
@@ -23,6 +30,9 @@ use crate::domain::time::{Span, Timestamp};
 /// The real clock.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TokioClock;
+
+/// The origin of [`TokioClock::steady_now`]: its first reading.
+static STEADY_ORIGIN: OnceLock<Instant> = OnceLock::new();
 
 /// Microseconds as an `i64`, clamped to its range.
 fn clamped_micros(duration: Duration) -> i64 {
@@ -36,6 +46,11 @@ impl Clock for TokioClock {
             Err(before) => clamped_micros(before.duration()).saturating_neg(),
         };
         Timestamp::from_micros(micros)
+    }
+
+    fn steady_now(&self) -> Timestamp {
+        let origin = *STEADY_ORIGIN.get_or_init(Instant::now);
+        Timestamp::from_micros(clamped_micros(Instant::now().duration_since(origin)))
     }
 
     fn sleep(&self, span: Span) -> impl Future<Output = ()> + Send {
@@ -66,6 +81,18 @@ mod tests {
     fn a_duration_past_the_range_is_clamped() {
         assert_eq!(clamped_micros(Duration::MAX), i64::MAX);
         assert_eq!(clamped_micros(Duration::from_micros(7)), 7);
+    }
+
+    #[tokio::test]
+    async fn steady_now_moves_by_at_least_what_is_slept_and_never_back() {
+        let before = TokioClock.steady_now();
+        TokioClock.sleep(Span::from_micros(20_000)).await;
+        let after = TokioClock.steady_now();
+        assert!(
+            after.since(before) >= Span::from_micros(20_000),
+            "{before:?} {after:?}"
+        );
+        assert!(TokioClock.steady_now() >= after);
     }
 
     #[tokio::test]

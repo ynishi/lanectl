@@ -27,7 +27,7 @@ fn json(ran: &Ran) -> Value {
 
 #[test]
 fn a_wait_ends_with_0_when_the_job_it_follows_is_given_back_and_prints_how_it_ended() {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
     let lease = sandbox.hold("alpha");
     let mut wait = Reading::start(
         &sandbox,
@@ -52,7 +52,7 @@ fn a_wait_ends_with_0_when_the_job_it_follows_is_given_back_and_prints_how_it_en
 
 #[test]
 fn a_wait_as_json_says_ended_with_each_job_followed() {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
     let lease = sandbox.hold("alpha");
     let mut wait = Reading::start(&sandbox, &["wait", "--lease", &lease, "--json"]);
     wait.until_it_says("waiting for 1 job to end");
@@ -69,7 +69,7 @@ fn a_wait_as_json_says_ended_with_each_job_followed() {
 
 #[test]
 fn a_wait_ends_with_0_also_when_the_job_it_followed_failed() {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
     let go = sandbox.path().join("go");
     // The loop gives up after a minute, so a test that fails before it writes
     // `go` leaves no shell behind once the killed `run` has orphaned it.
@@ -97,7 +97,7 @@ fn a_wait_ends_with_0_also_when_the_job_it_followed_failed() {
 
 #[test]
 fn a_wait_for_a_job_that_had_ended_already_says_so_prints_its_line_and_exits_2() {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
     let first = sandbox.lanectl(&["run", "--owner", "done", "--", "true"]);
     assert_eq!(first.code, 0, "{first:?}");
 
@@ -116,7 +116,7 @@ fn a_wait_for_a_job_that_had_ended_already_says_so_prints_its_line_and_exits_2()
 
 #[test]
 fn a_wait_finds_the_job_of_a_run_that_named_no_owner_by_its_default_name() {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
     let first = sandbox.lanectl(&["run", "--", "true"]);
     assert_eq!(first.code, 0, "{first:?}");
     let history = sandbox.lanectl(&["history", "--json"]);
@@ -135,7 +135,7 @@ fn a_wait_finds_the_job_of_a_run_that_named_no_owner_by_its_default_name() {
 
 #[test]
 fn a_wait_for_a_job_or_a_lease_that_had_ended_already_exits_2_with_the_line_of_the_job() {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
     let lease = sandbox.hold("alpha");
     let released = sandbox.lanectl(&["release", "--lease", &lease]);
     assert_eq!(released.code, 0, "{released:?}");
@@ -161,7 +161,7 @@ fn a_wait_for_a_job_or_a_lease_that_had_ended_already_exits_2_with_the_line_of_t
 
 #[test]
 fn a_wait_for_what_has_no_record_exits_1() {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
     sandbox.hold("alpha");
     let unknown_id = "00000000-0000-0000-0000-00000000dead";
 
@@ -185,7 +185,7 @@ fn a_wait_for_what_has_no_record_exits_1() {
 
 #[test]
 fn a_wait_whose_time_runs_out_exits_124_and_leaves_the_job_alone() {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
     let lease = sandbox.hold("alpha");
 
     let ran = sandbox.lanectl(&["wait", "--lease", &lease, "--wait-timeout", "1"]);
@@ -203,7 +203,7 @@ fn a_wait_whose_time_runs_out_exits_124_and_leaves_the_job_alone() {
 
 #[test]
 fn a_signal_stops_a_wait_with_128_plus_the_signal() {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
     sandbox.hold("alpha");
     let mut wait = Reading::start(
         &sandbox,
@@ -223,14 +223,21 @@ fn a_signal_stops_a_wait_with_128_plus_the_signal() {
 }
 
 #[test]
-fn a_job_whose_process_died_counts_as_ended_and_nothing_is_written() {
-    let sandbox = Sandbox::new(LANECTL);
+fn a_job_whose_process_died_is_ended_by_the_daemon_and_found_ended() {
+    let sandbox = Sandbox::new(LANECTL).served();
     let mut holder = Command::new("sleep").arg("30").spawn().unwrap();
     let pid = holder.id().to_string();
     let held = sandbox.lanectl(&["acquire", "--owner", "mortal", "--pid", &pid, "build"]);
     assert_eq!(held.code, 0, "{held:?}");
     holder.kill().unwrap();
     holder.wait().unwrap();
+    // The daemon frees the slots of holders that are gone, and records it.
+    wait_until("the daemon to expire the lease", || {
+        sandbox
+            .lanectl(&["log", "--kind", "lease_expired"])
+            .stdout
+            .contains("lease_expired")
+    });
 
     let ran = sandbox.lanectl(&["wait", "--owner", "mortal", "--json"]);
 
@@ -241,14 +248,14 @@ fn a_job_whose_process_died_counts_as_ended_and_nothing_is_written() {
         value["job"]["end"],
         serde_json::json!({"kind": "expired", "why": "owner_gone"})
     );
-    // `wait` reclaims nothing: the record has no event of the lease expiring.
+    // The one record of the expiry is the daemon's.
     let log = sandbox.lanectl(&["log", "--kind", "lease_expired"]);
-    assert_eq!(log.stdout, "", "{log:?}");
+    assert_eq!(log.stdout.lines().count(), 1, "{log:?}");
 }
 
 #[test]
 fn a_run_with_no_limit_on_its_wait_waits_for_the_slot_and_runs() {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
     let lease = sandbox.hold("alpha");
     let mut run = Reading::start(&sandbox, &["run", "--wait-timeout", "none", "--", "true"]);
     run.until_it_says("waiting for a slot");
@@ -272,7 +279,7 @@ fn a_run_with_no_limit_on_its_wait_waits_for_the_slot_and_runs() {
 /// not look at what the `run` said.
 #[test]
 fn a_run_that_waits_gets_the_slot_when_the_lease_ahead_of_it_runs_out() {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
     let held = sandbox.lanectl(&["acquire", "--owner", "alpha", "--ttl", "2", "short"]);
     assert_eq!(held.code, 0, "{held:?}");
 
@@ -283,7 +290,7 @@ fn a_run_that_waits_gets_the_slot_when_the_lease_ahead_of_it_runs_out() {
 
 #[test]
 fn a_run_with_no_limit_on_its_wait_ends_on_a_signal_with_128_plus_the_signal() {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
     sandbox.hold("alpha");
     let mut run = Reading::start(&sandbox, &["run", "--wait-timeout", "none", "--", "true"]);
     run.until_it_says("waiting for a slot");
@@ -297,7 +304,7 @@ fn a_run_with_no_limit_on_its_wait_ends_on_a_signal_with_128_plus_the_signal() {
 
 #[test]
 fn an_acquire_with_no_limit_on_its_wait_gets_the_slot_when_it_comes() {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
     let lease = sandbox.hold("alpha");
     let mut acquire = Reading::start(
         &sandbox,
@@ -325,7 +332,7 @@ fn an_acquire_with_no_limit_on_its_wait_gets_the_slot_when_it_comes() {
 
 #[test]
 fn a_wait_timeout_of_none_without_wait_is_a_usage_error_for_acquire() {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
 
     let ran = sandbox.lanectl(&[
         "acquire",
@@ -355,7 +362,7 @@ fn a_wait_timeout_of_none_without_wait_is_a_usage_error_for_acquire() {
 
 #[test]
 fn a_wait_names_exactly_one_thing_to_follow() {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
     let id = "00000000-0000-0000-0000-000000000001";
     for args in [
         &["wait"][..],

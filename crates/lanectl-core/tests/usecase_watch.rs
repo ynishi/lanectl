@@ -1,6 +1,6 @@
 //! `wait`: follow other jobs until they end. The jobs ended by the use cases
-//! that give a slot back, a job whose owner died (seen as the next writer
-//! would find it, and never written by `wait`), jobs that are not followed,
+//! that give a slot back, a job whose owner died (seen as ended once the
+//! writer has reaped it, and never written by `wait`), jobs that are not followed,
 //! the time that runs out, a signal, and what a store that fails does.
 
 #![allow(
@@ -183,17 +183,17 @@ async fn the_lease_of_a_job_is_followed_as_that_job_is() {
 }
 
 #[tokio::test]
-async fn a_job_whose_owner_died_is_seen_as_ended_as_the_next_writer_would_find_it_and_nothing_is_written()
- {
+async fn a_job_whose_owner_died_is_seen_as_ended_once_the_writer_that_reaps_has_recorded_it() {
     let h = Harness::new();
     hold_by_process(&h, "holder", 300).await;
     h.clock.set_auto(false);
     let notices = Recorder::default();
-    let writes = h.store.writes();
     let wait = h.app.wait(request(owned_by("holder")), &notices);
     let driver = async {
         until("the first note", || notices.notes().len() == 1).await;
         h.processes.set_absent(300);
+        // The writer (the daemon) reaps the dead owner as it writes.
+        hold(&h, "next").await;
         h.clock.advance(secs(2));
     };
 
@@ -205,22 +205,41 @@ async fn a_job_whose_owner_died_is_seen_as_ended_as_the_next_writer_would_find_i
         rows[0].course.outcome,
         JobOutcome::Expired(LeaseExpiry::OwnerGone)
     );
-    // The store still says the job runs: reaping it is for a writing command.
-    assert_eq!(h.store.writes(), writes);
-    assert!(matches!(
+    assert!(!matches!(
         the_job(&h.store, "holder").state(),
         JobState::Running { .. }
     ));
 }
 
 #[tokio::test]
-async fn a_job_whose_owner_had_died_before_the_wait_began_is_nothing_to_wait_for_and_nothing_is_written()
+async fn a_job_whose_owner_died_is_followed_as_recorded_until_a_writer_reaps_it_and_wait_writes_nothing()
  {
     let h = Harness::new();
     hold_by_process(&h, "holder", 300).await;
     h.processes.set_absent(300);
     let writes = h.store.writes();
 
+    // Not reaped yet: the record says it runs, and `wait` does not reap.
+    let report = h
+        .app
+        .wait(
+            limited(owned_by("holder"), WaitLimit::Within(secs(10))),
+            &Recorder::default(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        report,
+        WatchReport::Stopped {
+            end: WaitEnd::Timeout,
+            live: 1
+        }
+    );
+    assert_eq!(h.store.writes(), writes);
+
+    // Reaped by a writer: nothing is left to wait for.
+    hold(&h, "next").await;
     let report = h
         .app
         .wait(request(owned_by("holder")), &Recorder::default())
@@ -234,7 +253,6 @@ async fn a_job_whose_owner_had_died_before_the_wait_began_is_nothing_to_wait_for
         row.course.outcome,
         JobOutcome::Expired(LeaseExpiry::OwnerGone)
     );
-    assert_eq!(h.store.writes(), writes);
 }
 
 #[tokio::test]

@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "e4b634cf6686058635cb70f31463b48f9bb05e35",
+      "hash": "sha256:09b03e259aa45e1f31a0532647bd5cb82d7a44ad4643dd0c217d067ab5532c2c",
+      "link": "tests",
+      "name": "README.md",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "7c3d1b5a4ac00ddcf64e5b026badd90e549220dd",
+      "hash": "sha256:2e92b31940acc51363fdc62eacde4fccf8989d25c49148216db4adeaef790e8d",
+      "link": "tests",
+      "name": "crates/lanectl/src/cli/help.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796799977252,
+  "expires": null,
+  "frame": [
+    {
+      "address": "dc3d09296395b81fbe132e707bdb8207fe9328b1",
+      "hash": "sha256:6bb7b4e26b650340448c874e462883197f5971d770de432b9f390b5ada62e436",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "32"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a23a81-0640-7680-a4fb-94a82b266d32"
+    }
+  ],
+  "id": "01a2599f-d7f0-706f-9d6a-c082ba908923",
+  "kind": "decision",
+  "reason": "the tests it names still check the same claims after the daemon server change (stage 2)",
+  "revision": "cd29bfda67cfbe4f217157b713aae695251cf5a8",
+  "seen": "sha256:280526d08811ef6118de055b566b07e25064514742e0ca85061638f0f6a60951",
+  "seen_address": "167e9c1b2b9cbc27ff875e19d26723359b6fbee1",
+  "subject": "01a23a81-0714-7590-adbd-78f4acc76c9c",
+  "v": 1,
+  "verb": "approve"
+}

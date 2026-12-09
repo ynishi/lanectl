@@ -44,11 +44,20 @@
 //! - [`CliError::Client`]: a command asked the daemon, reached it, and got an
 //!   error or no answer; the command does not read the store in its place (see
 //!   the `client` module).
+//! - [`CliError::NoDaemon`]: `run`, `acquire`, `release`, `heartbeat`, `wait`,
+//!   `clean` and `worktrees` ask the daemon, and none answers for the state
+//!   directory (no address file, or nothing takes a connection at it). The
+//!   message says to start it with `lanectl service install`.
+//! - [`CliError::HoldLost`]: `clean` or `worktrees` held places through the
+//!   daemon, and the daemon stopped before the removal was done. The removal
+//!   stops (the directory being removed is finished) and the message lists the
+//!   places whose hold was lost.
 //! - [`CliError::Name`]: a name made by the command was refused by the domain.
 //! - [`CliError::Runtime`]: the async runtime could not be started.
 //! - [`CliError::Output`]: the result could not be written to stdout.
 
 use std::io;
+use std::path::PathBuf;
 
 use lanectl::app::ports::ServiceError;
 use lanectl::app::settings::SettingsError;
@@ -139,6 +148,29 @@ pub enum CliError {
     /// A daemon that was reached gave no answer.
     #[error(transparent)]
     Client(#[from] ClientError),
+    /// No daemon could be reached, and the command needs one.
+    #[error(
+        "no daemon answers for the state directory {}: this command asks the daemon, \
+         which keeps the lines, the leases and the holds; start it with \
+         `lanectl service install` (it registers the daemon as a service of the user), \
+         and see whether it runs with `lanectl service status`",
+        .state_dir.display()
+    )]
+    NoDaemon {
+        /// The state directory whose daemon was looked for.
+        state_dir: PathBuf,
+    },
+    /// The daemon's hold on places that `clean` or `worktrees` was removing
+    /// ended before the removal was done (the daemon stopped).
+    #[error(
+        "the daemon's hold was lost before the removal was done (the daemon stopped); \
+         the removal stopped, and these places were left: {}",
+        .left.join(", ")
+    )]
+    HoldLost {
+        /// The places whose hold was lost, as their keys.
+        left: Vec<String>,
+    },
     /// A name the command made was refused by the domain.
     #[error(transparent)]
     Name(#[from] InvalidName),

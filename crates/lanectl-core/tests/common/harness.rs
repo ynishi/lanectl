@@ -298,6 +298,7 @@ pub fn run_request(program: &str, args: &[&str]) -> RunRequest {
         class: None,
         priority: None,
         wait_timeout: None,
+        max_hold: None,
     }
 }
 

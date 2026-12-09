@@ -19,6 +19,10 @@
 //!       ──> Assembled { ports: LocalPorts, driver: StoreDriver, files: FsPrograms, placed: Placed }
 //!
 //!   the command:  App::new(assembled.ports, settings) ── use case ── assembled.driver.shutdown().await
+//!   the daemon:   into_daemon(assembled.ports) ──> DaemonPorts (the store wrapped in LiveStore, read once)
+//!
+//!   assemble_client(settings, locations)     run, acquire: the ports with NoStore; no state dir, no store
+//!       ──> ClientPorts ── App::new(..).through(the daemon)
 //!
 //!   local_service(env)    the service manager of the platform, on its own: it needs no store
 //!       macOS  LaunchdService  $HOME/Library/LaunchAgents, the user's id, ProcessCommands, TokioClock
@@ -89,6 +93,8 @@ use super::service_systemd::{self, SystemdService};
 use super::service_unsupported::UnsupportedService;
 use super::signals_tokio::{SignalsError, TokioSignals};
 use super::stopper_nix::NixStopper;
+use super::store_live::LiveStore;
+use super::store_none::NoStore;
 use super::store_sqlite::{self, StoreDriver, StoreHandle};
 use super::workspace_fs::FsWorkspaces;
 use super::worktrees_git::GitWorktrees;
@@ -546,6 +552,106 @@ pub async fn assemble(
             ),
         },
         driver,
+    })
+}
+
+/// The ports of a command that is a client of the daemon (`run`, `acquire`):
+/// no store, everything else as a local command has it.
+pub type ClientPorts = Ports<
+    NoStore,
+    TokioClock,
+    UuidIds,
+    SysinfoProcesses,
+    LocalRunner,
+    TokioSignals,
+    FsWorkspaces,
+    MachineProbe,
+    MachineCleaner,
+    NixStopper,
+    GitWorktrees,
+>;
+
+/// The ports of the daemon: the store with the line in its memory
+/// ([`LiveStore`]), everything else as a local command has it.
+pub type DaemonPorts = Ports<
+    LiveStore<StoreHandle>,
+    TokioClock,
+    UuidIds,
+    SysinfoProcesses,
+    LocalRunner,
+    TokioSignals,
+    FsWorkspaces,
+    MachineProbe,
+    MachineCleaner,
+    NixStopper,
+    GitWorktrees,
+>;
+
+/// Builds the ports of a command that is a client of the daemon: the signal
+/// handlers and the adapters that read this machine, and no store, so the
+/// state directory is neither created nor opened.
+///
+/// # Errors
+///
+/// [`AssembleError::Signals`] when the signal handlers cannot be registered.
+pub fn assemble_client(
+    settings: &Settings,
+    locations: &Locations,
+) -> Result<ClientPorts, AssembleError> {
+    let signals = TokioSignals::install().map_err(AssembleError::Signals)?;
+    Ok(Ports {
+        store: NoStore,
+        clock: TokioClock,
+        ids: UuidIds,
+        processes: SysinfoProcesses::new().with_zombie_limit(settings.timing().probe_timeout()),
+        runner: LocalRunner,
+        signals,
+        workspaces: FsWorkspaces,
+        probe: MachineProbe {
+            guarded: guarded_dirs(locations),
+            ..MachineProbe::default()
+        },
+        cleaner: MachineCleaner::default(),
+        stopper: NixStopper,
+        trees: GitWorktrees::new(
+            settings.trees().git().to_path_buf(),
+            settings.timing().probe_timeout(),
+        ),
+    })
+}
+
+/// The ports of the daemon, from the ports [`assemble`] made: the store is
+/// wrapped so that the line lives in memory, read from the store once, here.
+///
+/// # Errors
+///
+/// [`StoreError`] when the store cannot be read.
+pub async fn into_daemon(ports: LocalPorts) -> Result<DaemonPorts, StoreError> {
+    let Ports {
+        store,
+        clock,
+        ids,
+        processes,
+        runner,
+        signals,
+        workspaces,
+        probe,
+        cleaner,
+        stopper,
+        trees,
+    } = ports;
+    Ok(Ports {
+        store: LiveStore::open(store).await?,
+        clock,
+        ids,
+        processes,
+        runner,
+        signals,
+        workspaces,
+        probe,
+        cleaner,
+        stopper,
+        trees,
     })
 }
 

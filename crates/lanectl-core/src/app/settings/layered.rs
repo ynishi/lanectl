@@ -22,6 +22,7 @@ use std::collections::BTreeSet;
 use super::cleanup::{clean_tool, merge_cleanup};
 use super::daemon::merge_daemon;
 use super::health::merge_health;
+use super::hold::merge_max_hold;
 use super::holdings::merge_holdings;
 use super::key::{self, DefaultsKey, GuardKey, TimingKey, ToolAt};
 use super::notify::merge_notify;
@@ -157,6 +158,7 @@ impl Settings {
         let (ledger, census) = merge_holdings(&stack, &mut entries, sweeps, &protection)?;
         let notify = merge_notify(&stack, &mut entries)?;
         let daemon = merge_daemon(&stack, &mut entries);
+        let max_hold = merge_max_hold(&stack, &mut entries)?;
         entries.sort_by(|a, b| a.key.cmp(&b.key));
         Ok(SourcedSettings {
             settings: Settings {
@@ -173,6 +175,7 @@ impl Settings {
                 daemon,
                 ledger,
                 census,
+                max_hold,
             },
             entries,
         })

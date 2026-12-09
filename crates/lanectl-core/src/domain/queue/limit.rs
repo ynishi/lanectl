@@ -1,4 +1,5 @@
-//! How long a wait may last, and when it is over (rules R-P1 and R-P2).
+//! How long a wait may last, and when it is over (rules R-P1 and R-P2); and
+//! how long a run may hold its slot ([`HoldLimit`]).
 //!
 //! A caller says how long it is willing to wait as a [`WaitLimit`]; the wait
 //! turns it into a [`Deadline`] once, from the clock's reading when it began.
@@ -11,6 +12,9 @@
 //!   Deadline::nap(now, poll)   At(t), time left      ──> Some(min(left, poll))
 //!                              At(t), none left      ──> None   (the wait is over by time)
 //!                              Never                 ──> Some(poll)
+//!
+//!   HoldLimit::overrun(granted, now)   Within(l), now - granted >= l ──> Some(Overrun)
+//!                                      otherwise, and Unlimited      ──> None
 //! ```
 //!
 //! # Invariants
@@ -84,10 +88,69 @@ impl Deadline {
     }
 }
 
+/// How long a run may hold its slot: the time limit of a job, as a CI job has
+/// one. Counted from the grant of the lease.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HoldLimit {
+    /// The slot is taken back after this long.
+    Within(Span),
+    /// The slot is held for as long as the run lasts.
+    Unlimited,
+}
+
+/// A run that held its slot past its limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Overrun {
+    /// The limit it had.
+    pub limit: Span,
+    /// How long it had held the slot when that was seen.
+    pub held: Span,
+}
+
+impl HoldLimit {
+    /// Whether a slot granted at `granted` is past this limit at `now`, and by
+    /// how much it was held. [`HoldLimit::Unlimited`] never is.
+    pub fn overrun(self, granted: Timestamp, now: Timestamp) -> Option<Overrun> {
+        match self {
+            Self::Within(limit) => {
+                let held = now.since(granted);
+                (held >= limit).then_some(Overrun { limit, held })
+            }
+            Self::Unlimited => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::domain::testkit::{at, secs};
+
+    #[test]
+    fn a_hold_is_over_its_limit_from_the_moment_the_limit_has_passed() {
+        let limit = HoldLimit::Within(secs(60));
+        assert_eq!(limit.overrun(at(100), at(159)), None);
+        assert_eq!(
+            limit.overrun(at(100), at(160)),
+            Some(Overrun {
+                limit: secs(60),
+                held: secs(60)
+            })
+        );
+        assert_eq!(
+            limit.overrun(at(100), at(175)),
+            Some(Overrun {
+                limit: secs(60),
+                held: secs(75)
+            })
+        );
+    }
+
+    #[test]
+    fn an_unlimited_hold_is_never_over() {
+        let far = Timestamp::from_micros(i64::MAX);
+        assert_eq!(HoldLimit::Unlimited.overrun(at(0), far), None);
+    }
 
     #[test]
     fn a_limit_in_seconds_ends_that_long_after_the_start() {

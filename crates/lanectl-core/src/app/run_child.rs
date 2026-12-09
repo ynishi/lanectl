@@ -5,10 +5,13 @@
 //!   Runner::spawn ──┬─ Err ──> record_end(NotStarted)                   ──> RunReport::NotStarted
 //!                   └─ child
 //!   identify(child) ─── the table below ───> attach_child / go on / stop the child
-//!   supervise: loop ──┬─ due: kill after the grace period, heartbeat
-//!                     └─ select { child.wait, Signals::next, Clock::sleep(until next due) }
+//!   supervise: loop ──┬─ due: kill after the grace period
+//!                     └─ select { child.wait, Signals::next, Lanes::over_limit,
+//!                                 Clock::sleep(until the kill, while a grace runs) }
 //!                           child ended ──> record_end(Completed)       ──> RunReport::Ran
+//!                                           (after an overrun)          ──> RunReport::OverLimit
 //!                           1st signal ──> forward it, start the grace period
+//!                           over limit ──> as a SIGTERM: to the group, start the grace period
 //!                           2nd signal / grace over ──> kill
 //! ```
 //!
@@ -34,10 +37,8 @@
 //!   [`Timestamp`] made when the first signal arrived, so it does not move when
 //!   another branch of the `select!` wins. How a child is stopped is the
 //!   `stop_child` module's, which the daemon's reactions use as well.
-//! - A failing heartbeat write is a warning and is tried again at the next
-//!   interval; the child goes on, and its end is still recorded. A lease that
-//!   has already ended stops the heartbeats, because there is nothing left to
-//!   renew.
+//! - A run sends no heartbeat: the daemon keeps its slot while its connection
+//!   is open, and the child is added and the end recorded through the daemon.
 //! - A signal that arrives while a write is in progress is held by
 //!   [`Signals`] and handled at the next pass.
 
@@ -52,29 +53,8 @@ use super::run::Launch;
 use super::stop_child::Grace;
 use crate::domain::ids::LeaseId;
 use crate::domain::job::{ChildExit, RunOutcome, Signal};
-use crate::domain::queue::HeartbeatDecision;
-use crate::domain::time::{Span, Timestamp};
-
-/// The state of the loop that watches the child.
-#[derive(Debug)]
-struct Supervision {
-    lease: LeaseId,
-    beat_at: Timestamp,
-    renewing: bool,
-    grace: Grace,
-}
-
-impl Supervision {
-    /// The time left until something is due, from `now`.
-    fn nap(&self, now: Timestamp) -> Span {
-        // The heartbeat is always due, so there is always a moment to wake at;
-        // the kill, while the grace period runs, may come first.
-        self.grace
-            .due(Some(self.beat_at))
-            .unwrap_or(self.beat_at)
-            .since(now)
-    }
-}
+use crate::domain::owner::ProcessIdentity;
+use crate::domain::queue::Overrun;
 
 impl<S, C, I, P, R, G, W, H, L, K, T> App<S, C, I, P, R, G, W, H, L, K, T>
 where
@@ -106,9 +86,12 @@ where
             return Ok(self.stop_untracked(&child, lease, why).await);
         }
         match self.supervise(&child, lease).await {
-            Ok(exit) => {
-                self.record_end(lease, RunOutcome::Completed(exit)).await;
-                Ok(RunReport::Ran(exit))
+            Ok((exit, overrun)) => {
+                self.end_run(lease, RunOutcome::Completed(exit)).await;
+                Ok(match overrun {
+                    None => RunReport::Ran(exit),
+                    Some(overrun) => RunReport::OverLimit { exit, overrun },
+                })
             }
             Err(error) => {
                 self.kill_quietly(&child);
@@ -119,16 +102,33 @@ where
 
     async fn record_failed_start(&self, lease: LeaseId, source: RunnerError) -> RunReport {
         let failure = source.spawn_failure();
-        self.record_end(lease, RunOutcome::NotStarted(failure))
-            .await;
+        self.end_run(lease, RunOutcome::NotStarted(failure)).await;
         RunReport::NotStarted { failure, source }
+    }
+
+    /// Records the end of the run: through the daemon for its client, else on
+    /// this store.
+    async fn end_run(&self, lease: LeaseId, outcome: RunOutcome) {
+        match &self.lanes {
+            Some(lanes) => lanes.finish_run(lease, outcome).await,
+            None => self.record_end(lease, outcome).await,
+        }
+    }
+
+    /// Adds the child to the holder of the lease: through the daemon for its
+    /// client, else on this store.
+    async fn attach(&self, lease: LeaseId, child: ProcessIdentity) -> Option<Untracked> {
+        match &self.lanes {
+            Some(lanes) => lanes.attach_child(lease, child).await,
+            None => self.attach_child(lease, child).await,
+        }
     }
 
     /// Adds the child to the lease holder's evidence as the table in the module
     /// doc says. `None` when the run goes on; otherwise why the child must stop.
     async fn track_child(&self, child: &R::Child, lease: LeaseId, own: Own) -> Option<Untracked> {
         match self.ports.processes.identify(child.pid()).await {
-            Ok(identity) => self.attach_child(lease, identity).await,
+            Ok(identity) => self.attach(lease, identity).await,
             Err(IdentifyError::NotFound) => None,
             Err(error) => match own {
                 Own::Read(_) => Some(Untracked::Unidentified(error)),
@@ -144,69 +144,48 @@ where
     async fn stop_untracked(&self, child: &R::Child, lease: LeaseId, why: Untracked) -> RunReport {
         self.kill_quietly(child);
         match child.wait().await {
-            Ok(exit) => self.record_end(lease, RunOutcome::Completed(exit)).await,
+            Ok(exit) => self.end_run(lease, RunOutcome::Completed(exit)).await,
             Err(error) => tracing::warn!(?error, "the end of the stopped child is not known"),
         }
         RunReport::ChildUntracked(why)
     }
 
-    /// Watches the child until it ends, renewing the lease and passing signals
-    /// on.
-    async fn supervise(&self, child: &R::Child, lease: LeaseId) -> Result<ChildExit, RunnerError> {
-        let interval = self.settings.timing().heartbeat_interval();
-        let mut state = Supervision {
-            lease,
-            beat_at: self.ports.clock.now().saturating_add(interval),
-            renewing: true,
-            grace: Grace::Idle,
-        };
+    /// Watches the child until it ends, passing signals on. The slot is kept
+    /// by the daemon while the run is connected: nothing is renewed here. When
+    /// the daemon says the slot was held past its limit, the child is stopped
+    /// as at a SIGTERM: the signal goes to its process group, and it is killed
+    /// after the grace period. The overrun is returned with its end.
+    async fn supervise(
+        &self,
+        child: &R::Child,
+        lease: LeaseId,
+    ) -> Result<(ChildExit, Option<Overrun>), RunnerError> {
+        let mut grace = Grace::Idle;
+        let mut overrun = None;
+        let over_limit = self.over_limit(lease);
+        tokio::pin!(over_limit);
         loop {
-            self.act_on_due(&mut state, child).await;
-            let nap = state.nap(self.ports.clock.now());
+            grace = self.kill_when_due(grace, child);
             tokio::select! {
                 biased;
-                exit = child.wait() => return exit,
-                signal = self.ports.signals.next() => self.forward(&mut state, child, signal),
-                () = self.ports.clock.sleep(nap) => {}
+                exit = child.wait() => return exit.map(|exit| (exit, overrun)),
+                signal = self.ports.signals.next() => grace = self.pass_on(grace, child, signal),
+                told = &mut over_limit, if overrun.is_none() => {
+                    tracing::warn!(%lease, ?told, "the slot was held past its limit; stopping the command");
+                    overrun = Some(told);
+                    grace = self.pass_on(grace, child, Signal::Terminate);
+                }
+                () = self.sleep_until_due(grace.kill_at()) => {}
             }
         }
     }
 
-    /// Kills the child when its grace period is over, and renews the lease when
-    /// the interval is.
-    async fn act_on_due(&self, state: &mut Supervision, child: &R::Child) {
-        state.grace = self.kill_when_due(state.grace, child);
-        if self.ports.clock.now() >= state.beat_at {
-            if state.renewing {
-                state.renewing = self.heartbeat_while_running(state.lease).await;
-            }
-            let interval = self.settings.timing().heartbeat_interval();
-            state.beat_at = self.ports.clock.now().saturating_add(interval);
+    /// Resolves when the daemon says the slot of `lease` was held past its
+    /// limit; never for an `App` that asks no daemon.
+    async fn over_limit(&self, lease: LeaseId) -> Overrun {
+        match &self.lanes {
+            Some(lanes) => lanes.over_limit(lease).await,
+            None => std::future::pending().await,
         }
-    }
-
-    /// One heartbeat of a running lease. Returns whether to keep renewing.
-    async fn heartbeat_while_running(&self, lease: LeaseId) -> bool {
-        match self.renew(lease).await {
-            Ok(HeartbeatDecision::Renewed(_)) => true,
-            Ok(HeartbeatDecision::Ended(end)) => {
-                tracing::warn!(%lease, ?end, "the lease ended while its command runs; the command goes on");
-                false
-            }
-            Ok(HeartbeatDecision::NotFound) => {
-                tracing::warn!(%lease, "the lease is not in the store; the command goes on");
-                false
-            }
-            Err(error) => {
-                tracing::warn!(%lease, ?error, "a heartbeat was not recorded; trying again at the next interval");
-                true
-            }
-        }
-    }
-
-    /// The first signal is passed on and starts the grace period; the second
-    /// kills the child.
-    fn forward(&self, state: &mut Supervision, child: &R::Child, signal: Signal) {
-        state.grace = self.pass_on(state.grace, child, signal);
     }
 }

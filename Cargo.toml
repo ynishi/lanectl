@@ -34,6 +34,7 @@ insta = { version = "1", default-features = false }
 schemars = { version = "1.2", default-features = false, features = ["derive", "std"] }
 axum = { version = "0.8", default-features = false, features = ["tokio", "http1", "json"] }
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 
 # A failure in library code is a value the caller can match, never a panic.
 # `clippy.toml` lets test code use these shortcuts.

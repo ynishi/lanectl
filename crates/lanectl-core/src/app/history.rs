@@ -18,11 +18,9 @@
 //!
 //! # Invariants
 //!
-//! - Nothing is written. The jobs that have not ended are read as `status` and
-//!   `wait` read them (`reading_reaped`, then [`Reaped::settle`](crate::domain::queue::Reaped::settle)),
-//!   so a job whose owner is gone is shown as the next command would find it,
-//!   ended, though the record still says it waits or runs. Such a job counts
-//!   as one that ended now: the window and the filter apply to it.
+//! - Nothing is written, and nothing is previewed: the jobs that have not
+//!   ended are as the record says. The daemon, which holds the line, ends a
+//!   job whose owner is gone when it reaps, and records that.
 //! - A job that has not ended is always shown, and is not counted against the
 //!   limit; the limit counts the jobs the store holds as ended.
 //! - The length of time to look back is turned into a time here, by the app's
@@ -137,16 +135,17 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W: WorkspaceInspector, H, L, 
         };
         let (back, limit) = (request.back, request.limit);
         let for_read = filter.clone();
-        let (live, ended, now) = self
-            .reading_reaped(move |tx, now, reaped| {
-                let live = reaped.settle(tx.live_jobs()?);
+        let now = self.ports.clock.now();
+        let (live, ended) = self
+            .ports
+            .store
+            .read(move |tx| {
+                let live = tx.live_jobs()?;
                 let ended = tx.jobs_since(now.saturating_sub(back), &for_read, limit)?;
-                Ok((live, ended, now))
+                Ok((live, ended))
             })
             .await?;
         let since = now.saturating_sub(back);
-        // A job that the reaping ended counts as one that ended now: it is in
-        // the window, and the filter applies to it as to the others.
         let mut jobs: Vec<Job> = live
             .into_iter()
             .filter(|job| filter.admits(job) && job.ended_at().is_none_or(|at| at >= since))

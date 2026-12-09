@@ -12,6 +12,10 @@
 //!   that failed for a reason other than the store being busy (a busy poll is
 //!   retried). Once a child is running, a store failure is a warning, not an
 //!   error, because the child's result must not be hidden by the record.
+//! - [`RunError::Daemon`], [`AcquireError::Daemon`], [`CleanError::Daemon`]
+//!   and [`WorktreeError::Daemon`]: a command that is the daemon's client could
+//!   not ask it for a slot or a hold, or the daemon failed to give one; nothing
+//!   was started or held.
 //! - [`RunError::Wait`] means the child's end could not be learned. The child
 //!   has been sent SIGKILL, and its lease will expire when the process is gone.
 //! - [`AcquireError::Identify`] means the process named by `--pid` is not there
@@ -58,7 +62,7 @@
 use thiserror::Error;
 
 use super::keep::KeepPathError;
-use super::ports::{IdentifyError, RunnerError, StoreError, WorkspaceError};
+use super::ports::{IdentifyError, LanesError, RunnerError, StoreError, WorkspaceError};
 use crate::domain::ids::InvalidName;
 use crate::domain::recipe::ResolveError;
 use crate::domain::worktree::ProjectName;
@@ -75,6 +79,10 @@ pub enum RunError {
     /// The store failed before the command started.
     #[error("the store failed before the command started")]
     Store(#[from] StoreError),
+    /// The daemon could not be asked for a slot, or failed, before the command
+    /// started.
+    #[error("the daemon failed before the command started")]
+    Daemon(#[from] LanesError),
     /// The end of the child could not be learned.
     #[error("the end of the child could not be learned")]
     Wait(#[source] RunnerError),
@@ -95,6 +103,9 @@ pub enum AcquireError {
     /// The store failed.
     #[error("the store failed")]
     Store(#[from] StoreError),
+    /// The daemon could not be asked for a slot, or failed.
+    #[error("the daemon failed")]
+    Daemon(#[from] LanesError),
 }
 
 /// Why `release` failed.
@@ -186,6 +197,9 @@ pub enum CleanError {
     /// The store failed: before the run, or when a hold was to be taken.
     #[error("the store failed")]
     Store(#[from] StoreError),
+    /// The daemon could not be asked for a hold, or failed; nothing was held.
+    #[error("the daemon failed")]
+    Daemon(#[from] LanesError),
     /// The name a cleaning holds a workspace under was refused by the domain.
     #[error("the name of the hold was refused")]
     Name(#[from] InvalidName),
@@ -197,6 +211,9 @@ pub enum WorktreeError {
     /// The store failed before the run began. Nothing was held.
     #[error("the store failed")]
     Store(#[from] StoreError),
+    /// The daemon could not be asked for a hold, or failed. Nothing was held.
+    #[error("the daemon failed")]
+    Daemon(#[from] LanesError),
     /// The name a removal holds a worktree under was refused by the domain.
     #[error("the name of the hold was refused")]
     Name(#[from] InvalidName),

@@ -774,6 +774,7 @@ dependencies = [
  "anyhow",
  "axum",
  "clap",
+ "futures-util",
  "insta",
  "lanectl-core",
  "lanectl-test-support",

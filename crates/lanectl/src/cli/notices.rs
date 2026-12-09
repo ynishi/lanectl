@@ -39,10 +39,16 @@ pub struct StderrNotices;
 
 impl WaitNotices for StderrNotices {
     fn say(&self, note: &WaitNote) {
-        let line = format!("lanectl: {}\n", note_text(note));
-        // Nothing to do when stderr is gone.
-        let _ = std::io::stderr().lock().write_all(line.as_bytes());
+        say_text(&note_text(note));
     }
+}
+
+/// Writes the sentence of a note on stderr, as one line that starts with
+/// `lanectl: `.
+pub fn say_text(text: &str) {
+    let line = format!("lanectl: {text}\n");
+    // Nothing to do when stderr is gone.
+    let _ = std::io::stderr().lock().write_all(line.as_bytes());
 }
 
 /// The sentence of a note, without the `lanectl: ` that starts the line.

@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Poll, Waker};
 
@@ -11,7 +12,12 @@ use lanectl_core::domain::ids::EnvName;
 use lanectl_core::domain::job::{ChildExit, CommandLine, Signal, TerminationSignal};
 use lanectl_core::domain::time::{Span, Timestamp};
 
-use super::clock::ManualClock;
+use super::clock::{ManualClock, Sleep};
+
+/// How far a running child's own time moves the clock at a time: the interval
+/// at which a run looked at its child when it still sent heartbeats, so the
+/// tests see time pass as they did then.
+const CHILD_STEP: Span = Span::from_secs(10);
 
 /// SIGKILL as the child's end.
 pub fn killed() -> ChildExit {
@@ -185,6 +191,20 @@ impl ScriptedRunner {
         self.shared().children.clone()
     }
 
+    /// Lets the other futures of the test run until a child has been started.
+    /// A running child sleeps on no clock, so this is how a test waits for a
+    /// command to be running. It panics when no child is started after many
+    /// turns, so a test whose run never starts one fails instead of hanging.
+    pub async fn until_started(&self) {
+        for _ in 0..10_000 {
+            if !self.shared().children.is_empty() {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("no child was started");
+    }
+
     fn start(&self, script: ChildScript) -> ScriptedChild {
         let handle = ChildHandle {
             clock: self.clock.clone(),
@@ -251,8 +271,17 @@ impl RunningChild for ScriptedChild {
         self.pid
     }
 
+    /// The child's end. While it runs, its own time passes on the clock, one
+    /// [`CHILD_STEP`] at a time: a real process ends when its time is up, with
+    /// nothing else moving the clock, and between two steps whatever else the
+    /// caller waits for (a signal, the daemon) is looked at, as it is while a
+    /// real process runs. A wait just begun gives way once before its first
+    /// step, so what is already there (a signal) is handled at the same time,
+    /// before any of the child's time passes.
     fn wait(&self) -> impl Future<Output = Result<ChildExit, RunnerError>> + Send {
         let handle = self.handle.clone();
+        let mut step: Option<Pin<Box<Sleep>>> = None;
+        let mut gave_way = false;
         std::future::poll_fn(move |cx| {
             let now = handle.clock.now();
             let mut state = handle.state();
@@ -262,14 +291,30 @@ impl RunningChild for ScriptedChild {
             if state.exit.is_none() && now >= state.exit_at {
                 state.exit = Some(state.script.exit);
             }
-            match state.exit {
-                Some(exit) => Poll::Ready(Ok(exit)),
-                None => {
-                    state.wakers.push(cx.waker().clone());
-                    handle.clock.wake_on_advance(cx.waker());
-                    Poll::Pending
-                }
+            if let Some(exit) = state.exit {
+                return Poll::Ready(Ok(exit));
             }
+            state.wakers.push(cx.waker().clone());
+            let exit_at = state.exit_at;
+            drop(state);
+            handle.clock.wake_on_advance(cx.waker());
+            if !gave_way {
+                gave_way = true;
+                cx.waker().wake_by_ref();
+                return Poll::Pending;
+            }
+            let sleep = step.get_or_insert_with(|| {
+                Box::pin(
+                    handle
+                        .clock
+                        .pass_until(now.saturating_add(CHILD_STEP).min(exit_at)),
+                )
+            });
+            if sleep.as_mut().poll(cx).is_ready() {
+                step = None;
+                cx.waker().wake_by_ref();
+            }
+            Poll::Pending
         })
     }
 

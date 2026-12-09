@@ -103,6 +103,7 @@ use super::exit::CliOutcome;
 pub fn to_json(outcome: &CliOutcome) -> Result<Option<String>, serde_json::Error> {
     let json = match outcome {
         CliOutcome::Help(_) => return Ok(None),
+        CliOutcome::Shown(shown) => return Ok(shown.json.clone()),
         CliOutcome::Run(report) => serde_json::to_string(&RunDto::from(report)),
         CliOutcome::Acquire(report) => serde_json::to_string(&AcquireDto::from(report)),
         CliOutcome::Release(decision) => serde_json::to_string(&ReleaseDto::from(decision)),

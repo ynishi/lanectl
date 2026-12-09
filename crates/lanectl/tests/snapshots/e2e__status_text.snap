@@ -1,12 +1,11 @@
 ---
 source: crates/lanectl/tests/e2e.rs
-expression: redact(&text.stdout)
+expression: "redact(&rest.join(\"\\n\"))"
 ---
 lane local (local) capacity: build 1
   [id1]  alpha  build  manual  since [time], last heartbeat [time]
 waiting
   1. [id2]  beta  build  priority 5  manual: queued work, queued [time]
      every slot is held (by alpha); 0 ahead
-daemon: never started
 guard: shadow, nothing outside a lease
 health: nothing watched

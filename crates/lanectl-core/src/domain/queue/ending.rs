@@ -9,6 +9,7 @@
 //!                    Command lease            Manual lease
 //!   finish_run       Finished                 NotARun
 //!   release          NotReleasable            Released
+//!   lose_run         Lost (expired: owner gone)  NotHeld
 //! ```
 //!
 //! # Invariants
@@ -81,6 +82,26 @@ pub enum ReleaseDecision {
     NotFound,
 }
 
+/// The result of taking a run's lease away because its holder is gone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a decision is built once and matched at once; boxing would add an allocation for no gain"
+)]
+pub enum LoseDecision {
+    /// The lease and its job ended as expired.
+    Lost {
+        /// The job, now expired.
+        job: Job,
+        /// The lease, now ended as `Expired(OwnerGone)`.
+        lease: EndedLease,
+        /// The `LeaseExpired` event.
+        event: Event,
+    },
+    /// No active lease of a command has this id; nothing changed.
+    NotHeld,
+}
+
 impl Queue {
     /// Ends the lease of a command that lanectl ran, and its job, with the
     /// outcome of the run.
@@ -137,6 +158,24 @@ impl Queue {
             },
             LeaseLookup::NotFound => ReleaseDecision::NotFound,
         }
+    }
+
+    /// Takes the lease of a command away from a holder that is gone, as a reap
+    /// takes the lease of a dead holder: the lease and its job end as expired
+    /// with [`LeaseExpiry::OwnerGone`]. The daemon calls it when the connection
+    /// of the `run` that holds the lease closes before the run said how it
+    /// ended. Only an active lease of a command is taken: a manual lease ends by
+    /// `release` or at its heartbeat deadline, and a lease that has ended stays
+    /// as it ended.
+    pub fn lose_run(&mut self, lease_id: LeaseId, now: Timestamp) -> LoseDecision {
+        let Some(held) = self.take_held(lease_id, WorkKind::Command) else {
+            return LoseDecision::NotHeld;
+        };
+        let reason = LeaseExpiry::OwnerGone;
+        let lease = held.lease.expire(now, reason);
+        let (job, event) = held.job.expire(now, reason);
+        self.ended.push(lease.clone());
+        LoseDecision::Lost { job, lease, event }
     }
 
     /// Takes the active lease of this id and kind out of the queue, with its
@@ -203,6 +242,34 @@ mod tests {
             }
         );
         assert_eq!(queue.active_leases().count(), 0);
+    }
+
+    #[test]
+    fn lose_run_expires_a_command_lease_and_its_job_as_owner_gone_once() {
+        let mut queue = queue();
+        started(&mut queue, 1);
+        let LoseDecision::Lost { job, lease, event } = queue.lose_run(lease_id(1), at(9)) else {
+            panic!("the run's lease is active");
+        };
+        assert!(matches!(
+            job.state(),
+            JobState::Expired {
+                reason: LeaseExpiry::OwnerGone,
+                ..
+            }
+        ));
+        assert_eq!(lease.end(), LeaseEnd::Expired(LeaseExpiry::OwnerGone));
+        assert!(matches!(event, Event::LeaseExpired { .. }));
+        assert_eq!(queue.active_leases().count(), 0);
+        assert_eq!(queue.lose_run(lease_id(1), at(10)), LoseDecision::NotHeld);
+    }
+
+    #[test]
+    fn lose_run_leaves_a_manual_lease_alone() {
+        let mut queue = queue();
+        grant_manual(&mut queue, 1, at(1));
+        assert_eq!(queue.lose_run(lease_id(1), at(9)), LoseDecision::NotHeld);
+        assert_eq!(queue.active_leases().count(), 1);
     }
 
     #[test]

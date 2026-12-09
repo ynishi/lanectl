@@ -160,6 +160,7 @@ mod run_child;
 mod run_input;
 mod run_records;
 mod schedule_round;
+mod serve;
 mod service;
 pub mod settings;
 mod signal_number;
@@ -195,6 +196,7 @@ pub use push::ROUND_EVENTS;
 pub use report::{AcquireReport, RunReport, Untracked, WaitEnd, WaiterGone};
 pub use run::RunRequest;
 pub use run_input::{FileInput, Input, RunInput, RunRecord};
+pub use serve::KeptRun;
 pub use service::{
     InstallReport, ServiceMode, ServiceRequest, UninstallReport, service_install, service_status,
     service_uninstall,

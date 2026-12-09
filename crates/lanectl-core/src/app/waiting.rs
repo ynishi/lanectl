@@ -1,7 +1,10 @@
 //! Getting into the line for a slot, and waiting there.
 //!
 //! `run` and `acquire` share this path; they differ only in what they do with
-//! the slot once they have it.
+//! the slot once they have it. The path runs where the line is held: in the
+//! daemon, which runs [`App::line_for`] for each command that asks it (the
+//! command's signal is the `stop` of the wait), or in an `App` with no daemon
+//! to ask. `take_line` is the one place that chooses.
 //!
 //! ```text
 //!   enter_line / enter_or_refuse       one write: reclaim ─> enqueue ─> try_grant ─> outlook
@@ -30,7 +33,10 @@
 //!
 //! - The deadline is a [`Deadline`] made once, by
 //!   [`WaitLimit::deadline`](crate::domain::queue::WaitLimit::deadline), from
-//!   the clock's reading when the wait began. Each pass asks it how long to
+//!   the steady clock's reading when the wait began
+//!   ([`Clock::steady_now`](super::ports::Clock::steady_now)), which never
+//!   steps: a step of the wall clock neither ends the wait before its limit
+//!   nor makes it longer. Each pass asks it how long to
 //!   sleep, so a pause that ends early (a signal, a short poll interval) never
 //!   extends the wait. A wait with no deadline is never over by time: the pause
 //!   sleeps one poll interval, and the wait ends only by a slot, a signal, a
@@ -62,8 +68,10 @@
 //!   caller stops: a failed write leaves a wait that the next reclaim removes.
 
 use super::context::App;
+use super::error::{AcquireError, RunError};
 use super::ports::{
-    Clock, ProcessTable, Signals, Store, StoreError, StoreTx, WaitNote, WaitNotices,
+    Clock, LanesError, LineAnswer, LineAsk, LineWait, ProcessTable, Signals, Store, StoreError,
+    StoreTx, WaitNote, WaitNotices,
 };
 use super::reclaim::Scope;
 use super::report::{WaitEnd, WaiterGone};
@@ -297,9 +305,111 @@ fn say(notices: &dyn WaitNotices, voice: Voice) {
     }
 }
 
+/// Why a call for a slot failed: the store of this process, or the daemon it
+/// asked.
+#[derive(Debug)]
+pub(super) enum LineFailure {
+    Store(StoreError),
+    Daemon(LanesError),
+}
+
+impl From<LineFailure> for RunError {
+    fn from(failure: LineFailure) -> Self {
+        match failure {
+            LineFailure::Store(error) => Self::Store(error),
+            LineFailure::Daemon(error) => Self::Daemon(error),
+        }
+    }
+}
+
+impl From<LineFailure> for AcquireError {
+    fn from(failure: LineFailure) -> Self {
+        match failure {
+            LineFailure::Store(error) => Self::Store(error),
+            LineFailure::Daemon(error) => Self::Daemon(error),
+        }
+    }
+}
+
 impl<S: Store, C: Clock, I, P: ProcessTable, R, G: Signals, W, H, L, K, T>
     App<S, C, I, P, R, G, W, H, L, K, T>
 {
+    /// Enters the line with `ask` and waits there when it waits: through the
+    /// daemon when this `App` is its client, else on this store, stopped by
+    /// this process's own signals.
+    pub(super) async fn take_line(
+        &self,
+        ask: LineAsk,
+        notices: &dyn WaitNotices,
+    ) -> Result<LineAnswer, LineFailure> {
+        match &self.lanes {
+            Some(lanes) => lanes
+                .line(ask, notices, Box::pin(self.ports.signals.next()))
+                .await
+                .map_err(LineFailure::Daemon),
+            None => self
+                .line_for(ask, notices, &self.ports.signals)
+                .await
+                .map_err(LineFailure::Store),
+        }
+    }
+}
+
+impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
+    App<S, C, I, P, R, G, W, H, L, K, T>
+{
+    /// Enters the line with `ask` on this store and, when the call waits,
+    /// waits there until it has a slot, its limit is over, `stop` gives a
+    /// signal or its place is removed. The deadline of the wait is made here,
+    /// when the line is entered. What the wait says goes to `notices`.
+    ///
+    /// The daemon calls this for each command that asks it for a slot, with
+    /// the command's signal as `stop`; a command with no daemon calls it with
+    /// its own.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`] when the first write fails, or a poll write fails for a
+    /// reason other than the store being busy.
+    pub async fn line_for(
+        &self,
+        ask: LineAsk,
+        notices: &dyn WaitNotices,
+        stop: &impl Signals,
+    ) -> Result<LineAnswer, StoreError> {
+        let entry = Entry {
+            spec: ask.spec,
+            holder: ask.holder,
+            terms: ask.terms,
+            job_id: ask.job,
+            lease_id: ask.lease,
+        };
+        let limit = match ask.wait {
+            LineWait::NoWait => {
+                return Ok(match self.enter_or_refuse(&entry).await? {
+                    Entered::Granted(lease) => LineAnswer::Granted(lease.id()),
+                    Entered::Refused { ahead, reason } => LineAnswer::Refused { ahead, reason },
+                    Entered::Unservable(position) => LineAnswer::Unservable(position),
+                });
+            }
+            LineWait::Until(limit) => limit,
+        };
+        // On the steady clock: a step of the wall clock does not end the wait early.
+        let deadline = limit.deadline(self.ports.clock.steady_now());
+        let first = self.enter_line(&entry, notices).await?;
+        Ok(
+            match self
+                .wait_in_line(&entry, first, deadline, notices, stop)
+                .await?
+            {
+                Waited::Granted(lease) => LineAnswer::Granted(lease.id()),
+                Waited::Cancelled { end, last } => LineAnswer::Cancelled { end, last },
+                Waited::Unservable(position) => LineAnswer::Unservable(position),
+                Waited::Gone(gone) => LineAnswer::Gone(gone),
+            },
+        )
+    }
+
     /// Reclaims, queues the job and asks for its slot in one write. A job that
     /// gets no slot stays in the line, and says why; one that waiting cannot
     /// help is cancelled in the write.
@@ -368,13 +478,14 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G: Signals, W, H, L, K, T>
     }
 
     /// Waits in the line, after `joined`, until the job gets its slot, the
-    /// `deadline` passes, a signal arrives or the wait is found removed.
+    /// `deadline` passes, `stop` gives a signal or the wait is found removed.
     pub(super) async fn wait_in_line(
         &self,
         entry: &Entry,
         joined: Joined,
         deadline: Deadline,
         notices: &dyn WaitNotices,
+        stop: &impl Signals,
     ) -> Result<Waited, StoreError> {
         let (mut last, mut narration) = match joined {
             Joined::Granted(lease) => return Ok(Waited::Granted(lease)),
@@ -385,7 +496,7 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G: Signals, W, H, L, K, T>
             } => (position, narration),
         };
         loop {
-            if let Pause::Over(end) = self.pause(deadline).await {
+            if let Pause::Over(end) = self.pause(deadline, stop).await {
                 return Ok(self.stop_waiting(entry.job_id, end, last).await);
             }
             let polled = self.poll(entry, &narration).await?;
@@ -406,16 +517,17 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G: Signals, W, H, L, K, T>
         }
     }
 
-    /// Sleeps until the next poll, unless the time is up or a signal comes. A
-    /// wait with no deadline is never up: it sleeps one poll interval.
-    pub(super) async fn pause(&self, deadline: Deadline) -> Pause {
+    /// Sleeps until the next poll, unless the time is up or `stop` gives a
+    /// signal. A wait with no deadline is never up: it sleeps one poll
+    /// interval. `deadline` is on the steady clock ([`Clock::steady_now`]).
+    pub(super) async fn pause(&self, deadline: Deadline, stop: &impl Signals) -> Pause {
         let poll = self.settings.timing().poll_interval();
-        let Some(nap) = deadline.nap(self.ports.clock.now(), poll) else {
+        let Some(nap) = deadline.nap(self.ports.clock.steady_now(), poll) else {
             return Pause::Over(WaitEnd::Timeout);
         };
         tokio::select! {
             biased;
-            signal = self.ports.signals.next() => Pause::Over(WaitEnd::Signal(signal)),
+            signal = stop.next() => Pause::Over(WaitEnd::Signal(signal)),
             () = self.ports.clock.sleep(nap) => Pause::Elapsed,
         }
     }

@@ -30,6 +30,12 @@ const SIGNATURE: &str = "Signature: 8a477f597d28d172789f06886806bc55";
 /// A sandbox whose settings file has `lines` after a `[cleanup]` table that
 /// cleans for real and treats every workspace as idle at once.
 fn sandbox_with(lines: &str) -> Sandbox {
+    configured(lines).served()
+}
+
+/// The sandbox of [`sandbox_with`] with no daemon, for settings no daemon can
+/// start with.
+fn configured(lines: &str) -> Sandbox {
     let sandbox = Sandbox::new(LANECTL);
     let config = sandbox.path().join("config.toml");
     let base = fs::read_to_string(&config).unwrap();
@@ -198,7 +204,7 @@ fn a_dry_run_starts_no_tool_and_says_which_would_run() {
 
 #[test]
 fn a_program_that_is_not_an_absolute_path_is_refused_naming_the_key() {
-    let sandbox = sandbox_with(
+    let sandbox = configured(
         "\n[[cleanup.targets]]\nunder = \"/work\"\ntool = { program = \"cleaner\", args = [\"{workspace}\"], scope = \"workspace\" }\n",
     );
 

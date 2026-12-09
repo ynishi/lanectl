@@ -5,6 +5,7 @@
 //!
 //!   run        child's code | 128+n (child or wait ended by signal n) | 124 wait timeout
 //!              | 3 no slot can come by waiting (the child's own 3 looks the same)
+//!              | 123 the slot was held past its limit (max_hold), so the command was stopped
 //!              | 127 not found | 126 not executable | 125 anything else
 //!   acquire    0 granted | 2 busy (a slot not free now, and no --wait) | 3 no slot can come
 //!              by waiting (with --wait or without) | 124 wait timeout | 128+n | 125 wait removed
@@ -47,6 +48,11 @@
 //!   ran out) nor 125 (a failure of lanectl). A `run` can also end with 3 as the
 //!   child's own code, as it can with 124 and 125; the line on stderr tells
 //!   them apart.
+//! - 123 says that the command was stopped because its slot was held past its
+//!   limit, whatever code the stopped command ended with: 124 is the wait's
+//!   timeout already, and the code of the signal would read as a signal from
+//!   outside. As with 3, the child's own 123 looks the same; the line on stderr
+//!   tells them apart.
 //! - A `run` inside the slot of another ends with the child's own code and has
 //!   no exit code of its own.
 //! - `wait` does not copy how the jobs it followed ended into its exit code: a
@@ -88,6 +94,7 @@ use lanectl::domain::watched::Watched;
 
 use super::dto::StatusDto;
 use super::error::CliError;
+use super::wire::RenderedDto;
 
 /// The command ran, or was asked for help.
 pub const EXIT_OK: u8 = 0;
@@ -100,6 +107,8 @@ pub const EXIT_BUSY: u8 = 2;
 pub const EXIT_NOTHING_TO_WATCH: u8 = 2;
 /// No slot can come by waiting: no lane runs the class.
 pub const EXIT_UNSERVABLE: u8 = 3;
+/// The slot of a `run` was held past its limit, and the command was stopped.
+pub const EXIT_OVER_LIMIT: u8 = 123;
 /// The wait for a slot ran out of time.
 pub const EXIT_WAIT_TIMEOUT: u8 = 124;
 /// A failure of lanectl itself, or a wait that was removed.
@@ -193,6 +202,9 @@ pub enum CliOutcome {
     /// The settings the running daemon was started with, or why they are not
     /// shown.
     ConfigShowDaemon(DaemonConfig),
+    /// What the daemon made of a result it reached for the command (`release`,
+    /// `heartbeat`, `wait`): the command shows it as it is.
+    Shown(RenderedDto),
 }
 
 impl CliOutcome {
@@ -220,6 +232,7 @@ pub enum DaemonConfig {
 pub fn exit_code(result: &Result<CliOutcome, CliError>) -> u8 {
     match result {
         Err(_) => EXIT_LANECTL,
+        Ok(CliOutcome::Shown(shown)) => shown.code,
         Ok(CliOutcome::Run(report)) => run_code(report),
         Ok(CliOutcome::Acquire(report)) => acquire_code(report),
         Ok(CliOutcome::Release(decision)) => release_code(decision),
@@ -263,6 +276,7 @@ fn run_code(report: &RunReport) -> u8 {
         RunReport::Cancelled { end, .. } => wait_end_code(*end),
         RunReport::Unservable(_) => EXIT_UNSERVABLE,
         RunReport::WaiterGone(_) | RunReport::ChildUntracked(_) => EXIT_LANECTL,
+        RunReport::OverLimit { .. } => EXIT_OVER_LIMIT,
     }
 }
 
@@ -359,6 +373,17 @@ mod tests {
         assert_eq!(run(RunReport::Ran(signaled(15))), 143);
         assert_eq!(run(RunReport::Ran(signaled(9))), 137);
         assert_eq!(run(RunReport::Ran(signaled(11))), 139);
+    }
+
+    #[test]
+    fn a_command_stopped_at_the_limit_of_its_hold_gives_123_however_it_ended() {
+        let overrun = lanectl::domain::queue::Overrun {
+            limit: lanectl::domain::time::Span::from_secs(60),
+            held: lanectl::domain::time::Span::from_secs(61),
+        };
+        for exit in [signaled(15), signaled(9), ChildExit::Exited(0)] {
+            assert_eq!(run(RunReport::OverLimit { exit, overrun }), 123);
+        }
     }
 
     #[test]
