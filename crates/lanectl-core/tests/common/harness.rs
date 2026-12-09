@@ -1,14 +1,16 @@
 //! The fake ports put together into an `App`, and the requests tests make.
 
+use lanectl_core::app::ports::Clock;
 use lanectl_core::app::settings::{PartialLane, PartialSettings, SourcedSettings};
 use lanectl_core::app::{
-    AcquireHolder, AcquireReport, AcquireRequest, App, Boot, DaemonEnd, DaemonError, Input, Ports,
-    Recorded, RunInput, RunRequest, Settings, StatusError, StatusReport, WaitMode,
+    AcquireHolder, AcquireReport, AcquireRequest, App, Boot, DaemonEnd, DaemonError, Ports,
+    RunRequest, Settings, StatusError, StatusReport, WaitMode,
 };
 use lanectl_core::domain::ids::{LaneName, LeaseId, OwnerName, ResourceClass};
 use lanectl_core::domain::job::CommandLine;
+use lanectl_core::domain::owner::ProcessIdentity;
 use lanectl_core::domain::time::{Span, Timestamp};
-use lanectl_core::domain::watch::{Mark, ProgramSeen};
+use lanectl_core::domain::watch::{DaemonBeat, Mark, ProgramSeen};
 
 use super::cleaner::ScriptedCleaner;
 use super::clock::ManualClock;
@@ -44,6 +46,9 @@ pub const START: Timestamp = Timestamp::from_micros(1_000_000_000_000);
 
 /// A time well before [`START`], for processes that were already running.
 pub const EARLIER: Timestamp = Timestamp::from_micros(500_000_000_000);
+
+/// The process of the beat [`Harness::status`] plants when no daemon wrote one.
+pub const DAEMON_PID: u32 = 1;
 
 /// A length of time in seconds.
 pub fn secs(n: u64) -> Span {
@@ -238,8 +243,7 @@ impl Harness {
         }
     }
 
-    /// What a daemon of the tests starts with: this program, and no setting
-    /// file and no variable.
+    /// What a daemon of the tests starts with: this program.
     pub fn boot(&self) -> Boot {
         Boot {
             version: "0.1.0".to_owned(),
@@ -247,7 +251,6 @@ impl Harness {
                 shown: HERE.to_owned(),
                 mark: Mark::Read(HERE_MARK.to_owned()),
             },
-            input: Input::Recorded(RunInput::default()),
         }
     }
 
@@ -261,16 +264,19 @@ impl Harness {
         self.app.daemon(boot).await
     }
 
-    /// `status` for a daemon that left no record, with the settings of this
-    /// process.
+    /// `status` as the daemon answers it, with the settings of this process.
+    /// The daemon that answers has always recorded its start, so a store with
+    /// no beat is given one first ([`DAEMON_PID`], started at [`EARLIER`],
+    /// beating now), as a daemon that started without a round would leave.
     pub async fn status(&self) -> Result<StatusReport, StatusError> {
-        self.status_with(Recorded::None).await
-    }
-
-    /// `status` with what the caller made of the record of the daemon. The
-    /// settings of this call are the ones this process runs with.
-    pub async fn status_with(&self, recorded: Recorded) -> Result<StatusReport, StatusError> {
-        self.app.status(recorded, &self.programs).await
+        if self.store.daemon_beat().is_none() {
+            self.store.plant_daemon_beat(DaemonBeat::start(
+                owner("lanectl-daemon"),
+                ProcessIdentity::new(DAEMON_PID, EARLIER),
+                self.clock.now(),
+            ));
+        }
+        self.app.status(&self.programs).await
     }
 
     /// Takes a slot for `name` held by heartbeats within `ttl` seconds, without

@@ -64,44 +64,15 @@ async fn a_daemon_reads_the_line_only_once_it_holds_the_lock() {
 }
 
 #[test]
-fn status_ends_with_one_line_about_the_daemon_in_each_of_its_four_states() {
-    let beat = testkit::beat(100);
-    let cases = [
-        (DaemonStatus::NeverRan, "daemon: never started\n"),
-        (
-            DaemonStatus::Running {
-                beat: beat.clone(),
-                record: Record::None,
-            },
-            "daemon: running (pid 4242), last round 1970-01-01T00:01:40Z\n",
-        ),
-        (
-            DaemonStatus::NotRunning { beat: beat.clone() },
-            "daemon: not running (last round 1970-01-01T00:01:40Z)\n",
-        ),
-        (
-            DaemonStatus::Unknown { beat },
-            "daemon: unknown (its process could not be read; last round 1970-01-01T00:01:40Z)\n",
-        ),
-    ];
-    for (daemon, line) in cases {
-        let text = stdout_text(&status_with(daemon));
-        let with_blocks =
-            format!("{line}guard: shadow, nothing outside a lease\nhealth: nothing watched\n");
-        assert!(text.ends_with(&with_blocks), "{text}");
-    }
-}
-
-#[test]
-fn a_daemon_that_has_not_finished_a_round_shows_its_start_as_the_last_round() {
-    let beat = testkit::beat(10);
-    let text = stdout_text(&status_with(DaemonStatus::Running {
-        beat,
+fn status_ends_with_the_line_of_the_daemon_that_answers_and_its_settings() {
+    let text = stdout_text(&status_with(DaemonStatus {
+        beat: testkit::beat(100),
         record: Record::None,
     }));
     assert!(
         text.ends_with(
-            "daemon: running (pid 4242), last round 1970-01-01T00:00:10Z\n\
+            "daemon: running (pid 4242), last round 1970-01-01T00:01:40Z\n\
+             \x20 settings: the daemon's\n\
              guard: shadow, nothing outside a lease\n\
              health: nothing watched\n"
         ),
@@ -110,37 +81,33 @@ fn a_daemon_that_has_not_finished_a_round_shows_its_start_as_the_last_round() {
 }
 
 #[test]
-fn the_json_of_status_has_a_daemon_object_tagged_with_its_state() {
-    let beat = testkit::beat(100);
-    let expected_beat = |state: &str| {
+fn a_daemon_that_has_not_finished_a_round_shows_its_start_as_the_last_round() {
+    let text = stdout_text(&status_with(DaemonStatus {
+        beat: testkit::beat(10),
+        record: Record::None,
+    }));
+    assert!(
+        text.contains("daemon: running (pid 4242), last round 1970-01-01T00:00:10Z\n"),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_json_of_status_has_a_daemon_object_tagged_running() {
+    let json = json_of(&status_with(DaemonStatus {
+        beat: testkit::beat(100),
+        record: Record::None,
+    }))["daemon"]
+        .clone();
+    assert_eq!(
+        json,
         json!({
-            "state": state,
+            "state": "running",
             "pid": 4242,
             "started_at_micros": 10_000_000,
             "beat_at_micros": 100_000_000,
+            "settings": {"from": "daemon"},
         })
-    };
-    let json = |daemon| json_of(&status_with(daemon))["daemon"].clone();
-
-    assert_eq!(json(DaemonStatus::NeverRan), json!({"state": "never_ran"}));
-    // A running daemon also says which settings its part of the report is built
-    // with (here, the ones the report was made with: no daemon runs for them).
-    let mut running = expected_beat("running");
-    running["settings"] = json!({"from": "this_call", "why": "not_running"});
-    assert_eq!(
-        json(DaemonStatus::Running {
-            beat: beat.clone(),
-            record: Record::None,
-        }),
-        running
-    );
-    assert_eq!(
-        json(DaemonStatus::NotRunning { beat: beat.clone() }),
-        expected_beat("not_running")
-    );
-    assert_eq!(
-        json(DaemonStatus::Unknown { beat }),
-        expected_beat("unknown")
     );
 }
 

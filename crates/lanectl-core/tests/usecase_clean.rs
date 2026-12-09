@@ -963,7 +963,7 @@ async fn a_cleaning_whose_closing_write_fails_leaves_its_hold_to_end_at_its_time
     rest(&h, 1);
     h.cleaner.plant_output(A, "cargo", "target", 10);
     // The hold is the first write, the closing one the second.
-    h.store.fail_write(h.store.writes() + 2, Failure::Busy);
+    h.store.fail_write(h.store.writes() + 2, Failure::Query);
 
     let report = h.app.clean(everywhere(false)).await.unwrap();
 
@@ -986,7 +986,7 @@ async fn a_store_that_cannot_write_the_hold_stops_the_run_with_an_error_and_hold
     ran_in(&h, A, 4001).await;
     rest(&h, 1);
     h.cleaner.plant_output(A, "cargo", "target", 10);
-    h.store.fail_write(h.store.writes() + 1, Failure::Busy);
+    h.store.fail_write(h.store.writes() + 1, Failure::Query);
 
     let result = h.app.clean(everywhere(false)).await;
 

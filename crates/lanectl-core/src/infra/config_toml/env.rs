@@ -248,7 +248,6 @@ fn timing_reader(key: TimingKey) -> Option<Reader> {
         | TimingKey::WaiterStaleAfter
         | TimingKey::WaitTimeout
         | TimingKey::SignalGrace
-        | TimingKey::StoreBusyTimeout
         | TimingKey::DaemonTick
         | TimingKey::GuardTick
         | TimingKey::ProbeTimeout
@@ -414,7 +413,7 @@ mod tests {
                 assert_ne!(one.variable, other.variable);
             }
         }
-        assert_eq!(listed.len(), 25);
+        assert_eq!(listed.len(), 24);
         assert_eq!(
             listed.first().map(|setting| setting.key),
             Some(DefaultsKey::Class.key())

@@ -17,9 +17,10 @@
 //!   {"outcome":"ran","child":{"state":"exited","code":7}}
 //!   {"outcome":"cancelled","reason":{"kind":"timeout"}}
 //!   {"outcome":"released","lease":"<uuid>"}
-//!   {"outcome":"status","lanes":[..],"expiring":[..],"waiting":[..],"cleaning":[..],"keeps":[..],"daemon":{"state":"never_ran"},
-//!    "guard":{"mode":"shadow","current":false,"strays":[..],"recently_cleared":[..],"loads":[..]},
-//!    "health":{"current":false,"watched":[{"kind":"disk","path":"/","state":"ok","probe":{"state":"readable"}}]}}
+//!   {"outcome":"status","lanes":[..],"expiring":[..],"waiting":[..],"cleaning":[..],"keeps":[..],
+//!    "daemon":{"state":"running","pid":4242,"started_at_micros":..,"beat_at_micros":..,"settings":{"from":"daemon"}},
+//!    "guard":{"mode":"shadow","current":true,"strays":[..],"recently_cleared":[..],"loads":[..]},
+//!    "health":{"current":true,"watched":[{"kind":"disk","path":"/","state":"ok","probe":{"state":"readable"}}]}}
 //!   {"outcome":"history","jobs":[..],"count":2,"oldest_queued_at_micros":0}
 //!   {"outcome":"log","lines":[{"source":"job","at_micros":0,"job":"<uuid>","kind":"job_queued","detail":null},..]}
 //!   {"outcome":"ended","jobs":[..]}   {"outcome":"nothing_to_wait_for","job":{..}}   {"outcome":"unknown"}

@@ -3,12 +3,14 @@
 //!
 //! The caller hands the store a closure and the store runs it inside one
 //! transaction, so reading, deciding with the domain and writing happen
-//! together:
+//! together. The daemon is the one process that has a store; it holds the
+//! state in its memory and keeps it in files, and the other commands ask the
+//! daemon:
 //!
 //! ```text
-//!   Store::read(f)   begin (deferred) ── f(&dyn StoreTx) ── end        nothing is written
-//!   Store::write(f)  begin (immediate) ─ f(&mut dyn StoreTx) ─┬─ Ok  ──> commit
-//!                                                              └─ Err ──> roll back
+//!   Store::read(f)   f(&dyn StoreTx)                                   nothing is written
+//!   Store::write(f)  f(&mut dyn StoreTx) ─┬─ Ok  ──> written to the files ──> kept
+//!                                         └─ Err ──> nothing is kept
 //! ```
 //!
 //! The closure builds a [`Queue`](crate::domain::queue::Queue) from what
@@ -17,9 +19,8 @@
 //! how a state is composed, are the domain's decisions.
 //!
 //! The daemon's life is kept beside the jobs: watch events (appended, never
-//! changed), one beat, the record of the daemon that last started, and one
-//! run, what that daemon started with (the program, and what its settings were
-//! built from), written in the same write as the start. What the
+//! changed), and, for the life of the daemon only, its beat and its run (the
+//! program it runs, written in the same write as the start). What the
 //! guard follows is kept there too: the sightings of builds outside a lease,
 //! live and ended, and how many builds were seen below each lease. What the
 //! health check follows is kept there too: one record per watched resource, of
@@ -27,14 +28,16 @@
 //! it was judged for. What the reactions of an alert that run under terms keep
 //! is kept there too: one record per reaction, of when it was last started and
 //! what it waits for; a schedule keeps its record the same way, and one row
-//! more, of when a daemon first saw it. What a cleaning holds is kept there too: one row per
-//! workspace held for a cleaning, which every use case that loads the queue
-//! reads back, so a hold stops a job whichever command places it. What
-//! `lanectl keep` declared is kept there too: one row per (path, owner), which
+//! more, of when a daemon first saw it. What a cleaning holds is kept there too,
+//! for the life of the daemon: one hold per workspace held for a cleaning, which
+//! every use case that loads the queue reads back, so a hold stops a job
+//! whichever command places it. What
+//! `lanectl keep` declared is kept there too: one per (path, owner), which
 //! a cleaning reads before it looks at a workspace; the keeps of the settings
 //! are not stored. The workspaces lanectl knows, and when each was last used,
-//! are read from the jobs (and, for the lapse of an idle keep, from the
-//! leases held there too). What is written down for the owners who worked in a
+//! are kept from the jobs (and, for the lapse of an idle keep, from the
+//! leases held there too), and outlive the history of the jobs they come
+//! from. What is written down for the owners who worked in a
 //! place that was removed is kept there too: one note for each owner and event
 //! (an inbox), written in the same write as the event, and one row that says
 //! how far the push loop of the daemon has got in the record of the daemon.
@@ -48,26 +51,19 @@
 //!
 //! - A write is atomic. When the closure returns `Err`, none of its writes is
 //!   kept, so a job and its events never disagree after a failure.
-//! - The closure runs at most once, on a thread the store chooses, while it
-//!   holds the transaction. It must be short and must not wait for anything
-//!   outside the store.
+//! - The closure runs at most once, while it holds the transaction. It must be
+//!   short and must not wait for anything outside the store.
 //! - Dropping the future of [`Store::read`] or [`Store::write`] is safe. A
-//!   request that has not started is discarded and changes nothing. A write
-//!   that has started runs to its commit, because stopping half way would
-//!   leave a half-applied state; so a caller that gave up may still find its
-//!   write committed.
-//! - The methods are `async` and do not block the polling thread; the adapter
-//!   does its blocking work on a thread of its own.
-//! - A row that cannot be mapped to a domain value is
-//!   [`StoreError::Corrupt`], not a panic and not a skipped row.
+//!   request that has not started is discarded and changes nothing; one that
+//!   has started runs to its end at once.
+//! - A record that cannot be mapped to a domain value is
+//!   [`StoreError::Corrupt`], not a panic and not a skipped record.
 //!
 //! # Errors
 //!
 //! One [`StoreError`] variant per kind of step that failed, each keeping the
-//! cause. [`StoreError::Busy`] means another process held the store past its
-//! timeout; it is the one failure a caller may expect and wait out.
-//! "Not found" is never an error here: it is `None` from a [`StoreTx`] read or
-//! a `NotFound` decision of the domain.
+//! cause. "Not found" is never an error here: it is `None` from a [`StoreTx`]
+//! read or a `NotFound` decision of the domain.
 
 use std::future::Future;
 
@@ -76,7 +72,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
 use super::SourceError;
-use crate::app::RunRecord;
 use crate::domain::census::{Reported, Snapshot};
 use crate::domain::cleanup::{DeclaredKeep, WorkspaceUse};
 use crate::domain::event::Event;
@@ -91,7 +86,7 @@ use crate::domain::lease::Lease;
 use crate::domain::owner::ProcessIdentity;
 use crate::domain::queue::Cleaning;
 use crate::domain::time::Timestamp;
-use crate::domain::watch::{DaemonBeat, Seq, WatchEvent};
+use crate::domain::watch::{DaemonBeat, DaemonRun, Seq, WatchEvent};
 
 /// Which notes of an inbox to read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,32 +100,21 @@ pub enum Which {
 /// Why a store operation failed.
 #[derive(Debug, Error)]
 pub enum StoreError {
-    /// The store could not be opened.
+    /// The store could not be opened: its files could not be read.
     #[error("the store could not be opened")]
     Open(#[source] SourceError),
-    /// The store's schema could not be brought up to date.
-    #[error("the store could not be migrated")]
-    Migrate(#[source] SourceError),
-    /// A transaction could not begin.
-    #[error("a transaction could not begin")]
-    Begin(#[source] SourceError),
     /// A read or a write inside a transaction failed.
     #[error("a query failed")]
     Query(#[source] SourceError),
-    /// A transaction could not commit.
-    #[error("a transaction could not commit")]
-    Commit(#[source] SourceError),
-    /// Another process held the store past the timeout.
-    #[error("the store was busy past its timeout")]
-    Busy(#[source] SourceError),
-    /// The request was discarded before it started, because its caller gave up.
-    #[error("the request was cancelled before it started")]
-    Cancelled,
-    /// The store has been closed.
+    /// What a write changed could not be written to the store's files; none of
+    /// it is kept.
+    #[error("the store could not write its files")]
+    Write(#[source] SourceError),
+    /// There is no store here: the command is a client of the daemon.
     #[error("the store is closed")]
     Closed,
-    /// A stored row does not map to a domain value.
-    #[error("a stored row is not a valid record")]
+    /// A stored record does not map to a domain value.
+    #[error("a stored record is not a valid record")]
     Corrupt(#[source] SourceError),
 }
 
@@ -395,39 +379,35 @@ pub trait StoreTx {
     /// A [`StoreError`] when the write fails.
     fn append_watch_event(&mut self, event: &WatchEvent) -> Result<Seq, StoreError>;
 
-    /// Stores `beat` as the one record of the daemon, replacing the one that
-    /// was there.
+    /// Keeps `beat` as the one beat of the daemon, replacing the one that was
+    /// there. It lives as long as the daemon and is not written to a file.
     ///
     /// # Errors
     ///
     /// A [`StoreError`] when the write fails.
     fn put_daemon_beat(&mut self, beat: &DaemonBeat) -> Result<(), StoreError>;
 
-    /// The daemon's beat, or `None` when no daemon ever wrote one.
+    /// The daemon's beat, or `None` before this daemon wrote one.
     ///
     /// # Errors
     ///
     /// A [`StoreError`] when the read fails.
     fn daemon_beat(&self) -> Result<Option<DaemonBeat>, StoreError>;
 
-    /// Stores `run` as the one record of what the daemon started with,
-    /// replacing the one that was there.
+    /// Keeps `run` as the one record of what this daemon runs, replacing the
+    /// one that was there. Like the beat, it is not written to a file.
     ///
     /// # Errors
     ///
     /// A [`StoreError`] when the write fails.
-    fn put_daemon_run(&mut self, run: &RunRecord) -> Result<(), StoreError>;
+    fn put_daemon_run(&mut self, run: &DaemonRun) -> Result<(), StoreError>;
 
-    /// What the daemon that last started recorded of itself, or `None` when no
-    /// daemon of this version ever did. It may be the record of an earlier
-    /// daemon than the one the beat names:
-    /// [`DaemonRun::belongs_to`](crate::domain::watch::DaemonRun::belongs_to)
-    /// says.
+    /// What this daemon recorded of itself, or `None` before it did.
     ///
     /// # Errors
     ///
     /// A [`StoreError`] when the read fails.
-    fn daemon_run(&self) -> Result<Option<RunRecord>, StoreError>;
+    fn daemon_run(&self) -> Result<Option<DaemonRun>, StoreError>;
 
     /// The distinct workspaces of every job ever recorded, in no set order.
     /// These are the workspaces lanectl knows, from which the guard picks the

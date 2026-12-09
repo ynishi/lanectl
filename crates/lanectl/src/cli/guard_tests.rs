@@ -17,7 +17,7 @@ fn json_of(outcome: &CliOutcome) -> serde_json::Value {
 
 fn guard_lines(outcome: &CliOutcome) -> String {
     let text = stdout_text(outcome);
-    let (_, rest) = text.split_once("daemon: never started\n").unwrap();
+    let (_, rest) = text.split_once("  settings: the daemon's\n").unwrap();
     // The health check's block follows the guard's and is not part of it.
     let (guard, _) = rest.split_once("health:").unwrap();
     guard.to_owned()
@@ -64,33 +64,12 @@ fn each_build_outside_a_lease_has_its_own_line_and_the_count_is_in_the_first() {
 }
 
 #[test]
-fn strays_of_a_daemon_that_is_not_running_are_said_to_be_from_its_last_round() {
+fn the_strays_are_always_current_in_json() {
     let mut guard = testkit::quiet_guard();
-    guard.current = false;
     guard.strays.push(testkit::flagged(123, 100, 115));
-    let outcome = status_with(guard.clone());
-    assert_eq!(
-        guard_lines(&outcome),
-        "guard: shadow, 1 build outside a lease as of the daemon's last round \
-         (the daemon is not running)\n\
-         \x20 pid 123 cargo build --release (recipe cargo), outside since 1970-01-01T00:01:40Z, in /opt/u/ws\n"
-    );
-    assert_eq!(json_of(&outcome)["guard"]["current"], json!(false));
-
-    guard.current = true;
     assert_eq!(
         json_of(&status_with(guard))["guard"]["current"],
         json!(true)
-    );
-}
-
-#[test]
-fn a_guard_with_no_strays_does_not_blame_the_daemon_for_a_list_it_does_not_show() {
-    let mut guard = testkit::quiet_guard();
-    guard.current = false;
-    assert_eq!(
-        guard_lines(&status_with(guard)),
-        "guard: shadow, nothing outside a lease\n"
     );
 }
 

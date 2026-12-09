@@ -19,7 +19,7 @@
 //!                         cleaner: `Harness::engine`)
 //!   ScriptedPrograms    what the files of executables look like, as the test says, and the one program
 //!                         that asks; an argument of `status`, so a part of the Harness only through
-//!                         its `status` and `status_with`
+//!                         its `status`
 //!   ScriptedRunner      children that end as scripted; records signals and kills
 //!   ScriptedSignals     signals delivered now or at a time on the clock
 //!   ScriptedWorkspaces  one fixed workspace, or the directory asked for, the overlaps and the
@@ -58,8 +58,8 @@ pub mod worktrees;
 
 pub use clock::ManualClock;
 pub use harness::{
-    EARLIER, Harness, START, acquire_request, defaults, leave_waiting, owner, run_request, secs,
-    settings, settings_with_burst, settings_with_capacity, sourced,
+    DAEMON_PID, EARLIER, Harness, START, acquire_request, defaults, leave_waiting, owner,
+    run_request, secs, settings, settings_with_burst, settings_with_capacity, sourced,
 };
 pub use notices::Recorder;
 pub use runner::{ChildScript, StartFailure, killed, signaled};

@@ -1091,26 +1091,6 @@ async fn status_says_since_when_a_schedule_is_due_and_what_it_waits_for_and_writ
 }
 
 #[tokio::test]
-async fn status_of_only_schedules_with_no_daemon_running_is_stale_once_a_daemon_has_seen_one() {
-    let h = watching(vec![
-        plain("seen", 100, &["a"]),
-        plain("unseen", 100, &["b"]),
-    ]);
-
-    let nothing_seen = h.status().await.unwrap().health;
-    assert!(!nothing_seen.current);
-    assert!(
-        !nothing_seen.is_stale(),
-        "no round to be as of: no schedule was seen"
-    );
-
-    h.store.plant_schedule(name("seen"), at(0));
-    let seen = h.status().await.unwrap().health;
-    assert!(!seen.current, "no daemon runs");
-    assert!(seen.is_stale(), "nothing will start the schedule");
-}
-
-#[tokio::test]
 async fn a_waiting_said_for_an_earlier_due_moment_is_not_shown_for_this_one() {
     let h = watching(vec![plain("late", 100, &["a"])]);
     h.store.plant_schedule(name("late"), EARLIER);

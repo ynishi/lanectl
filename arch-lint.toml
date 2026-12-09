@@ -19,7 +19,9 @@ enabled = true
 [rules.no-unwrap-expect]
 # lanectl-test-support is test code that lives in a crate of its own: a failing
 # assertion is how a test reports, as in the `tests/` of the other crates.
-exclude_files = ["crates/lanectl-test-support/**"]
+# The `tests_*.rs` modules of the file store are `#[cfg(test)]` modules whose
+# names arch-lint does not take for test files.
+exclude_files = ["crates/lanectl-test-support/**", "crates/lanectl-core/src/infra/store_files/tests_*.rs"]
 
 [[scopes]]
 name = "domain"

@@ -222,12 +222,6 @@ fn holding() -> Result<StatusReport, StatusError> {
     Ok(testkit::status_holding(lease))
 }
 
-fn busy() -> Result<StatusReport, StatusError> {
-    Err(StatusError::Store(StoreError::Busy(Box::new(
-        io::Error::other("locked"),
-    ))))
-}
-
 fn broken() -> Result<StatusReport, StatusError> {
     Err(StatusError::Store(StoreError::Query(Box::new(
         io::Error::other("disk gone"),
@@ -295,27 +289,18 @@ async fn status_answers_the_json_of_status_json() {
 
 #[tokio::test]
 async fn a_store_that_failed_is_an_error_of_its_kind_with_its_causes() {
-    let (addr, _stop) = serving(answering(busy)).await;
-    let (code, body) = get_json(addr, "/status").await;
-    assert_eq!(code, 503);
-    assert_eq!(
-        body,
-        json!({
-            "kind": "store_busy",
-            "error": ["the store failed", "the store was busy past its timeout", "locked"],
-        })
-    );
-    let read: ErrorDto = serde_json::from_value(body).unwrap();
-    assert_eq!(read.kind, ErrorKindDto::StoreBusy);
-
     let (addr, _stop) = serving(answering(broken)).await;
     let (code, body) = get_json(addr, "/status").await;
     assert_eq!(code, 500);
-    assert_eq!(body["kind"], "store");
     assert_eq!(
-        body["error"],
-        json!(["the store failed", "a query failed", "disk gone"])
+        body,
+        json!({
+            "kind": "store",
+            "error": ["the store failed", "a query failed", "disk gone"],
+        })
     );
+    let read: ErrorDto = serde_json::from_value(body).unwrap();
+    assert_eq!(read.kind, ErrorKindDto::Store);
 }
 
 #[tokio::test]

@@ -219,7 +219,7 @@ fn a_command_that_asks_the_daemon_stops_with_125_and_says_how_to_start_one_when_
         );
     }
     // None of these opens a store: without a daemon nothing is made.
-    assert!(!sandbox.path().join("state").join("lanectl.db").exists());
+    assert!(!sandbox.path().join("state").join("state.json").exists());
 }
 
 #[test]

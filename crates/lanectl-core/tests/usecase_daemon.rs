@@ -24,8 +24,9 @@ use common::{
     EARLIER, Failure, Harness, START, acquire_request, active, ended, event_kinds, owner, settings,
     the_lease,
 };
+use lanectl_core::app::ports::StoreError;
 use lanectl_core::app::{
-    AcquireHolder, AcquireReport, DaemonEnd, DaemonError, DaemonStatus, WaitMode,
+    AcquireHolder, AcquireReport, DaemonEnd, DaemonError, StatusError, WaitMode,
 };
 use lanectl_core::domain::guard::GuardMode;
 use lanectl_core::domain::ids::LeaseId;
@@ -223,7 +224,7 @@ async fn a_round_whose_write_fails_does_not_end_the_daemon_and_the_next_one_work
 async fn a_round_whose_read_fails_does_not_end_the_daemon_either() {
     let h = manual_daemon();
     // The daemon's start is a write; the first read is the first round's.
-    h.store.fail_read(1, Failure::Busy);
+    h.store.fail_read(1, Failure::Query);
     let driver = async {
         until_sleeps(&h, 1).await;
         assert_eq!(h.store.daemon_beat().unwrap().beat_at(), START);
@@ -343,66 +344,34 @@ async fn put_beat(h: &Harness, pid: u32) -> DaemonBeat {
     beat
 }
 
-/// What `status` says of the daemon, as the name of the state and the beat it
-/// names. The record of a running daemon is looked at by its own tests.
-fn state_of(status: &DaemonStatus) -> (&'static str, Option<DaemonBeat>) {
-    match status {
-        DaemonStatus::NeverRan => ("never_ran", None),
-        DaemonStatus::Running { beat, .. } => ("running", Some(beat.clone())),
-        DaemonStatus::NotRunning { beat } => ("not_running", Some(beat.clone())),
-        DaemonStatus::Unknown { beat } => ("unknown", Some(beat.clone())),
-    }
-}
-
 #[tokio::test]
-async fn status_says_the_daemon_never_ran_when_no_beat_was_ever_written() {
+async fn status_names_the_beat_the_daemon_wrote() {
     let h = Harness::new();
+    let beat = put_beat(&h, 700).await;
 
     let status = h.status().await.unwrap();
 
-    assert_eq!(state_of(&status.daemon), ("never_ran", None));
+    assert_eq!(status.daemon.beat, beat);
 }
 
 #[tokio::test]
-async fn status_says_running_when_the_process_of_the_beat_is_there() {
+async fn status_of_a_store_with_no_beat_is_a_corrupt_store() {
     let h = Harness::new();
-    let beat = put_beat(&h, 700).await;
-    h.processes.set_present(700, EARLIER);
 
-    let status = h.status().await.unwrap();
+    // Not through the harness, which gives the store the beat of the daemon
+    // that answers.
+    let status = h.app.status(&h.programs).await;
 
-    assert_eq!(state_of(&status.daemon), ("running", Some(beat)));
-}
-
-#[tokio::test]
-async fn status_says_not_running_when_the_process_is_gone_or_its_id_is_another_process() {
-    let h = Harness::new();
-    let beat = put_beat(&h, 700).await;
-    h.processes.set_absent(700);
-    let gone = h.status().await.unwrap();
-    h.processes.set_present(700, START);
-    let reused = h.status().await.unwrap();
-
-    assert_eq!(state_of(&gone.daemon), ("not_running", Some(beat.clone())));
-    assert_eq!(state_of(&reused.daemon), ("not_running", Some(beat)));
-}
-
-#[tokio::test]
-async fn status_says_unknown_when_the_process_of_the_beat_cannot_be_read() {
-    let h = Harness::new();
-    let beat = put_beat(&h, 700).await;
-    h.processes.set_unreadable(700);
-
-    let status = h.status().await.unwrap();
-
-    assert_eq!(state_of(&status.daemon), ("unknown", Some(beat)));
+    assert!(
+        matches!(status, Err(StatusError::Store(StoreError::Corrupt(_)))),
+        "{status:?}"
+    );
 }
 
 #[tokio::test]
 async fn status_reads_the_beat_and_writes_nothing() {
     let h = Harness::new();
     put_beat(&h, 700).await;
-    h.processes.set_present(700, EARLIER);
     let writes = h.store.writes();
     let before = (
         h.store.snapshot(),
@@ -424,18 +393,31 @@ async fn status_reads_the_beat_and_writes_nothing() {
 }
 
 #[tokio::test]
-async fn a_daemon_that_stopped_is_not_running_for_status_once_its_process_is_gone() {
+async fn the_start_is_recorded_before_the_loops_run() {
     let h = manual_daemon();
+
+    let started = h.app.daemon_start(h.boot()).await.unwrap();
+
+    // Nothing of the loops has run: no sleep, no round, and the beat is the
+    // first one.
+    assert!(h.clock.sleeps().is_empty());
+    assert_eq!(
+        h.store.watch_events(),
+        vec![WatchEvent::DaemonStarted { at: START }]
+    );
+    let beat = h.store.daemon_beat().unwrap();
+    assert_eq!(beat.beat_at(), START);
+    assert_eq!(h.status().await.unwrap().daemon.beat, beat);
+
     let driver = async {
         until_sleeps(&h, 1).await;
         h.signals.push(Signal::Terminate);
     };
-    let (end, ()) = tokio::join!(h.daemon(), driver);
+    let (end, ()) = tokio::join!(h.app.daemon_until_stopped(started), driver);
+
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
-    let beat = h.store.daemon_beat().unwrap();
-
-    h.processes.set_absent(100);
-    let status = h.status().await.unwrap();
-
-    assert_eq!(state_of(&status.daemon), ("not_running", Some(beat)));
+    assert_eq!(
+        h.store.watch_events().last(),
+        Some(&WatchEvent::DaemonStopped { at: START })
+    );
 }

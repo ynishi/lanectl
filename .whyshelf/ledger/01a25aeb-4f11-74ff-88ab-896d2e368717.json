@@ -1,0 +1,83 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "7fc073e73749d4f9790e0531fa67848356866903",
+      "hash": "sha256:b42c1326da6491b80826a4fe216696899121192da6a99f32f5d8722d9e64d2a5",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/guard/sighting/tests.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "c41c75e1890315224ec59cc0bcee77b21b5c8f3d",
+      "hash": "sha256:cbf1b8cb2d703e24278c31fb07ecf3d363d0661fca372ba8cf01579459c508f4",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/infra/store_files/tests_documents.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "b1e6b7c820c73d582e7c1f1ca04971c80a762234",
+      "hash": "sha256:968aa1251b8a8def36cb70ed3c54e6cbbc827d4f9942a7ad8c7da2facdda85a6",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/infra/store_files/tests_state.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "038873e49e07d403f44ea79d5470ea522fbfc1c8",
+      "hash": "sha256:fa38645961c76737eb01885bc06cc8070f86fa94626dda3a45a23996cfa301a2",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/common/store.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "5a40fd115519bb993ec069456dbcb5a8670399cf",
+      "hash": "sha256:3b998d56cbeef42916e35f1327495ffea6ae59b9860709d54c1cfc09899a7d3d",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_guard.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "b54475fa56d4324f5cbbddb15273fd0a78724402",
+      "hash": "sha256:993d31d9e064ebdbc4fa54a1239aeaf776fa735d314eac99162ccbb62a62d87d",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_guard_enforce.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796821700161,
+  "expires": null,
+  "frame": [
+    {
+      "address": "4e4fdc6ab2fff1aa0ce53b686f7c3ab01cf761a1",
+      "hash": "sha256:71a0a990246dc605d02df6ecbe97c127d8753b30424d2a06866c3be2ff4c37f5",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "31"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a238c7-09ee-757d-aecd-c62a067bcdf2"
+    }
+  ],
+  "id": "01a25aeb-4f11-74ff-88ab-896d2e368717",
+  "kind": "decision",
+  "reason": "it still holds after the store moved from SQLite to state.json and JSON Lines (stage 4), with its tests ported",
+  "revision": "0a68c1236e726f343d63a0747ed012bfef3b61e3",
+  "seen": "sha256:b8a42bf677cbbc4fee161c101c76ae0ac0dfe7056c82d10cc086d2511d41390d",
+  "seen_address": "b13f4f9de9ba462364f03acf351b3552f22c4143",
+  "subject": "01a238c7-09ee-757d-aecd-c62bd37f7110",
+  "v": 1,
+  "verb": "approve"
+}

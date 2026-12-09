@@ -1006,9 +1006,9 @@ mod tests {
         Ok(testkit::status_holding(lease))
     }
 
-    fn busy() -> Result<StatusReport, StatusError> {
-        Err(StatusError::Store(StoreError::Busy(Box::new(
-            io::Error::other("locked"),
+    fn failing() -> Result<StatusReport, StatusError> {
+        Err(StatusError::Store(StoreError::Write(Box::new(
+            io::Error::other("disk full"),
         ))))
     }
 
@@ -1087,19 +1087,19 @@ mod tests {
     #[tokio::test]
     async fn an_error_of_a_daemon_that_was_reached_is_an_error_and_not_no_daemon() {
         let dir = tempfile::tempdir().unwrap();
-        let _daemon = daemon_in(dir.path(), answering(busy)).await;
+        let _daemon = daemon_in(dir.path(), answering(failing)).await;
         let error = status(dir.path()).await.unwrap_err();
         let ClientError::Refused { code, error, .. } = &error else {
             panic!("{error:?}");
         };
-        assert_eq!(*code, 503);
-        assert_eq!(error.kind, ErrorKindDto::StoreBusy);
+        assert_eq!(*code, 500);
+        assert_eq!(error.kind, ErrorKindDto::Store);
         assert_eq!(
             error.error,
             [
                 "the store failed",
-                "the store was busy past its timeout",
-                "locked"
+                "the store could not write its files",
+                "disk full"
             ]
         );
     }

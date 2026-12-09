@@ -41,12 +41,8 @@
 //!   has no deadline and ends only when what it follows has ended or a signal
 //!   comes.
 //! - A lease whose job is not in the store, and a job of the set that is gone,
-//!   are [`StoreError::Corrupt`]: the store never loses a job.
-//! - A read that finds the store busy does not end the wait, the first one
-//!   included: it warns and reads again after a poll interval, and the deadline
-//!   does not move. When the time is up (or a signal comes) before the first
-//!   read has worked, the wait ends with the store's busy error: how many jobs
-//!   are alive is not known, so no `Stopped` is made up.
+//!   are [`StoreError::Corrupt`]: the store never loses a job it is following.
+//! - A failed read ends the wait with the store's error.
 
 use std::fmt;
 
@@ -169,20 +165,7 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
         // On the steady clock, as `pause` reads it.
         let deadline = wait_limit(request.wait_timeout, timing.wait_timeout())
             .deadline(self.ports.clock.steady_now());
-        let found = loop {
-            match self.find_watched(&request.watched).await {
-                Err(WatchError::Store(StoreError::Busy(source))) => {
-                    tracing::warn!(?source, "the store was busy; reading again");
-                    // Nothing is known of the jobs, so a wait that is over
-                    // before they are read has no count to stop with: it is
-                    // the store's failure.
-                    if let Pause::Over(_) = self.pause(deadline, stop).await {
-                        return Err(WatchError::Store(StoreError::Busy(source)));
-                    }
-                }
-                other => break other?,
-            }
-        };
+        let found = self.find_watched(&request.watched).await?;
         let set = match request.watched.begin(&found.jobs) {
             Begun::Unknown => return Ok(WatchReport::Unknown),
             Begun::NothingLive(job) => {
@@ -213,13 +196,7 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
             if let Pause::Over(end) = self.pause(deadline, stop).await {
                 return Ok(WatchReport::Stopped { end, live });
             }
-            let found = match self.find_set(set).await {
-                Err(StoreError::Busy(source)) => {
-                    tracing::warn!(?source, "the store was busy; polling again");
-                    continue;
-                }
-                other => other?,
-            };
+            let found = self.find_set(set).await?;
             match set.step(&found.jobs) {
                 WatchStep::Ended(jobs) => {
                     let rows = jobs

@@ -18,8 +18,8 @@
 //!
 //! - An `App` holds no state of its own beyond its ports and settings: what a
 //!   use case knows about jobs and leases it reads from the store each time.
-//!   The daemon's store keeps the live jobs, leases and holds in its memory
-//!   (`infra::LiveStore`), so the daemon's `App` is the one that decides on
+//!   The daemon's store keeps the whole state in its memory
+//!   (`infra::store_files`), so the daemon's `App` is the one that decides on
 //!   them; an `App` of a command that is the daemon's client is given the
 //!   daemon as [`Lanes`] ([`App::through`]) and asks it for slots and holds.
 //! - The service manager is not one of the ports: it needs no store, so a

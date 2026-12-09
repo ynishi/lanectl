@@ -26,7 +26,7 @@ fn json_of(outcome: &CliOutcome) -> serde_json::Value {
 
 fn guard_lines(outcome: &CliOutcome) -> String {
     let text = stdout_text(outcome);
-    let (_, rest) = text.split_once("daemon: never started\n").unwrap();
+    let (_, rest) = text.split_once("  settings: the daemon's\n").unwrap();
     let (guard, _) = rest.split_once("health:").unwrap();
     guard.to_owned()
 }

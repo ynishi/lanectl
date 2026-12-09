@@ -2,24 +2,24 @@
 //! making it so.
 //!
 //! ```text
-//!   look(state dir, database)      the directory, the database, its -wal and -shm (the ones that are there)
+//!   look(state dir, its files)     the directory, state.json, the history directory (the ones that are there)
 //!        owner, me, mode ──Placement::of──> Private | Loose | NotOwner        (a pure function of three numbers)
 //!        Placement::together(each)  NotOwner if any is, else Loose if any is, else Private
 //!   settle(items, chmod)
 //!        Private  ──> Placed::Private
-//!        NotOwner ──> Placed::Withheld(NotOwner)             nothing is changed
+//!        NotOwner ──> Placed::NotOwner                       nothing is changed
 //!        Loose    ──> tighten(items, chmod) ──┬─ Done ──────> Placed::Private        (a line in the log says so)
-//!                                             └─ Failed ────> Placed::Withheld(CouldNotTighten)
+//!                                             └─ Failed ────> Placed::CouldNotTighten
 //!                                                              (a line in the log says which path and why)
 //! ```
 //!
 //! # Invariants
 //!
-//! - It is for a daemon that is about to record the settings it runs with, and
-//!   is never done for another command: `status`, `run` and the rest leave the
-//!   mode of a place that is there as it is. A place made new is made private
-//!   when it is made (the state directory by [`assemble`](super::assemble()),
-//!   the database by the store), so this has only places that were there before.
+//! - It is for the daemon, the one writer of the state directory, and is never
+//!   done for another command: `status`, `run` and the rest leave the mode of a
+//!   place that is there as it is. A place made new is made private when it is
+//!   made (the state directory by [`assemble`](super::assemble()), the files by
+//!   the store), so this has only places that were there before.
 //! - A place is private when it is owned by the user that runs this process and
 //!   no bit of the group or others is set. A directory is made 0700 and a file
 //!   0600. What belongs to another user is never changed.
@@ -39,8 +39,6 @@
 use std::io;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
-
-use crate::domain::watch::Withheld;
 
 /// The mode of a directory that only its owner may use.
 pub const DIR_MODE: u32 = 0o700;
@@ -135,17 +133,16 @@ pub enum Tightened {
     },
 }
 
-/// What a daemon may do about recording its settings, as the places say.
+/// Whether the places of the store are private to the user, as the daemon
+/// found and left them. The log says which; nothing else depends on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Placed {
     /// The places are private to the user (they were, or they were made so).
     Private,
-    /// They are not, and could not be made so: nothing is recorded, for this
-    /// reason.
-    Withheld(Withheld),
-    /// The places were not looked at: the command is not the daemon and
-    /// opens no store.
-    NotChecked,
+    /// A place belongs to another user and was left as it was.
+    NotOwner,
+    /// A place was the user's and loose, and could not be made private.
+    CouldNotTighten,
 }
 
 /// The state of the place `path`, or `None` when there is nothing there.
@@ -193,10 +190,10 @@ pub fn settle(items: &[Item], chmod: impl Fn(&Path, u32) -> io::Result<()>) -> P
         Placement::Private => Placed::Private,
         Placement::NotOwner => {
             tracing::warn!(
-                "the state directory or the store belongs to another user: the daemon does not \
-                 record its settings"
+                "the state directory or the store belongs to another user: its mode is left as \
+                 it is"
             );
-            Placed::Withheld(Withheld::NotOwner)
+            Placed::NotOwner
         }
         Placement::Loose => match tighten(items, chmod) {
             Tightened::Done => {
@@ -215,10 +212,9 @@ pub fn settle(items: &[Item], chmod: impl Fn(&Path, u32) -> io::Result<()>) -> P
                 tracing::warn!(
                     path = %path.display(),
                     error = %source,
-                    "could not make the state directory or the store private: the daemon does not \
-                     record its settings"
+                    "could not make the state directory or the store private"
                 );
-                Placed::Withheld(Withheld::CouldNotTighten)
+                Placed::CouldNotTighten
             }
         },
     }
@@ -285,8 +281,8 @@ mod tests {
     fn tightening_changes_only_the_loose_places_to_the_mode_of_their_kind() {
         let items = [
             item("state", Kind::Dir, Placement::Loose),
-            item("lanectl.db", Kind::File, Placement::Private),
-            item("lanectl.db-wal", Kind::File, Placement::Loose),
+            item("state.json", Kind::File, Placement::Private),
+            item("state.json.tmp", Kind::File, Placement::Loose),
         ];
         let changed = RefCell::new(Vec::new());
         let result = tighten(&items, |path, mode| {
@@ -298,7 +294,7 @@ mod tests {
             changed.into_inner(),
             [
                 (PathBuf::from("/abs/path/state"), 0o700),
-                (PathBuf::from("/abs/path/lanectl.db-wal"), 0o600),
+                (PathBuf::from("/abs/path/state.json.tmp"), 0o600),
             ]
         );
     }
@@ -307,7 +303,7 @@ mod tests {
     fn a_failed_change_stops_the_tightening_and_names_the_path_and_the_error() {
         let items = [
             item("state", Kind::Dir, Placement::Loose),
-            item("lanectl.db", Kind::File, Placement::Loose),
+            item("state.json", Kind::File, Placement::Loose),
         ];
         let tried = RefCell::new(0);
         let result = tighten(&items, |_, _| {
@@ -333,10 +329,10 @@ mod tests {
     fn settling_places_of_another_user_withholds_and_changes_nothing() {
         let items = [
             item("state", Kind::Dir, Placement::Loose),
-            item("lanectl.db", Kind::File, Placement::NotOwner),
+            item("state.json", Kind::File, Placement::NotOwner),
         ];
         let placed = settle(&items, |_, _| panic!("nothing is to be changed"));
-        assert_eq!(placed, Placed::Withheld(Withheld::NotOwner));
+        assert_eq!(placed, Placed::NotOwner);
     }
 
     #[test]
@@ -351,6 +347,6 @@ mod tests {
         let placed = settle(&items, |_, _| {
             Err(io::Error::from(io::ErrorKind::PermissionDenied))
         });
-        assert_eq!(placed, Placed::Withheld(Withheld::CouldNotTighten));
+        assert_eq!(placed, Placed::CouldNotTighten);
     }
 }

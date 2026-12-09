@@ -45,12 +45,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::clean::{CleaningDto, SweepActionDto, top_level_program};
-use super::daemon::{DaemonStateDto, WhyDto};
+use super::daemon::DaemonStateDto;
 use super::guard::GuardDto;
 use super::health::{DoKindDto, HealthDto};
 use super::keep::KeepDto;
 use super::{LeaseExpiryDto, WaitReasonDto};
-use crate::cli::error::causes;
 use crate::cli::exit::DaemonConfig;
 use crate::cli::text::lane_kind;
 
@@ -340,7 +339,7 @@ impl From<&StatusReport> for StatusDto {
             waiting: report.waiting.iter().map(WaitingDto::from).collect(),
             cleaning: report.cleanings.iter().map(CleaningDto::from).collect(),
             keeps: report.keeps.iter().map(KeepDto::from).collect(),
-            daemon: DaemonStateDto::of(&report.daemon, &report.from),
+            daemon: DaemonStateDto::of(&report.daemon),
             guard: (&report.guard).into(),
             health: (&report.health).into(),
         }
@@ -786,9 +785,16 @@ impl From<&[ConfigLine]> for ConfigDto {
     }
 }
 
+/// Why `config show --daemon` has no settings to show, as JSON names it: no
+/// daemon answered, so there is no running daemon to show (`no_record`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "why", rename_all = "snake_case")]
+pub(super) enum UnavailableDto {
+    NoRecord,
+}
+
 /// The JSON of `config show --daemon`: the settings in the form of `config show
-/// --json`, or, when there are none, why (`no_record`, `withheld` with its
-/// `reason`, or `unreadable` with the `error` and its causes).
+/// --json`, or, when no daemon answered, why (`no_record`).
 #[derive(Debug, Serialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub(super) enum DaemonConfigDto {
@@ -798,7 +804,7 @@ pub(super) enum DaemonConfigDto {
     #[serde(rename = "config_unavailable")]
     Unavailable {
         #[serde(flatten)]
-        why: WhyDto,
+        why: UnavailableDto,
     },
 }
 
@@ -809,17 +815,7 @@ impl From<&DaemonConfig> for DaemonConfigDto {
                 ConfigDto::Config { settings } => Self::Config { settings },
             },
             DaemonConfig::NoRecord => Self::Unavailable {
-                why: WhyDto::NoRecord,
-            },
-            DaemonConfig::Withheld(reason) => Self::Unavailable {
-                why: WhyDto::Withheld {
-                    reason: (*reason).into(),
-                },
-            },
-            DaemonConfig::Unreadable(error) => Self::Unavailable {
-                why: WhyDto::Unreadable {
-                    error: causes(error),
-                },
+                why: UnavailableDto::NoRecord,
             },
         }
     }
@@ -827,18 +823,14 @@ impl From<&DaemonConfig> for DaemonConfigDto {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::super::tests::json_of;
     use super::*;
     use crate::cli::exit::CliOutcome;
     use crate::cli::testkit;
     use crate::cli::text::status_text;
-    use lanectl::app::settings::{PartialSettings, Settings, SettingsError};
     use lanectl::app::{
-        CensusView, DaemonStatus, HealthStatus, Layer, ProgramCheck, Record, RecordedSettings,
-        ScheduleStatus, ScheduleView, SettingsFrom, Unreadable, WaitingReaction, WatchedStatus,
-        Why,
+        CensusView, DaemonStatus, HealthStatus, Layer, ProgramCheck, Record, ScheduleStatus,
+        ScheduleView, WaitingReaction, WatchedStatus,
     };
     use lanectl::domain::census::{
         DirPath, Mismatch, Unaccounted, Withheld as CensusWithheld, WithheldWhy,
@@ -857,8 +849,19 @@ mod tests {
     use lanectl::domain::owner::ProcessIdentity;
     use lanectl::domain::queue::WaitReason;
     use lanectl::domain::time::{Span, Timestamp};
-    use lanectl::domain::watch::{DaemonRun, Mark, ProgramMatch, ProgramSeen, Withheld};
+    use lanectl::domain::watch::{DaemonRun, Mark, ProgramMatch, ProgramSeen};
     use serde_json::json;
+
+    /// The daemon of [`testkit::answering`], as `status --json` writes it.
+    fn answering_json() -> serde_json::Value {
+        json!({
+            "state": "running",
+            "pid": 4242,
+            "started_at_micros": 10_000_000,
+            "beat_at_micros": 20_000_000,
+            "settings": {"from": "daemon"},
+        })
+    }
 
     #[test]
     fn status_lists_each_lane_with_its_leases() {
@@ -885,7 +888,7 @@ mod tests {
                 "waiting": [],
                 "cleaning": [],
                 "keeps": [],
-                "daemon": {"state": "never_ran"},
+                "daemon": answering_json(),
                 "guard": {
                     "mode": "shadow",
                     "current": true,
@@ -989,7 +992,7 @@ mod tests {
                 }],
                 "cleaning": [],
                 "keeps": [],
-                "daemon": {"state": "never_ran"},
+                "daemon": answering_json(),
                 "guard": {
                     "mode": "shadow",
                     "current": true,
@@ -1051,25 +1054,14 @@ mod tests {
         Timestamp::from_micros(secs * 1_000_000)
     }
 
-    fn defaults() -> Settings {
-        match Settings::layered(
-            PartialSettings::default(),
-            PartialSettings::default(),
-            PartialSettings::default(),
-        ) {
-            Ok(sourced) => sourced.into_settings(),
-            Err(error) => panic!("the defaults are refused: {error:?}"),
-        }
-    }
-
     fn running(record: Record) -> DaemonStatus {
-        DaemonStatus::Running {
+        DaemonStatus {
             beat: testkit::beat(100),
             record,
         }
     }
 
-    fn found(matched: ProgramMatch, settings: RecordedSettings) -> Record {
+    fn found(matched: ProgramMatch) -> Record {
         let beat = testkit::beat(100);
         Record::Found {
             run: Box::new(DaemonRun::of_beat(
@@ -1081,7 +1073,6 @@ mod tests {
                 },
             )),
             program: ProgramCheck { matched },
-            settings,
         }
     }
 
@@ -1167,15 +1158,10 @@ mod tests {
             declared(2, KeepEnd::At(at(9_000))),
             declared(3, KeepEnd::Idle(Span::from_secs(3_600))),
         ];
-        report.daemon = running(found(
-            ProgramMatch::Replaced,
-            RecordedSettings::Read(Box::new(defaults())),
-        ));
-        report.from = SettingsFrom::Daemon;
+        report.daemon = running(found(ProgramMatch::Replaced));
 
         let mut guard = testkit::quiet_guard();
         guard.mode = GuardMode::Enforce;
-        guard.current = false;
         guard.strays.push(below(124, 123, 1));
         guard.strays.push(testkit::flagged(123, 100, 115));
         guard.strays.push(testkit::sighting_in(
@@ -1231,7 +1217,6 @@ mod tests {
             level: Level::Critical,
         };
         report.health = HealthStatus {
-            current: false,
             watched: vec![
                 WatchedStatus {
                     subject: Subject::Disk {
@@ -1345,47 +1330,18 @@ mod tests {
         let (_, lease) = testkit::granted();
         reports.push(testkit::status_holding(lease));
 
-        for daemon in [
-            DaemonStatus::NotRunning {
-                beat: testkit::beat(100),
-            },
-            DaemonStatus::Unknown {
-                beat: testkit::beat(100),
-            },
-        ] {
-            let mut report = testkit::empty_status();
-            report.daemon = daemon;
-            reports.push(report);
-        }
         let mut no_record = testkit::empty_status();
         no_record.daemon = running(Record::None);
-        no_record.from = SettingsFrom::ThisCall(Why::NoRecord);
         reports.push(no_record);
-        let mut withheld = testkit::empty_status();
-        withheld.daemon = running(found(
-            ProgramMatch::Gone,
-            RecordedSettings::Withheld(Withheld::CouldNotTighten),
-        ));
-        withheld.from = SettingsFrom::ThisCall(Why::Withheld(Withheld::CouldNotTighten));
-        reports.push(withheld);
-        let why = Arc::new(Unreadable::Settings(SettingsError::Invalid {
-            key: "guard.mode".to_owned(),
-            reason: "not a mode".to_owned(),
-        }));
-        let mut unreadable = testkit::empty_status();
-        unreadable.daemon = running(found(
-            ProgramMatch::Unknown,
-            RecordedSettings::Unreadable(Arc::clone(&why)),
-        ));
-        unreadable.from = SettingsFrom::ThisCall(Why::Unreadable(why));
-        reports.push(unreadable);
-        let mut same = testkit::empty_status();
-        same.daemon = running(found(
+        for matched in [
             ProgramMatch::Same,
-            RecordedSettings::Read(Box::new(defaults())),
-        ));
-        same.from = SettingsFrom::Daemon;
-        reports.push(same);
+            ProgramMatch::Gone,
+            ProgramMatch::Unknown,
+        ] {
+            let mut report = testkit::empty_status();
+            report.daemon = running(found(matched));
+            reports.push(report);
+        }
         let mut off = testkit::empty_status();
         off.guard.mode = GuardMode::Off;
         reports.push(off);
@@ -1421,21 +1377,14 @@ mod tests {
     }
 
     #[test]
-    fn the_health_part_says_it_is_stale_only_when_it_is() {
-        let json = round_trip(&full());
-        assert_eq!(json["health"]["stale"], json!(true));
-        assert_eq!(json["health"]["current"], json!(false));
-        let text = status_text(&StatusDto::from(&full()));
-        assert!(
-            text.contains("health: as of the daemon's last round (the daemon is not running)\n"),
-            "{text}"
-        );
-
-        let json = round_trip(&testkit::empty_status());
-        assert!(json["health"].get("stale").is_none());
-        // Not current, and nothing read: not stale.
-        let mut unread = testkit::empty_status();
-        unread.health.current = false;
-        assert!(round_trip(&unread)["health"].get("stale").is_none());
+    fn the_guard_and_the_health_parts_are_always_current_and_never_stale() {
+        for report in [full(), testkit::empty_status()] {
+            let json = round_trip(&report);
+            assert_eq!(json["guard"]["current"], json!(true));
+            assert_eq!(json["health"]["current"], json!(true));
+            assert!(json["health"].get("stale").is_none());
+            let text = status_text(&StatusDto::from(&report));
+            assert!(!text.contains("last round (the daemon"), "{text}");
+        }
     }
 }

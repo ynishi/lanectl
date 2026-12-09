@@ -44,7 +44,6 @@ fn disk_alarm() -> Alarm {
 
 fn waiting_health() -> HealthStatus {
     HealthStatus {
-        current: true,
         watched: Vec::new(),
         waiting: vec![
             WaitingReaction {

@@ -3,7 +3,7 @@
 //! does not carry its eleven type parameters.
 //!
 //! ```text
-//!   server handler ──> Desk::<method> ──> App::<use case>   (the daemon's App, on its LiveStore)
+//!   server handler ──> Desk::<method> ──> App::<use case>   (the daemon's App, on its FileStore)
 //! ```
 //!
 //! # Invariants

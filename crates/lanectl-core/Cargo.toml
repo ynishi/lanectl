@@ -13,9 +13,9 @@ readme.workspace = true
 [lints]
 workspace = true
 
-# `infra` holds the adapters (SQLite, the process table, signals, the settings
-# file). A user who only needs the domain and the use cases turns it off with
-# `default-features = false` and does not build SQLite.
+# `infra` holds the adapters (the store's files, the process table, signals,
+# the settings file). A user who only needs the domain and the use cases turns
+# it off with `default-features = false`.
 [features]
 default = ["infra"]
 infra = [
@@ -26,8 +26,6 @@ infra = [
     "tokio/time",
     "tokio/process",
     "tokio/signal",
-    "dep:rusqlite",
-    "dep:rusqlite_migration",
     "dep:sysinfo",
     "dep:nix",
     "dep:toml",
@@ -40,8 +38,6 @@ uuid.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 tracing.workspace = true
-rusqlite = { workspace = true, optional = true }
-rusqlite_migration = { workspace = true, optional = true }
 sysinfo = { workspace = true, optional = true }
 nix = { workspace = true, optional = true }
 toml = { workspace = true, optional = true }

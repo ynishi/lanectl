@@ -199,7 +199,7 @@ fn config_show_with_or_without_daemon_does_not_open_the_store() {
     let daemons = sandbox.lanectl(&["config", "show", "--daemon"]);
     assert_eq!(daemons.code, 0, "{daemons:?}");
     assert!(
-        !state.join("lanectl.db").exists(),
+        !state.join("state.json").exists(),
         "config show --daemon opened the store"
     );
 }
@@ -244,7 +244,7 @@ fn a_state_directory_and_a_store_that_the_daemon_makes_are_private() {
     wait_until_running(&sandbox);
 
     assert_eq!(mode_of(&state), 0o700);
-    assert_eq!(mode_of(&state.join("lanectl.db")), 0o600);
+    assert_eq!(mode_of(&state.join("state.json")), 0o600);
     terminate(daemon);
 }
 
@@ -252,7 +252,7 @@ fn a_state_directory_and_a_store_that_the_daemon_makes_are_private() {
 fn a_daemon_makes_a_loose_place_private_and_a_status_leaves_it_as_it_is() {
     let sandbox = Sandbox::new(LANECTL);
     let state = sandbox.path().join("state");
-    let db = state.join("lanectl.db");
+    let db = state.join("state.json");
     terminate({
         let first = sandbox.start(&["daemon"]);
         wait_until_running(&sandbox);

@@ -58,8 +58,6 @@ named! {
         WaitTimeout => "timing.wait_timeout",
         /// See [`Timing::signal_grace`].
         SignalGrace => "timing.signal_grace",
-        /// See [`Timing::store_busy_timeout`].
-        StoreBusyTimeout => "timing.store_busy_timeout",
         /// See [`Timing::daemon_tick`].
         DaemonTick => "timing.daemon_tick",
         /// See [`Timing::guard_tick`].
@@ -88,7 +86,6 @@ impl TimingKey {
             Self::WaiterStaleAfter => timing.waiter_stale_after,
             Self::WaitTimeout => timing.wait_timeout,
             Self::SignalGrace => timing.signal_grace,
-            Self::StoreBusyTimeout => timing.store_busy_timeout,
             Self::DaemonTick => timing.daemon_tick,
             Self::GuardTick => timing.guard_tick,
             Self::ProbeTimeout => timing.probe_timeout,
@@ -106,7 +103,6 @@ impl TimingKey {
             Self::WaiterStaleAfter => &mut timing.waiter_stale_after,
             Self::WaitTimeout => &mut timing.wait_timeout,
             Self::SignalGrace => &mut timing.signal_grace,
-            Self::StoreBusyTimeout => &mut timing.store_busy_timeout,
             Self::DaemonTick => &mut timing.daemon_tick,
             Self::GuardTick => &mut timing.guard_tick,
             Self::ProbeTimeout => &mut timing.probe_timeout,
@@ -124,7 +120,6 @@ impl TimingKey {
             Self::WaiterStaleAfter => timing.waiter_stale_after,
             Self::WaitTimeout => timing.wait_timeout,
             Self::SignalGrace => timing.signal_grace,
-            Self::StoreBusyTimeout => timing.store_busy_timeout,
             Self::DaemonTick => timing.daemon_tick,
             Self::GuardTick => timing.guard_tick,
             Self::ProbeTimeout => timing.probe_timeout,
@@ -142,7 +137,6 @@ impl TimingKey {
             Self::WaiterStaleAfter => &mut timing.waiter_stale_after,
             Self::WaitTimeout => &mut timing.wait_timeout,
             Self::SignalGrace => &mut timing.signal_grace,
-            Self::StoreBusyTimeout => &mut timing.store_busy_timeout,
             Self::DaemonTick => &mut timing.daemon_tick,
             Self::GuardTick => &mut timing.guard_tick,
             Self::ProbeTimeout => &mut timing.probe_timeout,
@@ -1099,7 +1093,7 @@ mod tests {
 
     #[test]
     fn the_names_of_a_family_are_its_keys() {
-        assert_eq!(TimingKey::ALL.len(), 12);
+        assert_eq!(TimingKey::ALL.len(), 11);
         assert_eq!(TimingKey::PollInterval.key(), "timing.poll_interval");
         assert_eq!(TimingKey::BurstSettle.key(), "timing.burst_settle");
         assert_eq!(lane_burst("local", "build"), "lanes.local.burst.build");

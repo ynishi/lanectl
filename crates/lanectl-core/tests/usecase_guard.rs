@@ -22,10 +22,9 @@ mod common;
 
 use common::listing::{identity, mine, owned_by, unreadable};
 use common::{
-    ChildScript, EARLIER, Failure, Harness, START, acquire_request, owner, run_request, secs,
-    settings, the_lease,
+    ChildScript, EARLIER, Failure, Harness, START, acquire_request, run_request, secs, settings,
+    the_lease,
 };
-use lanectl_core::app::ports::Store;
 use lanectl_core::app::settings::{PartialRecipe, PartialSettings};
 use lanectl_core::app::{
     AcquireHolder, AcquireReport, DaemonEnd, KEPT_CLEARED_SIGHTINGS, WaitMode,
@@ -37,9 +36,8 @@ use lanectl_core::domain::guard::{
 use lanectl_core::domain::ids::{LeaseId, RecipeName, WorkspaceKey};
 use lanectl_core::domain::job::{Signal, WorkKind};
 use lanectl_core::domain::lease::Lease;
-use lanectl_core::domain::owner::ProcessIdentity;
 use lanectl_core::domain::time::{Span, Timestamp};
-use lanectl_core::domain::watch::{DaemonBeat, WatchEvent};
+use lanectl_core::domain::watch::WatchEvent;
 
 const TICK: Span = Span::from_secs(5);
 const CHILD: u32 = 4242;
@@ -543,17 +541,6 @@ async fn a_lease_that_has_ended_has_no_load_in_status() {
     assert!(status.loads.is_empty());
 }
 
-async fn put_beat(h: &Harness, pid: u32) {
-    let beat = DaemonBeat::start(
-        owner("lanectl-daemon"),
-        ProcessIdentity::new(pid, EARLIER),
-        START,
-    );
-    Store::write(&h.store, move |tx| tx.put_daemon_beat(&beat))
-        .await
-        .unwrap();
-}
-
 fn plant_ended(h: &Harness, pid: u32, ended_at: Timestamp) {
     h.store.plant_sighting(Sighting::from_parts(
         subject(pid),
@@ -585,34 +572,6 @@ async fn with_the_guard_off_status_lists_no_stray_but_still_the_recently_cleared
     assert_eq!(status.recently_cleared.len(), 1);
     assert_eq!(status.recently_cleared[0].process(), identity(502));
     assert_eq!(h.store.sightings().len(), 2, "status writes nothing");
-}
-
-#[tokio::test]
-async fn the_strays_are_current_only_while_the_daemon_runs() {
-    let h = guarded(GuardMode::Shadow);
-    h.processes.set_listing(a_stray());
-    until_flagged(&h).await;
-
-    let never = h.status().await.unwrap().guard;
-    put_beat(&h, 700).await;
-    h.processes.set_present(700, EARLIER);
-    let running = h.status().await.unwrap().guard;
-    h.processes.set_absent(700);
-    let stopped = h.status().await.unwrap().guard;
-    let strays_stopped = stopped.strays.len();
-    h.processes.set_unreadable(700);
-    let unknown = h.status().await.unwrap().guard;
-
-    assert!(running.current);
-    for (what, guard) in [
-        ("never ran", never),
-        ("stopped", stopped),
-        ("unknown", unknown),
-    ] {
-        assert!(!guard.current, "{what}");
-    }
-    assert_eq!(running.strays.len(), 1);
-    assert_eq!(strays_stopped, 1, "the last round's strays are kept");
 }
 
 #[tokio::test]
@@ -894,7 +853,7 @@ async fn a_round_of_the_guard_that_fails_does_not_end_the_daemon_and_the_next_on
     h.processes.set_listing(a_stray());
     // The start is the first write, the slow loop's round the second and the
     // guard's round at the start the third.
-    h.store.fail_write(3, Failure::Busy);
+    h.store.fail_write(3, Failure::Query);
     let driver = async {
         until_sleeps(&h, 2).await;
         assert!(

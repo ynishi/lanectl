@@ -45,9 +45,8 @@
 //!   release    give back a manual lease                                  ──> ReleaseDecision
 //!   heartbeat  say that the holder of a lease is alive                   ──> HeartbeatDecision
 //!   status     lanes, leases about to be reclaimed, the line, the daemon
-//!              (and what it started with, compared with this call), the
-//!              keeps in force                                             ──> StatusReport
-//!   daemon_run what the running daemon recorded of itself when it started ──> Option<RunRecord>
+//!              that answers (and the program it started as), the keeps in
+//!              force                                                      ──> StatusReport
 //!   history    the jobs that have not ended and the newest that did, with how
 //!              long each waited and ran                                   ──> HistoryReport
 //!   log        the newest events of jobs and of the daemon, as one list    ──> LogReport
@@ -179,7 +178,7 @@ pub use clean::{
 pub use clean_cancel::{CancelSwitch, CleanCancel};
 pub use config_show::{ConfigLine, config_show};
 pub use context::{App, Ports};
-pub use daemon::{Boot, DaemonEnd};
+pub use daemon::{Boot, DaemonEnd, Started};
 pub use error::{
     AcquireError, CleanError, DaemonError, GuardError, HealthError, HeartbeatError, HistoryError,
     InboxError, KeepError, KeepRoundError, LogError, ReleaseError, RunError, StatusError,
@@ -195,7 +194,7 @@ pub use keep::{KeepPathError, KeepRequest, UnkeepReport, UnkeepRequest};
 pub use push::ROUND_EVENTS;
 pub use report::{AcquireReport, RunReport, Untracked, WaitEnd, WaiterGone};
 pub use run::RunRequest;
-pub use run_input::{FileInput, Input, RunInput, RunRecord};
+pub use run_input::{FileInput, RunInput};
 pub use serve::KeptRun;
 pub use service::{
     InstallReport, ServiceMode, ServiceRequest, UninstallReport, service_install, service_status,
@@ -204,9 +203,8 @@ pub use service::{
 pub use settings::{Layer, Settings, SourcedSettings};
 pub use signal_number::{signal_name, signal_number};
 pub use status::{
-    DaemonStatus, Effective, ExpiringLease, GuardStatus, LaneStatus, LoadStatus, ProgramCheck,
-    RECENTLY_CLEARED, Record, Recorded, RecordedSettings, SettingsFrom, StatusReport, Unreadable,
-    WaitingEntry, Why,
+    DaemonStatus, ExpiringLease, GuardStatus, LaneStatus, LoadStatus, ProgramCheck,
+    RECENTLY_CLEARED, Record, StatusReport, WaitingEntry,
 };
 pub use watch::{WatchReport, WatchRequest};
 pub use worktrees::{

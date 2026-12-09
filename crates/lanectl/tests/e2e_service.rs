@@ -369,20 +369,20 @@ fn an_uninstall_does_not_need_a_store_that_can_be_opened() {
     let sandbox = Sandbox::new(LANECTL);
     let state = sandbox.path().join("state");
     fs::create_dir_all(&state).unwrap();
-    fs::write(state.join("lanectl.db"), "this is not a database").unwrap();
+    fs::write(state.join("state.json"), "this is not a state").unwrap();
 
     let ran = printed(&sandbox, &["service", "uninstall", "--print"]);
 
     assert_eq!(ran.stdout, "not installed\n");
     assert_eq!(
-        fs::read_to_string(state.join("lanectl.db")).unwrap(),
-        "this is not a database",
-        "the damaged store was not opened, migrated or changed"
+        fs::read_to_string(state.join("state.json")).unwrap(),
+        "this is not a state",
+        "the damaged store was not opened or changed"
     );
     assert_eq!(
         entries(&state),
-        ["lanectl.db"],
-        "no journal or lock file was made"
+        ["state.json"],
+        "no other file or lock file was made"
     );
 }
 

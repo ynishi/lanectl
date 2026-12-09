@@ -229,15 +229,13 @@ pub enum ConfigCommand {
     /// that applies after the settings file, the environment and the command
     /// line are laid over the built-in defaults.
     ///
-    /// With `--daemon`, the settings the running daemon was started with, built
-    /// again from what it recorded when it started (the text of the settings
-    /// file and the `LANECTL_*` variables it had), in the same form. A daemon
-    /// reads its settings once, so these are not the settings of this call when
-    /// the file or the environment changed since. Like every command, it needs
-    /// the settings of this call to be readable (a settings file that is refused
-    /// fails it, even though they are not what it shows). It opens the store, and says
-    /// so when there is no record (no daemon of this version recorded one, or
-    /// it did not record its input) or the record cannot be read.
+    /// With `--daemon`, the settings the running daemon runs with, as it
+    /// answers them, in the same form. A daemon reads its settings once, when
+    /// it starts, so these are not the settings of this call when the file or
+    /// the environment changed since. Like every command, it needs the settings
+    /// of this call to be readable (a settings file that is refused fails it,
+    /// even though they are not what it shows). It opens no store; with no
+    /// daemon to ask it says so, shows no setting and exits 0.
     #[command(after_long_help = help::settings())]
     Show {
         /// Also show which layer each value came from: the built-in default, the

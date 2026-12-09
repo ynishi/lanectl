@@ -7,8 +7,7 @@
 //!                ──> client (the path it asks)
 //!
 //!   GET /status  200 StatusDto   (the JSON of `lanectl status --json`)
-//!                503 ErrorDto    { "kind": "store_busy", "error": [..] }   the store was busy past its timeout
-//!                500 ErrorDto    { "kind": "store", "error": [..] }        any other failure of the store
+//!                500 ErrorDto    { "kind": "store", "error": [..] }        a failure of the store
 //!   GET /schema  200 SchemaDto   { "endpoints": [{ "method", "path", "request"?, "response", "stream", "error"? }] }
 //!
 //!   the clients' endpoints (request body -> answer; the types are in `wire`):
@@ -316,10 +315,7 @@ fn rendered() -> serde_json::Value {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ErrorKindDto {
-    /// Another process held the store past its timeout; asking again later may
-    /// work.
-    StoreBusy,
-    /// The store failed otherwise.
+    /// The store failed.
     Store,
     /// The request was read, and a value in it is not valid (a name the
     /// domain refuses, an id that is not a UUID), or the use case refused it

@@ -1,0 +1,67 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "e11d406b039ad124f6564d993548cedd76e760fa",
+      "hash": "sha256:27e6386ee87ce347ae1cd8ba87fcfea2a340e709b530080e8a00082237da8ef1",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/instance_lock.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "10866a60e218c2208303c608bee44f8a02fb8e0c",
+      "hash": "sha256:0833bc87ec615f1f5b099255e5eb380891900f0160512e1fa3f4971392a70bab",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_daemon.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "4a966cafc654bcd868a57ff2d77e5697fd38e1b7",
+      "hash": "sha256:f2f58ed7fa58d416171f4f0da336b4104eab410bd44dc41cabb42fe9b5b3962e",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_health.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "93ffe77f739ca87c6b98e2d213bc6690bf1a93d0",
+      "hash": "sha256:1fa8ae0c4156796cd0fb110c1431cb84169d45add64daeb641c98ac2796ff5f0",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_daemon.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796821694648,
+  "expires": null,
+  "frame": [
+    {
+      "address": "3bb573b41273c3b214eb40d19ff1bcbea2c926f8",
+      "hash": "sha256:c561ce526e64a47b9307a7741ec08eaf51a93fd579173b2de91dcc6840850f23",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "9"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a2203f-20ff-7225-8574-e30f5c8893e3"
+    }
+  ],
+  "id": "01a25aeb-398d-726a-ad3e-1e68f10fd569",
+  "kind": "decision",
+  "reason": "it still holds after the store moved from SQLite to state.json and JSON Lines (stage 4), with its tests ported",
+  "revision": "0a68c1236e726f343d63a0747ed012bfef3b61e3",
+  "seen": "sha256:cfb66250b2ec4752d090e070ebf5e2fc886e142fe917d9f34a6d1739e9535e4c",
+  "seen_address": "5263fc054330abd992914fc148053c22f39e841d",
+  "subject": "01a2203f-20ff-7225-8574-e31429a0bd50",
+  "v": 1,
+  "verb": "approve"
+}

@@ -136,23 +136,6 @@ impl Cleaning {
         }
     }
 
-    /// Puts a hold together from its stored parts, for
-    /// [`restore`](crate::domain::restore), which has checked them.
-    #[cfg(any(feature = "infra", test))]
-    pub(in crate::domain) fn from_parts(
-        group: WorkspaceGroup,
-        holder: Owner,
-        began_at: Timestamp,
-        until: Timestamp,
-    ) -> Self {
-        Self {
-            group,
-            holder,
-            began_at,
-            until,
-        }
-    }
-
     /// The workspaces held.
     pub fn group(&self) -> &WorkspaceGroup {
         &self.group

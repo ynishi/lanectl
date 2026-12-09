@@ -4,8 +4,7 @@
 use std::collections::BTreeSet;
 
 use lanectl::app::{
-    DaemonStatus, GuardStatus, HealthStatus, LaneStatus, LoadStatus, SettingsFrom, StatusReport,
-    Why,
+    DaemonStatus, GuardStatus, HealthStatus, LaneStatus, LoadStatus, Record, StatusReport,
 };
 use lanectl::domain::cleanup::WorkspaceGroup;
 use lanectl::domain::guard::{
@@ -150,10 +149,18 @@ pub fn status_holding(lease: ActiveLease) -> StatusReport {
         waiting: Vec::new(),
         cleanings: Vec::new(),
         keeps: Vec::new(),
-        daemon: DaemonStatus::NeverRan,
-        from: SettingsFrom::ThisCall(Why::NotRunning),
+        daemon: answering(),
         guard: quiet_guard(),
         health: nothing_watched(),
+    }
+}
+
+/// The daemon that answers: its [`beat`] with the last round at second 20,
+/// and no record of its program.
+pub fn answering() -> DaemonStatus {
+    DaemonStatus {
+        beat: beat(20),
+        record: Record::None,
     }
 }
 
@@ -165,8 +172,7 @@ pub fn empty_status() -> StatusReport {
         waiting: Vec::new(),
         cleanings: Vec::new(),
         keeps: Vec::new(),
-        daemon: DaemonStatus::NeverRan,
-        from: SettingsFrom::ThisCall(Why::NotRunning),
+        daemon: answering(),
         guard: quiet_guard(),
         health: nothing_watched(),
     }
@@ -175,7 +181,6 @@ pub fn empty_status() -> StatusReport {
 /// A health check that watches nothing.
 pub fn nothing_watched() -> HealthStatus {
     HealthStatus {
-        current: true,
         watched: Vec::new(),
         waiting: Vec::new(),
         schedules: Vec::new(),
@@ -187,7 +192,6 @@ pub fn nothing_watched() -> HealthStatus {
 pub fn quiet_guard() -> GuardStatus {
     GuardStatus {
         mode: GuardMode::Shadow,
-        current: true,
         strays: Vec::new(),
         recently_cleared: Vec::new(),
         loads: Vec::new(),

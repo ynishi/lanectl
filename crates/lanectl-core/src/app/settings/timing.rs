@@ -1,4 +1,4 @@
-//! The lengths of time the use cases and the store work to.
+//! The lengths of time the use cases and the daemon work to.
 //!
 //! The defaults are values with a reason, not guesses:
 //!
@@ -9,7 +9,6 @@
 //!   waiting stale after  30 s     15 polls; a wait unseen this long is dropped, alive owner or not
 //!   wait timeout       3600 s     how long `run` and `acquire --wait` wait by default
 //!   signal grace         10 s     how long a child has after a forwarded signal before it is killed
-//!   store busy timeout    5 s     how long the store waits for another process's write
 //!   daemon tick          60 s     how often the daemon frees the slots of holders that are gone
 //!   guard tick            5 s     how often the daemon reads the process table for builds outside a lease
 //!   probe timeout        10 s     how long the health check waits for one read of a resource
@@ -31,7 +30,8 @@
 use crate::domain::queue::ReapTiming;
 use crate::domain::time::Span;
 
-/// The lengths of time that govern waiting, renewing, signalling and the store.
+/// The lengths of time that govern waiting, renewing, signalling and the
+/// daemon's rounds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timing {
     pub(super) heartbeat_interval: Span,
@@ -40,7 +40,6 @@ pub struct Timing {
     pub(super) waiter_stale_after: Span,
     pub(super) wait_timeout: Span,
     pub(super) signal_grace: Span,
-    pub(super) store_busy_timeout: Span,
     pub(super) daemon_tick: Span,
     pub(super) guard_tick: Span,
     pub(super) probe_timeout: Span,
@@ -57,7 +56,6 @@ impl Default for Timing {
             waiter_stale_after: Span::from_secs(30),
             wait_timeout: Span::from_secs(3600),
             signal_grace: Span::from_secs(10),
-            store_busy_timeout: Span::from_secs(5),
             daemon_tick: Span::from_secs(60),
             guard_tick: Span::from_secs(5),
             probe_timeout: Span::from_secs(10),
@@ -98,12 +96,6 @@ impl Timing {
     /// How long a child has after a forwarded signal before it is killed.
     pub const fn signal_grace(&self) -> Span {
         self.signal_grace
-    }
-
-    /// How long the store waits for another process's write before it reports
-    /// that it is busy. The store adapter applies it when it opens.
-    pub const fn store_busy_timeout(&self) -> Span {
-        self.store_busy_timeout
     }
 
     /// How often the daemon runs its long round, which frees the slots of
@@ -161,8 +153,6 @@ pub struct PartialTiming {
     pub wait_timeout: Option<Span>,
     /// See [`Timing::signal_grace`].
     pub signal_grace: Option<Span>,
-    /// See [`Timing::store_busy_timeout`].
-    pub store_busy_timeout: Option<Span>,
     /// See [`Timing::daemon_tick`].
     pub daemon_tick: Option<Span>,
     /// See [`Timing::guard_tick`].

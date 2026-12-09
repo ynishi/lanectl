@@ -366,6 +366,22 @@ and this project adheres to
 
 ### Changed
 
+- The store is plain files, and SQLite is gone: the daemon holds its state in
+  memory and keeps it in `state.json` (written beside and renamed over) and in
+  JSON Lines under `history/` (`jobs`, `events` and `watch`, files of 10,000
+  lines, the newest 4 of each kept). A daemon that finds the `lanectl.db` of an
+  earlier version and none of these files imports its jobs, leases, events,
+  watch events, inbox, keeps and push cursor once with the system's `sqlite3`
+  and renames it to `lanectl.db.imported`; without `sqlite3` it says so in the
+  log and starts with no history. The schedules, the runs of the reactions,
+  the gauges, the sightings and the census start again. The error kind
+  `store_busy` (503) is gone. The status lines of a daemon that never started
+  or is not running are gone: `status` only ever shows a running daemon.
+- Breaking: the setting `timing.store_busy_timeout` (and its variable
+  `LANECTL_TIMING_STORE_BUSY_TIMEOUT`) is removed, as there is no other
+  writer of the store to wait for. The settings file refuses keys it does not
+  know, so a file that still sets it fails to load until the line is deleted;
+  the variable is ignored. `config show` no longer lists it.
 - The daemon keeps the line: the waiting jobs, the leases and the holds of
   cleanings live in its memory, read from the store once when it starts, and
   it is the only writer of the history of jobs, leases and events. `run`,

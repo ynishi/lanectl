@@ -100,7 +100,6 @@
 //!           CleanMode::effective ───────> CleanMode
 //!   health  GaugeRecord::assess ────────> Checked           (GaugeState::assess, ProbeState::assess;
 //!                                                            the events and the ReactionOrder of an alert)
-//!   watch   DaemonBeat::state ──────────> DaemonState       (uses owner)
 //!   job     JobCourse::of ──────────────> JobCourse         (the wait, the run and the outcome of a job)
 //!   queue   WaitLimit::deadline ────────> Deadline          (when a wait ends by time)
 //!           Reminder::due ──────────────> Option<Span>      (whether a wait that goes on says so)

@@ -14,9 +14,7 @@
 //! a waiting job repeats them, so a slot whose owner died is free for the next
 //! caller. The daemon's round runs them too, so the slot is free without any
 //! caller. [`App::status`](super::App::status) runs the same steps and the same
-//! `Queue::reap`, and writes nothing; it also reads the daemon's beat in step 1
-//! and has its process observed in step 2, because a process is never looked at
-//! inside a transaction. The guard's round runs them as well, and reads what
+//! `Queue::reap`, and writes nothing. The guard's round runs them as well, and reads what
 //! else it needs of the store (the workspaces lanectl knows, the sightings it
 //! follows) in the same transaction as step 1; the listing of the process table
 //! and the working directories are read after step 2, still outside any
@@ -58,7 +56,6 @@ use crate::domain::lease::Lease;
 use crate::domain::owner::{OwnerObservation, ProcessIdentity};
 use crate::domain::queue::{BurstGate, Headroom, Queue, ReapTiming, Reaped};
 use crate::domain::time::{Span, Timestamp};
-use crate::domain::watch::{DaemonBeat, DaemonState};
 
 /// The job and the lease a use case asks the queue about by id.
 #[derive(Debug, Clone, Copy, Default)]
@@ -209,30 +206,12 @@ impl Reclaim {
     }
 }
 
-impl Reclaim {
-    /// Whether the daemon of `beat` is running, by the processes observed in
-    /// steps 1 and 2. The beat's process is observed there only when the
-    /// caller asked for it ([`App::reclaimed_with_beat`]); otherwise it counts
-    /// as not observed, which is [`DaemonState::Unknown`].
-    pub(super) fn daemon_state(&self, beat: &DaemonBeat) -> DaemonState {
-        beat.state(&self.observations)
-    }
-}
-
 impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
     App<S, C, I, P, R, G, W, H, L, K, T>
 {
     /// Steps 1 and 2: reads the processes that matter and observes them.
     pub(super) async fn reclaimed(&self) -> Result<Reclaim, StoreError> {
-        Ok(self.observed(false).await?.0)
-    }
-
-    /// Steps 1 and 2 as [`App::reclaimed`], and the daemon's beat read in the
-    /// same transaction, its process observed together with the others.
-    pub(super) async fn reclaimed_with_beat(
-        &self,
-    ) -> Result<(Reclaim, Option<DaemonBeat>), StoreError> {
-        self.observed(true).await
+        Ok(self.reclaimed_reading(|_| Ok(())).await?.0)
     }
 
     /// Steps 1 and 2 as [`App::reclaimed`], and `extra` run in the same read
@@ -242,34 +221,16 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
         &self,
         extra: impl FnOnce(&dyn StoreTx) -> Result<V, StoreError> + Send + 'static,
     ) -> Result<(Reclaim, V), StoreError> {
-        let (reclaim, _, read) = self.observed_with(false, extra).await?;
-        Ok((reclaim, read))
-    }
-
-    async fn observed(&self, with_beat: bool) -> Result<(Reclaim, Option<DaemonBeat>), StoreError> {
-        let (reclaim, beat, ()) = self.observed_with(with_beat, |_| Ok(())).await?;
-        Ok((reclaim, beat))
-    }
-
-    async fn observed_with<V: Send + 'static>(
-        &self,
-        with_beat: bool,
-        extra: impl FnOnce(&dyn StoreTx) -> Result<V, StoreError> + Send + 'static,
-    ) -> Result<(Reclaim, Option<DaemonBeat>, V), StoreError> {
         let lanes = self.settings.lanes().to_vec();
         let for_read = lanes.clone();
-        let (mut owners, beat, read) = self
+        let (owners, read) = self
             .ports
             .store
             .read(move |tx| {
                 let owners = load_queue(tx, for_read, Scope::default())?.owners_to_observe();
-                let beat = if with_beat { tx.daemon_beat()? } else { None };
-                Ok((owners, beat, extra(tx)?))
+                Ok((owners, extra(tx)?))
             })
             .await?;
-        if let Some(beat) = &beat {
-            owners.extend(beat.holder().evidence().identities().copied());
-        }
         let observations = self.ports.processes.observe(&owners).await;
         let timing = self.settings.timing();
         let reclaim = Reclaim {
@@ -285,6 +246,6 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
             observations,
             now: self.ports.clock.now(),
         };
-        Ok((reclaim, beat, read))
+        Ok((reclaim, read))
     }
 }
