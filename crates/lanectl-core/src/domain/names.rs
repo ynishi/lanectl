@@ -179,7 +179,9 @@ pub(crate) use named;
 macro_rules! deserialize_through {
     ($ty:ty, $from:ty, $make:expr) => {
         impl<'de> ::serde::Deserialize<'de> for $ty {
-            fn deserialize<D: ::serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            fn deserialize<D: ::serde::Deserializer<'de>>(
+                deserializer: D,
+            ) -> Result<Self, D::Error> {
                 let stored = <$from as ::serde::Deserialize>::deserialize(deserializer)?;
                 ($make)(stored).map_err(::serde::de::Error::custom)
             }

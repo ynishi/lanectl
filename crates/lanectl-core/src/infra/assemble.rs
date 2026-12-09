@@ -695,7 +695,12 @@ mod tests {
         tokio::fs::create_dir(&dir).await.unwrap();
         set_mode_of(&dir, 0o755).await;
         let state = dir.join(STATE_FILE);
-        tokio::fs::write(&state, "{}").await.unwrap();
+        tokio::fs::write(
+            &state,
+            r#"{"version":1,"last_seq":0,"jobs":[],"leases":[],"small":{}}"#,
+        )
+        .await
+        .unwrap();
         set_mode_of(&state, 0o644).await;
         (dir, state)
     }

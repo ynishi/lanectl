@@ -338,8 +338,7 @@ pub(super) fn load(dir: &Path, limits: Limits) -> Result<(Data, Disk), StoreErro
                 }
             }
             Kind::Events => {
-                data.events
-                    .extend(read_stream::<Event>(&history, stream)?);
+                data.events.extend(read_stream::<Event>(&history, stream)?);
             }
             Kind::Watch => {
                 for line in read_stream::<WatchLine<WatchEvent>>(&history, stream)? {
@@ -354,9 +353,10 @@ pub(super) fn load(dir: &Path, limits: Limits) -> Result<(Data, Disk), StoreErro
     // arch-lint: allow(no-sync-io) reason="the store runs on the blocking pool"
     let last_state = match fs::read(&path) {
         Ok(bytes) => {
-            let state: StateFile<Job, Lease, Small> = serde_json::from_slice(&bytes).map_err(|error| {
-                StoreError::Corrupt(format!("{}: {error}", path.display()).into())
-            })?;
+            let state: StateFile<Job, Lease, Small> =
+                serde_json::from_slice(&bytes).map_err(|error| {
+                    StoreError::Corrupt(format!("{}: {error}", path.display()).into())
+                })?;
             apply_state(&mut data, state)?;
             Some(bytes)
         }
