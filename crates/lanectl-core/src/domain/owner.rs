@@ -29,6 +29,7 @@ use super::time::Timestamp;
 
 /// A process, told apart from any later process that reuses its id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub struct ProcessIdentity {
     pid: u32,
     started_at: Timestamp,
@@ -54,6 +55,11 @@ impl ProcessIdentity {
 
 /// What the domain has to tell whether an owner is still alive.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "infra",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 pub enum Evidence {
     /// One or more processes whose presence means the owner is alive. The
     /// first is separate from the rest so the list cannot be empty.
@@ -147,6 +153,7 @@ pub enum OwnerState {
 
 /// A named owner and the evidence of its being alive.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub struct Owner {
     name: OwnerName,
     evidence: Evidence,

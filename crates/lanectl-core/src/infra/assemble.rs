@@ -90,7 +90,7 @@ use super::service_systemd::{self, SystemdService};
 use super::service_unsupported::UnsupportedService;
 use super::signals_tokio::{SignalsError, TokioSignals};
 use super::stopper_nix::NixStopper;
-use super::store_files::{FileStore, HISTORY_DIR, ImportOutcome, STATE_FILE};
+use super::store_files::{FileStore, HISTORY_DIR, STATE_FILE};
 use super::store_none::NoStore;
 use super::workspace_fs::FsWorkspaces;
 use super::worktrees_git::GitWorktrees;
@@ -570,13 +570,11 @@ pub fn assemble_client(
 }
 
 /// Reads the store of the daemon, on the blocking pool: the places are made
-/// private, the files read into memory, and an old database imported once.
+/// private and the files read into memory.
 async fn open_store(dir: PathBuf) -> Result<FileStore, StoreError> {
     let task = tokio::task::spawn_blocking(move || {
         place(&dir);
-        // The import says in the log how it ended; the daemon starts either way.
-        let (store, _imported): (FileStore, ImportOutcome) = FileStore::open_daemon(&dir)?;
-        Ok(store)
+        FileStore::open(&dir)
     });
     task.await
         .map_err(|error| StoreError::Open(Box::new(error)))?

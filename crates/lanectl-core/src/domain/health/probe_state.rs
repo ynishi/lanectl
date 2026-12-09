@@ -28,6 +28,7 @@ use crate::domain::watch::WatchEvent;
 
 /// Whether a resource can be read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub enum ProbeState {
     /// The last read worked.
     Readable,

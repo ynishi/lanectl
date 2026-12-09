@@ -10,6 +10,7 @@ use super::super::owner::Owner;
 /// How urgent a job is. A higher value is granted a slot first; the default is
 /// 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub struct Priority(i8);
 
 impl Priority {
@@ -32,6 +33,7 @@ impl Priority {
 
 /// A program and its arguments, as lanectl runs them.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub struct CommandLine {
     program: String,
     args: Vec<String>,
@@ -94,6 +96,11 @@ impl WorkKind {
 
 /// The work a job stands for.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "infra",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 pub enum Work {
     /// A command lanectl runs and waits for.
     Command(CommandLine),
@@ -116,6 +123,7 @@ impl Work {
 
 /// Everything a requester specifies about a job.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub struct JobSpec {
     owner: Owner,
     work: Work,

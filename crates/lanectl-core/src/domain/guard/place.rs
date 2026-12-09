@@ -53,7 +53,11 @@ pub struct InvalidCwd(pub String);
 
 /// The working directory of a process, an absolute path.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct Cwd(String);
+
+#[cfg(feature = "infra")]
+crate::domain::names::deserialize_through!(Cwd, String, Cwd::new);
 
 impl Cwd {
     /// A working directory.
@@ -84,6 +88,11 @@ impl std::fmt::Display for Cwd {
 
 /// Why a process could not be placed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "infra",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 pub enum NoPlace {
     /// The working directory could not be read.
     CwdUnreadable,
@@ -124,6 +133,11 @@ impl NoPlace {
 
 /// Where a process was found.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "infra",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 pub enum Whereabouts {
     /// The working directory, and the innermost known workspace around it, if
     /// there is one.
@@ -174,6 +188,11 @@ impl Whereabouts {
 
 /// What a record keeps of where its process was.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "infra",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 pub enum Place {
     /// Where it was found when the process was first seen.
     Recorded(Whereabouts),

@@ -216,6 +216,7 @@ impl Doing for ScheduledReaction {
 /// The name of a reaction: the resource it answers and what it does. Rewriting
 /// what a reaction does makes another reaction, which starts without a record.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub struct ReactionKey(String);
 
 impl ReactionKey {
@@ -283,6 +284,7 @@ named! {
 
 /// What a reaction was waiting for, and since when.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub struct Waiting {
     /// What sort of reason it was said for.
     pub kind: SkipKind,
@@ -292,6 +294,7 @@ pub struct Waiting {
 
 /// What is kept of one reaction between orders.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub struct ReactionRecord {
     /// When it was last started, or tried to be, if ever.
     pub last_attempt_at: Option<Timestamp>,

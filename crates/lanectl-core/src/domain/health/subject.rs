@@ -62,6 +62,7 @@ pub enum InvalidSubject {
 
 /// What one rule is about.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub enum Subject {
     /// The free space of the volume that holds `path`.
     Disk {

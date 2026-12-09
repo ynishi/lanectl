@@ -23,6 +23,7 @@ pub enum InvalidSizeCap {
 /// Two marks of a size: `high` is above `low`. A warning enters above `high`
 /// and leaves at or under `low`; a cache reclaim starts above `high`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub struct SizeCap {
     high: Bytes,
     low: Bytes,

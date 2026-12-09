@@ -39,6 +39,7 @@ use crate::domain::owner::ProcessIdentity;
 
 /// What was seen below one lease over the rounds so far.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub struct LeaseLoad {
     /// The lease.
     pub lease: LeaseId,

@@ -94,6 +94,7 @@ pub enum InvalidDiskName {
 /// The name of a disk that was added to `[health.disk]`, such as `data` for
 /// `[health.disks.data]`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub struct DiskName(String);
 
 impl DiskName {
@@ -146,6 +147,7 @@ pub enum InvalidGroupName {
 /// The name of a group of processes, such as `java` for
 /// `[health.processes.java]`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub struct GroupName(String);
 
 impl GroupName {
@@ -179,6 +181,7 @@ impl std::fmt::Display for GroupName {
 /// Which disk of the settings: the one of `[health.disk]`, or one that was
 /// added under a name.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub enum DiskSlot {
     /// The disk of `[health.disk]`.
     Main,
@@ -203,6 +206,7 @@ pub enum InvalidGaugeName {
 /// What a health check watches, by name: the one thing a record, an event, a
 /// reaction and a line of `status` are about.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub enum GaugeId {
     /// The free space of one volume.
     Disk(DiskSlot),
@@ -318,6 +322,7 @@ pub struct AlarmFields {
 
 /// One level of one gauge: what an alert, a recovery and a reaction answer.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub struct Alarm {
     /// The thing that is watched.
     pub gauge: GaugeId,

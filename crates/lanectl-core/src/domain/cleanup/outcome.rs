@@ -60,6 +60,7 @@ use crate::domain::queue::InUse;
 
 /// One directory that was removed, or in a dry run would be.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub struct Removed {
     /// The recipe whose rule names the directory.
     pub recipe: RecipeName,
@@ -74,6 +75,7 @@ pub struct Removed {
 
 /// What was left alone, and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub enum Kept {
     /// The plan left the workspace alone.
     Workspace(KeepReason),

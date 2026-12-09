@@ -34,6 +34,7 @@ use crate::domain::time::Timestamp;
 
 /// A fact the adapter read, or the fact that it could not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub enum Read<T> {
     /// It was read.
     Got(T),

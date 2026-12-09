@@ -48,6 +48,11 @@ use super::time::{Span, Timestamp};
 
 /// Where a job stands. Each state carries its own times and reasons.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "infra",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(tag = "status", rename_all = "snake_case")
+)]
 pub enum JobState {
     /// Waiting in the queue for a slot.
     Queued {
@@ -107,8 +112,17 @@ pub enum JobState {
     },
 }
 
-/// One request for a slot.
+/// One request for a slot. The store keeps it in the stored form of
+/// `restore`, which checks it on the way back.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "infra",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(
+        into = "super::restore::StoredJob",
+        try_from = "super::restore::StoredJob"
+    )
+)]
 pub struct Job {
     id: JobId,
     spec: JobSpec,
@@ -245,7 +259,7 @@ impl Job {
 
     /// Puts a job together from its parts, for [`restore`](super::restore),
     /// which has checked that the state fits the request.
-    #[cfg(any(feature = "infra", test))]
+    #[cfg(feature = "infra")]
     pub(in crate::domain) fn from_parts(id: JobId, spec: JobSpec, state: JobState) -> Self {
         Self { id, spec, state }
     }

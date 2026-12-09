@@ -181,6 +181,7 @@ impl Cleaning {
 
 /// What in the queue stops a hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub enum InUse {
     /// An active lease runs a job in a workspace of the group.
     Leased,

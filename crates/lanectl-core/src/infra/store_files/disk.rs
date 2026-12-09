@@ -21,25 +21,13 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::census_row::CensusRows;
-use super::codes::{RowError, name, time, timestamp};
-use super::event_row::EventRow;
-use super::gauge_row::GaugeEntry;
-use super::job_row::JobRow;
-use super::keep_row::KeepRow;
-use super::lease_row::LeaseRow;
-use super::load_row::LoadRow;
-use super::memory::{Data, Note, Undo, Uses, lease_id};
-use super::reaction_row::ReactionRow;
-use super::schedule_row::ScheduleRow;
-use super::sighting_row::SightingRow;
-use super::watch_row::WatchRow;
+use super::memory::{Data, Small, Undo, lease_id};
 use super::{HISTORY_DIR, KEPT_SEGMENTS, SEGMENT_RECORDS, STATE_FILE};
-use crate::app::ports::{CensusState, StoreError};
-use crate::domain::ids::{OwnerName, WorkspaceKey};
-use crate::domain::inbox::{LetterId, Read};
+use crate::app::ports::StoreError;
+use crate::domain::event::Event;
+use crate::domain::job::Job;
 use crate::domain::lease::Lease;
-use crate::domain::watch::Seq;
+use crate::domain::watch::{Seq, WatchEvent};
 use crate::infra::placement::{DIR_MODE, FILE_MODE};
 
 /// The version of `state.json` this program writes and reads.
@@ -71,68 +59,26 @@ impl Limits {
 /// One line of the stream of jobs: a job or a lease as it ended.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum JobLine {
-    Job(JobRow),
-    Lease(LeaseRow),
+enum JobLine<J, L> {
+    Job(J),
+    Lease(L),
 }
 
 /// One line of the stream of watch events.
 #[derive(Debug, Serialize, Deserialize)]
-struct WatchLine {
-    seq: i64,
-    event: WatchRow,
+struct WatchLine<E> {
+    seq: Seq,
+    event: E,
 }
 
-/// One note of the inbox.
+/// What `state.json` holds: the live jobs, the active leases and the rest.
 #[derive(Debug, Serialize, Deserialize)]
-struct NoteRow {
-    id: i64,
-    owner: String,
-    seq: i64,
-    at: i64,
-    #[serde(default)]
-    read_at: Option<i64>,
-}
-
-/// When one workspace was last used.
-#[derive(Debug, Serialize, Deserialize)]
-struct UseRow {
-    workspace: String,
-    #[serde(default)]
-    job: Option<i64>,
-    #[serde(default)]
-    lease: Option<i64>,
-}
-
-/// What `state.json` holds.
-#[derive(Debug, Default, Serialize, Deserialize)]
-#[serde(default)]
-struct StateFile {
+struct StateFile<J, L, S> {
     version: u32,
     last_seq: i64,
-    next_note: i64,
-    jobs: Vec<JobRow>,
-    leases: Vec<LeaseRow>,
-    keeps: Vec<KeepRow>,
-    schedules: Vec<ScheduleRow>,
-    reaction_runs: Vec<ReactionRow>,
-    gauges: Vec<GaugeEntry>,
-    sightings: Vec<SightingRow>,
-    loads: Vec<LoadRow>,
-    census: Option<CensusRows>,
-    push_cursor: Option<i64>,
-    notes: Vec<NoteRow>,
-    uses: Vec<UseRow>,
-}
-
-/// A value that could not be made a record to write.
-fn unwritable(error: RowError) -> StoreError {
-    StoreError::Write(Box::new(error))
-}
-
-/// A record that was read and is not one.
-fn unreadable(error: RowError) -> StoreError {
-    super::corrupt(error)
+    jobs: Vec<J>,
+    leases: Vec<L>,
+    small: S,
 }
 
 /// A failure of the file system while writing.
@@ -248,12 +194,6 @@ fn append_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .open(path)?;
     file.write_all(bytes)?;
     file.sync_data()
-}
-
-/// Whether there is something at `path`.
-pub(super) fn exists(path: &Path) -> bool {
-    // arch-lint: allow(no-sync-io) reason="the store runs on the blocking pool"
-    fs::symlink_metadata(path).is_ok()
 }
 
 /// The files of the store, and what was last written to them.
@@ -386,29 +326,25 @@ pub(super) fn load(dir: &Path, limits: Limits) -> Result<(Data, Disk), StoreErro
     for stream in &mut streams {
         match stream.kind {
             Kind::Jobs => {
-                for line in read_stream::<JobLine>(&history, stream)? {
+                for line in read_stream::<JobLine<Job, Lease>>(&history, stream)? {
                     match line {
-                        JobLine::Job(row) => {
-                            let job = row.into_job().map_err(unreadable)?;
+                        JobLine::Job(job) => {
                             data.jobs.insert(job.id(), job);
                         }
-                        JobLine::Lease(row) => {
-                            let lease = row.into_lease().map_err(unreadable)?;
+                        JobLine::Lease(lease) => {
                             data.leases.insert(lease_id(&lease), lease);
                         }
                     }
                 }
             }
             Kind::Events => {
-                for row in read_stream::<EventRow>(&history, stream)? {
-                    data.events.push(row.into_event().map_err(unreadable)?);
-                }
+                data.events
+                    .extend(read_stream::<Event>(&history, stream)?);
             }
             Kind::Watch => {
-                for line in read_stream::<WatchLine>(&history, stream)? {
-                    let event = line.event.into_event().map_err(unreadable)?;
-                    data.last_seq = data.last_seq.max(line.seq);
-                    data.watch.push((Seq::new(line.seq), event));
+                for line in read_stream::<WatchLine<WatchEvent>>(&history, stream)? {
+                    data.last_seq = data.last_seq.max(line.seq.get());
+                    data.watch.push((line.seq, line.event));
                 }
                 data.watch.sort_by_key(|(seq, _)| *seq);
             }
@@ -418,7 +354,7 @@ pub(super) fn load(dir: &Path, limits: Limits) -> Result<(Data, Disk), StoreErro
     // arch-lint: allow(no-sync-io) reason="the store runs on the blocking pool"
     let last_state = match fs::read(&path) {
         Ok(bytes) => {
-            let state: StateFile = serde_json::from_slice(&bytes).map_err(|error| {
+            let state: StateFile<Job, Lease, Small> = serde_json::from_slice(&bytes).map_err(|error| {
                 StoreError::Corrupt(format!("{}: {error}", path.display()).into())
             })?;
             apply_state(&mut data, state)?;
@@ -442,7 +378,7 @@ pub(super) fn load(dir: &Path, limits: Limits) -> Result<(Data, Disk), StoreErro
 
 /// Puts what `state.json` holds into `data`, whose history is read already:
 /// a job or a lease the history has is taken as the history has it.
-fn apply_state(data: &mut Data, state: StateFile) -> Result<(), StoreError> {
+fn apply_state(data: &mut Data, state: StateFile<Job, Lease, Small>) -> Result<(), StoreError> {
     if state.version > STATE_VERSION {
         return Err(StoreError::Corrupt(
             format!(
@@ -453,155 +389,33 @@ fn apply_state(data: &mut Data, state: StateFile) -> Result<(), StoreError> {
         ));
     }
     data.last_seq = data.last_seq.max(state.last_seq);
-    for row in state.jobs {
-        let job = row.into_job().map_err(unreadable)?;
+    for job in state.jobs {
         data.jobs.entry(job.id()).or_insert(job);
     }
-    for row in state.leases {
-        let lease = row.into_lease().map_err(unreadable)?;
+    for lease in state.leases {
         data.leases.entry(lease_id(&lease)).or_insert(lease);
     }
-    let small = &mut data.small;
-    small.next_note = state.next_note;
-    for row in state.keeps {
-        let keep = row.into_keep().map_err(unreadable)?;
-        small.keeps.insert(keep.id, keep);
-    }
-    for row in state.schedules {
-        let (schedule, at) = row.into_seen().map_err(unreadable)?;
-        small.schedules.insert(schedule, at);
-    }
-    for row in state.reaction_runs {
-        let (key, record) = row.into_record().map_err(unreadable)?;
-        small.reaction_runs.insert(key, record);
-    }
-    for entry in state.gauges {
-        let record = entry.into_record().map_err(unreadable)?;
-        small.gauges.insert(record.id(), record);
-    }
-    for row in state.sightings {
-        small
-            .sightings
-            .push(row.into_sighting().map_err(unreadable)?);
-    }
-    for row in state.loads {
-        let load = row.into_load().map_err(unreadable)?;
-        small.loads.insert(load.lease, load);
-    }
-    small.census = match state.census {
-        Some(rows) => rows.into_state().map_err(unreadable)?,
-        None => CensusState::default(),
-    };
-    small.push_cursor = state.push_cursor.map(Seq::new);
-    for row in state.notes {
-        small.notes.push(Note {
-            id: LetterId::new(row.id),
-            to: name(row.owner, "owner", OwnerName::restore).map_err(unreadable)?,
-            seq: Seq::new(row.seq),
-            at: timestamp(row.at),
-            read: row
-                .read_at
-                .map_or(Read::Unread, |at| Read::ReadAt(timestamp(at))),
-        });
-    }
-    for row in state.uses {
-        let workspace = name(row.workspace, "workspace", WorkspaceKey::new).map_err(unreadable)?;
-        small.uses.insert(
-            workspace,
-            Uses {
-                job: row.job.map(timestamp),
-                lease: row.lease.map(timestamp),
-            },
-        );
-    }
+    data.small = state.small;
     Ok(())
 }
 
 /// What `state.json` is to hold for `data`.
-fn state_of(data: &Data) -> Result<StateFile, StoreError> {
-    let small = &data.small;
-    let jobs = data
-        .jobs
-        .values()
-        .filter(|job| job.ended_at().is_none())
-        .map(JobRow::from_job)
-        .collect::<Result<_, _>>()
-        .map_err(unwritable)?;
-    let leases = data
-        .leases
-        .values()
-        .filter(|lease| matches!(lease, Lease::Active(_)))
-        .map(LeaseRow::from_lease)
-        .collect::<Result<_, _>>()
-        .map_err(unwritable)?;
-    let census = match &small.census.last {
-        Some(last) => Some(
-            CensusRows::from_domain(last, &small.census.reported, &small.census.warnings)
-                .map_err(unwritable)?,
-        ),
-        None => None,
-    };
-    Ok(StateFile {
+fn state_of(data: &Data) -> StateFile<&Job, &Lease, &Small> {
+    StateFile {
         version: STATE_VERSION,
         last_seq: data.last_seq,
-        next_note: small.next_note,
-        jobs,
-        leases,
-        keeps: small
-            .keeps
+        jobs: data
+            .jobs
             .values()
-            .map(KeepRow::from_keep)
-            .collect::<Result<_, _>>()
-            .map_err(unwritable)?,
-        schedules: small
-            .schedules
-            .iter()
-            .map(|(schedule, at)| ScheduleRow::from_seen(schedule, *at))
+            .filter(|job| job.ended_at().is_none())
             .collect(),
-        reaction_runs: small
-            .reaction_runs
-            .iter()
-            .map(|(key, record)| ReactionRow::from_record(key, record))
-            .collect(),
-        gauges: small.gauges.values().map(GaugeEntry::from_record).collect(),
-        sightings: small
-            .sightings
-            .iter()
-            .map(SightingRow::from_sighting)
-            .collect::<Result<_, _>>()
-            .map_err(unwritable)?,
-        loads: small
-            .loads
+        leases: data
+            .leases
             .values()
-            .map(LoadRow::from_load)
-            .collect::<Result<_, _>>()
-            .map_err(unwritable)?,
-        census,
-        push_cursor: small.push_cursor.map(Seq::get),
-        notes: small
-            .notes
-            .iter()
-            .map(|note| NoteRow {
-                id: note.id.get(),
-                owner: note.to.as_str().to_owned(),
-                seq: note.seq.get(),
-                at: time(note.at),
-                read_at: match note.read {
-                    Read::Unread => None,
-                    Read::ReadAt(at) => Some(time(at)),
-                },
-            })
+            .filter(|lease| matches!(lease, Lease::Active(_)))
             .collect(),
-        uses: small
-            .uses
-            .iter()
-            .map(|(workspace, uses)| UseRow {
-                workspace: workspace.as_str().to_owned(),
-                job: uses.job.map(time),
-                lease: uses.lease.map(time),
-            })
-            .collect(),
-    })
+        small: &data.small,
+    }
 }
 
 /// A record as one line of JSON.
@@ -656,9 +470,7 @@ impl Disk {
                 continue;
             };
             if job.ended_at().is_some() && undo.was_job(id) != Some(job) {
-                jobs.push(line_of(&JobLine::Job(
-                    JobRow::from_job(job).map_err(unwritable)?,
-                ))?);
+                jobs.push(line_of(&JobLine::<_, &Lease>::Job(job))?);
             }
         }
         for id in undo.changed_leases() {
@@ -666,25 +478,18 @@ impl Disk {
                 continue;
             };
             if matches!(lease, Lease::Ended(_)) && undo.was_lease(id) != Some(lease) {
-                jobs.push(line_of(&JobLine::Lease(
-                    LeaseRow::from_lease(lease).map_err(unwritable)?,
-                ))?);
+                jobs.push(line_of(&JobLine::<&Job, _>::Lease(lease))?);
             }
         }
         let events = undo
             .new_events(data)
             .iter()
-            .map(|event| line_of(&EventRow::from_event(event).map_err(unwritable)?))
+            .map(line_of)
             .collect::<Result<Vec<_>, _>>()?;
         let watch = undo
             .new_watch(data)
             .iter()
-            .map(|(seq, event)| {
-                line_of(&WatchLine {
-                    seq: seq.get(),
-                    event: WatchRow::from_event(event).map_err(unwritable)?,
-                })
-            })
+            .map(|(seq, event)| line_of(&WatchLine { seq: *seq, event }))
             .collect::<Result<Vec<_>, _>>()?;
         if !(jobs.is_empty() && events.is_empty() && watch.is_empty()) {
             let history = self.dir.join(HISTORY_DIR);
@@ -704,7 +509,7 @@ impl Disk {
                 }
             }
         }
-        let state = serde_json::to_vec_pretty(&state_of(data)?)
+        let state = serde_json::to_vec_pretty(&state_of(data))
             .map_err(|error| StoreError::Write(Box::new(error)))?;
         if self.last_state.as_deref() != Some(state.as_slice()) {
             replace_synced(&self.dir.join(STATE_FILE), &state)?;

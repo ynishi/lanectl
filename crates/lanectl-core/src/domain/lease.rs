@@ -56,6 +56,11 @@ impl LeaseTerms {
 
 /// Why a lease was taken away from its holder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "infra",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 pub enum LeaseExpiry {
     /// Its holder is gone.
     OwnerGone,
@@ -68,6 +73,11 @@ pub enum LeaseExpiry {
 
 /// How a lease ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "infra",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 pub enum LeaseEnd {
     /// A command lanectl ran ended.
     Finished,
@@ -138,6 +148,14 @@ pub struct EndedLease {
 
 /// A lease, active or ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "infra",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(
+        into = "super::restore::StoredLease",
+        try_from = "super::restore::StoredLease"
+    )
+)]
 pub enum Lease {
     /// Its job holds the slot.
     Active(ActiveLease),

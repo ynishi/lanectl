@@ -38,7 +38,7 @@ use crate::domain::watch::{DaemonBeat, DaemonRun, Seq, WatchEvent};
 
 /// One note of the inbox, as it is kept: the watch event it is about by its
 /// seq.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Note {
     pub(super) id: LetterId,
     pub(super) to: OwnerName,
@@ -49,7 +49,7 @@ pub(super) struct Note {
 
 /// When a workspace was last used: by a job (queued, seen, started or ended)
 /// and by a lease (granted, beat or ended).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Uses {
     pub(super) job: Option<Timestamp>,
     pub(super) lease: Option<Timestamp>,
@@ -62,22 +62,56 @@ fn later(was: Option<Timestamp>, at: Timestamp) -> Option<Timestamp> {
 
 /// Everything but the jobs, the leases and the streams of the history: small
 /// enough to be copied whole for the undo of a write.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub(super) struct Small {
+    #[serde(skip)]
     pub(super) beat: Option<DaemonBeat>,
+    #[serde(skip)]
     pub(super) run: Option<DaemonRun>,
     pub(super) sightings: Vec<Sighting>,
+    #[serde(with = "pairs")]
     pub(super) loads: BTreeMap<LeaseId, LeaseLoad>,
+    #[serde(with = "pairs")]
     pub(super) gauges: BTreeMap<GaugeId, GaugeRecord>,
+    #[serde(with = "pairs")]
     pub(super) reaction_runs: BTreeMap<ReactionKey, ReactionRecord>,
+    #[serde(with = "pairs")]
     pub(super) schedules: BTreeMap<ScheduleName, Timestamp>,
+    #[serde(skip)]
     pub(super) cleanings: BTreeMap<WorkspaceKey, Cleaning>,
+    #[serde(with = "pairs")]
     pub(super) keeps: BTreeMap<KeepId, DeclaredKeep>,
     pub(super) notes: Vec<Note>,
     pub(super) next_note: i64,
     pub(super) push_cursor: Option<Seq>,
     pub(super) census: CensusState,
+    #[serde(with = "pairs")]
     pub(super) uses: BTreeMap<WorkspaceKey, Uses>,
+}
+
+/// A map written as a list of `[key, value]` pairs, so keys need not be
+/// strings.
+mod pairs {
+    use std::collections::BTreeMap;
+
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub(super) fn serialize<K: Serialize, V: Serialize, S: Serializer>(
+        map: &BTreeMap<K, V>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(map.iter())
+    }
+
+    pub(super) fn deserialize<'de, K, V, D>(deserializer: D) -> Result<BTreeMap<K, V>, D::Error>
+    where
+        K: Deserialize<'de> + Ord,
+        V: Deserialize<'de>,
+        D: Deserializer<'de>,
+    {
+        Ok(Vec::<(K, V)>::deserialize(deserializer)?.into_iter().collect())
+    }
 }
 
 /// The whole state in memory.
@@ -299,20 +333,6 @@ impl<'d> Tx<'d> {
     /// What the write changed.
     pub(super) fn finish(self) -> Undo {
         self.undo
-    }
-
-    /// Adds a note as it was read already or not, for the import of an old
-    /// database (the port writes notes unread only).
-    pub(super) fn import_note(&mut self, to: OwnerName, seq: Seq, at: Timestamp, read: Read) {
-        let small = &mut self.data.small;
-        small.next_note = small.next_note.saturating_add(1);
-        small.notes.push(Note {
-            id: LetterId::new(small.next_note),
-            to,
-            seq,
-            at,
-            read,
-        });
     }
 }
 

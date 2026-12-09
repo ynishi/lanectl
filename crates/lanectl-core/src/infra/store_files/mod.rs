@@ -58,38 +58,11 @@
 //! when one holds what is not a record, [`StoreError::Write`] when what a write
 //! changed cannot be written (nothing of it is kept).
 
-#[macro_use]
-mod codes;
 mod disk;
-mod import;
 mod memory;
 
-pub use import::{Counts, IMPORTED_FILE, ImportOutcome, OLD_STORE_FILE, import_old_store};
-
-mod census_row;
-mod event_row;
-mod gauge_row;
-mod job_row;
-mod keep_row;
-mod lease_row;
-mod load_row;
-mod reaction_row;
-mod schedule_row;
-mod sighting_row;
-mod watch_row;
-
-#[cfg(test)]
-mod test_fixtures;
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod tests_documents;
-#[cfg(test)]
-mod tests_documents_more;
-#[cfg(test)]
-mod tests_records;
-#[cfg(test)]
-mod tests_state;
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -111,11 +84,6 @@ pub const SEGMENT_RECORDS: usize = 10_000;
 
 /// How many history files of each stream are kept, the newest.
 pub const KEPT_SEGMENTS: usize = 4;
-
-/// A record that could not be read or written, as a store error.
-fn corrupt(error: codes::RowError) -> StoreError {
-    StoreError::Corrupt(Box::new(error))
-}
 
 /// The memory and the files it is kept in.
 #[derive(Debug)]
@@ -156,22 +124,6 @@ impl FileStore {
         Ok(Self {
             inner: Arc::new(Mutex::new(Inner { data, disk })),
         })
-    }
-
-    /// The store of the daemon in `dir`: [`FileStore::open`], and, when `dir`
-    /// had no files of this store and has the database of an earlier lanectl,
-    /// that database imported once with the `sqlite3` of the system (see
-    /// [`import_old_store`]). Blocking.
-    ///
-    /// # Errors
-    ///
-    /// As [`FileStore::open`]. A failed import is not an error: the store
-    /// starts empty, and the outcome says why.
-    pub fn open_daemon(dir: &Path) -> Result<(Self, ImportOutcome), StoreError> {
-        let had_files = disk::exists(&dir.join(STATE_FILE)) || disk::exists(&dir.join(HISTORY_DIR));
-        let store = Self::open(dir)?;
-        let outcome = import_old_store(dir, &store, had_files, Path::new("sqlite3"));
-        Ok((store, outcome))
     }
 
     /// The state file in `dir`.

@@ -114,6 +114,7 @@ impl Addressees {
 
 /// Which note of an inbox, as the store numbers them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub struct LetterId(i64);
 
 impl LetterId {
@@ -130,6 +131,7 @@ impl LetterId {
 
 /// Whether a letter was read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub enum Read {
     /// Nobody read it.
     Unread,

@@ -48,6 +48,7 @@ impl fmt::Display for CensusRoot {
 /// equality and nothing else: which directory lies in which is what the
 /// adapter says ([`TopDir::parent`], [`HeldSize::within`]).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub struct DirPath(String);
 
 impl DirPath {
@@ -142,6 +143,7 @@ impl CensusTerms {
 /// Where a listed directory stands against the roots of the ledger, as the
 /// adapter compared the paths (the deepest root wins).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub enum Placement {
     /// At or under the root of this holding.
     Held(HoldingName),
@@ -154,6 +156,7 @@ pub enum Placement {
 /// A directory the census lists, with its size and where it lies in the forest
 /// of the listed directories.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub struct TopDir {
     /// The directory.
     pub dir: DirPath,
@@ -168,6 +171,7 @@ pub struct TopDir {
 /// The size of the root of a holding. A root that is itself a listed directory
 /// is counted through that listing, and has no `within`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub struct HeldSize {
     /// The holding.
     pub holding: HoldingName,
@@ -180,6 +184,7 @@ pub struct HeldSize {
 
 /// What the adapter found of a directory that was reported before.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub enum DirState {
     /// It is there.
     Present,
@@ -193,6 +198,7 @@ pub enum DirState {
 /// None of these is a read that failed: the census chose not to look, and that
 /// is a different thing from [`Snapshot::unreadable`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub enum WithheldWhy {
     /// The directory is a place the operating system protects (see
     /// [`entrance`](super::entrance)): it was not entered, and nothing in it is
@@ -208,6 +214,7 @@ pub enum WithheldWhy {
 
 /// A directory the census did not look at, or not at all of, and why.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub struct Withheld {
     /// The directory.
     pub dir: DirPath,
@@ -217,6 +224,7 @@ pub struct Withheld {
 
 /// One walk of the disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub struct Snapshot {
     /// When the walk was made.
     pub at: Timestamp,

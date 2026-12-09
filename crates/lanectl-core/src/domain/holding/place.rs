@@ -53,6 +53,7 @@ impl GuardedDir {
 /// What a root is overlapped by: another holding's root, a workspace lanectl
 /// knows, or a directory lanectl never removes.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub enum OverlapWith {
     /// The root of another holding: it is, contains or lies inside it.
     Holding(HoldingName),
@@ -86,6 +87,7 @@ pub enum RootPlace {
 /// [`RootPlace::Plain`]. A work copy and a sweep that removes both ask
 /// [`PlaceProblem::of`], and nothing else says whether a place has a problem.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub enum PlaceProblem {
     /// Nothing is there.
     Missing,

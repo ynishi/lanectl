@@ -53,6 +53,7 @@ pub enum Command {
 /// On Linux the table cuts a name at 15 characters, so it may be shorter than
 /// the name of the program.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub struct TableName(Option<String>);
 
 impl TableName {

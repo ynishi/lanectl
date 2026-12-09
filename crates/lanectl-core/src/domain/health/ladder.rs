@@ -56,6 +56,7 @@ use crate::domain::watch::WatchEvent;
 
 /// The state of each level of one watched thing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub struct LadderState {
     warning: GaugeState,
     critical: GaugeState,

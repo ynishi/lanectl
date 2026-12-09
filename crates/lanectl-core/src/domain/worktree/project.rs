@@ -53,6 +53,7 @@ pub enum InvalidProjectName {
 
 /// The name of a project, such as `webapp` for `[worktrees.projects.webapp]`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub struct ProjectName(String);
 
 impl ProjectName {
@@ -143,6 +144,7 @@ pub enum InvalidBranchName {
 
 /// A branch name, checked as a ref name.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub struct BranchName(String);
 
 /// The pieces of text a ref name cannot hold.

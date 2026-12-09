@@ -97,6 +97,11 @@ use super::worktree::{BranchName, ProjectName};
 
 /// One thing the daemon did or saw, with its time.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "infra",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(tag = "type", rename_all = "snake_case")
+)]
 pub enum WatchEvent {
     /// The daemon started.
     DaemonStarted {
@@ -451,6 +456,11 @@ pub enum WatchEvent {
 /// Which path ran a sweep: the cleanup's own list of sweeps, or the holding
 /// that names it. A sweep runs by one path only.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "infra",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 pub enum SweepPath {
     /// No holding names it: the cleanup runs it as it is.
     Free,
@@ -459,8 +469,7 @@ pub enum SweepPath {
 }
 
 named! {
-    /// The kinds of [`SweepPath`], without the holding. The name is the one the
-    /// record keeps in its `sweep_path` column.
+    /// The kinds of [`SweepPath`], without the holding.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum SweepPathKind {
         /// [`SweepPath::Free`].
@@ -490,15 +499,21 @@ impl SweepPath {
 
 /// Why a sweep did not run, as the record keeps it.
 ///
-/// A record written by an earlier version says that whether a build runs could
-/// not be told and nothing more; that is [`SkipRecord::BuildsUnknownUnrecorded`],
-/// a value of the record and not of the decision ([`SweepSkip`] always has a
-/// doubt to name).
+/// [`SkipRecord::BuildsUnknownUnrecorded`] is what a record of an earlier
+/// version said: that whether a build runs could not be told and nothing more.
+/// It is a value of the record and not of the decision ([`SweepSkip`] always
+/// has a doubt to name); the store neither writes nor reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "infra",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 pub enum SkipRecord {
     /// The reason, as the decision gave it.
     Known(SweepSkip),
     /// Whether a build runs could not be told, and the record names no doubt.
+    #[cfg_attr(feature = "infra", serde(skip))]
     BuildsUnknownUnrecorded,
 }
 
@@ -520,6 +535,7 @@ impl SkipRecord {
 /// The place of a watch event in the order they were appended in. The store
 /// assigns it; it only grows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub struct Seq(i64);
 
 impl Seq {
@@ -545,6 +561,11 @@ impl fmt::Display for Seq {
 
 /// Why the command of a push rule did not deliver an event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "infra",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 pub enum PushFailure {
     /// The command could not be started.
     NotStarted(SpawnFailure),
@@ -573,7 +594,8 @@ named! {
     /// The kind of a [`WatchEvent`], without what the event carries.
     ///
     /// This is the one place the names of the kinds are spelt. The name of a
-    /// kind is what the store keeps in the `kind` column and what
+    /// kind is the `kind` the store writes an event with (a test of the store
+    /// checks each) and what
     /// `log --kind` takes, so [`name`](Self::name) never changes for a kind
     /// that exists. [`ALL`](Self::ALL) lists the kinds in the order the record
     /// lists them.

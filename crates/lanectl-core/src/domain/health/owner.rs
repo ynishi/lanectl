@@ -80,6 +80,7 @@ pub enum InvalidOwnerFields {
 
 /// Who an order, and the events that come of it, answer.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub enum ReactionOwner {
     /// The shortage of one level of a resource.
     Gauge(Alarm),

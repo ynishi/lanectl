@@ -119,6 +119,4 @@ pub use sighting::{
     Origin, OriginKind, Sighting, SightingEnd, SightingEndKind, SightingState, SightingStateKind,
     Standing, Step, Stopping, Subject,
 };
-#[cfg(feature = "infra")]
-pub(crate) use sighting::{MisfitPart, StatePart, StateParts};
 pub use stop::{StopKind, StopOutcome};

@@ -144,6 +144,7 @@ pub enum InvalidCleanTool {
 /// The program of a tool, as the settings write it: the text of an absolute
 /// path. The entry made it absolute; the domain reads no path.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub struct ToolProgram(String);
 
 impl ToolProgram {

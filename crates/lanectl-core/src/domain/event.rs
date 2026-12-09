@@ -34,6 +34,7 @@ use super::time::Timestamp;
 
 /// Why a job waited, as the record keeps it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub struct JobWaiting {
     /// The kind of reason it had no slot.
     pub kind: WaitKind,
@@ -43,6 +44,11 @@ pub struct JobWaiting {
 
 /// One change of a job's state, with its time.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "infra",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(tag = "kind", rename_all = "snake_case")
+)]
 pub enum Event {
     /// The job entered the queue.
     JobQueued {

@@ -67,6 +67,7 @@ pub enum InvalidSelection {
 /// What a selection looks for, written as text that is only compared: the
 /// part of a group's identity that says which processes it counts.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub struct SelectionMark(String);
 
 impl SelectionMark {

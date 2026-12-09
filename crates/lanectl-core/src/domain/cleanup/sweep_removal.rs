@@ -137,6 +137,7 @@ impl RemovalPlan {
 /// Why the removal did not go on: the work was told to stop, or the hold has
 /// too little time left.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub enum RemovalStop {
     /// The budget was over, or the cleaning was cancelled.
     Stopped(StopCause),
@@ -157,6 +158,7 @@ impl RemovalStop {
 /// Why one entry may not be removed, as the adapter found it. Nothing was
 /// removed for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub enum EntryRefusal {
     /// The directory the entries are in is not where it was: its canonical
     /// path is no longer what it was written as.
@@ -269,6 +271,7 @@ named! {
 
 /// A name that was left, and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub struct LeftBehind {
     /// The name, as it is shown.
     pub name: String,
@@ -279,6 +282,7 @@ pub struct LeftBehind {
 /// What a listing left behind: how many, and the first [`LEFT_SHOWN`] by name,
 /// so that a detail does not grow with a directory.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub struct LeftTally {
     count: u32,
     first: Vec<LeftBehind>,
@@ -312,6 +316,7 @@ impl LeftTally {
 
 /// How a removal ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub enum RemovalEnd {
     /// Every entry was dealt with.
     Done {

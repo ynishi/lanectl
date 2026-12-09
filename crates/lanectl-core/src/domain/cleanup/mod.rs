@@ -147,7 +147,6 @@ pub use means::{
 pub use mode::{CleanMode, CleanScope, DiskScope};
 pub use outcome::{Kept, Removed};
 pub use place::{FoundPlace, InvalidPlaceDir, PlaceDir, PlaceRecipe, Places};
-pub(crate) use plan::RecordedKeep;
 pub use plan::{Findings, Inspection, KeepReason, Plan, VolumeAnswer, VolumeFinding, plan};
 pub use rule::{
     ArtifactCandidate, ArtifactDir, ArtifactRule, DirState, Form, InvalidArtifactRule, MarkerState,

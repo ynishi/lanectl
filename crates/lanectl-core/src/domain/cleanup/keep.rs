@@ -87,6 +87,7 @@ use super::super::time::{Span, Timestamp};
 
 /// The path a keep names, as text. It is not empty.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub struct KeepPath(String);
 
 impl KeepPath {
@@ -118,6 +119,7 @@ impl fmt::Display for KeepPath {
 
 /// A keep that `lanectl keep` put in the store.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub struct DeclaredKeep {
     /// The surrogate key of the declaration.
     pub id: KeepId,
@@ -146,6 +148,7 @@ impl DeclaredKeep {
 
 /// How a declared keep ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub enum KeepEnd {
     /// It does not end: only `lanectl unkeep` takes it back.
     Never,
@@ -230,6 +233,7 @@ impl Keep {
 /// Which keep: what [`KeepAnswer::Covers`] and
 /// [`KeepReason::Declared`](super::KeepReason::Declared) carry.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub enum KeepRef {
     /// The line of the settings that names this path.
     Settings(KeepPath),

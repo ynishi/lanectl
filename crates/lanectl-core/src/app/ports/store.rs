@@ -680,6 +680,7 @@ pub trait StoreTx {
 
 /// What the census keeps between runs.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub struct CensusState {
     /// The snapshot of the last census; none before the first. Its `reported`
     /// is empty: what was asked of the reported directories is not kept.

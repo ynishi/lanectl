@@ -13,6 +13,7 @@ use crate::domain::watch::WatchEvent;
 /// last reported. Saved by the store and passed in by the application, as
 /// [`Warnings`](crate::domain::holding::Warnings) is.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub struct Reported(BTreeMap<DirPath, Bytes>);
 
 impl Reported {

@@ -35,6 +35,7 @@ use crate::domain::queue::Queue;
 /// Why the machine is not quiet. The number is how many there are of what the
 /// variant names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub enum BusyWhy {
     /// Leases are active.
     Leases(usize),

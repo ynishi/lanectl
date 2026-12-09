@@ -100,6 +100,7 @@ pub enum InvalidScheduleName {
 /// The name of a schedule, unique among the schedules of the settings. It is
 /// how the record, the events and `status` say which schedule.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub struct ScheduleName(String);
 
 impl ScheduleName {

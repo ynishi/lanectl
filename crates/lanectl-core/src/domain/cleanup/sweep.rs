@@ -219,6 +219,7 @@ pub enum InvalidSweepEntry {
 /// a name that a listing found ([`SweepRemoval::listed`](super::SweepRemoval::listed)).
 /// What the path leads to is the adapter's.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub struct SweepEntry(String);
 
 impl SweepEntry {
@@ -860,6 +861,7 @@ pub enum SweepStep {
 
 /// Why a sweep did not run.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub enum SweepSkip {
     /// Cleaning is turned off.
     ModeOff,

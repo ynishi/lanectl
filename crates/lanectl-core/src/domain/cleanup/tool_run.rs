@@ -41,6 +41,7 @@ use crate::domain::job::{ChildExit, SpawnFailure, TerminationSignal};
 
 /// How a run of a tool ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub enum ToolEnd {
     /// It ended by itself with this status.
     Exited(i32),

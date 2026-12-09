@@ -58,6 +58,7 @@ use crate::domain::watch::WatchEvent;
 
 /// What the store keeps of one watched resource.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub struct GaugeRecord {
     /// What the record was judged for: the name, and the disk's path.
     pub subject: Subject,

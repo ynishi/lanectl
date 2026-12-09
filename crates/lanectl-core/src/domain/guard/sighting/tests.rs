@@ -1179,25 +1179,7 @@ fn each_state_of_the_table_is_of_the_kind_in_its_place() {
 }
 
 #[test]
-fn a_sighting_of_every_state_is_made_again_from_its_kind_and_its_parts() {
-    for state in each_state() {
-        let s = sighting(BEGAN, state);
-        assert_eq!(
-            Sighting::from_stored(
-                s.subject().clone(),
-                s.began_at(),
-                s.state().kind(),
-                s.state_parts()
-            ),
-            Ok(s),
-            "{}",
-            state.name()
-        );
-    }
-}
-
-#[test]
-fn a_suspected_sighting_that_a_step_made_below_a_stray_is_made_again_from_its_parts() {
+fn a_suspected_sighting_that_a_step_made_below_a_stray_began_when_its_root_was_suspected() {
     let below = Subject {
         origin: Origin::Below {
             root: pid(40, 10),
@@ -1215,103 +1197,6 @@ fn a_suspected_sighting_that_a_step_made_below_a_stray_is_made_again_from_its_pa
         "it counts from when its root was first suspected"
     );
     assert_eq!(s.state(), suspected(90));
-    assert_eq!(s.state_parts(), none());
-    assert_eq!(
-        Sighting::from_stored(
-            s.subject().clone(),
-            s.began_at(),
-            s.state().kind(),
-            s.state_parts()
-        ),
-        Ok(s)
-    );
-}
-
-/// The parts of a state that holds none.
-fn none() -> StateParts {
-    StateParts {
-        at: None,
-        end: None,
-        under: None,
-        stop: None,
-        seen_since: None,
-    }
-}
-
-/// `parts` with `part` taken away if it is there, and put there if it is not.
-fn flipped(parts: StateParts, part: StatePart) -> StateParts {
-    let mut parts = parts;
-    match part {
-        StatePart::At => parts.at = parts.at.map_or(Some(at(1)), |_| None),
-        StatePart::End => parts.end = parts.end.map_or(Some(SightingEnd::GuardOff), |_| None),
-        StatePart::Under => {
-            parts.under = parts.under.map_or(Some(ActiveMode::Shadow), |_| None);
-        }
-        StatePart::Stop => parts.stop = parts.stop.map_or(Some(StopKind::Graceful), |_| None),
-        StatePart::SeenSince => parts.seen_since = parts.seen_since.map_or(Some(false), |_| None),
-    }
-    parts
-}
-
-#[test]
-fn a_part_that_does_not_fit_the_kind_is_named() {
-    let from = |kind, parts| Sighting::from_stored(subject(), at(BEGAN), kind, parts);
-    // Each part of each kind, missing if the kind has it and there if it has
-    // not, is the one named.
-    for state in each_state() {
-        let kind = state.kind();
-        let parts = sighting(BEGAN, state).state_parts();
-        for part in [
-            StatePart::At,
-            StatePart::End,
-            StatePart::Under,
-            StatePart::Stop,
-            StatePart::SeenSince,
-        ] {
-            assert_eq!(
-                from(kind, flipped(parts, part)),
-                Err(MisfitPart(part)),
-                "{} with {part:?} flipped",
-                state.name()
-            );
-        }
-    }
-    // With two parts wrong the first in the order of the fields is named.
-    let both = |kind, parts: StateParts, first| {
-        assert_eq!(from(kind, parts), Err(MisfitPart(first)), "{kind:?}");
-    };
-    both(SightingStateKind::Refused, none(), StatePart::At);
-    both(
-        SightingStateKind::Ended,
-        StateParts {
-            at: Some(at(1)),
-            ..none()
-        },
-        StatePart::End,
-    );
-    both(
-        SightingStateKind::Flagged,
-        StateParts {
-            at: Some(at(1)),
-            stop: Some(StopKind::Graceful),
-            ..none()
-        },
-        StatePart::Under,
-    );
-    both(
-        SightingStateKind::Suspected,
-        StateParts {
-            stop: Some(StopKind::Graceful),
-            seen_since: Some(true),
-            ..none()
-        },
-        StatePart::Stop,
-    );
-    // A kind with no part takes a sighting that began when it was suspected.
-    assert_eq!(
-        from(SightingStateKind::Suspected, none()),
-        Ok(sighting(BEGAN, suspected(BEGAN)))
-    );
 }
 
 #[test]

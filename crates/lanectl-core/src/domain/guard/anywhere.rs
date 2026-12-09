@@ -125,6 +125,11 @@ impl BuildsAnywhere {
 
 /// One reason it could not be told whether a build runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "infra",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 pub enum Unsure {
     /// The command of a process could not be read. The process is the one whose
     /// command is unreadable: a heavy process whose exemption is not known is
@@ -145,10 +150,24 @@ pub enum Unsure {
 /// holds either processes or the listing alone: [`Unsure::Listing`] among the
 /// doubts replaces the rest.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct Unsures {
     shown: Vec<Unsure>,
     more: usize,
 }
+
+/// The fields of [`Unsures`] as the store reads them, before they are checked.
+#[cfg(feature = "infra")]
+#[derive(serde::Deserialize)]
+struct StoredUnsures {
+    shown: Vec<Unsure>,
+    more: usize,
+}
+
+#[cfg(feature = "infra")]
+crate::domain::names::deserialize_through!(Unsures, StoredUnsures, |stored: StoredUnsures| {
+    Unsures::recorded(stored.shown, stored.more).ok_or("no doubt is named")
+});
 
 impl Unsures {
     /// The doubts of an answer, or `None` when there is none.

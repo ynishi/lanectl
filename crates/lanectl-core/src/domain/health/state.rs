@@ -63,6 +63,7 @@ use crate::domain::watch::WatchEvent;
 
 /// Where a resource stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub enum GaugeState {
     /// Not short.
     Normal,

@@ -86,6 +86,7 @@ pub enum VolumeAnswer {
 /// [`KeepUnknown`](Self::KeepUnknown) hold a [`KeepRef`], which names a line of
 /// the settings by its path.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub enum KeepReason {
     /// Cleaning is turned off.
     ModeOff,

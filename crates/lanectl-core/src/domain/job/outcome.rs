@@ -9,6 +9,11 @@ use thiserror::Error;
 
 /// A signal lanectl receives and passes on to a child it runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "infra",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 pub enum Signal {
     /// The user interrupted (Ctrl-C).
     Interrupt,
@@ -27,7 +32,11 @@ pub struct InvalidSignalNumber(pub u8);
 /// (SIGKILL, SIGSEGV, ...), so this is a number, not the three lanectl
 /// forwards ([`Signal`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct TerminationSignal(u8);
+
+#[cfg(feature = "infra")]
+crate::domain::names::deserialize_through!(TerminationSignal, u8, TerminationSignal::new);
 
 impl TerminationSignal {
     /// Wraps a signal number.
@@ -50,6 +59,11 @@ impl TerminationSignal {
 
 /// How a child process that lanectl started came to an end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "infra",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 pub enum ChildExit {
     /// It exited with this status code.
     Exited(i32),
@@ -59,6 +73,11 @@ pub enum ChildExit {
 
 /// Why a child could not be started.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "infra",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 pub enum SpawnFailure {
     /// The program was not found.
     NotFound,
@@ -70,6 +89,11 @@ pub enum SpawnFailure {
 
 /// The result of running a command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "infra",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 pub enum RunOutcome {
     /// The child was started and ended this way.
     Completed(ChildExit),
@@ -81,6 +105,11 @@ pub enum RunOutcome {
 
 /// How a job that held a slot ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "infra",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 pub enum JobEnd {
     /// A command lanectl ran reached an outcome.
     Ran(RunOutcome),
@@ -93,6 +122,11 @@ pub enum JobEnd {
 
 /// Why a waiting job was cancelled by its own requester.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "infra",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 pub enum CancelReason {
     /// The requester did not want to wait and no slot was free.
     NoWait,
@@ -108,6 +142,11 @@ pub enum CancelReason {
 
 /// Why a waiting job was removed from the queue by someone else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "infra",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "snake_case")
+)]
 pub enum WaiterExpiry {
     /// Its owner is gone.
     OwnerGone,

@@ -66,6 +66,7 @@ pub enum InvalidPlaceDir {
 /// A directory of a workspace, as a path relative to the workspace; the
 /// workspace itself is the empty one.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub struct PlaceDir(String);
 
 impl PlaceDir {

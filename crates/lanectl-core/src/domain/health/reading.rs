@@ -43,6 +43,7 @@ use crate::domain::ids::InvalidName;
 
 /// The name of a volume: the mount point the adapter found it under.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub struct VolumeName(String);
 
 impl VolumeName {
@@ -110,6 +111,7 @@ pub enum Reading {
 /// the log, and not what is judged. It is not a [`Reading`] and cannot be
 /// judged.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub enum ReadingNote {
     /// The free space of a volume.
     DiskFree {

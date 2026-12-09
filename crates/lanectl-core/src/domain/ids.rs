@@ -121,6 +121,19 @@ macro_rules! uuid_id {
                 fmt::Display::fmt(&self.0, f)
             }
         }
+
+        /// The store writes the id as the text of its UUID.
+        #[cfg(feature = "infra")]
+        impl ::serde::Serialize for $name {
+            fn serialize<S: ::serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.collect_str(&self.0)
+            }
+        }
+
+        #[cfg(feature = "infra")]
+        $crate::domain::names::deserialize_through!($name, String, |text: String| {
+            Uuid::parse_str(&text).map(Self)
+        });
     };
 }
 
@@ -128,7 +141,11 @@ macro_rules! name_type {
     ($(#[$meta:meta])* $name:ident, $kind:literal) => {
         $(#[$meta])*
         #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        #[cfg_attr(feature = "infra", derive(::serde::Serialize))]
         pub struct $name(String);
+
+        #[cfg(feature = "infra")]
+        $crate::domain::names::deserialize_through!($name, String, $name::new);
 
         impl $name {
             /// Checks `raw` against the name rules of this module and wraps it.
@@ -207,7 +224,12 @@ uuid_id! {
 /// - `restore` (with the `infra` feature) accepts both, for reading a stored
 ///   row back.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct OwnerName(String);
+
+// A stored name may be either form, so it is read through `restore`.
+#[cfg(feature = "infra")]
+super::names::deserialize_through!(OwnerName, String, OwnerName::restore);
 
 /// Whether an [`OwnerName`] was claimed or given by lanectl.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -473,7 +495,11 @@ name_type! {
 /// for equality, so two spellings of one directory must map to one key before
 /// they get here.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct WorkspaceKey(String);
+
+#[cfg(feature = "infra")]
+super::names::deserialize_through!(WorkspaceKey, String, WorkspaceKey::new);
 
 impl WorkspaceKey {
     /// Wraps an already normalized workspace name.

@@ -18,6 +18,7 @@ use crate::domain::time::Span;
 /// trailing separator, no `.`). The entry makes the spelling; the domain never
 /// compares it with another path except by equality.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub struct HoldingRoot(String);
 
 impl HoldingRoot {

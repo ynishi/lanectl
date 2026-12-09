@@ -102,6 +102,7 @@ pub enum InvalidArtifactRule {
 
 /// The name of one directory a recipe's build writes its output to.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub struct ArtifactDir(String);
 
 impl ArtifactDir {
@@ -299,6 +300,7 @@ pub struct ArtifactCandidate {
 
 /// Why a directory is kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub enum SkipReason {
     /// It is not there, so there is nothing to do. This is not a problem.
     Absent,

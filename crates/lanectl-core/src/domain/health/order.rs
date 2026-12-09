@@ -337,6 +337,7 @@ named! {
 /// What a reaction did, for the record of a time limit: a command with its
 /// words, or the cleaning.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub enum ReactionWhat {
     /// A command.
     Command(CommandLine),
@@ -546,6 +547,7 @@ impl ReactionOrder {
 
 /// Why an order, or one step of it, was not run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub enum SkipReason {
     /// The previous order was still running, or the place that holds the next
     /// one was full. Only a schedule's order is left out for it

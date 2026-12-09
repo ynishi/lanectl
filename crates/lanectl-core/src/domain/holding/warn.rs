@@ -12,6 +12,7 @@ use crate::domain::time::Timestamp;
 /// A warning that began or ended, with the size that made it and the cap it was
 /// against. Only a size that was read makes one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub enum WarnChange {
     /// The size went above the high mark.
     Entered {
@@ -33,6 +34,7 @@ pub enum WarnChange {
 /// store and passed in by the application, as
 /// [`Reported`](crate::domain::census::Reported) is.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub struct Warnings(BTreeMap<HoldingName, Timestamp>);
 
 impl Warnings {

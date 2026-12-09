@@ -151,10 +151,44 @@ macro_rules! named {
                 Self::ALL.into_iter().find(|value| value.name() == name)
             }
         }
+
+        /// The store writes a value as its name.
+        #[cfg(feature = "infra")]
+        impl ::serde::Serialize for $name {
+            fn serialize<S: ::serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.serialize_str(match self {
+                    $( Self::$variant => $text ),+
+                })
+            }
+        }
+
+        #[cfg(feature = "infra")]
+        $crate::domain::names::deserialize_through!($name, String, |text: String| {
+            Self::from_name(&text).ok_or_else(|| format!("{text:?} is not a name of the set"))
+        });
     };
 }
 
 pub(crate) use named;
+
+/// Implements `serde::Deserialize` for a value the store keeps, through the
+/// constructor that checks it: the stored form `$from` is read, and `$make`
+/// turns it into the value or refuses it with an error that says why. The
+/// type derives `Serialize`, so it is written as that stored form.
+#[cfg(feature = "infra")]
+macro_rules! deserialize_through {
+    ($ty:ty, $from:ty, $make:expr) => {
+        impl<'de> ::serde::Deserialize<'de> for $ty {
+            fn deserialize<D: ::serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                let stored = <$from as ::serde::Deserialize>::deserialize(deserializer)?;
+                ($make)(stored).map_err(::serde::de::Error::custom)
+            }
+        }
+    };
+}
+
+#[cfg(feature = "infra")]
+pub(crate) use deserialize_through;
 
 #[cfg(test)]
 mod tests {
