@@ -10,6 +10,15 @@ and this project adheres to
 
 ### Added
 
+- A time limit on how long a `run` holds its slot, as a CI job has one:
+  `[max_hold]` in the settings file gives seconds (or `"none"`) by class, with
+  3600 for `build` and `rust` and no limit for `server` and other classes when
+  nothing is written; `run --max-hold SECS|none` overrides it for one run. The
+  daemon decides when the limit has passed and tells the run, which sends
+  SIGTERM to the command's process group, SIGKILL after `timing.signal_grace`,
+  gives the slot back, says the limit and the time held on one `lanectl:` line
+  and exits with 123. `status` shows the limit of each run's lease after the
+  time of its grant, and `config show` lists `max_hold.<class>`.
 - The daemon runs an HTTP server on a loopback address: `[daemon] listen`
   (`LANECTL_DAEMON_LISTEN`, by default `127.0.0.1:0`; a host other than
   `127.0.0.1` or `[::1]` is refused). It writes the address it got to
@@ -358,6 +367,26 @@ and this project adheres to
 
 ### Changed
 
+- The daemon keeps the line: the waiting jobs, the leases and the holds of
+  cleanings live in its memory, read from the store once when it starts, and
+  it is the only writer of the history of jobs, leases and events. `run`,
+  `acquire`, `release`, `heartbeat` and `wait` ask it over its loopback server
+  and open no store; `clean` and `worktrees` take their holds from it (a dry
+  run asks it too) and do the rest themselves. With no daemon to reach these
+  commands stop with exit 125 and say to start it with `lanectl service
+  install`. `status` takes the leases and the waiting jobs from the daemon, and
+  still reads the store itself when no daemon answers. The server lists the
+  new endpoints and the schemas of their requests in `GET /schema`.
+- A `run` holds its slot through its connection to the daemon, as a stream
+  that stays open, and no longer renews a heartbeat: when the connection
+  closes, the daemon ends the lease. When the daemon restarts, the command of
+  a `run` goes on, and the `run` offers its lease again every second; the new
+  daemon grants nothing new for up to 10 seconds after it starts, so returning
+  runs come first, and ends the leases of runs that did not come back. A slot
+  held by a lease of `acquire` keeps its expiry across a restart. A hold of
+  `clean` or `worktrees` lasts while its connection is open.
+- `history` and `wait` show the jobs as stored, no longer as a reclaim would
+  leave them.
 - The reactions of the health check run in an order of rank. An alert's order
   that finds the loop busy now waits and is run when the loop is free (a
   critical one before a warning one) and no longer is skipped as `busy`, unless
