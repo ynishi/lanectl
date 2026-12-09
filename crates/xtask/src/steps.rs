@@ -18,7 +18,7 @@ use crate::run::{Step, Stop, capture, fail, run};
 /// The commit of whyshelf the books are checked with. CI installs this one,
 /// and CONTRIBUTING.md says how to install it by hand. This is the only place
 /// the commit is written: `xtask whyshelf-rev` prints it.
-pub const WHYSHELF_REV: &str = "7affda7a74d0d8ce6ce0e0b61374369533051e04";
+pub const WHYSHELF_REV: &str = "db315b7c1b4ec67000217036785f34c83ee72a44";
 
 /// The package of the tests that need an isolated machine.
 const MACHINE_PACKAGE: &str = "lanectl-machine-tests";
