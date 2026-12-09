@@ -16,6 +16,7 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use lanectl_core::app::ports::ContainerEngine;
@@ -27,6 +28,7 @@ use lanectl_core::domain::ids::{HoldingName, SweepName};
 use lanectl_core::domain::time::Span;
 use lanectl_core::domain::worktree::Read;
 use lanectl_core::infra::container_engine::{ContainerEngineCli, ENGINE_TIMEOUT};
+use lanectl_test_support::busy;
 use tempfile::TempDir;
 
 /// The volumes of a container store, which only a holding makes.
@@ -69,8 +71,18 @@ impl Engine {
     fn with(body: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let path = fs::canonicalize(dir.path()).unwrap().join("engine");
-        fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
+        fs::write(
+            &path,
+            format!("#!/bin/sh\n[ -n \"$ENGINE_PROBE\" ] && exit 0\n{body}"),
+        )
+        .unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        // The engine is started by the code under test, which does not try
+        // again on Linux's "text file busy" (see `lanectl_test_support::busy`).
+        // Running the script once here waits that out: once a run of it has
+        // started, no child holds a descriptor that writes it. The probe ends
+        // at once, before the body.
+        busy::output(Command::new(&path).env("ENGINE_PROBE", "1")).unwrap();
         Self { _dir: dir, path }
     }
 
