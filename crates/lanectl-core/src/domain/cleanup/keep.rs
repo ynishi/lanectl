@@ -333,6 +333,7 @@ pub struct Keeps(Vec<Keep>);
 
 /// What declaring a keep did.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct Declaration {
     /// The declaration to store.
     pub keep: DeclaredKeep,

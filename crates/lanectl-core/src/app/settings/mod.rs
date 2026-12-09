@@ -184,6 +184,7 @@ const LONGER_THAN_ZERO: &str = "a length of time must be longer than zero";
 
 /// A layer of settings, from the weakest to the strongest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum Layer {
     /// The built-in defaults.
     Default,

@@ -91,6 +91,7 @@ impl Deadline {
 /// How long a run may hold its slot: the time limit of a job, as a CI job has
 /// one. Counted from the grant of the lease.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum HoldLimit {
     /// The slot is taken back after this long.
     Within(Span),
@@ -100,6 +101,7 @@ pub enum HoldLimit {
 
 /// A run that held its slot past its limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct Overrun {
     /// The limit it had.
     pub limit: Span,

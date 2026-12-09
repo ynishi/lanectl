@@ -36,6 +36,7 @@ use crate::domain::queue::Queue;
 
 /// Why it could not be told whether a call is inside a slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum NestingUnknown {
     /// The list of processes could not be read.
     ListUnreadable,

@@ -183,6 +183,7 @@ impl fmt::Display for ToolProgram {
 /// taken. That alternative was refused. A command that starts a build is not a
 /// tool.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct CleanTool {
     program: ToolProgram,
     args: Vec<String>,
@@ -322,6 +323,7 @@ impl CleanMeans {
 /// is not empty. That it is absolute is the entry's, and what it leads to is
 /// the adapter's.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct TargetDir(String);
 
 impl TargetDir {
@@ -356,6 +358,7 @@ impl fmt::Display for TargetDir {
 /// "The work trees at or below this directory are cleaned by this tool, and
 /// not by their recipes' means."
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct TargetRule {
     /// The directory the rule is for.
     pub under: TargetDir,

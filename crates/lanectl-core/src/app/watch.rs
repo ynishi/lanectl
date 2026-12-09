@@ -74,6 +74,7 @@ pub struct WatchRequest {
     clippy::large_enum_variant,
     reason = "one value is made for each call of `wait`; a box would only hide the job"
 )]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum WatchReport {
     /// The store has no record of what was named.
     Unknown,

@@ -47,6 +47,7 @@ use crate::domain::time::{Span, Timestamp};
 
 /// What a wait says at one poll.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum Voice {
     /// The wait began: where the job stands.
     Began(LinePosition),

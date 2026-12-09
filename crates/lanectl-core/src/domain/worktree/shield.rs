@@ -31,6 +31,7 @@ use crate::domain::queue::InUse;
 
 /// The fact that was not read, for a report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum Fact {
     /// When the worktree was made.
     Born,
@@ -68,6 +69,7 @@ impl Fact {
 
 /// What could not be read or told.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum Doubt {
     /// The worktree's path could not be made a key.
     Key,
@@ -101,6 +103,7 @@ pub enum Doubt {
 
 /// A reason a worktree is left alone whatever the terms say.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum Shield {
     /// It is the main checkout.
     MainCheckout,

@@ -163,6 +163,7 @@ use crate::domain::queue::{AllHold, Cleaning, InUse};
 /// sweep is for, and it is where the program starts. It is not empty. That it
 /// is absolute is the entry's, and what it leads to is the adapter's.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct SweepDir(String);
 
 impl SweepDir {
@@ -438,6 +439,7 @@ fn marker_in(text: &str) -> Option<&'static str> {
 /// };
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum ParsedSweep {
     /// No marker: a sweep that runs as written.
     Plain(Sweep),
@@ -551,6 +553,7 @@ impl ParsedSweep {
 /// [`decide`](Sweep::decide); the use case that runs a sweep takes a
 /// [`Sweep`], so this cannot be run as written (see [`ParsedSweep`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct VolumeSweep {
     name: SweepName,
     program: ToolProgram,
@@ -608,6 +611,7 @@ impl VolumeSweep {
 /// What the user named for what belongs to no workspace: a program to start,
 /// or what to remove in a directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct Sweep {
     name: SweepName,
     action: SweepAction,
@@ -740,6 +744,7 @@ impl Sweep {
 /// Something that is known, or has not been asked yet because the reasons
 /// before it did not decide.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum Fact<T> {
     /// Not asked.
     NotYet,

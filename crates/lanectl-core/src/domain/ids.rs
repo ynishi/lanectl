@@ -344,6 +344,7 @@ impl TryFrom<&str> for OwnerName {
 /// say `run-<pid>`. It cannot become an [`OwnerName`], so a query never turns
 /// into a claim.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct OwnerQuery(String);
 
 impl OwnerQuery {

@@ -62,6 +62,7 @@ pub enum FinishDecision {
     clippy::large_enum_variant,
     reason = "a decision is built once and matched at once; boxing would add an allocation to every release for no gain"
 )]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum ReleaseDecision {
     /// The lease was given back.
     Released {

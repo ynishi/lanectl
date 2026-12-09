@@ -16,6 +16,7 @@ use super::settings::{ConfigValue, Layer, SourcedSettings};
 
 /// One effective setting, with its layer when the origin was asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct ConfigLine {
     /// The setting's dotted key.
     pub key: String,

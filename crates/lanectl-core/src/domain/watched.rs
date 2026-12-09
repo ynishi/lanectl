@@ -38,6 +38,7 @@ use super::job::Job;
 
 /// What `wait` follows: exactly one of a job, a lease, an owner.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum Watched {
     /// This job.
     Job(JobId),

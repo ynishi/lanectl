@@ -64,38 +64,16 @@ mod desk;
 mod dto;
 mod error;
 mod exit;
-mod explain;
 mod help;
 mod notices;
 mod output;
 mod server;
-mod text;
 mod trailer;
 mod until;
 mod wire;
 
 #[cfg(test)]
-mod daemon_tests;
-#[cfg(test)]
-mod daemon_view_tests;
-#[cfg(test)]
-mod guard_enforce_tests;
-#[cfg(test)]
-mod guard_tests;
-#[cfg(test)]
-mod guard_tree_tests;
-#[cfg(test)]
-mod health_schedule_tests;
-#[cfg(test)]
-mod health_terms_tests;
-#[cfg(test)]
-mod health_tests;
-#[cfg(test)]
-mod notify_tests;
-#[cfg(test)]
 mod server_tests;
-#[cfg(test)]
-mod service_tests;
 #[cfg(test)]
 mod testkit;
 
@@ -108,7 +86,7 @@ use lanectl::infra::Environment;
 use self::args::{Cli, Command};
 use self::error::CliError;
 use self::exit::{CliOutcome, exit_code};
-use self::output::{Format, emit};
+use self::output::emit;
 use self::trailer::Trailer;
 
 /// How long the `daemon` command waits for the threads of the blocking pool
@@ -121,7 +99,7 @@ const DAEMON_SHUTDOWN_WAIT: Duration = Duration::from_secs(1);
 /// Runs the command line of this process and returns its exit code.
 pub fn main_code() -> u8 {
     init_logging();
-    let (format, result) = start();
+    let result = start();
     // The trailer is kept apart from the outcome from here on: the exit code and
     // the output are made from the outcome, and the trailer is written last.
     let (result, trailer) = match result {
@@ -129,8 +107,7 @@ pub fn main_code() -> u8 {
         Err(error) => (Err(error), Trailer::Nothing),
     };
     let result = result.and_then(|outcome| {
-        let (mut stdout, mut stderr) = (io::stdout().lock(), io::stderr().lock());
-        emit(format, &outcome, &mut stdout, &mut stderr)
+        emit(&outcome, &mut io::stdout().lock())
             .map(|()| outcome)
             .map_err(CliError::Output)
     });
@@ -149,14 +126,11 @@ pub fn main_code() -> u8 {
 }
 
 /// Parses the arguments and runs the command they ask for.
-fn start() -> (Format, Result<(CliOutcome, Trailer), CliError>) {
+fn start() -> Result<(CliOutcome, Trailer), CliError> {
     match Cli::try_parse() {
-        Ok(cli) => (Format::from_flag(cli.json), run_blocking(cli)),
-        Err(error) if error.use_stderr() => (Format::Text, Err(CliError::Usage(error))),
-        Err(help) => (
-            Format::Text,
-            Ok((CliOutcome::Help(help.to_string()), Trailer::Nothing)),
-        ),
+        Ok(cli) => run_blocking(cli),
+        Err(error) if error.use_stderr() => Err(CliError::Usage(error)),
+        Err(help) => Ok((CliOutcome::Help(help.to_string()), Trailer::Nothing)),
     }
 }
 

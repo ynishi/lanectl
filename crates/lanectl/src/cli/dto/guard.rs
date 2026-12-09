@@ -225,14 +225,7 @@ pub(in crate::cli) struct SightingDto {
     pub(in crate::cli) end: Option<SightingEndDto>,
 }
 
-impl SightingDto {
-    /// Whether this is the process the stray `child` is below: the same pid
-    /// and the same start time as its root.
-    pub(in crate::cli) fn is_root_of(&self, child: &Self) -> bool {
-        child.root_pid == Some(self.pid)
-            && child.root_started_at_micros == Some(self.started_at_micros)
-    }
-}
+impl SightingDto {}
 
 impl From<&Sighting> for SightingDto {
     fn from(sighting: &Sighting) -> Self {

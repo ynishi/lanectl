@@ -54,6 +54,7 @@ pub enum InvalidTimeOfDay {
 
 /// A time of day, such as 03:00, and the offset from UTC it is read in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct TimeOfDay {
     /// Minutes since local midnight: from 0 to 1439.
     minute_of_day: u16,

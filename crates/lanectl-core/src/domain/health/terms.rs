@@ -84,6 +84,7 @@ impl When {
 
 /// The two conditions a reaction can have.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct ReactionTerms {
     /// When it may run.
     pub when: When,
@@ -109,6 +110,7 @@ impl ReactionTerms {
 /// decide whether the reaction runs, so a reaction with only a limit is still
 /// [`ReactionTerms::is_unconditional`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum Limit {
     /// No limit: the reaction runs until it ends.
     None,
@@ -128,6 +130,7 @@ impl Limit {
 
 /// A reaction with the terms it runs under, and how long it may run.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct Conditioned<R> {
     /// What to do.
     pub what: R,

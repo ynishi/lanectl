@@ -1,10 +1,7 @@
 //! The JSON of `keep` and `unkeep`, and of a keep wherever it is shown
 //! (`status`, and the workspaces `clean` left alone).
 
-use lanectl::app::UnkeepReport;
-use lanectl::domain::cleanup::{
-    Declaration, DeclaredKeep, Keep, KeepEnd, KeepLookup, KeepRef, Keeps,
-};
+use lanectl::domain::cleanup::{DeclaredKeep, Keep, KeepEnd};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -42,19 +39,7 @@ pub(in crate::cli) enum KeepDto {
     },
 }
 
-impl KeepDto {
-    /// The keep `reference` points at: as it is among `judged` when it is,
-    /// and as much as the reference says when it is not.
-    pub(super) fn named(reference: &KeepRef, judged: &Keeps) -> Self {
-        match judged.find(reference) {
-            KeepLookup::Found(keep) => Self::from(keep),
-            KeepLookup::Unlisted(KeepRef::Settings(path)) => Self::Settings {
-                path: path.to_string(),
-            },
-            KeepLookup::Unlisted(KeepRef::Declared(id)) => Self::Unlisted { id: id.to_string() },
-        }
-    }
-}
+impl KeepDto {}
 
 impl From<&DeclaredKeep> for KeepDto {
     fn from(keep: &DeclaredKeep) -> Self {
@@ -82,50 +67,6 @@ impl From<&Keep> for KeepDto {
                 path: path.to_string(),
             },
             Keep::Declared(declared) => declared.into(),
-        }
-    }
-}
-
-/// The JSON of `keep`: the declaration, and the one of the same owner on the
-/// same path that it replaced, if there was one.
-#[derive(Debug, Serialize)]
-#[serde(tag = "outcome", rename_all = "snake_case")]
-pub(super) enum KeptDto {
-    Kept {
-        keep: KeepDto,
-        replaced: Option<KeepDto>,
-    },
-}
-
-impl From<&Declaration> for KeptDto {
-    fn from(declaration: &Declaration) -> Self {
-        Self::Kept {
-            keep: (&declaration.keep).into(),
-            replaced: declaration.replaced.as_ref().map(KeepDto::from),
-        }
-    }
-}
-
-/// The JSON of `unkeep`: the declaration removed (none when the owner had
-/// none on the path), and the keeps in force that still name the path.
-#[derive(Debug, Serialize)]
-#[serde(tag = "outcome", rename_all = "snake_case")]
-pub(super) enum UnkeptDto {
-    Unkept {
-        path: String,
-        owner: String,
-        removed: Option<KeepDto>,
-        standing: Vec<KeepDto>,
-    },
-}
-
-impl From<&UnkeepReport> for UnkeptDto {
-    fn from(report: &UnkeepReport) -> Self {
-        Self::Unkept {
-            path: report.path.to_string(),
-            owner: report.owner.to_string(),
-            removed: report.removed.as_ref().map(KeepDto::from),
-            standing: report.standing.iter().map(KeepDto::from).collect(),
         }
     }
 }

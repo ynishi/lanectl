@@ -59,6 +59,7 @@ pub struct InboxRequest {
 
 /// What `inbox` reports.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct InboxReport {
     /// Whose inbox it was.
     pub owner: OwnerQuery,

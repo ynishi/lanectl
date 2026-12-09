@@ -59,6 +59,7 @@ use crate::domain::time::Span;
 
 /// The value of one setting, in its own type.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum ConfigValue {
     /// A resource class.
     Class(ResourceClass),

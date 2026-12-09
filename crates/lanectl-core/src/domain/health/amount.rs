@@ -42,6 +42,7 @@ pub struct InvalidPercent(pub u64);
 
 /// A whole number of percent, 0 to 100.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct Percent(u8);
 
 impl Percent {
@@ -85,6 +86,7 @@ pub enum Unit {
 
 /// A limit's amount: a size or a share.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum Amount {
     /// A number of bytes.
     Size(Bytes),

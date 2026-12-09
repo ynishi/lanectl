@@ -142,6 +142,7 @@ pub enum Read {
 /// A note in the inbox of an owner: that something happened, which is an event
 /// of the daemon.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct Letter {
     /// Which note.
     pub id: LetterId,
@@ -157,6 +158,7 @@ pub struct Letter {
 
 /// A kind of event of the daemon that a push rule may name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct PushedKind(LogKind);
 
 /// Why a kind cannot be pushed.
@@ -211,6 +213,7 @@ pub enum InvalidPushRule {
 
 /// A command to run for the events of some kinds.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct PushRule {
     name: PushName,
     kinds: Vec<PushedKind>,

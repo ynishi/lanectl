@@ -30,6 +30,7 @@ use crate::domain::time::{Span, Timestamp};
 
 /// How long a job waited for its slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum WaitSpan {
     /// The wait is over: it ended this long after the job was queued.
     Done(Span),
@@ -39,6 +40,7 @@ pub enum WaitSpan {
 
 /// How long a job ran.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum RunSpan {
     /// The run is over: it lasted this long.
     Done(Span),
@@ -50,6 +52,7 @@ pub enum RunSpan {
 
 /// How a job stands, or how it ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum JobOutcome {
     /// It waits for a slot.
     Waiting,
@@ -67,6 +70,7 @@ pub enum JobOutcome {
 
 /// A job's wait, run and outcome as of one moment.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct JobCourse {
     /// How long it waited.
     pub waited: WaitSpan,

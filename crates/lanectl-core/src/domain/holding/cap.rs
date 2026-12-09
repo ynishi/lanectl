@@ -56,6 +56,7 @@ impl SizeCap {
 
 /// When a reclaimable holding (a cache, a container store) is reclaimed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum ReclaimWhen {
     /// When nothing below its root was written for this long.
     IdleFor(Span),

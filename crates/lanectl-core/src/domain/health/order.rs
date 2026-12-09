@@ -75,6 +75,7 @@ use crate::domain::worktree::ProjectName;
 /// removing build output makes sense for a disk and for nothing else. Keeping
 /// the disk's reactions apart is what lets only the disk rule ever carry it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum DiskReaction {
     /// Run this command, as the user lanectl runs as.
     Command(CommandLine),

@@ -76,6 +76,7 @@ use crate::domain::time::Timestamp;
 
 /// Why a waiting job has no slot yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum WaitReason {
     /// Every slot of its class on the lanes it can use is held.
     NoFreeSlot {

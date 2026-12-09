@@ -83,6 +83,7 @@ pub enum ServiceMode {
 
 /// What `service install` did or would do.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum InstallReport {
     /// The plan, in the mode [`ServiceMode::Print`].
     Planned(ServicePlan),
@@ -92,6 +93,7 @@ pub enum InstallReport {
 
 /// What `service uninstall` did or would do.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum UninstallReport {
     /// The plan, in the mode [`ServiceMode::Print`]: the same value a real run
     /// carries out.

@@ -121,7 +121,7 @@ pub const EXIT_NOT_FOUND: u8 = 127;
 pub const EXIT_SIGNAL_BASE: u8 = 128;
 
 /// How `daemon` ended when lanectl itself did not fail.
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
 pub enum DaemonOutcome {
     /// The daemon ran and ended this way.
     Ended(DaemonEnd),
@@ -217,7 +217,7 @@ impl CliOutcome {
 }
 
 /// What `config show --daemon` has to show.
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
 pub enum DaemonConfig {
     /// The settings the daemon runs with, as `config show` shows them.
     Lines(Vec<ConfigLine>),

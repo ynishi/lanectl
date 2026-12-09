@@ -237,6 +237,7 @@ struct Road {
 
 /// How `daemon` ended when lanectl itself did not fail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum DaemonEnd {
     /// A signal told it to stop, and it did, with the stop recorded. Whatever
     /// it had running ended first.

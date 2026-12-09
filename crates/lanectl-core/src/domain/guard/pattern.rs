@@ -95,6 +95,7 @@ pub fn check_value_flags(words: &[String]) -> Result<(), InvalidValueFlag> {
 
 /// A command that a rule looks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct ProcessPattern {
     program: Vec<String>,
     any_arg: Vec<String>,

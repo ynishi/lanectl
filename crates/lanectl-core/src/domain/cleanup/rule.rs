@@ -139,6 +139,7 @@ impl core::fmt::Display for ArtifactDir {
 /// A directory a recipe's build writes output to, and what must stand beside
 /// it for it to be removed.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct ArtifactRule {
     dir: ArtifactDir,
     beside: Vec<String>,

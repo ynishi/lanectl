@@ -28,6 +28,7 @@ use crate::domain::time::Span;
 
 /// One thing a call says.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum WaitNote {
     /// What a wait says at a poll (never [`Voice::Quiet`]).
     Voice(Voice),

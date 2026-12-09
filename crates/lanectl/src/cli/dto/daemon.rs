@@ -10,36 +10,10 @@
 //! The daemon's part of `status` is read back as well as written: the text of
 //! `status` is drawn from it, so every word that text has is in it.
 
-use lanectl::app::{DaemonEnd, DaemonStatus, Record};
+use lanectl::app::{DaemonStatus, Record};
 use lanectl::domain::watch::{DaemonBeat, ProgramMatch};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-
-use crate::cli::exit::DaemonOutcome;
-
-/// The JSON of `daemon`.
-#[derive(Debug, Serialize)]
-#[serde(tag = "outcome", rename_all = "snake_case")]
-pub(super) enum DaemonDto {
-    #[serde(rename = "daemon_finished")]
-    Finished,
-    #[serde(rename = "daemon_abandoned")]
-    Abandoned,
-    #[serde(rename = "daemon_already_running")]
-    AlreadyRunning { state_dir: String },
-}
-
-impl From<&DaemonOutcome> for DaemonDto {
-    fn from(outcome: &DaemonOutcome) -> Self {
-        match outcome {
-            DaemonOutcome::Ended(DaemonEnd::Finished) => Self::Finished,
-            DaemonOutcome::Ended(DaemonEnd::Abandoned) => Self::Abandoned,
-            DaemonOutcome::AlreadyRunning { state_dir } => Self::AlreadyRunning {
-                state_dir: state_dir.display().to_string(),
-            },
-        }
-    }
-}
 
 /// What the daemon last wrote: its process and its times.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

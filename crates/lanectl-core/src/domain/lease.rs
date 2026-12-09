@@ -37,6 +37,7 @@ use super::time::{Span, Timestamp};
 
 /// The conditions a lease is held under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct LeaseTerms {
     heartbeat_within: Span,
 }
@@ -98,6 +99,7 @@ pub enum Liveness {
 
 /// What every lease records, active or ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub(in crate::domain) struct LeaseCore {
     id: LeaseId,
     job: JobId,
@@ -132,6 +134,7 @@ impl LeaseCore {
 
 /// A lease whose job holds its slot now.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct ActiveLease {
     core: LeaseCore,
     heartbeat_at: Timestamp,
@@ -140,6 +143,7 @@ pub struct ActiveLease {
 
 /// A lease that is over.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct EndedLease {
     core: LeaseCore,
     ended_at: Timestamp,

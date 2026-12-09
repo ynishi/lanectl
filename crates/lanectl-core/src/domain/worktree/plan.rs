@@ -41,6 +41,7 @@ use crate::domain::time::Timestamp;
 
 /// A term that a worktree does not meet yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum UnmetTerm {
     /// It was made too recently.
     Fresh {
@@ -63,6 +64,7 @@ pub enum UnmetTerm {
 
 /// Why a worktree is kept.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum WhyKept {
     /// A shield, which no term turns off.
     Shield(Shield),

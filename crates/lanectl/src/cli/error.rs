@@ -158,11 +158,6 @@ pub fn causes(error: &(dyn std::error::Error + 'static)) -> Vec<String> {
     messages
 }
 
-/// [`causes`] on one line, joined by `: `.
-pub fn chain(error: &(dyn std::error::Error + 'static)) -> String {
-    causes(error).join(": ")
-}
-
 /// The text printed on stderr for a failure: the outermost layer wraps the
 /// error in `anyhow`, and the alternate format prints the whole chain.
 pub fn report(error: CliError) -> String {
@@ -172,7 +167,7 @@ pub fn report(error: CliError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lanectl::app::ports::{RunnerError, StoreError};
+    use lanectl::app::ports::StoreError;
 
     #[test]
     fn the_report_names_the_failure_and_each_cause_on_one_line() {
@@ -182,11 +177,5 @@ mod tests {
             report(error),
             "lanectl: the store failed: a query failed: disk gone"
         );
-    }
-
-    #[test]
-    fn a_chain_lists_the_causes_of_an_error_that_is_not_a_cli_error() {
-        let error = RunnerError::NotFound(Box::new(io::Error::other("no such file")));
-        assert_eq!(chain(&error), "the program was not found: no such file");
     }
 }

@@ -295,6 +295,7 @@ impl ServiceSpec {
 
 /// How a program ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum ProgramExit {
     /// It exited with this status.
     Code(i32),
@@ -313,6 +314,7 @@ impl fmt::Display for ProgramExit {
 
 /// A program and its arguments, as the service manager's tool is run.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct Invocation {
     /// The program, as found through `PATH`.
     pub program: String,
@@ -351,6 +353,7 @@ impl fmt::Display for Invocation {
 /// lets a plan go on, so a manager that cannot be reached, or that refuses, is
 /// never taken for one that has nothing to stop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct Absent {
     /// The way the command ended.
     pub exit: ProgramExit,
@@ -388,6 +391,7 @@ impl Absent {
 
 /// What a step knows about the meaning of its own failure, for the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum FailureNote {
     /// The plan stopped before it removed the definition: the service is still
     /// registered, and the file is where it was.
@@ -429,6 +433,7 @@ impl fmt::Display for FailureNote {
 
 /// One step of a plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum ServiceStep {
     /// Makes the directory and its parents, when missing.
     CreateDir {
@@ -499,8 +504,10 @@ impl ServiceStep {
 /// names are (function addresses say nothing), so an adapter gives each of its
 /// readers one name.
 #[derive(Clone, Copy)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct StateReader {
     name: &'static str,
+    #[cfg_attr(feature = "infra", serde(skip))]
     parse: fn(&str) -> ServiceRun,
 }
 
@@ -589,6 +596,7 @@ impl Presence {
 /// The steps run in order. The same plan is what `--print` shows and what a
 /// real run carries out, so the two cannot differ.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct ServicePlan {
     /// The steps, in the order they are carried out.
     pub steps: Vec<ServiceStep>,
@@ -597,6 +605,7 @@ pub struct ServicePlan {
 /// What unregistering the service does, as a value: decided from whether the
 /// definition file is there.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum UninstallPlan {
     /// There is no definition file: nothing is stopped, nothing is removed.
     NotInstalled,
@@ -613,6 +622,7 @@ pub enum UninstallPlan {
 /// What a definition file says it runs: the facts of a spec that an adapter can
 /// read back from the text it wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct ServiceFacts {
     /// The program the definition runs.
     pub program: String,
@@ -632,6 +642,7 @@ pub struct DefinitionFormat {
 
 /// One way a definition file differs from what would be written now.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum Differs {
     /// It runs another program.
     Program {
@@ -682,6 +693,7 @@ pub enum Registered {
 
 /// Whether the `PATH` a definition gives is the `PATH` of now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum PathNow {
     /// The same (or neither gives one).
     Same,
@@ -767,6 +779,7 @@ impl Registered {
 
 /// What the definition file held before `install` replaced it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum Before {
     /// There was none: the service was not installed.
     Nothing,
@@ -795,6 +808,7 @@ impl From<Registered> for Before {
 
 /// What `install` did.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct Installed {
     /// The definition file.
     pub file: PathBuf,
@@ -804,6 +818,7 @@ pub struct Installed {
 
 /// What `uninstall` did.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum Uninstalled {
     /// The service was stopped and this definition removed.
     Removed {
@@ -816,6 +831,7 @@ pub enum Uninstalled {
 
 /// Whether an installed service is running.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum ServiceRun {
     /// The service manager runs it as this process.
     Running {
@@ -845,6 +861,7 @@ pub enum ServiceRun {
 
 /// Whether the definition on disk is what this lanectl would write now.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum Definition {
     /// It is the same, byte for byte, apart from the `PATH` it gives.
     Current,
@@ -859,6 +876,7 @@ pub enum Definition {
 
 /// What `status` found.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum ServiceState {
     /// There is no definition file.
     NotInstalled,

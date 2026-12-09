@@ -54,6 +54,7 @@ impl fmt::Display for HoldingRoot {
 /// ended is [`WorkOwner::holder_ask`], and whether and when it has is
 /// [`HolderEnd::of`](super::HolderEnd::of).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum WorkOwner {
     /// The jobs lanectl ran in the root of the copy or in a workspace inside
     /// it: it has ended when none of them is open.
@@ -66,6 +67,7 @@ pub enum WorkOwner {
 /// The transcripts of an agent. Measured, and warned about when `warn_above`
 /// is written; never removed by lanectl.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct Transcript {
     name: HoldingName,
     root: HoldingRoot,
@@ -91,6 +93,7 @@ impl Transcript {
 
 /// A cache, reclaimed by a sweep.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct Cache {
     name: HoldingName,
     root: HoldingRoot,
@@ -123,6 +126,7 @@ impl Cache {
 /// The volumes of a container engine that the ledger names, reclaimed by a
 /// sweep that runs once for each volume that is not in use.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct ContainerStore {
     name: HoldingName,
     /// The engine's disk image, for the census.
@@ -170,6 +174,7 @@ impl ContainerStore {
 /// The build output of workspaces, reclaimed by the cleanup of lanectl; the
 /// ledger only accounts for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct BuildOutput {
     name: HoldingName,
     root: HoldingRoot,
@@ -192,6 +197,7 @@ impl BuildOutput {
 /// root is the copy itself: the directory that is removed, and not a directory
 /// of copies.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct WorkCopy {
     name: HoldingName,
     root: HoldingRoot,
@@ -224,6 +230,7 @@ impl WorkCopy {
 /// A log. Measured, and warned about when `warn_above` is written; never
 /// removed by lanectl.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct Log {
     name: HoldingName,
     root: HoldingRoot,
@@ -250,6 +257,7 @@ impl Log {
 /// A holder of disk space, by kind. Each variant carries only what its kind
 /// allows; [`Holding::from_parts`] is the one place that knows which.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum Holding {
     /// See [`Transcript`].
     Transcript(Transcript),

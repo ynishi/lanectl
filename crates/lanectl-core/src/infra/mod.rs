@@ -78,6 +78,7 @@ pub mod config_toml;
 pub mod container_engine;
 pub mod daemon_addr;
 pub mod disk_ledger_fs;
+mod error_json;
 pub mod id_uuid;
 pub mod instance_lock;
 pub mod output_clock_fs;

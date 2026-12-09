@@ -1050,7 +1050,7 @@ mod tests {
         let app = axum::Router::new().fallback(move || async move {
             tokio::time::sleep(after).await;
             axum::Json(serde_json::json!({
-                "json": null, "text": "taken\n", "said": "", "code": 0
+                "json": "taken", "code": 0
             }))
         });
         tokio::spawn(async move { axum::serve(listener, app).await });
@@ -1074,7 +1074,7 @@ mod tests {
         };
 
         let taken = inbox(&daemon, &ask(InboxMode::Take)).await.unwrap();
-        assert_eq!(taken.text, "taken\n");
+        assert_eq!(taken.json.as_deref(), Some("taken"));
 
         // A peek marks nothing, so it keeps the quick limit.
         let peeked = inbox(&daemon, &ask(InboxMode::Peek)).await;

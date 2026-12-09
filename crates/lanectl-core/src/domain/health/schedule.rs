@@ -143,6 +143,7 @@ impl std::fmt::Display for ScheduleName {
 /// short and only the disk rule carries it, this one cleans every volume, as
 /// `lanectl clean` does.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum ScheduledReaction {
     /// Run this command, as the user lanectl runs as.
     Command(CommandLine),
@@ -263,6 +264,7 @@ pub enum InvalidSchedule {
 /// How often a schedule runs: at a fixed interval, or once a day at a time of
 /// day.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum Cadence {
     /// Every so long after the origin.
     Every(Span),
@@ -286,6 +288,7 @@ const SECS_PER_DAY: u64 = 86_400;
 
 /// A reaction that runs every so often.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct Schedule {
     name: ScheduleName,
     cadence: Cadence,

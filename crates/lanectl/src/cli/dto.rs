@@ -70,28 +70,15 @@ pub(in crate::cli) mod clean;
 pub(in crate::cli) mod daemon;
 pub(in crate::cli) mod guard;
 pub(in crate::cli) mod health;
-mod history;
 pub(in crate::cli) mod keep;
 pub(in crate::cli) mod report;
-mod results;
-mod service;
-mod worktrees;
 
-use lanectl::app::{WaitEnd, WaiterGone};
-use lanectl::domain::job::{Signal, WaiterExpiry};
-use lanectl::domain::lease::{LeaseEnd, LeaseExpiry};
+use lanectl::domain::lease::LeaseExpiry;
 use lanectl::domain::queue::WaitReason;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use self::daemon::DaemonDto;
-use self::history::{HistoryDto, InboxDto, LogDto, NoSuchEventDto, WaitDto};
-use self::keep::{KeptDto, UnkeptDto};
 pub(in crate::cli) use self::report::StatusDto;
-use self::report::{ConfigDto, DaemonConfigDto};
-use self::results::{AcquireDto, HeartbeatDto, ReleaseDto, RunDto};
-use self::service::{ServiceInstallDto, ServiceStatusDto, ServiceUninstallDto};
-use self::worktrees::WorktreesDto;
 use super::exit::CliOutcome;
 
 /// The JSON text of an outcome, or `None` for the text of `--help`.
@@ -104,106 +91,34 @@ pub fn to_json(outcome: &CliOutcome) -> Result<Option<String>, serde_json::Error
     let json = match outcome {
         CliOutcome::Help(_) => return Ok(None),
         CliOutcome::Shown(shown) => return Ok(shown.json.clone()),
-        CliOutcome::Run(report) => serde_json::to_string(&RunDto::from(report)),
-        CliOutcome::Acquire(report) => serde_json::to_string(&AcquireDto::from(report)),
-        CliOutcome::Release(decision) => serde_json::to_string(&ReleaseDto::from(decision)),
-        CliOutcome::Heartbeat(decision) => serde_json::to_string(&HeartbeatDto::from(decision)),
+        CliOutcome::Run(report) => serde_json::to_string(report),
+        CliOutcome::Acquire(report) => serde_json::to_string(report),
+        CliOutcome::Release(decision) => serde_json::to_string(decision),
+        CliOutcome::Heartbeat(decision) => serde_json::to_string(decision),
         CliOutcome::Status(status) => serde_json::to_string(status),
-        CliOutcome::History(report) => serde_json::to_string(&HistoryDto::from(report)),
-        CliOutcome::Log(report) => serde_json::to_string(&LogDto::from(report)),
-        CliOutcome::NoSuchWatchEvent(seq) => serde_json::to_string(&NoSuchEventDto::from(*seq)),
-        CliOutcome::Inbox(report) => serde_json::to_string(&InboxDto::from(report)),
-        CliOutcome::Wait { report, .. } => serde_json::to_string(&WaitDto::from(report)),
-        CliOutcome::Daemon(outcome) => serde_json::to_string(&DaemonDto::from(outcome)),
+        CliOutcome::History(report) => serde_json::to_string(report),
+        CliOutcome::Log(report) => serde_json::to_string(report),
+        CliOutcome::NoSuchWatchEvent(seq) => serde_json::to_string(seq),
+        CliOutcome::Inbox(report) => serde_json::to_string(report),
+        CliOutcome::Wait { watched, report } => {
+            serde_json::to_string(&serde_json::json!({ "watched": watched, "report": report }))
+        }
+        CliOutcome::Daemon(outcome) => serde_json::to_string(outcome),
         CliOutcome::Clean(report) | CliOutcome::CleanCancelled { report, .. } => {
             serde_json::to_string(report)
         }
         CliOutcome::Worktrees(report) | CliOutcome::WorktreesCancelled { report, .. } => {
-            serde_json::to_string(&WorktreesDto::from(report))
+            serde_json::to_string(report)
         }
-        CliOutcome::Keep(declaration) => serde_json::to_string(&KeptDto::from(declaration)),
-        CliOutcome::Unkeep(report) => serde_json::to_string(&UnkeptDto::from(report)),
-        CliOutcome::ServiceInstall(report) => {
-            serde_json::to_string(&ServiceInstallDto::from(report))
-        }
-        CliOutcome::ServiceUninstall(report) => {
-            serde_json::to_string(&ServiceUninstallDto::from(report))
-        }
-        CliOutcome::ServiceStatus(state) => serde_json::to_string(&ServiceStatusDto::from(state)),
-        CliOutcome::ConfigShow(lines) => serde_json::to_string(&ConfigDto::from(lines.as_slice())),
-        CliOutcome::ConfigShowDaemon(shown) => serde_json::to_string(&DaemonConfigDto::from(shown)),
+        CliOutcome::Keep(declaration) => serde_json::to_string(declaration),
+        CliOutcome::Unkeep(report) => serde_json::to_string(report),
+        CliOutcome::ServiceInstall(report) => serde_json::to_string(report),
+        CliOutcome::ServiceUninstall(report) => serde_json::to_string(report),
+        CliOutcome::ServiceStatus(state) => serde_json::to_string(state),
+        CliOutcome::ConfigShow(lines) => serde_json::to_string(lines.as_slice()),
+        CliOutcome::ConfigShowDaemon(shown) => serde_json::to_string(shown),
     };
     json.map(Some)
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum SignalDto {
-    Interrupt,
-    Terminate,
-    Hangup,
-}
-
-impl From<Signal> for SignalDto {
-    fn from(signal: Signal) -> Self {
-        match signal {
-            Signal::Interrupt => Self::Interrupt,
-            Signal::Terminate => Self::Terminate,
-            Signal::Hangup => Self::Hangup,
-        }
-    }
-}
-
-#[derive(Debug, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-enum WaitEndDto {
-    Timeout,
-    Signal { signal: SignalDto },
-}
-
-impl From<WaitEnd> for WaitEndDto {
-    fn from(end: WaitEnd) -> Self {
-        match end {
-            WaitEnd::Timeout => Self::Timeout,
-            WaitEnd::Signal(signal) => Self::Signal {
-                signal: signal.into(),
-            },
-        }
-    }
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum WaiterExpiryDto {
-    OwnerGone,
-    OwnerReplaced,
-    SeenStale,
-}
-
-impl From<WaiterExpiry> for WaiterExpiryDto {
-    fn from(expiry: WaiterExpiry) -> Self {
-        match expiry {
-            WaiterExpiry::OwnerGone => Self::OwnerGone,
-            WaiterExpiry::OwnerReplaced => Self::OwnerReplaced,
-            WaiterExpiry::SeenStale => Self::SeenStale,
-        }
-    }
-}
-
-#[derive(Debug, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-enum GoneDto {
-    Dropped { why: WaiterExpiryDto },
-    NotFound,
-}
-
-impl From<WaiterGone> for GoneDto {
-    fn from(gone: WaiterGone) -> Self {
-        match gone {
-            WaiterGone::Dropped(why) => Self::Dropped { why: why.into() },
-            WaiterGone::NotFound => Self::NotFound,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -220,24 +135,6 @@ impl From<LeaseExpiry> for LeaseExpiryDto {
             LeaseExpiry::OwnerGone => Self::OwnerGone,
             LeaseExpiry::OwnerReplaced => Self::OwnerReplaced,
             LeaseExpiry::HeartbeatOverdue => Self::HeartbeatOverdue,
-        }
-    }
-}
-
-#[derive(Debug, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-enum LeaseEndDto {
-    Finished,
-    Released,
-    Expired { why: LeaseExpiryDto },
-}
-
-impl From<LeaseEnd> for LeaseEndDto {
-    fn from(end: LeaseEnd) -> Self {
-        match end {
-            LeaseEnd::Finished => Self::Finished,
-            LeaseEnd::Released => Self::Released,
-            LeaseEnd::Expired(why) => Self::Expired { why: why.into() },
         }
     }
 }

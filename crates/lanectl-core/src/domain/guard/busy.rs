@@ -53,6 +53,7 @@ pub struct Writer {
 
 /// What could not be read about a process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum Unread {
     /// Where it works could not be read.
     Location,
@@ -64,6 +65,7 @@ pub enum Unread {
 
 /// Something that stops the answer from being `Idle` without being a writer.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum Doubt {
     /// A process of which something could not be read.
     Process {

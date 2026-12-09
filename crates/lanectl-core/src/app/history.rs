@@ -78,6 +78,7 @@ pub struct HistoryRequest {
 
 /// One job of the history, with what it has done so far.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct HistoryRow {
     /// The job.
     pub job: Job,
@@ -87,6 +88,7 @@ pub struct HistoryRow {
 
 /// What `history` reports.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct HistoryReport {
     /// The jobs, the one queued first first.
     pub rows: Vec<HistoryRow>,
@@ -109,6 +111,7 @@ pub struct LogRequest {
 
 /// What `log` reports.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct LogReport {
     /// The events of jobs and of the daemon, oldest first.
     pub lines: Vec<LogLine>,

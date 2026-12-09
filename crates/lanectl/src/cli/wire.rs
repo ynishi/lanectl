@@ -918,16 +918,12 @@ pub(super) struct HeartbeatRequest {
     pub(super) lease: String,
 }
 
-/// What a command shows of its result, made by the daemon: the JSON of
-/// `--json`, the text of stdout, the line said on stderr and the exit code.
+/// What a command shows of its result, made by the daemon: its JSON and the
+/// exit code.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub(crate) struct RenderedDto {
-    /// The JSON `--json` prints; none for a result that has no JSON.
+    /// The JSON the command prints; none for a result that has no JSON.
     pub(super) json: Option<String>,
-    /// The text of stdout.
-    pub(super) text: String,
-    /// The text said on stderr (empty for nothing).
-    pub(super) said: String,
     /// The exit code.
     pub(super) code: u8,
 }
@@ -940,15 +936,8 @@ impl RenderedDto {
     /// The serializer's, when the JSON cannot be made.
     pub(super) fn of(outcome: super::exit::CliOutcome) -> Result<Self, serde_json::Error> {
         let json = super::dto::to_json(&outcome)?;
-        let text = super::text::stdout_text(&outcome);
-        let said = super::explain::stderr_text(&outcome);
         let code = super::exit::exit_code(&Ok(outcome));
-        Ok(Self {
-            json,
-            text,
-            said,
-            code,
-        })
+        Ok(Self { json, code })
     }
 }
 

@@ -105,6 +105,7 @@ named! {
 
 /// How many leases of one class a lane may hold at once. At least 1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct Capacity(NonZeroU32);
 
 impl Capacity {

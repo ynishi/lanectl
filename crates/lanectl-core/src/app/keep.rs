@@ -141,6 +141,7 @@ pub struct UnkeepRequest {
 
 /// What `unkeep` did.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct UnkeepReport {
     /// The place.
     pub path: KeepPath,

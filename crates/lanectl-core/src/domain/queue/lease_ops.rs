@@ -49,6 +49,7 @@ pub enum AttachDecision {
 
 /// The result of a heartbeat.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum HeartbeatDecision {
     /// The heartbeat was recorded; this is the lease now.
     Renewed(ActiveLease),

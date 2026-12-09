@@ -40,6 +40,7 @@ use crate::domain::queue::{LinePosition, Overrun, WaitReason};
 
 /// Why a caller stopped waiting for a slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum WaitEnd {
     /// Its waiting time ran out.
     Timeout,
@@ -49,6 +50,7 @@ pub enum WaitEnd {
 
 /// Why a caller's place in the line was no longer there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum WaiterGone {
     /// Someone else removed it, for this reason.
     Dropped(WaiterExpiry),
@@ -58,6 +60,7 @@ pub enum WaiterGone {
 
 /// Why a child was stopped by lanectl because it could not be recorded.
 #[derive(Debug)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum Untracked {
     /// The child exists but could not be identified, so it could not be added to
     /// the holder's evidence.
@@ -74,6 +77,7 @@ pub enum Untracked {
 
 /// How a `run` ended.
 #[derive(Debug)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum RunReport {
     /// The command ran and ended this way.
     Ran(ChildExit),
@@ -110,6 +114,7 @@ pub enum RunReport {
 
 /// How an `acquire` ended.
 #[derive(Debug)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum AcquireReport {
     /// The slot is held under this lease.
     Granted {

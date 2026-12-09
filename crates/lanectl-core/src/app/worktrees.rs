@@ -129,6 +129,7 @@ pub struct WorktreeRequest {
 
 /// What became of one worktree.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum WorktreeVerdict {
     /// It would be removed (the mode is a dry run).
     WouldRemove,
@@ -142,6 +143,7 @@ pub enum WorktreeVerdict {
 
 /// One worktree in the report.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct WorktreeEntry {
     /// Where it is, as git showed it.
     pub shown: String,
@@ -157,6 +159,7 @@ pub struct WorktreeEntry {
 
 /// What became of one project.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum ProjectOutcome {
     /// Its mode is `off`: nothing was read.
     Off,
@@ -170,6 +173,7 @@ pub enum ProjectOutcome {
 
 /// What one project did.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct ProjectReport {
     /// The project.
     pub project: ProjectName,
@@ -186,6 +190,7 @@ pub struct ProjectReport {
 
 /// What `remove_worktrees` did.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct WorktreeReport {
     /// One entry for each project looked at, in the order of their names.
     pub projects: Vec<ProjectReport>,

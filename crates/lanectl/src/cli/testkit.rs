@@ -3,22 +3,14 @@
 
 use std::collections::BTreeSet;
 
-use lanectl::app::{
-    DaemonStatus, GuardStatus, HealthStatus, LaneStatus, LoadStatus, Record, StatusReport,
-};
-use lanectl::domain::cleanup::WorkspaceGroup;
-use lanectl::domain::guard::{
-    ActiveMode, CommandSummary, Cwd, GuardMode, LeaseLoad, NoPlace, Origin, Place, Sighting,
-    SightingEnd, SightingState, Subject, Whereabouts,
-};
-use lanectl::domain::ids::{
-    JobId, LaneName, LeaseId, OwnerName, RecipeName, ResourceClass, WorkspaceKey,
-};
+use lanectl::app::{DaemonStatus, GuardStatus, HealthStatus, LaneStatus, Record, StatusReport};
+use lanectl::domain::guard::GuardMode;
+use lanectl::domain::ids::{JobId, LaneName, LeaseId, OwnerName, ResourceClass, WorkspaceKey};
 use lanectl::domain::job::{CancelReason, Job, JobSpec, Priority, Work};
 use lanectl::domain::lane::{Capacity, Lane, LaneKind};
 use lanectl::domain::lease::{ActiveLease, LeaseTerms};
 use lanectl::domain::owner::{Evidence, Owner, ProcessIdentity};
-use lanectl::domain::queue::{Cleaning, GrantDecision, HoldDecision, Queue, ReleaseDecision};
+use lanectl::domain::queue::{GrantDecision, Queue, ReleaseDecision};
 use lanectl::domain::time::{Span, Timestamp};
 use lanectl::domain::watch::DaemonBeat;
 use uuid::Uuid;
@@ -84,12 +76,6 @@ pub fn granted() -> (Queue, ActiveLease) {
     }
 }
 
-/// The job of `beta`, queued behind the lease of [`granted`], and the queue.
-pub fn waiting_behind(queue: &mut Queue) -> Job {
-    let job_id = JobId::new(Uuid::from_u128(3));
-    queue.enqueue(spec("beta", "testing"), job_id, at(5)).job
-}
-
 /// The manual job of `alpha` of [`granted`] (queued and granted at second 1),
 /// given back at second `ended` with the word `fine`.
 pub fn released_job(ended: i64) -> Job {
@@ -110,27 +96,6 @@ pub fn cancelled_job(reason: CancelReason, ended: i64) -> Job {
         .waiter
         .cancel(at(ended), reason)
         .job
-}
-
-/// The hold that process 4242 took of `/work/a` and `/work/a/inner` at second
-/// 10, to end at second 1810 at the latest.
-pub fn held_workspace() -> Cleaning {
-    let mut queue = must(Queue::new(vec![lane()], Vec::new(), Vec::new()));
-    let group = WorkspaceGroup::new(
-        must(WorkspaceKey::new("/work/a")),
-        [must(WorkspaceKey::new("/work/a/inner"))],
-    );
-    let decision = queue.hold_for_cleaning(
-        group,
-        must(OwnerName::new("lanectl-clean")),
-        ProcessIdentity::new(4242, at(5)),
-        at(10),
-        at(1810),
-    );
-    match decision {
-        HoldDecision::Held(cleaning) => cleaning,
-        HoldDecision::InUse(why) => panic!("not held: {why:?}"),
-    }
 }
 
 /// A status report of one lane that holds `lease`.
@@ -195,87 +160,6 @@ pub fn quiet_guard() -> GuardStatus {
         strays: Vec::new(),
         recently_cleared: Vec::new(),
         loads: Vec::new(),
-    }
-}
-
-/// The sighting of `cargo build` as process `pid`, which began outside a lease
-/// at second `began` and was flagged at second `flagged`.
-pub fn flagged(pid: u32, began: i64, flagged: i64) -> Sighting {
-    Sighting::from_parts(
-        subject(pid),
-        at(began),
-        SightingState::Flagged {
-            at: at(flagged),
-            under: ActiveMode::Shadow,
-        },
-    )
-}
-
-/// The same sighting, which began outside a lease at second `began`, in any
-/// `state`.
-pub fn sighting_in(pid: u32, began: i64, state: SightingState) -> Sighting {
-    Sighting::from_parts(subject(pid), at(began), state)
-}
-
-/// The same sighting ended at second `when` for `end`.
-pub fn ended(pid: u32, began: i64, when: i64, end: SightingEnd) -> Sighting {
-    Sighting::from_parts(
-        subject(pid),
-        at(began),
-        SightingState::Ended { at: at(when), end },
-    )
-}
-
-fn subject(pid: u32) -> Subject {
-    Subject {
-        process: ProcessIdentity::new(pid, at(1)),
-        recipe: must(RecipeName::new("cargo")),
-        command: CommandSummary {
-            program: "cargo".into(),
-            args: vec!["build".into(), "--release".into()],
-        },
-        place: Place::Recorded(Whereabouts::At {
-            cwd: must(Cwd::new("/opt/u/ws/crates")),
-            workspace: Some(must(WorkspaceKey::new("/opt/u/ws"))),
-        }),
-        origin: Origin::Itself,
-    }
-}
-
-/// The sighting of `java -jar server.jar` as process `pid`, below the stray that
-/// is process `root` (which was first suspected at second `since`): it began at
-/// second `since` and was flagged at second `flagged`.
-pub fn flagged_below(pid: u32, root: u32, since: i64, flagged: i64) -> Sighting {
-    let subject = Subject {
-        process: ProcessIdentity::new(pid, at(1)),
-        recipe: must(RecipeName::new("cargo")),
-        command: CommandSummary {
-            program: "java".into(),
-            args: vec!["-jar".into(), "server.jar".into()],
-        },
-        place: Place::Recorded(Whereabouts::Unknown(NoPlace::NotRead)),
-        origin: Origin::Below {
-            root: ProcessIdentity::new(root, at(1)),
-            since: at(since),
-        },
-    };
-    Sighting::from_parts(
-        subject,
-        at(since),
-        SightingState::Flagged {
-            at: at(flagged),
-            under: ActiveMode::Shadow,
-        },
-    )
-}
-
-/// What was counted below `lease`, as `status` shows it for its holder `alpha`.
-pub fn load_of(lease: &ActiveLease, load: LeaseLoad) -> LoadStatus {
-    LoadStatus {
-        lease: lease.id(),
-        owner: lease.holder().name().clone(),
-        kind: lease.kind(),
-        load,
     }
 }
 

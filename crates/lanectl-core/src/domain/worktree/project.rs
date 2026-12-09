@@ -91,6 +91,7 @@ pub struct InvalidRepoPath(String);
 
 /// The absolute path of a git repository, as the user wrote it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct RepoPath(String);
 
 impl RepoPath {

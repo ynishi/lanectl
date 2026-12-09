@@ -121,6 +121,7 @@ impl JobFilter {
 ///
 /// Kinds are ordered by their names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum LogKind {
     /// The kind of an event of a job.
     Job(EventKind),
@@ -192,6 +193,7 @@ impl LogKind {
 /// Which events `log` shows: every one, those of one job, or those of some
 /// kinds.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct LogFilter {
     /// Only the events of this job (and none of the daemon's).
     pub job: Option<JobId>,
@@ -225,6 +227,7 @@ impl LogFilter {
 /// An event of the daemon as the log shows it: the event, its place in the
 /// record, and the owners a note about it was written for.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct WatchLine {
     /// Where the event is in the record of the daemon.
     pub seq: Seq,
@@ -248,6 +251,7 @@ impl WatchLine {
 
 /// One line of the log: an event of a job, or one of the daemon.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub enum LogLine {
     /// Something that happened to a job.
     Job(Event),
@@ -267,6 +271,7 @@ impl LogLine {
 
 /// The log as one list.
 #[derive(Debug, Clone, Copy)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct Log;
 
 impl Log {

@@ -32,6 +32,7 @@ use crate::domain::names::named;
 /// How many jobs are ahead of a waiting job, and why it has no slot: what a
 /// caller keeps of one placement.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct LinePosition {
     /// How many jobs it competes with are ahead of it.
     pub ahead: usize,
