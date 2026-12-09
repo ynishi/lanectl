@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "c50d3ede50b9dbd4035d1bcc4c745c971822bb46",
+      "hash": "sha256:a0cc922c57a5ff6ae7ed8c81362df913c9b8b69a3c1b36679d2cbb6f042dae65",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_run.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "9fac02833180d940ef4989bcd50c9ed5ec9f5604",
+      "hash": "sha256:f3a0307416975f6f5306d82766992147b8d761f39cfbb14ce81ffec41c76dd19",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796799969888,
+  "expires": null,
+  "frame": [
+    {
+      "address": "c94e6773173acfab66dee9cbafe5cf068cafc2c8",
+      "hash": "sha256:9e26247db96e22666dd6bc8e60901ebd5f0890ebbfa8cc949a643b2047ae7de2",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "2"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a21b0c-1d4d-7538-8e45-0f0be6abcf17"
+    }
+  ],
+  "id": "01a2599f-bb23-73d4-b57a-b221da33c5f2",
+  "kind": "decision",
+  "reason": "the tests it names still check the same claims after the daemon server change (stage 2)",
+  "revision": "cd29bfda67cfbe4f217157b713aae695251cf5a8",
+  "seen": "sha256:7cff2ba9aae097ef24b00b7c386a3f2517bf4f91a41288c24bc9a5a5606b89b6",
+  "seen_address": "2aa7e99603e7ce987ea91ebf8c82476f137e2869",
+  "subject": "01a21b0c-d8f4-726f-a2fd-6f943324fe3e",
+  "v": 1,
+  "verb": "approve"
+}

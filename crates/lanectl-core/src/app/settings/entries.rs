@@ -31,6 +31,8 @@
 //!   [`ConfigValue::Count`]), `census.min_size` and `census.min_growth` (each a
 //!   [`ConfigValue::Size`]), `notify.lookback`, `notify.every`, `notify.push`,
 //!   `daemon.listen` (a [`ConfigValue::Text`], `127.0.0.1:PORT` or `[::1]:PORT`),
+//!   `max_hold.<class>` (a [`ConfigValue::HoldLimit`], for `build`, `rust` and
+//!   `server` always and for each class a layer names),
 //!   `health.repeat_after`, `health.schedule`, `health.env.<VARIABLE>` and, for each resource with
 //!   a rule, `health.<disk|memory|swap>.<field>`, and for each group of
 //!   processes `health.processes.<name>.<field>` (see [`key`](super::key)).
@@ -52,6 +54,7 @@ use crate::domain::ids::ResourceClass;
 use crate::domain::inbox::PushRule;
 use crate::domain::job::{CommandLine, Priority};
 use crate::domain::lane::{Capacity, LaneKind};
+use crate::domain::queue::HoldLimit;
 use crate::domain::time::Span;
 
 /// The value of one setting, in its own type.
@@ -117,6 +120,8 @@ pub enum ConfigValue {
     OutputClock(OutputClock),
     /// A switch, such as the `pushed` of a project of worktrees.
     Bool(bool),
+    /// How long a run of a class may hold its slot.
+    HoldLimit(HoldLimit),
 }
 
 /// One effective setting with the layer it came from.

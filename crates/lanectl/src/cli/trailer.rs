@@ -4,6 +4,7 @@
 //! ```text
 //!   argv (the Option of --owner) ──OwnerChoice::of──> Named(owner) | Default
 //!   dispatch: the command ran ──Trailer::of(app, choice)──> read: unread(owner) ──> Trailer
+//!             (a client of the daemon: Trailer::asked(daemon, choice) ──> POST /unread)
 //!       Default ──────────────────────────────────────────> Nothing   (nothing is asked)
 //!       Named, none unread ──────────────────────────────> Nothing
 //!       Named, count unread ─────────────────────────────> Unread { owner, count }
@@ -35,6 +36,8 @@
 use lanectl::app::App;
 use lanectl::app::ports::{Clock, Store};
 use lanectl::domain::ids::OwnerQuery;
+
+use super::client::{self, Daemon};
 
 /// Whether a command named its owner.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,6 +87,16 @@ impl Trailer {
             return Self::Nothing;
         };
         let counted = app.unread(&owner).await;
+        Self::from_count(owner, counted)
+    }
+
+    /// The trailer of a command that is a client of the daemon: the count is
+    /// asked of `daemon`, which holds the store.
+    pub(super) async fn asked(daemon: &Daemon, choice: OwnerChoice) -> Self {
+        let OwnerChoice::Named(owner) = choice else {
+            return Self::Nothing;
+        };
+        let counted = client::unread(daemon, &owner).await;
         Self::from_count(owner, counted)
     }
 

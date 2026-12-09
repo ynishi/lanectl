@@ -24,6 +24,8 @@
 //!
 //!   port                 adapter                 translates
 //!   Store / StoreTx      store_sqlite (Isle)     rows <-> jobs, leases, events
+//!                        store_live              the daemon's: the line, the leases and the holds in memory, the rest in store_sqlite
+//!                        store_none              a client of the daemon (`run`, `acquire`): no store
 //!   Clock                clock_tokio             SystemTime, tokio timer <-> Timestamp, Span
 //!   IdSource             id_uuid                 UUID v7 -> JobId, LeaseId
 //!   ProcessTable         process_sysinfo         sysinfo -> ProcessIdentity, OwnerObservation
@@ -93,6 +95,8 @@ pub mod service_systemd;
 pub mod service_unsupported;
 pub mod signals_tokio;
 pub mod stopper_nix;
+pub mod store_live;
+pub mod store_none;
 pub mod store_sqlite;
 mod tree_names;
 pub mod workspace_find;
@@ -100,7 +104,8 @@ pub mod workspace_fs;
 pub mod worktrees_git;
 
 pub use assemble::{
-    AssembleError, Assembled, LocalPorts, LocalService, Purpose, assemble, local_service,
+    AssembleError, Assembled, ClientPorts, DaemonPorts, LocalPorts, LocalService, Purpose,
+    assemble, assemble_client, into_daemon, local_service,
 };
 pub use config_toml::{
     ConfigFile, ConfigOrigin, ConfigReadError, Environment, Layers, LocationError, Locations,

@@ -136,12 +136,12 @@ fn a_daemon_that_was_killed_leaves_the_lock_free_for_the_next_one() {
 #[test]
 fn a_daemon_frees_the_slot_of_a_holder_that_died_with_no_other_command_writing() {
     let sandbox = Sandbox::new(LANECTL);
+    let daemon = sandbox.start(&["daemon"]);
+    wait_until_running(&sandbox);
     let mut holder = Command::new("sleep").arg("30").spawn().unwrap();
     let pid = holder.id().to_string();
     let held = sandbox.lanectl(&["acquire", "--owner", "alpha", "--pid", &pid, "build"]);
     assert_eq!(held.code, 0, "{held:?}");
-    let daemon = sandbox.start(&["daemon"]);
-    wait_until_running(&sandbox);
     let started = daemon_json(&sandbox);
     assert!(status_text(&sandbox).contains("alpha"), "the slot is held");
 

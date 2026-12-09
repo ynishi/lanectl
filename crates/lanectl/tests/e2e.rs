@@ -30,21 +30,21 @@ fn json(text: &str) -> Value {
 
 #[test]
 fn run_of_a_command_that_succeeds_exits_0() {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
     let ran = sandbox.lanectl(&["run", "--", "true"]);
     assert_eq!(ran.code, 0, "{ran:?}");
 }
 
 #[test]
 fn run_exits_with_the_code_of_the_command() {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
     let ran = sandbox.lanectl(&["run", "--", "sh", "-c", "exit 7"]);
     assert_eq!(ran.code, 7, "{ran:?}");
 }
 
 #[test]
 fn run_of_a_command_that_does_not_exist_exits_127_and_says_why() {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
     let ran = sandbox.lanectl(&["run", "--", "lanectl-no-such-command"]);
     assert_eq!(ran.code, 127, "{ran:?}");
     assert!(
@@ -55,7 +55,7 @@ fn run_of_a_command_that_does_not_exist_exits_127_and_says_why() {
 
 #[test]
 fn run_of_a_file_without_execute_permission_exits_126() {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
     let script = sandbox.path().join("not-executable");
     fs::write(&script, "#!/bin/sh\nexit 0\n").unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o644)).unwrap();
@@ -65,7 +65,7 @@ fn run_of_a_file_without_execute_permission_exits_126() {
 
 #[test]
 fn run_of_a_command_ended_by_a_signal_exits_128_plus_the_signal() {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
     let terminated = sandbox.lanectl(&["run", "--", "sh", "-c", "kill -TERM $$"]);
     assert_eq!(terminated.code, 143, "{terminated:?}");
     let killed = sandbox.lanectl(&["run", "--", "sh", "-c", "kill -KILL $$"]);
@@ -74,7 +74,7 @@ fn run_of_a_command_ended_by_a_signal_exits_128_plus_the_signal() {
 
 #[test]
 fn a_sigterm_sent_to_run_reaches_the_command_and_ends_with_143() {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
     let marker = sandbox.path().join("started");
     let script = r#"touch "$0"; exec sleep 30"#;
     let marker_path = marker.to_str().unwrap();
@@ -118,7 +118,7 @@ fn help_exits_0_and_lists_the_commands() {
 
 #[test]
 fn acquire_prints_the_lease_id_and_a_second_acquire_of_the_class_exits_2() {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
     let first = sandbox.lanectl(&["acquire", "--owner", "a", "--ttl", "600", "first"]);
     assert_eq!(first.code, 0, "{first:?}");
     let id = first.stdout.trim();
@@ -132,7 +132,7 @@ fn acquire_prints_the_lease_id_and_a_second_acquire_of_the_class_exits_2() {
 
 #[test]
 fn release_gives_the_slot_back_once_and_says_so_the_second_time() {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
     let id = sandbox.hold("a");
     let first = sandbox.lanectl(&["release", "--lease", &id, "--result", "built"]);
     assert_eq!(first.code, 0, "{first:?}");
@@ -148,7 +148,7 @@ fn release_gives_the_slot_back_once_and_says_so_the_second_time() {
 
 #[test]
 fn heartbeat_renews_a_lease_until_it_is_released() {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
     let id = sandbox.hold("a");
     let renewed = sandbox.lanectl(&["heartbeat", "--lease", &id]);
     assert_eq!(renewed.code, 0, "{renewed:?}");
@@ -173,7 +173,7 @@ fn race_for_the_slot(sandbox: &Sandbox) {
 
 #[test]
 fn two_processes_acquiring_at_once_get_one_slot_between_them() {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
     let created = sandbox.lanectl(&["status"]);
     assert_eq!(created.code, 0, "{created:?}");
     race_for_the_slot(&sandbox);
@@ -181,12 +181,44 @@ fn two_processes_acquiring_at_once_get_one_slot_between_them() {
 
 #[test]
 fn two_processes_acquiring_at_once_from_a_new_store_get_one_slot_between_them() {
-    race_for_the_slot(&Sandbox::new(LANECTL));
+    race_for_the_slot(&Sandbox::new(LANECTL).served());
+}
+
+#[test]
+fn a_command_that_asks_the_daemon_stops_with_125_and_says_how_to_start_one_when_none_runs() {
+    let sandbox = Sandbox::new(LANECTL);
+    for argv in [
+        &["run", "--", "true"][..],
+        &["acquire", "--owner", "a", "--ttl", "600", "work"],
+        &["release", "--lease", "0192f3a0-0000-7000-8000-000000000000"],
+        &[
+            "heartbeat",
+            "--lease",
+            "0192f3a0-0000-7000-8000-000000000000",
+        ],
+        &["wait", "--owner", "a"],
+        &["clean", "--dry-run"],
+        &["worktrees", "--dry-run"],
+    ] {
+        let ran = sandbox.lanectl(argv);
+        assert_eq!(ran.code, 125, "{argv:?}: {ran:?}");
+        assert_eq!(ran.stdout, "", "{argv:?}: {ran:?}");
+        assert!(
+            ran.stderr.contains("no daemon answers"),
+            "{argv:?}: {ran:?}"
+        );
+        assert!(
+            ran.stderr.contains("lanectl service install"),
+            "{argv:?}: {ran:?}"
+        );
+    }
+    // `run` and `acquire` open no store: without a daemon nothing is made.
+    assert!(!sandbox.path().join("state").join("lanectl.db").exists());
 }
 
 #[test]
 fn the_slot_of_a_dead_holder_is_taken_by_the_next_acquire() {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
     let mut holder = Command::new("sleep").arg("30").spawn().unwrap();
     let pid = holder.id().to_string();
     let held = sandbox.lanectl(&["acquire", "--owner", "a", "--pid", &pid, "build"]);
@@ -201,7 +233,7 @@ fn the_slot_of_a_dead_holder_is_taken_by_the_next_acquire() {
 
 #[test]
 fn run_that_waits_longer_than_its_wait_timeout_exits_124() {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
     sandbox.hold("a");
     let began = Instant::now();
     let ran = sandbox.lanectl(&["run", "--wait-timeout", "1", "--", "true"]);
@@ -212,7 +244,7 @@ fn run_that_waits_longer_than_its_wait_timeout_exits_124() {
 
 #[test]
 fn json_output_names_the_outcome_of_each_command() {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
     let run = sandbox.lanectl(&["run", "--json", "--", "sh", "-c", "exit 3"]);
     assert_eq!(run.code, 3, "{run:?}");
     let expected = serde_json::json!({"outcome": "ran", "child": {"state": "exited", "code": 3}});
@@ -230,7 +262,7 @@ fn json_output_names_the_outcome_of_each_command() {
 
 #[test]
 fn status_shows_the_holder_and_the_line() {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
     sandbox.hold("alpha");
     let waiter = sandbox.start(&[
         "acquire",
@@ -253,20 +285,35 @@ fn status_shows_the_holder_and_the_line() {
     });
     let text = sandbox.lanectl(&["status"]);
     assert_eq!(text.code, 0, "{text:?}");
-    insta::assert_snapshot!("status_text", redact(&text.stdout));
+    // The daemon's own lines name its pid and its program: they are checked
+    // apart, and the rest is the snapshot.
+    let (daemon, rest): (Vec<&str>, Vec<&str>) = text.stdout.lines().partition(|line| {
+        line.starts_with("daemon: ")
+            || line.starts_with("  program: ")
+            || line.starts_with("  settings: ")
+    });
+    assert!(daemon[0].starts_with("daemon: running (pid "), "{text:?}");
+    insta::assert_snapshot!("status_text", redact(&rest.join("\n")));
     let machine = sandbox.lanectl(&["status", "--json"]);
-    let pretty = serde_json::to_string_pretty(&json(&machine.stdout)).unwrap();
+    let mut status = json(&machine.stdout);
+    assert_eq!(status["daemon"]["state"], "running", "{status}");
+    status.as_object_mut().unwrap().remove("daemon");
+    let pretty = serde_json::to_string_pretty(&status).unwrap();
     insta::assert_snapshot!("status_json", redact(&pretty));
     drop(waiter);
 }
 
 #[test]
 fn status_says_a_lease_whose_holder_is_gone_will_be_reclaimed() {
-    let sandbox = Sandbox::new(LANECTL);
+    let mut sandbox = Sandbox::new(LANECTL).served();
     let mut holder = Command::new("sleep").arg("30").spawn().unwrap();
     let pid = holder.id().to_string();
     let held = sandbox.lanectl(&["acquire", "--owner", "alpha", "--pid", &pid, "build"]);
     assert_eq!(held.code, 0, "{held:?}");
+    // Without the daemon, which would reclaim the lease on its next tick,
+    // `status` reads the store and says what is to come.
+    let stopped = sandbox.stop_daemon();
+    assert_eq!(stopped.code, 0, "{stopped:?}");
     holder.kill().unwrap();
     holder.wait().unwrap();
     let status = sandbox.lanectl(&["status"]);

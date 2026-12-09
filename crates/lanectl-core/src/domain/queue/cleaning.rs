@@ -153,6 +153,30 @@ impl Cleaning {
         }
     }
 
+    /// A hold that the daemon took for a command and sent back: the daemon
+    /// holds the holds in its memory, and a command that asked it for one
+    /// carries what it was given. The parts are checked as those of a stored
+    /// hold are when they are restored.
+    ///
+    /// # Errors
+    ///
+    /// [`RestoreError`](crate::domain::RestoreError) when the holder names no
+    /// process: no hold is made without one.
+    #[cfg(feature = "infra")]
+    pub fn told(
+        group: WorkspaceGroup,
+        holder: Owner,
+        began_at: Timestamp,
+        until: Timestamp,
+    ) -> Result<Self, crate::domain::RestoreError> {
+        crate::domain::restore::cleaning(crate::domain::restore::CleaningRecord {
+            group,
+            holder,
+            began_at,
+            until,
+        })
+    }
+
     /// The workspaces held.
     pub fn group(&self) -> &WorkspaceGroup {
         &self.group

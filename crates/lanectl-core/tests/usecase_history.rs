@@ -274,7 +274,7 @@ async fn hold_by_process(h: &Harness, name: &str, pid: u32) {
 }
 
 #[tokio::test]
-async fn a_running_job_whose_owner_died_is_shown_as_ended_and_nothing_is_written() {
+async fn a_running_job_whose_owner_died_is_shown_as_recorded_until_the_writer_reaps_it() {
     let h = harness();
     hold_by_process(&h, "mortal", 300).await;
     h.clock.advance(secs(30));
@@ -284,23 +284,34 @@ async fn a_running_job_whose_owner_died_is_shown_as_ended_and_nothing_is_written
 
     let report = h.app.history(history(HOUR, 50)).await.unwrap();
 
+    // Not reaped yet: the record says the job runs, and `history` writes nothing.
     assert_eq!(owners(&report), ["mortal"]);
-    let course = &report.rows[0].course;
-    assert_eq!(course.outcome, JobOutcome::Expired(LeaseExpiry::OwnerGone));
-    assert_eq!(course.ran, RunSpan::Done(secs(30)));
-    // The record still says the job runs: reaping it is for a writing command.
+    assert_eq!(report.rows[0].course.outcome, JobOutcome::Running);
     assert_eq!(h.store.snapshot(), before);
     assert_eq!(h.store.writes(), writes);
     assert!(matches!(
         the_job(&h.store, "mortal").state(),
         JobState::Running { .. }
     ));
+
+    // The writer (the daemon) reaps it as it writes: it is shown as ended.
+    hold(&h, "next", None).await;
+    let report = h.app.history(history(HOUR, 50)).await.unwrap();
+
+    let course = &report
+        .rows
+        .iter()
+        .find(|row| row.job.owner().name().as_str() == "mortal")
+        .unwrap()
+        .course;
+    assert_eq!(course.outcome, JobOutcome::Expired(LeaseExpiry::OwnerGone));
+    assert_eq!(course.ran, RunSpan::Done(secs(30)));
 }
 
 #[tokio::test]
-async fn a_waiting_job_whose_owner_died_is_shown_as_dropped_and_nothing_is_written() {
+async fn a_waiting_job_whose_owner_died_is_shown_as_recorded_until_the_writer_reaps_it() {
     let h = harness();
-    hold(&h, "holder", None).await;
+    let held = hold(&h, "holder", None).await;
     leave_waiting(
         &h,
         RunRequest {
@@ -316,11 +327,9 @@ async fn a_waiting_job_whose_owner_died_is_shown_as_dropped_and_nothing_is_writt
 
     let report = h.app.history(history(HOUR, 50)).await.unwrap();
 
+    // Not reaped yet: the record says the job waits, and `history` writes nothing.
     assert_eq!(owners(&report), ["holder", "late"]);
-    assert_eq!(
-        report.rows[1].course.outcome,
-        JobOutcome::Dropped(WaiterExpiry::OwnerGone)
-    );
+    assert_eq!(report.rows[1].course.outcome, JobOutcome::Waiting);
     assert_eq!(report.rows[0].course.outcome, JobOutcome::Running);
     assert_eq!(h.store.snapshot(), before);
     assert_eq!(h.store.writes(), writes);
@@ -328,6 +337,21 @@ async fn a_waiting_job_whose_owner_died_is_shown_as_dropped_and_nothing_is_writt
         the_job(&h.store, "late").state(),
         JobState::Queued { .. }
     ));
+
+    // The writer (the daemon) reaps it as it writes: it is shown as dropped,
+    // and the slot given back goes to nobody.
+    h.app.release(held, None).await.unwrap();
+    let report = h.app.history(history(HOUR, 50)).await.unwrap();
+
+    let late = report
+        .rows
+        .iter()
+        .find(|row| row.job.owner().name().as_str() == "late")
+        .unwrap();
+    assert_eq!(
+        late.course.outcome,
+        JobOutcome::Dropped(WaiterExpiry::OwnerGone)
+    );
 }
 
 #[tokio::test]

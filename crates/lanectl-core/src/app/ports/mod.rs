@@ -25,6 +25,8 @@
 //!            ──> Worktrees            the git worktrees of a project: list, facts, remove (never forced)
 //!            ──> OutputClockReader    when the build output of a workspace was last written
 //!            ──> ServiceManager       registers the daemon with launchd or systemd, as a plan that can be printed
+//!            ──> Lanes                the daemon, which a command that is its client asks for a slot or a hold
+//!                                     (a value the `App` is given, not one of the `Ports`)
 //!            ··> later                traits for stages that come after the first
 //! ```
 //!
@@ -56,6 +58,7 @@ mod clock;
 mod finder;
 mod holding;
 mod ids;
+mod lanes;
 mod later;
 mod notices;
 mod output_clock;
@@ -76,6 +79,9 @@ pub use clock::Clock;
 pub use finder::WorkspaceFinder;
 pub use holding::{ContainerEngine, DiskLedgerProbe};
 pub use ids::IdSource;
+pub use lanes::{
+    Answer, Held, HoldAsk, HoldRequest, HoldTaken, Lanes, LanesError, LineAnswer, LineAsk, LineWait,
+};
 pub use later::{HarnessEvents, Notifier, RemoteLane};
 pub use notices::{Silent, WaitNote, WaitNotices};
 pub use output_clock::OutputClockReader;

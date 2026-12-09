@@ -101,6 +101,13 @@ fn status_json(sandbox: &Sandbox) -> Value {
 fn a_reaction_that_asks_for_quiet_is_left_out_while_a_lease_is_held_and_status_and_log_say_so() {
     let sandbox = fenced();
     let marker = sandbox.work_dir().join("freed");
+    // The lease is taken from a daemon without the rule, so it is held before
+    // the first round of the daemon that has the rule: that daemon reads it
+    // from the store when it starts.
+    let before = sandbox.start_daemon();
+    let lease = sandbox.hold("agent");
+    send("-TERM", before.id());
+    assert_eq!(before.finish().code, 0);
     write_settings(
         &sandbox,
         &disk_rule(
@@ -111,7 +118,6 @@ fn a_reaction_that_asks_for_quiet_is_left_out_while_a_lease_is_held_and_status_a
             ),
         ),
     );
-    let lease = sandbox.hold("agent");
 
     let daemon = sandbox.start(&["daemon"]);
     wait_until("the log to say the reaction was left out", || {

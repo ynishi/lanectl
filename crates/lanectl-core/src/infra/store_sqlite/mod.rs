@@ -199,6 +199,8 @@ mod keep_idle_tests;
 #[cfg(test)]
 mod keep_tests;
 #[cfg(test)]
+mod live_tests;
+#[cfg(test)]
 mod open_tests;
 #[cfg(test)]
 mod origin_tests;

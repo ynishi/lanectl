@@ -679,8 +679,8 @@ async fn a_store_that_cannot_be_read_again_after_the_hold_falls_back_on_what_the
     h.workspaces
         .after_keep_question(2, move || store.plant_keep(&late));
     // Reads: main 1, A's first look 2, A's group 3, the hold's reclaim 4, the
-    // second look 5.
-    h.store.fail_read(5, Failure::Query);
+    // read again after the hold 5, the second look 6.
+    h.store.fail_read(6, Failure::Query);
     let report = h.app.remove_worktrees(everywhere(false)).await.unwrap();
 
     assert_eq!(
@@ -693,10 +693,27 @@ async fn a_store_that_cannot_be_read_again_after_the_hold_falls_back_on_what_the
     // And with nothing to find in what the hold read, the worktree is removed
     // on it, and the hold is released.
     let h = harness(CleanMode::On);
-    h.store.fail_read(5, Failure::Query);
+    h.store.fail_read(6, Failure::Query);
     let report = h.app.remove_worktrees(everywhere(false)).await.unwrap();
     assert_eq!(entry(&report, A).verdict, WorktreeVerdict::Removed);
     assert!(h.store.cleanings().is_empty());
+}
+
+#[tokio::test]
+async fn a_store_that_cannot_be_read_right_after_the_hold_gives_the_hold_back_and_keeps_the_worktree()
+ {
+    let h = harness(CleanMode::On);
+    // Reads: main 1, A's first look 2, A's group 3, the hold's reclaim 4, the
+    // read again after the hold 5.
+    h.store.fail_read(5, Failure::Query);
+    let report = h.app.remove_worktrees(everywhere(false)).await.unwrap();
+
+    assert_eq!(
+        entry(&report, A).verdict,
+        kept(Shield::Unknown(Doubt::Store))
+    );
+    assert_eq!(h.trees.removed(), [key(B)]);
+    assert!(h.store.cleanings().is_empty(), "the hold was given back");
 }
 
 #[tokio::test]

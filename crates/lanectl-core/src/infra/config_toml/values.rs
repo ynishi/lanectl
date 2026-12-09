@@ -59,6 +59,7 @@ use crate::domain::ids::{InvalidName, OwnerName, PushName};
 use crate::domain::lane::LaneKind;
 use crate::domain::listen::{ListenAddr, ListenAddrError};
 use crate::domain::names::listed;
+use crate::domain::queue::HoldLimit;
 use crate::domain::time::Span;
 use crate::domain::worktree::{BranchName, InvalidBranchName, InvalidProjectName, ProjectName};
 
@@ -80,6 +81,8 @@ pub(super) enum Problem {
     Kind(String),
     #[error("{0:?} is not a length of time in seconds")]
     Seconds(String),
+    #[error("{0:?} is not a limit: write a number of seconds, or \"none\"")]
+    HoldLimit(String),
     #[error("{0:?} is not a priority from -128 to 127")]
     Priority(String),
     #[error("the value is not valid UTF-8")]
@@ -645,6 +648,16 @@ pub(super) fn fractional_seconds(key: impl Into<String>, secs: f64) -> Result<Sp
         Ok(Span::from_micros(micros as u64))
     } else {
         Err(Problem::Seconds(secs.to_string()).at(key))
+    }
+}
+
+/// A limit of how long a run holds its slot written as text: only `none`
+/// is one (a number is written as a number).
+pub(super) fn hold_limit_text(key: &str, raw: &str) -> Result<HoldLimit, ValueError> {
+    if raw == "none" {
+        Ok(HoldLimit::Unlimited)
+    } else {
+        Err(Problem::HoldLimit(raw.to_owned()).at(key))
     }
 }
 

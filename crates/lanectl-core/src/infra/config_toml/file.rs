@@ -42,7 +42,7 @@ use crate::app::settings::{
     PartialCensus, PartialCleanup, PartialDaemon, PartialDisk, PartialGuard, PartialHealth,
     PartialHolding, PartialLane, PartialLevel, PartialMemory, PartialNotify, PartialProcesses,
     PartialProject, PartialPush, PartialRecipe, PartialSchedule, PartialSettings, PartialSwap,
-    PartialSweep, PartialTarget, PartialTiming, PartialTool, PartialWorktrees,
+    PartialSweep, PartialTarget, PartialTiming, PartialTool, PartialWorktrees, max_hold_key,
 };
 use crate::domain::cleanup::ArtifactRule;
 use crate::domain::guard::ProcessPattern;
@@ -55,6 +55,7 @@ use crate::domain::holding::{
 };
 use crate::domain::ids::{EnvName, HoldingName, LaneName, RecipeName, ResourceClass, SweepName};
 use crate::domain::job::{CommandLine, Priority};
+use crate::domain::queue::HoldLimit;
 use crate::domain::time::Span;
 
 #[derive(Debug, Default, Deserialize)]
@@ -83,6 +84,16 @@ struct FileDto {
     daemon: DaemonDto,
     holdings: Option<Vec<HoldingDto>>,
     census: Option<CensusDto>,
+    #[serde(default)]
+    max_hold: BTreeMap<String, HoldLimitDto>,
+}
+
+/// One value of `[max_hold]`: seconds, or `"none"`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+enum HoldLimitDto {
+    Seconds(Seconds),
+    Text(String),
 }
 
 /// One entry of `[[holdings]]`. The field names are the ones of
@@ -567,7 +578,25 @@ fn layer(dto: FileDto) -> Result<PartialSettings, ValueError> {
             })
             .transpose()?,
         census: dto.census.map(census).transpose()?,
+        max_hold: max_hold(dto.max_hold)?,
     })
+}
+
+/// `[max_hold]`: a limit for each class it names.
+fn max_hold(
+    dtos: BTreeMap<String, HoldLimitDto>,
+) -> Result<BTreeMap<ResourceClass, HoldLimit>, ValueError> {
+    dtos.into_iter()
+        .map(|(raw, dto)| {
+            let class = values::name("max_hold", &raw, ResourceClass::new)?;
+            let key = max_hold_key(&class);
+            let limit = match dto {
+                HoldLimitDto::Seconds(secs) => HoldLimit::Within(seconds(&key, secs)?),
+                HoldLimitDto::Text(text) => values::hold_limit_text(&key, &text)?,
+            };
+            Ok((class, limit))
+        })
+        .collect()
 }
 
 /// One entry of `[[holdings]]`, named by its position. A field that is missing

@@ -9,7 +9,22 @@
 //!   GET /status  200 StatusDto   (the JSON of `lanectl status --json`)
 //!                503 ErrorDto    { "kind": "store_busy", "error": [..] }   the store was busy past its timeout
 //!                500 ErrorDto    { "kind": "store", "error": [..] }        any other failure of the store
-//!   GET /schema  200 SchemaDto   { "endpoints": [{ "method", "path", "response", "error"? }] }
+//!   GET /schema  200 SchemaDto   { "endpoints": [{ "method", "path", "request"?, "response", "stream", "error"? }] }
+//!
+//!   the clients' endpoints (request body -> answer; the types are in `wire`):
+//!   POST /line       LineRequest       -> events LineEvent: notes, then the end; a run's stream stays open
+//!   POST /run/back   RunBackRequest    -> events RunBackEvent: held (the stream stays open) or gone
+//!   POST /stop       StopRequest       -> DoneDto
+//!   POST /nesting    NestingRequest    -> NestingWire
+//!   POST /child      ChildRequest      -> ChildWire
+//!   POST /finish     FinishRequest     -> DoneDto
+//!   POST /release    ReleaseRequest    -> RenderedDto (what `release` shows)
+//!   POST /heartbeat  HeartbeatRequest  -> RenderedDto (what `heartbeat` shows)
+//!   POST /wait       WaitRequest       -> events WaitEvent: notes, then what `wait` shows
+//!   POST /hold       HoldRequestWire   -> events HoldEvent: taken (the stream stays open while it holds)
+//!   POST /let_go     LetGoRequest      -> DoneDto
+//!   POST /unread     UnreadRequest     -> UnreadDto
+//!   a body that is not of the request's type: axum's own 4xx; a value the domain refuses: 422 ErrorDto "invalid"
 //! ```
 //!
 //! # Invariants
@@ -27,24 +42,79 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::dto::StatusDto;
+use super::wire;
 
 /// One endpoint of the daemon's server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Endpoint {
     /// `GET /status`: what `lanectl status` shows.
     Status,
-    /// `GET /schema`: the endpoints and the schemas of their answers.
+    /// `GET /schema`: the endpoints and the schemas of their requests and
+    /// answers.
     Schema,
+    /// `POST /line`: a place in the line for a slot, the wait there, and, for
+    /// `run`, the slot for as long as the stream is open.
+    Line,
+    /// `POST /run/back`: a run offers its lease again after the daemon
+    /// restarted.
+    RunBack,
+    /// `POST /stop`: the signal of the command of a call that waits.
+    Stop,
+    /// `POST /nesting`: whether a process is inside the slot of another.
+    Nesting,
+    /// `POST /child`: the child of a run joins the holder of its lease.
+    Child,
+    /// `POST /finish`: the end of a run.
+    Finish,
+    /// `POST /release`: `lanectl release`.
+    Release,
+    /// `POST /heartbeat`: `lanectl heartbeat`.
+    Heartbeat,
+    /// `POST /wait`: `lanectl wait`.
+    Wait,
+    /// `POST /hold`: a hold for a cleaning, kept while the stream is open.
+    Hold,
+    /// `POST /let_go`: the holds of a call given back.
+    LetGo,
+    /// `POST /unread`: how many notes an owner has not read.
+    Unread,
 }
 
 impl Endpoint {
     /// Every endpoint, in the order `GET /schema` lists them.
-    pub(super) const ALL: [Self; 2] = [Self::Status, Self::Schema];
+    pub(super) const ALL: [Self; 14] = [
+        Self::Status,
+        Self::Schema,
+        Self::Line,
+        Self::RunBack,
+        Self::Stop,
+        Self::Nesting,
+        Self::Child,
+        Self::Finish,
+        Self::Release,
+        Self::Heartbeat,
+        Self::Wait,
+        Self::Hold,
+        Self::LetGo,
+        Self::Unread,
+    ];
 
     /// The method it answers.
     pub(super) const fn method(self) -> &'static str {
         match self {
             Self::Status | Self::Schema => "GET",
+            Self::Line
+            | Self::RunBack
+            | Self::Stop
+            | Self::Nesting
+            | Self::Child
+            | Self::Finish
+            | Self::Release
+            | Self::Heartbeat
+            | Self::Wait
+            | Self::Hold
+            | Self::LetGo
+            | Self::Unread => "POST",
         }
     }
 
@@ -53,22 +123,101 @@ impl Endpoint {
         match self {
             Self::Status => "/status",
             Self::Schema => "/schema",
+            Self::Line => "/line",
+            Self::RunBack => "/run/back",
+            Self::Stop => "/stop",
+            Self::Nesting => "/nesting",
+            Self::Child => "/child",
+            Self::Finish => "/finish",
+            Self::Release => "/release",
+            Self::Heartbeat => "/heartbeat",
+            Self::Wait => "/wait",
+            Self::Hold => "/hold",
+            Self::LetGo => "/let_go",
+            Self::Unread => "/unread",
         }
     }
 
-    /// The method, the path and the schemas of the answers of this endpoint.
+    /// Whether the answer is a stream of server-sent events, each the JSON of
+    /// the answer's type.
+    const fn streams(self) -> bool {
+        matches!(self, Self::Line | Self::RunBack | Self::Wait | Self::Hold)
+    }
+
+    /// The method, the path and the schemas of the request and the answers of
+    /// this endpoint.
     fn described(self) -> EndpointDto {
-        let (response, error) = match self {
-            Self::Status => (
-                schemars::schema_for!(StatusDto).to_value(),
-                Some(schemars::schema_for!(ErrorDto).to_value()),
+        let error = Some(schemars::schema_for!(ErrorDto).to_value());
+        let (request, response, error) = match self {
+            Self::Status => (None, schemars::schema_for!(StatusDto).to_value(), error),
+            Self::Schema => (None, schemars::schema_for!(SchemaDto).to_value(), None),
+            Self::Line => (
+                Some(schemars::schema_for!(wire::LineRequest).to_value()),
+                schemars::schema_for!(wire::LineEvent).to_value(),
+                error,
             ),
-            Self::Schema => (schemars::schema_for!(SchemaDto).to_value(), None),
+            Self::RunBack => (
+                Some(schemars::schema_for!(wire::RunBackRequest).to_value()),
+                schemars::schema_for!(wire::RunBackEvent).to_value(),
+                error,
+            ),
+            Self::Stop => (
+                Some(schemars::schema_for!(wire::StopRequest).to_value()),
+                schemars::schema_for!(wire::DoneDto).to_value(),
+                error,
+            ),
+            Self::Nesting => (
+                Some(schemars::schema_for!(wire::NestingRequest).to_value()),
+                schemars::schema_for!(wire::NestingWire).to_value(),
+                error,
+            ),
+            Self::Child => (
+                Some(schemars::schema_for!(wire::ChildRequest).to_value()),
+                schemars::schema_for!(wire::ChildWire).to_value(),
+                error,
+            ),
+            Self::Finish => (
+                Some(schemars::schema_for!(wire::FinishRequest).to_value()),
+                schemars::schema_for!(wire::DoneDto).to_value(),
+                error,
+            ),
+            Self::Release => (
+                Some(schemars::schema_for!(wire::ReleaseRequest).to_value()),
+                schemars::schema_for!(wire::RenderedDto).to_value(),
+                error,
+            ),
+            Self::Heartbeat => (
+                Some(schemars::schema_for!(wire::HeartbeatRequest).to_value()),
+                schemars::schema_for!(wire::RenderedDto).to_value(),
+                error,
+            ),
+            Self::Wait => (
+                Some(schemars::schema_for!(wire::WaitRequest).to_value()),
+                schemars::schema_for!(wire::WaitEvent).to_value(),
+                error,
+            ),
+            Self::Hold => (
+                Some(schemars::schema_for!(wire::HoldRequestWire).to_value()),
+                schemars::schema_for!(wire::HoldEvent).to_value(),
+                error,
+            ),
+            Self::LetGo => (
+                Some(schemars::schema_for!(wire::LetGoRequest).to_value()),
+                schemars::schema_for!(wire::DoneDto).to_value(),
+                error,
+            ),
+            Self::Unread => (
+                Some(schemars::schema_for!(wire::UnreadRequest).to_value()),
+                schemars::schema_for!(wire::UnreadDto).to_value(),
+                error,
+            ),
         };
         EndpointDto {
             method: self.method().to_owned(),
             path: self.path().to_owned(),
+            request,
             response,
+            stream: self.streams(),
             error,
         }
     }
@@ -83,6 +232,9 @@ pub(crate) enum ErrorKindDto {
     StoreBusy,
     /// The store failed otherwise.
     Store,
+    /// The request was read, and a value in it is not valid (a name the
+    /// domain refuses, an id that is not a UUID).
+    Invalid,
 }
 
 /// The answer of an endpoint whose use case failed. It is carried by
@@ -103,8 +255,17 @@ pub(super) struct EndpointDto {
     pub(super) method: String,
     /// The path, such as `/status`.
     pub(super) path: String,
-    /// The JSON Schema of a successful answer.
+    /// The JSON Schema of the body of the request; left out for an endpoint
+    /// that takes none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) request: Option<serde_json::Value>,
+    /// The JSON Schema of a successful answer: of each event when the answer
+    /// is a stream.
     pub(super) response: serde_json::Value,
+    /// Whether the answer is a stream of server-sent events (`text/event-stream`),
+    /// each event's data the JSON of `response`.
+    #[serde(default)]
+    pub(super) stream: bool,
     /// The JSON Schema of the answer of a failure; left out for an endpoint
     /// that does not fail.
     #[serde(default, skip_serializing_if = "Option::is_none")]

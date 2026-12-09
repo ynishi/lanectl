@@ -2,9 +2,14 @@
 //! of `status` in text and in JSON.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use lanectl::app::{DaemonEnd, DaemonStatus, Record};
+use lanectl::infra::{InstanceLockError, instance_lock};
 use serde_json::json;
+
+use super::commands::locked_then;
+use super::error::CliError;
 
 use super::dto::to_json;
 use super::exit::{CliOutcome, DaemonOutcome, exit_code};
@@ -30,6 +35,32 @@ fn already_running() -> CliOutcome {
     CliOutcome::Daemon(DaemonOutcome::AlreadyRunning {
         state_dir: PathBuf::from("/state/lanectl"),
     })
+}
+
+#[tokio::test]
+async fn a_daemon_reads_the_line_only_once_it_holds_the_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let opened = AtomicBool::new(false);
+    let open = || async {
+        opened.store(true, Ordering::SeqCst);
+        Ok::<_, CliError>("the line")
+    };
+
+    // Another daemon holds the lock (it may still be writing the line): the
+    // line is not read.
+    let other = instance_lock::acquire(dir.path()).await.unwrap();
+    assert!(locked_then(dir.path(), open).await.unwrap().is_none());
+    assert!(!opened.load(Ordering::SeqCst));
+
+    // It has let go: the lock is taken, and then the line is read.
+    drop(other);
+    let (_lock, line) = locked_then(dir.path(), open).await.unwrap().unwrap();
+    assert_eq!(line, "the line");
+    assert!(opened.load(Ordering::SeqCst));
+    assert!(matches!(
+        instance_lock::acquire(dir.path()).await,
+        Err(InstanceLockError::AlreadyRunning { .. })
+    ));
 }
 
 #[test]

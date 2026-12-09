@@ -157,9 +157,9 @@ fn a_stray_in_a_known_workspace_is_shown_with_the_workspace_in_status_and_in_log
     let sandbox = sandbox(&marker);
     let workspace = directory(&sandbox, "project");
     let below = directory(&sandbox, "project/crates");
-    make_known(&sandbox, &workspace);
     let _daemon = sandbox.start(&["daemon"]);
     wait_until_the_daemon_runs(&sandbox);
+    make_known(&sandbox, &workspace);
 
     let stray = Stray::start(&marker, &below);
 

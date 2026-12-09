@@ -15,6 +15,8 @@ use lanectl_core::domain::time::{Span, Timestamp};
 
 struct State {
     now: Timestamp,
+    /// How far the wall clock (`now`) has stepped ahead of the steady one.
+    wall_ahead: Span,
     auto: bool,
     wakers: Vec<Waker>,
     watchers: Vec<Waker>,
@@ -32,6 +34,7 @@ impl ManualClock {
     pub fn new(start: Timestamp) -> Self {
         Self(Arc::new(Mutex::new(State {
             now: start,
+            wall_ahead: Span::from_micros(0),
             auto: true,
             wakers: Vec::new(),
             watchers: Vec::new(),
@@ -71,6 +74,18 @@ impl ManualClock {
         wakers.into_iter().for_each(Waker::wake);
     }
 
+    /// Steps the wall clock forward by `span`, as a machine whose time is set
+    /// does: `now` jumps, and the steady clock and every sleep do not.
+    pub fn step_wall(&self, span: Span) {
+        let mut state = self.state();
+        state.wall_ahead = Span::from_micros(
+            state
+                .wall_ahead
+                .as_micros()
+                .saturating_add(span.as_micros()),
+        );
+    }
+
     /// The span of every sleep asked for so far.
     pub fn sleeps(&self) -> Vec<Span> {
         self.state().sleeps.clone()
@@ -79,6 +94,18 @@ impl ManualClock {
     /// Registers `waker` to be woken when time moves.
     pub fn wake_on_advance(&self, waker: &Waker) {
         self.state().wakers.push(waker.clone());
+    }
+
+    /// A sleep until `at` that is not among [`sleeps`](Self::sleeps) and runs
+    /// no hook: the time a fake process takes, not a sleep of the code under
+    /// test. It moves the clock in the automatic mode and is pending in the
+    /// manual one, as any sleep.
+    pub fn pass_until(&self, at: Timestamp) -> Sleep {
+        Sleep {
+            clock: self.clone(),
+            wake_at: at,
+            counted: false,
+        }
     }
 
     /// Resolves once some sleep is pending.
@@ -142,6 +169,11 @@ impl Drop for Sleep {
 
 impl Clock for ManualClock {
     fn now(&self) -> Timestamp {
+        let state = self.state();
+        state.now.saturating_add(state.wall_ahead)
+    }
+
+    fn steady_now(&self) -> Timestamp {
         self.state().now
     }
 

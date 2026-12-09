@@ -141,6 +141,7 @@ mod daemon;
 mod entries;
 mod error;
 mod health;
+mod hold;
 mod holdings;
 pub mod key;
 mod layered;
@@ -154,6 +155,7 @@ pub use daemon::{DEFAULT_LISTEN, DaemonSettings, PartialDaemon};
 pub use entries::{ConfigValue, SettingEntry};
 pub use error::SettingsError;
 pub use health::HealthSettings;
+pub use hold::{DEFAULT_MAX_HOLD, HoldLimits, max_hold_key};
 pub use holdings::CensusSettings;
 pub use layered::DEFAULT_CONFIRM_AFTER;
 pub use notify::{
@@ -278,9 +280,15 @@ pub struct Settings {
     daemon: DaemonSettings,
     ledger: Ledger,
     census: Option<CensusSettings>,
+    max_hold: HoldLimits,
 }
 
 impl Settings {
+    /// How long a run of `class` may hold its slot (`max_hold.<class>`).
+    pub fn max_hold(&self, class: &ResourceClass) -> crate::domain::queue::HoldLimit {
+        self.max_hold.of(class)
+    }
+
     /// The lanes, in name order.
     pub fn lanes(&self) -> &[Lane] {
         &self.lanes

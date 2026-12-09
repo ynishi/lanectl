@@ -17,7 +17,7 @@ const LANECTL: &str = env!("CARGO_BIN_EXE_lanectl");
 
 #[test]
 fn a_run_that_waits_says_why_and_a_timeout_says_it_again_with_where_it_stood() {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
     sandbox.hold("alpha");
 
     let ran = sandbox.lanectl(&["run", "--wait-timeout", "1", "--", "true"]);
@@ -39,10 +39,13 @@ fn a_run_that_waits_says_why_and_a_timeout_says_it_again_with_where_it_stood() {
 
 #[test]
 fn a_wait_with_nothing_new_says_that_it_goes_on_at_the_interval_of_the_setting() {
+    // The daemon holds the wait and says what it says, so the interval is
+    // the daemon's setting.
     let sandbox = Sandbox::new(LANECTL);
+    sandbox.edit_config(|base| base.replace("[timing]\n", "[timing]\nwait_notice_every = 0.3\n"));
+    let sandbox = sandbox.served();
     sandbox.hold("alpha");
     let mut command = sandbox.command(&["run", "--wait-timeout", "1", "--", "true"]);
-    command.env("LANECTL_TIMING_WAIT_NOTICE_EVERY", "0.3");
 
     let ran = finish(command.spawn().unwrap());
 
@@ -56,7 +59,7 @@ fn a_wait_with_nothing_new_says_that_it_goes_on_at_the_interval_of_the_setting()
 
 #[test]
 fn a_slot_that_comes_after_a_wait_says_so_and_one_that_was_free_says_nothing() {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
     let lease = sandbox.hold("alpha");
     let mut run = Reading::start(&sandbox, &["run", "--wait-timeout", "10", "--", "true"]);
     run.until_it_says("waiting for a slot");
@@ -83,7 +86,7 @@ fn a_slot_that_comes_after_a_wait_says_so_and_one_that_was_free_says_nothing() {
 
 #[test]
 fn an_acquire_that_waits_says_why_too() {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
     sandbox.hold("alpha");
 
     let ran = sandbox.lanectl(&[
@@ -108,7 +111,7 @@ fn an_acquire_that_waits_says_why_too() {
 
 #[test]
 fn a_class_no_lane_runs_exits_3_for_run_and_for_acquire_with_or_without_wait() {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
     let expected = "lanectl: no slot can be had by waiting: no lane runs this class\n";
 
     let run = sandbox.lanectl(&["run", "--class", "gpu", "--", "true"]);
@@ -128,7 +131,7 @@ fn a_class_no_lane_runs_exits_3_for_run_and_for_acquire_with_or_without_wait() {
 
 #[test]
 fn the_json_of_a_slot_waiting_cannot_give_names_the_outcome_and_the_reason() {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
 
     let ran = sandbox.lanectl(&["run", "--json", "--class", "gpu", "--", "true"]);
 
@@ -145,7 +148,7 @@ fn the_json_of_a_slot_waiting_cannot_give_names_the_outcome_and_the_reason() {
 
 #[test]
 fn a_run_below_a_run_takes_no_slot_of_its_own_and_ends_with_the_command_s_code() {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
 
     // One slot: if the inner run queued for one it would wait for its parent's.
     let ran = sandbox.lanectl(&[

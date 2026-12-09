@@ -1228,7 +1228,7 @@
 //!
 //! `acquire` prints the lease id and nothing else on stdout. `run` prints
 //! nothing of its own. A lease that will be reclaimed is listed under
-//! `expiring`, with the reason and "the next command reclaims it". A lease
+//! `expiring`, with the reason and "the daemon reclaims it". A lease
 //! granted above its lane's capacity (a burst) has `burst` after its class, and
 //! `"slot":"burst"` in the JSON; one within the capacity has neither.
 //!

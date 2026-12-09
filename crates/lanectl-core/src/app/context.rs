@@ -17,11 +17,17 @@
 //! # Invariants
 //!
 //! - An `App` holds no state of its own beyond its ports and settings: what a
-//!   use case knows about jobs and leases it reads from the store each time, so
-//!   two `App`s over one store, in two processes, agree.
+//!   use case knows about jobs and leases it reads from the store each time.
+//!   The daemon's store keeps the live jobs, leases and holds in its memory
+//!   (`infra::LiveStore`), so the daemon's `App` is the one that decides on
+//!   them; an `App` of a command that is the daemon's client is given the
+//!   daemon as [`Lanes`] ([`App::through`]) and asks it for slots and holds.
 //! - The service manager is not one of the ports: it needs no store, so a
 //!   command that registers the daemon must not have to open one.
 
+use std::sync::Arc;
+
+use super::ports::Lanes;
 use super::settings::{Settings, SourcedSettings};
 
 /// One value of each port a use case may need.
@@ -56,6 +62,10 @@ pub struct Ports<S, C, I, P, R, G, W, H, L, K, T> {
 pub struct App<S, C, I, P, R, G, W, H, L, K, T> {
     pub(super) ports: Ports<S, C, I, P, R, G, W, H, L, K, T>,
     pub(super) settings: SourcedSettings,
+    /// The daemon, for a command that is its client: the slots and the holds
+    /// are asked of it. `None` for the daemon itself, which decides on its
+    /// own store.
+    pub(super) lanes: Option<Arc<dyn Lanes>>,
 }
 
 impl<S, C, I, P, R, G, W, H, L, K, T> App<S, C, I, P, R, G, W, H, L, K, T> {
@@ -63,7 +73,21 @@ impl<S, C, I, P, R, G, W, H, L, K, T> App<S, C, I, P, R, G, W, H, L, K, T> {
     /// the layers they came from, so that the one value is what the use cases
     /// run with and what `status` compares a daemon's settings with.
     pub fn new(ports: Ports<S, C, I, P, R, G, W, H, L, K, T>, settings: SourcedSettings) -> Self {
-        Self { ports, settings }
+        Self {
+            ports,
+            settings,
+            lanes: None,
+        }
+    }
+
+    /// This `App` as a client of the daemon: the slots and the holds it needs
+    /// are asked of `lanes`, and its store is not read for them.
+    #[must_use]
+    pub fn through(self, lanes: Arc<dyn Lanes>) -> Self {
+        Self {
+            lanes: Some(lanes),
+            ..self
+        }
     }
 
     /// The ports.

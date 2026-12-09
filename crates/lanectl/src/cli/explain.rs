@@ -18,7 +18,7 @@ use lanectl::app::{
     signal_name,
 };
 use lanectl::domain::cleanup::CleanMode;
-use lanectl::domain::job::WaiterExpiry;
+use lanectl::domain::job::{ChildExit, WaiterExpiry};
 use lanectl::domain::lease::LeaseEnd;
 use lanectl::domain::queue::{HeartbeatDecision, LinePosition, ReleaseDecision};
 use lanectl::domain::watched::Watched;
@@ -32,6 +32,7 @@ use super::text::{followed_text, jobs_text, lease_expiry_text, outcome_text, wai
 /// nothing to explain.
 pub fn stderr_text(outcome: &CliOutcome) -> String {
     let message = match outcome {
+        CliOutcome::Shown(shown) => return shown.said.clone(),
         CliOutcome::Run(report) => run_message(report),
         CliOutcome::Acquire(report) => acquire_message(report),
         CliOutcome::Release(decision) => release_message(decision),
@@ -81,6 +82,25 @@ fn run_message(report: &RunReport) -> Option<String> {
             "the command was stopped because it could not be recorded: {}",
             untracked_message(untracked)
         )),
+        RunReport::OverLimit { exit, overrun } => Some(format!(
+            "the command was stopped: it had held its slot for {}, past its limit of {} (max_hold); {}",
+            span_words(overrun.held),
+            span_words(overrun.limit),
+            stopped_words(*exit)
+        )),
+    }
+}
+
+/// A length of time in whole seconds, as the stop line says it.
+fn span_words(span: lanectl::domain::time::Span) -> String {
+    format!("{}s", span.as_micros() / 1_000_000)
+}
+
+/// How a command that was stopped ended.
+fn stopped_words(exit: ChildExit) -> String {
+    match exit {
+        ChildExit::Exited(code) => format!("it exited with {code}"),
+        ChildExit::Signaled(signal) => format!("it ended by signal {}", signal.get()),
     }
 }
 
@@ -225,6 +245,9 @@ fn untracked_message(untracked: &Untracked) -> String {
         Untracked::NotWritten(error) => {
             format!("the store did not take the record: {}", chain(error))
         }
+        Untracked::NotRecorded(error) => {
+            format!("the daemon did not take the record: {}", chain(error))
+        }
     }
 }
 
@@ -311,6 +334,20 @@ mod tests {
         assert!(text.contains("cleanup.max_hold"), "{text}");
         let finished = CliOutcome::Daemon(DaemonOutcome::Ended(DaemonEnd::Finished));
         assert_eq!(stderr_text(&finished), "");
+    }
+
+    #[test]
+    fn a_run_stopped_at_its_limit_says_the_limit_and_the_time_held_in_one_line() {
+        let overrun = lanectl::domain::queue::Overrun {
+            limit: lanectl::domain::time::Span::from_secs(3600),
+            held: lanectl::domain::time::Span::from_secs(3610),
+        };
+        let exit = ChildExit::Signaled(lanectl::domain::job::TerminationSignal::new(15).unwrap());
+        let text = stderr_text(&CliOutcome::Run(RunReport::OverLimit { exit, overrun }));
+        assert_eq!(
+            text,
+            "lanectl: the command was stopped: it had held its slot for 3610s, past its limit of 3600s (max_hold); it ended by signal 15\n"
+        );
     }
 
     #[test]

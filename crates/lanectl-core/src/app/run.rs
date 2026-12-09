@@ -14,15 +14,22 @@
 //!       ─ run the child, record it, watch it ──── (see `run_child`)
 //!             ▼
 //!       ─ RunReport::Ran(exit)    the child's own result, whatever the record says
+//!       ─ RunReport::OverLimit    the daemon said the slot was held past its limit; the child was stopped
 //! ```
+//!
+//! When the `App` is a client of the daemon ([`App::through`]), whether the
+//! call is nested, the place in the line and the record of the child are asked
+//! of the daemon ([`Lanes`](super::ports::Lanes)); the child is started and
+//! watched here all the same. The slot is kept by the call staying connected
+//! to the daemon, so the call renews nothing.
 //!
 //! # Invariants
 //!
-//! - The deadline of the wait is made from the clock's reading at the start of
-//!   the call, so the time spent locating the workspace counts. A call that is
-//!   asked to wait without a limit has no deadline: it waits until it has a
-//!   slot, a signal comes, no slot can come by waiting, or its place in the
-//!   line is removed.
+//! - The deadline of the wait is made when the line is entered (by the daemon
+//!   for a client), from the limit the call was given. A call that is asked to
+//!   wait without a limit has no deadline: it waits until it has a slot, a
+//!   signal comes, no slot can come by waiting, or its place in the line is
+//!   removed.
 //! - Whether the call is inside the slot of another is read once, before the
 //!   job is made, and only through [`Nesting::of`]; `run` matches on the
 //!   answer and decides nothing from the process table or the queue itself.
@@ -32,6 +39,9 @@
 //!   heartbeat alone when the process cannot be read. The child is added to the
 //!   holder's evidence once it exists, so the slot stays held while the child
 //!   lives even if this process is killed.
+//! - The limit of how long the slot is held is the call's own
+//!   (`max_hold`), else the setting of its class, and goes with the place in
+//!   the line; whether it has passed is the daemon's to say.
 //! - `Err` is only a failure of lanectl before a child exists (see
 //!   [`RunError`]); once the child runs, what happens to the record never
 //!   changes the report of what happened to the command.
@@ -42,17 +52,17 @@ use std::path::PathBuf;
 use super::context::App;
 use super::error::RunError;
 use super::ports::{
-    Clock, IdSource, ProcessTable, Runner, Signals, Silent, Store, WaitNote, WaitNotices,
-    WorkspaceInspector, WorkspaceLocation,
+    Clock, IdSource, LineAnswer, LineAsk, LineWait, ProcessTable, Runner, Signals, Silent, Store,
+    WaitNote, WaitNotices, WorkspaceInspector, WorkspaceLocation,
 };
-use super::report::RunReport;
-use super::waiting::{Entry, Waited, wait_limit};
+use super::report::{RunReport, WaitEnd};
+use super::waiting::wait_limit;
 use crate::domain::guard::Nesting;
 use crate::domain::ids::{EnvName, OwnerName, RecipeName, ResourceClass};
 use crate::domain::job::{CommandLine, JobSpec, Priority, Work};
 use crate::domain::lease::LeaseTerms;
 use crate::domain::owner::Owner;
-use crate::domain::queue::WaitLimit;
+use crate::domain::queue::{HoldLimit, LinePosition, WaitLimit};
 
 /// What `run` is asked to do.
 #[derive(Debug, Clone)]
@@ -72,6 +82,9 @@ pub struct RunRequest {
     /// How long to wait for a slot, or [`WaitLimit::Unlimited`] to never give
     /// up because of time; the setting's default when `None`.
     pub wait_timeout: Option<WaitLimit>,
+    /// How long the slot may be held, or [`HoldLimit::Unlimited`] for as long
+    /// as the command runs; `max_hold.<class>` when `None`.
+    pub max_hold: Option<HoldLimit>,
 }
 
 /// What it takes to start the command once the slot is held.
@@ -117,8 +130,7 @@ where
         notices: &dyn WaitNotices,
     ) -> Result<RunReport, RunError> {
         let timing = *self.settings.timing();
-        let deadline = wait_limit(request.wait_timeout, timing.wait_timeout())
-            .deadline(self.ports.clock.now());
+        let limit = wait_limit(request.wait_timeout, timing.wait_timeout());
         let located = self
             .ports
             .workspaces
@@ -131,7 +143,11 @@ where
             self.settings.default_class(),
         )?;
         let own = self.own_process().await;
-        match self.nesting(own, &resolved.class).await? {
+        let nesting = match &self.lanes {
+            Some(lanes) => lanes.nesting(own.identity(), &resolved.class).await?,
+            None => self.nesting(own, &resolved.class).await?,
+        };
+        match nesting {
             Nesting::Inside { lease, holder } => {
                 notices.say(&WaitNote::Nested { lease, holder });
                 let launch = Launch {
@@ -152,7 +168,10 @@ where
         }
         let owner = Owner::new(request.owner, own.evidence());
         let priority = request.priority.unwrap_or(self.settings.default_priority());
-        let entry = Entry {
+        let hold = request
+            .max_hold
+            .unwrap_or_else(|| self.settings.max_hold(&resolved.class));
+        let ask = LineAsk {
             spec: JobSpec::new(
                 owner.clone(),
                 Work::Command(request.command.clone()),
@@ -162,20 +181,27 @@ where
             ),
             holder: owner,
             terms: LeaseTerms::new(timing.heartbeat_within()),
-            job_id: self.ports.ids.job_id(),
-            lease_id: self.ports.ids.lease_id(),
+            job: self.ports.ids.job_id(),
+            lease: self.ports.ids.lease_id(),
+            wait: LineWait::Until(limit),
+            hold,
         };
         let launch = Launch {
             command: request.command,
             location: located.location,
             env: resolved.env,
         };
-        let first = self.enter_line(&entry, notices).await?;
-        match self.wait_in_line(&entry, first, deadline, notices).await? {
-            Waited::Granted(lease) => self.run_in_slot(lease.id(), &launch, own).await,
-            Waited::Cancelled { end, last } => Ok(RunReport::Cancelled { end, last }),
-            Waited::Unservable(position) => Ok(RunReport::Unservable(position)),
-            Waited::Gone(gone) => Ok(RunReport::WaiterGone(gone)),
+        match self.take_line(ask, notices).await? {
+            LineAnswer::Granted(lease) => self.run_in_slot(lease, &launch, own).await,
+            LineAnswer::Cancelled { end, last } => Ok(RunReport::Cancelled { end, last }),
+            LineAnswer::Unservable(position) => Ok(RunReport::Unservable(position)),
+            LineAnswer::Gone(gone) => Ok(RunReport::WaiterGone(gone)),
+            // Only a call that does not wait is refused, and a run waits; a
+            // refusal is taken as a wait whose time was over at once.
+            LineAnswer::Refused { ahead, reason } => Ok(RunReport::Cancelled {
+                end: WaitEnd::Timeout,
+                last: LinePosition::new(ahead, reason),
+            }),
         }
     }
 }

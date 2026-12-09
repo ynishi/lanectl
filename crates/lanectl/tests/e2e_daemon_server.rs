@@ -218,3 +218,117 @@ fn two_daemons_listen_on_two_ports_and_each_answers_for_its_own_state() {
     terminate(first_daemon);
     terminate(second_daemon);
 }
+
+/// The leases the daemon shows, by id.
+fn leases(sandbox: &Sandbox) -> Vec<String> {
+    status_json(sandbox, &[])["lanes"][0]["leases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|lease| lease["lease"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// A `run` whose command says it started by making `started`, then runs until
+/// `go` is there.
+fn start_held_run(sandbox: &Sandbox) -> (Guard, PathBuf, PathBuf) {
+    let started = sandbox.path().join("started");
+    let go = sandbox.path().join("go");
+    let script = r#"touch "$0"; while [ ! -e "$1" ]; do sleep 0.05; done"#;
+    let run = sandbox.start(&[
+        "run",
+        "--owner",
+        "agent-a",
+        "--",
+        "sh",
+        "-c",
+        script,
+        started.to_str().unwrap(),
+        go.to_str().unwrap(),
+    ]);
+    // arch-lint: allow(no-sync-io) reason="a test polls for a file a child process makes; no runtime is involved"
+    wait_until("the command to start", || started.exists());
+    (run, started, go)
+}
+
+#[test]
+fn a_run_keeps_its_slot_and_its_command_when_the_daemon_restarts() {
+    let sandbox = Sandbox::new(LANECTL);
+    let first = start_daemon(&sandbox);
+    let (run, _, go) = start_held_run(&sandbox);
+    let held = leases(&sandbox);
+    assert_eq!(held.len(), 1, "{held:?}");
+
+    terminate(first);
+    let second = start_daemon(&sandbox);
+    // A new grant waits until the run has come back, and the run holds the
+    // slot again: the same lease.
+    let busy = sandbox.lanectl(&["acquire", "--owner", "b", "--ttl", "600", "next"]);
+    assert_eq!(busy.code, 2, "{busy:?}");
+    assert!(busy.stderr.contains("(by agent-a)"), "{busy:?}");
+    assert_eq!(leases(&sandbox), held);
+
+    fs::write(&go, "").unwrap();
+    let ran = run.finish();
+    assert_eq!(ran.code, 0, "the command went on: {ran:?}");
+    // The new daemon recorded the end: the slot is free.
+    let free = sandbox.lanectl(&["acquire", "--owner", "b", "--ttl", "600", "next"]);
+    assert_eq!(free.code, 0, "{free:?}");
+    terminate(second);
+}
+
+#[test]
+fn a_run_past_its_max_hold_is_stopped_and_gives_its_slot_back() {
+    let sandbox = Sandbox::new(LANECTL);
+    let daemon = start_daemon(&sandbox);
+    let started = sandbox.path().join("started");
+    let run = sandbox.start(&[
+        "run",
+        "--owner",
+        "agent-a",
+        "--max-hold",
+        "2",
+        "--",
+        "sh",
+        "-c",
+        r#"touch "$0"; sleep 60"#,
+        started.to_str().unwrap(),
+    ]);
+    // arch-lint: allow(no-sync-io) reason="a test polls for a file a child process makes; no runtime is involved"
+    wait_until("the command to start", || started.exists());
+    let status = status_json(&sandbox, &[]);
+    assert_eq!(
+        status["lanes"][0]["leases"][0]["max_hold"],
+        serde_json::json!({"kind": "within", "secs": 2.0}),
+        "status shows the limit: {status}"
+    );
+
+    let ran = run.finish();
+
+    assert_eq!(ran.code, 123, "{ran:?}");
+    assert!(
+        ran.stderr.contains("past its limit of 2s (max_hold)"),
+        "{ran:?}"
+    );
+    assert!(leases(&sandbox).is_empty(), "the slot was given back");
+    terminate(daemon);
+}
+
+#[test]
+fn a_run_whose_connection_is_gone_loses_its_slot() {
+    let sandbox = Sandbox::new(LANECTL);
+    let daemon = start_daemon(&sandbox);
+    let (run, _, go) = start_held_run(&sandbox);
+    assert_eq!(leases(&sandbox).len(), 1);
+
+    let killed = Command::new("kill")
+        .args(["-KILL", &run.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    drop(run);
+    wait_until("the slot to be free", || leases(&sandbox).is_empty());
+    // The command the run started is not the daemon's to stop.
+    fs::write(&go, "").unwrap();
+    terminate(daemon);
+}

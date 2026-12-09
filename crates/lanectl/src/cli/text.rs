@@ -6,7 +6,7 @@
 //!   release     "released <id>" or "already released"
 //!   heartbeat   "renewed <id>"
 //!   status      each lane with its leases (`burst` after the class of one
-//!               granted above the capacity), the leases the next command reclaims,
+//!               granted above the capacity), the leases the daemon reclaims,
 //!               and the line of waiting jobs with where each stands; then one
 //!               line saying whether the daemon runs (a running daemon has up to
 //!               two indented lines under it: its program, and whether the file
@@ -93,7 +93,7 @@ use lanectl::domain::inbox::PushRule;
 use lanectl::domain::job::SpawnFailure;
 use lanectl::domain::lane::{LaneKind, Slot};
 use lanectl::domain::lease::LeaseExpiry;
-use lanectl::domain::queue::{HeartbeatDecision, InUse, ReleaseDecision, WaitReason};
+use lanectl::domain::queue::{HeartbeatDecision, HoldLimit, InUse, ReleaseDecision, WaitReason};
 use lanectl::domain::time::{Span, Timestamp};
 
 use super::dto::StatusDto;
@@ -109,8 +109,8 @@ use super::dto::health::{
     WaitingDto as WaitingReactionDto, WatchedDto, WithheldWhyDto,
 };
 use super::dto::report::{
-    ExpiringDto, LaneDto, LaneKindDto, LeaseDto, PlacementDto, SlotDto, WaitingDto, WorkDto,
-    WorkKindDto,
+    ExpiringDto, LaneDto, LaneKindDto, LeaseDto, MaxHoldDto, PlacementDto, SlotDto, WaitingDto,
+    WorkDto, WorkKindDto,
 };
 use super::dto::{LeaseExpiryDto, WaitReasonDto};
 use super::error::causes;
@@ -139,6 +139,7 @@ fn wait_text(report: &WatchReport) -> String {
 pub fn stdout_text(outcome: &CliOutcome) -> String {
     match outcome {
         CliOutcome::Help(text) => format!("{}\n", text.trim_end()),
+        CliOutcome::Shown(shown) => shown.text.clone(),
         CliOutcome::Run(_) => String::new(),
         CliOutcome::Acquire(AcquireReport::Granted { lease }) => format!("{lease}\n"),
         CliOutcome::Acquire(_) => String::new(),
@@ -1588,14 +1589,20 @@ fn lane_text(text: &mut String, lane: &LaneDto) {
 }
 
 /// One lease: a lease granted above the capacity has its slot after its class
-/// (`build burst`); one within it (no slot) reads as it always did.
+/// (`build burst`); one within it (no slot) reads as it always did. A run the
+/// daemon keeps has its limit after the time of its grant.
 fn lease_text(lease: &LeaseDto, slot: Option<SlotDto>) -> String {
     let mark = match slot {
         None => String::new(),
         Some(SlotDto::Burst) => format!(" {}", Slot::Burst.name()),
     };
+    let limit = match lease.max_hold {
+        None => String::new(),
+        Some(MaxHoldDto::Within { secs }) => format!(" (limit {})", limit_secs_text(secs)),
+        Some(MaxHoldDto::Unlimited) => " (no limit)".to_owned(),
+    };
     format!(
-        "{}  {}  {}{mark}  {}  since {}, last heartbeat {}",
+        "{}  {}  {}{mark}  {}  since {}{limit}, last heartbeat {}",
         lease.lease,
         lease.owner,
         lease.class,
@@ -1605,9 +1612,20 @@ fn lease_text(lease: &LeaseDto, slot: Option<SlotDto>) -> String {
     )
 }
 
+/// A limit given in seconds, as [`seconds_text`] writes a length.
+fn limit_secs_text(secs: f64) -> String {
+    let micros = (secs * 1_000_000.0).round();
+    if micros.is_finite() && micros >= 0.0 {
+        // Non-negative and whole, so the conversion is exact up to u64::MAX.
+        seconds_text(micros as u64)
+    } else {
+        format!("{secs}s")
+    }
+}
+
 fn expiring_text(expiring: &ExpiringDto) -> String {
     format!(
-        "{}  on lane {}: {}; the next command reclaims it",
+        "{}  on lane {}: {}; the daemon reclaims it",
         lease_text(&expiring.lease, None),
         expiring.lane,
         lease_expiry_words(expiring.reason),
@@ -1674,6 +1692,15 @@ fn daemon_config_text(shown: &DaemonConfig) -> String {
     }
 }
 
+/// A limit of how long a run holds its slot, as the settings write it: seconds,
+/// or `none`.
+pub(in crate::cli) fn hold_limit_text(limit: HoldLimit) -> String {
+    match limit {
+        HoldLimit::Within(span) => seconds_text(span.as_micros()),
+        HoldLimit::Unlimited => "none".to_owned(),
+    }
+}
+
 /// A setting's value as `config show` writes it; `status` carries it beside
 /// the value of a setting that differs.
 pub(in crate::cli) fn value_text(value: &ConfigValue) -> String {
@@ -1689,6 +1716,7 @@ pub(in crate::cli) fn value_text(value: &ConfigValue) -> String {
         }
         ConfigValue::Text(text) => text.clone(),
         ConfigValue::Bool(on) => on.to_string(),
+        ConfigValue::HoldLimit(limit) => hold_limit_text(*limit),
         ConfigValue::GuardMode(mode) => mode.name().to_owned(),
         ConfigValue::StopScope(scope) => scope.name().to_owned(),
         ConfigValue::Processes(patterns) => {
@@ -2779,7 +2807,7 @@ mod tests {
     }
 
     #[test]
-    fn a_lease_the_next_command_reclaims_says_why_and_that() {
+    fn a_lease_the_daemon_reclaims_says_why_and_that() {
         let (_, lease) = testkit::granted();
         let mut report = testkit::status_holding(lease.clone());
         report.lanes.clear();
@@ -2789,7 +2817,7 @@ mod tests {
         });
         let text = stdout_text(&CliOutcome::status(&report));
         assert!(
-            text.contains("its holder's process is gone; the next command reclaims it"),
+            text.contains("its holder's process is gone; the daemon reclaims it"),
             "{text}"
         );
     }

@@ -1,0 +1,115 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "773cd5c9ab2d0d42fc23536ead8036988173e84b",
+      "hash": "sha256:336411eee5bdfb6783f6305c89f81ae53f13982e375ad65a05f27d86d6a380c7",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/census/classify.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "d59f96c835fa69453fef3b4bda1f9d8396a09b73",
+      "hash": "sha256:32d92eb41dbd350e04d75d99e360ab2d8f11e468435b63ae03315e9ecb589afb",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/census/report.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "06f6dece111082d59758e6b35d264138819f4a96",
+      "hash": "sha256:7cbb750f41edb561e5f5201943092788e1cc6bc9febd127c257f84fabed9f613",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/holding/holding.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "98c979b48a8f09b25d747ffdfe31b2e5046c7a42",
+      "hash": "sha256:749ded9d32865d6eb2e9161c848803a6ea44172d462a43fbd9e0b804de5b92a6",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/holding/ledger.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "644927edd67995009ef2bc14fd6f07c62e45c9de",
+      "hash": "sha256:66c843854b3ba823605bba7e7207d58c56841001ad25935f5fde577dd8fa1bd7",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/holding/plan.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "068f10e2dae317939d4468ece5a65bdc41217dc8",
+      "hash": "sha256:7c3d509f9f6bd5ce20611dff4217d7e37518a084ea23c1868d2f7ae52d7e22e9",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/holding/warn.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "2e6438515f5c02a3ac875e7d4d27c42c2b2e373f",
+      "hash": "sha256:724c2dfe5fbdf4c25159c9c95081ed3f8718427b76edab60422b590ffe4c7f53",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/infra/store_sqlite/census_tests.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "a30318a9bb8f436065a7750df0ab6a86be7c926c",
+      "hash": "sha256:5975cc5bc232417a8969da2a7cb1c42c7b1f79976084e15c24495c8839b6343d",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/disk_ledger_fs.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "0939b812826059b3291c9be4a46a5acb39a8c1ad",
+      "hash": "sha256:f51c86e05c2085ecca46ddf835fc7a1ff12423e7cfdc8418991040c91728d67c",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/settings_holdings.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "fc2ee163a613a29de6b4a52962d62a9928f01f6d",
+      "hash": "sha256:2a8f5420cf9aff319be01344eb5cd8de8d3dcb77d65f72d077613e28ec0f2c68",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_census.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796799977541,
+  "expires": null,
+  "frame": [
+    {
+      "address": "8847a5bfc10a8bfcf5873f787f0a782c3c975394",
+      "hash": "sha256:4085849f849ca21c9ac7da9637dce553ee423a917aefc3821980fc32a68a82f5",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "33"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a250ce-ded0-7779-9c66-c5574a30b701"
+    }
+  ],
+  "id": "01a2599f-d915-7031-9787-a97ae5b997d8",
+  "kind": "decision",
+  "reason": "the tests it names still check the same claims after the daemon server change (stage 2)",
+  "revision": "cd29bfda67cfbe4f217157b713aae695251cf5a8",
+  "seen": "sha256:42b4b684f9624a7ff098260effdfbafc60740a9302cf74efaf20f10a6226136a",
+  "seen_address": "e3fd955f49f52508f5981ce122e0764c83236def",
+  "subject": "01a25123-ffe3-75c7-acae-6b41d22f1c98",
+  "v": 1,
+  "verb": "approve"
+}

@@ -51,6 +51,7 @@ pub(super) enum UntrackedDto {
     LeaseEnded { end: LeaseEndDto },
     LeaseNotFound,
     NotWritten { causes: Vec<String> },
+    NotRecorded { causes: Vec<String> },
 }
 
 impl From<&Untracked> for UntrackedDto {
@@ -62,6 +63,9 @@ impl From<&Untracked> for UntrackedDto {
             Untracked::LeaseEnded(end) => Self::LeaseEnded { end: (*end).into() },
             Untracked::LeaseNotFound => Self::LeaseNotFound,
             Untracked::NotWritten(error) => Self::NotWritten {
+                causes: causes(error),
+            },
+            Untracked::NotRecorded(error) => Self::NotRecorded {
                 causes: causes(error),
             },
         }
@@ -92,6 +96,12 @@ pub(super) enum RunDto {
     ChildUntracked {
         reason: UntrackedDto,
     },
+    /// The slot was held past its limit and the command was stopped.
+    OverLimit {
+        child: ChildDto,
+        limit_secs: u64,
+        held_secs: u64,
+    },
 }
 
 impl From<&RunReport> for RunDto {
@@ -116,6 +126,11 @@ impl From<&RunReport> for RunDto {
             },
             RunReport::ChildUntracked(untracked) => Self::ChildUntracked {
                 reason: untracked.into(),
+            },
+            RunReport::OverLimit { exit, overrun } => Self::OverLimit {
+                child: (*exit).into(),
+                limit_secs: overrun.limit.as_micros() / 1_000_000,
+                held_secs: overrun.held.as_micros() / 1_000_000,
             },
         }
     }

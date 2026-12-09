@@ -32,11 +32,11 @@
 //! - A wait that another process dropped is [`WaiterGone`], whatever stopped the
 //!   caller first; the dropped state is never replaced by a cancellation.
 
-use super::ports::{IdentifyError, RunnerError, StoreError};
+use super::ports::{IdentifyError, LanesError, RunnerError, StoreError};
 use crate::domain::ids::LeaseId;
 use crate::domain::job::{ChildExit, Signal, SpawnFailure, WaiterExpiry};
 use crate::domain::lease::LeaseEnd;
-use crate::domain::queue::{LinePosition, WaitReason};
+use crate::domain::queue::{LinePosition, Overrun, WaitReason};
 
 /// Why a caller stopped waiting for a slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +68,8 @@ pub enum Untracked {
     LeaseNotFound,
     /// The write that adds the child failed.
     NotWritten(StoreError),
+    /// The daemon could not be asked to add the child, or did not.
+    NotRecorded(LanesError),
 }
 
 /// How a `run` ended.
@@ -96,6 +98,14 @@ pub enum RunReport {
     WaiterGone(WaiterGone),
     /// The child was stopped because lanectl could not record it.
     ChildUntracked(Untracked),
+    /// The daemon said the slot was held past its limit, so the child was sent
+    /// SIGTERM (and SIGKILL after the grace period), and ended this way.
+    OverLimit {
+        /// How the child ended.
+        exit: ChildExit,
+        /// The limit, and how long the slot had been held.
+        overrun: Overrun,
+    },
 }
 
 /// How an `acquire` ended.

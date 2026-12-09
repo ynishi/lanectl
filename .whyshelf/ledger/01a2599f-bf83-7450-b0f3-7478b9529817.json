@@ -1,0 +1,75 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "81ad9ab1951f21612a087d2e1557bb791ee57766",
+      "hash": "sha256:bcffdf0aa776f5005f2447df2879b793e7c6ac2f07873960441dc7b1ed8224e7",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/infra/store_sqlite/concurrency_tests.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "62abd6efec67e24d3bff45cbf2ddc07fc84a4bda",
+      "hash": "sha256:8a8d880b28726a4e724b5bb09d3511eedb61e6a73ca1f6367d380dc2ce8d33c3",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/infra/store_sqlite/tests.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "fb5d348ec63da10c858dfc33c6613ab174bf2972",
+      "hash": "sha256:198b17bb1eaab297b3ca5d385ac95f7e2940eb166e7913f2894eb0c46513738e",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/architecture.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "c50d3ede50b9dbd4035d1bcc4c745c971822bb46",
+      "hash": "sha256:a0cc922c57a5ff6ae7ed8c81362df913c9b8b69a3c1b36679d2cbb6f042dae65",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_run.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "9fac02833180d940ef4989bcd50c9ed5ec9f5604",
+      "hash": "sha256:f3a0307416975f6f5306d82766992147b8d761f39cfbb14ce81ffec41c76dd19",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796799971001,
+  "expires": null,
+  "frame": [
+    {
+      "address": "9ca116d0e99bb984b01fe5eaee622b8bd07e3374",
+      "hash": "sha256:388207f4060e64ab0e60baa8780cfacdad5a5ae036beac8875a33095fc93f5b3",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "6"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a21b0c-8372-7614-bb2c-d623eeabb38b"
+    }
+  ],
+  "id": "01a2599f-bf83-7450-b0f3-7478b9529817",
+  "kind": "decision",
+  "reason": "the tests it names still check the same claims after the daemon server change (stage 2)",
+  "revision": "cd29bfda67cfbe4f217157b713aae695251cf5a8",
+  "seen": "sha256:b1e4fb64a9bdd9b71322b2ee5ab02ed3078ab35750e5128c1eddd8a5333ca848",
+  "seen_address": "e6501e1b2ef2b7bb7b88f5166c22636788aa20cd",
+  "subject": "01a21b0c-da5f-7205-bd9e-251690bc6445",
+  "v": 1,
+  "verb": "approve"
+}

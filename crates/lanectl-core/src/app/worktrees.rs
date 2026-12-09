@@ -13,9 +13,10 @@
 //!       first look   Worktrees::facts ─> protection_of ─> plan
 //!                       Keep(why) ───────────────────────────────> kept
 //!                    WorkspaceInspector::holds_work_tree ─ Shield::of_inner ─ Some/Unknown ──> kept
-//!       the hold     WorktreeGroup::of(key, known workspaces inside) ─> take_hold(mode) ─> Queue::hold_for_cleaning
+//!       the hold     WorktreeGroup::of(key, known workspaces inside) ─> hold_group(mode) ─> Queue::hold_for_cleaning
+//!                    (asked of the daemon by its client), then the uses and keeps read again
 //!                       InUse(why) ──────────────────────────────> kept (Shield::InUse)
-//!                       the store could not be read ─────────────> kept (Doubt::Store); nothing is held
+//!                       the store or the daemon failed ──────────> kept (Doubt::Store); nothing is held
 //!                       a known workspace inside that the group lacks ──> release, kept (Doubt::InsideChanged)
 //!       mode dry_run ──────────────────────────────────────────> "would remove" (the hold was a preview: nothing stored)
 //!       the walk again   holds_work_tree ─ Some/Unknown ─> release, kept
@@ -92,6 +93,7 @@ use super::clean::CleanEnd;
 use super::clean_cancel::CleanCancel;
 use super::context::App;
 use super::error::WorktreeError;
+use super::hold::HoldFailure;
 use super::own::Own;
 use super::ports::{
     Clock, Listing, ProcessTable, Store, StoreError, WorkspaceInspector, Worktrees, WorktreesError,
@@ -102,7 +104,7 @@ use crate::domain::cleanup::{
 use crate::domain::ids::{OwnerName, WorkspaceKey};
 use crate::domain::inbox::Recorded;
 use crate::domain::owner::ProcessIdentity;
-use crate::domain::queue::{Cleaning, HoldDecision};
+use crate::domain::queue::HoldDecision;
 use crate::domain::time::Timestamp;
 use crate::domain::watch::WatchEvent;
 use crate::domain::worktree::{
@@ -675,31 +677,39 @@ where
         }
     }
 
-    /// The hold of a worktree and what the same transaction read: a stored hold
-    /// for the mode `on`, a preview for a dry run, taken the way a cleaning's
-    /// is.
+    /// The hold of a worktree and what is read again once it is taken: a
+    /// stored hold for the mode `on`, a preview for a dry run, taken the way a
+    /// cleaning's is. A hold that the read fails after is given back.
     async fn hold_worktree(
         &self,
         run: &Run<'_>,
         group: crate::domain::cleanup::WorkspaceGroup,
         process: ProcessIdentity,
-    ) -> Result<(HoldDecision, Stored, Timestamp), StoreError> {
-        let name = run.holder.clone();
-        let (answer, taken) = self
-            .take_hold(run.mode, move |tx, queue, taken, until| {
-                let decision = queue.hold_for_cleaning(group, name, process, taken, until);
-                let stored = Stored {
+    ) -> Result<(HoldDecision, Stored, Timestamp), HoldFailure> {
+        let target = group.target().clone();
+        let (decision, taken) = self
+            .hold_group(run.mode, group, run.holder.clone(), process)
+            .await?;
+        let read = self
+            .ports
+            .store
+            .read(|tx| {
+                Ok(Stored {
                     uses: tx.workspace_uses()?,
                     declared: tx.keeps()?,
-                };
-                let holds: Vec<Cleaning> = match &decision {
-                    HoldDecision::Held(cleaning) => vec![cleaning.clone()],
-                    HoldDecision::InUse(_) => Vec::new(),
-                };
-                Ok(((decision, stored), holds))
+                })
             })
-            .await?;
-        Ok((answer.0, answer.1, taken))
+            .await;
+        match read {
+            Ok(stored) => Ok((decision, stored, taken)),
+            Err(error) => {
+                if let HoldDecision::Held(cleaning) = decision {
+                    self.release_and_record(vec![cleaning], Vec::new(), &target)
+                        .await;
+                }
+                Err(HoldFailure::Store(error))
+            }
+        }
     }
 }
 

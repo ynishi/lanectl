@@ -121,7 +121,9 @@ fn fenced(script_body: &str) -> Fenced {
             marker: &marker,
             table: &OWN_TABLE.replace("@MARKER@", &marker),
         },
-    );
+    )
+    // `run` and `clean` ask the daemon.
+    .served();
     let ran = sandbox.lanectl(&["config", "show"]);
     assert_eq!(ran.code, 0, "{ran:?}");
     assert!(ran.stdout.contains("cleanup.mode = on"), "{}", ran.stdout);

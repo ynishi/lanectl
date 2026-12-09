@@ -29,6 +29,7 @@ use crate::domain::holding::{CapParts, ContainerVolume, HoldingKind, WhenParts, 
 use crate::domain::ids::{EnvName, HoldingName, LaneName, RecipeName, ResourceClass, SweepName};
 use crate::domain::job::{CommandLine, Priority};
 use crate::domain::lane::LaneKind;
+use crate::domain::queue::HoldLimit;
 use crate::domain::time::Span;
 use crate::domain::worktree::{BranchName, ProjectName};
 
@@ -435,4 +436,8 @@ pub struct PartialSettings {
     /// table replaces the whole table of the layers below it. Only the settings
     /// file writes it.
     pub census: Option<PartialCensus>,
+    /// How long a run of each class may hold its slot, by class; a class this
+    /// layer does not name keeps what the layers below it say. Only the
+    /// settings file writes it.
+    pub max_hold: BTreeMap<ResourceClass, HoldLimit>,
 }

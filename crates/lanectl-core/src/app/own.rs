@@ -25,6 +25,20 @@ pub(super) enum Own {
 }
 
 impl Own {
+    /// What was read of a process: its identity, or none when it could not be
+    /// read. This is how a command tells the daemon what it runs as.
+    pub(super) fn of(identity: Option<ProcessIdentity>) -> Self {
+        identity.map_or(Self::Unreadable, Self::Read)
+    }
+
+    /// The identity that was read, if any.
+    pub(super) fn identity(&self) -> Option<ProcessIdentity> {
+        match self {
+            Self::Read(identity) => Some(*identity),
+            Self::Unreadable => None,
+        }
+    }
+
     /// The evidence of being alive that this process gives.
     pub(super) fn evidence(&self) -> Evidence {
         match self {

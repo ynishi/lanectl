@@ -426,7 +426,9 @@ async fn a_running_commands_lease_is_not_released_from_outside_but_may_be_renewe
     h.clock.set_auto(false);
     let run = h.app.run(run_request("sleep", &["3600"]));
     let driver = async {
-        h.clock.until_sleeping().await;
+        // The command runs: a run sends no heartbeat, so it sleeps on no clock
+        // while its child runs, and the child is what is waited for.
+        h.runner.until_started().await;
         let lease = active(&the_lease(&h.store, "agent")).id();
         let released = h.app.release(lease, None).await.unwrap();
         let renewed = h.app.heartbeat(lease).await.unwrap();

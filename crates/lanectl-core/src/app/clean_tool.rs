@@ -117,7 +117,7 @@ where
             grace = self.kill_when_due(grace, child);
             let may_stop = matches!(grace, Grace::Idle);
             let until_deadline = self.sleep_until_due(Some(budget.deadline()));
-            let until_kill = self.sleep_until_due(grace.due(None));
+            let until_kill = self.sleep_until_due(grace.kill_at());
             tokio::select! {
                 biased;
                 exit = child.wait() => {

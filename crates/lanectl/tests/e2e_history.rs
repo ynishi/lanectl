@@ -10,7 +10,7 @@
     reason = "a failing assertion is how a test reports"
 )]
 
-use lanectl_test_support::Sandbox;
+use lanectl_test_support::{Sandbox, wait_until};
 use serde_json::Value;
 
 /// The lanectl program these tests run.
@@ -31,7 +31,7 @@ fn json(sandbox: &Sandbox, args: &[&str]) -> Value {
 
 #[test]
 fn history_lists_the_jobs_oldest_first_with_how_each_ended_and_how_many_there_are() {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
     ran(&sandbox, "first");
     let failed = sandbox.lanectl(&["run", "--owner", "second", "--", "sh", "-c", "exit 3"]);
     assert_eq!(failed.code, 3, "{failed:?}");
@@ -69,9 +69,9 @@ fn history_lists_the_jobs_oldest_first_with_how_each_ended_and_how_many_there_ar
 }
 
 #[test]
-fn history_shows_a_waiting_job_whose_process_was_killed_as_dropped_and_writes_nothing() {
+fn history_shows_a_waiting_job_whose_process_was_killed_as_dropped_and_the_daemon_records_it() {
     use std::io::{BufRead, BufReader};
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
     sandbox.hold("alpha");
     let mut child = sandbox
         .command(&[
@@ -94,6 +94,14 @@ fn history_shows_a_waiting_job_whose_process_was_killed_as_dropped_and_writes_no
     child.kill().unwrap();
     child.wait().unwrap();
 
+    // The daemon holds the line: it takes the wait out when the waiter is
+    // gone, and records it.
+    wait_until("the daemon to record the dropped wait", || {
+        sandbox
+            .lanectl(&["log", "--kind", "waiter_dropped"])
+            .stdout
+            .contains("owner gone")
+    });
     let history = sandbox.lanectl(&["history", "--owner", "dead"]);
 
     assert_eq!(history.code, 0, "{history:?}");
@@ -102,15 +110,11 @@ fn history_shows_a_waiting_job_whose_process_was_killed_as_dropped_and_writes_no
         "{history:?}"
     );
     assert!(!history.stdout.contains("waiting"), "{history:?}");
-    // Nothing was written: the record still has the job in the line, so the
-    // log has no event of its being dropped.
-    let log = sandbox.lanectl(&["log", "--kind", "waiter_dropped"]);
-    assert_eq!(log.stdout, "", "{log:?}");
 }
 
 #[test]
 fn history_with_nothing_recorded_says_so_in_its_last_line() {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
 
     let history = sandbox.lanectl(&["history"]);
 
@@ -120,7 +124,7 @@ fn history_with_nothing_recorded_says_so_in_its_last_line() {
 
 #[test]
 fn history_is_narrowed_by_owner_and_by_how_far_back_and_how_many() {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
     ran(&sandbox, "first");
     ran(&sandbox, "second");
     ran(&sandbox, "third");
@@ -139,7 +143,7 @@ fn history_is_narrowed_by_owner_and_by_how_far_back_and_how_many() {
 
 #[test]
 fn history_of_a_workspace_shows_only_the_jobs_run_in_it() {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
     // `inwork` runs in the working directory of the sandbox, `inbox` in the
     // sandbox itself, which is another workspace.
     ran(&sandbox, "inwork");
@@ -164,7 +168,7 @@ fn history_of_a_workspace_shows_only_the_jobs_run_in_it() {
 
 #[test]
 fn history_as_json_is_one_object_with_each_job_and_its_lengths() {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
     ran(&sandbox, "first");
     sandbox.hold("second");
 
@@ -189,7 +193,7 @@ fn history_as_json_is_one_object_with_each_job_and_its_lengths() {
 
 #[test]
 fn a_length_or_a_limit_that_is_not_one_is_a_usage_error() {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
     for args in [
         &["history", "--since", "2"][..],
         &["history", "--since", "2w"],
@@ -207,29 +211,38 @@ fn a_length_or_a_limit_that_is_not_one_is_a_usage_error() {
 
 #[test]
 fn log_lists_the_events_of_a_job_oldest_first() {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
     ran(&sandbox, "first");
 
     let log = sandbox.lanectl(&["log"]);
 
     assert_eq!(log.code, 0, "{log:?}");
-    let kinds: Vec<&str> = log
+    // The lines of the job; the daemon that serves has lines of its own.
+    let of_job: Vec<&str> = log
         .stdout
         .lines()
+        .filter(|line| line.split_whitespace().nth(2) == Some("job"))
+        .collect();
+    let kinds: Vec<&str> = of_job
+        .iter()
         .map(|line| {
             line.split_whitespace()
                 .find(|word| word.starts_with("job_") || word.starts_with("lease_"))
                 .unwrap()
         })
         .collect();
-    assert_eq!(kinds, ["job_queued", "lease_granted", "job_finished"]);
-    let finished = log.stdout.lines().last().unwrap();
+    assert_eq!(
+        kinds,
+        ["job_queued", "lease_granted", "job_finished"],
+        "{log:?}"
+    );
+    let finished = of_job.last().unwrap();
     assert!(finished.ends_with("exit 0"), "{finished}");
 }
 
 #[test]
 fn log_of_one_job_and_of_one_kind_keeps_only_those() {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
     ran(&sandbox, "first");
     ran(&sandbox, "second");
     let history = json(&sandbox, &["history", "--json"]);
@@ -256,7 +269,7 @@ fn log_of_one_job_and_of_one_kind_keeps_only_those() {
 
 #[test]
 fn log_of_a_wait_that_had_to_wait_has_the_reason_it_waited() {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
     sandbox.hold("alpha");
     let timed_out = sandbox.lanectl(&[
         "run",
@@ -284,15 +297,20 @@ fn log_of_a_wait_that_had_to_wait_has_the_reason_it_waited() {
 
 #[test]
 fn log_as_json_has_each_event_with_its_source_and_kind() {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
     ran(&sandbox, "first");
 
     let value = json(&sandbox, &["log", "--json"]);
 
     assert_eq!(value["outcome"], "log");
-    let lines = value["lines"].as_array().unwrap();
-    assert_eq!(lines.len(), 3);
-    assert!(lines.iter().all(|line| line["source"] == "job"));
+    // The lines of the job; the daemon that serves has lines of its own.
+    let lines: Vec<&Value> = value["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|line| line["source"] == "job")
+        .collect();
+    assert_eq!(lines.len(), 3, "{value}");
     assert_eq!(lines[0]["kind"], "job_queued");
     assert_eq!(lines[2]["kind"], "job_finished");
     assert_eq!(lines[2]["detail"]["end"]["kind"], "ran");
@@ -300,7 +318,7 @@ fn log_as_json_has_each_event_with_its_source_and_kind() {
 
 #[test]
 fn history_and_log_write_nothing_and_do_not_need_a_daemon() {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
     ran(&sandbox, "first");
     let before = sandbox.lanectl(&["log"]).stdout;
 
@@ -312,7 +330,7 @@ fn history_and_log_write_nothing_and_do_not_need_a_daemon() {
 
 #[test]
 fn history_of_an_owner_returns_that_owners_jobs_up_to_the_limit_whoever_ran_between() {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
     for owner in ["a", "b", "a", "b", "a", "b"] {
         ran(&sandbox, owner);
     }
@@ -329,7 +347,7 @@ fn history_of_an_owner_returns_that_owners_jobs_up_to_the_limit_whoever_ran_betw
 
 #[test]
 fn a_run_cannot_claim_the_default_name_that_lanectl_gives_but_history_can_ask_for_it() {
-    let sandbox = Sandbox::new(LANECTL);
+    let sandbox = Sandbox::new(LANECTL).served();
 
     let refused = sandbox.lanectl(&["run", "--owner", "run-123", "--", "true"]);
 

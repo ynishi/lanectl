@@ -1,0 +1,67 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "fed134228ec3349673921c4f876c8ba84b9e6edd",
+      "hash": "sha256:da3983a6236412d4a08ed1b16fa62e4114468e6c6b910d991ff8db1aef4e3cff",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/app/settings/key.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "2d57b35224a59b7fa59b2a69846b37e5d89b0153",
+      "hash": "sha256:20dea6c8e137646f82e101fcaf917382a211441dfb8d310908784fb276bf5bf7",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/infra/config_toml/env.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "dd74ae09cbea23f34b894750a5ff1cf5b4f7166a",
+      "hash": "sha256:3e34fac6815b4addd36e89e4308f79ab8524bc6781f285a78edff7630a24ab26",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/settings_guard_scope.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "8e94a96ce1997ac3d322ad59d27f2ea64923d063",
+      "hash": "sha256:5d2a78562b15be67571f1c83724c486e787a449c5158b13c60daaa95a73042d5",
+      "link": "tests",
+      "name": "crates/lanectl/src/cli/args.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796799976060,
+  "expires": null,
+  "frame": [
+    {
+      "address": "de66730d6b607f5b7ffd35b097b896716ed12c03",
+      "hash": "sha256:4065be9e8f5cc4ddc91d9f75654dfdb50030303966dbde3c612ba3a630fcc95e",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "28"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a2353c-c5b6-706c-aed5-eaabda10ed6b"
+    }
+  ],
+  "id": "01a2599f-d357-75e5-99c7-d01612bc499c",
+  "kind": "decision",
+  "reason": "the tests it names still check the same claims after the daemon server change (stage 2)",
+  "revision": "cd29bfda67cfbe4f217157b713aae695251cf5a8",
+  "seen": "sha256:2292bc7db4ecfa3580abe5a19ba93d7bacd07795f42bdcfdd0c28e112368428c",
+  "seen_address": "04eae0a2623a64e6570ece78ec2888e9f0751e0b",
+  "subject": "01a2353c-c5b6-706c-aed5-eaacc27e4379",
+  "v": 1,
+  "verb": "approve"
+}

@@ -4,19 +4,16 @@ expression: redact(&pretty)
 ---
 {
   "cleaning": [],
-  "daemon": {
-    "state": "never_ran"
-  },
   "expiring": [],
   "guard": {
-    "current": false,
+    "current": true,
     "loads": [],
     "mode": "shadow",
     "recently_cleared": [],
     "strays": []
   },
   "health": {
-    "current": false,
+    "current": true,
     "watched": []
   },
   "keeps": [],

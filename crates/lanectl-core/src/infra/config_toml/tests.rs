@@ -139,6 +139,68 @@ fn expected_full() -> PartialSettings {
 }
 
 #[tokio::test]
+async fn max_hold_is_seconds_or_none_for_each_class_it_names() {
+    use crate::app::settings::Settings;
+    use crate::domain::queue::HoldLimit;
+    let class = |name: &str| ResourceClass::new(name).unwrap();
+    let (_dir, layers) =
+        read_text("[max_hold]\nbuild = 120\nrust = \"none\"\ngpu = 7200.5\n").await;
+    let file = layers.unwrap().file;
+    assert_eq!(
+        file.max_hold,
+        [
+            (class("build"), HoldLimit::Within(Span::from_secs(120))),
+            (class("rust"), HoldLimit::Unlimited),
+            (
+                class("gpu"),
+                HoldLimit::Within(Span::from_micros(7_200_500_000))
+            ),
+        ]
+        .into()
+    );
+
+    let settings =
+        Settings::layered(file, PartialSettings::default(), PartialSettings::default()).unwrap();
+    assert_eq!(
+        settings.max_hold(&class("build")),
+        HoldLimit::Within(Span::from_secs(120))
+    );
+    assert_eq!(settings.max_hold(&class("rust")), HoldLimit::Unlimited);
+    assert_eq!(settings.max_hold(&class("server")), HoldLimit::Unlimited);
+    assert_eq!(
+        settings.max_hold(&class("other")),
+        HoldLimit::Unlimited,
+        "a class no layer names has no limit"
+    );
+    let defaults = Settings::layered(
+        PartialSettings::default(),
+        PartialSettings::default(),
+        PartialSettings::default(),
+    )
+    .unwrap();
+    for name in ["build", "rust"] {
+        assert_eq!(
+            defaults.max_hold(&class(name)),
+            HoldLimit::Within(Span::from_secs(3600)),
+            "{name}"
+        );
+    }
+
+    for text in ["[max_hold]\nbuild = \"soon\"\n", "[max_hold]\nbuild = -1\n"] {
+        let (_dir, layers) = read_text(text).await;
+        let error = layers.unwrap_err().to_string();
+        assert!(!error.is_empty(), "{text:?}");
+    }
+    let (_dir, layers) = read_text("[max_hold]\nbuild = 0\n").await;
+    let zero = Settings::layered(
+        layers.unwrap().file,
+        PartialSettings::default(),
+        PartialSettings::default(),
+    );
+    assert!(zero.is_err(), "a zero limit is refused");
+}
+
+#[tokio::test]
 async fn every_table_of_the_file_is_read_into_the_file_layer() {
     let (_dir, layers) = read_text(FULL).await;
     let layers = layers.unwrap();
