@@ -10,9 +10,9 @@
 //!        │                            └── no ───> Warning is judged:        GaugeState::assess
 //!        ▼
 //!   LadderAssessed { next, events: [Critical's?, Warning's?], order: Critical's or Warning's or none }
+//!                                                   (the order of the level that is alerting and not covered)
 //!
 //!   view()         ──> GaugeView   Ok | Short { level, since, reported }   the one line `status` shows
-//!   short_since(l) ──> Option<Timestamp>                                   one level's shortage
 //!   fitted(&Watched) / resumed()                                           the record, taken over
 //! ```
 //!
@@ -27,22 +27,24 @@
 //!   and which is covered. It never lets two levels of one gauge alert in one
 //!   round (a level that is covered does not, and the critical level alerts
 //!   only when it is the one that is not), so one round of one gauge makes at
-//!   most one order, and the order is the one of the level that alerted.
+//!   most one order: the one of the critical level while it is alerting, else
+//!   the one of the warning level while that is alerting.
 //! - A level that is covered keeps what it knew: an alert that was reported
 //!   before stays reported, with its own `notified_at`, so when the critical
-//!   level ends and the shortage goes on, the warning level repeats or alerts
-//!   as it would have, and at once when its holding time has passed.
+//!   level ends and the shortage goes on, the warning level orders again at
+//!   once, and repeats or alerts as it would have, at once when its holding
+//!   time has passed.
 //! - A level the rule does not have is `Normal` in every state this module
 //!   hands out ([`LadderState::fitted`]), and every combination of the states
 //!   of two levels may be stored and read back: a warning that is `Normal`
 //!   under a critical that is `Alerting` is a state a covered round makes.
 //! - What `status` shows of a gauge is one state, chosen here
 //!   ([`LadderState::view`]): the most serious level that was reported, else the
-//!   most serious that is pending, else ok. Whether a waiting reaction is of a
-//!   shortage that goes on is asked of its own level ([`LadderState::short_since`]),
-//!   never of that one state.
+//!   most serious that is pending, else ok.
 //! - A new run of the daemon forgets, per level, a shortage that was not
-//!   reported ([`LadderState::resumed`]).
+//!   reported ([`LadderState::resumed`]). A level that was alerting stays
+//!   alerting, so its reactions are due at the first round of the new run:
+//!   nothing that was stored holds them back but their cooldowns.
 //! - Nothing here reads a clock, a store or the file system.
 
 use super::gauge_id::Level;
@@ -217,15 +219,6 @@ impl LadderState {
             })
         };
         reported.or_else(pending).unwrap_or(GaugeView::Ok)
-    }
-
-    /// When the shortage of `level` began, or `None` when that level is not
-    /// short.
-    pub const fn short_since(&self, level: Level) -> Option<Timestamp> {
-        match self.step(level) {
-            GaugeState::Normal => None,
-            GaugeState::Pending { since } | GaugeState::Alerting { since, .. } => Some(*since),
-        }
     }
 }
 
@@ -427,7 +420,7 @@ mod tests {
                 alerting(100, 500),
                 normal(),
                 vec![],
-                None,
+                Some(Warning),
             ),
             (
                 alerting(100, 100),
@@ -457,7 +450,7 @@ mod tests {
                 pending(1000),
                 alerting(900, 950),
                 vec![],
-                None,
+                Some(Critical),
             ),
             (
                 normal(),
@@ -503,7 +496,7 @@ mod tests {
                 pending(900),
                 alerting(900, 950),
                 vec![],
-                None,
+                Some(Critical),
             ),
             (
                 pending(900),
@@ -515,7 +508,8 @@ mod tests {
                 None,
             ),
             // A critical that is alerting and a warning that was reported before: while covered it
-            // does not repeat, and when the critical ends in the band it repeats if it is due.
+            // does not repeat or order, and when the critical ends in the band it orders again, and
+            // repeats if that is due.
             (
                 alerting(100, 100),
                 alerting(500, 500),
@@ -523,7 +517,7 @@ mod tests {
                 alerting(100, 100),
                 alerting(500, 500),
                 vec![],
-                None,
+                Some(Critical),
             ),
             (
                 alerting(100, 100),
@@ -541,7 +535,7 @@ mod tests {
                 alerting(100, 700),
                 normal(),
                 vec![("recovered", Critical)],
-                None,
+                Some(Warning),
             ),
             (
                 alerting(100, 100),
@@ -586,7 +580,18 @@ mod tests {
                 .filter(|event| matches!(event, WatchEvent::GaugeAlert { .. }))
                 .count();
             assert!(alerts <= 1, "never two alerts in one round: {case}");
-            assert_eq!(alerts == 1, done.order.is_some(), "{case}");
+            let alerting = |level| matches!(done.next.step(level), GaugeState::Alerting { .. });
+            let uncovered = if alerting(Critical) {
+                Some(Critical)
+            } else if alerting(Warning) {
+                Some(Warning)
+            } else {
+                None
+            };
+            assert_eq!(
+                order_of, uncovered,
+                "the order is the one of the level that alerts and is not covered: {case}"
+            );
         }
     }
 
@@ -811,17 +816,6 @@ mod tests {
                 "{warning:?} {critical:?}"
             );
         }
-    }
-
-    #[test]
-    fn each_level_says_since_when_it_is_short_on_its_own() {
-        let state = LadderState::new(alerting(1, 2), pending(5));
-        assert_eq!(state.short_since(Level::Warning), Some(at(1)));
-        assert_eq!(state.short_since(Level::Critical), Some(at(5)));
-        let covered = LadderState::new(normal(), alerting(5, 6));
-        assert_eq!(covered.short_since(Level::Warning), None);
-        assert_eq!(covered.short_since(Level::Critical), Some(at(5)));
-        assert_eq!(*covered.step(Level::Critical), alerting(5, 6));
     }
 
     #[test]

@@ -44,7 +44,7 @@ use crate::domain::guard::{GuardMode, InvalidPattern, ProcessPattern, StopScope}
 use crate::domain::health::{
     Amount, Bytes, DiskName, DoKind, DoPlace, GroupName, InvalidDiskName, InvalidDo,
     InvalidGroupName, InvalidScheduleName, InvalidTimeOfDay, Percent, ProjectWithoutWorktrees,
-    RefusedStep, ScheduleName, TimeOfDay, When,
+    RefusedStep, ScheduleName, TimeOfDay,
 };
 use crate::domain::history::LogKind;
 use crate::domain::ids::{InvalidName, PushName};
@@ -92,8 +92,6 @@ pub(super) enum Problem {
     Size { text: String, units: String },
     #[error("{text:?} is not something {}", not_here_what(.place))]
     NotHere { text: String, place: DoPlace },
-    #[error("{text:?} is not a condition for a reaction; the ones are {names}")]
-    When { text: String, names: String },
     #[error("cleaning takes no argv: write `{{ do = \"clean\" }}`")]
     CleanWithArgv,
     #[error("a command needs a program: argv must name at least one word")]
@@ -339,18 +337,6 @@ fn not_here_what(place: &DoPlace) -> String {
         "the ones are"
     };
     format!("{phrase}; {lead} {}", listed(&names))
-}
-
-/// The `when` of an entry: `always` or `quiet`. `key` is the key of the
-/// `when`.
-pub(super) fn when(key: String, raw: &str) -> Result<When, ValueError> {
-    When::from_name(raw).ok_or_else(|| {
-        Problem::When {
-            text: raw.to_owned(),
-            names: When::names_text(),
-        }
-        .at(key)
-    })
 }
 
 /// The cleanup mode a setting names.

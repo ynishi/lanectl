@@ -1,8 +1,8 @@
-//! What happens to an alert's order when the reaction loop is busy: it waits
-//! and is not dropped, an order of a critical alert cuts short the running order
-//! of a schedule or a warning, the order that was cut short comes back (an
-//! alert's) or waits for its next period (a schedule's), and a waiting order of
-//! an alert that has cleared is not run.
+//! What happens to an alert's order when the reaction loop is busy: it is made
+//! again at the next round while its level is short, an order of a critical
+//! alert cuts short the running order of a schedule or a warning, the order that
+//! was cut short is made again (an alert's) or waits for its next period (a
+//! schedule's), and the order of an alert that has cleared is not made.
 //!
 //! The clock is moved by the test and the daemon runs beside a driver, as in the
 //! other tests of the health check. A round is ten seconds of the fake clock.
@@ -31,8 +31,8 @@ use lanectl_core::app::settings::{
 };
 use lanectl_core::domain::guard::GuardMode;
 use lanectl_core::domain::health::{
-    Alarm, Bytes, Cadence, Conditioned, DiskReaction, DiskSlot, GaugeId, GaugeKind, Level,
-    ReactionOwner, ScheduleName, ScheduledReaction, SkipReason, When,
+    Alarm, Bytes, Cadence, Conditioned, DiskReaction, DiskSlot, GaugeId, Level, ReactionOwner,
+    ScheduleName, ScheduledReaction, SkipReason,
 };
 use lanectl_core::domain::job::{ChildExit, CommandLine, Signal};
 use lanectl_core::domain::time::{Span, Timestamp};
@@ -83,7 +83,6 @@ fn limited_schedule(programs: &[&str], timeout: u64) -> PartialSchedule {
     PartialSchedule {
         name: name("slow"),
         cadence: Cadence::Every(secs(1000)),
-        when: When::Always,
         timeout: secs(timeout),
         run: programs
             .iter()
@@ -98,7 +97,8 @@ fn slow_schedule(programs: &[&str]) -> PartialSchedule {
     limited_schedule(programs, 3600)
 }
 
-/// A disk rule for `/data` with a critical level below 10 GiB that runs `crit`.
+/// A disk rule for `/data` with a critical level below 10 GiB that runs `crit`
+/// at most once an hour.
 fn disk_with_critical() -> PartialDisk {
     PartialDisk {
         path: Some(PathBuf::from("/data")),
@@ -112,9 +112,10 @@ fn disk_with_critical() -> PartialDisk {
             enter: Some(gib(10)),
             leave: Some(gib(12)),
             hold: Some(secs(0)),
-            on_alert: Some(vec![Conditioned::always(DiskReaction::Command(command(
-                "crit",
-            )))]),
+            on_alert: Some(vec![Conditioned::new(
+                DiskReaction::Command(command("crit")),
+                Some(secs(3600)),
+            )]),
         }),
     }
 }
@@ -302,7 +303,8 @@ async fn a_critical_alert_cuts_a_warning_order_short_and_the_warning_runs_again_
     assert_eq!(
         spawned(&h),
         ["warnmem", "crit", "warnmem"],
-        "the critical order goes first, and the order it cut comes back"
+        "the critical order goes first, and the warning is ordered again once \
+         the critical one is in its cooldown"
     );
     assert_eq!(
         preempted(&h),
@@ -318,7 +320,7 @@ async fn a_critical_alert_cuts_a_warning_order_short_and_the_warning_runs_again_
 }
 
 #[tokio::test]
-async fn a_warning_does_not_cut_a_running_order_short_and_waits_for_it() {
+async fn a_warning_does_not_cut_a_running_order_short_and_is_ordered_again_when_the_loop_is_free() {
     let h = watching(|health| {
         health.schedules = Some(vec![slow_schedule(&["slow"])]);
         health.memory = Some(memory_rule());
@@ -328,7 +330,7 @@ async fn a_warning_does_not_cut_a_running_order_short_and_waits_for_it() {
     h.runner.script_child(long_running(900));
     h.runner.script_child(quick(901));
 
-    rounds(&h, 4, |n| match n {
+    rounds(&h, 3, |n| match n {
         1 => h.probe.set_memory_available(GIB),
         2 => h.runner.children()[0].finish(ChildExit::Exited(0)),
         _ => {}
@@ -338,11 +340,11 @@ async fn a_warning_does_not_cut_a_running_order_short_and_waits_for_it() {
     assert_eq!(spawned(&h), ["slow", "warnmem"]);
     assert!(h.runner.children()[0].signals().is_empty(), "not stopped");
     assert!(preempted(&h).is_empty());
-    assert!(skips(&h).is_empty());
+    assert!(skips(&h).is_empty(), "an alert's order is not said busy");
 }
 
 #[tokio::test]
-async fn a_waiting_order_of_an_alert_that_has_cleared_is_not_run() {
+async fn the_order_of_an_alert_that_cleared_before_the_loop_was_free_is_not_run() {
     let h = watching(|health| {
         health.schedules = Some(vec![slow_schedule(&["slow"])]);
         health.memory = Some(memory_rule());
@@ -363,33 +365,7 @@ async fn a_waiting_order_of_an_alert_that_has_cleared_is_not_run() {
     assert_eq!(
         spawned(&h),
         ["slow"],
-        "the memory recovered while the order waited"
-    );
-}
-
-#[tokio::test]
-async fn a_waiting_order_is_kept_when_the_reading_of_the_round_fails() {
-    let h = watching(|health| {
-        health.schedules = Some(vec![slow_schedule(&["slow"])]);
-        health.memory = Some(memory_rule());
-    });
-    h.store.plant_schedule(name("slow"), EARLIER);
-    h.probe.set_memory_available(8 * GIB);
-    h.runner.script_child(long_running(900));
-    h.runner.script_child(quick(901));
-
-    rounds(&h, 4, |n| match n {
-        1 => h.probe.set_memory_available(GIB),
-        2 => h.probe.fail(GaugeKind::MemoryAvailable),
-        3 => h.runner.children()[0].finish(ChildExit::Exited(0)),
-        _ => {}
-    })
-    .await;
-
-    assert_eq!(
-        spawned(&h),
-        ["slow", "warnmem"],
-        "a reading that failed says nothing about the alert"
+        "the memory recovered before the loop was free"
     );
 }
 

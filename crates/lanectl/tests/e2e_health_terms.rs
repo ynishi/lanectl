@@ -1,17 +1,10 @@
-//! The terms of an alert's reactions and `[health.env]`, as the binary runs
-//! them: a reaction that asks for a quiet machine is left out while a lease is
-//! held, and `status` and `log` say so; the `PATH` of `[health.env]` is where
-//! the program of a command is found.
+//! The cooldown of an alert's reactions and `[health.env]`, as the binary runs
+//! them: a reaction runs while a lease is held and nothing is said to wait; a
+//! settings file that still writes the removed `when` is refused; the `PATH`
+//! of `[health.env]` is where the program of a command is found.
 //!
 //! The disk rule is made to be always short (a limit far above any real free
-//! space), so the tests do not depend on how full the machine is. What builds
-//! on the machine is not controlled by the rule but by the fence
-//! ([`lanectl_test_support::fence`]): the test that asks for quiet turns every
-//! process pattern of the built-in recipes off, so no process of the machine is
-//! a build to it. What is asserted about the reason for leaving a reaction out
-//! is that it names the lease (`leases=1`), not that it is the only one or the
-//! first: a process whose command cannot be read is not known to be no build,
-//! whatever the fence says.
+//! space), so the tests do not depend on how full the machine is.
 
 #![allow(
     clippy::unwrap_used,
@@ -26,9 +19,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
-use lanectl_test_support::fence::{self, OwnRecipe};
-use lanectl_test_support::marker::marker;
-use lanectl_test_support::{CONFIG as SANDBOX_CONFIG, Sandbox, setting, wait_until};
+use lanectl_test_support::{Sandbox, setting, wait_until};
 use serde_json::Value;
 
 /// The lanectl program these tests run.
@@ -36,35 +27,6 @@ const LANECTL: &str = env!("CARGO_BIN_EXE_lanectl");
 
 /// A limit far above any free space a machine has: 10^6 TiB.
 const FAR_ABOVE: &str = "1000000TiB";
-
-/// The recipe that is the test's own: the one list that may hold a process
-/// pattern in a fenced sandbox.
-const OWN_RECIPE: &str = "sleeper";
-
-/// The table of the recipe that is the test's own: its heavy command is `sleep`
-/// with the marker, which no process has.
-const OWN_TABLE: &str =
-    "class = \"build\"\nheavy = [{ program = [\"sleep\"], any_arg = [\"@MARKER@\"] }]";
-
-/// A sandbox with the short intervals of every sandbox, fenced so that no
-/// process of the machine is a build.
-fn fenced() -> Sandbox {
-    let marker = marker(1);
-    fence::sandbox(
-        LANECTL,
-        SANDBOX_CONFIG,
-        &OwnRecipe {
-            name: OWN_RECIPE,
-            marker: &marker,
-            table: &OWN_TABLE.replace("@MARKER@", &marker),
-        },
-    )
-}
-
-/// Whether an event says a reaction was left out for the one lease that is held.
-fn names_the_lease(event: &Value) -> bool {
-    event.to_string().contains(r#"{"NotQuiet":{"Leases":1}}"#)
-}
 
 /// The events of the daemon of `kind` in `log`.
 fn events(sandbox: &Sandbox, kind: &str) -> Vec<Value> {
@@ -107,12 +69,11 @@ fn status_json(sandbox: &Sandbox) -> Value {
 }
 
 #[test]
-fn a_reaction_that_asks_for_quiet_is_left_out_while_a_lease_is_held_and_status_and_log_say_so() {
-    let sandbox = fenced();
+fn a_reaction_runs_while_a_lease_is_held_and_nothing_is_said_to_wait() {
+    let sandbox = Sandbox::new(LANECTL);
     let marker = sandbox.work_dir().join("freed");
     // The lease is taken from a daemon without the rule, so it is held before
-    // the first round of the daemon that has the rule: that daemon reads it
-    // from the store when it starts.
+    // the first round of the daemon that has the rule.
     let before = sandbox.start_daemon();
     let lease = sandbox.hold("agent");
     send("-TERM", before.id());
@@ -122,7 +83,7 @@ fn a_reaction_that_asks_for_quiet_is_left_out_while_a_lease_is_held_and_status_a
         &disk_rule(
             &sandbox,
             &format!(
-                "{{ do = \"command\", argv = [\"touch\", {:?}], when = \"quiet\", min_interval = 3600 }}",
+                "{{ do = \"command\", argv = [\"touch\", {:?}], min_interval = 3600 }}",
                 marker
             ),
         ),
@@ -130,45 +91,48 @@ fn a_reaction_that_asks_for_quiet_is_left_out_while_a_lease_is_held_and_status_a
 
     let daemon = sandbox.start(&["daemon"]);
     sandbox.wait_until_daemon_runs();
-    wait_until("the log to say the reaction was left out", || {
-        events(&sandbox, "reaction_skipped")
+    // arch-lint: allow(no-sync-io) reason="a test polls for a file a child process makes; no runtime is involved"
+    wait_until("the reaction to run", || marker.exists());
+    wait_until("the log to say it ran", || {
+        events(&sandbox, "reaction_ran")
             .iter()
-            .any(names_the_lease)
+            .any(|event| event.to_string().contains("touch"))
     });
 
-    assert!(!marker.exists(), "it ran though a lease was held");
-    let skipped = events(&sandbox, "reaction_skipped");
-    assert_eq!(
-        skipped.len(),
-        1,
-        "said once though the alert repeats every second: {skipped:?}"
-    );
     assert!(
-        skipped[0]["owner"]["Gauge"]["gauge"]["Disk"].is_string() && names_the_lease(&skipped[0]),
-        "{skipped:?}"
+        events(&sandbox, "reaction_skipped").is_empty(),
+        "nothing was left out"
     );
-
     let health = status_json(&sandbox)["health"].clone();
-    let waiting = &health["waiting"][0];
-    assert!(waiting["alarm"]["gauge"]["Disk"].is_string(), "{health}");
-    assert!(
-        waiting["what"]["Command"].to_string().contains("touch"),
-        "{health}"
-    );
-    assert_eq!(waiting["why"], "leases", "{health}");
+    assert!(health.get("waiting").is_none(), "{health}");
 
-    // The lease ends; the reaction is left out for another reason if a build
-    // runs on this machine (which a test run does), or runs; either way the
-    // waiting is no longer about a lease.
     let released = sandbox.lanectl(&["release", "--lease", &lease]);
     assert_eq!(released.code, 0, "{released:?}");
-    wait_until("the reaction to stop waiting for a lease", || {
-        status_json(&sandbox)["health"]["waiting"][0]["why"] != "leases"
-    });
-
     send("-TERM", daemon.id());
     let ended = daemon.finish();
     assert_eq!(ended.code, 0, "{ended:?}");
+}
+
+#[test]
+fn a_settings_file_that_still_writes_when_is_refused_naming_the_key() {
+    let sandbox = Sandbox::new(LANECTL);
+    write_settings(
+        &sandbox,
+        &disk_rule(
+            &sandbox,
+            "{ do = \"command\", argv = [\"a\"], when = \"quiet\" }",
+        ),
+    );
+
+    let ran = sandbox.lanectl(&["config", "show"]);
+
+    assert_ne!(ran.code, 0, "{ran:?}");
+    assert!(
+        ran.stderr.contains("health.disk.on_alert[0].when"),
+        "{}",
+        ran.stderr
+    );
+    assert!(ran.stderr.contains("was removed"), "{}", ran.stderr);
 }
 
 /// A script `name` in `dir` that writes the variable `HEALTH_ENV_PROBE` to the
@@ -250,7 +214,7 @@ fn without_a_path_in_health_env_the_same_command_is_not_found() {
 }
 
 #[test]
-fn config_show_lists_the_terms_and_the_variables() {
+fn config_show_lists_the_cooldown_and_the_variables() {
     let sandbox = Sandbox::new(LANECTL);
     write_settings(
         &sandbox,
@@ -258,7 +222,7 @@ fn config_show_lists_the_terms_and_the_variables() {
             "\n[health.env]\nLANG = \"en_US.UTF-8\"\n{}",
             disk_rule(
                 &sandbox,
-                "{ do = \"command\", argv = [\"free\"], when = \"quiet\", min_interval = 3600 }, { do = \"clean\", when = \"quiet\" }"
+                "{ do = \"command\", argv = [\"free\"], min_interval = 3600 }, { do = \"clean\" }"
             )
         ),
     );
@@ -267,7 +231,7 @@ fn config_show_lists_the_terms_and_the_variables() {
 
     assert_eq!(setting(&shown, "health.env.LANG").0, "en_US.UTF-8");
     let on_alert = setting(&shown, "health.disk.on_alert").0.to_string();
-    for part in ["free", "quiet", "Clean"] {
+    for part in ["free", "min_interval", "Clean"] {
         assert!(on_alert.contains(part), "{part}: {on_alert}");
     }
 }
@@ -279,7 +243,7 @@ fn the_same_reaction_twice_in_a_list_is_refused_naming_the_second() {
         &sandbox,
         &disk_rule(
             &sandbox,
-            "{ do = \"clean\" }, { do = \"command\", argv = [\"a\"], when = \"quiet\" }, { do = \"command\", argv = [\"a\"], min_interval = 5 }",
+            "{ do = \"clean\" }, { do = \"command\", argv = [\"a\"], min_interval = 9 }, { do = \"command\", argv = [\"a\"], min_interval = 5 }",
         ),
     );
 

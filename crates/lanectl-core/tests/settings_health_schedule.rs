@@ -15,8 +15,8 @@ use std::error::Error;
 use lanectl_core::app::settings::{ConfigValue, Layer, PartialSettings, SettingsError};
 use lanectl_core::app::{Settings, SourcedSettings, config_show};
 use lanectl_core::domain::health::{
-    Cadence, Conditioned, DiskReaction, Level, Limit, ReactionTerms, Reactions, Schedule,
-    ScheduledReaction, TimeOfDay, When,
+    Cadence, Conditioned, DiskReaction, Level, Limit, Reactions, Schedule, ScheduledReaction,
+    TimeOfDay,
 };
 use lanectl_core::domain::job::CommandLine;
 use lanectl_core::domain::time::Span;
@@ -71,7 +71,6 @@ async fn refused_key(text: &str) -> String {
 const FREE_DISK: &str = "[[health.schedule]]\n\
     name = \"free-disk\"\n\
     every = 21600\n\
-    when = \"quiet\"\n\
     timeout = 1800\n\
     run = [\n\
       { do = \"command\", argv = [\"/opt/tools/bin/free-disk\", \"--now\"] },\n\
@@ -83,7 +82,7 @@ const DISK: &str = "[health.disk]\npath = \"/\"\nbelow = \"1GiB\"\nrecover_above
 // ── what is written ────────────────────────────────────────────────────────
 
 #[tokio::test]
-async fn a_schedule_of_the_file_has_its_name_interval_condition_limit_and_list() {
+async fn a_schedule_of_the_file_has_its_name_interval_limit_and_list() {
     let sourced = settings_of(FREE_DISK).await.unwrap();
 
     let schedules = sourced.settings().health().schedules();
@@ -91,7 +90,6 @@ async fn a_schedule_of_the_file_has_its_name_interval_condition_limit_and_list()
     let schedule = &schedules[0];
     assert_eq!(schedule.name().as_str(), "free-disk");
     assert_eq!(schedule.cadence(), Cadence::Every(secs(21_600)));
-    assert_eq!(schedule.when(), When::Quiet);
     assert_eq!(schedule.timeout(), secs(1800));
     assert_eq!(
         schedule.run(),
@@ -103,7 +101,7 @@ async fn a_schedule_of_the_file_has_its_name_interval_condition_limit_and_list()
 }
 
 #[tokio::test]
-async fn the_condition_is_always_unless_written_and_the_list_keeps_its_order() {
+async fn the_list_keeps_its_order() {
     let sourced = settings_of(
         "[[health.schedule]]\nname = \"b\"\nevery = 10\ntimeout = 5\nrun = [{ do = \"clean\" }]\n\
          [[health.schedule]]\nname = \"a\"\nevery = 0.5\ntimeout = 1\nrun = [{ do = \"command\", argv = [\"x\"] }]\n",
@@ -114,7 +112,6 @@ async fn the_condition_is_always_unless_written_and_the_list_keeps_its_order() {
     let schedules = sourced.settings().health().schedules();
     let names: Vec<&str> = schedules.iter().map(|s| s.name().as_str()).collect();
     assert_eq!(names, ["b", "a"], "as written, not sorted");
-    assert_eq!(schedules[0].when(), When::Always);
     assert_eq!(
         schedules[1].cadence(),
         Cadence::Every(Span::from_micros(500_000))
@@ -344,7 +341,7 @@ async fn a_step_wrong_in_more_than_one_way_names_the_key_of_the_part_checked_fir
 }
 
 #[tokio::test]
-async fn a_name_with_a_colon_or_a_slash_a_wrong_condition_or_a_stray_key_is_refused() {
+async fn a_name_with_a_colon_or_a_slash_a_removed_when_or_a_stray_key_is_refused() {
     let entry = |name: &str, extra: &str| {
         format!(
             "[[health.schedule]]\nname = {name:?}\nevery = 1\ntimeout = 1\n{extra}run = [{{ do = \"clean\" }}]\n"
@@ -357,10 +354,17 @@ async fn a_name_with_a_colon_or_a_slash_a_wrong_condition_or_a_stray_key_is_refu
             "{name:?}: {cause}"
         );
     }
-    let cause = read_file(&entry("a", "when = \"sometimes\"\n"))
-        .await
-        .unwrap_err();
-    assert!(cause.contains("health.schedule[0].when"), "{cause}");
+    for when in [
+        "when = \"sometimes\"\n",
+        "when = \"quiet\"\n",
+        "when = \"always\"\n",
+    ] {
+        let cause = read_file(&entry("a", when)).await.unwrap_err();
+        assert!(
+            cause.contains("health.schedule[0].when: was removed"),
+            "{cause}"
+        );
+    }
     let cause = read_file(&entry("a", "min_interval = 5\n"))
         .await
         .unwrap_err();
@@ -370,12 +374,12 @@ async fn a_name_with_a_colon_or_a_slash_a_wrong_condition_or_a_stray_key_is_refu
 // ── the limit of an on_alert entry ─────────────────────────────────────────
 
 #[tokio::test]
-async fn an_entry_with_a_timeout_has_a_limit_and_no_terms() {
+async fn an_entry_with_a_timeout_has_a_limit_and_no_cooldown() {
     let sourced = settings_of(&format!(
         "{DISK}on_alert = [\n\
          {{ do = \"command\", argv = [\"free\"], timeout = 1800 }},\n\
          {{ do = \"clean\", timeout = 0.5 }},\n\
-         {{ do = \"command\", argv = [\"slow\"], when = \"quiet\", min_interval = 60, timeout = 9 }},\n\
+         {{ do = \"command\", argv = [\"slow\"], min_interval = 60, timeout = 9 }},\n\
          {{ do = \"command\", argv = [\"plain\"] }},\n\
          ]\n"
     ))
@@ -397,26 +401,23 @@ async fn an_entry_with_a_timeout_has_a_limit_and_no_terms() {
         &[
             Conditioned::limited(
                 DiskReaction::Command(command("free", &[])),
-                ReactionTerms::ALWAYS,
+                None,
                 Limit::Within(secs(1800))
             ),
             Conditioned::limited(
                 DiskReaction::Clean,
-                ReactionTerms::ALWAYS,
+                None,
                 Limit::Within(Span::from_micros(500_000))
             ),
             Conditioned::limited(
                 DiskReaction::Command(command("slow", &[])),
-                ReactionTerms {
-                    when: When::Quiet,
-                    min_interval: Some(secs(60)),
-                },
+                Some(secs(60)),
                 Limit::Within(secs(9))
             ),
             Conditioned::always(DiskReaction::Command(command("plain", &[]))),
         ]
     );
-    assert!(reactions[0].terms.is_unconditional(), "a limit is no term");
+    assert!(!reactions[0].has_cooldown(), "a limit is no cooldown");
 }
 
 #[tokio::test]
@@ -486,7 +487,6 @@ async fn config_show_lists_the_schedules_and_the_limits_with_the_layer_that_wrot
     let expected = Schedule::new(
         lanectl_core::domain::health::ScheduleName::new("free-disk").unwrap(),
         Cadence::Every(secs(21_600)),
-        When::Quiet,
         secs(1800),
         vec![
             ScheduledReaction::Command(command("/opt/tools/bin/free-disk", &["--now"])),
@@ -500,7 +500,7 @@ async fn config_show_lists_the_schedules_and_the_limits_with_the_layer_that_wrot
         find("health.disk.on_alert").value,
         ConfigValue::Reactions(vec![Conditioned::limited(
             DiskReaction::Command(command("free", &[])),
-            ReactionTerms::ALWAYS,
+            None,
             Limit::Within(secs(60))
         )])
     );

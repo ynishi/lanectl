@@ -787,3 +787,42 @@ fn a_removed_key_is_refused_whatever_its_value_and_beside_keys_that_stay() {
     assert_eq!(kept.cleanup.max_hold, Some(Span::from_secs(600)));
     assert_eq!(kept.cleanup.keep, Some(vec![PathBuf::from("/work/main")]));
 }
+
+#[test]
+fn a_when_of_a_reaction_or_a_schedule_is_refused_naming_its_key_whatever_its_value() {
+    let disk = "[health.disk]\npath = \"/\"\nbelow = \"10GiB\"\nrecover_above = \"12GiB\"\n";
+    let cases = [
+        (
+            format!("{disk}on_alert = [{{ do = \"clean\", when = \"quiet\" }}]\n"),
+            "health.disk.on_alert[0].when",
+        ),
+        (
+            format!(
+                "{disk}on_alert = [{{ do = \"command\", argv = [\"true\"] }}, \
+                 {{ do = \"command\", argv = [\"x\"], when = \"always\" }}]\n"
+            ),
+            "health.disk.on_alert[1].when",
+        ),
+        (
+            "[health.swap]\nabove = \"8GiB\"\nrecover_below = \"6GiB\"\n\
+             on_alert = [{ do = \"command\", argv = [\"true\"], when = 3 }]\n"
+                .to_owned(),
+            "health.swap.on_alert[0].when",
+        ),
+        (
+            "[[health.schedule]]\nname = \"free\"\nevery = 60\nwhen = \"quiet\"\ntimeout = 10\n\
+             run = [{ do = \"clean\" }]\n"
+                .to_owned(),
+            "health.schedule[0].when",
+        ),
+    ];
+    for (text, key) in cases {
+        let error = parsed(&text).unwrap_err();
+        let said = said(&error);
+        assert!(
+            said.contains(&format!("{key}: was removed")),
+            "{text:?}: {said}"
+        );
+        assert!(said.contains("quiet machine"), "{text:?}: {said}");
+    }
+}

@@ -47,12 +47,10 @@
 use std::future::Future;
 
 use super::context::App;
-use super::guard::classify_listing;
 use super::ports::{Clock, ProcessTable, Store, StoreError, StoreTx};
 use super::reclaim::{Scope, load_queue};
 use crate::domain::cleanup::{CleanMode, WorkspaceGroup};
-use crate::domain::guard::{BuildsAnywhere, ProcessSeen, builds_anywhere};
-use crate::domain::ids::{OwnerName, RecipeName};
+use crate::domain::ids::OwnerName;
 use crate::domain::inbox::{About, Addressees, Recorded};
 use crate::domain::owner::ProcessIdentity;
 use crate::domain::queue::{Cleaning, HoldDecision, Queue};
@@ -236,41 +234,5 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
                 "the end of a removal could not be recorded or its holds released; they end at their time limit"
             );
         }
-    }
-
-    /// Whether a build runs anywhere on the machine, by one listing of the
-    /// process table, looked at again while it cannot be told
-    /// ([`settle`](Self::settle)). The recipes in `blocked_by` are the ones
-    /// whose heavy processes count (all recipes when it is empty), and what is
-    /// or is below a process of `own` is not counted.
-    pub(super) async fn builds_now(
-        &self,
-        blocked_by: &[RecipeName],
-        own: &[ProcessIdentity],
-    ) -> BuildsAnywhere {
-        let first = self.builds_look(blocked_by, own).await;
-        self.settle(first, BuildsAnywhere::is_unknown, move || {
-            self.builds_look(blocked_by, own)
-        })
-        .await
-    }
-
-    /// One look: the listing, classified, asked whether a build of a recipe in
-    /// `blocked_by` runs anywhere. A table that cannot be listed is not known,
-    /// and so is not "no build".
-    async fn builds_look(
-        &self,
-        blocked_by: &[RecipeName],
-        own: &[ProcessIdentity],
-    ) -> BuildsAnywhere {
-        let listing: Vec<ProcessSeen> = match self.ports.processes.list().await {
-            Ok(listing) => listing,
-            Err(error) => {
-                tracing::warn!(?error, "the process table could not be listed");
-                return BuildsAnywhere::unlisted();
-            }
-        };
-        let classified = classify_listing(&self.settings, &listing);
-        builds_anywhere(&classified, blocked_by, own)
     }
 }

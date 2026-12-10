@@ -16,9 +16,9 @@
 //!                                                                ──> Watched::Processes, one for each name
 //!                                                                    (and [health.processes.<name>.critical])
 //!   [health.env]     NAME = "value" ...                          ──> HealthSettings::env
-//!   [[health.schedule]] name every when? timeout run            ──> Schedule (HealthSettings::schedules)
+//!   [[health.schedule]] name every timeout run                  ──> Schedule (HealthSettings::schedules)
 //!
-//!   an on_alert entry: { do, argv?, when? = "always" | "quiet", min_interval? = seconds, timeout? = seconds } ──> Conditioned<..>
+//!   an on_alert entry: { do, argv?, min_interval? = seconds, timeout? = seconds }                               ──> Conditioned<..>
 //!   a run entry:       { do, argv?, project? }                                                                  ──> ScheduledReaction
 //!
 //!   a table exists only when some layer wrote it; no table, no rule, nothing is read
@@ -72,12 +72,12 @@
 //!   reach the same volume by other spellings are not told apart (the volume
 //!   is found at each reading, not now).
 //! - An `on_alert` list is refused, naming the entry's key, when an entry's
-//!   `min_interval` or `timeout` is zero or when two entries with terms do the
-//!   same thing: the name of a reaction ([`ReactionKey`]) is made of the level
-//!   and what it does, so two such entries of one level would share one
-//!   record. An entry without terms keeps no record, so the same one may be
-//!   written twice, as it always could; a `timeout` is not a term, so an entry
-//!   with only a `timeout` is such an entry. The same reaction written for two
+//!   `min_interval` or `timeout` is zero or when two entries with a
+//!   `min_interval` do the same thing: the name of a reaction ([`ReactionKey`])
+//!   is made of the level and what it does, so two such entries of one level
+//!   would share one record. An entry without a `min_interval` keeps no
+//!   record, so the same one may be written twice, as it always could; a
+//!   `timeout` keeps no record either. The same reaction written for two
 //!   levels is two reactions.
 //! - `[[health.schedule]]` is a list that only a settings file writes and that
 //!   is replaced as a whole. It is refused, naming the key of the field, when a
@@ -514,11 +514,11 @@ fn merge_disk(
 }
 
 /// Refuses an `on_alert` list that cannot be run as written: an entry with a
-/// `min_interval` of zero, which is no interval, and two entries with terms
-/// that do the same thing, which a reaction's name ([`ReactionKey`]) cannot tell
-/// apart. An entry without terms keeps no record and has no name to clash, so
-/// it may be written as often as the user likes. Each is named by the key of
-/// the entry.
+/// `min_interval` of zero, which is no interval, and two entries with a
+/// `min_interval` that do the same thing, which a reaction's name
+/// ([`ReactionKey`]) cannot tell apart. An entry without a cooldown keeps no
+/// record and has no name to clash, so it may be written as often as the user
+/// likes. Each is named by the key of the entry.
 fn check_reactions<D: Doing>(alarm: &Alarm, list: &[Conditioned<D>]) -> Result<(), SettingsError> {
     let entries = ReactionList {
         gauge: &alarm.gauge,
@@ -527,7 +527,7 @@ fn check_reactions<D: Doing>(alarm: &Alarm, list: &[Conditioned<D>]) -> Result<(
     let key_at = |index| entries.entry(index).key();
     let mut seen: Vec<(ReactionKey, usize)> = Vec::new();
     for (index, reaction) in list.iter().enumerate() {
-        if reaction.terms.min_interval == Some(Span::from_micros(0)) {
+        if reaction.min_interval == Some(Span::from_micros(0)) {
             return Err(invalid(
                 entries.entry(index).field(ReactionField::MinInterval),
                 LONGER_THAN_ZERO,
@@ -539,7 +539,7 @@ fn check_reactions<D: Doing>(alarm: &Alarm, list: &[Conditioned<D>]) -> Result<(
                 LONGER_THAN_ZERO,
             ));
         }
-        if reaction.terms.is_unconditional() {
+        if !reaction.has_cooldown() {
             continue;
         }
         let name = ReactionKey::of(alarm, &reaction.what);
@@ -739,7 +739,6 @@ fn merge_schedules(
         let schedule = Schedule::new(
             entry.name.clone(),
             entry.cadence,
-            entry.when,
             entry.timeout,
             entry.run.clone(),
         )

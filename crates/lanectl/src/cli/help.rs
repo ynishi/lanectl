@@ -237,7 +237,7 @@ The settings file:
       stop_scope = \"process\"              # process | tree; tree also stops what runs below a build (enforce)
 
       [health]                            # resources the daemon watches (none by default)
-      repeat_after = 900                  # seconds between repeats of an alert that goes on
+      repeat_after = 900                  # seconds between repeats of the alert record; holds back no on_alert
 
       [health.disk]                       # written only for a resource you want watched
       path = \"/\"                          # absolute; the volume that holds it
@@ -260,8 +260,8 @@ The settings file:
       [health.swap]                       # short ABOVE `above`, recovered BELOW `recover_below`
       above = \"8GiB\"
       recover_below = \"6GiB\"
-      on_alert = [{{ do = \"command\", argv = [\"/opt/tools/bin/restart-build-daemons\"], when = \"quiet\", min_interval = 3600, timeout = 300 }}]
-                                          # a script of yours; only when quiet, at most once an hour, 300 s at most
+      on_alert = [{{ do = \"command\", argv = [\"/opt/tools/bin/restart-build-daemons\"], min_interval = 3600, timeout = 300 }}]
+                                          # a script of yours; at most once an hour while short, 300 s at most
 
       [health.memory]                     # short BELOW `below`; a size or a share of the total, one unit for the rule
       below = \"15%\"                       # a whole number 0 to 100 and a percent sign (only memory takes one)
@@ -382,10 +382,10 @@ The settings file:
   could never be passed on the way back (swap or a group recovering below 0, a
   rule short below that recovers at 100%) is refused. `on_alert`
   commands run as you, from the daemon, and come only from this file.
-  `when = \"quiet\"` runs an entry only when no lease is held, no job waits, no
-  cleaning holds a workspace and no build runs (an idle build daemon is not a
-  build); `min_interval` is the least number of seconds between two starts, and
-  `timeout` how long it may run. lanectl runs the command and records how it
+  While a level is short its `on_alert` is due at every round of the daemon;
+  `min_interval` is the least number of seconds between two starts (its
+  cooldown), and `timeout` how long it may run. Nothing else holds an entry
+  back: not a lease, not a build. `when` was removed and is refused. lanectl runs the command and records how it
   ended; what the command restarts or stops is its own. The
   disk's `on_alert` also takes `{{ do = \"clean\" }}`, which runs a reclaim of
   space for the need `[space]` gives (see `lanectl clean --help`); memory, swap
@@ -780,12 +780,15 @@ every `health.repeat_after` while it lasts, and once more when it has \
 recovered. A read that takes longer than `timing.probe_timeout` is given \
 up and counts as a read that failed, which is recorded once and leaves \
 the state as it was; a resource that was never read is shown as not read, \
-not as ok. The commands a rule lists in `on_alert` run as the user the \
-daemon runs as, from the daemon, one alert's commands at a time; an \
-alert that comes while another's commands still run waits and is run \
-when they are over (unless it has cleared meanwhile). An alert at a \
-`critical` level does not wait: it stops the running order of a schedule \
-or of a lower level (SIGTERM, then SIGKILL after `timing.signal_grace`), \
+not as ok. The alert only triggers: while a level stays short its \
+`on_alert` is due at every round (`timing.daemon_tick`), and an entry runs \
+when it is not running and its `min_interval` since its last start has \
+passed. The commands a rule lists in `on_alert` run as the user the \
+daemon runs as, from the daemon, one order at a time, critical before \
+warning before schedules; an order that finds another running is made \
+again at the next round (unless the shortage has cleared meanwhile). An \
+alert at a `critical` level does not wait: it stops the running order of a \
+schedule or of a lower level (SIGTERM, then SIGKILL after `timing.signal_grace`), \
 which is recorded as `reaction_preempted`, and runs next. A `clean` that a \
 critical disk alert asks for may take every band of `[space]`, the \
 claimed places too, each only while the run that claims it is held; \

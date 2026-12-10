@@ -150,7 +150,7 @@ fn config_show_lists_the_schedules_and_the_limits() {
     let sandbox = Sandbox::new(LANECTL);
     write_settings(
         &sandbox,
-        "\n[[health.schedule]]\nname = \"free-disk\"\nevery = 21600\nwhen = \"quiet\"\ntimeout = 1800\n\
+        "\n[[health.schedule]]\nname = \"free-disk\"\nevery = 21600\ntimeout = 1800\n\
          run = [{ do = \"command\", argv = [\"/opt/tools/bin/free-disk\"] }, { do = \"clean\" }]\n\
          \n[health.swap]\nabove = \"2GiB\"\nrecover_below = \"1GiB\"\n\
          on_alert = [{ do = \"command\", argv = [\"free\"], timeout = 60 }]\n",
@@ -159,7 +159,7 @@ fn config_show_lists_the_schedules_and_the_limits() {
     let shown = sandbox.json(&["config", "show"]);
 
     let schedule = setting(&shown, "health.schedule").0.to_string();
-    for part in ["free-disk", "quiet", "/opt/tools/bin/free-disk", "CleanAll"] {
+    for part in ["free-disk", "/opt/tools/bin/free-disk", "CleanAll"] {
         assert!(schedule.contains(part), "{part}: {schedule}");
     }
     let swap = setting(&shown, "health.swap.on_alert").0.to_string();

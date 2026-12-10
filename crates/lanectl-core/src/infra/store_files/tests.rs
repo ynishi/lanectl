@@ -11,7 +11,7 @@ use super::{FileStore, HISTORY_DIR, STATE_FILE};
 use crate::app::ports::{Store, StoreError, Which};
 use crate::domain::census::DirPath;
 use crate::domain::cleanup::{KeepEnd, WorkspaceUse};
-use crate::domain::health::{Bytes, ScheduleName};
+use crate::domain::health::{Bytes, ReactionKey, ReactionRecord, ScheduleName};
 use crate::domain::ids::{OwnerName, OwnerQuery, WorkspaceKey};
 use crate::domain::inbox::Read;
 use crate::domain::job::JobState;
@@ -97,6 +97,50 @@ async fn what_a_write_kept_is_there_after_a_reopen() {
     assert_eq!(newest, second);
     let third = append(&store, 30).await;
     assert!(third > second, "a seq is never given twice");
+}
+
+/// Adds what an earlier version kept beside the last start of a reaction (what
+/// it waited for, and since when) to every record of `value`; how many.
+fn add_waiting(value: &mut Value) -> usize {
+    match value {
+        Value::Object(fields) if fields.contains_key("last_attempt_at") => {
+            fields.insert(
+                "waiting".to_owned(),
+                json!({"kind": "Leases", "since": 800}),
+            );
+            1
+        }
+        Value::Object(fields) => fields.values_mut().map(add_waiting).sum(),
+        Value::Array(items) => items.iter_mut().map(add_waiting).sum(),
+        _ => 0,
+    }
+}
+
+#[tokio::test]
+async fn a_record_of_a_reaction_that_still_says_what_it_waited_for_loads_without_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path()).unwrap();
+    let key = ReactionKey::from_stored("disk/clean".to_owned());
+    let record = ReactionRecord {
+        last_attempt_at: Some(at(900)),
+    };
+    let put = key.clone();
+    store
+        .write(move |tx| tx.put_reaction_run(&put, &record))
+        .await
+        .unwrap();
+    drop(store);
+    let path = dir.path().join(STATE_FILE);
+    let mut state: Value = serde_json::from_slice(&tokio::fs::read(&path).await.unwrap()).unwrap();
+    assert_eq!(add_waiting(&mut state), 1, "{state}");
+    tokio::fs::write(&path, serde_json::to_vec(&state).unwrap())
+        .await
+        .unwrap();
+
+    let store = FileStore::open(dir.path()).unwrap();
+
+    let runs = store.read(|tx| tx.reaction_runs()).await.unwrap();
+    assert_eq!(runs, [(key, record)]);
 }
 
 #[tokio::test]
@@ -260,6 +304,47 @@ async fn an_event_of_a_retired_kind_is_read_as_its_kind_and_time() {
                     kind: "sweep_ran".to_owned(),
                 }
             ),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_skip_for_a_reason_earlier_versions_had_is_read_as_its_kind_and_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path()).unwrap();
+    append(&store, 10).await;
+    drop(store);
+    let file = dir.path().join(HISTORY_DIR).join("watch.000001.jsonl");
+    let mut text = tokio::fs::read_to_string(&file).await.unwrap();
+    let first: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+    let reasons = [
+        json!({"NotQuiet": {"Leases": 1}}),
+        json!({"TooSoon": {"until": first["event"]["at"]}}),
+    ];
+    for (n, reason) in reasons.into_iter().enumerate() {
+        let mut line = first.clone();
+        line["seq"] = json!(n + 2);
+        line["event"] = json!({
+            "type": "reaction_skipped",
+            "at": first["event"]["at"],
+            "owner": {"Schedule": "free"},
+            "reason": reason,
+        });
+        text.push_str(&format!("{line}\n"));
+    }
+    tokio::fs::write(&file, text).await.unwrap();
+
+    let store = FileStore::open(dir.path()).unwrap();
+    let retired = WatchEvent::Retired {
+        at: at(10),
+        kind: "reaction_skipped".to_owned(),
+    };
+    assert_eq!(
+        watch(&store).await,
+        vec![
+            (Seq::new(1), started(10)),
+            (Seq::new(2), retired.clone()),
+            (Seq::new(3), retired),
         ]
     );
 }
@@ -446,7 +531,6 @@ async fn a_store_of_version_1_is_upgraded_keeping_what_cannot_be_observed_again(
     assert_eq!(runs.len(), 1, "the last start of a schedule is carried");
     assert_eq!(runs[0].0.as_str(), "disk-free");
     assert_eq!(runs[0].1.last_attempt_at, Some(at(900)));
-    assert_eq!(runs[0].1.waiting, None);
     assert!(watch(&store).await.is_empty(), "the history is not carried");
 
     assert_eq!(

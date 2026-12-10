@@ -174,9 +174,7 @@ pub use error::{
     UnkeepError, WatchError, WorktreeError,
 };
 pub use guard::KEPT_CLEARED_SIGHTINGS;
-pub use health_status::{
-    CensusView, HealthStatus, ScheduleStatus, ScheduleView, WaitingReaction, WatchedStatus,
-};
+pub use health_status::{CensusView, HealthStatus, ScheduleStatus, ScheduleView, WatchedStatus};
 pub use history::{HistoryReport, HistoryRequest, HistoryRow, LogReport, LogRequest};
 pub use inbox::{ALL_LIMIT, InboxMode, InboxReport, InboxRequest};
 pub use keep::{KeepPathError, KeepRequest, UnkeepReport, UnkeepRequest};

@@ -134,6 +134,7 @@ fn last_reclaim(tx: &dyn StoreTx) -> Result<Option<LastReclaim>, StoreError> {
             picked,
             total,
             freed,
+            ..
         },
     )) = reclaimed.into_iter().next()
     else {
@@ -461,7 +462,7 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
                     Some(terms) => CensusView::of(terms, &tx.census_state()?),
                     None => None,
                 };
-                let health = HealthStatus::of(&watched, &records, &runs, &facts, census_view);
+                let health = HealthStatus::of(&watched, &records, &facts, census_view);
                 let space = last_reclaim(tx)?;
                 let mut report = StatusReport::from_reaped(
                     &queue,

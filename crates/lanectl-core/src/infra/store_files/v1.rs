@@ -623,7 +623,6 @@ impl ReactionRow {
             ReactionKey::from_stored(self.key),
             ReactionRecord {
                 last_attempt_at: self.last_attempt_at.map(timestamp),
-                waiting: None,
             },
         ))
     }

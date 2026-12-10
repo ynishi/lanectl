@@ -184,8 +184,8 @@ async fn the_critical_hold_is_the_hold_of_the_same_rules_first_level_unless_writ
 #[tokio::test]
 async fn the_reactions_of_each_level_are_its_own_and_the_same_one_may_be_written_for_both() {
     let sourced = settings_of(&format!(
-        "{DISK}on_alert = [{{ do = \"command\", argv = [\"warn\"] }}, {{ do = \"clean\", when = \"quiet\" }}]\n\
-         {CRITICAL}on_alert = [{{ do = \"clean\", when = \"quiet\" }}]\n"
+        "{DISK}on_alert = [{{ do = \"command\", argv = [\"warn\"] }}, {{ do = \"clean\", min_interval = 60 }}]\n\
+         {CRITICAL}on_alert = [{{ do = \"clean\", min_interval = 60 }}]\n"
     ))
     .await
     .unwrap();
@@ -198,12 +198,14 @@ async fn the_reactions_of_each_level_are_its_own_and_the_same_one_may_be_written
     assert_eq!(first.len(), 2);
     assert_eq!(second.len(), 1);
     // The same cleaning is two reactions with a record each.
-    let keys: Vec<String> = watched(&sourced, "disk")
-        .named_reactions()
-        .into_iter()
-        .map(|(_, key, _)| key.as_str().to_owned())
-        .collect();
-    assert_eq!(keys, ["disk/clean", "disk/critical/clean"]);
+    assert_eq!(
+        ReactionKey::of(
+            level(&sourced, "disk", Level::Warning).alarm(),
+            &DiskReaction::Clean
+        )
+        .as_str(),
+        "disk/clean"
+    );
     let command = Conditioned::always(DiskReaction::Command(CommandLine::new("warn", vec![])));
     assert_eq!(first[0], command);
     assert_eq!(
@@ -399,7 +401,7 @@ async fn a_critical_table_without_the_rule_around_it_is_refused_as_a_rule_withou
 #[tokio::test]
 async fn the_entries_of_a_critical_on_alert_are_checked_naming_their_keys() {
     let (key, reason) = refused(&format!(
-        "{DISK}{CRITICAL}on_alert = [{{ do = \"clean\", when = \"quiet\" }}, {{ do = \"clean\", when = \"quiet\" }}]\n"
+        "{DISK}{CRITICAL}on_alert = [{{ do = \"clean\", min_interval = 60 }}, {{ do = \"clean\", min_interval = 60 }}]\n"
     ))
     .await;
     assert_eq!(key, "health.disk.critical.on_alert[1]");

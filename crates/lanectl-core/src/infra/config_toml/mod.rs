@@ -112,17 +112,16 @@
 //! hold = 60                # seconds it must stay short before it is reported; 0 reports at once
 //! on_alert = [
 //!   { do = "command", argv = ["notify-send", "disk is low"] },
-//!   { do = "command", argv = ["/opt/tools/bin/free-disk"], when = "quiet", min_interval = 3600, timeout = 1800 },
-//!   { do = "clean", when = "quiet" },
+//!   { do = "command", argv = ["/opt/tools/bin/free-disk"], min_interval = 3600, timeout = 1800 },
+//!   { do = "clean", min_interval = 600 },
 //! ]
 //!
-//! # Reactions that run on a schedule, with or without a rule above. Every key but `when` is required,
+//! # Reactions that run on a schedule, with or without a rule above. Every key is required,
 //! # and so is one of `every` and `at`.
 //! [[health.schedule]]
 //! name = "free-disk"       # unique; no `:` or `/`, and no control character
 //! every = 21600            # seconds, longer than zero; or `at`, not both
 //! # at = "03:00+09:00"     # daily at this time of day instead of `every`: HH:MM, then Z or +HH:MM or -HH:MM (the offset is required)
-//! when = "quiet"           # always (the default) | quiet, for the whole schedule
 //! timeout = 1800           # seconds, longer than zero: how long each reaction below may run
 //! run = [
 //!   { do = "command", argv = ["/opt/tools/bin/free-disk"] },
@@ -290,23 +289,24 @@
 //! (`health.disk.critical.below`, `health.disks.data.path`). `repeat_after` is
 //! one value for every level.
 //!
-//! An `on_alert` entry may say under which terms it runs. `when` is `"always"`
-//! (the default) or `"quiet"`: a `quiet` entry runs only when no lease is
-//! active, no job waits, no cleaning holds a workspace and no build runs
-//! anywhere on the machine (a machine on which that cannot be told is not
-//! quiet). `min_interval` is a number of seconds, longer than zero: the entry is
-//! not started again within that time of the last time it was started or tried
-//! to be, even when its program could not start. An entry that is left out of an
-//! alert for either reason is recorded once (`reaction_skipped`) for as long as
-//! the reason stays of the same kind. An entry with neither runs at every alert
-//! as it always did. Two entries with terms in one list that do the same (the
-//! same `argv`, or two `clean`) are refused naming the second, because each
-//! entry with terms keeps its record under what it does; entries without terms
-//! keep none, and the same one may be written twice.
+//! Monitoring is only a trigger: while a level alerts, it asks for its
+//! `on_alert` list at every round of the daemon (`timing.daemon_tick`), not
+//! only when the alert is said; `repeat_after` says only how often a lasting
+//! alert is said again. An entry may carry `min_interval`, a number of seconds
+//! longer than zero, its cooldown: the entry is not started again within that
+//! time of the last time it was started or tried to be, even when its program
+//! could not start. An entry in its cooldown is simply not due; nothing is
+//! recorded for it. Nothing else holds an entry back: not a lease, not a build,
+//! not a restart of the daemon. An entry without `min_interval` runs at every
+//! round its level alerts and the reaction loop is free. Two entries with a
+//! `min_interval` in one list that do the same (the same `argv`, or two
+//! `clean`) are refused naming the second, because each keeps its record under
+//! what it does; entries without one keep none, and the same one may be
+//! written twice. A `when` (the old `always` or `quiet`) is refused naming its
+//! key: it was removed.
 //!
 //! An `on_alert` entry may also carry `timeout = <seconds>`, longer than zero:
-//! how long the entry may run. It is not a term: an entry with only a
-//! `timeout` still reads no fact and keeps no record. A command that is still
+//! how long the entry may run. It keeps no record. A command that is still
 //! running then is sent SIGTERM and killed after `timing.signal_grace`, as a
 //! stop of the daemon does; a cleaning is cancelled and waited for.
 //!
@@ -319,10 +319,10 @@
 //! time zone) it is due at the first such time of day after the time it was
 //! last started, or else first seen. A restart does not move either, and a
 //! schedule that fell due while the daemon was not running runs once when it
-//! starts, not once for each time it missed. `when = "quiet"` is asked once for
-//! the whole schedule, as for an `on_alert` entry; a schedule that is not quiet
-//! is left out as a whole (recorded once, as for an entry) and stays due. If it
-//! runs, every reaction of `run` runs in turn, each for at most `timeout`
+//! starts, not once for each time it missed. A schedule that is due while the
+//! reaction loop is busy stays due, is recorded once as skipped for that due
+//! moment, and is tried again at the next round. A `when` is refused naming its
+//! key: it was removed. When it runs, every reaction of `run` runs in turn, each for at most `timeout`
 //! seconds, whether the one before succeeded or not. `{ do = "clean" }` in a
 //! `run` cleans every volume, as `lanectl clean` does, unlike the disk's, which
 //! cleans the volume that ran short; a `run` entry has no terms and no

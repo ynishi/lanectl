@@ -23,7 +23,7 @@
 //!                      │    | ReactionTimedOut (a reaction stopped because its time limit came)
 //!                      │ the reclaim of space (`lanectl clean`, a `do = "clean"` of an alert or a schedule)
 //!                      ├──> SpaceRemoved (each occupant it picked and tried, and what came of it)
-//!                      │    then SpaceReclaimed (the need, what it picked, what the disk freed)
+//!                      │    then SpaceReclaimed (the need, what it picked, what the disk freed, how long it took)
 //!                      │    then NeedUnmet (only when less is free than it was to leave)
 //!                      │ the census, for what it found
 //!                      ├──> DiskUnaccounted (a large directory, new or grown)
@@ -233,8 +233,8 @@ pub enum WatchEvent {
     /// waiting: what it was running was told to stop, and the steps it had not
     /// started are left out (one [`ReactionSkipped`](WatchEvent::ReactionSkipped)
     /// with [`SkipReason::Preempted`] says so, when there are any). An alert's
-    /// order comes back to be run after the one that cut it; a schedule's waits
-    /// for its next period.
+    /// order is made again at the next round while its level alerts; a
+    /// schedule's waits for its next period.
     ReactionPreempted {
         /// When the order was found cut short.
         at: Timestamp,
@@ -366,6 +366,10 @@ pub enum WatchEvent {
         /// What the disk says was freed; none when the free space could not
         /// be read before and after.
         freed: Option<Bytes>,
+        /// How long it took, from its start to its end; none in a record an
+        /// earlier version wrote.
+        #[cfg_attr(feature = "infra", serde(default))]
+        took: Option<Span>,
     },
     /// A reclaim of space ended with less free space than it was to leave:
     /// the bands its pressure reaches ran out, or what it picked could not
@@ -552,8 +556,8 @@ impl WatchKind {
 impl WatchEvent {
     /// A schedule's order that the reaction loop could not take, because it
     /// was busy. The one place a [`SkipReason::Busy`] is made for an owner: an
-    /// alert's order is kept for the loop and never skipped for being busy, so
-    /// only a schedule has this.
+    /// alert's order is made again at every round while its level alerts, so
+    /// it is not said; only a schedule has this.
     pub fn schedule_busy(at: Timestamp, name: ScheduleName) -> Self {
         Self::ReactionSkipped {
             at,
@@ -955,6 +959,7 @@ mod tests {
             picked: 1,
             total: Bytes::new(2 << 30),
             freed: Some(Bytes::new(2 << 30)),
+            took: Some(Span::from_secs(12)),
         };
         let unmet = WatchEvent::NeedUnmet {
             at: at(24),

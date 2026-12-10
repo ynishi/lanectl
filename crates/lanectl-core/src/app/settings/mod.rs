@@ -67,12 +67,13 @@
 //!   holding time is 60 s unless written and may be zero; its leaving limit
 //!   is on the healthy side of its entering limit, or at it; its `on_alert`
 //!   replaces as a whole and is empty unless written (the alert is then only
-//!   recorded). `health.repeat_after` is longer than zero. Each entry of an
-//!   `on_alert` may carry `when` (`always`, the default, or `quiet`) and
-//!   `min_interval` (longer than zero); an entry without either runs as it
-//!   always did. Two entries with terms in one list that do the same thing are
-//!   refused, because a reaction with terms keeps a record under what it does;
-//!   entries without terms keep none and may repeat. `health.env`
+//!   recorded). `health.repeat_after` is longer than zero, and says only how
+//!   often a lasting alert is said again. Each entry of an `on_alert` may
+//!   carry `min_interval` (longer than zero), its cooldown; an entry without
+//!   one runs at every round its level alerts. A `when` is refused: it was
+//!   removed. Two entries with a `min_interval` in one list that do the same
+//!   thing are refused, because such a reaction keeps a record under what it
+//!   does; entries without one keep none and may repeat. `health.env`
 //!   adds variables to the environment of the commands of every alert, picked
 //!   by name across the layers like a recipe's `env`.
 //! - `cleanup.max_hold` (30 minutes) is longer than zero and longer than
