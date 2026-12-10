@@ -138,8 +138,8 @@ pub use boundary::{Boundaries, BoundaryAnswer, Passage};
 pub use budget::{CancelState, Standing, StopCause, WorkBudget};
 pub use group::WorkspaceGroup;
 pub use keep::{
-    Declaration, DeclaredKeep, Keep, KeepAnswer, KeepEnd, KeepLookup, KeepPath, KeepRef,
-    KeepRefs, KeepRelation, KeepUse, Keeps, KeptWhole, NotDeclared, Unkept,
+    Declaration, DeclaredKeep, Keep, KeepAnswer, KeepEnd, KeepLookup, KeepPath, KeepRef, KeepRefs,
+    KeepRelation, KeepUse, Keeps, KeptWhole, NotDeclared, Unkept,
 };
 pub use means::{
     CleanMeans, CleanTool, InvalidCleanTool, Step, TargetDir, TargetMatch, TargetRule, ToolBy,
