@@ -11,7 +11,7 @@
 //!   LeaseClaims { store, space }   ClaimSource ── Store::read(active leases, the job of each) ──>
 //!                                            Claim::of_run(id of the lease, its holder, its job's workspace,
 //!                                                          SpaceSettings::claimed_by(its class), granted_at)
-//!   Borrowed(&port)                the port of the App, lent: Walker, GitFacts, Remove, SpaceIds, Clock
+//!   Borrowed(&port)                the port of the App, lent: Walker, FoundCache, GitFacts, Remove, SpaceIds, Clock
 //! ```
 //!
 //! # Invariants
@@ -31,8 +31,8 @@
 use thiserror::Error;
 
 use super::ports::{
-    ClaimSource, DiskFree, DiskFreeError, GitFacts, KeepSource, MarksError, Remove, RunHold,
-    SpaceIds, Walked, Walker,
+    ClaimSource, Discovery, DiskFree, DiskFreeError, FoundCache, GitFacts, KeepSource, MarksError,
+    Remove, RunHold, SpaceIds, Walked, Walker,
 };
 use crate::app::context::App;
 use crate::app::ports::{Clock, Probe, ProcessTable, Store};
@@ -56,6 +56,28 @@ pub struct Borrowed<'a, T>(pub &'a T);
 impl<T: Walker> Walker for Borrowed<'_, T> {
     async fn walk(&self, scope: &Scope) -> Walked {
         self.0.walk(scope).await
+    }
+
+    async fn present(&self, places: Vec<Location>) -> Vec<bool> {
+        self.0.present(places).await
+    }
+
+    async fn work_tree_below(&self, at: &Location) -> Read<bool> {
+        self.0.work_tree_below(at).await
+    }
+
+    async fn measure(&self, scope: &Scope, places: Vec<Location>) -> Vec<Read<Bytes>> {
+        self.0.measure(scope, places).await
+    }
+}
+
+impl<T: FoundCache> FoundCache for Borrowed<'_, T> {
+    async fn load(&self) -> Option<Discovery> {
+        self.0.load().await
+    }
+
+    async fn save(&self, discovery: &Discovery) {
+        self.0.save(discovery).await;
     }
 }
 

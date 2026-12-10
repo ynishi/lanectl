@@ -335,8 +335,9 @@
 //! - `keeps`: the keeps in force, `Declared` (the directory, who asked and
 //!   until when: `Never`, `At` a time, or `Idle` for a time) or `Settings`
 //!   (`cleanup.keep`);
-//! - `space`: the last reclaim of space (`at`, `pressure`, `need`, `picked`,
-//!   `total`, `freed`, and `short` when less was free after it than wanted),
+//! - `space`: the last reclaim of space (`at`, `pressure`, `need`, `picked`
+//!   (how many places it tried), `freed`, and `short` when less was free after
+//!   it than wanted),
 //!   or null when none was recorded;
 //! - `daemon`: the daemon that answers (its `beat`: who it is, when it started
 //!   and last finished a round) and the `record` of what it started with: the
@@ -664,8 +665,13 @@
 //! Nothing is looked into unless a rule allows it, and a place outside the root
 //! or one the operating system protects (see the census below) is never looked
 //! at, whatever the rules say. The rules say where to look; the kinds say what
-//! may be removed. The walk follows no link and does not cross to another
-//! volume. It finds the resources by what stands beside them: `target` beside
+//! may be removed. The walk starts at the fixed place of each `allow` rule (the
+//! directory of a path rule, the part of a glob before its first wildcard, the
+//! root for a name rule), follows no link and does not cross to another
+//! volume. It does not enter a resource it found, and does not enter a
+//! directory that a `deny` rule or a protected place closes. It finds the
+//! resources by their name and what stands beside them in the same listing,
+//! with no other read: `target` beside
 //! a `Cargo.toml` (`cargo_target`), `build` and `.gradle` beside a Gradle build
 //! file (`gradle_build`, `gradle_project`), `node_modules` beside a
 //! `package.json`, `.venv` beside a `pyproject.toml`, `requirements.txt`,
@@ -690,14 +696,26 @@
 //! in (a committed `dist`, a vendored directory: source, not output), one
 //! about which that could not be read, one that holds a denied place, and
 //! build output or dependencies that hold a git work tree (an editable
-//! checkout in a `.venv`). git is asked again right before each removal, and
-//! a resource it tracks files in by then is skipped.
+//! checkout in a `.venv`). The walk sees a `.git` directly inside a resource;
+//! one deeper, and the files git tracks, are read only for the resource about
+//! to be removed, right before its removal, and a resource that holds either
+//! by then is skipped.
+//!
+//! The age of a place is read from a few marker files in it (for `target`:
+//! `debug`, `release` and `.rustc_info.json`; for `node_modules`: the lock
+//! file the package manager writes there; for a cache: its own directory and
+//! those right below it), not from every file in it.
 //!
 //! The need is `recover_above` minus the free space of the volume of the root
 //! now; when that much is free already, a reclaim walks and removes nothing.
 //! A reclaim takes the bands in order, `stale`, `idle`, `recent`, `kept`,
-//! `claimed`, within a band the largest first, until what it picked covers the
-//! need. At the pressure `warning` (the default, a disk alert's first level, a
+//! `claimed`, within a band the oldest first. Nothing is measured: it removes
+//! one place at a time, reads the free space of the disk again after each,
+//! and stops as soon as the need is met (or the free space cannot be read).
+//! What a walk found is kept in the state directory (`space-found.json`) for
+//! six hours and used again for the same scope instead of a walk: a place that
+//! is gone is dropped, and when what was kept is used up and more is still
+//! wanted the scope is walked again, once. At the pressure `warning` (the default, a disk alert's first level, a
 //! schedule) it reaches only `stale` and `idle`; at `critical` (`--critical`,
 //! a disk alert's `critical` level) it reaches every band. A claimed place is
 //! removed only while the run that claims it is held in the queue, under the
@@ -706,17 +724,19 @@
 //! place itself, by file descriptor, without following a link or leaving the
 //! volume, and runs no program for it.
 //!
-//! `--dry-run` takes nothing and prints the selection in order, each place with
-//! its band, kind, size and who claims it, and how much would still be short.
-//! `--survey` (not with `--dry-run`) prints every place of the scope in its
-//! band, and what is never taken with why. Neither removes or records
+//! `--dry-run` takes nothing and prints the order in which places would be
+//! taken, each with its band, kind and who claims it. `--survey` (not with
+//! `--dry-run`) walks the scope and prints every place in its band, and what
+//! is never taken with why; `--sizes` (only with `--survey`) adds the size of
+//! each, read in parallel. Neither removes or records
 //! anything. The output is a `CleanReport` (`at`, `end`, `outcome`), whose
 //! `outcome` is `not_set` (no `[space]`), `no_mark` (no `recover_above`, here
 //! or in `[health.disk]`), `free_unread` (the free space could not be read),
 //! `surveyed`, `planned` or `reclaimed`. A reclaim records a `space_removed`
-//! event for each removal (the location, kind, band, size and outcome), one
-//! `space_reclaimed` (the pressure, the need, how many places it picked, the
-//! space they took and what the disk says was freed), and `need_unmet` (the
+//! event for each removal (the location, kind, band, outcome and `freed`: how
+//! much more the disk had free after it), one `space_reclaimed` (the pressure,
+//! the need, how many places it tried and what the disk says was freed), and
+//! `need_unmet` (the
 //! pressure, the need and how much is short) when less is free after it than
 //! was wanted. `status` shows the last one as `space`.
 //!
@@ -1345,17 +1365,25 @@
 //!   it that a place is in use is its band (a live lease's claim, a keep, the
 //!   time it was last touched), so a place in use that none of these shows (a
 //!   cache that a build outside lanectl reads) can be taken at its band.
-//! - The time a place was last touched is the newest modification time the
-//!   walk finds in it: a use that only reads a place does not change it.
+//! - The time a place was last touched is the newest modification time of a
+//!   few marker files in it, not of every file: a write deep inside that does
+//!   not touch a marker is not seen, and a use that only reads a place does
+//!   not change it.
+//! - What a walk found is used again for six hours: a resource made since is
+//!   not seen until the next walk (a reclaim walks again when what was kept
+//!   is used up and more is still wanted).
+//! - Removal stops when the disk says enough is free; free space another
+//!   program takes or gives back meanwhile counts too.
 //! - The owner of `keep` and `unkeep` is a name the caller gives (`user` by
 //!   default), not proof of who the caller is, and any owner may take back
 //!   another's keep by naming it with `--owner`.
 //! - The walk of `clean` goes down to a fixed depth below the root, and does
-//!   not go into `.git`, `node_modules`, a build output or a cache: a place
-//!   deeper than that is not found. A git work tree is gone into, so what is
+//!   not go into `.git` or a resource it found: a place deeper than that, or
+//!   inside a resource, is not found. A git work tree is gone into, so what is
 //!   inside it is found too. A link is not followed and another volume is not
-//!   entered. What could not be read is listed as such and never measured as
-//!   empty.
+//!   entered. A `node_modules`, `target` or `.venv` without its marker beside
+//!   it is not a resource. What could not be read is listed as such and never
+//!   measured as empty.
 //! - `clean` removes only regenerable resources (build output, dependency
 //!   directories, caches), never a work tree, a clone, a source directory or a
 //!   file. Only a claimed place is held while it is removed; a job can start

@@ -941,6 +941,7 @@ pub(super) async fn clean(
         call: call.clone(),
         dry_run: args.dry_run,
         survey: args.survey,
+        sizes: args.sizes,
         critical: args.critical,
     };
     removal(daemon, Endpoint::Clean, &call, &asked, signals).await

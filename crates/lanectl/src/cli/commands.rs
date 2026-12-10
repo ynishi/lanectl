@@ -112,7 +112,7 @@ use lanectl::app::ports::{
     Runner, Signals, Store, WorkspaceInspector, Worktrees,
 };
 use lanectl::app::settings::{PartialSettings, Settings, SettingsError, SourcedSettings};
-use lanectl::app::space::{GitFacts, Remove, SpaceIds, Walker};
+use lanectl::app::space::{FoundCache, GitFacts, Remove, SpaceIds, Walker};
 use lanectl::app::{
     App, Boot, RunInput, ServiceMode, ServiceRequest, StatusError, config_show, service_install,
     service_status, service_uninstall,
@@ -434,7 +434,7 @@ where
     G: Signals + 'static,
     W: WorkspaceInspector + 'static,
     H: Probe + DiskLedgerProbe + 'static,
-    L: Walker + GitFacts + Remove + 'static,
+    L: Walker + FoundCache + GitFacts + Remove + 'static,
     K: ProcessStopper + 'static,
     T: Worktrees + 'static,
     App<S, C, I, P, R, G, W, H, L, K, T>: Send + Sync,
@@ -672,7 +672,7 @@ where
     G: Signals + 'static,
     W: WorkspaceInspector + 'static,
     H: Probe + DiskLedgerProbe + 'static,
-    L: Walker + GitFacts + Remove + 'static,
+    L: Walker + FoundCache + GitFacts + Remove + 'static,
     K: ProcessStopper + 'static,
     T: Worktrees + 'static,
     App<S, C, I, P, R, G, W, H, L, K, T>: Send + Sync,
@@ -705,7 +705,7 @@ where
     G: Signals + 'static,
     W: WorkspaceInspector + 'static,
     H: Probe + DiskLedgerProbe + 'static,
-    L: Walker + GitFacts + Remove + 'static,
+    L: Walker + FoundCache + GitFacts + Remove + 'static,
     K: ProcessStopper + 'static,
     T: Worktrees + 'static,
     App<S, C, I, P, R, G, W, H, L, K, T>: Send + Sync,

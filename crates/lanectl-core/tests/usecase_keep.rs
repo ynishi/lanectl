@@ -320,7 +320,7 @@ async fn a_keep_that_has_ended_does_not_still_stand() {
 async fn bands(h: &Harness) -> Vec<(String, Band)> {
     let report = h
         .app
-        .clean(asked(CleanRun::Survey, Pressure::Warning))
+        .clean(asked(CleanRun::Survey { sizes: false }, Pressure::Warning))
         .await
         .unwrap();
     let outcome = report.outcome;

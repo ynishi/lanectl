@@ -168,7 +168,6 @@ pub fn surplus(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::health::Bytes;
     use crate::domain::space::occupant::Recoverable;
     use crate::domain::time::Timestamp;
 
@@ -176,7 +175,6 @@ mod tests {
         Occupant::new(
             Location::new(path).unwrap(),
             Kind::CargoTarget,
-            Bytes::new(10),
             Timestamp::from_micros(touched),
             Recoverable::Regenerable,
         )

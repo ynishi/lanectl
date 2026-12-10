@@ -21,7 +21,7 @@ use lanectl::app::ports::{
     Clock, DiskLedgerProbe, IdSource, LineAnswer, LineAsk, Probe, ProcessTable, Runner, Signals,
     Store, StoreError, WaitNotices, WorkspaceInspector, Worktrees,
 };
-use lanectl::app::space::{GitFacts, Remove, SpaceIds, Walker};
+use lanectl::app::space::{FoundCache, GitFacts, Remove, SpaceIds, Walker};
 use lanectl::app::{
     App, CleanCancel, CleanError, CleanReport, CleanRequest, CleanRun, HeartbeatError,
     HistoryError, HistoryReport, HistoryRequest, InboxError, InboxReport, InboxRequest, KeepError,
@@ -182,7 +182,7 @@ where
     G: Signals,
     W: WorkspaceInspector,
     H: Probe + DiskLedgerProbe,
-    L: Walker + GitFacts + Remove,
+    L: Walker + FoundCache + GitFacts + Remove,
     T: Worktrees,
     Self: Send + Sync,
 {

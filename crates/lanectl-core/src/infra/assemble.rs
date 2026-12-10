@@ -6,7 +6,8 @@
 //!       state dir ──create if missing, and the parents it lacks, mode 0700──> StoreDir (nothing read yet)
 //!       TokioClock  UuidIds  SysinfoProcesses  LocalRunner  TokioSignals::install()  FsWorkspaces  NixStopper
 //!       MachineProbe    (SysinfoProbe and PressureProbe for Probe, DiskLedgerFs for DiskLedgerProbe: the census walk)
-//!       MachineSpace    (SpaceFs for Walker and Remove, SpaceGit for GitFacts: the reclaim of space)
+//!       MachineSpace    (SpaceFs for Walker and Remove, SpaceCacheFile in the state dir for FoundCache,
+//!                        SpaceGit for GitFacts: the reclaim of space)
 //!       GitWorktrees (the `git` of worktrees.git, each read under timing.probe_timeout; the reclaim's
 //!                     SpaceGit reads with one of its own)
 //!       FsPrograms (the program files, for `status` and for the daemon's record of its program)
@@ -64,7 +65,7 @@
 
 use core::num::NonZeroU16;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
@@ -87,6 +88,7 @@ use super::service_systemd::{self, SystemdService};
 #[cfg(not(lanectl_platform))]
 use super::service_unsupported::UnsupportedService;
 use super::signals_tokio::{SignalsError, TokioSignals};
+use super::space_cache_fs::SpaceCacheFile;
 use super::space_fs::SpaceFs;
 use super::space_git::SpaceGit;
 use super::stopper_nix::NixStopper;
@@ -97,9 +99,9 @@ use super::worktrees_git::GitWorktrees;
 use crate::app::Ports;
 use crate::app::ports::{DiskLedgerProbe, Probe, ProbeError, StoreError};
 use crate::app::settings::Settings;
-use crate::app::space::{GitFacts, Remove, Walked, Walker};
+use crate::app::space::{Discovery, FoundCache, GitFacts, Remove, Walked, Walker};
 use crate::domain::census::{CensusRoot, DirPath, Protection, Snapshot};
-use crate::domain::health::Reading;
+use crate::domain::health::{Bytes, Reading};
 use crate::domain::space::{Deletable, Location, RemovalOutcome, Scope};
 use crate::domain::time::Timestamp;
 use crate::domain::worktree::Read;
@@ -187,22 +189,27 @@ impl DiskLedgerProbe for MachineProbe {
 }
 
 /// What the reclaim of space reads and removes with: the file system of this
-/// machine ([`SpaceFs`]: the walk and the removal) and git ([`SpaceGit`]:
-/// which files in a resource it tracks). Each port is answered by the adapter that is the
-/// port's own.
+/// machine ([`SpaceFs`]: the walk and the removal), what the last walk found
+/// ([`SpaceCacheFile`], in the state directory) and git ([`SpaceGit`]: which
+/// files in a resource it tracks). Each port is answered by the adapter that
+/// is the port's own.
 #[derive(Debug, Clone)]
 pub struct MachineSpace {
     /// Answers [`Walker`] and [`Remove`].
     pub files: SpaceFs,
+    /// Answers [`FoundCache`].
+    pub cache: SpaceCacheFile,
     /// Answers [`GitFacts`].
     pub git: SpaceGit,
 }
 
 impl MachineSpace {
-    /// The adapters of the reclaim, git read with `git`.
-    pub const fn new(git: GitWorktrees) -> Self {
+    /// The adapters of the reclaim, git read with `git`, what the last walk
+    /// found kept in `state_dir`.
+    pub fn new(git: GitWorktrees, state_dir: &Path) -> Self {
         Self {
             files: SpaceFs,
+            cache: SpaceCacheFile::in_dir(state_dir),
             git: SpaceGit::new(git),
         }
     }
@@ -211,6 +218,28 @@ impl MachineSpace {
 impl Walker for MachineSpace {
     async fn walk(&self, scope: &Scope) -> Walked {
         self.files.walk(scope).await
+    }
+
+    async fn present(&self, places: Vec<Location>) -> Vec<bool> {
+        self.files.present(places).await
+    }
+
+    async fn work_tree_below(&self, at: &Location) -> Read<bool> {
+        self.files.work_tree_below(at).await
+    }
+
+    async fn measure(&self, scope: &Scope, places: Vec<Location>) -> Vec<Read<Bytes>> {
+        self.files.measure(scope, places).await
+    }
+}
+
+impl FoundCache for MachineSpace {
+    async fn load(&self) -> Option<Discovery> {
+        self.cache.load().await
+    }
+
+    async fn save(&self, discovery: &Discovery) {
+        self.cache.save(discovery).await;
     }
 }
 
@@ -360,6 +389,7 @@ pub async fn assemble(
             source,
         })?;
     let signals = TokioSignals::install().map_err(AssembleError::Signals)?;
+    let space = MachineSpace::new(git_of(settings), &dir);
     Ok(Assembled {
         files: FsPrograms,
         ports: Ports {
@@ -371,7 +401,7 @@ pub async fn assemble(
             signals,
             workspaces: FsWorkspaces,
             probe: MachineProbe::default(),
-            space: MachineSpace::new(git_of(settings)),
+            space,
             stopper: NixStopper,
             trees: git_of(settings),
         },
@@ -419,7 +449,7 @@ pub type DaemonPorts = Ports<
 /// [`AssembleError::Signals`] when the signal handlers cannot be registered.
 pub fn assemble_client(
     settings: &Settings,
-    _locations: &Locations,
+    locations: &Locations,
 ) -> Result<ClientPorts, AssembleError> {
     let signals = TokioSignals::install().map_err(AssembleError::Signals)?;
     Ok(Ports {
@@ -431,7 +461,7 @@ pub fn assemble_client(
         signals,
         workspaces: FsWorkspaces,
         probe: MachineProbe::default(),
-        space: MachineSpace::new(git_of(settings)),
+        space: MachineSpace::new(git_of(settings), &locations.state_dir),
         stopper: NixStopper,
         trees: git_of(settings),
     })

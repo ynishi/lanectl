@@ -1,27 +1,29 @@
 //! What a reclaim of space, and a claim, say happened.
 //!
 //! ```text
-//!   SpaceNeeded ─> Selected ─> (Removed | PartlyRemoved | RemoveFailed | Skipped)* ─> Freed
-//!                           └> NeedUnmet           when the bands ran out first
+//!   SpaceNeeded ─> (Selected ─> (Removed | PartlyRemoved | RemoveFailed | Skipped)*)+ ─> Freed
+//!                                                          [─> NeedUnmet   less free than wanted at the end]
 //!   Claimed ─> Released                            a lane's run on a resource
 //! ```
 //!
 //! # Invariants
 //!
 //! - Each event is made by the transition it reports: [`SpaceEvent::needed`],
-//!   [`SpaceEvent::selected`] (and its `NeedUnmet`),
+//!   [`SpaceEvent::selected`],
 //!   [`Removal::record`](super::removal::Removal::record),
-//!   [`SpaceEvent::freed`], [`Claim::begin`](super::marks::Claim::begin) and
+//!   [`SpaceEvent::freed`], [`SpaceEvent::unmet`],
+//!   [`Claim::begin`](super::marks::Claim::begin) and
 //!   [`Claim::release`](super::marks::Claim::release).
-//! - `Freed` is what the disk says before and after (statfs), not the sum of
-//!   the sizes measured: other programs write meanwhile.
+//! - `Freed`, the `freed` of a removal and `NeedUnmet` are what the disk says
+//!   (statfs), never a size measured: nothing is measured, and other programs
+//!   write meanwhile.
 
 use super::ids::{ClaimId, RemovalId, SelectionId};
 use super::kind::Kind;
 use super::location::Location;
 use super::need::Need;
 use super::removal::{Skip, Trouble};
-use super::selection::{Fill, Selection};
+use super::selection::Selection;
 use crate::domain::health::Bytes;
 use crate::domain::ids::{OwnerName, WorkspaceKey};
 use crate::domain::time::Timestamp;
@@ -34,14 +36,13 @@ pub enum SpaceEvent {
         /// How much, and under which pressure.
         need: Need,
     },
-    /// What will be removed was chosen.
+    /// The order of removal was made.
     Selected {
         /// The selection.
         selection: SelectionId,
-        /// How many occupants it picked.
-        picked: u32,
-        /// The space they take.
-        total: Bytes,
+        /// How many occupants are in the order: the reclaim may stop before
+        /// the last.
+        reached: u32,
     },
     /// One occupant is gone (or was already gone).
     Removed {
@@ -53,8 +54,9 @@ pub enum SpaceEvent {
         location: Location,
         /// What it was.
         kind: Kind,
-        /// The space it took when measured.
-        expected: Bytes,
+        /// What the disk says the removal freed; none when the free space
+        /// could not be read before and after it.
+        freed: Option<Bytes>,
     },
     /// Part of one occupant is gone.
     PartlyRemoved {
@@ -114,7 +116,8 @@ pub enum SpaceEvent {
         /// When.
         at: Timestamp,
     },
-    /// The bands the pressure reaches ran out before the need was met.
+    /// The reclaim ended with less free than its need wanted: the bands the
+    /// pressure reaches ran out, or what was in them could not all be removed.
     NeedUnmet {
         /// The selection.
         selection: SelectionId,
@@ -131,23 +134,22 @@ impl SpaceEvent {
         Self::SpaceNeeded { need }
     }
 
-    /// What `selection` chose: `Selected`, and `NeedUnmet` after it when the
-    /// bands ran out first.
-    pub fn selected(selection: &Selection) -> Vec<Self> {
-        let picked = u32::try_from(selection.picked().len()).unwrap_or(u32::MAX);
-        let mut events = vec![Self::Selected {
+    /// That `selection` made its order.
+    pub fn selected(selection: &Selection) -> Self {
+        Self::Selected {
             selection: selection.id(),
-            picked,
-            total: selection.total(),
-        }];
-        if let Fill::Unmet { short } = selection.fill() {
-            events.push(Self::NeedUnmet {
-                selection: selection.id(),
-                need: selection.need().amount(),
-                short,
-            });
+            reached: u32::try_from(selection.order().len()).unwrap_or(u32::MAX),
         }
-        events
+    }
+
+    /// `NeedUnmet` when `free_after` is free at the end of the reclaim of
+    /// `selection` and that is short of `need`; none when it is not.
+    pub fn unmet(selection: SelectionId, need: &Need, free_after: Bytes) -> Option<Self> {
+        need.short_after(free_after).map(|short| Self::NeedUnmet {
+            selection,
+            need: need.amount(),
+            short,
+        })
     }
 
     /// What the disk freed, from its free space `before` and `after`.

@@ -14,7 +14,9 @@
 //! - A command that could not be run, failed or was late is [`Read::Failed`]:
 //!   the domain then keeps the resource.
 //! - The adapter only counts; whether the resource may go is
-//!   [`Recoverable::of`](crate::domain::space::Recoverable::of)'s.
+//!   [`Recoverable::of_tracked`](crate::domain::space::Recoverable::of_tracked)'s.
+//! - It is asked only of the resource a reclaim is about to remove, right
+//!   before the removal: never of every resource a walk found.
 //! - git is started only when a repository may hold the place: a cache
 //!   outside every work tree costs no process.
 

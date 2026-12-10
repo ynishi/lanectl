@@ -1,9 +1,11 @@
-//! The reclaim of space on fakes of every port: what a need selects, what a
-//! pressure reaches, what is never taken, and how a claim is held around its
-//! removal.
+//! The reclaim of space on fakes of every port: what a pressure reaches, in
+//! which order, when the reclaim stops, what is never taken, how a claim is
+//! held around its removal, and how what a walk found is used again.
 //!
-//! The walk is a fixed list of what it found; the clock stands still a hundred
-//! days after the epoch, so an occupant written at the epoch is stale.
+//! The walk is a fixed list of what it found (less what is gone); the disk
+//! has as much more free after a removal as the place removed took; the clock
+//! stands still a hundred days after the epoch, so an occupant written at the
+//! epoch is stale.
 
 #![allow(
     clippy::unwrap_used,
@@ -13,7 +15,7 @@
     reason = "a failing assertion is how a test reports"
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::{Future, ready};
 use std::num::NonZeroU16;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -23,14 +25,14 @@ use lanectl_core::app::CleanCancel;
 use lanectl_core::app::ports::Clock;
 use lanectl_core::app::settings::SpaceSettings;
 use lanectl_core::app::space::{
-    ClaimSource, DiskFree, DiskFreeError, Found, GitFacts, KeepSource, MarksError, Remove, RunHold,
-    SpaceIds, SpacePorts, SpaceReport, Walked, Walker,
+    ClaimSource, Discovery, DiskFree, DiskFreeError, Found, FoundCache, GitFacts, KeepSource,
+    MarksError, Remove, RunHold, SpaceIds, SpacePorts, SpaceReport, Walked, Walker,
 };
 use lanectl_core::domain::health::Bytes;
 use lanectl_core::domain::ids::{OwnerName, WorkspaceKey};
 use lanectl_core::domain::protected::Protection;
 use lanectl_core::domain::space::{
-    Band, Claim, ClaimId, Deletable, Fill, Irreplaceable, KeepMark, Kind, Location, Need, Pattern,
+    Band, Claim, ClaimId, Deletable, Irreplaceable, KeepMark, Kind, Location, Need, Pattern,
     Pressure, RemovalId, RemovalOutcome, Resource, ResourceName, Rule, Scope, SelectionId, Skip,
     SpaceEvent, Staleness,
 };
@@ -59,11 +61,10 @@ fn at(path: &str) -> Location {
     Location::new(path).unwrap()
 }
 
-fn found(path: &str, kind: Kind, size: u64, touched: Timestamp) -> Found {
+fn found(path: &str, kind: Kind, touched: Timestamp) -> Found {
     Found {
         location: at(path),
         kind,
-        size: Bytes::new(size),
         touched,
         holds_denied: false,
         holds_work_tree: false,
@@ -71,67 +72,134 @@ fn found(path: &str, kind: Kind, size: u64, touched: Timestamp) -> Found {
 }
 
 /// A scope of `/r` with all of it allowed.
-fn settings(resources: Vec<Resource>) -> SpaceSettings {
-    let scope = Scope::new(
+fn scope() -> Scope {
+    Scope::new(
         at("/r"),
         vec![Rule::allow(Pattern::parse("/r").unwrap())],
         Protection::NoPlaces,
-    );
+    )
+}
+
+fn settings(resources: Vec<Resource>) -> SpaceSettings {
     SpaceSettings::new(
-        scope,
+        scope(),
         resources,
         Staleness::default(),
         Some(Bytes::new(1000)),
     )
 }
 
-/// A need of `amount` at `pressure`.
-fn need(amount: u64, pressure: Pressure) -> Need {
-    Need::of(Bytes::new(amount), Bytes::new(0), pressure)
+/// A need to have `recover_above` free when the disk has what it has now, at
+/// `pressure`.
+fn need(ports: &Ports, recover_above: u64, pressure: Pressure) -> Need {
+    let free = ports.disk.free.load(Ordering::SeqCst);
+    Need::of(Bytes::new(recover_above), Bytes::new(free), pressure)
 }
 
 /// What the fakes did, in order: `remove <path>`, `hold <path>`,
 /// `release <path>`.
 type Journal = Arc<Mutex<Vec<String>>>;
 
+/// The places no longer there: removed, or gone by another hand.
+type Gone = Arc<Mutex<BTreeSet<Location>>>;
+
 struct FakeWalker {
-    walked: Walked,
+    found: Vec<Found>,
+    gone: Gone,
+    work_trees: BTreeMap<Location, Read<bool>>,
     walks: AtomicUsize,
+    measured: AtomicUsize,
 }
 
 impl Walker for FakeWalker {
     fn walk(&self, _scope: &Scope) -> impl Future<Output = Walked> + Send {
         self.walks.fetch_add(1, Ordering::SeqCst);
-        ready(self.walked.clone())
+        let gone = self.gone.lock().unwrap();
+        let found = self
+            .found
+            .iter()
+            .filter(|found| !gone.contains(&found.location))
+            .cloned()
+            .collect();
+        ready(Walked {
+            found,
+            unreadable: Vec::new(),
+        })
+    }
+
+    fn present(&self, places: Vec<Location>) -> impl Future<Output = Vec<bool>> + Send {
+        let gone = self.gone.lock().unwrap();
+        ready(places.iter().map(|place| !gone.contains(place)).collect())
+    }
+
+    fn work_tree_below(&self, at: &Location) -> impl Future<Output = Read<bool>> + Send {
+        ready(self.work_trees.get(at).copied().unwrap_or(Read::Got(false)))
+    }
+
+    fn measure(
+        &self,
+        _scope: &Scope,
+        places: Vec<Location>,
+    ) -> impl Future<Output = Vec<Read<Bytes>>> + Send {
+        self.measured.fetch_add(places.len(), Ordering::SeqCst);
+        ready(places.iter().map(|_| Read::Got(Bytes::new(100))).collect())
     }
 }
 
-/// How many files git tracks in a place: the first answer at the survey, the
-/// second at every ask after it (the re-check right before a removal); a place
-/// not written has none.
-type Tracked = BTreeMap<Location, (Read<u32>, Read<u32>)>;
+/// What the last walk found, kept in memory.
+#[derive(Default)]
+struct FakeCache {
+    kept: Mutex<Option<Discovery>>,
+}
+
+impl FakeCache {
+    fn kept(&self) -> Option<Discovery> {
+        self.kept.lock().unwrap().clone()
+    }
+}
+
+impl FoundCache for FakeCache {
+    fn load(&self) -> impl Future<Output = Option<Discovery>> + Send {
+        ready(self.kept())
+    }
+
+    fn save(&self, discovery: &Discovery) -> impl Future<Output = ()> + Send {
+        *self.kept.lock().unwrap() = Some(discovery.clone());
+        ready(())
+    }
+}
+
+/// How many files git tracks in a place; a place not written has none.
+type Tracked = BTreeMap<Location, Read<u32>>;
 
 struct FakeGit {
     tracked: Tracked,
-    asked: Mutex<BTreeMap<Location, usize>>,
+    asked: Mutex<Vec<Location>>,
+}
+
+impl FakeGit {
+    fn asked(&self) -> Vec<String> {
+        self.asked
+            .lock()
+            .unwrap()
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    }
 }
 
 impl GitFacts for FakeGit {
     fn tracked(&self, at: &Location) -> impl Future<Output = Read<u32>> + Send {
-        let mut asked = self.asked.lock().unwrap();
-        let times = asked.entry(at.clone()).or_default();
-        *times += 1;
-        let answer = match self.tracked.get(at) {
-            None => Read::Got(0),
-            Some((first, _)) if *times == 1 => *first,
-            Some((_, later)) => *later,
-        };
-        ready(answer)
+        self.asked.lock().unwrap().push(at.clone());
+        ready(self.tracked.get(at).copied().unwrap_or(Read::Got(0)))
     }
 }
 
+/// Removes a place: it is gone, and the disk has 100 bytes more free.
 struct FakeRemove {
     journal: Journal,
+    gone: Gone,
+    free: Arc<AtomicU64>,
 }
 
 impl Remove for FakeRemove {
@@ -140,15 +208,21 @@ impl Remove for FakeRemove {
             .lock()
             .unwrap()
             .push(format!("remove {}", target.location()));
+        self.gone.lock().unwrap().insert(target.location().clone());
+        self.free.fetch_add(100, Ordering::SeqCst);
         ready(RemovalOutcome::Removed)
     }
 }
 
-struct FakeDisk;
+struct FakeDisk {
+    free: Arc<AtomicU64>,
+    reads: AtomicUsize,
+}
 
 impl DiskFree for FakeDisk {
     fn free(&self, _at: &Location) -> impl Future<Output = Result<Bytes, DiskFreeError>> + Send {
-        ready(Ok(Bytes::new(0)))
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        ready(Ok(Bytes::new(self.free.load(Ordering::SeqCst))))
     }
 }
 
@@ -242,42 +316,55 @@ type Ports = SpacePorts<
     FakeHold,
     FakeIds,
     StillClock,
+    FakeCache,
 >;
 
-/// The ports over what the walk found, the claims, the keeps and the files
-/// git tracks, sharing one journal.
-fn ports(
-    found: Vec<Found>,
+/// What a test sets up besides what the walk finds.
+#[derive(Default)]
+struct Setup {
     claims: Vec<Claim>,
     keeps: Vec<KeepMark>,
     tracked: Tracked,
-    grant: bool,
-) -> (Ports, Journal) {
+    work_trees: BTreeMap<Location, Read<bool>>,
+    refuse_holds: bool,
+}
+
+/// The ports over what the walk finds and `setup`, on a disk with nothing
+/// free, sharing one journal.
+fn ports(found: Vec<Found>, setup: Setup) -> (Ports, Journal) {
     let journal: Journal = Arc::default();
+    let gone: Gone = Arc::default();
+    let free = Arc::new(AtomicU64::new(0));
     let ports = SpacePorts {
         walker: FakeWalker {
-            walked: Walked {
-                found,
-                unreadable: Vec::new(),
-            },
+            found,
+            gone: Arc::clone(&gone),
+            work_trees: setup.work_trees,
             walks: AtomicUsize::new(0),
+            measured: AtomicUsize::new(0),
         },
         git: FakeGit {
-            tracked,
+            tracked: setup.tracked,
             asked: Mutex::default(),
         },
         remove: FakeRemove {
             journal: Arc::clone(&journal),
+            gone,
+            free: Arc::clone(&free),
         },
-        disk: FakeDisk,
-        claims: FakeClaims(claims),
-        keeps: FakeKeeps(keeps),
+        disk: FakeDisk {
+            free,
+            reads: AtomicUsize::new(0),
+        },
+        claims: FakeClaims(setup.claims),
+        keeps: FakeKeeps(setup.keeps),
         holds: FakeHold {
             journal: Arc::clone(&journal),
-            grant,
+            grant: !setup.refuse_holds,
         },
         ids: FakeIds::default(),
         clock: StillClock,
+        cache: FakeCache::default(),
     };
     (ports, journal)
 }
@@ -295,23 +382,38 @@ fn claim_on(path: &str) -> Claim {
 }
 
 /// A stale free target, a stale kept one, a stale claimed one and a vendored
-/// `node_modules` that git tracks three files in, each of 100 bytes.
-fn marked_disk(grant: bool) -> (Ports, Journal) {
+/// `node_modules` that git tracks three files in.
+fn marked_disk(refuse_holds: bool) -> (Ports, Journal) {
     let mut tracked = Tracked::new();
-    tracked.insert(at("/r/v/node_modules"), (Read::Got(3), Read::Got(3)));
+    tracked.insert(at("/r/v/node_modules"), Read::Got(3));
     ports(
         vec![
-            found("/r/a/target", Kind::CargoTarget, 100, long_ago()),
-            found("/r/k/target", Kind::CargoTarget, 100, long_ago()),
-            found("/r/c/target", Kind::CargoTarget, 100, long_ago()),
-            found("/r/v/node_modules", Kind::NodeModules, 100, long_ago()),
+            found("/r/a/target", Kind::CargoTarget, long_ago()),
+            found("/r/k/target", Kind::CargoTarget, long_ago()),
+            found("/r/c/target", Kind::CargoTarget, long_ago()),
+            found("/r/v/node_modules", Kind::NodeModules, long_ago()),
         ],
-        vec![claim_on("/r/c/target")],
-        vec![KeepMark {
-            location: at("/r/k/target"),
-        }],
-        tracked,
-        grant,
+        Setup {
+            claims: vec![claim_on("/r/c/target")],
+            keeps: vec![KeepMark {
+                location: at("/r/k/target"),
+            }],
+            tracked,
+            refuse_holds,
+            ..Setup::default()
+        },
+    )
+}
+
+/// Three stale targets, `a`, `b` and `c`, and nothing else.
+fn three_targets() -> (Ports, Journal) {
+    ports(
+        vec![
+            found("/r/a/target", Kind::CargoTarget, long_ago()),
+            found("/r/b/target", Kind::CargoTarget, long_ago()),
+            found("/r/c/target", Kind::CargoTarget, long_ago()),
+        ],
+        Setup::default(),
     )
 }
 
@@ -322,12 +424,11 @@ async fn reclaim(ports: &Ports, settings: &SpaceSettings, need: Need) -> SpaceRe
         .unwrap()
 }
 
-fn picked(report: &SpaceReport) -> Vec<String> {
+fn removed(report: &SpaceReport) -> Vec<String> {
     report
-        .selection
-        .picked()
+        .removals
         .iter()
-        .map(|candidate| candidate.location().to_string())
+        .map(|removal| removal.location().to_string())
         .collect()
 }
 
@@ -335,52 +436,60 @@ fn journal(journal: &Journal) -> Vec<String> {
     journal.lock().unwrap().clone()
 }
 
+fn walks(ports: &Ports) -> usize {
+    ports.walker.walks.load(Ordering::SeqCst)
+}
+
 #[tokio::test]
-async fn a_need_of_nothing_walks_nothing_and_selects_nothing() {
-    let (ports, journal_of) = marked_disk(true);
-    let report = reclaim(&ports, &settings(Vec::new()), need(0, Pressure::Critical)).await;
+async fn a_need_of_nothing_walks_nothing_and_removes_nothing() {
+    let (ports, journal_of) = marked_disk(false);
+    let report = reclaim(
+        &ports,
+        &settings(Vec::new()),
+        need(&ports, 0, Pressure::Critical),
+    )
+    .await;
 
     assert!(report.need.is_nothing());
-    assert!(report.selection.picked().is_empty());
-    assert_eq!(report.selection.fill(), Fill::Nothing);
     assert!(report.removals.is_empty());
-    assert_eq!(ports.walker.walks.load(Ordering::SeqCst), 0);
+    assert_eq!(walks(&ports), 0);
     assert!(journal(&journal_of).is_empty());
 }
 
 #[tokio::test]
 async fn a_warning_leaves_the_kept_and_the_claimed_and_says_the_need_is_unmet() {
-    let (ports, journal_of) = marked_disk(true);
-    let report = reclaim(&ports, &settings(Vec::new()), need(1000, Pressure::Warning)).await;
+    let (ports, journal_of) = marked_disk(false);
+    let report = reclaim(
+        &ports,
+        &settings(Vec::new()),
+        need(&ports, 1000, Pressure::Warning),
+    )
+    .await;
 
-    assert_eq!(picked(&report), ["/r/a/target"]);
     assert_eq!(journal(&journal_of), ["remove /r/a/target"]);
-    assert_eq!(
-        report.selection.fill(),
-        Fill::Unmet {
-            short: Bytes::new(900)
-        }
-    );
+    assert_eq!(report.short, Some(Bytes::new(900)));
     assert!(report.events.iter().any(|event| matches!(
         event,
         SpaceEvent::NeedUnmet { short, .. } if *short == Bytes::new(900)
     )));
+    assert_eq!(report.removals[0].freed(), Some(Bytes::new(100)));
 }
 
 #[tokio::test]
 async fn a_critical_pressure_takes_the_kept_and_the_claimed_holding_the_claim() {
-    let (ports, journal_of) = marked_disk(true);
+    let (ports, journal_of) = marked_disk(false);
     let report = reclaim(
         &ports,
         &settings(Vec::new()),
-        need(1000, Pressure::Critical),
+        need(&ports, 1000, Pressure::Critical),
     )
     .await;
 
-    let picked = picked(&report);
-    assert_eq!(picked.len(), 3);
-    assert!(picked.contains(&"/r/k/target".to_owned()));
-    assert!(picked.contains(&"/r/c/target".to_owned()));
+    assert_eq!(
+        removed(&report),
+        ["/r/a/target", "/r/k/target", "/r/c/target"],
+        "stale, then kept, then claimed"
+    );
     let done = journal(&journal_of);
     let claimed: Vec<&String> = done
         .iter()
@@ -394,16 +503,15 @@ async fn a_critical_pressure_takes_the_kept_and_the_claimed_holding_the_claim() 
             "release /r/c/target"
         ]
     );
-    assert_eq!(report.removals.len(), 3);
 }
 
 #[tokio::test]
 async fn a_claim_that_cannot_be_held_is_skipped() {
-    let (ports, journal_of) = marked_disk(false);
+    let (ports, journal_of) = marked_disk(true);
     let report = reclaim(
         &ports,
         &settings(Vec::new()),
-        need(1000, Pressure::Critical),
+        need(&ports, 1000, Pressure::Critical),
     )
     .await;
 
@@ -418,115 +526,236 @@ async fn a_claim_that_cannot_be_held_is_skipped() {
 }
 
 #[tokio::test]
-async fn a_resource_git_tracks_files_in_is_never_selected_even_at_critical() {
-    let (ports, journal_of) = marked_disk(true);
+async fn the_reclaim_stops_as_soon_as_the_disk_says_enough_is_free() {
+    let (ports, journal_of) = three_targets();
     let report = reclaim(
         &ports,
         &settings(Vec::new()),
-        need(1_000_000, Pressure::Critical),
+        need(&ports, 150, Pressure::Warning),
     )
     .await;
 
-    assert!(!picked(&report).contains(&"/r/v/node_modules".to_owned()));
+    assert_eq!(
+        journal(&journal_of),
+        ["remove /r/a/target", "remove /r/b/target"],
+        "after `b` the disk has 200 free, and `c` is not touched"
+    );
+    assert_eq!(report.short, None);
+    assert_eq!(report.freed, Some(Bytes::new(200)));
+    assert!(
+        !report
+            .events
+            .iter()
+            .any(|event| matches!(event, SpaceEvent::NeedUnmet { .. }))
+    );
+}
+
+#[tokio::test]
+async fn git_is_asked_only_of_the_places_about_to_be_removed() {
+    let (ports, _journal) = three_targets();
+    reclaim(
+        &ports,
+        &settings(Vec::new()),
+        need(&ports, 100, Pressure::Warning),
+    )
+    .await;
+
+    assert_eq!(ports.git.asked(), ["/r/a/target"]);
+}
+
+#[tokio::test]
+async fn a_resource_git_tracks_files_in_is_skipped_right_before_its_removal() {
+    let (ports, journal_of) = marked_disk(false);
+    let report = reclaim(
+        &ports,
+        &settings(Vec::new()),
+        need(&ports, 1_000_000, Pressure::Critical),
+    )
+    .await;
+
     assert!(!journal(&journal_of).contains(&"remove /r/v/node_modules".to_owned()));
-    let guarded = report
-        .guarded
-        .iter()
-        .find(|guarded| guarded.occupant().location() == &at("/r/v/node_modules"))
-        .expect("the vendored node_modules is guarded");
-    assert_eq!(guarded.why(), Irreplaceable::Tracked { files: 3 });
-}
-
-#[tokio::test]
-async fn a_resource_whose_tracked_files_cannot_be_read_is_never_selected() {
-    let mut tracked = Tracked::new();
-    tracked.insert(at("/r/u/target"), (Read::Failed, Read::Failed));
-    let (ports, journal_of) = ports(
-        vec![found("/r/u/target", Kind::CargoTarget, 100, long_ago())],
-        Vec::new(),
-        Vec::new(),
-        tracked,
-        true,
-    );
-    let report = reclaim(
-        &ports,
-        &settings(Vec::new()),
-        need(1_000_000, Pressure::Critical),
-    )
-    .await;
-
-    assert!(report.selection.picked().is_empty());
-    assert!(journal(&journal_of).is_empty());
-    assert_eq!(report.guarded.len(), 1);
-    assert_eq!(report.guarded[0].why(), Irreplaceable::TrackedUnread);
-}
-
-#[tokio::test]
-async fn a_resource_git_began_to_track_files_in_after_the_survey_is_skipped_not_removed() {
-    let mut tracked = Tracked::new();
-    tracked.insert(at("/r/d/target"), (Read::Got(0), Read::Got(2)));
-    let (ports, journal_of) = ports(
-        vec![
-            found("/r/d/target", Kind::CargoTarget, 100, long_ago()),
-            found("/r/e/target", Kind::CargoTarget, 100, long_ago()),
-        ],
-        Vec::new(),
-        Vec::new(),
-        tracked,
-        true,
-    );
-    let report = reclaim(
-        &ports,
-        &settings(Vec::new()),
-        need(1_000_000, Pressure::Critical),
-    )
-    .await;
-
-    assert_eq!(picked(&report).len(), 2);
-    assert_eq!(journal(&journal_of), ["remove /r/e/target"]);
     assert!(report.skipped.iter().any(|(place, why)| {
-        place == &at("/r/d/target") && *why == Skip::Tracked(Irreplaceable::Tracked { files: 2 })
+        place == &at("/r/v/node_modules")
+            && *why == Skip::NotRegenerable(Irreplaceable::Tracked { files: 3 })
     }));
 }
 
 #[tokio::test]
-async fn build_output_holding_a_work_tree_is_never_selected_but_a_cache_is() {
-    let mut inner = found("/r/p/.venv", Kind::PythonVenv, 100, long_ago());
-    inner.holds_work_tree = true;
-    let mut cache = found("/r/.cargo/git", Kind::Cache, 100, long_ago());
-    cache.holds_work_tree = true;
+async fn a_resource_whose_tracked_files_cannot_be_read_is_skipped() {
+    let mut tracked = Tracked::new();
+    tracked.insert(at("/r/u/target"), Read::Failed);
     let (ports, journal_of) = ports(
-        vec![inner, cache],
-        Vec::new(),
-        Vec::new(),
-        Tracked::new(),
-        true,
+        vec![found("/r/u/target", Kind::CargoTarget, long_ago())],
+        Setup {
+            tracked,
+            ..Setup::default()
+        },
     );
     let report = reclaim(
         &ports,
         &settings(Vec::new()),
-        need(1_000_000, Pressure::Critical),
+        need(&ports, 1_000_000, Pressure::Critical),
     )
     .await;
 
-    assert_eq!(picked(&report), ["/r/.cargo/git"]);
+    assert!(journal(&journal_of).is_empty());
+    assert_eq!(
+        report.skipped,
+        [(
+            at("/r/u/target"),
+            Skip::NotRegenerable(Irreplaceable::TrackedUnread)
+        )]
+    );
+}
+
+#[tokio::test]
+async fn build_output_holding_a_work_tree_is_never_taken_but_a_cache_is() {
+    let mut inner = found("/r/p/.venv", Kind::PythonVenv, long_ago());
+    inner.holds_work_tree = true;
+    let mut cache = found("/r/.cargo/git", Kind::Cache, long_ago());
+    cache.holds_work_tree = true;
+    let (ports, journal_of) = ports(vec![inner, cache], Setup::default());
+    let report = reclaim(
+        &ports,
+        &settings(Vec::new()),
+        need(&ports, 1_000_000, Pressure::Critical),
+    )
+    .await;
+
     assert_eq!(journal(&journal_of), ["remove /r/.cargo/git"]);
     assert_eq!(report.guarded.len(), 1);
     assert_eq!(report.guarded[0].why(), Irreplaceable::HoldsWorkTree);
 }
 
 #[tokio::test]
-async fn copies_beyond_a_resources_count_go_stale() {
+async fn a_work_tree_deeper_in_dependencies_is_seen_right_before_the_removal() {
+    let mut work_trees = BTreeMap::new();
+    work_trees.insert(at("/r/p/node_modules"), Read::Got(true));
+    work_trees.insert(at("/r/q/node_modules"), Read::Failed);
     let (ports, journal_of) = ports(
         vec![
-            found("/r/x/node_modules", Kind::NodeModules, 100, hours_ago(1)),
-            found("/r/y/node_modules", Kind::NodeModules, 100, hours_ago(2)),
-            found("/r/z/node_modules", Kind::NodeModules, 100, hours_ago(3)),
+            found("/r/p/node_modules", Kind::NodeModules, long_ago()),
+            found("/r/q/node_modules", Kind::NodeModules, long_ago()),
         ],
-        Vec::new(),
-        Vec::new(),
-        Tracked::new(),
-        true,
+        Setup {
+            work_trees,
+            ..Setup::default()
+        },
+    );
+    let report = reclaim(
+        &ports,
+        &settings(Vec::new()),
+        need(&ports, 1_000_000, Pressure::Critical),
+    )
+    .await;
+
+    assert!(journal(&journal_of).is_empty());
+    assert_eq!(
+        report.skipped,
+        [
+            (
+                at("/r/p/node_modules"),
+                Skip::NotRegenerable(Irreplaceable::HoldsWorkTree)
+            ),
+            (
+                at("/r/q/node_modules"),
+                Skip::NotRegenerable(Irreplaceable::WorkTreeUnread)
+            ),
+        ]
+    );
+    assert!(
+        ports.git.asked().is_empty(),
+        "git is not asked after a work tree"
+    );
+}
+
+#[tokio::test]
+async fn the_next_reclaim_uses_what_the_walk_found_without_walking() {
+    let (ports, journal_of) = three_targets();
+    let settings = settings(Vec::new());
+
+    let first = reclaim(&ports, &settings, need(&ports, 100, Pressure::Warning)).await;
+    let second = reclaim(&ports, &settings, need(&ports, 200, Pressure::Warning)).await;
+
+    assert!(first.walked);
+    assert!(!second.walked);
+    assert_eq!(walks(&ports), 1);
+    assert_eq!(
+        journal(&journal_of),
+        ["remove /r/a/target", "remove /r/b/target"]
+    );
+    let kept: Vec<String> = ports
+        .cache
+        .kept()
+        .unwrap()
+        .found
+        .iter()
+        .map(|found| found.location.to_string())
+        .collect();
+    assert_eq!(kept, ["/r/c/target"], "what was removed is no longer kept");
+}
+
+#[tokio::test]
+async fn a_kept_place_that_is_gone_is_dropped_and_the_scope_is_walked_again_when_more_is_wanted() {
+    let (ports, journal_of) = three_targets();
+    let settings = settings(Vec::new());
+    reclaim(&ports, &settings, need(&ports, 100, Pressure::Warning)).await;
+    // `b` is removed by another hand.
+    ports.walker.gone.lock().unwrap().insert(at("/r/b/target"));
+
+    let report = reclaim(&ports, &settings, need(&ports, 1000, Pressure::Warning)).await;
+
+    assert_eq!(
+        journal(&journal_of),
+        ["remove /r/a/target", "remove /r/c/target"]
+    );
+    assert!(
+        report.walked,
+        "what was kept was used up, and more was wanted"
+    );
+    assert_eq!(walks(&ports), 2);
+    assert_eq!(report.short, Some(Bytes::new(800)));
+}
+
+#[tokio::test]
+async fn a_kept_walk_that_is_old_or_of_another_scope_is_not_used() {
+    let (ports, _journal) = three_targets();
+    let settings = settings(Vec::new());
+    ports.survey(&settings, false).await.unwrap();
+    let made_here = ports.cache.kept().unwrap();
+    // What was kept names a place no walk finds now: if it were used, that
+    // place would be the one removed.
+    let elsewhere = vec![found("/r/old/target", Kind::CargoTarget, long_ago())];
+    *ports.cache.kept.lock().unwrap() = Some(Discovery {
+        made: hours_ago(7),
+        scope: made_here.scope.clone(),
+        found: elsewhere.clone(),
+    });
+
+    let report = reclaim(&ports, &settings, need(&ports, 100, Pressure::Warning)).await;
+    assert!(report.walked, "seven hours old");
+    assert_eq!(removed(&report), ["/r/a/target"]);
+
+    *ports.cache.kept.lock().unwrap() = Some(Discovery {
+        made: now(),
+        scope: "/elsewhere".to_owned(),
+        found: elsewhere,
+    });
+    let report = reclaim(&ports, &settings, need(&ports, 200, Pressure::Warning)).await;
+    assert!(report.walked, "another scope");
+    assert_eq!(removed(&report), ["/r/b/target"]);
+    assert_eq!(walks(&ports), 3);
+}
+
+#[tokio::test]
+async fn a_survey_measures_only_when_asked_and_copies_beyond_a_count_go_stale() {
+    let (ports, journal_of) = ports(
+        vec![
+            found("/r/x/node_modules", Kind::NodeModules, hours_ago(1)),
+            found("/r/y/node_modules", Kind::NodeModules, hours_ago(2)),
+            found("/r/z/node_modules", Kind::NodeModules, hours_ago(3)),
+        ],
+        Setup::default(),
     );
     let deps = Resource::new(
         ResourceName::new("deps").unwrap(),
@@ -536,7 +765,9 @@ async fn copies_beyond_a_resources_count_go_stale() {
     );
     let settings = settings(vec![deps]);
 
-    let survey = ports.survey(&settings).await.unwrap();
+    let survey = ports.survey(&settings, false).await.unwrap();
+    assert!(survey.sizes.is_empty());
+    assert_eq!(ports.walker.measured.load(Ordering::SeqCst), 0);
     let bands: BTreeMap<String, Band> = survey
         .assessment
         .candidates()
@@ -547,12 +778,38 @@ async fn copies_beyond_a_resources_count_go_stale() {
     assert_eq!(bands["/r/y/node_modules"], Band::Stale);
     assert_eq!(bands["/r/z/node_modules"], Band::Stale);
 
-    let report = reclaim(&ports, &settings, need(1000, Pressure::Warning)).await;
-    let mut removed = journal(&journal_of);
-    removed.sort();
+    let sized = ports.survey(&settings, true).await.unwrap();
+    assert_eq!(sized.sizes.len(), 3);
     assert_eq!(
-        removed,
-        ["remove /r/y/node_modules", "remove /r/z/node_modules"]
+        sized.sizes[&at("/r/x/node_modules")],
+        Read::Got(Bytes::new(100))
     );
-    assert!(!picked(&report).contains(&"/r/x/node_modules".to_owned()));
+
+    reclaim(&ports, &settings, need(&ports, 1000, Pressure::Warning)).await;
+    assert_eq!(
+        journal(&journal_of),
+        ["remove /r/z/node_modules", "remove /r/y/node_modules"],
+        "the oldest first, and the recent one is not reached"
+    );
+    assert_eq!(
+        walks(&ports),
+        3,
+        "the survey's walk is used first; more is wanted, so the scope is walked once more"
+    );
+}
+
+#[tokio::test]
+async fn the_disk_is_read_again_after_each_removal() {
+    let (ports, _journal) = three_targets();
+    let report = reclaim(
+        &ports,
+        &settings(Vec::new()),
+        need(&ports, 1000, Pressure::Warning),
+    )
+    .await;
+
+    assert_eq!(removed(&report).len(), 3);
+    // Once before, once after each of three removals, once at the end.
+    assert_eq!(ports.disk.reads.load(Ordering::SeqCst), 5);
+    assert_eq!(report.short, Some(Bytes::new(700)));
 }

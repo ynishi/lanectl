@@ -2,12 +2,12 @@
 //!
 //! ```text
 //!   RemovalOutcome  Removed | Absent | PartlyRemoved(trouble) | Failed(trouble)     what the adapter says
-//!   Removal::record(id, selection, candidate, outcome) ──> (Removal, SpaceEvent)
-//!        Removed, Absent ──> SpaceEvent::Removed
+//!   Removal::record(id, selection, candidate, outcome, freed) ──> (Removal, SpaceEvent)
+//!        Removed, Absent ──> SpaceEvent::Removed       freed: the free space after it less before it
 //!        PartlyRemoved   ──> SpaceEvent::PartlyRemoved
 //!        Failed          ──> SpaceEvent::RemoveFailed
-//!   Skip                 ClaimNotHeld | Cancelled | Tracked(why)
-//!                                                         a picked occupant that was not touched
+//!   Skip                 ClaimNotHeld | Cancelled | NotRegenerable(why)
+//!                                                         an occupant of the order that was not touched
 //! ```
 //!
 //! # Invariants
@@ -18,9 +18,12 @@
 //! - A picked occupant a claim is on is removed only while the run that made
 //!   the claim is held; one whose run could not be held is skipped
 //!   ([`Skip::ClaimNotHeld`]), not removed.
-//! - Whether git tracks files in a resource is asked again right before it is
-//!   removed: one that git tracks files in now, or that could not be asked,
-//!   is skipped ([`Skip::Tracked`]), not removed.
+//! - Right before a resource is removed, a git work tree below it is looked
+//!   for and git is asked which files it tracks in it: one that holds a work
+//!   tree or that git tracks files in, or that could not be asked, is skipped
+//!   ([`Skip::NotRegenerable`]), not removed.
+//! - What a removal freed is what the disk says before and after it, not a
+//!   size measured.
 
 use super::band::Band;
 use super::event::SpaceEvent;
@@ -110,9 +113,9 @@ pub enum Skip {
     ClaimNotHeld(ClaimId),
     /// The reclaim was cancelled before it came to it.
     Cancelled,
-    /// Asked again right before its removal, git tracks files in it, or it
-    /// could not be asked.
-    Tracked(Irreplaceable),
+    /// Looked at again right before its removal, it holds a git work tree or
+    /// git tracks files in it, or that could not be read.
+    NotRegenerable(Irreplaceable),
 }
 
 /// The removal of one occupant.
@@ -123,18 +126,21 @@ pub struct Removal {
     location: Location,
     kind: Kind,
     band: Band,
-    expected: Bytes,
+    freed: Option<Bytes>,
     outcome: RemovalOutcome,
 }
 
 impl Removal {
-    /// The removal of `candidate`, picked by `selection`, that came to
-    /// `outcome`, and its event: the one place an outcome becomes an event.
+    /// The removal of `candidate`, in the order of `selection`, that came to
+    /// `outcome` and after which the disk had `freed` more free (none when
+    /// that could not be read), and its event: the one place an outcome
+    /// becomes an event.
     pub fn record(
         id: RemovalId,
         selection: SelectionId,
         candidate: &Candidate,
         outcome: RemovalOutcome,
+        freed: Option<Bytes>,
     ) -> (Self, SpaceEvent) {
         let removal = Self {
             id,
@@ -142,7 +148,7 @@ impl Removal {
             location: candidate.location().clone(),
             kind: candidate.occupant().kind(),
             band: candidate.band(),
-            expected: candidate.size(),
+            freed,
             outcome,
         };
         let location = removal.location.clone();
@@ -152,7 +158,7 @@ impl Removal {
                 removal: id,
                 location,
                 kind: removal.kind,
-                expected: removal.expected,
+                freed: removal.freed,
             },
             RemovalOutcome::PartlyRemoved(trouble) => SpaceEvent::PartlyRemoved {
                 selection,
@@ -195,9 +201,9 @@ impl Removal {
         self.band
     }
 
-    /// The space it took when it was measured.
-    pub const fn expected(&self) -> Bytes {
-        self.expected
+    /// What the disk says it freed; none when that could not be read.
+    pub const fn freed(&self) -> Option<Bytes> {
+        self.freed
     }
 
     /// What came of it.

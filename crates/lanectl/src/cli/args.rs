@@ -340,13 +340,18 @@ pub struct ReleaseArgs {
 #[derive(Debug, Args)]
 pub struct CleanArgs {
     /// Only show what would be taken, in the order of deletion, with the band
-    /// and size of each; nothing is removed.
+    /// of each (a reclaim stops in it as soon as the disk has what is wanted);
+    /// nothing is removed.
     #[arg(long)]
     pub dry_run: bool,
     /// Only show every resource in the scope of `[space]` in its band, and
     /// what is never taken, with why; nothing is removed.
     #[arg(long, conflicts_with = "dry_run")]
     pub survey: bool,
+    /// With `--survey`: measure the space each resource takes too. It reads
+    /// every file of every resource, so it is the slow survey.
+    #[arg(long, requires = "survey")]
+    pub sizes: bool,
     /// Reclaim at the critical pressure: every band may be taken, not only
     /// what is stale or idle.
     #[arg(long, conflicts_with = "survey")]
@@ -1068,7 +1073,13 @@ mod tests {
         let Command::Clean(survey) = parse(&["clean", "--survey"]).unwrap().command else {
             panic!("not clean");
         };
-        assert!(survey.survey);
+        assert!(survey.survey && !survey.sizes);
+        let Command::Clean(sized) = parse(&["clean", "--survey", "--sizes"]).unwrap().command
+        else {
+            panic!("not clean");
+        };
+        assert!(sized.survey && sized.sizes);
+        assert!(parse(&["clean", "--sizes"]).is_err());
         assert!(parse(&["clean", "--survey", "--dry-run"]).is_err());
         assert!(parse(&["clean", "--workspace", "/x"]).is_err());
         assert!(parse(&["clean", "/x"]).is_err());
@@ -1087,6 +1098,7 @@ mod tests {
             "claimed",
             "--dry-run",
             "--survey",
+            "--sizes",
             "--critical",
             "need_unmet",
             "125",

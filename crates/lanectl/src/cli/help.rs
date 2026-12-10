@@ -839,8 +839,10 @@ Python project file) and the caches of tools (`~/.cargo/registry`, \
 `~/.cargo/git`, `~/.gradle/caches`, `~/.npm/_cacache`, `~/.nuget/packages`, \
 `~/.cache/*`, `~/Library/Caches/*`). A worktree, a clone, source files and \
 any other directory or file are never removed: the walk only goes through \
-them to find the resources inside. Removing worktrees is `lanectl \
-worktrees`.
+them to find the resources inside. A resource is told by its name and the \
+marker file beside it in the same listing; the walk starts at the fixed \
+place of each allow rule, does not enter a resource it found, and leaves \
+links and other disks alone. Removing worktrees is `lanectl worktrees`.
 
 Nothing is removed unless the settings file has a `[space]` table: without \
 it the command says so and does nothing. The scope is `space.root` (the \
@@ -852,10 +854,18 @@ taken in this order: `stale` and `idle` (untouched for the `stale_after` or \
 its `copies`), `recent`, `kept` (a keep touches it: `cleanup.keep` or \
 `lanectl keep`), `claimed` (the workspace of a live lease, or a fixed place \
 of a resource `[space.claims]` names for the lease's class). Within a band \
-the oldest goes first, then the largest. A resource that git tracks files \
-in (a committed `dist`, a vendored directory), one that holds a denied \
-place, and build output or dependencies that hold a git work tree are \
-never taken; git is asked again right before each removal.
+the oldest goes first (its age is read from a few marker files, not from \
+every file in it). A resource that git tracks files in (a committed \
+`dist`, a vendored directory), one that holds a denied place, and build \
+output or dependencies that hold a git work tree are never taken; git is \
+asked only of the resource about to be removed, right before its removal.
+
+Nothing is measured: the resources are removed one at a time, the free \
+space of the disk is read again after each, and the reclaim stops as soon \
+as it is back at `space.recover_above`. What a walk found is kept in the \
+state directory for six hours and used again for the same scope; a place \
+that is gone is dropped, and the scope is walked again when what was kept \
+is used up and more is still wanted.
 
 How much is wanted is `space.recover_above` (or the `recover_above` of \
 `[health.disk]`) less the free space now; with neither written nothing can \
@@ -866,10 +876,11 @@ while the run that claims it is held (a job for it waits); one that cannot \
 be held is skipped. When less is free afterwards than was wanted, \
 `need_unmet` is recorded with how much is still short.
 
-`--dry-run` prints what would be taken, in order, with the band, kind and \
-size of each and how much would still be short, and removes nothing. \
-`--survey` prints every resource of the scope in its band, and what is \
-never taken with why, and removes nothing. Each removal is recorded as \
+`--dry-run` prints the order in which resources would be taken, with the \
+band and kind of each, and removes nothing. `--survey` walks the scope and \
+prints every resource in its band, and what is never taken with why, and \
+removes nothing; `--sizes` adds the size of each (read in parallel, which \
+takes longer). Each removal is recorded as \
 `space_removed`, and the reclaim as `space_reclaimed`; `lanectl status` \
 shows the last one.
 

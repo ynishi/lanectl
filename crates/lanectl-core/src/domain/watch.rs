@@ -22,8 +22,8 @@
 //!                      │    | ReactionAbandoned (a reclaim left running at the stop)
 //!                      │    | ReactionTimedOut (a reaction stopped because its time limit came)
 //!                      │ the reclaim of space (`lanectl clean`, a `do = "clean"` of an alert or a schedule)
-//!                      ├──> SpaceRemoved (each occupant it picked and tried, and what came of it)
-//!                      │    then SpaceReclaimed (the need, what it picked, what the disk freed, how long it took)
+//!                      ├──> SpaceRemoved (each occupant it tried, what came of it, what the disk freed)
+//!                      │    then SpaceReclaimed (the need, how many it tried, what the disk freed, how long it took)
 //!                      │    then NeedUnmet (only when less is free than it was to leave)
 //!                      │ the census, for what it found
 //!                      ├──> DiskUnaccounted (a large directory, new or grown)
@@ -344,8 +344,11 @@ pub enum WatchEvent {
         kind: Kind,
         /// Its band when it was picked.
         band: Band,
-        /// The space it took when it was measured.
-        size: Bytes,
+        /// What the disk says the removal freed (the free space after it less
+        /// before it); none when that could not be read, and in a record an
+        /// earlier version wrote (it wrote a size it measured instead).
+        #[cfg_attr(feature = "infra", serde(default))]
+        freed: Option<Bytes>,
         /// What came of the removal.
         outcome: RemovalOutcome,
     },
@@ -359,10 +362,9 @@ pub enum WatchEvent {
         pressure: Pressure,
         /// How much was wanted.
         need: Bytes,
-        /// How many occupants it picked.
+        /// How many occupants it tried to remove: it stops as soon as the
+        /// disk has what was wanted.
         picked: u32,
-        /// The space the picked occupants took when they were measured.
-        total: Bytes,
         /// What the disk says was freed; none when the free space could not
         /// be read before and after.
         freed: Option<Bytes>,
@@ -949,7 +951,7 @@ mod tests {
             location: "/work/ws/target".to_owned(),
             kind: Kind::CargoTarget,
             band: Band::Stale,
-            size: Bytes::new(2 << 30),
+            freed: Some(Bytes::new(2 << 30)),
             outcome: RemovalOutcome::Removed,
         };
         let reclaimed = WatchEvent::SpaceReclaimed {
@@ -957,7 +959,6 @@ mod tests {
             pressure: Pressure::Warning,
             need: Bytes::new(4 << 30),
             picked: 1,
-            total: Bytes::new(2 << 30),
             freed: Some(Bytes::new(2 << 30)),
             took: Some(Span::from_secs(12)),
         };
