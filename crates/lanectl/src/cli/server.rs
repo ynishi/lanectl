@@ -1167,7 +1167,8 @@ fn removal_event<E: std::error::Error + 'static>(
 }
 
 async fn clean(State(served): State<Served>, Json(request): Json<CleanRequestWire>) -> Response {
-    let CleanRequestWire { call, dry_run } = request;
+    let (run, pressure) = (request.run(), request.pressure());
+    let CleanRequestWire { call, .. } = request;
     let (sender, receiver) = mpsc::channel(EVENTS);
     let stop = served.open_call(&call);
     let ping = served.life().ping;
@@ -1175,7 +1176,7 @@ async fn clean(State(served): State<Served>, Json(request): Json<CleanRequestWir
     tokio::spawn(async move {
         let _running = running;
         let (switch, cancel) = CleanCancel::new();
-        let work = served.desk.clean(dry_run, cancel);
+        let work = served.desk.clean(run, pressure, cancel);
         let (done, stopped) =
             closed_when_stopped(&served, &call, &sender, &stop, &switch, work).await;
         served.close_call(&call);

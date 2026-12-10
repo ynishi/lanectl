@@ -5,8 +5,6 @@
 //! adapter wants wherever the temporary directory is. Nothing here names a path
 //! outside it, except `/`, which is refused before anything is looked at.
 
-use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
@@ -32,17 +30,10 @@ async fn area() -> Area {
     }
 }
 
-fn dir_of(path: &Path) -> SweepDir {
-    SweepDir::new(path.to_str().unwrap()).unwrap()
-}
-
-fn entry(raw: &str) -> SweepEntry {
-    SweepEntry::parse(raw).unwrap()
-}
-
-/// What removing `raw` below `frees` says.
+/// What removing `raw` (plain names joined by `/`) below `frees` says.
 fn removed(frees: &Path, raw: &str) -> ItemOutcome {
-    remove_entry(&dir_of(frees), &entry(raw))
+    let parts: Vec<&str> = raw.split('/').collect();
+    remove_parts(frees.to_str().unwrap(), &parts)
 }
 
 async fn exists(path: &Path) -> bool {
@@ -212,13 +203,20 @@ async fn a_directory_that_is_a_file_is_not_a_directory() {
 #[test]
 fn the_top_of_the_file_system_is_too_shallow_and_nothing_is_looked_at() {
     assert_eq!(
-        remove_entry(&SweepDir::new("/").unwrap(), &entry("anything")),
+        remove_parts("/", &["anything"]),
         ItemOutcome::Refused(EntryRefusal::TooShallow)
     );
-    assert_eq!(
-        list_contents_blocking(&SweepDir::new("/").unwrap()),
-        Err(EntryRefusal::TooShallow)
-    );
+}
+
+#[test]
+fn a_part_that_is_not_one_plain_name_is_refused() {
+    for part in ["", ".", "..", "a/b"] {
+        assert_eq!(
+            remove_parts("/a/b/c", &[part]),
+            ItemOutcome::Refused(EntryRefusal::Unreadable),
+            "{part:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -245,16 +243,9 @@ async fn a_link_inside_a_tree_is_removed_and_not_followed() {
 }
 
 #[tokio::test]
-async fn a_fifo_is_removed_like_a_file_and_listed_as_another_kind() {
+async fn a_fifo_is_removed_like_a_file() {
     let area = area().await;
     nix::unistd::mkfifo(&area.frees.join("pipe"), Mode::S_IRWXU).unwrap();
-    assert_eq!(
-        list_contents_blocking(&dir_of(&area.frees)),
-        Ok(vec![ListedName::Utf8 {
-            name: "pipe".to_owned(),
-            kind: ListedKind::Other
-        }])
-    );
     assert_eq!(
         removed(&area.frees, "pipe"),
         ItemOutcome::Removed { kept_mounts: 0 }
@@ -354,7 +345,9 @@ async fn the_same_device_is_what_every_directory_of_a_tree_is_compared_with() {
     let area = area().await;
     let tree = area.frees.join("tree").join("sub");
     tokio::fs::create_dir_all(&tree).await.unwrap();
-    let frees = open_frees(&dir_of(&area.frees)).unwrap().unwrap();
+    let frees = open_frees_at(area.frees.to_str().unwrap())
+        .unwrap()
+        .unwrap();
     let below = stat(tree.as_path()).unwrap();
     assert_eq!(below.st_dev, frees.found.st_dev);
     assert!(same_file(
@@ -362,85 +355,4 @@ async fn the_same_device_is_what_every_directory_of_a_tree_is_compared_with() {
         &stat(area.frees.as_path()).unwrap()
     ));
     assert!(!same_file(&frees.found, &below));
-}
-
-// ── listing ──────────────────────────────────────────────────────────────────
-
-#[tokio::test]
-async fn the_names_in_a_directory_are_listed_with_what_they_are_and_a_link_is_not_followed() {
-    let area = area().await;
-    write(&area.frees.join("a.txt")).await;
-    tokio::fs::create_dir(area.frees.join("d")).await.unwrap();
-    tokio::fs::symlink(area.frees.join("a.txt"), area.frees.join("l"))
-        .await
-        .unwrap();
-    // A name that is not UTF-8 cannot be made on every file system (APFS and
-    // HFS+ refuse it): then the test goes on without it.
-    let bad = area.frees.join(OsStr::from_bytes(b"bad\xff"));
-    let made = tokio::fs::write(&bad, "x").await.is_ok();
-
-    let mut expected = vec![ListedName::Utf8 {
-        name: "a.txt".to_owned(),
-        kind: ListedKind::File,
-    }];
-    if made {
-        expected.push(ListedName::NotUtf8 {
-            shown: "bad\u{fffd}".to_owned(),
-        });
-    }
-    expected.push(ListedName::Utf8 {
-        name: "d".to_owned(),
-        kind: ListedKind::Dir,
-    });
-    expected.push(ListedName::Utf8 {
-        name: "l".to_owned(),
-        kind: ListedKind::Link,
-    });
-    assert_eq!(list_contents_blocking(&dir_of(&area.frees)), Ok(expected));
-    // Listing removes nothing.
-    assert!(exists(&area.frees.join("a.txt")).await);
-    assert!(exists(&area.frees.join("l")).await);
-}
-
-#[tokio::test]
-async fn an_empty_directory_lists_nothing_and_one_that_is_not_there_is_not_a_directory() {
-    let area = area().await;
-    assert_eq!(list_contents_blocking(&dir_of(&area.frees)), Ok(Vec::new()));
-    assert_eq!(
-        list_contents_blocking(&dir_of(&area.base.join("work").join("gone"))),
-        Err(EntryRefusal::NotADirectory)
-    );
-}
-
-#[tokio::test]
-async fn a_directory_reached_through_a_link_is_not_listed() {
-    let area = area().await;
-    write(&area.frees.join("a")).await;
-    let alias = area.base.join("alias");
-    tokio::fs::symlink(&area.frees, &alias).await.unwrap();
-    assert_eq!(
-        list_contents_blocking(&dir_of(&alias)),
-        Err(EntryRefusal::Moved)
-    );
-}
-
-#[tokio::test]
-async fn the_names_that_a_listing_gives_are_entries_that_remove_what_they_name() {
-    let area = area().await;
-    write(&area.frees.join("one")).await;
-    tokio::fs::create_dir_all(area.frees.join("two").join("x"))
-        .await
-        .unwrap();
-    let listed = list_contents_blocking(&dir_of(&area.frees)).unwrap();
-    for name in listed {
-        let ListedName::Utf8 { name, .. } = name else {
-            panic!("a name that is not text");
-        };
-        assert_eq!(
-            removed(&area.frees, &name),
-            ItemOutcome::Removed { kept_mounts: 0 },
-            "{name}"
-        );
-    }
-    assert_eq!(list_contents_blocking(&dir_of(&area.frees)), Ok(Vec::new()));
 }

@@ -27,17 +27,19 @@ use std::path::PathBuf;
 use common::worktrees::{main_checkout, worktree};
 use common::{ChildScript, EARLIER, Failure, Harness, run_request, secs, settings};
 use lanectl_core::app::ports::{Clock as _, Store as _};
-use lanectl_core::app::settings::{PartialProject, PartialSweep};
+use lanectl_core::app::settings::{PartialProject, PartialSpace};
 use lanectl_core::app::{
-    CleanCancel, CleanRequest, InboxMode, InboxRequest, LogRequest, SourcedSettings,
+    CleanCancel, CleanRequest, CleanRun, InboxMode, InboxRequest, LogRequest, SourcedSettings,
     WorktreeRequest,
 };
-use lanectl_core::domain::cleanup::{CleanMode, CleanScope};
+use lanectl_core::domain::cleanup::CleanMode;
 use lanectl_core::domain::guard::{Command, GuardMode, ProcessOwner, ProcessSeen, TableName};
+use lanectl_core::domain::health::Bytes;
 use lanectl_core::domain::history::{LogFilter, LogLine, RecordLimit};
-use lanectl_core::domain::ids::{OwnerName, OwnerQuery, SweepName};
+use lanectl_core::domain::ids::{OwnerName, OwnerQuery};
 use lanectl_core::domain::inbox::Read;
 use lanectl_core::domain::owner::ProcessIdentity;
+use lanectl_core::domain::space::{Kind, Pressure};
 use lanectl_core::domain::time::Span;
 use lanectl_core::domain::watch::{Seq, WatchEvent};
 use lanectl_core::domain::worktree::ProjectName;
@@ -54,8 +56,6 @@ fn query(name: &str) -> OwnerQuery {
 fn trees_settings(lookback: Option<Span>) -> SourcedSettings {
     settings(|args| {
         args.guard.mode = Some(GuardMode::Off);
-        args.cleanup.mode = Some(CleanMode::On);
-        args.cleanup.idle_after = Some(secs(0));
         args.notify.lookback = lookback;
         args.trees.projects.insert(
             ProjectName::new("webapp").unwrap(),
@@ -246,71 +246,38 @@ async fn a_dry_run_writes_no_note() {
 }
 
 #[tokio::test]
-async fn a_cleaning_writes_its_events_for_nobody() {
-    let h = harness(None);
+async fn a_reclaim_of_space_writes_its_events_for_nobody() {
+    let h = Harness::with_settings(settings(|args| {
+        args.guard.mode = Some(GuardMode::Off);
+        args.space = Some(PartialSpace {
+            root: Some(PathBuf::from("/repos")),
+            allow: vec!["/repos".to_owned()],
+            recover_above: Some(Bytes::new(1 << 40)),
+            ..PartialSpace::default()
+        });
+    }));
     ran_as(&h, name("agent-a"), A, 4001).await;
     h.clock.advance(secs(2_000));
-    h.cleaner.plant_output(A, "cargo", "target", 7_000);
+    h.space
+        .plant("/repos/trees/a/target", Kind::CargoTarget, 7_000, EARLIER);
+    h.probe.set_disk_free(1 << 30);
 
     h.app
         .clean(CleanRequest {
-            scope: CleanScope::All,
-            dry_run: false,
+            run: CleanRun::Reclaim,
+            pressure: Pressure::Critical,
             cancel: CleanCancel::never(),
-            urgency: lanectl_core::domain::cleanup::Urgency::Routine,
         })
         .await
         .unwrap();
 
-    let purged = h
+    let removed = h
         .store
         .watch_events()
         .into_iter()
-        .filter(|event| matches!(event, WatchEvent::ArtifactsPurged { .. }))
+        .filter(|event| matches!(event, WatchEvent::SpaceRemoved { .. }))
         .count();
-    assert_eq!(purged, 1, "the cleaning recorded what it removed");
-    assert!(h.store.letters().is_empty(), "{:?}", h.store.letters());
-}
-
-#[tokio::test]
-async fn a_sweep_writes_its_event_for_nobody() {
-    let h = Harness::with_settings(settings(|args| {
-        args.guard.mode = Some(GuardMode::Off);
-        args.cleanup.mode = Some(CleanMode::On);
-        args.cleanup.idle_after = Some(secs(0));
-        args.cleanup.sweeps = Some(vec![PartialSweep {
-            name: SweepName::new("caches").unwrap(),
-            program: Some(PathBuf::from("/abs/path/free-caches")),
-            args: Vec::new(),
-            frees: PathBuf::from("/abs/path/work"),
-            blocked_by: None,
-            remove: None,
-            empty: None,
-        }]);
-    }));
-    ran_as(&h, name("agent-a"), A, 4001).await;
-    h.clock.advance(secs(10));
-    h.cleaner.script_tool(ChildScript::exits(901, secs(0), 0));
-
-    let report = h
-        .app
-        .clean(CleanRequest {
-            scope: CleanScope::All,
-            dry_run: false,
-            cancel: CleanCancel::never(),
-            urgency: lanectl_core::domain::cleanup::Urgency::Routine,
-        })
-        .await
-        .unwrap();
-
-    assert_eq!(report.sweeps.len(), 1, "{report:?}");
-    let swept = h
-        .store
-        .watch_events()
-        .into_iter()
-        .filter(|event| matches!(event, WatchEvent::SweepRan { .. }))
-        .count();
-    assert_eq!(swept, 1, "the sweep recorded how it ended");
+    assert_eq!(removed, 1, "the reclaim recorded what it removed");
     assert!(h.store.letters().is_empty(), "{:?}", h.store.letters());
 }
 

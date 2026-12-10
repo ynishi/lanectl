@@ -13,17 +13,14 @@
 //!            ──> ProcessStopper       asks one process to stop (outside any transaction; the mode enforce)
 //!            ──> ProgramFiles         what an executable looks like, and which one this process runs (an argument of `status`, not a part of the `App`)
 //!            ──> Probe                disk, memory and swap readings (outside any transaction)
-//!            ──> DiskLedgerProbe      what the roots of the ledger take, when they were last written, the census walk (outside any transaction)
-//!            ──> ContainerEngine      which volumes of a container store are in use (outside any transaction)
+//!            ──> DiskLedgerProbe      the census walk (outside any transaction)
 //!            ──> Runner / RunningChild   the command a `run` starts
 //!            ──> Signals              signals lanectl receives
 //!            ──> WaitNotices          what a call says while it waits, or when it runs inside a slot (a plain method: no future)
 //!            ──> WorkspaceInspector   where a command runs, which recipes fit, which workspaces overlap
-//!            ──> Cleaner              the build output of a workspace: where it is, look, measure, remove
-//!            ──> CleanTools           starts the program a user named to remove build output (the same field as the Cleaner)
-//!            ──> WorkspaceFinder      the work trees under the directories the user named
+//!            ──> Walker, GitFacts, Remove   the reclaim of space: walk the scope, what git says of a work tree,
+//!                                     remove an occupant (declared in crate::app::space, one field of the Ports)
 //!            ──> Worktrees            the git worktrees of a project: list, facts, remove (never forced)
-//!            ──> OutputClockReader    when the build output of a workspace was last written
 //!            ──> ServiceManager       registers the daemon with launchd or systemd, as a plan that can be printed
 //!            ──> Lanes                the daemon, which a command that is its client asks for a slot
 //!                                     (a value the `App` is given, not one of the `Ports`)
@@ -52,16 +49,12 @@
 //! Each port has its own error type, one variant per kind of operation that can
 //! fail, so a message says which step failed and the source says why.
 
-mod clean_tools;
-mod cleaner;
 mod clock;
-mod finder;
 mod holding;
 mod ids;
 mod lanes;
 mod later;
 mod notices;
-mod output_clock;
 mod probe;
 mod process;
 mod program;
@@ -73,16 +66,12 @@ mod store;
 mod workspace;
 mod worktrees;
 
-pub use clean_tools::CleanTools;
-pub use cleaner::{Cleaner, CleanerError};
 pub use clock::Clock;
-pub use finder::WorkspaceFinder;
-pub use holding::{ContainerEngine, DiskLedgerProbe};
+pub use holding::DiskLedgerProbe;
 pub use ids::IdSource;
 pub use lanes::{Answer, Lanes, LanesError, LineAnswer, LineAsk, LineWait};
 pub use later::{HarnessEvents, Notifier, RemoteLane};
 pub use notices::{Silent, WaitNote, WaitNotices};
-pub use output_clock::OutputClockReader;
 pub use probe::{Probe, ProbeError};
 pub use process::{IdentifyError, ListError, ProcessTable};
 pub use program::{ProgramError, ProgramFiles};

@@ -38,11 +38,11 @@
 //! - [`GuardError`] and [`HealthError`] carry the store's failure of one round.
 //!   A resource that cannot be read is no error of a health round: it is
 //!   recorded as a state of its own.
-//! - [`CleanError::Store`] means the store failed before the run began or when
-//!   a hold was to be written, so nothing was held; what the workspaces
-//!   before it did stays done and recorded. A directory that could not be
-//!   removed, a process table that could not be listed and a record that could
-//!   not be written are warnings, and the report says what was kept.
+//! - [`CleanError::Space`] means the claims or the keeps could not be read, so
+//!   nothing was removed; [`CleanError::Store`] the store failing before the
+//!   reclaim began. A place that could not be read, a removal that failed, a
+//!   free space that could not be read and a record that could not be written
+//!   are in the report or warnings, not errors.
 //!   [`CleanError::Name`] is the domain refusing a name written into the code.
 //! - [`WorktreeError::Store`] and [`WorktreeError::Name`] are the same two for
 //!   the removal of worktrees; [`WorktreeError::UnknownProject`] is a project
@@ -64,6 +64,7 @@ use thiserror::Error;
 
 use super::keep::KeepPathError;
 use super::ports::{IdentifyError, LanesError, RunnerError, StoreError, WorkspaceError};
+use super::space::SpaceError;
 use crate::domain::ids::InvalidName;
 use crate::domain::recipe::ResolveError;
 use crate::domain::worktree::ProjectName;
@@ -195,12 +196,16 @@ pub enum HealthError {
 /// Why `clean` failed.
 #[derive(Debug, Error)]
 pub enum CleanError {
-    /// The store failed: before the run, or when a hold was to be taken.
+    /// The store failed before the reclaim began.
     #[error("the store failed")]
     Store(#[from] StoreError),
-    /// The name a cleaning holds a workspace under was refused by the domain.
+    /// The name a reclaim holds the run of a claim under was refused by the
+    /// domain.
     #[error("the name of the hold was refused")]
     Name(#[from] InvalidName),
+    /// The claims or the keeps could not be read; nothing was removed.
+    #[error(transparent)]
+    Space(#[from] SpaceError),
 }
 
 /// Why `remove_worktrees` failed.

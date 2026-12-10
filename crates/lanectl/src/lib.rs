@@ -46,65 +46,40 @@
 //! - **Owner**: the agent session that asked for a job, identified by name and
 //!   by what tells whether it is still alive.
 //! - **Workspace**: the directory a job runs in, usually a git worktree. lanectl
-//!   knows the ones a job was run in, and, for `clean`, the git work trees under
-//!   `cleanup.roots`.
+//!   knows the ones a job was run in.
 //! - **Project**: a git repository named in `[worktrees.projects.NAME]` of the
 //!   settings, with the terms a worktree of it must meet before `lanectl
 //!   worktrees` removes it.
-//! - **Artifact**: output inside a workspace that a build can regenerate. A
-//!   recipe names the directories its build writes output to (`target` of
-//!   Cargo, `build` and `.gradle` of Gradle, `bin` and `obj` of .NET), each
-//!   with the file that must stand beside it; nothing else is ever removed.
-//! - **Tool**: a program the user names, by an absolute path in their own
-//!   settings file, to remove the output of a recipe or of the work trees under
-//!   a directory, instead of lanectl's own directory rules. It runs under the
-//!   hold of the workspace, in a place that holds no boundary, once for the
-//!   workspace or once for each place; it is not a build and takes no slot.
-//! - **Sweep**: a program the user names, by an absolute path in their own
-//!   settings file, for what belongs to no workspace (a cache every build system
-//!   shares). It runs after the workspaces, only when no build runs anywhere on
-//!   the machine and every known workspace is held for it, and it is given no
-//!   workspace.
-//! - **Holding**: a holder of disk space the user wrote down in a `[[holdings]]`
-//!   entry of their own settings file: a name, a kind and a root. The kind is
-//!   one of `build_output`, `work_copy`, `transcript`, `cache`,
-//!   `container_store` and `log`, and fixes what the entry may carry: a
-//!   `transcript` or a `log` is measured and may warn (`warn_above`), and
-//!   lanectl never removes it; a `cache` is reclaimed by a sweep; a
-//!   `container_store` is reclaimed by a sweep for the volumes it names, each
-//!   once and only when no container uses it; a `work_copy` is a copy of a work
-//!   tree that an owner has, and is removed whole once that owner has ended and
-//!   its grace has passed. A combination a kind does not allow is refused naming
-//!   its key.
-//! - **Ledger**: the holdings of the settings together with the sweeps: a sweep
-//!   that a holding names runs for that holding only, the others are the sweeps
-//!   `lanectl clean` runs as before. A sweep with `{volume}` in its arguments
-//!   runs only for a container store's volumes, once for each.
+//! - **Scope**: what `lanectl clean` may look at and take back, written in
+//!   `[space]` of the user's own settings file: a `root` (the home unless
+//!   written) and `allow` and `deny` rules over it. Nothing is allowed unless a
+//!   rule allows it, and `deny` wins.
+//! - **Place**: a directory the walk of the scope finds that holds space: a
+//!   Cargo `target`, a Gradle `build` or `.gradle`, a `node_modules`, a cache, a
+//!   git worktree or clone, or a place that no kind fits and that a `name:` or
+//!   `glob:` rule of `allow` names itself (`other`).
+//! - **Resource**: one build cache with one or more copies, written as a
+//!   `[[space.resources]]` entry (a name, a kind, the locations of its copies,
+//!   and how many copies to have). The copies beyond that many are stale.
+//! - **Band**: where a place stands in the order of deletion: `stale`, `idle`,
+//!   `recent`, `kept`, `claimed`, the earlier first. Age gives the first three
+//!   (`[space.ages.<kind>]`); a keep puts a place in `kept`, and a live lease's
+//!   claim in `claimed`.
+//! - **Pressure**: how far a reclaim reaches. `warning` takes only `stale` and
+//!   `idle`; `critical` may take every band.
+//! - **Claim**: the word of a live lease that a place is in use: its own
+//!   workspace, and the places of the resources `[space.claims]` names for its
+//!   class. Claims are not stored; they are made from the leases each time.
 //! - **Census**: the walk of the disk, a `do = "census"` of a `[[health.schedule]]`
-//!   or a disk alert, that measures the roots of the ledger and the largest
-//!   directories under `census.scan`. A directory under no root of the ledger
-//!   that holds `census.min_size` or more is recorded as `disk_unaccounted`,
-//!   again only when it has grown by `census.min_growth` since. The census only
-//!   reads; it removes nothing. A transcript or a log that goes above
-//!   `warn_above.high` is recorded as `holding_warned` (entered), and when it is
-//!   back to `warn_above.low` or under, as left; a size that cannot be read
-//!   changes no warning.
-//! - **Root**: a directory named in `cleanup.roots` (none by default) under
-//!   which `lanectl clean` looks for git work trees (a directory that holds a
-//!   `.git`), so that it can clean work trees no job of lanectl was run in.
-//! - **Place**: a directory of a workspace where a recipe's marker file stands
-//!   (the workspace itself, or `services/api` below it), beside which the
-//!   recipe's output is looked for.
-//! - **Boundary**: a place inside a workspace that a cleaning of the workspace
-//!   goes around: a directory a keep names, and a work tree that lies inside it
-//!   (a `<repo>/trees/<name>`, a submodule, a nested clone: any directory
-//!   that holds its own `.git`), which lanectl need not know.
-//! - **Hold**: the fact that a workspace is held for a cleaning, kept in the
-//!   queue beside the leases. While it lasts, no job for that workspace, or for
-//!   one that contains it or lies inside it, is given a slot; it ends when the
-//!   process that took it is gone, and at a time limit whether or not that
-//!   process is alive. A sweep holds every workspace lanectl knows at once, as
-//!   one hold.
+//!   or a disk alert, that records the largest directories under `census.scan`.
+//!   A directory that holds `census.min_size` or more is recorded as
+//!   `disk_unaccounted`, again only when it has grown by `census.min_growth`
+//!   since. The census only reads; it removes nothing.
+//! - **Hold**: the fact that a workspace is held for a removal, kept in the
+//!   queue beside the leases (and listed as `cleanings` by `status`). While it
+//!   lasts, no job for that workspace, or for one that contains it or lies
+//!   inside it, is given a slot; it ends when the process that took it is gone,
+//!   and at `cleanup.max_hold` whether or not that process is alive.
 //! - **Inbox**: the notes written for an owner, one for each event of the daemon
 //!   that is about a place the owner worked in. When a git worktree is removed,
 //!   each owner that had a job in it within `notify.lookback` (7 days by
@@ -115,16 +90,17 @@
 //!   path in their own settings file, that the daemon runs for each event of the
 //!   kinds the rule names, with the place of the event in its environment, so
 //!   that the command can read the event and tell whoever it likes.
-//! - **Keep**: the word that the build output of a directory must stay. It is
+//! - **Keep**: the word that a directory should stay as long as possible. It is
 //!   declared with `lanectl keep` (one for each directory and owner, with an
 //!   optional end: a time, or a span the directory may go unused before the
 //!   keep lapses) or written as a line of `cleanup.keep` in the settings. A
-//!   workspace a keep covers is never cleaned; a keep inside a workspace is a
-//!   boundary, and the rest of the workspace is cleaned around it.
+//!   place a keep touches is in the band `kept`: it goes after every place that
+//!   is not kept or claimed, and only a `critical` reclaim reaches it. A keep
+//!   never forbids a removal.
 //! - **Guard**: the check, made by the daemon, that finds heavy builds outside
 //!   a lease: a build is outside a lease when it is neither a process of a
 //!   lease's holder nor below one, nor below the process that holds a
-//!   workspace for a cleaning, and, for a lease whose holder has no process,
+//!   workspace for a removal, and, for a lease whose holder has no process,
 //!   does not run in that lease's workspace. In the mode `shadow`, the default,
 //!   it only records what it finds. In the mode `enforce`, it also asks such a
 //!   build to stop.
@@ -180,7 +156,7 @@
 //! lanectl inbox --owner NAME [--peek] [--all]
 //! lanectl wait (--job ID | --lease ID | --owner NAME) [--wait-timeout SECS|none]
 //! lanectl daemon
-//! lanectl clean [--dry-run]
+//! lanectl clean [--dry-run] [--survey] [--critical]
 //! lanectl worktrees [--project NAME] [--dry-run]
 //! lanectl keep <DIR> [--until TIME | --idle SECS] [--owner NAME]
 //! lanectl unkeep <DIR> [--owner NAME]
@@ -299,7 +275,7 @@
 //! `owner` and its `letters`, each the event it is about and whether it was
 //! read. A note is written for an owner who had a job in the removed
 //! worktree, or in a workspace inside it, within `notify.lookback`; nothing is
-//! written for a dry run, a cleaning or a sweep.
+//! written for a dry run or for `clean`.
 //!
 //! A command that names its owner (`run --owner`, `acquire`, `wait --owner`,
 //! `keep --owner`, `unkeep --owner`) ends with one line on stderr when that
@@ -350,12 +326,15 @@
 //! - `lanes`: each lane with its capacities and the leases it holds;
 //!   `expiring`: the leases the next round will reclaim, and why;
 //! - `waiting`: the waiting jobs in line order, each with where it stands (a
-//!   job for a workspace that is held for a cleaning waits for that hold);
+//!   job for a workspace that is held for a removal waits for that hold);
 //!   `cleanings`: the held workspaces, with their holder and the time the hold
 //!   ends at the latest;
 //! - `keeps`: the keeps in force, `Declared` (the directory, who asked and
 //!   until when: `Never`, `At` a time, or `Idle` for a time) or `Settings`
 //!   (`cleanup.keep`);
+//! - `space`: the last reclaim of space (`at`, `pressure`, `need`, `picked`,
+//!   `total`, `freed`, and `short` when less was free after it than wanted),
+//!   or null when none was recorded;
 //! - `daemon`: the daemon that answers (its `beat`: who it is, when it started
 //!   and last finished a round) and the `record` of what it started with: the
 //!   program and whether the file is the `Same`, `Replaced` (it still runs the
@@ -421,8 +400,8 @@
 //! of a recipe. A build is outside a lease when it is neither a process of the
 //! holder of a lease nor below one, and, for a lease whose holder has no
 //! process (`acquire --ttl`), does not run in the workspace of that lease. A
-//! build below the process that holds a workspace for a cleaning (`clean`, or
-//! what the daemon runs when the disk runs low) is covered by that hold in the
+//! build below the process that holds a workspace for a removal (a `clean`, or
+//! a removal of worktrees) is covered by that hold in the
 //! same way, in every mode: it is not outside a lease, it is not recorded
 //! and not asked to stop while the hold lasts (one that was already followed
 //! as outside a lease before the hold began is recorded as cleared), and it is
@@ -448,8 +427,7 @@
 //! `cargo check` and `cargo clippy` by default. The guard does not judge a light
 //! command, so it is never recorded or stopped (not even below a language
 //! server, which no longer matters for it), and it is not counted below a lease;
-//! a cleaning still counts it as a process that may write, and a sweep as a
-//! build. A recipe's lists are replaced in a layer of the settings by writing
+//! `when = "quiet"` still counts it as a build. A recipe's lists are replaced in a layer of the settings by writing
 //! `heavy` or `light`, and added to by `heavy_add` and `light_add`, which go after
 //! the list as it stands (the built-in one or what an earlier layer made); a
 //! later layer that writes `heavy` drops what an earlier layer added. `value_flags`
@@ -496,7 +474,7 @@
 //! the build. A process is left out, and what is below it with it, when it is
 //! another user's or its owner could not be read, its command could not be
 //! read, it is a program the user leaves alone, a build daemon or a light
-//! command, a lease or a cleaning covers it or holds a process above it, or the
+//! command, a lease or a hold covers it or holds a process above it, or the
 //! queue knows it as someone's (a holder, the owner of a running or a waiting
 //! job). The confirming time of a process below a build counts from when the
 //! build was first suspected, so one that starts late is flagged a round after
@@ -549,14 +527,16 @@
 //! stops them (see the schedules below). When the daemon is stopped, a command that
 //! is running is sent SIGTERM and killed after `timing.signal_grace`, and the
 //! commands of the same alert that have not started are not run. The disk's
-//! `on_alert` can also list `{ do = "clean" }`, which cleans the workspaces on
-//! the volume that ran short, as `clean` does below; a cleaning that is still
-//! running when the daemon is stopped is given `timing.signal_grace` too, and
-//! is then given up: the daemon ends with exit 0 and a note on stderr, and the
-//! workspace it holds is released by itself (see `clean`).
+//! `on_alert` can also list `{ do = "clean" }`, which runs the reclaim of space
+//! that `clean` runs below: at the pressure `warning` for the first level of
+//! the alert, and `critical` for its `critical` level. When the daemon is
+//! stopped, a reclaim that is still running stops before its next removal and
+//! releases what it holds; one that has not ended after `timing.signal_grace`
+//! (a removal that hangs) is given up: the daemon ends with exit 0 and a note
+//! on stderr, and the hold it took ends by itself.
 //!
 //! An `on_alert` entry may carry terms. `when = "quiet"` runs it only when no
-//! lease is active, no job waits, no cleaning holds a workspace and no build
+//! lease is active, no job waits, no hold is on a workspace and no build
 //! runs anywhere on the machine; a machine on which that cannot be told is not
 //! quiet. `min_interval = <seconds>` keeps it from being started again within
 //! that time of the last time it was started or tried to be, even when its
@@ -568,10 +548,9 @@
 //! to decide and writes no record, as it always did. `[health.env]` adds
 //! variables to the environment of every command of an alert, over the
 //! daemon's own; a `PATH` written there is also where the command's program is
-//! looked up. The tools a `{ do = "clean" }` runs do not get them: they start
-//! in the daemon's environment. An entry may also carry `timeout = <seconds>`:
+//! looked up. An entry may also carry `timeout = <seconds>`:
 //! a command that runs longer is sent SIGTERM and killed after
-//! `timing.signal_grace`, a cleaning is cancelled and waited for, and
+//! `timing.signal_grace`, a reclaim is cancelled and waited for, and
 //! `reaction_timed_out` is recorded.
 //!
 //! The same loop runs `[[health.schedule]]`: reactions that run every so many
@@ -579,7 +558,7 @@
 //! an `every` or an `at` (one of the two, not both), a
 //! `when` (`always` or `quiet`, asked once for the whole schedule), a required
 //! `timeout` for each of its reactions, and a `run` list of commands,
-//! `{ do = "clean" }`, which cleans every volume, `{ do = "worktrees" }`, which
+//! `{ do = "clean" }`, which reclaims space at the pressure `warning`, `{ do = "worktrees" }`, which
 //! removes the unused worktrees of every project (as `lanectl worktrees` does),
 //! and `{ do = "worktrees", project = "NAME" }`, which does so for one project.
 //! With `every` it is due that many seconds
@@ -618,11 +597,9 @@
 //! which a command can call so that it does not depend on a `PATH` that holds
 //! another lanectl; it is not given when the daemon could not name its own
 //! program file by an absolute path). It reads the event with `"$LANECTL_PUSH_EXE" log --watch-seq
-//! "$LANECTL_PUSH_SEQ"`. The `detail` of a `sweep_removed` event is the
-//! sweep's name (and the holding that names it), as for `sweep_ran`. The `detail` of a `sweep_skipped` event is
-//! `<name>: <why it did not run>`, the sweep's name and the reason in the words
-//! `clean` uses (for a build that could not be told, the processes whose command
-//! could not be read, or that the processes could not be listed). A command that could not be started, ended with
+//! "$LANECTL_PUSH_SEQ"`. An older record of a kind this version no longer has
+//! (the events of the cleaning that `[space]` replaced) is read as a `retired`
+//! event, with its kind and its time only. A command that could not be started, ended with
 //! a status other than 0, or ran past its `timeout` (30 seconds unless written;
 //! it is stopped as a reaction is, with SIGTERM and then a kill after
 //! `timing.signal_grace`) is recorded as `push_failed` (its `seq`, the rule and
@@ -642,351 +619,116 @@
 //! lanectl daemon
 //! ```
 //!
-//! **`clean`** removes the build output of the workspaces lanectl has run jobs
-//! in, and of the git work trees under the directories you name in
-//! `cleanup.roots`. It removes only the directories a recipe names as its output
-//! (`artifacts`: `target` beside a `Cargo.toml`, `build` and `.gradle` of Gradle,
-//! `bin` and `obj` beside a `*.csproj` or `*.fsproj`, and what a recipe of your
-//! own lists), each only beside the marker file the recipe names, in the
-//! workspace or in a directory below it where that marker stands (a place), only
-//! when it is a plain directory on the workspace's own volume (not a link), and,
-//! when the recipe asks for it, only with a valid `CACHEDIR.TAG`. `node_modules`,
-//! source files, the markers and the workspace itself are never removed. A
-//! workspace is cleaned only when it has been idle for `cleanup.idle_after` and
-//! no process that may write is in it or in a workspace that overlaps it (one
-//! that contains it or lies inside it): a heavy build of a recipe, a light
-//! command of a recipe (a `cargo check`), a build
-//! daemon, a build that the guard leaves alone (an editor's language server), or
-//! a process whose command or place could not be read, which keeps the
-//! workspace as well (a process that ended before its place was read does
-//! not: it writes nothing). It takes a hold on the workspace in the queue first, so
-//! that while its output is removed a job for it waits (`status` shows the
-//! reason), and a workspace with a lease, with a waiting job, or whose
-//! overlapping workspace has either, is kept. It looks at the processes, the
-//! keeps, the places and the time of the output once more after the hold and
-//! before it removes anything, and the hold ends when the cleaning is done,
-//! however it ended. A workspace that a keep covers (see `keep` below) is never
-//! cleaned: nothing is looked at in it, and the report says who asked for the
-//! keep and until when (`kept: agent-1 asked to keep /work/main (until ..)`); a
-//! keep whose path could not be read keeps the workspace as well, and the report
-//! says which keep it was (`kept: could not tell whether the keep on /work/old
-//! (agent-1) covers it`), and a keep that has ended counts for nothing. A keep
-//! on a directory inside a workspace, and a work tree inside it, are
-//! boundaries: the rest of the workspace is cleaned around them, the search for
-//! places stops at them (nothing below one is found), and an output directory
-//! that holds one (a keep on `release` inside `target`) is not removed (`kept target
-//! (cargo): a keep, or another workspace, is inside it ..`). A work tree inside
-//! a workspace is any directory that directly holds an entry called `.git`, a
-//! linked work tree, a submodule or a nested clone, whether or not lanectl
-//! knows it: the cleaning of the outer workspace never searches in it and never
-//! removes its output, and it is cleaned only as a workspace of its own, when a
-//! job was run in it or it lies under a root.
-//!
-//! The work trees under `cleanup.roots` (absolute paths, none by default, in the
-//! settings file) are the directories that directly hold an entry called
-//! `.git` (a repository, or the file a linked work tree has), at a root or below
-//! it down to a depth limit (`DISCOVERY_DEPTH` of the finder), the ones nested in
-//! another (`<repo>/trees/<name>`) as well; a link is never followed and a
-//! directory on another volume is not entered. A marker file of a recipe does
-//! not make a workspace, and only a regular file is a marker (a link by the
-//! name of one is not). Places are searched down to a limit of their own
-//! (`PLACE_SEARCH_DEPTH` of the cleaner). They are
-//! workspaces of the run like the ones a job was run in: where processes work,
-//! which workspaces overlap, which are held together and whether a build runs in
-//! one are answered for all of them. Whether a workspace is idle is told by its
-//! last job and, for a recipe whose `output_clock` is `trusted` (the built-in
-//! Cargo recipe's is; Gradle's and .NET's were not measured and are `untrusted`,
-//! as is any recipe you write unless you say so), by when its output was last
-//! written: the newest modification time among the output directory, its entries
-//! and their entries. A work tree no job was run in is cleaned only when every
-//! recipe found in it is trusted and the output is old enough; with one that is
-//! not, nothing says whether it is in use and it is kept (`kept: no job of
-//! lanectl is known in it ..`); with none that names output, it is not in the
-//! report. A directory under a root that could not be read is listed in the
-//! report and is not searched for work trees (a workspace a job was run in is
-//! still judged on its own), and a workspace in which a directory could not be
-//! read is kept. When `cleanup.roots` is set, a workspace a job was run in that
-//! lies at or under none of them is not looked into at all (no place is
-//! searched in it and nothing is removed from it) and the report keeps it as
-//! outside the roots (`OutsideRoots`); one under a root that could not be read
-//! is not looked into either, and the report says so (`RootUnreadable`), since
-//! whether it is outside the roots is not known. With no roots, every
-//! workspace a job was run in is looked into. A place the operating system
-//! protects (`Desktop` and `Documents` in the home, the mail and the photos
-//! under `Library` in the home, and the like) is never entered by any walk, the start of the
-//! walk included, and a `cleanup.roots` entry that is or lies in one is
-//! refused, as a `census.scan` root is. Such a place below a root or inside a
-//! workspace is left out by rule, not as a directory that could not be read,
-//! so it does not keep a workspace or stop the sweeps; a workspace that is
-//! itself in one is not searched and is kept. An output directory whose `CACHEDIR.TAG` could not be read is
-//! kept as one that could not be looked at (`kept target (cargo): it could not
-//! be looked at`), which is not the same as one with no valid tag (`kept
-//! target (cargo): it has no valid CACHEDIR.TAG`). What it removed, and what it kept except a
-//! workspace kept because cleaning is off, because it was used recently, because
-//! of a keep, because nothing says it is in use, because it is on another volume
-//! than the one that ran short, because it is outside the roots or under a
-//! root that could not be read, and a
-//! directory kept for a boundary, is
-//! recorded; the report of the run lists every workspace that has something to
-//! say.
-//!
-//! What it does is limited by the setting `cleanup.mode`, which is `dry_run` by
-//! default: with it `lanectl clean` removes nothing, and prints the directories
-//! it would remove with their sizes and the workspaces it keeps with the reason.
-//! To remove, set `cleanup.mode = "on"` in the settings file. `--dry-run` shows
-//! what would be removed without removing it when the mode is `on` (the command
-//! line can narrow the mode and never widen it), and `cleanup.mode = "off"` does
-//! nothing. The exit code is 0 whenever it ran, also when nothing was removed
-//! and also when a tool failed, 128 plus the number of the signal when a signal
-//! cancelled it (see below), and 125 when lanectl itself failed. The same
-//! cleaning runs for a disk alert whose `on_alert` lists `{ do = "clean" }`, over
-//! the workspaces on the volume that ran short, in the same mode.
-//!
-//! **Tools.** By default lanectl removes the directories of the recipes found
-//! with its own rules. A recipe's output can be taken away by a program instead,
-//! and so can that of every work tree under a directory, and the settings say
-//! so, in the user's own settings file (never a repository):
+//! **`clean`** takes disk space back, as `[space]` in the user's own settings
+//! file says. `[space]` is read from that file only, never from the environment
+//! or a repository, and with none written `clean` walks and removes nothing.
+//! The keys are described in [`infra::config_toml`]:
 //!
 //! ```toml
-//! # A recipe is cleaned by directory rules or by a tool, never both: a layer that
-//! # writes either replaces the means of the layers below it.
-//! [recipes.node.clean]
-//! tool = { program = "/opt/tools/bin/cleaner", args = ["--clean", "{workspace}"], scope = "workspace" }
+//! [space]
+//! root = "~"                       # the scope; the home when not written
+//! allow = ["~/projects", "name:node_modules", "glob:~/Library/Caches/*"]
+//! deny = ["~/projects/precious"]   # deny wins
+//! recover_above = "40GiB"          # not written: [health.disk]'s recover_above (a size)
 //!
-//! # The work trees at or below `under` are cleaned by this tool and not by their
-//! # recipes' means; the deepest `under` that holds a workspace wins.
-//! [[cleanup.targets]]
-//! under = "/work/big"
-//! tool = { program = "/opt/tools/bin/cleaner", args = ["--place", "{place}"], scope = "place" }
+//! [[space.resources]]
+//! name = "rust-targets"
+//! kind = "cargo_target"            # cargo_target | gradle_build | gradle_project | node_modules | cache | worktree | clone | other
+//! locations = ["glob:~/projects/*/target"]
+//! copies = 2                       # copies beyond this many are stale (1 unless written)
 //!
-//! [cleanup]
-//! work_budget = 600   # seconds the work of one workspace may take once held; half of max_hold if left out
+//! [space.ages.cargo_target]
+//! idle_after = 259200              # seconds untouched before idle (3 days unless written)
+//! stale_after = 1209600            # and before stale (14 days unless written)
+//!
+//! [space.claims]                   # what a live lease of each class claims, besides its own workspace
+//! rust = ["rust-targets"]
 //! ```
 //!
-//! A tool of `scope = "workspace"` runs once for the workspace and its arguments
-//! hold `{workspace}`; one of `scope = "place"` runs once for each place the
-//! recipe was found at (for a target rule, each place any recipe was found at)
-//! and its arguments hold `{place}`, the absolute directory of the place. The
-//! marker of the other scope, or none, is refused when the settings are read,
-//! naming the key. What lanectl guarantees: the tool is given only a workspace
-//! or a place that lanectl decided may be cleaned (the same decision as for a
-//! directory rule: the workspace was idle, no keep covers it, no process may be
-//! writing in it, and it is held in the queue) and that holds no boundary, so a
-//! keep inside it, or a work tree that lies inside it, keeps the tool from being
-//! run (`no tool was run for crates/a: ..`; it is said at every run and not
-//! recorded), and it is run under the hold, after the workspace was looked at
-//! once more, one tool at a time. In a dry run nothing is started: the report
-//! says which program with which arguments would run, and where. What lanectl
-//! does not guarantee: that the tool stays inside what it was given, which is
-//! the tool's own promise. A tool is not a build and takes no slot of a lane: a
-//! workspace that is held makes a job for it wait whatever slots are free, and
-//! making the cleaning wait for a slot as well would hold the workspace longer
-//! for nothing. What a tool is for is removing what a build left, and a command
-//! that builds is not one. A recipe cleaned by a tool has no `output_clock`
-//! (lanectl cannot read the time of what a tool removes), so a work tree with
-//! no job of lanectl whose recipe is one is kept as not tracked, and a clock
-//! written for it is refused; a target rule's tool takes the clock of the
-//! recipes found, as their directory rules say. Each run is in the report
-//! (`tool /opt/tools/bin/cleaner --clean /work/a  (for node, in .): ended with status 0`, or `failed:
-//! it ended with status 3`, `stopped: ..`, `could not be started: the program
-//! was not found`) and, for a real run, in the record; a tool that fails does not
-//! stop the cleaning of the other workspaces.
+//! A rule of `allow` or `deny` is a directory, absolute or under `~` (it and
+//! everything below it), `name:NAME` (any path with a part of that name) or
+//! `glob:PATTERN` (`*` and `?` inside a name, `**` for any number of names).
+//! Nothing is allowed unless a rule allows it, and a place outside the root or
+//! one the operating system protects (see the census below) is never looked at,
+//! whatever the rules say. The walk follows no link and does not cross to
+//! another volume. It finds the places that hold space by what stands beside
+//! them: `target` beside a `Cargo.toml` (`cargo_target`), `build` and
+//! `.gradle` beside a Gradle build file (`gradle_build`, `gradle_project`),
+//! `node_modules` beside a `package.json`, the caches under `.cargo`,
+//! `.gradle`, `.npm`, `.cache` and `Library/Caches` of the root (`cache`), and
+//! a git work tree (`worktree` when its `.git` is a file, `clone` when it is a
+//! directory). A directory or file that no kind fits and that a `name:` or
+//! `glob:` rule names itself is `other`.
 //!
-//! The work of one workspace after its hold is taken (reading again, the
-//! search for places, removing directories, the tools) has a time budget,
-//! `cleanup.work_budget`, counted from the moment the hold was taken; it plus
-//! `timing.signal_grace` must be shorter than `cleanup.max_hold`, so that a tool
-//! that is killed at the end of the grace period is gone before the hold ends
-//! (the settings are refused otherwise). The budget and a cancel are asked
-//! between two directories, never in the middle of one: a removal that has
-//! started is finished and the hold is not released before it returns. A tool
-//! that is still running when the budget is over is asked to end (SIGTERM to its
-//! process group) and killed when `timing.signal_grace` has passed, and the
-//! workspace is reported as `stopped`. The first SIGINT, SIGTERM or SIGHUP that
-//! `lanectl clean` receives cancels the cleaning the same way: it closes by
-//! itself, with every hold released, starts no workspace after it, and exits 128
-//! plus the signal number; a later signal is not acted on while it closes. The
-//! daemon, when it is stopped, cancels the cleaning it runs and waits for it to
-//! close for `timing.signal_grace`.
+//! Each place is put in a band. A place a live lease claims is `claimed`; one
+//! a keep touches is `kept`; a copy of a resource beyond its `copies` (the
+//! claimed copies count first, then the newest) is `stale`; any other is
+//! `stale`, `idle` or `recent` by how long it has gone untouched, against the
+//! ages of its kind. A lease claims its own workspace and the places of the
+//! resources that `[space.claims]` names for its class. Claims are not stored:
+//! they are made from the live leases each time, so a claim begins and ends
+//! with its lease.
 //!
-//! **Sweeps.** Some of what a build leaves belongs to no workspace: a cache that
-//! every build system of the machine shares, a package cache. A program that
-//! cleans such a thing is named in the user's own settings file, one
-//! `[[cleanup.sweeps]]` entry for each, and is run by `lanectl clean` after the
-//! workspaces, and by a disk alert's `{ do = "clean" }` the same way:
+//! Some places are never taken, at any pressure: a git work tree with
+//! uncommitted or unpushed work, a stash, or ignored local files that git does
+//! not have elsewhere; a place that holds a denied place; a place of no known
+//! kind that no `name:` or `glob:` rule names; and a place about which such a
+//! fact could not be read.
 //!
-//! ```toml
-//! [cleanup]
-//! sweep_budget = 900   # seconds a sweep may take once the workspaces are held; half of max_hold if left out
+//! The need is `recover_above` minus the free space of the volume of the root
+//! now; when that much is free already, a reclaim walks and removes nothing.
+//! A reclaim takes the bands in order, `stale`, `idle`, `recent`, `kept`,
+//! `claimed`, within a band the largest first, until what it picked covers the
+//! need. At the pressure `warning` (the default, a disk alert's first level, a
+//! schedule) it reaches only `stale` and `idle`; at `critical` (`--critical`,
+//! a disk alert's `critical` level) it reaches every band. A claimed place is
+//! removed only while the run that claims it is held in the queue, under the
+//! holder name `lanectl-clean`, so that a job for that workspace waits
+//! meanwhile; one whose run cannot be held is skipped. lanectl removes each
+//! place itself, by file descriptor, without following a link or leaving the
+//! volume, and runs no program for it.
 //!
-//! [[cleanup.sweeps]]
-//! name = "caches"                           # used once
-//! program = "/opt/tools/bin/free-caches"    # an absolute path
-//! args = ["--all"]                          # plain text: no {workspace} or {place}
-//! frees = "/"                               # absolute: the volume it frees space on, and where it starts
-//! blocked_by = ["gradle", "node"]           # recipes whose heavy processes stop it; every recipe if left out
-//! ```
+//! `--dry-run` takes nothing and prints the selection in order, each place with
+//! its band, kind, size and who claims it, and how much would still be short.
+//! `--survey` (not with `--dry-run`) prints every place of the scope in its
+//! band, and what is never taken with why. Neither removes or records
+//! anything. The output is a `CleanReport` (`at`, `end`, `outcome`), whose
+//! `outcome` is `not_set` (no `[space]`), `no_mark` (no `recover_above`, here
+//! or in `[health.disk]`), `free_unread` (the free space could not be read),
+//! `surveyed`, `planned` or `reclaimed`. A reclaim records a `space_removed`
+//! event for each removal (the location, kind, band, size and outcome), one
+//! `space_reclaimed` (the pressure, the need, how many places it picked, the
+//! space they took and what the disk says was freed), and `need_unmet` (the
+//! pressure, the need and how much is short) when less is free after it than
+//! was wanted. `status` shows the last one as `space`.
 //!
-//! What it removes can be in use by a build anywhere, so a sweep is the most
-//! disruptive cleaning there is and runs only when two things hold. Every workspace
-//! lanectl knows (the ones a job was run in and the work trees under
-//! `cleanup.roots`) must be held for it at once, or none is: a lease, a waiting
-//! job or another hold in any one of them, or a directory under a root that
-//! could not be read (so that the workspaces are not all known), stops it. And no
-//! build may run anywhere on the machine, in a workspace or not, looked at after
-//! the hold is taken, once more a fraction of a second later when a process could
-//! not be read: a heavy or light process of a recipe `blocked_by` names (every
-//! recipe when it names none), a build that the guard leaves alone because of an
-//! ancestor (an editor's language server, which has no recipe to be left out by;
-//! a light command below one is counted as a light command, by its recipe), and a
-//! process whose command could not be read (which is not known not to be a
-//! build) stop it. A build daemon does not, because a daemon stays idle for hours
-//! and would keep a sweep from ever running; a sweep that stops daemons is the one
-//! the user wrote. A keep stops a sweep when it is `frees` or holds it, when it lies
-//! inside `frees`, or when how it stands to `frees` could not be told, also under a
-//! critical disk alert: a sweep acts on `frees` whole and cannot go around a keep.
-//! A keep of a workspace elsewhere does not stop it. Under a disk alert only
-//! the sweeps whose `frees` is on the volume that ran short run, and one whose
-//! volume could not be told does not. The report has a
-//! line for each sweep (`sweep caches  /opt/tools/bin/free-caches --all: ended with
-//! status 0`, or `would run`, or `not run: a build runs on the machine`), and the
-//! record keeps how each ended and every reason it did not run but a mode that is
-//! off.
+//! The first SIGINT, SIGTERM or SIGHUP that `lanectl clean` receives cancels
+//! the reclaim before its next removal: a removal that has started is
+//! finished, every hold is released, and it exits 128 plus the signal number.
+//! It exits 0 whenever it ran, also when nothing was removed, and 125 when
+//! lanectl itself failed. A disk alert's and a schedule's `{ do = "clean" }`
+//! run the same reclaim.
 //!
-//! What a sweep removes can also be written, and then lanectl removes it itself
-//! and not a program (use this for a cache that is only to be removed, rather
-//! than a shell with `rm`):
-//!
-//! ```toml
-//! [[cleanup.sweeps]]
-//! name = "gradle-old"
-//! frees = "/home/me/.gradle/caches"           # the entries are relative to it
-//! remove = ["8.12/transforms", "build-cache-1"]
-//!
-//! [[cleanup.sweeps]]
-//! name = "go-build"
-//! frees = "/home/me/.cache/go-build"
-//! empty = true                                # everything directly in `frees`, not `frees` itself
-//! ```
-//!
-//! Exactly one of `program`, `remove` and `empty = true` is written (`args` goes
-//! with `program` only). The line for it says `sweep gradle-old  remove
-//! 8.12/transforms, build-cache-1: removed 2, 0 absent`, `sweep go-build  empty:
-//! removed 14, left 1 (link)`, or in a dry run `would remove ..` / `would empty`;
-//! an entry that was refused (`refused 8.12/transforms: 8.12 is a link`) or failed
-//! (`failed build-cache-1: permission denied ..`) ends it, and the record keeps it
-//! as a `sweep_removed` event.
-//!
-//! While the sweep runs, a job for any known workspace waits (`status` shows the
-//! workspace as held), for at most `cleanup.sweep_budget`, which is half of
-//! `cleanup.max_hold` unless written and obeys the same limit as `cleanup.work_budget`.
-//! The program starts in the directory `frees` names, with the environment of the
-//! process that runs it, in a process group of its own, and is stopped as a tool
-//! is: asked to end (SIGTERM) when the budget is over or the cleaning is
-//! cancelled, killed `timing.signal_grace` later. Every hold is released
-//! afterwards, whatever came of it, and a sweep that fails does not stop the next.
-//! `--dry-run` decides each sweep the same way and says which would run, and
-//! starts nothing. A sweep is not a tool of a workspace: it is given no directory
-//! and no workspace, and it takes no slot of a lane.
-//!
-//! **Holdings.** What holds disk space is written as a ledger, one
-//! `[[holdings]]` entry for each holder, in the user's own settings file only:
-//! never in the environment, never in a repository. The `kind` of an entry fixes
-//! which other fields it takes, and an entry that carries one its kind does not
-//! take, lacks one it needs, has a length of time of zero or a cap whose `high`
-//! is not above its `low` is refused naming the key of the field (for example
-//! `holdings[1].reclaim_when.idle_for`):
-//!
-//! | kind | needs | may have | reclaimed by |
-//! | --- | --- | --- | --- |
-//! | `transcript`, `log` | | `warn_above` | nothing: measured and warned about |
-//! | `build_output` | | | the cleanup of workspaces: only accounted for |
-//! | `cache` | `sweep`, `reclaim_when` | | its sweep, run once |
-//! | `container_store` | `sweep`, `reclaim_when`, `engine`, `volumes` | | its sweep, once for each volume that is not in use |
-//! | `work_copy` | `owner` (`"job"` or `"session:NAME"`), `grace` | | `lanectl clean`, which removes the root whole once the owner has ended and the grace has passed (see below) |
-//!
-//! ```toml
-//! [[holdings]]
-//! name = "gradle-cache"                     # used once
-//! kind = "cache"
-//! root = "/Users/me/.gradle/caches"         # absolute; used once
-//! sweep = "gradle-caches"                   # a [[cleanup.sweeps]] entry that no other holding names
-//! reclaim_when = { above = { high = "15GiB", low = "8GiB" } }   # or { idle_for = 604800 }
-//! ```
-//!
-//! A sweep that a holding names is that holding's and no one else's: it is not
-//! run with the sweeps of the cleanup, and a sweep is named by one holding at
-//! most. A sweep with `{volume}` in an argument runs only for the volumes of a
-//! `container_store`, with the marker replaced by the name of the volume, once for
-//! each volume that no container uses (the `engine` is asked); it is refused when
-//! no container store names it, also when no `[[holdings]]` is written.
-//!
-//! `lanectl clean` (and a disk alert's `{ do = "clean" }`) goes through the
-//! workspaces, then the holdings that can be reclaimed, then the work copies
-//! that can be removed whole (below), then the other sweeps.
-//! Whether a holding is reclaimed is decided from what was read of it, and a
-//! doubt keeps it: a keep over its root (or inside it), a size or a time that
-//! could not be read, every volume in use. A holding that is reclaimed passes
-//! the checks of any sweep: the mode, the hold of every workspace, no build
-//! running, and the volume of a disk alert. The report has a line `holding NAME:
-//! kept: <why>` or `holding NAME: reclaim ...` with the sweeps that ran, and the
-//! record says by which path a sweep ran (`sweep_ran`, `sweep_removed`, `sweep_skipped`). A
-//! transcript or a log is never reclaimed, and a `clean` never warns about one.
-//!
-//! **Work copies.** The `root` of a `work_copy` is the copy itself: the one
-//! directory that is removed, with everything in it. It is not a directory of
-//! copies: a root written as the parent of several copies is removed with all of
-//! them, unless another work tree (a `.git` below the root, not its own) is found
-//! inside it, which keeps it; a parent of copies that are not git work trees cannot
-//! be told from a copy. Its `owner`
-//! is `"job"`, the jobs `lanectl run` ran in the root or in a workspace inside
-//! it, or `"session:NAME"`. lanectl holds no process of a session (the process a
-//! `run` records is lanectl's own, and is gone with the job), so a session is
-//! taken to have ended when no job of that name is open, and an owner of either
-//! kind ended when its last job did; an owner with no job at all is not known to
-//! have ended. That approximation leaves a gap, a session that lives on while it
-//! has no job, which the `grace` and the processes inside the copy cover: a copy
-//! inside which any process works is kept.
-//!
-//! `lanectl clean` removes a work copy whole, after the holdings that can be
-//! reclaimed and before the other sweeps, only with `cleanup.mode = "on"` (the
-//! default, `dry_run`, only says it would), and only when all of these hold,
-//! each read now, a doubt keeping the copy: the root is a directory and not a
-//! link, is not the root of another holding and does not contain or lie inside
-//! one, and does not contain the home of the user or the directory of lanectl's
-//! settings or state (nor lie inside the last two); no keep covers it or lies
-//! inside it; no other work tree (a directory with its own `.git`) is inside it;
-//! no process has its working directory inside it; its owner has ended and the
-//! grace has passed since; the whole root could be read (its size is what is
-//! reported as removed); and, for a disk alert's cleaning, it is on the volume
-//! that ran short. A candidate is then held in the queue, as a workspace is
-//! while it is cleaned (a lease, a waiting job or another cleaning refuses the
-//! hold, and the copy stays), what changes fast (where the root stands, the
-//! keeps, the processes inside, the owner and the grace) is read again under the
-//! hold, and the removal is started only if all of it still holds and the hold has
-//! `cleanup.work_budget` of time left. The directory is removed with the program
-//! lanectl runs as, not with a tool, and only when its path has at least three
-//! parts. The owners who worked in it find a note in their inbox, and the removal
-//! is recorded as `work_copy_removed` (never a dry run, and not a copy that
-//! stayed: the report of `clean` says why each stayed).
+//! `[cleanup]` keeps two keys: `max_hold`, how long a hold for a removal lasts
+//! at most, and `keep`, absolute paths that are always kept (in the band
+//! `kept`). The keys of the cleaning that `[space]` replaced (`cleanup.mode`,
+//! `cleanup.idle_after`, `cleanup.roots`, `cleanup.work_budget`,
+//! `cleanup.sweep_budget`, `[[cleanup.targets]]`, `[[cleanup.sweeps]]`,
+//! `[[holdings]]`, and a recipe's `artifacts`, `clean` and `output_clock`) are
+//! refused, in the settings file or as a `LANECTL_` variable, with an error
+//! that names the key and the `[space]` key to use instead.
 //!
 //! **The census.** `[census]` (`scan`, `top`, `min_size`, `min_growth`, all
 //! written) and `{ do = "census" }` in a `[[health.schedule]]` run, or in a disk
-//! alert's `on_alert`, make the daemon walk the disk and read what each holding
-//! takes. A directory under no root of the ledger that holds `min_size` or more
-//! beyond what the listed directories and the roots in it take is recorded as
-//! `disk_unaccounted`, once, and again when it has grown by `min_growth` since it
-//! was last recorded. A transcript or a log with `warn_above` is recorded as
-//! `holding_warned` when it goes above `high`, and again when it is back to `low`
-//! or under; a keep does not silence it, because a keep is a word about what is
-//! removed and a warning removes nothing. What could not be told (a directory
-//! that could not be read, a root whose size could not be read, a path that could
-//! not be placed) is not said to be under no root and not said to be gone; sizes
-//! that do not add up are shown as a mismatch. The census only reads: nothing is
-//! removed for it. `status` shows the last census.
+//! alert's `on_alert`, make the daemon walk the directories of `census.scan`
+//! and record the largest directories under them. A directory that holds
+//! `min_size` or more is recorded as `disk_unaccounted`, once, and again when
+//! it has grown by `min_growth` since it was last recorded. What could not be
+//! read is not said to be gone. The census only reads: nothing is removed for
+//! it. `status` shows the last census.
 //!
-//! On macOS the census does not enter the places the system protects in the home
-//! directory: `Desktop`, `Documents`, `Downloads`, `Pictures`, `Movies`, `Music`
+//! On macOS no walk of the disk (the census, the reclaim of space) enters the
+//! places the system protects in the home directory: `Desktop`, `Documents`, `Downloads`, `Pictures`, `Movies`, `Music`
 //! and `Public`, and in `Library` `Mobile Documents`, `CloudStorage`, `Mail`,
 //! `Messages`, `Safari`, `Calendars`, `Containers`, `Group Containers`,
 //! `Application Support/AddressBook` and `Photos`, so that walking a scan root in
@@ -997,7 +739,8 @@
 //! them is refused naming the root and the place. The home directory is read
 //! from `HOME`; when it is not an absolute path, no scan root is walked (the
 //! census cannot tell which are protected) and `status` says "not looked at (the
-//! home directory is not known)". Linux has no such places.
+//! home directory is not known)"; the reclaim of space then takes nothing.
+//! Linux has no such places.
 //!
 //! ```text
 //! lanectl clean --dry-run
@@ -1021,7 +764,7 @@
 //! merge, rebase, cherry-pick, revert or bisect in progress, has a submodule or
 //! a commit that no branch, tag or remote reaches, is covered by a keep, has a
 //! process whose working directory is inside it, has a lease, a waiting job or
-//! a cleaning hold, or when anything that decides this could not be read. It is
+//! a hold for a removal, or when anything that decides this could not be read. It is
 //! removed with `git worktree remove`, without force, so git's refusal is in the
 //! output; the branch is never removed, and files git ignores go with the
 //! worktree. It prints each project with each of its worktrees and why it was
@@ -1033,8 +776,8 @@
 //! it ran, also when nothing was removed or git refused a worktree, and 125 when
 //! lanectl itself failed.
 //!
-//! **`keep`** says that the build output of a directory must stay, so that
-//! `clean` never removes it, and **`unkeep`** takes the word back. `DIR` is made
+//! **`keep`** says that a directory should stay as long as possible, so that
+//! `clean` takes it last, and **`unkeep`** takes the word back. `DIR` is made
 //! absolute against the current directory and need not exist. A keep is the word
 //! of one owner about one directory: `--owner NAME` names the owner (`user` when
 //! left out, the same for both commands, so `unkeep DIR` takes back what `keep
@@ -1052,9 +795,10 @@
 //! two cannot be given together (exit 125); a keep with neither lasts until
 //! `unkeep`. A keep whose end is not later than now is refused (exit 125),
 //! because it would never count. A
-//! workspace is kept when a keep names it or a directory that contains it. A
-//! keep that names a directory inside it keeps that directory: the rest of the
-//! workspace is cleaned around it. Which of two spellings of one place is
+//! place of `clean` is kept (in the band `kept`) when a keep names it, a
+//! directory that contains it, or a directory inside it. A keep orders and
+//! does not forbid: only a `critical` reclaim reaches the band `kept`, and it
+//! takes it after every band before it. Which of two spellings of one place is
 //! meant does not matter: the places are compared as the file system resolves
 //! them (a link is followed), and a keep on a directory that does not exist yet
 //! is compared as written after the part that exists. `keep` stores the place
@@ -1068,16 +812,14 @@
 //! the keeps in force, with who asked and until when (for an idle keep, its span
 //! and the time it lapses if the directory is not used), and marks the ones from
 //! the settings. The setting `cleanup.keep` is a list of absolute paths that are
-//! always kept; it is written in the settings file, and a path that is not
+//! always kept, in the same sense; it is written in the settings file, and a path that is not
 //! absolute is refused naming the key. A keep is recorded when it is declared
 //! and when it is taken back.
 //!
 //! ```text
 //! lanectl keep /work/main --until 2026-12-01T09:00:00Z
 //! kept /work/main  by user, until 2026-12-01T09:00:00Z
-//! lanectl clean
-//! /work/main
-//!   kept: user asked to keep /work/main (until 2026-12-01T09:00:00Z)
+//! lanectl clean --survey     # the places under /work/main are in the band `kept`
 //! lanectl unkeep /work/main
 //! unkept /work/main  by user
 //! ```
@@ -1182,7 +924,7 @@
 //! ```
 //!
 //! `status` prints the report of its use case (`lanes`, `expiring`, `waiting`,
-//! `cleanings`, `keeps`, `daemon`, `guard`, `health`) and `max_holds`, the
+//! `cleanings`, `keeps`, `space`, `daemon`, `guard`, `health`) and `max_holds`, the
 //! limit of each run the daemon serves, by lease id. `GET /schema` of the
 //! daemon gives the JSON Schema of each answer of its server. Times are
 //! microseconds since the Unix epoch; lengths of time are microseconds too.
@@ -1191,7 +933,7 @@
 //!
 //! | code | meaning |
 //! |---|---|
-//! | 0 | `run`: the command exited 0. `acquire`: a slot was granted. `release`: released or already released. `heartbeat`: renewed. `daemon`: it ended on a signal (also when it gave up a cleaning), or another daemon already runs for the state directory. `clean`: it ran, whatever it removed or kept (a tool that failed included). `worktrees`: it ran, whatever it removed or kept (a worktree git refused included). `keep`: the keep was declared (also one that replaced the owner's own). `unkeep`: the owner's keep was removed, or there was none to remove. `service install`: installed and started, or the plan was printed. `service uninstall`: removed, nothing was installed, or the plan was printed. `service status`: it said whether the service is installed and running, whatever the answer. `status`, `history`, `log`, `inbox` (also with no note), `config show`, `--help`, `--version`. `wait`: it watched the jobs and every one has ended, whatever its own result |
+//! | 0 | `run`: the command exited 0. `acquire`: a slot was granted. `release`: released or already released. `heartbeat`: renewed. `daemon`: it ended on a signal (also when it gave up a reclaim of space), or another daemon already runs for the state directory. `clean`: it ran, whatever it removed or kept (also nothing, and also with no `[space]`). `worktrees`: it ran, whatever it removed or kept (a worktree git refused included). `keep`: the keep was declared (also one that replaced the owner's own). `unkeep`: the owner's keep was removed, or there was none to remove. `service install`: installed and started, or the plan was printed. `service uninstall`: removed, nothing was installed, or the plan was printed. `service status`: it said whether the service is installed and running, whatever the answer. `status`, `history`, `log`, `inbox` (also with no note), `config show`, `--help`, `--version`. `wait`: it watched the jobs and every one has ended, whatever its own result |
 //! | 1 | `release`: the lease had expired, is a command's lease, or does not exist. `heartbeat`: the lease is over or does not exist. `wait`: no job was ever asked for under that name, or there is no such id. `log --watch-seq`: no event of the daemon is at that place |
 //! | 2 | `acquire` without `--wait`: no slot is free now. `wait`: there was nothing to watch, because the job had ended already (its line is printed) |
 //! | 3 | `run`, and `acquire` with or without `--wait`: no slot can come by waiting, because no lane runs the class; nothing was run or held. A command run by `run` may also exit 3 itself, as with 124 and 125; stderr tells them apart |
@@ -1199,7 +941,7 @@
 //! | 125 | lanectl itself failed (settings, store, the place for its files, a usage error, the service manager that is not there or whose command failed), the wait was removed from the line, or a child that could not be recorded was stopped |
 //! | 126 | `run`: the command was found but cannot be executed |
 //! | 127 | `run`: the command was not found |
-//! | 128+n | ended by signal n: the command, or lanectl while it waited; `clean` and `worktrees`, cancelled by the signal (the directory or worktree being removed was finished first) |
+//! | 128+n | ended by signal n: the command, or lanectl while it waited; `clean` and `worktrees`, cancelled by the signal (the place or worktree being removed was finished first) |
 //! | other | `run`: the exit code of the command |
 //!
 //! The values follow `timeout(1)` and the shell. A usage error is 125 and not
@@ -1335,88 +1077,23 @@
 //! outside the lease. See Limitations before turning `enforce` on.
 //!
 //! What `clean` can delete is bounded, and what bounds it comes only from that
-//! file. It deletes only a directory that a recipe's `artifacts` names, by one
-//! name (no separator, not `.` or `..`) directly in a workspace, or in a
-//! directory below it where the recipe's marker file stands (a path of names
-//! with no `..`, reached through real directories only), and only when the file
-//! the recipe names stands beside it, the directory is a real directory (never a
-//! link, never a mount point of another volume), holds no keep and no work
-//! tree of its own (no directory at or below it that holds a `.git`, whether or
-//! not lanectl knows it), and, if the recipe asks, holds a valid `CACHEDIR.TAG`
-//! (one that could not be read is not taken for a valid one). The check
-//! is made again at the moment of removing, and a link inside the directory is
-//! unlinked and never entered. A file in a workspace or a repository cannot add
-//! a rule or widen a name, because the rules are read from the user's own file
-//! and nowhere else, and cleaning is a dry run until the user writes
-//! `cleanup.mode = "on"`. The workspaces it looks at are the ones lanectl has
-//! run a job in, and the git work trees (a directory that holds a `.git`) under
-//! the directories the user's own settings file names in `cleanup.roots`, which
-//! is empty unless the user writes it, and which no repository, environment
-//! variable or command line argument can set. The walk of a root follows no
-//! link and does not leave the root, and a work tree is found only by a `.git`
-//! entry: a recipe's marker file alone does not make a workspace. Whoever can
-//! write under a root can make a directory in it a work tree, and so a target of
-//! the cleaning, but only of what a recipe names as output. The same `.git`
-//! entry protects: a directory that holds one inside a workspace is a work tree
-//! of its own, whether or not lanectl knows it, and the cleaning of the outer
-//! workspace never searches in it and never removes its output; that is
-//! cleaned only as a workspace of its own, when a job was run in it or it lies
-//! under a root. Source files, `node_modules` and the workspace itself
-//! are never looked at for removal. A keep can only hold a cleaning back, never
-//! widen it: it comes from the user's own settings file (`cleanup.keep`) or from
-//! `lanectl keep`, which writes the user's own store, and a keep that cannot be
-//! read keeps the workspace. Resolving a keep's path reads the file system for
-//! the path named (and its parents), never a workspace's contents. What a
-//! workspace's own jobs and processes say is read as before; the time of the
-//! output, which a person or an editor writing there changes, only ever keeps a
-//! workspace (a recently written output is a use), and it is read only for a
-//! recipe the user's own file trusts or the built-in Cargo recipe.
-//!
-//! A tool is the one thing `clean` runs that it did not itself decide the
-//! effect of. What is run, and only that, comes from the user's own settings
-//! file: a program is an absolute path written in a recipe's `clean.tool` or in a
-//! `[[cleanup.targets]]` entry there, and nothing in a repository can name one,
-//! add an argument or change a scope (a name that `PATH` would resolve and a
-//! relative path are refused when the settings are read). `LANECTL_CONFIG` chooses which
-//! file is the settings file, so whoever sets it for lanectl chooses the tools
-//! too. lanectl gives a tool only a workspace or a place it
-//! decided may be cleaned and that holds no boundary, runs it under the hold of
-//! the workspace and as the user lanectl runs as, with the environment of the
-//! process that runs it and no argument but the ones written, and stops it with
-//! the budget or a cancel; it does not look at what the tool prints, or checks
-//! that the tool leaves what is outside the directory it was given alone: that
-//! is the tool's promise. Whoever can write the user's settings file can run a
-//! program as the user, as they could without lanectl.
-//!
-//! A sweep is the same kind of thing, and a more disruptive one, because what it
-//! removes belongs to no workspace and lanectl gives it nothing. Its program is an
-//! absolute path written in a `[[cleanup.sweeps]]` entry of the user's own
-//! settings file, and nothing in a repository can name one or change its
-//! arguments (a name that `PATH` would resolve and a relative path are refused
-//! when the settings are read, as
-//! for a tool; so is a marker of a tool's scope in its arguments, and a
-//! `blocked_by` that names no recipe, which a typo would otherwise leave
-//! unblocked). lanectl decides when it runs (only when no build runs anywhere and
-//! every known workspace is held, see Limitations for what that cannot see), runs it
-//! as the user lanectl runs as, with the environment of the process that runs it and
-//! no argument but the ones written, and stops it with its budget or a cancel;
-//! what it removes, and whether it stops build daemons, is its own and is not
-//! checked.
-//!
-//! A sweep that only removes (`remove` or `empty`, in place of `program`) is not
-//! a program, and lanectl does the removing itself, so what it removes is
-//! checked and not promised. It is run under the same conditions and a stored
-//! hold only (never in a dry run), and only where `frees` stands as a plain
-//! directory (not a link) that overlaps no holding's root and none of the
-//! home, settings or state directory. Each entry is a relative path of plain
-//! names (no `..`, no absolute path, no marker), walked from `frees` by file
-//! descriptor without following a link, so a link on the way, an entry outside
-//! `frees` or on another volume is refused, and a mount inside what is removed is
-//! left. It does not change the permissions of a read-only directory to remove it:
-//! that entry fails. It is stopped between two entries by the budget, a cancel or
-//! a hold that has too little time left. It runs as the user lanectl runs as, and
-//! whoever can write the user's settings file can name what it removes, as they
-//! could with a program.
+//! file. `[space]` is read from the user's own settings file and nowhere else:
+//! no repository, environment variable or command line argument can write it
+//! or widen it, and with none written nothing is removed. It deletes only a
+//! place inside the root of `[space]` that an `allow` rule covers and no
+//! `deny` rule does, never a place the operating system protects, and never
+//! what is guarded: a git work tree whose work git does not have elsewhere
+//! (uncommitted or unpushed work, a stash, ignored local files), a place that
+//! holds a denied place, a place of no known kind that no rule names, or a
+//! place about which such a fact could not be read. lanectl removes a place
+//! itself and runs no program for it: by file descriptor, without following a
+//! link, without crossing to another volume, and only from a directory whose
+//! path has at least three parts. Whoever can write under an allowed place can
+//! make a directory there that `clean` may take, but only inside what the user
+//! allowed. A keep only puts a place later in the order: it comes from the
+//! user's own settings file (`cleanup.keep`) or from `lanectl keep`, which
+//! writes the user's own store. Resolving a keep's path reads the file system
+//! for the path named (and its parents), never a workspace's contents.
 //!
 //! # Compatibility
 //!
@@ -1439,8 +1116,10 @@
 //!   given.
 //! - lanectl never creates a worktree. `lanectl worktrees` removes the git
 //!   worktrees of the projects written in the settings, when they meet the
-//!   project's terms and none of the conditions that keep a worktree; every other
-//!   worktree is left alone, and `clean` removes only build output.
+//!   project's terms and none of the conditions that keep a worktree. `clean`
+//!   can also take a git work tree or clone that `[space]` allows, when git has
+//!   all of its work elsewhere; it uses no `git worktree remove`, so git's own
+//!   record of a linked worktree is left for `git worktree prune`.
 //! - A worktree that something else removes, or that an agent removes by
 //!   mistake, is outside lanectl's reach; an owner is told only of a removal
 //!   that `lanectl worktrees` made.
@@ -1520,7 +1199,7 @@
 //!   not understood is shown as unknown, and nothing is guessed.
 //! - The health check reads a resource only when a rule is written for it, and
 //!   an alert only records and runs what the rule lists: commands and, for the
-//!   disk, a cleaning (see `clean`). It stops no build and removes no file of
+//!   disk, a reclaim of space (see `clean`). It stops no build and removes no file of
 //!   its own. The disk is read as the space available to the
 //!   user on the volume that holds the rule's `path`; a path on no volume the
 //!   platform lists is read as a failure and not as a shortage. A read of the
@@ -1542,16 +1221,15 @@
 //!   it, so a schedule's `timeout` does not decide how late a critical alert
 //!   is. A waiting order is kept in memory only: a stop of the daemon records
 //!   each as skipped (`shutting_down`).
-//! - A time limit does not end a cleaning that is in the middle of a removal:
-//!   the limit cancels the cleaning, which stops between two directories and in
-//!   the budget of a tool, but a removal that has started runs until it
+//! - A time limit does not end a reclaim that is in the middle of a removal:
+//!   the limit cancels the reclaim, which stops before its next removal, but a
+//!   removal that has started runs until it
 //!   returns, and the loop is held until then (only the stop of the daemon
 //!   gives it up). A clock set back makes a schedule wait until the time has
 //!   passed the start of its last run plus `every` again (or the next `at`
 //!   after it); a large step back stops it for as long.
 //! - `[health.env]` reaches the commands of `on_alert` and of the schedules and
-//!   nothing else: not the tools a `{ do = "clean" }` runs, which start in the daemon's own
-//!   environment, and not the recipes' commands. Whether a build runs anywhere
+//!   nothing else: not the recipes' commands. Whether a build runs anywhere
 //!   is read from the process table of the user the daemon runs as, so a build
 //!   of another user is not seen by `when = "quiet"`.
 //! - The guard stops no process unless `guard.mode` is `enforce`, which is not
@@ -1571,13 +1249,13 @@
 //!   guard errs on the side of not stopping. A command that would have been
 //!   heavy is read again with the words of the `lead` of the recipe's patterns
 //!   accepted in any position, and one that fits is light: the guard does not
-//!   judge it, and a cleaning and a sweep still count it, as they count a
+//!   judge it, and `when = "quiet"` still counts it, as it counts a
 //!   build. A value that happens to be the word of a heavy command (`cargo
 //!   --foo build check`) can still be taken for the subcommand and be heavy
 //!   when it is not; `value_flags` is how that is kept small. A cargo command
 //!   that was heavy before the subcommand decided (it had one of the words
-//!   anywhere, as `cargo fmt -p test` has `test`) is heavy or light now, so what a
-//!   cleaning sees does not shrink; a command that was not heavy before is as it
+//!   anywhere, as `cargo fmt -p test` has `test`) is heavy or light now, so what
+//!   `when = "quiet"` sees does not shrink; a command that was not heavy before is as it
 //!   was. Cargo's own aliases `b`, `t`, `r` and `c` are in the lists; an alias
 //!   the user defines is a word of its own and is found when a pattern names it.
 //!   A `script` is not read again this way: a script that was not found is not
@@ -1635,129 +1313,46 @@
 //!   a build in a directory it has never seen is taken to be in the enclosing
 //!   workspace. A build whose parent is gone (a build the holder left behind)
 //!   is outside a lease.
-//! - A build below the process that holds a workspace for a cleaning is
+//! - A build below the process that holds a workspace for a removal is
 //!   covered, and the cover is the same ancestry that a lease's holder gives:
 //!   whatever the build's directory, owner or exemption say, and however many
-//!   there are. What is covered is every process below the holder, not only the
-//!   cleaning tools that lanectl starts. When the daemon is the holder, which it
-//!   is for a cleaning that a disk alert starts, every process the daemon
-//!   starts is covered while the hold lasts; the daemon starts only the
-//!   commands of an alert's reactions and cleaning tools, one at a time, so
-//!   that is all that can be below it. A build that a cleaning's tool leaves
-//!   running is covered until the hold ends, at the latest at `cleanup.max_hold`,
-//!   and is judged like any other afterwards. A build below a cleaning belongs
-//!   to no lease: it is in no lease's count, so a tool that starts builds is not
-//!   seen by `status`.
+//!   there are. When the daemon is the holder, every process the daemon
+//!   starts is covered while the hold lasts. Such a build is covered until the hold ends, at the
+//!   latest at `cleanup.max_hold`, and is judged like any other afterwards. It
+//!   belongs to no lease: it is in no lease's count, and `status` does not
+//!   show it.
 //! - A process's start time is read to the second. If the same process id is
 //!   reused within the same second, the new process cannot be told from the old
 //!   one.
-//! - Cleaning holds a workspace in the queue, which stops only what goes
-//!   through lanectl: a process that does not (a build started without
-//!   `lanectl run`, an editor) can still enter a held workspace. lanectl looks
-//!   for such processes before it takes the hold and once more right after it,
-//!   not while the removal runs, and processes of other users are not looked at
-//!   at all, so one of theirs that writes in a workspace is not counted. A look
-//!   that could not tell whether a build runs in a workspace is made again, twice,
-//!   a fraction of a second apart, so a process caught between `fork` and `exec`
-//!   does not keep it. On a machine where some of the user's processes always have
-//!   a command or a working directory that cannot be read, a cleaning keeps every
-//!   workspace with the reason that it could not tell whether a build runs there.
+//! - A hold for a removal stops only what goes through lanectl: a process that
+//!   does not (a build started without `lanectl run`, an editor) can still
+//!   enter a held workspace. `clean` does not read the process table: what tells
+//!   it that a place is in use is its band (a live lease's claim, a keep, the
+//!   time it was last touched), so a place in use that none of these shows (a
+//!   cache that a build outside lanectl reads) can be taken at its band.
+//! - The time a place was last touched is the newest modification time the
+//!   walk finds in it: a use that only reads a place does not change it.
 //! - The owner of `keep` and `unkeep` is a name the caller gives (`user` by
 //!   default), not proof of who the caller is, and any owner may take back
 //!   another's keep by naming it with `--owner`.
-//! - The work trees `clean` finds under `cleanup.roots` are the git work trees
-//!   (a directory that directly holds a `.git`): a directory that is not under
-//!   version control is not a workspace unless a job was run in it, and one
-//!   deeper than the depth limit of the walk, or on another volume than its
-//!   root, is not found. A work tree made after the walk of a run, which is made
-//!   once at the start, is not known until the next run. Looking for the places
-//!   of a workspace, and for work trees, reads the directory tree of each, down
-//!   to a depth limit, at every run and for every workspace, before it is known
-//!   whether the workspace is idle; a disk alert with many work trees under a
-//!   root does that for all of them.
-//! - What `clean` reads of a workspace it was not told about cannot be
-//!   complete. A writer whose working directory is outside the workspace
-//!   (`cargo --manifest-path`, an editor) is not seen as a process in it, and a
-//!   build started outside lanectl is not made to wait by a hold; they are
-//!   guarded only by the time the output was last written (while it is trusted
-//!   and within `cleanup.idle_after`) and by a keep. The time of the output
-//!   shows only that something wrote there: a use that only reads it is not
-//!   seen, and one that writes below the depth the reader looks at, or into
-//!   another `target` directory, is not seen either; only the Cargo output was
-//!   measured, and the Gradle and .NET recipes are not trusted. A workspace that
-//!   has a job recorded and a recipe that is not trusted is judged by its last
-//!   job alone, as before. A work tree nested in another (a directory that holds
-//!   its own `.git`: a linked work tree, a submodule, a nested clone) is a
-//!   boundary for the outer one whether or not lanectl knows it, so the outer
-//!   workspace's own output is cleaned and what is in the nested one is left to
-//!   it: it is cleaned only as a workspace of its own, when a job was run in it
-//!   or it lies under a root, and a nested work tree no job was run in, outside
-//!   every root, is never cleaned. An output directory with a `.git` anywhere
-//!   below it is kept whole (`holds_boundary`), and telling that reads the
-//!   directories of the output. A keep deep in a workspace hides only what is
-//!   inside the kept directory from the search for places.
-//! - A marker is a regular file. A link by the name of a marker (a `Cargo.toml`
-//!   that leads to a file elsewhere, or dangles) is not followed and is not a
-//!   marker, so a workspace whose manifest is a link has no place there and its
-//!   output is not removed.
-//! - A directory that could not be read under a root is not searched for work
-//!   trees, and is listed in the report; so is one that could be read only in
-//!   part. A work tree in or below it is not found through the root, though a
-//!   job recorded in it still makes it a workspace. A directory named like an
-//!   output directory (`build`, `bin`, `target`) is walked into above every work
-//!   tree, so `<root>/build/project` is found, and not below one.
-//! - A tool's own lookups (a program it runs by name, a library it loads) use
-//!   the environment of the process that runs it, and for the daemon that is
-//!   the `PATH` the service was installed with, which is not the one of a
-//!   shell: another program may be found, or none. The program lanectl starts is
-//!   a path and does not depend on it; a tool that fails for this reason ends
-//!   with its status and is in the report and the record.
-//! - A sweep is told that no build runs by the processes the table lists at the
-//!   moment of the look, after the hold. A build that starts after it, while the
-//!   sweep runs, is not stopped by the sweep and is made to wait only if it goes
-//!   through lanectl in a workspace lanectl knows: one in a workspace lanectl does
-//!   not know (no job was run in it and it is under no root), or started without
-//!   `lanectl run`, is not made to wait, and neither is one for a workspace
-//!   first used after the hold was taken, which is not in it. What the sweep
-//!   removes can also be in
-//!   use by a process that is not a heavy process of any recipe (an editor, a
-//!   build daemon, a language server that is not below another build): the table
-//!   cannot tell a cache that is in use from one that is not, so a daemon is not
-//!   counted, and such a process is not seen. Whether the sweep stops daemons is
-//!   what the user wrote it to do. The processes of other users are not looked at.
-//!   A directory under a root that could not be read, and a process that could
-//!   not be read, keep a sweep from running rather than being taken for
-//!   nothing; on a machine where some of the user's processes always have a command
-//!   that cannot be read, no sweep runs.
-//! - A sweep's own lookups (a program it runs by name, a library it loads) use
-//!   the environment of the process that runs it, which for the daemon is the
-//!   `PATH` the service was installed with, as for a tool: another program may
-//!   be found, or none. The program lanectl starts is a path and does not depend
-//!   on it. A sweep that is still running when the daemon gives up the cleaning
-//!   (one that does not close within `timing.signal_grace` of its stop) has its
-//!   process group killed, as a tool has, and the holds it took end by themselves
-//!   when their holder is gone or at `cleanup.max_hold`.
-//! - A tool given the root place of a repository that has work trees nested in
-//!   it (a `<repo>/trees/<name>`, a submodule) is never run there, because the
-//!   root holds those boundaries (`no tool was run for .: ..`, at every run).
-//!   To clean the output at the root of such a repository, use directory rules.
-//!   A keep, or another workspace lanectl knows, anywhere below the place holds
-//!   it (compared by path, also inside an output directory or `node_modules`);
-//!   a nested work tree lanectl does not know (a `.git`) is looked for in the
-//!   source of the place only: not inside `.git`, `node_modules` or the output
-//!   directories of the recipes found, and not deeper below the place than the
-//!   search for places goes below a workspace, so one deeper than that is not
-//!   seen and the tool may reach it.
-//! - A cleaning that is dropped, which the daemon does when one does not close
-//!   within `timing.signal_grace` after its stop, kills (SIGKILL) the process
-//!   group of the tool it was running, whether or not the tool ignored the
-//!   request to end that the stop's cancel made of it, so that no tool goes on
-//!   removing once the hold is gone. The kill is one system call that is not
-//!   waited for: the group is gone a moment after, and a process stuck in the
-//!   kernel ends when the kernel lets it. Only the first signal that
-//!   `lanectl clean` receives is acted on; the ones after it are kept and
-//!   nothing more while the cleaning closes, so a removal that hangs is ended
-//!   only by a signal lanectl does not catch.
+//! - The walk of `clean` goes down to a fixed depth below the root, and does
+//!   not go into `.git`, `node_modules`, a build output or a cache: a place
+//!   deeper than that is not found. A git work tree is gone into, so what is
+//!   inside it is found too. A link is not followed and another volume is not
+//!   entered. What could not be read is listed as such and never measured as
+//!   empty.
+//! - `clean` removes a git work tree or clone as a directory, not with
+//!   `git worktree remove`: git's record of a linked worktree that was removed
+//!   stays until `git worktree prune`. What it reads of git (uncommitted or
+//!   unpushed work, a stash, ignored files) is read once, when the walk finds
+//!   the work tree, and is not read again before the removal: a change made in
+//!   between is not seen. Only a claimed place is held while it is removed; a
+//!   job can start in any other place while it is being removed.
+//! - A reclaim that the daemon gives up at its stop (one that does not close
+//!   within `timing.signal_grace`) leaves the removal it had started running on
+//!   its thread until the daemon's process ends. Only the first signal that
+//!   `lanectl clean` receives is acted on, and a removal that has started is
+//!   not cut short by it.
 //! - A hold lasts at most `cleanup.max_hold`, whether or not its holder is
 //!   alive. A removal that takes longer loses its hold part way, and a job for
 //!   that workspace can then start while the rest is still being removed. A
@@ -1766,7 +1361,7 @@
 //!   when the group is built, which is just before that workspace is looked at.
 //!   A job for a path inside the held workspace that was never seen as a
 //!   workspace before the hold has another key, so it is not made to wait; one
-//!   that is first used after the hold is taken is not covered either. A cleaning that
+//!   that is first used after the hold is taken is not covered either. A reclaim that
 //!   the daemon gives up at its stop keeps its hold until its holder is gone or
 //!   its time is up.
 //! - The evidence that a `run` is alive is the `lanectl run` process and the
@@ -1792,29 +1387,15 @@
 //! - A request no lane can run (a class no lane has) is not waited for: `run`
 //!   and `acquire` end with 3 and say why. The way out is a capacity for the
 //!   class in the settings.
-//! - The census lists directories to a fixed depth below the scan roots, and
-//!   the time of the last write below a root is looked at to a fixed depth too:
-//!   what lies deeper counts in the size of the directory that holds it, and a
-//!   write deeper is not seen. A size is what the blocks of a tree take, links
-//!   not followed, so a file with several hard links in one tree counts once and a
-//!   mount point inside a tree counts what the mount holds.
+//! - The census lists directories to a fixed depth below the scan roots: what
+//!   lies deeper counts in the size of the directory that holds it. A size is
+//!   what the blocks of a tree take, links not followed, so a file with several
+//!   hard links in one tree counts once and a mount point inside a tree counts
+//!   what the mount holds.
 //! - A place the system protects is told by its name below the home directory,
 //!   as `HOME` gives it, without regard to the case of the letters. What is in a
-//!   protected place is not in any size the census lists, but the root of a
-//!   holding that lies in one is still measured, as before, since the ledger
-//!   asks for it.
-//! - Which volumes of a container store are in use is what `ps --filter
-//!   volume=NAME` of the engine says about the containers that run. A stopped
-//!   container that holds a volume is not asked about: the program of the sweep
-//!   (`volume rm`) refuses it. An engine that is not there, or does not answer in
-//!   time, keeps the holding.
-//! - A holding is reclaimed only by `lanectl clean` and a disk alert's
-//!   `{ do = "clean" }`: nothing reclaims it at the moment a warning enters, and
-//!   a `build_output` holding is only accounted for. A `work_copy` is removed
-//!   whole by the same command, once its owner has ended: a session is taken to
-//!   have ended when no job of its name is open, which is an approximation, and a
-//!   directory that is a parent of copies and not a copy is removed with them
-//!   unless another work tree is inside it.
+//!   protected place is not in any size the census lists, and is never taken by
+//!   `clean`.
 #![warn(missing_docs)]
 
 pub use lanectl_core::*;

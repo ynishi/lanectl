@@ -84,27 +84,9 @@
 //! heavy_add = [{ program = ["just"], any_arg = ["build"] }]
 //! value_flags = ["-C", "--config", "--color", "-Z"]
 //! daemons = []
-//! # The directories this recipe's build writes output to, which `lanectl clean`
-//! # may remove; a list written here replaces the whole built-in list. A directory
-//! # is one name (no separator), removed only when a file matching one of `beside`
-//! # stands beside it, and, with `cachedir_tag`, only when it holds a valid
-//! # CACHEDIR.TAG. `cachedir_tag` is false when left out.
-//! artifacts = [{ dir = "target", beside = ["Cargo.toml"], cachedir_tag = true }]
-//! # Whether the time those directories were last written is taken to show that
-//! # a build ran, so that a cleaning counts it as a use of the workspace:
-//! # "trusted" or "untrusted" (the default, and what a layer that writes
-//! # `artifacts` without it gets). The built-in cargo recipe is "trusted"; gradle
-//! # and dotnet were not measured, so they are "untrusted".
-//! output_clock = "trusted"
-//!
-//! # `artifacts` is another name for `clean.dirs`. A recipe's output is taken away
-//! # by directory rules or by a tool, not both: a layer that writes either replaces
-//! # the whole means of the layers below it. A tool is an absolute program, its
-//! # arguments, and a scope: "workspace" (run once, the arguments hold `{workspace}`)
-//! # or "place" (run for each place the recipe was found at, the arguments hold
-//! # `{place}`). A recipe cleaned by a tool has no `output_clock`.
-//! [recipes.node.clean]
-//! tool = { program = "/opt/tools/bin/cleaner", args = ["--clean", "{workspace}"], scope = "workspace" }
+//! # A recipe says nothing of what is removed: `artifacts`, `clean` and
+//! # `output_clock` were removed, and a file that writes one is refused, naming
+//! # the `[space]` key that replaced it.
 //!
 //! [guard]
 //! mode = "shadow"          # off | shadow | enforce; only "enforce" stops a process
@@ -147,80 +129,34 @@
 //!   { do = "clean" },      # every volume, as `lanectl clean` does
 //! ]
 //!
-//! [cleanup]                # build output removed from workspaces lanectl has run jobs in, and from work trees under the roots
-//! mode = "dry_run"         # off | dry_run | on; with the default nothing is removed
-//! idle_after = 1800        # seconds a workspace must have gone unused (0 is allowed)
-//! max_hold = 1800          # seconds a workspace is held for a cleaning at most (at least 1)
-//! keep = ["/work/main"]    # absolute paths whose build output is never removed (none by default)
-//! roots = ["/work"]        # absolute directories to look for git work trees under (none by default)
-//! work_budget = 900        # seconds the work of one workspace may take once held (not written: half of max_hold; with timing.signal_grace, shorter than max_hold)
-//! sweep_budget = 900       # seconds a sweep may take once every workspace is held for it (the same default and limit)
+//! [cleanup]
+//! max_hold = 1800          # seconds a hold for a removal lasts at most (longer than zero and than timing.signal_grace)
+//! keep = ["/work/main"]    # absolute paths a reclaim takes last (none by default)
 //!
-//! # The work trees at or below `under` are cleaned by this tool and not by their recipes' means.
-//! [[cleanup.targets]]
-//! under = "/work/big"
-//! tool = { program = "/opt/tools/bin/cleaner", args = ["--clean", "{workspace}"], scope = "workspace" }
+//! # What a reclaim of space may take, and how much it wants. Nothing is reclaimed unless written.
+//! [space]
+//! root = "~"               # the directory whose children a reclaim looks at; the home when not written
+//! allow = ["~/projects", "name:node_modules", "glob:~/Library/Caches/*"]   # what may be taken (nothing by default)
+//! deny = ["~/projects/precious"]   # never taken, over any allow
+//! recover_above = "40GiB"  # the free space a reclaim brings the disk above; the leaving limit of [health.disk] when not written
 //!
-//! # A program for what belongs to no workspace; it runs only when no build runs anywhere.
-//! [[cleanup.sweeps]]
-//! name = "caches"
-//! program = "/opt/tools/bin/free-caches"
-//! args = []
-//! frees = "/"              # required, absolute: the volume it frees space on, and where it starts
-//! blocked_by = ["gradle"]  # recipes whose heavy processes stop it (not written: every recipe)
+//! [[space.resources]]      # one build cache with its copies
+//! name = "rust-targets"    # required, used once
+//! kind = "cargo_target"    # required
+//! locations = ["glob:~/projects/*/target"]   # required: where its copies may be
+//! copies = 2               # how many copies are worth keeping (1 when not written)
 //!
-//! # A sweep that only removes is not a program: lanectl removes what is named itself, under the same
-//! # hold, without following a link or leaving the volume. Write `remove` (paths relative to `frees`) ...
-//! [[cleanup.sweeps]]
-//! name = "gradle-caches"
-//! remove = ["8.12/transforms", "build-cache-1"]
-//! frees = "/Users/me/.gradle/caches"
+//! [space.ages.cargo_target]   # seconds untouched before a place of the kind is idle, and stale
+//! idle_after = 259200
+//! stale_after = 1209600
 //!
-//! # ... or `empty = true` for everything in `frees`, but not `frees` itself.
-//! [[cleanup.sweeps]]
-//! name = "go-build"
-//! empty = true
-//! frees = "/Users/me/Library/Caches/go-build"
+//! # The resources a live lease of each class (a lane class) claims: their fixed places, besides the
+//! # lease's own workspace, are taken last, and only while the run is held. Each name is one of
+//! # `space.resources`, or the file is refused naming `space.claims.<class>[i]`.
+//! [space.claims]
+//! rust = ["rust-targets"]
 //!
-//! # A sweep with `{volume}` in an argument runs once for each volume a container store names, and
-//! # only then; it is named by that holding and by no other.
-//! [[cleanup.sweeps]]
-//! name = "docker-volumes"
-//! program = "/usr/local/bin/docker"
-//! args = ["volume", "rm", "{volume}"]
-//! frees = "/Users/me/Library/Containers/com.docker.docker/Data"
-//!
-//! # What holds disk space, one entry for each holder. Nothing is held unless written.
-//! [[holdings]]
-//! name = "claude-transcripts"   # required, used once
-//! kind = "transcript"           # required: build_output | work_copy | transcript | cache | container_store | log
-//! root = "/Users/me/.claude/projects"   # required, absolute
-//! warn_above = { high = "30GiB", low = "20GiB" }   # transcript and log: warned above `high`, until at or under `low`
-//!
-//! [[holdings]]
-//! name = "gradle-cache"
-//! kind = "cache"
-//! root = "/Users/me/.gradle/caches"
-//! sweep = "gradle-caches"       # cache and container_store: the `[[cleanup.sweeps]]` entry that reclaims it, named by this holding alone
-//! reclaim_when = { above = { high = "15GiB", low = "8GiB" } }   # or { idle_for = 604800 } (seconds); exactly one of the two
-//!
-//! [[holdings]]
-//! name = "docker"
-//! kind = "container_store"
-//! root = "/Users/me/Library/Containers/com.docker.docker/Data/vms/0/data"   # the engine's disk image, for the census
-//! engine = "/usr/local/bin/docker"      # container_store: absolute; asked which volumes are in use
-//! volumes = ["lanectl-verify-target"]   # container_store: the only volumes that are removed, each once
-//! sweep = "docker-volumes"
-//! reclaim_when = { idle_for = 86400 }
-//!
-//! [[holdings]]
-//! name = "agent-copy"
-//! kind = "work_copy"
-//! root = "/work/copies/agent-1"   # work_copy: the copy itself, which is removed whole (not a directory of copies)
-//! owner = "session:agent-1"     # work_copy: "job", or "session:" and the name of the session
-//! grace = 600                   # work_copy: seconds, longer than zero, left alone this long after the owner ended
-//!
-//! # The census walks these directories for what no holding accounts for. It runs only when a
+//! # The census walks these directories and reports the largest. It runs only when a
 //! # schedule says `{ do = "census" }` (or a disk alert's `on_alert`). It only reads. All four keys are required.
 //! [census]
 //! scan = ["/Users/me"]      # absolute directories
@@ -321,10 +257,9 @@
 //! word of `argv` is the program and the rest are its arguments; it runs as the
 //! user the daemon runs as, in the directory the daemon was started in, and is
 //! not run through a shell. `{ do = "clean" }` (the disk's rule only; memory and
-//! swap refuse it, naming the key) cleans the workspaces on the volume that ran
-//! short, as `lanectl clean` does (and runs the sweeps whose `frees` is on that
-//! volume, when nothing stops them), and takes no `argv`; what it does still
-//! depends on `cleanup.mode`, which removes nothing unless it is `on`. Leaving
+//! swap refuse it, naming the key) reclaims space on the volume that ran short,
+//! as `lanectl clean` does, and takes no `argv`; what it may take is what
+//! `[space]` allows, and without `[space]` it takes nothing. Leaving
 //! `on_alert` out records the alert and does nothing else. A rule is written in
 //! the settings file.
 //!
@@ -431,81 +366,38 @@
 //! over the environment of the daemon, a name already there is replaced, and the
 //! names are the ones a recipe's `env` accepts. A `PATH` written there is also
 //! the `PATH` the program of a command is looked up in. The variables reach the
-//! commands only: the tools a `{ do = "clean" }` runs are the ones of the
-//! cleanup settings and start in the environment of the daemon.
+//! commands only.
 //!
-//! `cleanup.mode` is the upper limit of what a cleaning may do: `off` does
-//! nothing, `dry_run` (the default) says what would be removed, `on` removes it;
-//! `lanectl clean --dry-run` narrows `on` to `dry_run` for one run. A
-//! cleaning looks only at workspaces lanectl has run a job in and at the git
-//! work trees under `cleanup.roots`, and removes only the `artifacts` a recipe
-//! names.
+//! `[space]` is read from the user's own settings file only, and replaced as a
+//! whole by the layer that writes it. Its file reader checks the shape (a
+//! resource's `name`, `kind` and `locations` are required, a kind is one the
+//! domain names, a name of a class or of a resource is checked); whether the
+//! rules parse, the ages are in order and each name of `[space.claims]` is a
+//! resource of `[[space.resources]]` is checked when the layers are put
+//! together, each refusal naming its key (`space.claims.rust[0]`).
 //!
-//! `cleanup.roots` lists directories whose git work trees a cleaning looks for:
-//! a work tree is a directory that directly holds an entry called `.git`
-//! (a directory, or the file a linked work tree has), found at the root itself
-//! or below it, and one nested in another (a `<repo>/trees/<name>`) too.
-//! A path must be absolute (a relative one is refused, naming `cleanup.roots`)
-//! and valid UTF-8. The list is empty by default, so nothing is looked for. It
-//! is written in the user's own settings file (a settings file in a repository
-//! is never read); the layer that writes it replaces the whole list below it.
+//! `cleanup.keep` lists places a reclaim takes last. A path must be absolute (a
+//! relative one is refused, naming `cleanup.keep`) and valid UTF-8. A path that
+//! does not exist is not an error. The list is written in the settings file;
+//! the layer that writes it replaces the whole list below it. `lanectl keep`
+//! and `lanectl unkeep` declare and take back keeps that are stored, beside
+//! these.
 //!
-//! `cleanup.keep` lists places whose build output is never removed. A path must
-//! be absolute (a relative one is refused, naming `cleanup.keep`) and valid
-//! UTF-8; it may be a workspace, a directory that contains workspaces, or a
-//! directory inside one (the rest of the workspace is then cleaned around it).
-//! A path that does not exist is not an error: it covers no workspace until it
-//! does. The list is written in the settings file; the layer that writes it
-//! replaces the whole list below it. `lanectl keep` and `lanectl unkeep`
-//! declare and take back keeps that are stored, beside these.
+//! The keys of the cleaning of workspaces, the sweeps and the holdings were
+//! removed: `cleanup.mode`, `cleanup.idle_after`, `cleanup.roots`,
+//! `cleanup.work_budget`, `cleanup.targets`, `cleanup.sweep_budget`,
+//! `cleanup.sweeps`, `[[holdings]]` (work copies among them), and a recipe's
+//! `artifacts`, `clean` and `output_clock`. A settings file that writes one,
+//! whatever its value, is refused naming the key and the `[space]` key that
+//! replaced it (`cleanup.sweeps: was removed: write what may be reclaimed in
+//! `[space]` ...`), and so is a `LANECTL_*` variable of one of the keys of
+//! `[cleanup]`; nothing is read as nothing.
 //!
-//! A tool, in a recipe's `clean.tool` or in a `[[cleanup.targets]]` entry, names
-//! an absolute `program` (a bare name, which `PATH` would resolve differently for
-//! the daemon and for a shell, and a relative path are refused naming
-//! `<key>.program`), its `args`, and a `scope`: `"workspace"` runs it once and its
-//! `args` must hold `{workspace}`, `"place"` runs it for each place and its `args`
-//! must hold `{place}`; the marker of the other scope is refused (naming
-//! `<key>.args`). A tool's settings are read from the user's own settings file,
-//! never a repository, and are checked when the layers are put together. A
-//! `[[cleanup.targets]]` `under` is an absolute directory written once; the
-//! deepest one that holds a workspace wins.
-//!
-//! A sweep, a `[[cleanup.sweeps]]` entry, names a `name` (used once), exactly one
-//! of an absolute `program` (with its `args`: no `{workspace}` or `{place}`, it
-//! is given no directory), `remove` (relative paths of plain names in `frees`,
-//! none twice or inside another, which lanectl removes itself) and `empty = true`
-//! (everything in `frees`, which lanectl removes itself; `false` is refused),
-//! `frees` (the absolute directory of the volume it frees space on: required,
-//! where a program starts and what `remove` and `empty` are relative to) and,
-//! optionally, `blocked_by`, the recipes whose heavy processes stop it (every
-//! recipe when left out; a name that is no recipe is refused naming
-//! `cleanup.sweeps[N].blocked_by`). A program that is missing, or two of the
-//! three written, is refused naming `cleanup.sweeps[N]`; a bad `remove` entry
-//! naming `cleanup.sweeps[N].remove[M]`. A sweep runs only when no build runs
-//! anywhere and every known workspace could be held. The file reader checks the
-//! shape only (a `name` and `frees`); which one of the three is written is the
-//! layering's check. It is read from the user's own settings file, never a
-//! repository.
-//!
-//! A holding, a `[[holdings]]` entry, and `[census]` are read from the user's own
-//! settings file only: neither a `LANECTL_*` variable nor a repository can add
-//! one. The file reader checks the shape (a `name`, `kind` and `root` are
-//! required, an owner, a size and a volume are spelt as above, and
-//! `reclaim_when` has `above` or `idle_for`, not both) and each refusal names its
-//! key (`holdings[1].reclaim_when.idle_for`); which kind takes which field, that
-//! a cap's `high` is above its `low`, that a root and an engine are absolute, and
-//! which sweep a holding may name are checked when the layers are put together.
-//! A layer that writes `[[holdings]]` or `[census]` replaces the whole list or
+//! `[census]` is read from the user's own settings file only: neither a
+//! `LANECTL_*` variable nor a repository can add one. The file reader checks
+//! the shape (all four keys are required, a size is spelt as above) and each
+//! refusal names its key; a layer that writes `[census]` replaces the whole
 //! table of the layers below it.
-//!
-//! A recipe's `output_clock` is `"trusted"` or `"untrusted"` (the default). A
-//! cleaning counts the time a trusted recipe's `artifacts` were last written as
-//! a use of the workspace (a person may build there without lanectl), and does
-//! not read the time of an untrusted one; a work tree that no job of lanectl was
-//! run in, and that has a recipe found in it that is untrusted, is then not
-//! cleaned, because nothing says it is not in use. A layer that writes a
-//! recipe's `artifacts` makes its clock `untrusted` again unless the same layer
-//! writes it.
 //!
 //! A process pattern, `{ program = [..], any_arg = [..], no_arg = [..] }`,
 //! names the programs it accepts (at least one; the name of the program, not
@@ -555,11 +447,10 @@
 //! `argv`, a command whose `argv` is empty, a `[[health.schedule]]` entry
 //! without its `name`, `timeout` or `run`, with neither `every` nor `at` or
 //! with both, with an `at` that is not a time of day with its offset, or
-//! whose `run` entry's `do` is not `command` or `clean`, a `cleanup.mode` that is not
-//! `off`, `dry_run` or `on`, an `output_clock` that is not `trusted` or
-//! `untrusted`, an `artifacts` entry whose `dir` is not one
-//! name or whose `beside` is empty, and a `daemon.listen` whose host is not
-//! 127.0.0.1 or ::1). [`LocationError`]: neither the
+//! whose `run` entry's `do` is not `command` or `clean`, a `mode` of a project
+//! of worktrees that is not `off`, `dry_run` or `on`, a key that was removed
+//! (named with the `[space]` key that replaced it), and a `daemon.listen` whose
+//! host is not 127.0.0.1 or ::1). [`LocationError`]: neither the
 //! `LANECTL_*` variable, the XDG variable nor `HOME` places a file; set one.
 
 mod env;
@@ -568,13 +459,7 @@ mod locations;
 mod values;
 
 #[cfg(test)]
-mod holding_tests;
-#[cfg(test)]
-mod sweep_tests;
-#[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod tool_tests;
 #[cfg(test)]
 mod watch_tests;
 

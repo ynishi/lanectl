@@ -5,10 +5,10 @@
 //!   assemble(settings, locations)   the daemon's: the one command that has a store
 //!       state dir ──create if missing, and the parents it lacks, mode 0700──> StoreDir (nothing read yet)
 //!       TokioClock  UuidIds  SysinfoProcesses  LocalRunner  TokioSignals::install()  FsWorkspaces  NixStopper
-//!       MachineProbe    (SysinfoProbe for Probe, DiskLedgerFs for DiskLedgerProbe, built with the guarded
-//!                        directories: the home, the directory of the settings file and the state directory)
-//!       MachineCleaner  (FsCleaner for Cleaner, OutputClockReader and CleanTools, ContainerEngineCli for ContainerEngine)
-//!       GitWorktrees (the `git` of worktrees.git, each read under timing.probe_timeout)
+//!       MachineProbe    (SysinfoProbe for Probe, DiskLedgerFs for DiskLedgerProbe: the census walk)
+//!       MachineSpace    (SpaceFs for Walker and Remove, SpaceGit for GitFacts: the reclaim of space)
+//!       GitWorktrees (the `git` of worktrees.git, each read under timing.probe_timeout; the reclaim's
+//!                     SpaceGit reads with one of its own)
 //!       FsPrograms (the program files, for `status` and for the daemon's record of its program)
 //!       ──> Assembled { ports: LocalPorts, files: FsPrograms }
 //!
@@ -68,12 +68,9 @@ use std::path::PathBuf;
 
 use thiserror::Error;
 
-use super::clean_tools::ToolChild;
-use super::cleaner_fs::FsCleaner;
 use super::clock_tokio::TokioClock;
 use super::config_toml::{Environment, Locations};
-use super::container_engine::ContainerEngineCli;
-use super::disk_ledger_fs::{DiskLedgerFs, GuardedDirs};
+use super::disk_ledger_fs::DiskLedgerFs;
 use super::id_uuid::UuidIds;
 use super::placement::{self, Placed};
 use super::probe_sysinfo::SysinfoProbe;
@@ -89,31 +86,21 @@ use super::service_systemd::{self, SystemdService};
 #[cfg(not(lanectl_platform))]
 use super::service_unsupported::UnsupportedService;
 use super::signals_tokio::{SignalsError, TokioSignals};
+use super::space_fs::SpaceFs;
+use super::space_git::SpaceGit;
 use super::stopper_nix::NixStopper;
 use super::store_files::{FileStore, HISTORY_DIR, STATE_FILE};
 use super::store_none::NoStore;
 use super::workspace_fs::FsWorkspaces;
 use super::worktrees_git::GitWorktrees;
 use crate::app::Ports;
-use crate::app::ports::{
-    CleanTools, Cleaner, CleanerError, ContainerEngine, DiskLedgerProbe, OutputClockReader, Probe,
-    ProbeError, RunnerError, StoreError,
-};
+use crate::app::ports::{DiskLedgerProbe, Probe, ProbeError, StoreError};
 use crate::app::settings::Settings;
+use crate::app::space::{GitFacts, Remove, Walked, Walker};
 use crate::domain::census::{CensusRoot, DirPath, Protection, Snapshot};
-use crate::domain::cleanup::{
-    ArtifactCandidate, ArtifactDir, ArtifactRule, Boundaries, BoundaryAnswer, EntryRefusal,
-    ItemOutcome, Keep, KeepRelation, ListRequest, ListedName, OutputSeen, PlaceDir, PlaceRecipe,
-    Places, RemovalItem, ToolProgram, VolumeAnswer,
-};
-use crate::domain::health::{Bytes, Reading, VolumeName};
-use crate::domain::holding::{
-    Busy, GuardedDir, HoldingRoot, LastWritten, RootPlace, Volumes, WholeRemoval,
-};
-use crate::domain::ids::{HoldingName, RecipeName, WorkspaceKey};
-use crate::domain::job::CommandLine;
+use crate::domain::health::Reading;
+use crate::domain::space::{Deletable, GitState, Location, RemovalOutcome, Scope};
 use crate::domain::time::Timestamp;
-use crate::domain::worktree::Read;
 
 /// The service manager of this platform.
 #[cfg(lanectl_platform = "macos")]
@@ -143,13 +130,13 @@ pub type LocalPorts = Ports<
     TokioSignals,
     FsWorkspaces,
     MachineProbe,
-    MachineCleaner,
+    MachineSpace,
     NixStopper,
     GitWorktrees,
 >;
 
 /// What reads the machine: the disk, memory and swap, and the file system for
-/// the ledger. [`Probe`] is answered by the adapter of the process table's
+/// the census. [`Probe`] is answered by the adapter of the process table's
 /// library, [`DiskLedgerProbe`] by the walk of the file system, each as it is
 /// alone.
 #[derive(Debug, Clone, Default)]
@@ -158,10 +145,6 @@ pub struct MachineProbe {
     pub sysinfo: SysinfoProbe,
     /// Answers [`DiskLedgerProbe`].
     pub ledger: DiskLedgerFs,
-    /// The directories no root of a work copy may be or contain (the home, and
-    /// the settings and the state of lanectl), which [`DiskLedgerProbe::root_place`]
-    /// tells a root apart from.
-    pub guarded: GuardedDirs,
 }
 
 impl Probe for MachineProbe {
@@ -176,158 +159,70 @@ impl Probe for MachineProbe {
     async fn swap_used(&self) -> Result<Reading, ProbeError> {
         self.sysinfo.swap_used().await
     }
-
-    async fn same_volume(&self, workspace: &WorkspaceKey, volume: &VolumeName) -> VolumeAnswer {
-        self.sysinfo.same_volume(workspace, volume).await
-    }
 }
 
 impl DiskLedgerProbe for MachineProbe {
-    async fn root_place(
-        &self,
-        root: &HoldingRoot,
-        others: &[(HoldingName, HoldingRoot)],
-        workspaces: &[WorkspaceKey],
-    ) -> RootPlace {
-        self.ledger
-            .root_place_with(root, others, workspaces, &self.guarded)
-            .await
-    }
-
-    async fn measure(&self, root: &HoldingRoot) -> Read<Bytes> {
-        self.ledger.measure(root).await
-    }
-
-    async fn last_written(&self, root: &HoldingRoot) -> Read<LastWritten> {
-        self.ledger.last_written(root).await
-    }
-
-    async fn keep_relation(&self, root: &HoldingRoot, keeps: &[Keep]) -> Vec<KeepRelation> {
-        self.ledger.keep_relation(root, keeps).await
-    }
-
     async fn survey(
         &self,
         scan: &[CensusRoot],
         protection: &Protection,
-        holdings: &[(HoldingName, HoldingRoot)],
         top: NonZeroU16,
         reported: &[DirPath],
         at: Timestamp,
     ) -> Snapshot {
         self.ledger
-            .survey(scan, protection, holdings, top, reported, at)
+            .survey(scan, protection, top, reported, at)
             .await
     }
 }
 
-/// What looks at and removes what a cleaning removes: the build output of a
-/// workspace (the file system), the tools that remove it (a child of this
-/// process), and the container engine that says which volumes are in use. Each
-/// port is answered by the adapter that is the port's own.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct MachineCleaner {
-    /// Answers [`Cleaner`], [`OutputClockReader`] and [`CleanTools`].
-    pub files: FsCleaner,
-    /// Answers [`ContainerEngine`].
-    pub engine: ContainerEngineCli,
+/// What the reclaim of space reads and removes with: the file system of this
+/// machine ([`SpaceFs`]: the walk and the removal) and git ([`SpaceGit`]: what
+/// it says of a work tree). Each port is answered by the adapter that is the
+/// port's own.
+#[derive(Debug, Clone)]
+pub struct MachineSpace {
+    /// Answers [`Walker`] and [`Remove`].
+    pub files: SpaceFs,
+    /// Answers [`GitFacts`].
+    pub git: SpaceGit,
 }
 
-impl Cleaner for MachineCleaner {
-    async fn places(
-        &self,
-        workspace: &WorkspaceKey,
-        recipes: &[PlaceRecipe],
-        boundaries: &Boundaries,
-        protection: &Protection,
-    ) -> Places {
-        self.files
-            .places(workspace, recipes, boundaries, protection)
-            .await
-    }
-
-    async fn inspect(
-        &self,
-        workspace: &WorkspaceKey,
-        place: &PlaceDir,
-        rules: &[(RecipeName, ArtifactRule)],
-        boundaries: &Boundaries,
-    ) -> Vec<ArtifactCandidate> {
-        self.files
-            .inspect(workspace, place, rules, boundaries)
-            .await
-    }
-
-    async fn holds_boundary(
-        &self,
-        workspace: &WorkspaceKey,
-        place: &PlaceDir,
-        boundaries: &Boundaries,
-        outputs: &[ArtifactDir],
-    ) -> BoundaryAnswer {
-        self.files
-            .holds_boundary(workspace, place, boundaries, outputs)
-            .await
-    }
-
-    async fn measure(
-        &self,
-        workspace: &WorkspaceKey,
-        place: &PlaceDir,
-        dir: &ArtifactDir,
-    ) -> Result<u64, CleanerError> {
-        self.files.measure(workspace, place, dir).await
-    }
-
-    async fn remove(
-        &self,
-        workspace: &WorkspaceKey,
-        place: &PlaceDir,
-        dir: &ArtifactDir,
-    ) -> Result<(), CleanerError> {
-        self.files.remove(workspace, place, dir).await
-    }
-
-    async fn remove_whole(&self, removal: WholeRemoval) -> Result<(), CleanerError> {
-        self.files.remove_whole(removal).await
-    }
-
-    async fn list_contents(&self, request: &ListRequest) -> Result<Vec<ListedName>, EntryRefusal> {
-        self.files.list_contents(request).await
-    }
-
-    async fn remove_item(&self, item: RemovalItem) -> ItemOutcome {
-        self.files.remove_item(item).await
+impl MachineSpace {
+    /// The adapters of the reclaim, git read with `git`.
+    pub const fn new(git: GitWorktrees) -> Self {
+        Self {
+            files: SpaceFs,
+            git: SpaceGit::new(git),
+        }
     }
 }
 
-impl OutputClockReader for MachineCleaner {
-    async fn written(
-        &self,
-        workspace: &WorkspaceKey,
-        outputs: &[(PlaceDir, ArtifactDir)],
-    ) -> OutputSeen {
-        self.files.written(workspace, outputs).await
+impl Walker for MachineSpace {
+    async fn walk(&self, scope: &Scope) -> Walked {
+        self.files.walk(scope).await
     }
 }
 
-impl CleanTools for MachineCleaner {
-    type Child = ToolChild;
-
-    async fn start(
-        &self,
-        command: &CommandLine,
-        workspace: &WorkspaceKey,
-        place: &PlaceDir,
-    ) -> Result<ToolChild, RunnerError> {
-        self.files.start(command, workspace, place).await
+impl Remove for MachineSpace {
+    async fn remove(&self, target: &Deletable) -> RemovalOutcome {
+        self.files.remove(target).await
     }
 }
 
-impl ContainerEngine for MachineCleaner {
-    async fn volumes_in_use(&self, engine: &ToolProgram, volumes: &Volumes) -> Read<Busy> {
-        self.engine.volumes_in_use(engine, volumes).await
+impl GitFacts for MachineSpace {
+    async fn git_state(&self, at: &Location) -> GitState {
+        self.git.git_state(at).await
     }
+}
+
+/// The `git` the worktrees and the reclaim of space read with, from the
+/// settings.
+fn git_of(settings: &Settings) -> GitWorktrees {
+    GitWorktrees::new(
+        settings.trees().git().to_path_buf(),
+        settings.timing().probe_timeout(),
+    )
 }
 
 /// The service manager of this platform, for the user of this process: the
@@ -435,34 +330,6 @@ fn place(dir: &std::path::Path) -> Placed {
     placement::settle(&items, placement::set_mode)
 }
 
-/// The directories no work copy may be or contain: the home of the user (when
-/// `HOME` is an absolute path), the directory of the settings file and the
-/// state directory of `locations`, each when it is an absolute path.
-fn guarded_dirs(locations: &Locations) -> GuardedDirs {
-    let mut guarded = GuardedDirs::default();
-    if let Some(home) = Environment::from_process()
-        .path("HOME")
-        .filter(|home| home.is_absolute())
-    {
-        guarded = guarded.with(GuardedDir::Home, home);
-    }
-    // A place given as a relative path (a settings file named alone has an
-    // empty parent) cannot be made canonical, and would make where every root
-    // stands unknown: only an absolute one is guarded.
-    if let Some(config) = locations
-        .config_file
-        .path
-        .parent()
-        .filter(|config| config.is_absolute())
-    {
-        guarded = guarded.with(GuardedDir::Config, config.to_path_buf());
-    }
-    if locations.state_dir.is_absolute() {
-        guarded = guarded.with(GuardedDir::State, locations.state_dir.clone());
-    }
-    guarded
-}
-
 /// Builds every adapter for `settings`, with the store in the state directory
 /// of `locations`, made here when it is not there. The store is read by
 /// [`into_daemon`].
@@ -493,16 +360,10 @@ pub async fn assemble(
             runner: LocalRunner,
             signals,
             workspaces: FsWorkspaces,
-            probe: MachineProbe {
-                guarded: guarded_dirs(locations),
-                ..MachineProbe::default()
-            },
-            cleaner: MachineCleaner::default(),
+            probe: MachineProbe::default(),
+            space: MachineSpace::new(git_of(settings)),
             stopper: NixStopper,
-            trees: GitWorktrees::new(
-                settings.trees().git().to_path_buf(),
-                settings.timing().probe_timeout(),
-            ),
+            trees: git_of(settings),
         },
     })
 }
@@ -518,7 +379,7 @@ pub type ClientPorts = Ports<
     TokioSignals,
     FsWorkspaces,
     MachineProbe,
-    MachineCleaner,
+    MachineSpace,
     NixStopper,
     GitWorktrees,
 >;
@@ -534,7 +395,7 @@ pub type DaemonPorts = Ports<
     TokioSignals,
     FsWorkspaces,
     MachineProbe,
-    MachineCleaner,
+    MachineSpace,
     NixStopper,
     GitWorktrees,
 >;
@@ -548,7 +409,7 @@ pub type DaemonPorts = Ports<
 /// [`AssembleError::Signals`] when the signal handlers cannot be registered.
 pub fn assemble_client(
     settings: &Settings,
-    locations: &Locations,
+    _locations: &Locations,
 ) -> Result<ClientPorts, AssembleError> {
     let signals = TokioSignals::install().map_err(AssembleError::Signals)?;
     Ok(Ports {
@@ -559,16 +420,10 @@ pub fn assemble_client(
         runner: LocalRunner,
         signals,
         workspaces: FsWorkspaces,
-        probe: MachineProbe {
-            guarded: guarded_dirs(locations),
-            ..MachineProbe::default()
-        },
-        cleaner: MachineCleaner::default(),
+        probe: MachineProbe::default(),
+        space: MachineSpace::new(git_of(settings)),
         stopper: NixStopper,
-        trees: GitWorktrees::new(
-            settings.trees().git().to_path_buf(),
-            settings.timing().probe_timeout(),
-        ),
+        trees: git_of(settings),
     })
 }
 
@@ -600,7 +455,7 @@ pub async fn into_daemon(ports: LocalPorts) -> Result<DaemonPorts, StoreError> {
         signals,
         workspaces,
         probe,
-        cleaner,
+        space,
         stopper,
         trees,
     } = ports;
@@ -613,7 +468,7 @@ pub async fn into_daemon(ports: LocalPorts) -> Result<DaemonPorts, StoreError> {
         signals,
         workspaces,
         probe,
-        cleaner,
+        space,
         stopper,
         trees,
     })

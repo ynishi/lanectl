@@ -1,10 +1,13 @@
-//! `lanectl clean` as a user runs it: a workspace in a temporary directory in
-//! which a job ran, with a `Cargo.toml` and a `target` directory with a valid
-//! `CACHEDIR.TAG`.
+//! `lanectl clean` as a user runs it: the reclaim of space over a scope in a
+//! temporary directory, which holds a project with a `Cargo.toml` and a
+//! `target` directory in which a job ran.
 //!
-//! Every directory is made inside the sandbox's temporary directory, and
-//! lanectl is pointed at no other. The sandbox's settings file sets
-//! `cleanup.idle_after = 0`, so a workspace is idle at once.
+//! Every directory is made inside the sandbox's temporary directory, and the
+//! scope of `[space]` is that directory (by its real path), allowing only the
+//! directories named `target`. `recover_above` is far above any disk, so the
+//! need is never met and everything the pressure reaches is picked. The
+//! `target` was just written, so it is in the band `recent`: only a critical
+//! reclaim reaches it.
 
 #![allow(
     clippy::unwrap_used,
@@ -23,32 +26,35 @@ use serde_json::{Value, json};
 /// The lanectl program these tests run.
 const LANECTL: &str = env!("CARGO_BIN_EXE_lanectl");
 
-const SIGNATURE: &str = "Signature: 8a477f597d28d172789f06886806bc55";
+/// The real path of the sandbox: the scope a reclaim walks.
+fn root_of(sandbox: &Sandbox) -> PathBuf {
+    fs::canonicalize(sandbox.path()).unwrap()
+}
 
-/// A sandbox whose settings file has a `[cleanup]` table with `lines`.
-fn sandbox_with(lines: &str) -> Sandbox {
+/// A sandbox whose settings file has a `[space]` over the sandbox, and the
+/// daemon serving it.
+fn sandbox_with_space() -> Sandbox {
     let sandbox = Sandbox::new(LANECTL);
+    let root = root_of(&sandbox);
     let config = sandbox.path().join("config.toml");
     let base = fs::read_to_string(&config).unwrap();
     fs::write(
         config,
-        format!("{base}\n[cleanup]\nidle_after = 0\n{lines}\n"),
+        format!(
+            "{base}\n[space]\nroot = \"{}\"\nallow = [\"name:target\"]\nrecover_above = \"1000TiB\"\n",
+            root.display()
+        ),
     )
     .unwrap();
     sandbox.served()
 }
 
-/// A project in the sandbox: a `Cargo.toml` and a `target` directory that holds a valid
-/// tag and a file of 1000 bytes. A job has run in it.
+/// A project in the sandbox: a `Cargo.toml` and a `target` directory that
+/// holds a file of 1000 bytes. A job has run in it.
 fn project_with_a_job(sandbox: &Sandbox) -> PathBuf {
-    let project = sandbox.path().join("project");
+    let project = root_of(sandbox).join("project");
     fs::create_dir_all(project.join("target").join("debug")).unwrap();
     fs::write(project.join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
-    fs::write(
-        project.join("target").join("CACHEDIR.TAG"),
-        format!("{SIGNATURE}\n"),
-    )
-    .unwrap();
     fs::write(
         project.join("target").join("debug").join("x.bin"),
         vec![7_u8; 1000],
@@ -69,76 +75,101 @@ fn exists(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
 }
 
-/// The one workspace of a `clean` report.
-fn the_workspace(report: &Value) -> Value {
-    let workspaces = report["workspaces"].as_array().unwrap();
-    assert_eq!(workspaces.len(), 1, "{report}");
-    workspaces[0].clone()
+/// The outcome of a `clean` report, with its tag checked.
+fn outcome<'a>(report: &'a Value, tag: &str) -> &'a Value {
+    let outcome = &report["outcome"];
+    assert_eq!(outcome["outcome"], tag, "{report}");
+    outcome
 }
 
 #[test]
-fn with_the_default_mode_clean_says_what_it_would_remove_and_removes_nothing() {
-    let sandbox = Sandbox::new(LANECTL);
-    let config = sandbox.path().join("config.toml");
-    let base = fs::read_to_string(&config).unwrap();
-    fs::write(config, format!("{base}\n[cleanup]\nidle_after = 0\n")).unwrap();
-    let sandbox = sandbox.served();
+fn without_space_clean_reclaims_nothing_and_says_so() {
+    let sandbox = Sandbox::new(LANECTL).served();
     let project = project_with_a_job(&sandbox);
 
-    let report = sandbox.json(&["clean"]);
+    let report = sandbox.json(&["clean", "--critical"]);
 
-    assert_eq!(report["mode"], "dry_run");
-    let removed = &the_workspace(&report)["removed"];
-    assert_eq!(removed.as_array().unwrap().len(), 1, "{report}");
-    assert_eq!(removed[0]["dir"], "target", "{report}");
+    outcome(&report, "not_set");
     assert!(exists(&project.join("target").join("debug").join("x.bin")));
-    assert!(exists(&project.join("Cargo.toml")));
 }
 
 #[test]
-fn with_the_mode_on_clean_removes_the_target_and_keeps_the_rest() {
-    let sandbox = sandbox_with("mode = \"on\"");
+fn a_dry_run_says_what_it_would_take_in_order_with_its_band_and_removes_nothing() {
+    let sandbox = sandbox_with_space();
     let project = project_with_a_job(&sandbox);
-    fs::write(project.join("main.rs"), "fn main() {}").unwrap();
+    let target = project.join("target");
 
-    let ran = sandbox.lanectl(&["clean"]);
+    let report = sandbox.json(&["clean", "--dry-run", "--critical"]);
 
-    assert_eq!(ran.code, 0, "{ran:?}");
-    assert_eq!(the_workspace(&ran.json())["removed"][0]["dir"], "target");
-    assert_eq!(ran.stderr, "", "{}", ran.stderr);
-    assert!(!exists(&project.join("target")), "target is gone");
-    assert!(exists(&project.join("Cargo.toml")));
-    assert!(exists(&project.join("main.rs")));
-    assert!(exists(&project), "the workspace itself stays");
+    let planned = outcome(&report, "planned");
+    assert_eq!(planned["pressure"], "critical", "{report}");
+    let picked = planned["picked"].as_array().unwrap();
+    assert_eq!(picked.len(), 1, "{report}");
+    assert_eq!(picked[0]["location"], target.to_str().unwrap(), "{report}");
+    assert_eq!(picked[0]["kind"], "cargo_target", "{report}");
+    assert_eq!(picked[0]["band"], "recent", "{report}");
+    assert!(picked[0]["size"].as_u64().unwrap() >= 1000, "{report}");
+    assert!(exists(&target.join("debug").join("x.bin")));
 }
 
 #[test]
-fn the_dry_run_flag_shows_what_would_go_even_when_the_mode_is_on() {
-    let sandbox = sandbox_with("mode = \"on\"");
+fn a_reclaim_at_the_warning_pressure_does_not_reach_what_was_just_used() {
+    let sandbox = sandbox_with_space();
     let project = project_with_a_job(&sandbox);
 
     let report = sandbox.json(&["clean", "--dry-run"]);
 
-    assert_eq!(report["mode"], "dry_run");
-    assert_eq!(the_workspace(&report)["removed"][0]["dir"], "target");
+    let planned = outcome(&report, "planned");
+    assert_eq!(planned["pressure"], "warning", "{report}");
+    assert_eq!(planned["picked"], json!([]), "{report}");
+    assert!(planned["short"].as_u64().unwrap() > 0, "{report}");
     assert!(exists(&project.join("target")));
 }
 
 #[test]
-fn the_mode_off_does_nothing() {
-    let sandbox = sandbox_with("mode = \"off\"");
+fn a_critical_reclaim_removes_the_target_keeps_the_rest_and_status_shows_it() {
+    let sandbox = sandbox_with_space();
+    let project = project_with_a_job(&sandbox);
+    fs::write(project.join("main.rs"), "fn main() {}").unwrap();
+
+    let ran = sandbox.lanectl(&["clean", "--critical"]);
+
+    assert_eq!(ran.code, 0, "{ran:?}");
+    let report = ran.json();
+    assert_eq!(report["end"], "Finished", "{report}");
+    let reclaimed = outcome(&report, "reclaimed");
+    assert_eq!(reclaimed["removed"][0]["kind"], "cargo_target", "{report}");
+    assert_eq!(reclaimed["removed"][0]["outcome"], "removed", "{report}");
+    assert!(reclaimed["short"].as_u64().unwrap() > 0, "{report}");
+    assert!(!exists(&project.join("target")), "target is gone");
+    assert!(exists(&project.join("Cargo.toml")));
+    assert!(exists(&project.join("main.rs")));
+    assert!(exists(&project), "the workspace itself stays");
+
+    let space = &sandbox.status()["space"];
+    assert_eq!(space["pressure"], "critical", "{space}");
+    assert_eq!(space["picked"], 1, "{space}");
+    assert!(space["short"].as_u64().unwrap() > 0, "{space}");
+}
+
+#[test]
+fn a_survey_shows_each_place_in_its_band_and_removes_nothing() {
+    let sandbox = sandbox_with_space();
     let project = project_with_a_job(&sandbox);
 
-    let report = sandbox.json(&["clean"]);
+    let report = sandbox.json(&["clean", "--survey"]);
 
-    assert_eq!(report["mode"], "off");
-    assert_eq!(the_workspace(&report)["removed"], json!([]), "{report}");
+    let surveyed = outcome(&report, "surveyed");
+    let items = surveyed["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{report}");
+    assert_eq!(items[0]["band"], "recent", "{report}");
     assert!(exists(&project.join("target")));
+    assert_eq!(sandbox.status()["space"], Value::Null);
 }
 
 #[test]
-fn a_workspace_with_a_lease_is_kept_while_another_process_holds_it() {
-    let sandbox = sandbox_with("mode = \"on\"");
+fn the_target_of_a_workspace_with_a_lease_is_claimed_and_not_removed_while_the_lease_is_held() {
+    let sandbox = sandbox_with_space();
     let project = project_with_a_job(&sandbox);
     let held = sandbox.lanectl(&[
         "acquire",
@@ -152,9 +183,15 @@ fn a_workspace_with_a_lease_is_kept_while_another_process_holds_it() {
     ]);
     assert_eq!(held.code, 0, "{held:?}");
 
-    let report = sandbox.json(&["clean"]);
+    let report = sandbox.json(&["clean", "--critical"]);
 
-    assert_eq!(the_workspace(&report)["removed"], json!([]), "{report}");
+    let reclaimed = outcome(&report, "reclaimed");
+    assert_eq!(reclaimed["removed"], json!([]), "{report}");
+    assert_eq!(
+        reclaimed["skipped"].as_array().unwrap().len(),
+        1,
+        "{report}"
+    );
     assert!(
         exists(&project.join("target")),
         "kept while the lease is held"
@@ -163,52 +200,30 @@ fn a_workspace_with_a_lease_is_kept_while_another_process_holds_it() {
     let lease = held.json()["Granted"]["lease"].as_str().unwrap().to_owned();
     let released = sandbox.lanectl(&["release", "--lease", &lease]);
     assert_eq!(released.code, 0, "{released:?}");
-    let again = sandbox.lanectl(&["clean"]);
+    let again = sandbox.lanectl(&["clean", "--critical"]);
     assert_eq!(again.code, 0, "{again:?}");
     assert!(!exists(&project.join("target")), "{}", again.stdout);
 }
 
 #[test]
-fn clean_prints_one_json_object_that_lists_what_was_removed_and_kept() {
-    let sandbox = sandbox_with("mode = \"on\"");
-    let project = project_with_a_job(&sandbox);
-
-    let json = sandbox.json(&["clean"]);
-
-    assert_eq!(json["end"], "Finished");
-    assert_eq!(json["mode"], "on");
-    let removed = &the_workspace(&json)["removed"][0];
-    assert_eq!(removed["recipe"], "cargo");
-    assert_eq!(removed["dir"], "target");
-    assert!(removed["bytes"].as_u64().unwrap() >= 1000);
-    assert!(!exists(&project.join("target")));
-}
-
-#[test]
-fn a_target_that_is_a_link_is_kept_and_what_it_points_to_survives() {
-    let sandbox = sandbox_with("mode = \"on\"");
-    let project = sandbox.path().join("project");
+fn a_target_that_is_a_link_is_not_followed_and_what_it_points_to_survives() {
+    let sandbox = sandbox_with_space();
+    let root = root_of(&sandbox);
+    let project = root.join("project");
     fs::create_dir_all(&project).unwrap();
     fs::write(project.join("Cargo.toml"), "[package]\n").unwrap();
-    let elsewhere = sandbox.path().join("elsewhere");
+    let elsewhere = root.join("elsewhere");
     fs::create_dir_all(&elsewhere).unwrap();
-    fs::write(elsewhere.join("CACHEDIR.TAG"), SIGNATURE).unwrap();
     fs::write(elsewhere.join("keep.txt"), "keep").unwrap();
     std::os::unix::fs::symlink(&elsewhere, project.join("target")).unwrap();
-    let ran = sandbox.lanectl(&[
-        "run",
-        "--workspace",
-        project.to_str().unwrap(),
-        "--",
-        "true",
-    ]);
-    assert_eq!(ran.code, 0, "{ran:?}");
 
-    let report = sandbox.json(&["clean"]);
+    let report = sandbox.json(&["clean", "--critical"]);
 
-    let workspace = the_workspace(&report);
-    assert_eq!(workspace["removed"], json!([]), "{report}");
-    assert!(workspace["kept"].to_string().contains("target"), "{report}");
+    assert_eq!(
+        outcome(&report, "reclaimed")["removed"],
+        json!([]),
+        "{report}"
+    );
     assert!(exists(&project.join("target")));
     assert_eq!(
         fs::read_to_string(elsewhere.join("keep.txt")).unwrap(),
@@ -217,10 +232,26 @@ fn a_target_that_is_a_link_is_kept_and_what_it_points_to_survives() {
 }
 
 #[test]
-fn status_has_no_hold_to_show_when_nothing_is_being_cleaned_and_the_help_names_the_command() {
-    let sandbox = sandbox_with("mode = \"on\"");
+fn a_removed_key_of_the_old_cleaning_is_refused_naming_the_space_key() {
+    let sandbox = Sandbox::new(LANECTL);
+    let config = sandbox.path().join("config.toml");
+    let base = fs::read_to_string(&config).unwrap();
+    fs::write(config, format!("{base}\n[cleanup]\nmode = \"on\"\n")).unwrap();
+
+    let shown = sandbox.lanectl(&["config", "show"]);
+
+    assert_ne!(shown.code, 0, "{shown:?}");
+    assert!(shown.stderr.contains("cleanup.mode"), "{}", shown.stderr);
+    assert!(shown.stderr.contains("[space]"), "{}", shown.stderr);
+}
+
+#[test]
+fn status_has_no_hold_to_show_when_nothing_is_being_reclaimed_and_the_help_names_the_flags() {
+    let sandbox = sandbox_with_space();
     assert_eq!(sandbox.status()["cleanings"], json!([]));
     let help = sandbox.lanectl(&["clean", "--help"]);
     assert_eq!(help.code, 0, "{help:?}");
-    assert!(help.stdout.contains("--dry-run"), "{}", help.stdout);
+    for flag in ["--dry-run", "--survey", "--critical"] {
+        assert!(help.stdout.contains(flag), "{}", help.stdout);
+    }
 }

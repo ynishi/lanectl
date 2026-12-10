@@ -4,7 +4,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use lanectl_core::app::ports::IdSource;
+use lanectl_core::app::space::SpaceIds;
 use lanectl_core::domain::ids::{JobId, KeepId, LeaseId};
+use lanectl_core::domain::space::{ClaimId, RemovalId, SelectionId};
 use uuid::Uuid;
 
 /// Hands out the ids 1, 2, 3, ... shared by every clone.
@@ -28,5 +30,19 @@ impl IdSource for FixedIds {
 
     fn keep_id(&self) -> KeepId {
         KeepId::new(self.next())
+    }
+}
+
+impl SpaceIds for FixedIds {
+    fn selection_id(&self) -> SelectionId {
+        SelectionId::new(self.next())
+    }
+
+    fn removal_id(&self) -> RemovalId {
+        RemovalId::new(self.next())
+    }
+
+    fn claim_id(&self) -> ClaimId {
+        ClaimId::new(self.next())
     }
 }

@@ -1,7 +1,6 @@
 //! The fence of a test whose command counts the builds of the whole machine.
 //!
-//! A `clean` with a sweep and a guard that enforces both count every build that
-//! runs anywhere on the machine, and the machine a test runs on runs real
+//! A guard that enforces counts every build that runs anywhere on the machine, and the machine a test runs on runs real
 //! builds of other sessions. A fenced sandbox turns every process pattern the
 //! built-in recipes have off, so the only build lanectl can see is the one the
 //! test starts with its own recipe and its own marker.

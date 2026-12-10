@@ -87,6 +87,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use super::api::{Endpoint, ErrorDto};
+use super::args::CleanArgs;
 use super::wire::{
     ChildRequest, ChildWire, CleanRequestWire, ConfigRequest, FinishRequest, HeartbeatRequest,
     HistoryRequestWire, InboxRequestWire, Invalid, KeepRequestWire, KeptEvent, LineEvent,
@@ -932,13 +933,15 @@ pub(super) async fn config(daemon: &Daemon, origin: bool) -> Result<RenderedDto,
 /// before the cleaning was done.
 pub(super) async fn clean(
     daemon: &Daemon,
-    dry_run: bool,
+    args: &CleanArgs,
     signals: &impl Signals,
 ) -> Result<RenderedDto, ClientError> {
     let call = new_call();
     let asked = CleanRequestWire {
         call: call.clone(),
-        dry_run,
+        dry_run: args.dry_run,
+        survey: args.survey,
+        critical: args.critical,
     };
     removal(daemon, Endpoint::Clean, &call, &asked, signals).await
 }

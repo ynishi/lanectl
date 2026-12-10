@@ -20,10 +20,8 @@
 //!   other limit takes a `%`.
 //! - A pattern of a group of processes is made of `program`, `any_arg` and
 //!   `no_arg` alone ([`group_pattern`]).
-//! - The owner of a work copy is `job`, or `session:` and a name
-//!   ([`work_owner`]); a kind of holding is one of the names of the domain's
-//!   table, which the refusal lists. A volume is checked by the domain's own
-//!   rule ([`container_volume`]).
+//! - A key that was removed is refused naming it, with the words of the key
+//!   module that say what replaced it ([`removed`]).
 //! - A command is the words of `argv`: the first is the program. An empty
 //!   `argv` or none is refused naming the key.
 //! - A time of day is `HH:MM` and then `Z`, `+HH:MM` or `-HH:MM`, each number
@@ -41,9 +39,7 @@
 use thiserror::Error;
 
 use crate::app::settings::key::{StepEntry, StepField};
-use crate::domain::cleanup::{
-    ArtifactRule, CleanMode, InvalidArtifactRule, OutputClock, ToolScope, UnknownOutputClock,
-};
+use crate::domain::cleanup::CleanMode;
 use crate::domain::guard::{GuardMode, InvalidPattern, ProcessPattern, StopScope};
 use crate::domain::health::{
     Amount, Bytes, DiskName, DoKind, DoPlace, GroupName, InvalidDiskName, InvalidDo,
@@ -51,11 +47,7 @@ use crate::domain::health::{
     RefusedStep, ScheduleName, TimeOfDay, When,
 };
 use crate::domain::history::LogKind;
-use crate::domain::holding::{
-    ContainerVolume, HoldingKind, HoldingPart, InvalidContainerVolume, ReclaimWhenPart,
-    SizeCapPart, WorkOwner,
-};
-use crate::domain::ids::{InvalidName, OwnerName, PushName};
+use crate::domain::ids::{InvalidName, PushName};
 use crate::domain::lane::LaneKind;
 use crate::domain::listen::{ListenAddr, ListenAddrError};
 use crate::domain::names::listed;
@@ -110,20 +102,8 @@ pub(super) enum Problem {
     NoArgv,
     #[error("{text:?} is not a cleanup mode; the modes are {modes}")]
     CleanMode { text: String, modes: String },
-    #[error("not a valid rule for build output")]
-    Artifact(#[source] InvalidArtifactRule),
-    #[error("not a valid output clock")]
-    OutputClock(#[source] UnknownOutputClock),
-    #[error("{text:?} is not a scope for a tool; the scopes are {scopes}")]
-    ToolScope { text: String, scopes: String },
-    #[error("a tool needs {0}")]
-    ToolMissing(&'static str),
-    #[error("`artifacts` is another name for `clean.dirs`: write the directory rules once")]
-    DirsTwice,
-    #[error("a target needs a directory in `under` and a `tool`")]
-    TargetMissing,
-    #[error("a sweep needs {0}")]
-    SweepMissing(&'static str),
+    #[error("was removed: {0}")]
+    Removed(String),
     #[error("not a valid schedule name")]
     ScheduleName(#[source] InvalidScheduleName),
     #[error("not a valid disk name")]
@@ -161,24 +141,14 @@ pub(super) enum Problem {
     PushMissing(&'static str),
     #[error("{0:?} is not a kind of event")]
     PushKind(String),
-    #[error("a holding needs `{0}`")]
-    HoldingMissing(&'static str),
-    #[error("{text:?} is not a kind of holding; the kinds are {kinds}")]
-    HoldingKind { text: String, kinds: String },
-    #[error("{0:?} is not an owner; write \"job\", or \"session:\" and the name of the session")]
-    WorkOwner(String),
-    #[error("not a valid name of a session")]
-    WorkOwnerName(#[source] InvalidName),
-    #[error("not a valid name of a volume")]
-    Volume(#[source] InvalidContainerVolume),
-    #[error("a size cap needs a `{0}` mark")]
-    CapMissing(&'static str),
-    #[error("write one of {forms}, and not both")]
-    WhenForms { forms: String },
     #[error("the census needs this key")]
     CensusMissing,
     #[error(transparent)]
     Listen(ListenAddrError),
+    #[error("{text:?} is not a kind of occupant; the kinds are {kinds}")]
+    SpaceKind { text: String, kinds: String },
+    #[error("a resource of space needs this key")]
+    SpaceMissing,
 }
 
 impl Problem {
@@ -394,45 +364,11 @@ pub(super) fn clean_mode(key: impl Into<String>, raw: &str) -> Result<CleanMode,
     })
 }
 
-/// The output clock a setting names. The refusal lists the clocks from the
-/// domain's own table.
-pub(super) fn output_clock(key: impl Into<String>, raw: &str) -> Result<OutputClock, ValueError> {
-    OutputClock::parse(raw).map_err(|error| Problem::OutputClock(error).at(key))
-}
-
-/// The scope of a tool a setting names. The refusal lists the scopes from the
-/// domain's own table.
-pub(super) fn tool_scope(key: impl Into<String>, raw: &str) -> Result<ToolScope, ValueError> {
-    ToolScope::from_name(raw).ok_or_else(|| {
-        Problem::ToolScope {
-            text: raw.to_owned(),
-            scopes: ToolScope::names_text(),
-        }
-        .at(key)
-    })
-}
-
-/// The error for a tool that lacks a field (`what` is "a `program`" and the
-/// like).
-pub(super) fn tool_missing(key: impl Into<String>, what: &'static str) -> ValueError {
-    Problem::ToolMissing(what).at(key)
-}
-
-/// The error for a recipe that wrote its directory rules as `artifacts` and as
-/// `clean.dirs`.
-pub(super) fn dirs_twice(key: impl Into<String>) -> ValueError {
-    Problem::DirsTwice.at(key)
-}
-
-/// The error for an entry of `cleanup.targets` without its directory or tool.
-pub(super) fn target_missing(key: impl Into<String>) -> ValueError {
-    Problem::TargetMissing.at(key)
-}
-
-/// The error for an entry of `cleanup.sweeps` that lacks a field (`what` is
-/// "a `name`" and the like).
-pub(super) fn sweep_missing(key: impl Into<String>, what: &'static str) -> ValueError {
-    Problem::SweepMissing(what).at(key)
+/// The error for a key that was removed: `key` is the key as written, and
+/// `instead` what replaced it, in the words of the key module
+/// ([`RemovedKey::instead`](crate::app::settings::key::RemovedKey::instead)).
+pub(super) fn removed(key: impl Into<String>, instead: String) -> ValueError {
+    Problem::Removed(instead).at(key)
 }
 
 /// A checked schedule name, or the error naming `key`.
@@ -529,68 +465,31 @@ pub(super) fn push_kind(key: impl Into<String>, raw: &str) -> Result<LogKind, Va
     LogKind::parse(raw).map_err(|_| Problem::PushKind(raw.to_owned()).at(key))
 }
 
-/// The error for a field an entry of `[[holdings]]` needs and does not have.
-pub(super) fn holding_missing(key: impl Into<String>, part: HoldingPart) -> ValueError {
-    Problem::HoldingMissing(part.name()).at(key)
+/// The error for a key of `[census]` that is missing.
+pub(super) fn census_missing(key: impl Into<String>) -> ValueError {
+    Problem::CensusMissing.at(key)
 }
 
-/// The kind of holding a setting names. The refusal lists the kinds from the
-/// domain's own table.
-pub(super) fn holding_kind(key: impl Into<String>, raw: &str) -> Result<HoldingKind, ValueError> {
-    HoldingKind::from_name(raw).ok_or_else(|| {
-        let names: Vec<&'static str> = HoldingKind::ALL.iter().map(|kind| kind.name()).collect();
-        Problem::HoldingKind {
+/// The kind of occupant `raw` names, or the error naming `key` with the kinds
+/// of the domain's table.
+pub(super) fn space_kind(
+    key: impl Into<String>,
+    raw: &str,
+) -> Result<crate::domain::space::Kind, ValueError> {
+    crate::domain::space::Kind::from_name(raw).ok_or_else(|| {
+        Problem::SpaceKind {
             text: raw.to_owned(),
-            kinds: listed(&names),
+            kinds: crate::domain::space::Kind::names()
+                .collect::<Vec<_>>()
+                .join(", "),
         }
         .at(key)
     })
 }
 
-/// Who a work copy belongs to: `job`, or `session:` and the name of the
-/// session. This is the one place that spells the two.
-pub(super) fn work_owner(key: impl Into<String>, raw: &str) -> Result<WorkOwner, ValueError> {
-    if raw == WORK_OWNER_JOB {
-        return Ok(WorkOwner::Job);
-    }
-    match raw.strip_prefix(WORK_OWNER_SESSION) {
-        Some(session) => OwnerName::new(session)
-            .map(WorkOwner::Session)
-            .map_err(|error| Problem::WorkOwnerName(error).at(key)),
-        None => Err(Problem::WorkOwner(raw.to_owned()).at(key)),
-    }
-}
-
-/// The spelling of the owner of a work copy that is a job.
-const WORK_OWNER_JOB: &str = "job";
-
-/// The spelling that a session's name follows, for the owner of a work copy.
-const WORK_OWNER_SESSION: &str = "session:";
-
-/// A checked name of a volume, or the error naming `key`.
-pub(super) fn container_volume(
-    key: impl Into<String>,
-    raw: &str,
-) -> Result<ContainerVolume, ValueError> {
-    ContainerVolume::new(raw).map_err(|error| Problem::Volume(error).at(key))
-}
-
-/// The error for a size cap that lacks a mark.
-pub(super) fn cap_missing(key: impl Into<String>, part: SizeCapPart) -> ValueError {
-    Problem::CapMissing(part.name()).at(key)
-}
-
-/// The error for a `reclaim_when` that has both forms or neither.
-pub(super) fn when_forms(key: impl Into<String>) -> ValueError {
-    Problem::WhenForms {
-        forms: listed(&ReclaimWhenPart::NAMES),
-    }
-    .at(key)
-}
-
-/// The error for a key of `[census]` that is missing.
-pub(super) fn census_missing(key: impl Into<String>) -> ValueError {
-    Problem::CensusMissing.at(key)
+/// A field a resource of `space.resources` needs and did not write.
+pub(super) fn space_missing(key: impl Into<String>) -> ValueError {
+    Problem::SpaceMissing.at(key)
 }
 
 /// The address the daemon's server listens on, or the error naming `key`.
@@ -607,16 +506,6 @@ pub(super) fn project_name(key: impl Into<String>, raw: &str) -> Result<ProjectN
 /// A checked branch name, or the error naming `key`.
 pub(super) fn branch_name(key: impl Into<String>, raw: &str) -> Result<BranchName, ValueError> {
     BranchName::new(raw).map_err(|error| Problem::BranchName(error).at(key))
-}
-
-/// A rule for the output of a build from the keys of its entry.
-pub(super) fn artifact(
-    key: impl Into<String>,
-    dir: String,
-    beside: Vec<String>,
-    cachedir_tag: bool,
-) -> Result<ArtifactRule, ValueError> {
-    ArtifactRule::new(dir, beside, cachedir_tag).map_err(|error| Problem::Artifact(error).at(key))
 }
 
 /// A lane kind by its name.

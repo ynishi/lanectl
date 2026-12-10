@@ -163,7 +163,7 @@ impl GitWorktrees {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
-    async fn changes(&self, dir: &Path) -> Read<Changes> {
+    pub(super) async fn changes(&self, dir: &Path) -> Read<Changes> {
         let args = [
             "status",
             "--porcelain=v1",
@@ -178,7 +178,7 @@ impl GitWorktrees {
     }
 
     /// The count a `rev-list --count` prints.
-    async fn count(&self, dir: &Path, args: &[&str]) -> Read<u32> {
+    pub(super) async fn count(&self, dir: &Path, args: &[&str]) -> Read<u32> {
         match self.text(dir, args).await {
             Ok(text) => text.trim().parse::<u32>().map_or(Read::Failed, Read::Got),
             Err(_) => Read::Failed,
@@ -221,6 +221,24 @@ impl GitWorktrees {
         let text = self.text(dir, &args).await.ok()?;
         let line = text.lines().next()?.trim();
         (!line.is_empty()).then(|| PathBuf::from(line))
+    }
+
+    /// What a read command that has to succeed printed, for another adapter
+    /// that reads git the same way (the facts of a work tree for the reclaim
+    /// of space); [`Read::Failed`] when it could not be run, failed or was
+    /// late.
+    pub(super) async fn output_of(&self, dir: &Path, args: &[&str]) -> Read<String> {
+        self.text(dir, args).await.map_or(Read::Failed, Read::Got)
+    }
+
+    /// The exit code of a read command, for a question git answers by it
+    /// (`rev-parse --verify --quiet`); [`Read::Failed`] when it could not be
+    /// run, was late or ended by a signal.
+    pub(super) async fn exit_code_of(&self, dir: &Path, args: &[&str]) -> Read<i32> {
+        match self.read(dir, args).await {
+            Ok(output) => output.status.code().map_or(Read::Failed, Read::Got),
+            Err(_) => Read::Failed,
+        }
     }
 }
 

@@ -15,4 +15,4 @@ The Justfile, CONTRIBUTING.md, AGENTS.md and `check.yml` call `xtask` and say wh
 
 A virtual machine for macOS was rejected because its image does not fit the disk. A fake process table in the product was rejected because it gives the product a path only the tests take, and macOS reads the table with a system call the fake would not reach. A feature or a filter was rejected because a public crate would get a feature with no meaning, or the split would be a string in a file.
 
-The sweep and the reading of the argument lists of other users' processes are not changed.
+The reading of the argument lists of other users' processes is not changed.

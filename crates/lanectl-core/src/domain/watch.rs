@@ -19,23 +19,16 @@
 //!                      │ the reaction loop, for each order it takes (an alert's, or a schedule's)
 //!                      ├──> ReactionRan (a command, and how it ended) | ReactionSkipped (and why)
 //!                      │    | ReactionPreempted (an order cut short by a critical alert, and by which)
-//!                      │    | ReactionAbandoned (a cleaning left running at the stop)
+//!                      │    | ReactionAbandoned (a reclaim left running at the stop)
 //!                      │    | ReactionTimedOut (a reaction stopped because its time limit came)
-//!                      │ the cleanup, for each workspace it looks at
-//!                      ├──> ArtifactsPurged (what was removed, or would be)
-//!                      │    | ArtifactKept (and why; not for a mode that is off, a recent use, a keep,
-//!                      │      no clue to the use, another volume or a boundary: Kept::is_recorded)
-//!                      │    | CleanToolRan (a tool run for a workspace, and how it ended)
-//!                      │    | SweepRan (a sweep's program, and how it ended)
-//!                      │    | SweepRemoved (what a sweep that removes did itself, and how it ended)
-//!                      │    | SweepSkipped (a sweep that did not run, and why; not for a mode that is off)
-//!                      │      (all say by which path: the cleanup's own list of sweeps, or the holding that names the sweep)
+//!                      │ the reclaim of space (`lanectl clean`, a `do = "clean"` of an alert or a schedule)
+//!                      ├──> SpaceRemoved (each occupant it picked and tried, and what came of it)
+//!                      │    then SpaceReclaimed (the need, what it picked, what the disk freed)
+//!                      │    then NeedUnmet (only when less is free than it was to leave)
 //!                      │ the census, for what it found
-//!                      ├──> DiskUnaccounted (a directory under no root of the ledger, new or grown)
-//!                      │    | HoldingWarned (a transcript or a log went above its cap, or came back)
-//!                      │ the cleaning, for a work copy of the ledger that it removed
-//!                      ├──> WorkCopyRemoved (the holding, its root and what it took; never a dry run
-//!                      │    or a copy that was kept: those are in the report)
+//!                      ├──> DiskUnaccounted (a large directory, new or grown)
+//!                      │ an older history
+//!                      ├──> Retired (an event of a kind this version no longer has: its kind and time)
 //!                      │ `lanectl keep` and `lanectl unkeep`, and the keep round of the slow loop
 //!                      │ `lanectl worktrees`, and a schedule's `{ do = "worktrees" }`
 //!                      ├──> WorktreeRemoved (a git worktree that was removed; never a dry run, a
@@ -79,19 +72,16 @@
 use std::fmt;
 
 use super::census::DirPath;
-use super::cleanup::{
-    KeepEnd, KeepPath, Kept, PlaceDir, RemovalEnd, Removed, SweepSkip, SweepSkipKind, ToolEnd,
-    ToolProgram,
-};
+use super::cleanup::{KeepEnd, KeepPath};
 use super::guard::{Origin, Place, SightingEnd, StopKind};
 use super::health::{
     Alarm, Bytes, GaugeId, ReactionOwner, ReactionWhat, ReadingNote, ScheduleName, SkipReason,
 };
-use super::holding::{HoldingRoot, WarnChange};
-use super::ids::{HoldingName, OwnerName, PushName, RecipeName, SweepName, WorkspaceKey};
+use super::ids::{OwnerName, PushName, RecipeName};
 use super::job::{ChildExit, CommandLine, RunOutcome, SpawnFailure};
 use super::names::named;
 use super::owner::{Evidence, Owner, ProcessIdentity};
+use super::space::{Band, Kind, Pressure, RemovalOutcome};
 use super::time::{Span, Timestamp};
 use super::worktree::{BranchName, ProjectName};
 
@@ -275,91 +265,6 @@ pub enum WatchEvent {
         /// What was stopped.
         what: ReactionWhat,
     },
-    /// A cleaning removed directories of a workspace, or, in a dry run, found
-    /// what it would remove. One event for each workspace that had any.
-    ArtifactsPurged {
-        /// When the removal ended.
-        at: Timestamp,
-        /// The workspace.
-        workspace: WorkspaceKey,
-        /// What was removed, in the order of the rules. Only what was removed
-        /// (or would be, in a dry run): a directory that could not be
-        /// removed is an [`ArtifactKept`](WatchEvent::ArtifactKept).
-        removed: Vec<Removed>,
-        /// Whether nothing was removed because it was a dry run.
-        dry_run: bool,
-    },
-    /// A cleaning left something alone: a whole workspace, or one directory of
-    /// it. One event for each thing and its reason; a directory that is not
-    /// there is not one, and neither is a workspace kept because cleaning is
-    /// off, because it was used recently, because of a keep, because nothing
-    /// says whether it is in use or because it is on another volume, or a
-    /// directory kept for a boundary ([`Kept::is_recorded`]): the report of a run
-    /// lists those, the record does not, so that a cleaning that a disk alert
-    /// repeats does not add an event for every workspace each time.
-    ArtifactKept {
-        /// When it was decided.
-        at: Timestamp,
-        /// The workspace.
-        workspace: WorkspaceKey,
-        /// What was left alone and why.
-        reason: Kept,
-    },
-    /// A cleaning ran a tool for a workspace, or tried to, and this is how it
-    /// ended. One event for each run; a dry run starts nothing, so it has none.
-    CleanToolRan {
-        /// When it ended.
-        at: Timestamp,
-        /// The workspace.
-        workspace: WorkspaceKey,
-        /// The place it was run for (the workspace itself for a tool of the
-        /// whole workspace).
-        place: PlaceDir,
-        /// The program.
-        program: ToolProgram,
-        /// How it ended.
-        end: ToolEnd,
-    },
-    /// A cleaning ran a sweep's program, or tried to, and this is how it
-    /// ended. One event for each run; a dry run starts nothing, so it has none.
-    SweepRan {
-        /// When it ended.
-        at: Timestamp,
-        /// The sweep.
-        name: SweepName,
-        /// Which path ran it: the cleanup's own, or the holding that names it.
-        path: SweepPath,
-        /// How it ended.
-        end: ToolEnd,
-    },
-    /// A cleaning carried out a sweep that removes (`remove` or `empty`) itself,
-    /// and this is how it ended. One event for each run that was started under a
-    /// stored hold, also when it was stopped before the first item; a dry run
-    /// removes nothing, so it has none.
-    SweepRemoved {
-        /// When it ended.
-        at: Timestamp,
-        /// The sweep.
-        name: SweepName,
-        /// Which path ran it: the cleanup's own, or the holding that names it.
-        path: SweepPath,
-        /// How it ended.
-        end: RemovalEnd,
-    },
-    /// A cleaning did not run a sweep, and this is why. Not recorded for a mode
-    /// that is off ([`SweepSkip::is_recorded`]): that is said at every run and
-    /// the report lists it.
-    SweepSkipped {
-        /// When it was decided.
-        at: Timestamp,
-        /// The sweep.
-        name: SweepName,
-        /// Which path would have run it: the cleanup's own, or the holding that
-        /// names it.
-        path: SweepPath,
-        /// Why it did not run.
-        why: SkipRecord,
-    },
     /// Someone asked that the build output of a place stay (`lanectl keep`).
     /// A place declared again by the same owner is another event, with the new
     /// end.
@@ -414,122 +319,77 @@ pub enum WatchEvent {
         /// What went wrong.
         why: PushFailure,
     },
-    /// The census found a directory under no root of the ledger, new or grown
-    /// by the census's `min_growth` since it was last reported. The census only
-    /// reads: nothing is removed for it.
+    /// The census found a large directory, new or grown by the census's
+    /// `min_growth` since it was last reported. The census only reads: nothing
+    /// is removed for it.
     DiskUnaccounted {
         /// When the census was made.
         at: Timestamp,
         /// The directory.
         dir: DirPath,
-        /// What no holding accounts for in it.
+        /// What it holds.
         residual: Bytes,
         /// What it was when it was last reported; none when it is new.
         reported_before: Option<Bytes>,
     },
-    /// A warning about a holding began or ended: a transcript or a log went above
-    /// its high mark, or came back to its low mark. The cap and the size are in
-    /// the change.
-    HoldingWarned {
-        /// When the census was made.
+    /// A reclaim of space removed an occupant, or part of it, or could not.
+    /// One event for each occupant it picked and tried; a dry run and a
+    /// survey remove nothing and have none.
+    SpaceRemoved {
+        /// When the removal ended.
         at: Timestamp,
-        /// The holding.
-        holding: HoldingName,
-        /// Whether the warning entered or left, with the size and the cap.
-        change: WarnChange,
-    },
-    /// A work copy of the ledger was removed whole. Only a removal that
-    /// happened is an event: what a dry run would remove, and a copy that was
-    /// kept, are in the report of the run, not here.
-    WorkCopyRemoved {
-        /// When it had been removed.
-        at: Timestamp,
-        /// The holding.
-        holding: HoldingName,
-        /// The root that was removed, as the holding writes it.
-        root: HoldingRoot,
-        /// What the root took when it was walked.
+        /// Where the occupant was.
+        location: String,
+        /// What it was.
+        kind: Kind,
+        /// Its band when it was picked.
+        band: Band,
+        /// The space it took when it was measured.
         size: Bytes,
+        /// What came of the removal.
+        outcome: RemovalOutcome,
     },
-}
-
-/// Which path ran a sweep: the cleanup's own list of sweeps, or the holding
-/// that names it. A sweep runs by one path only.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "infra",
-    derive(serde::Serialize, serde::Deserialize),
-    serde(rename_all = "snake_case")
-)]
-pub enum SweepPath {
-    /// No holding names it: the cleanup runs it as it is.
-    Free,
-    /// This holding names it.
-    Holding(HoldingName),
-}
-
-named! {
-    /// The kinds of [`SweepPath`], without the holding.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum SweepPathKind {
-        /// [`SweepPath::Free`].
-        Free => "free",
-        /// [`SweepPath::Holding`].
-        Holding => "holding",
-    }
-}
-
-impl SweepPath {
-    /// The kind, without the holding.
-    pub const fn kind(&self) -> SweepPathKind {
-        match self {
-            Self::Free => SweepPathKind::Free,
-            Self::Holding(_) => SweepPathKind::Holding,
-        }
-    }
-
-    /// The holding that names the sweep, if one does.
-    pub const fn holding(&self) -> Option<&HoldingName> {
-        match self {
-            Self::Free => None,
-            Self::Holding(name) => Some(name),
-        }
-    }
-}
-
-/// Why a sweep did not run, as the record keeps it.
-///
-/// [`SkipRecord::BuildsUnknownUnrecorded`] is what a record of an earlier
-/// version said: that whether a build runs could not be told and nothing more.
-/// It is a value of the record and not of the decision ([`SweepSkip`] always
-/// has a doubt to name); the store neither writes nor reads it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "infra",
-    derive(serde::Serialize, serde::Deserialize),
-    serde(rename_all = "snake_case")
-)]
-pub enum SkipRecord {
-    /// The reason, as the decision gave it.
-    Known(SweepSkip),
-    /// Whether a build runs could not be told, and the record names no doubt.
-    #[cfg_attr(feature = "infra", serde(skip))]
-    BuildsUnknownUnrecorded,
-}
-
-impl SkipRecord {
-    /// The record of a skip.
-    pub fn of(skip: &SweepSkip) -> Self {
-        Self::Known(skip.clone())
-    }
-
-    /// The kind, without what it carries.
-    pub const fn kind(&self) -> SweepSkipKind {
-        match self {
-            Self::Known(skip) => skip.kind(),
-            Self::BuildsUnknownUnrecorded => SweepSkipKind::BuildsUnknown,
-        }
-    }
+    /// A reclaim of space ended: what was wanted, what it picked, and what
+    /// the disk says was freed. A reclaim that found nothing needed is one
+    /// too, with nothing picked.
+    SpaceReclaimed {
+        /// When it ended.
+        at: Timestamp,
+        /// How far it was allowed to reach.
+        pressure: Pressure,
+        /// How much was wanted.
+        need: Bytes,
+        /// How many occupants it picked.
+        picked: u32,
+        /// The space the picked occupants took when they were measured.
+        total: Bytes,
+        /// What the disk says was freed; none when the free space could not
+        /// be read before and after.
+        freed: Option<Bytes>,
+    },
+    /// A reclaim of space ended with less free space than it was to leave:
+    /// the bands its pressure reaches ran out, or what it picked could not
+    /// all be removed. Recorded after its [`SpaceReclaimed`](Self::SpaceReclaimed).
+    NeedUnmet {
+        /// When it was found.
+        at: Timestamp,
+        /// How far the reclaim was allowed to reach.
+        pressure: Pressure,
+        /// How much was wanted.
+        need: Bytes,
+        /// How much is still short.
+        short: Bytes,
+    },
+    /// An event of a kind this version no longer has (the cleaning of
+    /// workspaces, the sweeps, the holdings and the work copies of earlier
+    /// versions), as the store reads it from an older history: its kind and
+    /// its time, and nothing else. Nothing makes one now.
+    Retired {
+        /// When it happened.
+        at: Timestamp,
+        /// The kind it was written with.
+        kind: String,
+    },
 }
 
 /// The place of a watch event in the order they were appended in. The store
@@ -631,16 +491,6 @@ named! {
         ReactionAbandoned => "reaction_abandoned",
         /// [`WatchEvent::ReactionTimedOut`].
         ReactionTimedOut => "reaction_timed_out",
-        /// [`WatchEvent::ArtifactsPurged`].
-        ArtifactsPurged => "artifacts_purged",
-        /// [`WatchEvent::ArtifactKept`].
-        ArtifactKept => "artifact_kept",
-        /// [`WatchEvent::CleanToolRan`].
-        CleanToolRan => "clean_tool_ran",
-        /// [`WatchEvent::SweepRan`].
-        SweepRan => "sweep_ran",
-        /// [`WatchEvent::SweepSkipped`].
-        SweepSkipped => "sweep_skipped",
         /// [`WatchEvent::WorkspaceKept`].
         WorkspaceKept => "workspace_kept",
         /// [`WatchEvent::WorkspaceUnkept`].
@@ -651,14 +501,16 @@ named! {
         PushFailed => "push_failed",
         /// [`WatchEvent::DiskUnaccounted`].
         DiskUnaccounted => "disk_unaccounted",
-        /// [`WatchEvent::HoldingWarned`].
-        HoldingWarned => "holding_warned",
-        /// [`WatchEvent::WorkCopyRemoved`].
-        WorkCopyRemoved => "work_copy_removed",
-        /// [`WatchEvent::SweepRemoved`].
-        SweepRemoved => "sweep_removed",
         /// [`WatchEvent::ReactionPreempted`].
         ReactionPreempted => "reaction_preempted",
+        /// [`WatchEvent::SpaceRemoved`].
+        SpaceRemoved => "space_removed",
+        /// [`WatchEvent::SpaceReclaimed`].
+        SpaceReclaimed => "space_reclaimed",
+        /// [`WatchEvent::NeedUnmet`].
+        NeedUnmet => "need_unmet",
+        /// [`WatchEvent::Retired`].
+        Retired => "retired",
     }
 }
 
@@ -685,18 +537,14 @@ impl WatchKind {
             | Self::ReactionPreempted
             | Self::ReactionAbandoned
             | Self::ReactionTimedOut
-            | Self::ArtifactsPurged
-            | Self::ArtifactKept
-            | Self::CleanToolRan
-            | Self::SweepRan
-            | Self::SweepRemoved
-            | Self::SweepSkipped
             | Self::WorkspaceKept
             | Self::WorkspaceUnkept
             | Self::WorktreeRemoved
             | Self::DiskUnaccounted
-            | Self::HoldingWarned
-            | Self::WorkCopyRemoved => PushStanding::Pushable,
+            | Self::SpaceRemoved
+            | Self::SpaceReclaimed
+            | Self::NeedUnmet
+            | Self::Retired => PushStanding::Pushable,
         }
     }
 }
@@ -733,19 +581,15 @@ impl WatchEvent {
             Self::ReactionPreempted { .. } => WatchKind::ReactionPreempted,
             Self::ReactionAbandoned { .. } => WatchKind::ReactionAbandoned,
             Self::ReactionTimedOut { .. } => WatchKind::ReactionTimedOut,
-            Self::ArtifactsPurged { .. } => WatchKind::ArtifactsPurged,
-            Self::ArtifactKept { .. } => WatchKind::ArtifactKept,
-            Self::CleanToolRan { .. } => WatchKind::CleanToolRan,
-            Self::SweepRan { .. } => WatchKind::SweepRan,
-            Self::SweepRemoved { .. } => WatchKind::SweepRemoved,
-            Self::SweepSkipped { .. } => WatchKind::SweepSkipped,
             Self::WorkspaceKept { .. } => WatchKind::WorkspaceKept,
             Self::WorkspaceUnkept { .. } => WatchKind::WorkspaceUnkept,
             Self::WorktreeRemoved { .. } => WatchKind::WorktreeRemoved,
             Self::PushFailed { .. } => WatchKind::PushFailed,
             Self::DiskUnaccounted { .. } => WatchKind::DiskUnaccounted,
-            Self::HoldingWarned { .. } => WatchKind::HoldingWarned,
-            Self::WorkCopyRemoved { .. } => WatchKind::WorkCopyRemoved,
+            Self::SpaceRemoved { .. } => WatchKind::SpaceRemoved,
+            Self::SpaceReclaimed { .. } => WatchKind::SpaceReclaimed,
+            Self::NeedUnmet { .. } => WatchKind::NeedUnmet,
+            Self::Retired { .. } => WatchKind::Retired,
         }
     }
 
@@ -794,19 +638,15 @@ impl WatchEvent {
             | Self::ReactionPreempted { at, .. }
             | Self::ReactionAbandoned { at, .. }
             | Self::ReactionTimedOut { at, .. }
-            | Self::ArtifactsPurged { at, .. }
-            | Self::ArtifactKept { at, .. }
-            | Self::CleanToolRan { at, .. }
-            | Self::SweepRan { at, .. }
-            | Self::SweepRemoved { at, .. }
-            | Self::SweepSkipped { at, .. }
             | Self::WorkspaceKept { at, .. }
             | Self::WorkspaceUnkept { at, .. }
             | Self::WorktreeRemoved { at, .. }
             | Self::PushFailed { at, .. }
             | Self::DiskUnaccounted { at, .. }
-            | Self::HoldingWarned { at, .. }
-            | Self::WorkCopyRemoved { at, .. } => *at,
+            | Self::SpaceRemoved { at, .. }
+            | Self::SpaceReclaimed { at, .. }
+            | Self::NeedUnmet { at, .. }
+            | Self::Retired { at, .. } => *at,
         }
     }
 }
@@ -958,9 +798,7 @@ impl DaemonRun {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::cleanup::RemovalStop;
     use crate::domain::health::{DiskSlot, Level};
-    use crate::domain::holding::SizeCap;
     use crate::domain::job::ChildExit;
     use crate::domain::testkit::{at, name, pid};
 
@@ -1035,56 +873,26 @@ mod tests {
                 at: at(11),
                 owner: disk_owner(),
             },
-            WatchEvent::ArtifactsPurged {
-                at: at(12),
-                workspace: WorkspaceKey::new("/work/ws").unwrap(),
-                removed: Vec::new(),
-                dry_run: true,
-            },
-            WatchEvent::ArtifactKept {
-                at: at(13),
-                workspace: WorkspaceKey::new("/work/ws").unwrap(),
-                reason: Kept::OwnProcessUnreadable,
-            },
             WatchEvent::StopAsked {
-                at: at(14),
+                at: at(12),
                 process: pid(5, 1),
                 kind: StopKind::Graceful,
                 place: Place::NotRecorded,
                 origin: Origin::Itself,
             },
             WatchEvent::StopDenied {
-                at: at(15),
+                at: at(13),
                 process: pid(5, 1),
                 kind: StopKind::Forced,
                 place: Place::NotRecorded,
                 origin: Origin::Itself,
             },
             WatchEvent::ProcessStopped {
-                at: at(16),
+                at: at(14),
                 process: pid(5, 1),
                 by: StopKind::Forced,
                 place: Place::NotRecorded,
                 origin: Origin::Itself,
-            },
-            WatchEvent::CleanToolRan {
-                at: at(17),
-                workspace: WorkspaceKey::new("/work/ws").unwrap(),
-                place: PlaceDir::root(),
-                program: ToolProgram::new("/opt/tools/bin/cleaner").unwrap(),
-                end: ToolEnd::Exited(0),
-            },
-            WatchEvent::SweepRan {
-                at: at(18),
-                name: SweepName::new("caches").unwrap(),
-                path: SweepPath::Free,
-                end: ToolEnd::Exited(0),
-            },
-            WatchEvent::SweepSkipped {
-                at: at(19),
-                name: SweepName::new("caches").unwrap(),
-                path: SweepPath::Holding(HoldingName::new("gradle-cache").unwrap()),
-                why: SkipRecord::BuildsUnknownUnrecorded,
             },
         ];
         for (event, secs) in events.iter().zip(5..) {
@@ -1093,76 +901,71 @@ mod tests {
         let started = WatchEvent::DaemonStarted { at: at(1) };
         let stopped = WatchEvent::DaemonStopped { at: at(2) };
         let kept = WatchEvent::WorkspaceKept {
-            at: at(20),
+            at: at(15),
             path: KeepPath::new("/work/ws").unwrap(),
             by: name("user"),
             end: KeepEnd::Never,
         };
         let unkept = WatchEvent::WorkspaceUnkept {
-            at: at(21),
+            at: at(16),
             path: KeepPath::new("/work/ws").unwrap(),
             by: name("user"),
             lapsed: None,
         };
         let timed_out = WatchEvent::ReactionTimedOut {
-            at: at(22),
+            at: at(17),
             owner: disk_owner(),
             what: ReactionWhat::Clean,
         };
-        assert_eq!(timed_out.at(), at(22));
         let removed = WatchEvent::WorktreeRemoved {
-            at: at(23),
+            at: at(18),
             project: ProjectName::new("webapp").unwrap(),
             path: "/work/trees/a".to_owned(),
             branch: None,
         };
-        assert_eq!(removed.at(), at(23));
         let push_failed = WatchEvent::PushFailed {
-            at: at(24),
+            at: at(19),
             seq: Seq::new(7),
             rule: PushName::new("tell-agents").unwrap(),
             why: PushFailure::EndUnknown,
         };
-        assert_eq!(push_failed.at(), at(24));
         let unaccounted = WatchEvent::DiskUnaccounted {
-            at: at(25),
+            at: at(20),
             dir: DirPath::new("/home/me/.cache").unwrap(),
             residual: Bytes::new(3 << 30),
             reported_before: None,
         };
-        assert_eq!(unaccounted.at(), at(25));
-        let warned = WatchEvent::HoldingWarned {
-            at: at(26),
-            holding: HoldingName::new("claude-transcripts").unwrap(),
-            change: WarnChange::Entered {
-                size: Bytes::new(31 << 30),
-                cap: SizeCap::new(Bytes::new(30 << 30), Bytes::new(20 << 30)).unwrap(),
-            },
-        };
-        assert_eq!(warned.at(), at(26));
-        let copy_removed = WatchEvent::WorkCopyRemoved {
-            at: at(27),
-            holding: HoldingName::new("agent-copy").unwrap(),
-            root: HoldingRoot::new("/work/copies/agent-1").unwrap(),
-            size: Bytes::new(3 << 30),
-        };
-        assert_eq!(copy_removed.at(), at(27));
-        let sweep_removed = WatchEvent::SweepRemoved {
-            at: at(28),
-            name: SweepName::new("caches").unwrap(),
-            path: SweepPath::Free,
-            end: RemovalEnd::Stopped {
-                why: RemovalStop::NoRoom,
-                removed: 0,
-            },
-        };
-        assert_eq!(sweep_removed.at(), at(28));
         let preempted = WatchEvent::ReactionPreempted {
-            at: at(29),
+            at: at(21),
             owner: disk_owner(),
             by: warning(GaugeId::Swap),
         };
-        assert_eq!(preempted.at(), at(29));
+        let space_removed = WatchEvent::SpaceRemoved {
+            at: at(22),
+            location: "/work/ws/target".to_owned(),
+            kind: Kind::CargoTarget,
+            band: Band::Stale,
+            size: Bytes::new(2 << 30),
+            outcome: RemovalOutcome::Removed,
+        };
+        let reclaimed = WatchEvent::SpaceReclaimed {
+            at: at(23),
+            pressure: Pressure::Warning,
+            need: Bytes::new(4 << 30),
+            picked: 1,
+            total: Bytes::new(2 << 30),
+            freed: Some(Bytes::new(2 << 30)),
+        };
+        let unmet = WatchEvent::NeedUnmet {
+            at: at(24),
+            pressure: Pressure::Warning,
+            need: Bytes::new(4 << 30),
+            short: Bytes::new(2 << 30),
+        };
+        let retired = WatchEvent::Retired {
+            at: at(25),
+            kind: "sweep_ran".to_owned(),
+        };
         let mut every: Vec<&WatchEvent> = events
             .iter()
             .chain([
@@ -1176,49 +979,18 @@ mod tests {
                 &removed,
                 &push_failed,
                 &unaccounted,
-                &warned,
-                &copy_removed,
-                &sweep_removed,
                 &preempted,
+                &space_removed,
+                &reclaimed,
+                &unmet,
+                &retired,
             ])
             .collect();
         every.sort_by_key(|event| event.at());
+        let times: Vec<Timestamp> = every.iter().map(|event| event.at()).collect();
+        let expected: Vec<Timestamp> = (1..=25).map(at).collect();
+        assert_eq!(times, expected, "one event for each time 1 to 25");
         let kinds: Vec<WatchKind> = every.into_iter().map(WatchEvent::kind).collect();
-        // The events above are one of each variant, by their times 1 to 29.
-        assert_eq!(
-            kinds,
-            [
-                WatchKind::DaemonStarted,
-                WatchKind::DaemonStopped,
-                WatchKind::StraySeen,
-                WatchKind::StrayCleared,
-                WatchKind::GaugeAlert,
-                WatchKind::GaugeRecovered,
-                WatchKind::ProbeFailing,
-                WatchKind::ProbeBack,
-                WatchKind::ReactionRan,
-                WatchKind::ReactionSkipped,
-                WatchKind::ReactionAbandoned,
-                WatchKind::ArtifactsPurged,
-                WatchKind::ArtifactKept,
-                WatchKind::StopAsked,
-                WatchKind::StopDenied,
-                WatchKind::ProcessStopped,
-                WatchKind::CleanToolRan,
-                WatchKind::SweepRan,
-                WatchKind::SweepSkipped,
-                WatchKind::WorkspaceKept,
-                WatchKind::WorkspaceUnkept,
-                WatchKind::ReactionTimedOut,
-                WatchKind::WorktreeRemoved,
-                WatchKind::PushFailed,
-                WatchKind::DiskUnaccounted,
-                WatchKind::HoldingWarned,
-                WatchKind::WorkCopyRemoved,
-                WatchKind::SweepRemoved,
-                WatchKind::ReactionPreempted,
-            ]
-        );
         let mut sorted = kinds;
         sorted.sort_unstable();
         let mut all = WatchKind::ALL.to_vec();
@@ -1226,10 +998,12 @@ mod tests {
         assert_eq!(sorted, all, "the sample has every kind once");
     }
 
-    /// The names the store keeps and `log --kind` takes. They are written out
-    /// here on purpose: this list is what fixes the stored names, so a change
-    /// to `WatchKind::name` has to change it too.
-    const STORED_NAMES: [&str; 23] = [
+    /// The names the store keeps and `log --kind` takes, in the order of
+    /// [`WatchKind::ALL`]. They are written out here on purpose: this list is
+    /// what fixes the stored names, so a change to `WatchKind::name` has to
+    /// change it too. The kinds of the old cleaning are gone; the store reads
+    /// an event of one as [`WatchEvent::Retired`].
+    const STORED_NAMES: [&str; 25] = [
         "daemon_started",
         "daemon_stopped",
         "stray_seen",
@@ -1245,68 +1019,22 @@ mod tests {
         "reaction_skipped",
         "reaction_abandoned",
         "reaction_timed_out",
-        "artifacts_purged",
-        "artifact_kept",
-        "clean_tool_ran",
-        "sweep_ran",
-        "sweep_skipped",
         "workspace_kept",
         "workspace_unkept",
         "worktree_removed",
+        "push_failed",
+        "disk_unaccounted",
+        "reaction_preempted",
+        "space_removed",
+        "space_reclaimed",
+        "need_unmet",
+        "retired",
     ];
 
     #[test]
-    fn the_names_of_the_23_kinds_that_were_there_are_the_names_the_store_keeps() {
-        let names: Vec<&str> = WatchKind::ALL
-            .iter()
-            .take(STORED_NAMES.len())
-            .map(|kind| kind.name())
-            .collect();
+    fn the_names_of_the_kinds_are_the_names_the_store_keeps() {
+        let names: Vec<&str> = WatchKind::ALL.iter().map(|kind| kind.name()).collect();
         assert_eq!(names, STORED_NAMES);
-    }
-
-    #[test]
-    fn the_24th_kind_is_the_push_that_failed() {
-        assert_eq!(WatchKind::ALL[23], WatchKind::PushFailed);
-        assert_eq!(WatchKind::PushFailed.name(), "push_failed");
-    }
-
-    #[test]
-    fn the_kinds_of_the_census_are_the_25th_and_the_26th() {
-        assert_eq!(WatchKind::ALL[24], WatchKind::DiskUnaccounted);
-        assert_eq!(WatchKind::DiskUnaccounted.name(), "disk_unaccounted");
-        assert_eq!(WatchKind::ALL[25], WatchKind::HoldingWarned);
-        assert_eq!(WatchKind::HoldingWarned.name(), "holding_warned");
-    }
-
-    #[test]
-    fn the_27th_kind_is_the_work_copy_that_was_removed() {
-        assert_eq!(WatchKind::ALL[26], WatchKind::WorkCopyRemoved);
-        assert_eq!(WatchKind::WorkCopyRemoved.name(), "work_copy_removed");
-        assert_eq!(
-            WatchKind::WorkCopyRemoved.push_standing(),
-            PushStanding::Pushable
-        );
-    }
-
-    #[test]
-    fn the_28th_kind_is_the_sweep_that_removed_itself() {
-        assert_eq!(WatchKind::ALL[27], WatchKind::SweepRemoved);
-        assert_eq!(WatchKind::SweepRemoved.name(), "sweep_removed");
-        assert_eq!(
-            WatchKind::SweepRemoved.push_standing(),
-            PushStanding::Pushable
-        );
-    }
-
-    #[test]
-    fn the_29th_kind_is_the_order_that_was_cut_short() {
-        assert_eq!(WatchKind::ALL[28], WatchKind::ReactionPreempted);
-        assert_eq!(WatchKind::ReactionPreempted.name(), "reaction_preempted");
-        assert_eq!(
-            WatchKind::ReactionPreempted.push_standing(),
-            PushStanding::Pushable
-        );
     }
 
     #[test]
@@ -1320,18 +1048,6 @@ mod tests {
                 reason: SkipReason::Busy,
             }
         );
-    }
-
-    #[test]
-    fn a_sweep_path_is_free_or_a_holding_and_the_names_are_the_ones_the_record_keeps() {
-        let held = SweepPath::Holding(HoldingName::new("docker").unwrap());
-        assert_eq!(SweepPath::Free.kind().name(), "free");
-        assert_eq!(held.kind().name(), "holding");
-        assert_eq!(SweepPath::Free.holding(), None);
-        assert_eq!(held.holding().map(HoldingName::as_str), Some("docker"));
-        for kind in SweepPathKind::ALL {
-            assert_eq!(SweepPathKind::from_name(kind.name()), Some(kind));
-        }
     }
 
     #[test]

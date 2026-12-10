@@ -3,10 +3,13 @@
 use std::path::{Path, PathBuf};
 
 use super::*;
-use crate::app::settings::{PartialLane, PartialRecipe, PartialTiming};
+use crate::app::Settings;
+use crate::app::settings::key::{RemovedKey, RemovedRecipeKey};
+use crate::app::settings::{Layer, PartialLane, PartialRecipe, PartialTiming, SettingsError};
 use crate::domain::ids::{EnvName, LaneName, RecipeName, ResourceClass};
 use crate::domain::job::Priority;
 use crate::domain::lane::LaneKind;
+use crate::domain::space::ResourceName;
 use crate::domain::time::Span;
 
 const FULL: &str = r#"
@@ -110,9 +113,6 @@ fn expected_full() -> PartialSettings {
         light_add: None,
         value_flags: None,
         daemons: None,
-        artifacts: None,
-        tool: None,
-        output_clock: None,
     };
     let bazel = PartialRecipe {
         detect: Some(vec!["WORKSPACE".into(), "*.bzl".into()]),
@@ -124,9 +124,6 @@ fn expected_full() -> PartialSettings {
         light_add: None,
         value_flags: None,
         daemons: None,
-        artifacts: None,
-        tool: None,
-        output_clock: None,
     };
     layer.recipes = [
         (RecipeName::new("cargo").unwrap(), cargo),
@@ -567,4 +564,209 @@ async fn reading_a_recorded_input_warns_of_nothing_and_reads_no_file() {
         Some(ResourceClass::new("test").unwrap())
     );
     assert_eq!(layers.env, PartialSettings::default());
+}
+
+// ── [space.claims] ─────────────────────────────────────────────────────────
+
+/// A `[space]` with two resources, whose root is written (the layers here know
+/// no home).
+const SPACE: &str = r#"
+[space]
+root = "/work"
+allow = ["/work"]
+
+[[space.resources]]
+name = "rust-targets"
+kind = "cargo_target"
+locations = ["/work/shared/target", "glob:/work/*/target"]
+
+[[space.resources]]
+name = "gradle-caches"
+kind = "cache"
+locations = ["/work/.gradle/caches"]
+"#;
+
+fn parsed(text: &str) -> Result<PartialSettings, ConfigReadError> {
+    super::file::parse(text, Path::new("settings.toml"))
+}
+
+/// What a refusal says, with each of its causes.
+fn said(error: &ConfigReadError) -> String {
+    let mut said = error.to_string();
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        said.push_str(": ");
+        said.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    said
+}
+
+fn file_only(file: PartialSettings) -> Result<crate::app::SourcedSettings, SettingsError> {
+    Settings::layered(file, PartialSettings::default(), PartialSettings::default())
+}
+
+#[test]
+fn the_claims_of_space_are_read_by_class_and_give_the_resources_in_the_order_written() {
+    let text = format!(
+        "{SPACE}\n[space.claims]\nrust = [\"gradle-caches\", \"rust-targets\"]\nbuild = [\"gradle-caches\"]\n"
+    );
+    let layer = parsed(&text).unwrap();
+    let rust = ResourceClass::new("rust").unwrap();
+    let written = &layer.space.as_ref().unwrap().claims;
+    assert_eq!(
+        written[&rust],
+        [
+            ResourceName::new("gradle-caches").unwrap(),
+            ResourceName::new("rust-targets").unwrap()
+        ]
+    );
+
+    let sourced = file_only(layer).unwrap();
+    let space = sourced.settings().space().unwrap();
+    let names: Vec<&str> = space
+        .claimed_by(&rust)
+        .iter()
+        .map(|resource| resource.name().as_str())
+        .collect();
+    assert_eq!(names, ["gradle-caches", "rust-targets"]);
+    assert!(
+        space
+            .claimed_by(&ResourceClass::new("server").unwrap())
+            .is_empty(),
+        "a class with no list claims nothing"
+    );
+    assert_eq!(sourced.layer_of("space.claims"), Some(Layer::File));
+}
+
+#[test]
+fn without_claims_no_class_claims_a_resource() {
+    let sourced = file_only(parsed(SPACE).unwrap()).unwrap();
+    let space = sourced.settings().space().unwrap();
+    assert!(
+        space
+            .claimed_by(&ResourceClass::new("rust").unwrap())
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_claim_that_names_no_resource_is_refused_naming_its_place_in_the_list() {
+    let text = format!("{SPACE}\n[space.claims]\nrust = [\"rust-targets\", \"nothing\"]\n");
+    let error = file_only(parsed(&text).unwrap()).unwrap_err();
+    match error {
+        SettingsError::Invalid { key, reason } => {
+            assert_eq!(key, "space.claims.rust[1]");
+            assert!(reason.contains("nothing"), "{reason}");
+            assert!(reason.contains("space.resources"), "{reason}");
+        }
+        other => panic!("not refused as an invalid value: {other:?}"),
+    }
+}
+
+#[test]
+fn a_claim_that_is_not_a_name_is_refused_by_the_reader_naming_it() {
+    let text = format!("{SPACE}\n[space.claims]\nrust = [\"two words\"]\n");
+    let error = parsed(&text).unwrap_err();
+    assert!(
+        said(&error).contains("space.claims.rust[0]"),
+        "{}",
+        said(&error)
+    );
+}
+
+// ── the keys that were removed ─────────────────────────────────────────────
+
+#[test]
+fn every_removed_key_is_refused_naming_it_and_the_key_of_space_that_replaced_it() {
+    let cases = [
+        ("[cleanup]\nmode = \"on\"\n", "cleanup.mode", "[space]"),
+        (
+            "[cleanup]\nidle_after = 1800\n",
+            "cleanup.idle_after",
+            "space.ages",
+        ),
+        (
+            "[cleanup]\nroots = [\"/work\"]\n",
+            "cleanup.roots",
+            "space.allow",
+        ),
+        (
+            "[cleanup]\nwork_budget = 900\n",
+            "cleanup.work_budget",
+            "time limit of the reaction",
+        ),
+        (
+            "[[cleanup.targets]]\nunder = \"/work\"\n",
+            "cleanup.targets",
+            "space.resources",
+        ),
+        (
+            "[cleanup]\nsweep_budget = 900\n",
+            "cleanup.sweep_budget",
+            "time limit of the reaction",
+        ),
+        (
+            "[[cleanup.sweeps]]\nname = \"caches\"\nempty = true\nfrees = \"/work/caches\"\n",
+            "cleanup.sweeps",
+            "space.allow",
+        ),
+        (
+            "[[holdings]]\nname = \"copy\"\nkind = \"work_copy\"\nroot = \"/work/copy\"\n",
+            "holdings",
+            "space.resources",
+        ),
+        (
+            "[recipes.cargo]\nartifacts = [{ dir = \"target\", beside = [\"Cargo.toml\"] }]\n",
+            "recipes.cargo.artifacts",
+            "space.resources",
+        ),
+        (
+            "[recipes.node.clean]\ntool = { program = \"/bin/true\" }\n",
+            "recipes.node.clean",
+            "space.resources",
+        ),
+        (
+            "[recipes.cargo]\noutput_clock = \"trusted\"\n",
+            "recipes.cargo.output_clock",
+            "space.ages",
+        ),
+    ];
+    for (text, key, hint) in cases {
+        let error = parsed(text).unwrap_err();
+        assert!(
+            matches!(error, ConfigReadError::Parse { .. }),
+            "{text:?}: {error:?}"
+        );
+        let said = said(&error);
+        assert!(
+            said.contains(&format!("{key}: was removed")),
+            "{text:?}: {said}"
+        );
+        assert!(said.contains(hint), "{text:?}: {said}");
+    }
+    assert_eq!(
+        cases.len(),
+        RemovedKey::ALL.len() + RemovedRecipeKey::ALL.len(),
+        "every removed key has a case"
+    );
+}
+
+#[test]
+fn a_removed_key_is_refused_whatever_its_value_and_beside_keys_that_stay() {
+    for text in [
+        "[cleanup]\nmax_hold = 600\nkeep = [\"/work/main\"]\nmode = \"enforce\"\n",
+        "[cleanup]\nidle_after = \"soon\"\n",
+        "holdings = 3\n",
+    ] {
+        let error = parsed(text).unwrap_err();
+        assert!(
+            said(&error).contains("was removed"),
+            "{text:?}: {}",
+            said(&error)
+        );
+    }
+    let kept = parsed("[cleanup]\nmax_hold = 600\nkeep = [\"/work/main\"]\n").unwrap();
+    assert_eq!(kept.cleanup.max_hold, Some(Span::from_secs(600)));
+    assert_eq!(kept.cleanup.keep, Some(vec![PathBuf::from("/work/main")]));
 }

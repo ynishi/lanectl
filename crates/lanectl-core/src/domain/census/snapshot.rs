@@ -6,9 +6,8 @@ use core::num::NonZeroU16;
 use thiserror::Error;
 
 use crate::domain::health::Bytes;
-use crate::domain::ids::{HoldingName, InvalidName};
+use crate::domain::ids::InvalidName;
 use crate::domain::time::Timestamp;
-use crate::domain::worktree::Read;
 
 /// A directory the census starts its walk from: absolute, spelled the way a
 /// keep is (no trailing separator, no `.`). The entry makes the spelling.
@@ -46,7 +45,7 @@ impl fmt::Display for CensusRoot {
 
 /// A directory the adapter reports, as text. The domain compares it for
 /// equality and nothing else: which directory lies in which is what the
-/// adapter says ([`TopDir::parent`], [`HeldSize::within`]).
+/// adapter says ([`TopDir::parent`]).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub struct DirPath(String);
@@ -140,21 +139,12 @@ impl CensusTerms {
     }
 }
 
-/// Where a listed directory stands against the roots of the ledger, as the
-/// adapter compared the paths (the deepest root wins).
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
-pub enum Placement {
-    /// At or under the root of this holding.
-    Held(HoldingName),
-    /// Under no root of the ledger.
-    Outside,
-    /// The adapter could not tell.
-    Unknown,
-}
-
 /// A directory the census lists, with its size and where it lies in the forest
 /// of the listed directories.
+///
+/// A snapshot an older version kept may carry a `placement` of each directory
+/// (where it stood against a ledger of holdings, which is gone): serde passes
+/// over it, so such a snapshot is still read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub struct TopDir {
@@ -162,24 +152,8 @@ pub struct TopDir {
     pub dir: DirPath,
     /// What it takes (blocks, links not followed).
     pub size: Bytes,
-    /// Where it stands against the roots of the ledger.
-    pub placement: Placement,
     /// The nearest listed directory it lies in.
     pub parent: Option<DirPath>,
-}
-
-/// The size of the root of a holding. A root that is itself a listed directory
-/// is counted through that listing, and has no `within`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
-pub struct HeldSize {
-    /// The holding.
-    pub holding: HoldingName,
-    /// What its root takes, or that it could not be read.
-    pub size: Read<Bytes>,
-    /// The listed directory its root lies in; none when its root is itself
-    /// listed, or lies in no listed directory.
-    pub within: Option<DirPath>,
 }
 
 /// What the adapter found of a directory that was reported before.
@@ -223,14 +197,16 @@ pub struct Withheld {
 }
 
 /// One walk of the disk.
+///
+/// A snapshot an older version kept may carry a `held` field (the sizes of the
+/// roots of a ledger of holdings, which is gone): serde passes over it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub struct Snapshot {
     /// When the walk was made.
     pub at: Timestamp,
-    /// The size of the root of each holding.
-    pub held: Vec<HeldSize>,
-    /// The largest directories, each placed against the ledger.
+    /// The largest directories, each with the nearest listed directory it lies
+    /// in.
     pub top: Vec<TopDir>,
     /// Directories the adapter could not read all of: it tried, and a read
     /// failed.

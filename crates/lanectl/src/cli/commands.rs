@@ -108,11 +108,11 @@ use std::path::Path;
 use std::sync::Arc;
 
 use lanectl::app::ports::{
-    CleanTools, Cleaner, Clock, ContainerEngine, DiskLedgerProbe, IdSource, Lanes,
-    OutputClockReader, Probe, ProcessStopper, ProcessTable, ProgramFiles, Runner, Signals, Store,
-    WorkspaceFinder, WorkspaceInspector, Worktrees,
+    Clock, DiskLedgerProbe, IdSource, Lanes, Probe, ProcessStopper, ProcessTable, ProgramFiles,
+    Runner, Signals, Store, WorkspaceInspector, Worktrees,
 };
 use lanectl::app::settings::{PartialSettings, Settings, SettingsError, SourcedSettings};
+use lanectl::app::space::{GitFacts, Remove, SpaceIds, Walker};
 use lanectl::app::{
     App, Boot, RunInput, ServiceMode, ServiceRequest, StatusError, config_show, service_install,
     service_status, service_uninstall,
@@ -428,13 +428,13 @@ async fn run_daemon<S, C, I, P, R, G, W, H, L, K, T>(
 where
     S: Store + 'static,
     C: Clock + 'static,
-    I: IdSource + 'static,
+    I: IdSource + SpaceIds + 'static,
     P: ProcessTable + 'static,
     R: Runner + 'static,
     G: Signals + 'static,
-    W: WorkspaceInspector + WorkspaceFinder + 'static,
+    W: WorkspaceInspector + 'static,
     H: Probe + DiskLedgerProbe + 'static,
-    L: Cleaner + OutputClockReader + CleanTools + ContainerEngine + 'static,
+    L: Walker + GitFacts + Remove + 'static,
     K: ProcessStopper + 'static,
     T: Worktrees + 'static,
     App<S, C, I, P, R, G, W, H, L, K, T>: Send + Sync,
@@ -666,13 +666,13 @@ where
     F: ProgramFiles + Clone + 'static,
     S: Store + 'static,
     C: Clock + 'static,
-    I: IdSource + 'static,
+    I: IdSource + SpaceIds + 'static,
     P: ProcessTable + 'static,
     R: Runner + 'static,
     G: Signals + 'static,
-    W: WorkspaceInspector + WorkspaceFinder + 'static,
+    W: WorkspaceInspector + 'static,
     H: Probe + DiskLedgerProbe + 'static,
-    L: Cleaner + OutputClockReader + CleanTools + ContainerEngine + 'static,
+    L: Walker + GitFacts + Remove + 'static,
     K: ProcessStopper + 'static,
     T: Worktrees + 'static,
     App<S, C, I, P, R, G, W, H, L, K, T>: Send + Sync,
@@ -699,13 +699,13 @@ where
     F: ProgramFiles + Clone + 'static,
     S: Store + 'static,
     C: Clock + 'static,
-    I: IdSource + 'static,
+    I: IdSource + SpaceIds + 'static,
     P: ProcessTable + 'static,
     R: Runner + 'static,
     G: Signals + 'static,
-    W: WorkspaceInspector + WorkspaceFinder + 'static,
+    W: WorkspaceInspector + 'static,
     H: Probe + DiskLedgerProbe + 'static,
-    L: Cleaner + OutputClockReader + CleanTools + ContainerEngine + 'static,
+    L: Walker + GitFacts + Remove + 'static,
     K: ProcessStopper + 'static,
     T: Worktrees + 'static,
     App<S, C, I, P, R, G, W, H, L, K, T>: Send + Sync,
@@ -760,7 +760,7 @@ where
         }
         Command::Clean(args) => {
             let signals = &app.ports().signals;
-            CliOutcome::Shown(client::clean(called.daemon()?, args.dry_run, signals).await?)
+            CliOutcome::Shown(client::clean(called.daemon()?, &args, signals).await?)
         }
         Command::Worktrees(args) => {
             let signals = &app.ports().signals;

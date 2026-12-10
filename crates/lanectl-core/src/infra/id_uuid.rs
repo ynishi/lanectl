@@ -2,6 +2,7 @@
 //!
 //! ```text
 //!   job_id() / lease_id() / keep_id() ──> Uuid::now_v7() ──> JobId / LeaseId / KeepId
+//!   selection_id() / removal_id() / claim_id() ──> Uuid::now_v7() ──> SelectionId / RemovalId / ClaimId
 //! ```
 //!
 //! # Invariants
@@ -14,7 +15,9 @@
 use uuid::Uuid;
 
 use crate::app::ports::IdSource;
+use crate::app::space::SpaceIds;
 use crate::domain::ids::{JobId, KeepId, LeaseId};
+use crate::domain::space::{ClaimId, RemovalId, SelectionId};
 
 /// Fresh ids from the clock and the system's random source.
 #[derive(Debug, Clone, Copy, Default)]
@@ -31,6 +34,20 @@ impl IdSource for UuidIds {
 
     fn keep_id(&self) -> KeepId {
         KeepId::new(Uuid::now_v7())
+    }
+}
+
+impl SpaceIds for UuidIds {
+    fn selection_id(&self) -> SelectionId {
+        SelectionId::new(Uuid::now_v7())
+    }
+
+    fn removal_id(&self) -> RemovalId {
+        RemovalId::new(Uuid::now_v7())
+    }
+
+    fn claim_id(&self) -> ClaimId {
+        ClaimId::new(Uuid::now_v7())
     }
 }
 

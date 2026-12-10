@@ -9,8 +9,9 @@ use serde_json::{Value, json};
 
 use super::{FileStore, HISTORY_DIR, STATE_FILE};
 use crate::app::ports::{Store, StoreError, Which};
+use crate::domain::census::DirPath;
 use crate::domain::cleanup::{KeepEnd, WorkspaceUse};
-use crate::domain::health::ScheduleName;
+use crate::domain::health::{Bytes, ScheduleName};
 use crate::domain::ids::{OwnerName, OwnerQuery, WorkspaceKey};
 use crate::domain::inbox::Read;
 use crate::domain::job::JobState;
@@ -229,6 +230,38 @@ async fn a_last_line_cut_short_is_left_out_and_the_next_line_starts_on_its_own()
     drop(store);
     let store = FileStore::open(dir.path()).unwrap();
     assert_eq!(watch(&store).await.len(), 2);
+}
+
+#[tokio::test]
+async fn an_event_of_a_retired_kind_is_read_as_its_kind_and_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path()).unwrap();
+    append(&store, 10).await;
+    drop(store);
+    let file = dir.path().join(HISTORY_DIR).join("watch.000001.jsonl");
+    let text = tokio::fs::read_to_string(&file).await.unwrap();
+    let mut line: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+    line["seq"] = json!(2);
+    line["event"]["type"] = json!("sweep_ran");
+    line["event"]["sweep"] = json!("tmp");
+    tokio::fs::write(&file, format!("{text}{line}\n"))
+        .await
+        .unwrap();
+
+    let store = FileStore::open(dir.path()).unwrap();
+    assert_eq!(
+        watch(&store).await,
+        vec![
+            (Seq::new(1), started(10)),
+            (
+                Seq::new(2),
+                WatchEvent::Retired {
+                    at: at(10),
+                    kind: "sweep_ran".to_owned(),
+                }
+            ),
+        ]
+    );
 }
 
 #[tokio::test]
@@ -568,6 +601,53 @@ async fn a_store_of_version_1_with_a_keep_that_cannot_be_read_fails_and_is_left_
         tokio::fs::read(dir.path().join(STATE_FILE)).await.unwrap(),
         old
     );
+}
+
+#[tokio::test]
+async fn a_census_kept_with_the_warnings_of_the_old_ledger_is_read_without_them() {
+    let dir = tempfile::tempdir().unwrap();
+    // What the census kept while it had a ledger of holdings: the warnings of
+    // the holdings, the size of each root and the placement of each directory
+    // are passed over.
+    let state = json!({
+        "version": 2,
+        "last_seq": 0,
+        "jobs": [],
+        "leases": [],
+        "small": {
+            "census": {
+                "last": {
+                    "at": 1_000,
+                    "held": [{"holding": "claude", "size": {"Got": 8}, "within": null}],
+                    "top": [{
+                        "dir": "/home/big",
+                        "size": 3,
+                        "placement": "Outside",
+                        "parent": null,
+                    }],
+                    "unreadable": [],
+                    "withheld": [],
+                    "reported": [],
+                },
+                "reported": {"/home/big": 3},
+                "warnings": [["claude", {"level": "over"}]],
+            },
+        },
+    });
+    tokio::fs::write(
+        dir.path().join(STATE_FILE),
+        serde_json::to_vec(&state).unwrap(),
+    )
+    .await
+    .unwrap();
+
+    let store = FileStore::open(dir.path()).unwrap();
+    let census = store.read(|tx| tx.census_state()).await.unwrap();
+    let big = DirPath::new("/home/big").unwrap();
+    assert_eq!(census.reported.residual_of(&big), Some(Bytes::new(3)));
+    let last = census.last.unwrap();
+    assert_eq!(last.top.len(), 1);
+    assert_eq!(last.top[0].dir, big);
 }
 
 #[tokio::test]

@@ -1,7 +1,9 @@
-//! Keeps: a place whose build output must not be removed.
+//! Keeps: a place that is to stay as long as possible.
 //!
-//! A keep is a person's (or a setting's) word that the build output of a
-//! place stays. The place is a path, and the answer to "does this keep cover
+//! A keep is a person's (or a setting's) word that a place stays as long as
+//! space allows: the reclaim of space takes what a keep touches last
+//! ([`Band::Kept`](crate::domain::space::Band::Kept)), and only under a
+//! critical shortage. The place is a path, and the answer to "does this keep cover
 //! that workspace" is a question about paths, so an adapter answers it for one
 //! keep and one workspace ([`KeepRelation`]); this module decides everything
 //! else.
@@ -22,11 +24,9 @@
 //!        │ for each: WorkspaceInspector::keep_relation(workspace, keep)   (the adapter: paths)
 //!        ▼
 //!   KeepAnswer::of([(keep, KeepRelation)])  ──> Covers(KeepRef) | Unknown(KeepRef) | Inside(keeps) | NotCovered
-//!        │
-//!        ▼
-//!   plan(.., Findings { keep, .. }, ..)
-//!        Covers ──> Keep(Declared(ref))     Unknown(ref) ──> Keep(KeepUnknown(ref))
-//!        Inside(keeps) ──> go on                   (Boundaries::of(keep, group): the keeps are boundaries)
+//!
+//!   the reclaim of space: each keep in force, as its place (KeepMark) ──> Band::Kept
+//!        a keep puts what it touches later in the order of deletion; it never forbids it
 //! ```
 //!
 //! # Invariants
@@ -231,8 +231,7 @@ impl Keep {
     }
 }
 
-/// Which keep: what [`KeepAnswer::Covers`] and
-/// [`KeepReason::Declared`](super::KeepReason::Declared) carry.
+/// Which keep: what [`KeepAnswer::Covers`] carries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub enum KeepRef {
@@ -288,10 +287,7 @@ impl KeepRelation {
 pub enum KeepAnswer {
     /// A keep is the workspace or contains it; this one.
     Covers(KeepRef),
-    /// No keep covers it, and these are inside it. They carry their paths:
-    /// what is kept within a workspace is bounded by them, and the cleaning of
-    /// the rest of the workspace goes around them
-    /// ([`Boundaries::of`](super::Boundaries::of)).
+    /// No keep covers it, and these are inside it, with their paths.
     Inside(Vec<Keep>),
     /// No keep in force is near it.
     NotCovered,

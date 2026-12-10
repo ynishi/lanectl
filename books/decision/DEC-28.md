@@ -11,7 +11,7 @@ The environment layer has, for each family, an exhaustive match that gives for e
 
 The help of `config show` prints the list from `environment_settings`. The table in the documentation of the crates is replaced by a sentence that points at that list. The sentences that said of a key that it is written in the file only, or that no variable writes it, lost that part; a sentence that says the settings come from the user's own file and never from a repository kept it. Keeping them and checking them by a test was rejected: a test that the copy agrees still leaves a copy.
 
-The kinds of entries each have an enum of their fields: an entry of `on_alert`, a step of a schedule, a tool, a target. A position (a list of `on_alert` and an index, a schedule and a step, where a tool is written) makes the key of the entry and the key of a field of it. The file layer hands the positions down instead of text, and the functions that check values take the whole key and add no field. These are internal to the core crate. The four functions that made the keys of entries are gone.
+The kinds of entries each have an enum of their fields: an entry of `on_alert` and a step of a schedule (the tools and targets of the cleaning of workspaces had one too, until DEC-42 removed them). A position (a list of `on_alert` and an index, a schedule and a step) makes the key of the entry and the key of a field of it. The file layer hands the positions down instead of text, and the functions that check values take the whole key and add no field. These are internal to the core crate. The four functions that made the keys of entries are gone.
 
 The error for a length of zero is one constant of the settings.
 

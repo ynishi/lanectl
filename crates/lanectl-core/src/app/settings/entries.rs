@@ -19,17 +19,15 @@
 //!   `recipes.<recipe>.detect`, `recipes.<recipe>.class`,
 //!   `recipes.<recipe>.heavy`, `recipes.<recipe>.light`,
 //!   `recipes.<recipe>.value_flags`, `recipes.<recipe>.daemons`,
-//!   `recipes.<recipe>.artifacts`, `recipes.<recipe>.clean.tool`,
-//!   `recipes.<recipe>.output_clock`,
 //!   `recipes.<recipe>.env.<VARIABLE>`, `guard.mode`, `guard.confirm_after`,
-//!   `guard.stop_grace`, `guard.exempt_ancestors`, `cleanup.mode`, `cleanup.idle_after`,
-//!   `cleanup.max_hold`, `cleanup.keep`, `cleanup.roots`, `cleanup.work_budget`,
-//!   `cleanup.targets`, `cleanup.sweep_budget`, `cleanup.sweeps`,
-//!   `holdings` (a [`ConfigValue::Holdings`], always listed, empty unless the
-//!   settings file wrote `[[holdings]]`), and, only when the settings file wrote
-//!   `[census]`, `census.scan` (a [`ConfigValue::Paths`]), `census.top` (a
+//!   `guard.stop_grace`, `guard.exempt_ancestors`, `cleanup.max_hold`,
+//!   `cleanup.keep`, and, only when the settings file wrote `[census]`,
+//!   `census.scan` (a [`ConfigValue::Paths`]), `census.top` (a
 //!   [`ConfigValue::Count`]), `census.min_size` and `census.min_growth` (each a
-//!   [`ConfigValue::Size`]), `notify.lookback`, `notify.every`, `notify.push`,
+//!   [`ConfigValue::Size`]), and, only when it wrote `[space]`, `space.root`,
+//!   `space.allow`, `space.deny`, `space.recover_above` (when there is one),
+//!   `space.resources`, `space.ages` and `space.claims`, `notify.lookback`,
+//!   `notify.every`, `notify.push`,
 //!   `daemon.listen` (a [`ConfigValue::Text`], `127.0.0.1:PORT` or `[::1]:PORT`),
 //!   `max_hold.<class>` (a [`ConfigValue::HoldLimit`], for `build`, `rust` and
 //!   `server` always and for each class a layer names),
@@ -44,12 +42,9 @@
 use std::path::PathBuf;
 
 use super::Layer;
-use crate::domain::cleanup::{
-    ArtifactRule, CleanMode, CleanTool, OutputClock, ParsedSweep, TargetRule,
-};
+use crate::domain::cleanup::CleanMode;
 use crate::domain::guard::{GuardMode, ProcessPattern, StopScope};
 use crate::domain::health::{Amount, Bytes, Conditioned, DiskReaction, Schedule};
-use crate::domain::holding::Holding;
 use crate::domain::ids::ResourceClass;
 use crate::domain::inbox::PushRule;
 use crate::domain::job::{CommandLine, Priority};
@@ -99,26 +94,11 @@ pub enum ConfigValue {
     Schedules(Vec<Schedule>),
     /// The push rules, in the order written.
     Pushes(Vec<PushRule>),
-    /// How far a cleaning may go.
+    /// How far a removal may go, such as the `mode` of a project of
+    /// worktrees.
     CleanMode(CleanMode),
-    /// The directories a recipe's build writes output to.
-    Artifacts(Vec<ArtifactRule>),
-    /// The tool that cleans a recipe's output, if one does.
-    Tool(Option<CleanTool>),
-    /// The tools that clean the work trees under a directory, in the order
-    /// written.
-    Targets(Vec<TargetRule>),
-    /// The programs that clean what belongs to no workspace, in the order
-    /// written: the sweeps that run as written, and the ones that run for each
-    /// volume of a container store.
-    Sweeps(Vec<ParsedSweep>),
-    /// The holders of disk space the settings file wrote down, in the order
-    /// written.
-    Holdings(Vec<Holding>),
     /// A whole number, such as how many directories the census lists.
     Count(u16),
-    /// Whether the time of a recipe's output directories shows a build.
-    OutputClock(OutputClock),
     /// A switch, such as the `pushed` of a project of worktrees.
     Bool(bool),
     /// How long a run of a class may hold its slot.

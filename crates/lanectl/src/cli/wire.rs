@@ -23,8 +23,8 @@ use std::path::PathBuf;
 
 use lanectl::app::ports::{LineAnswer, LineAsk, LineWait};
 use lanectl::app::{
-    HistoryRequest, InboxMode, InboxRequest, KeepRequest, LogRequest, UnkeepRequest, Untracked,
-    WaitEnd, WaiterGone,
+    CleanRun, HistoryRequest, InboxMode, InboxRequest, KeepRequest, LogRequest, UnkeepRequest,
+    Untracked, WaitEnd, WaiterGone,
 };
 use lanectl::domain::cleanup::KeepEnd;
 use lanectl::domain::guard::{Nesting, NestingUnknown};
@@ -39,6 +39,7 @@ use lanectl::domain::job::{
 use lanectl::domain::lease::{LeaseEnd, LeaseExpiry, LeaseTerms};
 use lanectl::domain::owner::{Evidence, Owner, ProcessIdentity};
 use lanectl::domain::queue::{HoldLimit, LinePosition, Overrun, Voice, WaitLimit, WaitReason};
+use lanectl::domain::space::Pressure;
 use lanectl::domain::time::{Span, Timestamp};
 use lanectl::domain::watched::Watched;
 use lanectl::domain::worktree::ProjectName;
@@ -1245,11 +1246,42 @@ impl TryFrom<UnkeepRequestWire> for UnkeepRequest {
     }
 }
 
-/// `POST /clean`: a cleaning of every workspace, run by the daemon.
+/// `POST /clean`: a reclaim of space, run by the daemon.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub(super) struct CleanRequestWire {
     pub(super) call: String,
+    /// Say what would be taken, and take nothing.
     pub(super) dry_run: bool,
+    /// Show every occupant of the scope in its band, and take nothing; wins
+    /// over `dry_run`.
+    #[serde(default)]
+    pub(super) survey: bool,
+    /// Reclaim at the critical pressure (every band), not the warning one
+    /// (only what is stale or idle).
+    #[serde(default)]
+    pub(super) critical: bool,
+}
+
+impl CleanRequestWire {
+    /// What the reclaim is to do.
+    pub(super) const fn run(&self) -> CleanRun {
+        if self.survey {
+            CleanRun::Survey
+        } else if self.dry_run {
+            CleanRun::DryRun
+        } else {
+            CleanRun::Reclaim
+        }
+    }
+
+    /// How far the reclaim may reach.
+    pub(super) const fn pressure(&self) -> Pressure {
+        if self.critical {
+            Pressure::Critical
+        } else {
+            Pressure::Warning
+        }
+    }
 }
 
 /// `POST /worktrees`: a removal of the worktrees no longer used, run by the

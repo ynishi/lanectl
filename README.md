@@ -106,9 +106,9 @@ The commands, one line each (`lanectl <command> --help` has the details):
 | `inbox` | read the notes about worktrees you worked in that were removed |
 | `wait` | wait until jobs that another session runs have ended |
 | `daemon` | run the daemon in the foreground |
-| `clean` | remove the build output of workspaces nobody uses |
+| `clean` | take disk space back, as `[space]` in your settings file allows |
 | `worktrees` | remove the git worktrees of your projects that nothing uses |
-| `keep`, `unkeep` | say that a directory's build output must stay, or take it back |
+| `keep`, `unkeep` | say that `clean` should take a directory last, or take it back |
 | `service` | register the daemon as a service of your user (`install`, `uninstall`, `status`) |
 | `config show` | print the settings in effect and where each came from |
 
@@ -117,21 +117,87 @@ wrap a command, what each exit code means, and what to do when a wait runs out.
 `lanectl config show --help` says where the settings file is and how to write
 it. The crate documentation (`cargo doc --open`) has the rest.
 
-### Keep a workspace's build output
+### Take disk space back
 
-`lanectl clean` removes the build output of workspaces nobody uses (it only
-says what it would remove until you set `cleanup.mode = "on"`). To say that a
-workspace's output must stay, keep it, and take the word back when it need not:
+`lanectl clean` takes disk space back from what a build can make again: Cargo
+`target`, Gradle `build` and `.gradle`, `node_modules`, caches, and git
+worktrees and clones whose work git has elsewhere. It does nothing until you
+write `[space]` in your settings file (it is read from nowhere else):
+
+```toml
+[space]
+root = "~"                       # the scope; the home when not written
+allow = ["~/projects", "name:node_modules", "glob:~/Library/Caches/*"]
+deny = ["~/projects/precious"]   # deny wins
+recover_above = "40GiB"          # not written: [health.disk]'s recover_above
+
+[[space.resources]]              # one build cache with its copies
+name = "rust-targets"
+kind = "cargo_target"            # cargo_target | gradle_build | gradle_project | node_modules | cache | worktree | clone | other
+locations = ["glob:~/projects/*/target"]
+copies = 2                       # copies beyond this many are stale
+
+[space.ages.cargo_target]        # seconds untouched before idle, and before stale (3 and 14 days unless written)
+idle_after = 259200
+stale_after = 1209600
+
+[space.claims]                   # what a live lease of each class claims, besides its own workspace
+rust = ["rust-targets"]
+```
+
+Nothing is taken unless an `allow` rule covers it, and `deny` wins. A rule is
+a directory (it and everything below it), `name:NAME` (any path with a part of
+that name) or `glob:PATTERN`. The need is `recover_above` minus the free space
+now. Each place found is put in a band, and the bands are taken in order:
+
+| band | what is in it |
+|---|---|
+| `stale` | untouched for `stale_after`, or a copy of a resource beyond its `copies` |
+| `idle` | untouched for `idle_after` |
+| `recent` | touched lately |
+| `kept` | a keep touches it |
+| `claimed` | a live lease claims it: its own workspace, or a resource `[space.claims]` names for its class |
+
+Within a band the oldest goes first, then the largest, and the reclaim stops once the need is
+met. The pressure `warning` (the default, a disk alert's first level, a
+schedule) reaches only `stale` and `idle`; `critical` (`--critical`, a disk
+alert's `critical` level) reaches every band. A claimed place is removed only
+while the run that claims it is held in the queue (as `lanectl-clean`), and is
+skipped when it cannot be held. Never taken, at any pressure: a git work tree
+with uncommitted or unpushed work, a stash or ignored local files, a place of
+unknown kind that no rule names, and a place the operating system protects.
+
+```sh
+lanectl clean --survey     # every place in its band, and what is never taken and why
+lanectl clean --dry-run    # what would be taken, in order, and what would still be short
+lanectl clean              # take it; --critical to reach every band
+```
+
+A disk alert's or a schedule's `{ do = "clean" }` runs the same reclaim. Each
+removal is recorded as `space_removed`, the whole as `space_reclaimed`, and
+`need_unmet` when less is free after it than wanted; `lanectl status` shows the
+last one as `space`. The first Ctrl-C stops it before the next removal.
+
+The cleaning of earlier versions is gone: `cleanup.mode`, `cleanup.idle_after`,
+`cleanup.roots`, `cleanup.work_budget`, `cleanup.sweep_budget`,
+`[[cleanup.targets]]`, `[[cleanup.sweeps]]`, `[[holdings]]`, and a recipe's
+`artifacts`, `clean` and `output_clock` are refused with an error that names
+the `[space]` key to use instead. `[cleanup]` keeps `max_hold` and `keep`.
+
+### Keep a directory
+
+To say that `clean` should take a directory last, keep it, and take the word
+back when it need not:
 
 ```sh
 lanectl keep /work/main --until 2026-12-01T09:00:00Z   # --until is optional
 lanectl unkeep /work/main
 ```
 
-`clean` never touches a kept workspace, and a keep on a directory inside a
-workspace keeps that directory while the rest of the workspace is cleaned around
-it. `lanectl status` lists the keeps in force, and `cleanup.keep` in the
-settings file names directories that are always kept.
+A place a keep touches is in the band `kept`: only a `critical` reclaim reaches
+it, after everything that is not kept. A keep orders; it does not forbid.
+`lanectl status` lists the keeps in force, and `cleanup.keep` in the settings
+file names directories that are always kept.
 
 A keep you might forget to take back can end by itself instead:
 `lanectl keep /work/main --idle 3600` lapses once no job or lease of lanectl
@@ -139,104 +205,16 @@ has used the directory for an hour, and the daemon then removes it. Keeping the
 directory again starts the hour again. `--idle` and `--until` cannot be given
 together.
 
-By default `clean` looks only at workspaces lanectl has run a job in. Name the
-directories that hold your git work trees in `cleanup.roots` (for example
-`roots = ["/work"]` under `[cleanup]`) and it finds the work trees there too,
-including ones nested in another. Once roots are named they also limit the
-cleaning: a workspace a job ran in that lies outside every root is skipped, and
-a root that cannot be read is reported (the workspaces under it are skipped
-too). A work tree no job was run in is cleaned only
-when the build system found in it has a trusted output time (`output_clock`, on
-by default for Cargo), because nothing else says it is not in use.
-
-To have a program of yours remove the output instead of lanectl's own rules,
-name it in your settings file, for one recipe or for every work tree under a
-directory. lanectl runs it only in a directory that holds no keep and no other
-work tree, under the same hold, and the first Ctrl-C ends the cleaning cleanly:
-
-```toml
-[[cleanup.targets]]
-under = "/work/big"
-tool = { program = "/opt/tools/bin/cleaner", args = ["--clean", "{workspace}"], scope = "workspace" }
-```
-
-What belongs to no workspace, such as a cache every build system of the machine
-shares, can be cleaned by a program of yours too: a sweep. It runs after the
-workspaces, only when no build runs anywhere on the machine and every workspace
-lanectl knows could be held (jobs for them wait while it runs), and a disk
-alert's `{ do = "clean" }` runs the ones that free space on the volume that ran
-short. `clean` says why a sweep did not run.
-
-```toml
-[[cleanup.sweeps]]
-name = "caches"
-program = "/opt/tools/bin/free-caches"
-frees = "/"   # the volume it frees space on, and where it starts
-```
-
-A sweep that only removes is not written with a shell: name what goes, and
-lanectl removes it itself, under the same hold and the same conditions, never
-following a link or crossing onto another volume. `remove` lists paths relative
-to `frees`; `empty = true` removes everything directly in `frees` (not `frees`
-itself). Exactly one of `program`, `remove` and `empty` is written. A
-directory that is not a plain directory apart from every holding's root, the
-home, the settings and the state, or a read-only directory, is not removed
-(`clean` says why); `frees` may not hold or lie inside a workspace lanectl
-knows.
-
-```toml
-[[cleanup.sweeps]]
-name = "gradle-old"
-frees = "/home/me/.gradle/caches"
-remove = ["8.12/transforms", "build-cache-1"]
-
-[[cleanup.sweeps]]
-name = "go-build"
-frees = "/home/me/.cache/go-build"
-empty = true
-```
-
 ### Know what holds the disk
 
-Write what holds disk space as holdings in your settings file (they are read
-from nowhere else), and lanectl measures them, warns about the ones it never
-removes, reclaims the ones you let it, and tells you about space that no holding
-accounts for. A holding's `kind` fixes what it may carry; a combination it does
-not allow is refused naming its key.
+The census walks the directories you name and records the largest of them. It
+only reads.
 
 ```toml
-[[holdings]]
-name = "claude-transcripts"
-kind = "transcript"           # measured and warned about; never removed by lanectl
-root = "/Users/me/.claude/projects"
-warn_above = { high = "30GiB", low = "20GiB" }
-
-[[holdings]]
-name = "gradle-cache"
-kind = "cache"                # reclaimed through the sweep it names, when it is above `high`
-root = "/Users/me/.gradle/caches"
-sweep = "gradle-caches"       # a [[cleanup.sweeps]] entry that no other holding names
-reclaim_when = { above = { high = "15GiB", low = "8GiB" } }   # or { idle_for = 604800 }
-
-[[holdings]]
-name = "docker"
-kind = "container_store"      # only the volumes named here, and only when no container uses them
-root = "/Users/me/Library/Containers/com.docker.docker/Data/vms/0/data"
-engine = "/usr/local/bin/docker"
-volumes = ["lanectl-verify-target"]
-sweep = "docker-volumes"
-reclaim_when = { idle_for = 86400 }
-
-[[cleanup.sweeps]]
-name = "docker-volumes"
-program = "/usr/local/bin/docker"
-args = ["volume", "rm", "{volume}"]   # runs once for each volume that is not in use
-frees = "/Users/me/Library/Containers/com.docker.docker/Data"
-
 [census]                      # without it the census does not run
 scan = ["/Users/me"]
 top = 30
-min_size = "2GiB"             # what no holding accounts for, below this, is not reported
+min_size = "2GiB"             # a directory below this is not reported
 min_growth = "1GiB"           # a directory reported before is reported again when it grew this much
 
 [[health.schedule]]
@@ -247,12 +225,8 @@ timeout = 900
 run = [{ do = "census" }]
 ```
 
-A holding is reclaimed by `lanectl clean` (and so by a disk alert's `{ do =
-"clean" }`) after the workspaces, through the same checks as a sweep; a keep
-over its root, a size or a time that could not be read, and a volume in use keep
-it. The census only reads: `lanectl log --kind disk_unaccounted` lists the
-directories under no holding, `--kind holding_warned` the warnings, and `status`
-shows the last census.
+`lanectl log --kind disk_unaccounted` lists the large directories it found, and
+`status` shows the last census.
 
 On macOS the census never opens the places the system protects in the home
 directory (`Documents`, `Desktop`, `Downloads`, `Pictures`, `Movies`, `Music`,
@@ -262,46 +236,10 @@ directory (`Documents`, `Desktop`, `Downloads`, `Pictures`, `Movies`, `Music`,
 not make macOS ask for permission. Such a directory is counted as the entry it
 is, and `status` lists it as "not looked at (protected place)", and the
 directories above it as "not all counted". A scan root that is, or lies in, one
-of them is refused in the settings. The same places are kept out of by every
-walk of `clean` as well (finding work trees under `cleanup.roots` and cleaning
-them), and a `cleanup.roots` entry that is, or lies in, one of them is refused
-in the settings too. When the home directory is not known, no scan root is
-walked and `status` says so. Linux has no such places.
-
-### Remove a work copy once its owner has ended
-
-A `work_copy` holding is one copy of a work tree that an agent or a job made, and
-`lanectl clean` removes it whole once its owner has ended and its grace has
-passed. Its `root` is the copy itself, never a directory of copies: whatever is
-below the root goes with it.
-
-```toml
-[[holdings]]
-name = "agent-1-copy"
-kind = "work_copy"
-root = "/Users/me/work/copies/agent-1"
-owner = "session:agent-1"     # or "job": the jobs run in the root or in a workspace inside it
-grace = 3600                  # seconds after the owner has ended before the copy may go
-```
-
-- An owner `job` has ended when no job in the root or in a workspace inside it is
-  open, at their last use.
-- An owner `session:NAME` has ended when no job of that name is open, at the
-  latest end of those jobs. lanectl holds no process of the session itself, so
-  this is an approximation: a session that lives on without a job is covered by
-  the grace, and by the next point.
-- The copy stays while any process works inside it, while it holds another work
-  tree (a `.git` below its root), while a keep covers it or lies inside it, and
-  while anything about it (its place, its size, its owner) cannot be read. A root
-  that is missing, a link, inside or around another holding's root, or that is or
-  holds the home, the settings directory or the state directory, stays too. A
-  directory of copies that are not git work trees cannot be told from one copy,
-  so do not write one as a root.
-- It is removed only with `[cleanup] mode = "on"`, under a hold that no job of
-  the copy can start through, after its facts are read again under that hold.
-  With the default `dry_run` lanectl only says it would remove it.
-  `lanectl log --kind work_copy_removed` lists the copies removed, and the owners
-  that used the copy are told in their inbox.
+of them is refused in the settings. The walk of `clean` never enters them
+either, whatever `[space]` allows. When the home directory is not known, no
+scan root is walked, `status` says so, and `clean` takes nothing. Linux has no
+such places.
 
 ### Remove git worktrees nobody uses
 
@@ -333,7 +271,7 @@ holds another work tree (anywhere below it, in an ignored directory too), has a
 change or an untracked file, a merge, rebase, cherry-pick, revert or bisect in
 progress, a submodule or a commit no branch, tag or remote reaches, is covered
 by a `lanectl keep`, has a process working inside it, has a lease, a waiting job
-or a cleaning hold, or when any of that could not be read. It is removed with
+or a hold for a removal, or when any of that could not be read. It is removed with
 `git worktree remove`, never forced: git's refusal is in the output, files git
 ignores go with the worktree and the branch stays. `lanectl worktrees --dry-run`
 says what would be removed and why each other worktree is kept.
@@ -459,7 +397,7 @@ on_alert = [
 
 An entry runs at the alert, and again at each `health.repeat_after` while the
 shortage lasts, if its terms allow it. `when = "quiet"` means that no lease is
-held, no job waits, no cleaning holds a workspace and no build runs anywhere on
+held, no job waits, no hold is on a workspace and no build runs anywhere on
 the machine. An idle build daemon is not a build, so it does not stop a quiet
 entry. `min_interval` is the least number of seconds between two starts of the
 entry. Each entry keeps its own record, named by its rule, its level and its
@@ -491,9 +429,10 @@ The script must do these things itself:
   of that order that were left out are recorded once as `preempted`, and the
   critical order runs in the next round. The order of a lower level that was
   stopped comes back and runs after it; a schedule's waits for its next
-  period. A cleaning that a critical alert of the disk asks for does not wait
-  for the builds either: it holds the workspaces nothing uses and goes on
-  around the others. Keep the `timeout` of an entry short all the same.
+  period. A `{ do = "clean" }` of a critical alert of the disk reclaims at the
+  pressure `critical` and may reach every band (see
+  [Take disk space back](#take-disk-space-back)). Keep the `timeout` of an
+  entry short all the same.
 
 lanectl records each run in its log (`lanectl log --kind <kind>`):
 `reaction_ran` when a command ends or cannot start, with the rule, the
@@ -529,7 +468,7 @@ Windows is not supported: the code uses unix interfaces (`std::os::unix`,
 When `lanectl run` itself is killed with SIGKILL, its child is left running and
 is a stray for the guard. The crate documentation lists the rest.
 
-When a critical alert stops a cleaning of a lower alert's order that had already
+When a critical alert stops a reclaim of a lower alert's order that had already
 done all its work, that order counts as stopped and runs once more after the
 critical one; the entry's `min_interval` keeps that from being more than once.
 

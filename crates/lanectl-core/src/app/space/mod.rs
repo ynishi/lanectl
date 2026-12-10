@@ -1,0 +1,42 @@
+//! Taking disk space back: the survey of what holds it, and the reclaim of it
+//! for a need ([`crate::domain::space`] decides; this module reads and acts).
+//!
+//! ```text
+//!   App::clean(CleanRequest { run, pressure, cancel })   (clean.rs: the one entry point of
+//!        a disk alert, a schedule and `lanectl clean`)
+//!        builds a Need (SpaceSettings::need(free, pressure)) and calls
+//!   SpacePorts::reclaim(settings, need, cancel) ──> SpaceReport { selection, removals, skipped, freed, events }
+//!   SpacePorts::plan(settings, need)            ──> Plan { selection, standing, guarded, unreadable }
+//!   SpacePorts::survey(settings)                ──> Survey { assessment, standing, unreadable }
+//!
+//!   ports (ports.rs)    Walker, GitFacts, Remove, DiskFree, ClaimSource, KeepSource, RunHold, SpaceIds
+//!   bridges (bridge.rs) ProbeDisk (DiskFree over the Probe), StoreKeeps (KeepSource over the Store),
+//!                       LeaseClaims (ClaimSource over the live leases),
+//!                       QueueHold (RunHold over the queue's hold of a workspace),
+//!                       Borrowed (a port of the App, lent)
+//! ```
+//!
+//! # Invariants
+//!
+//! - An entry point only builds a [`Need`](crate::domain::space::Need), calls
+//!   [`SpacePorts::reclaim`] and shows the report; it decides nothing.
+//! - A lane's run claims a resource through [`ClaimSource`]: [`LeaseClaims`]
+//!   makes the claims from the live leases each time they are asked for, so a
+//!   claim begins with a lease's grant and ends with its end, and there is no
+//!   second store of them.
+
+mod bridge;
+mod clean;
+mod ports;
+mod reclaim;
+
+pub use bridge::{Borrowed, LeaseClaims, ProbeDisk, QueueHold, StoreKeeps};
+pub use clean::{
+    CleanOutcome, CleanReport, CleanRequest, CleanRun, GuardedItem, HOLDER, PlanView, ReclaimView,
+    RemovedItem, SkippedItem, SpaceItem, SurveyView,
+};
+pub use ports::{
+    ClaimSource, DiskFree, DiskFreeError, Found, GitFacts, KeepSource, MarksError, NoClaims,
+    Remove, RunHold, SpaceIds, Walked, Walker,
+};
+pub use reclaim::{Plan, SpaceError, SpacePorts, SpaceReport, Survey};

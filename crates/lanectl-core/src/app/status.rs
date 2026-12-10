@@ -74,16 +74,88 @@ use thiserror::Error;
 use super::context::App;
 use super::error::StatusError;
 use super::health_status::{CensusView, HealthStatus, ScheduleFacts};
-use super::ports::{Clock, ProcessTable, ProgramFiles, Store, StoreError};
+use super::ports::{Clock, ProcessTable, ProgramFiles, Store, StoreError, StoreTx};
 use crate::domain::cleanup::{Keep, Keeps};
 use crate::domain::guard::{GuardMode, LeaseLoad, Sighting, Standing};
+use crate::domain::health::Bytes;
+use crate::domain::history::{LogFilter, LogKind, RecordLimit};
 use crate::domain::ids::{JobId, LaneName, LeaseId, OwnerName, ResourceClass};
 use crate::domain::job::{Job, WorkKind};
 use crate::domain::lane::{Capacity, LaneKind};
 use crate::domain::lease::{ActiveLease, LeaseExpiry};
 use crate::domain::queue::{Cleaning, Placement, Queue, Reaped};
+use crate::domain::space::Pressure;
 use crate::domain::time::Timestamp;
-use crate::domain::watch::{DaemonBeat, DaemonRun, ProgramMatch};
+use crate::domain::watch::{DaemonBeat, DaemonRun, ProgramMatch, WatchEvent, WatchKind};
+
+/// The last reclaim of space: its need, what it picked and freed, and how
+/// much it left short.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
+pub struct LastReclaim {
+    /// When it ended.
+    pub at: Timestamp,
+    /// How far it was allowed to reach.
+    pub pressure: Pressure,
+    /// How much was wanted.
+    pub need: Bytes,
+    /// How many occupants it picked.
+    pub picked: u32,
+    /// The space the picked occupants took when they were measured.
+    pub total: Bytes,
+    /// What the disk says was freed; none when it could not be read.
+    pub freed: Option<Bytes>,
+    /// How much was still short after it (its `NeedUnmet`); none when the
+    /// need was met.
+    pub short: Option<Bytes>,
+}
+
+/// The last reclaim of space recorded, with the `NeedUnmet` recorded after
+/// it, if any. `None` when no reclaim has been recorded.
+fn last_reclaim(tx: &dyn StoreTx) -> Result<Option<LastReclaim>, StoreError> {
+    let Ok(one) = RecordLimit::new(1) else {
+        return Ok(None);
+    };
+    let of_kind = |kind: WatchKind| LogFilter {
+        job: None,
+        kinds: BTreeSet::from([LogKind::Daemon(kind)]),
+    };
+    let reclaimed = tx.watch_events_since(
+        Timestamp::from_micros(0),
+        &of_kind(WatchKind::SpaceReclaimed),
+        one,
+    )?;
+    let Some((
+        _,
+        WatchEvent::SpaceReclaimed {
+            at,
+            pressure,
+            need,
+            picked,
+            total,
+            freed,
+        },
+    )) = reclaimed.into_iter().next()
+    else {
+        return Ok(None);
+    };
+    let short = tx
+        .watch_events_since(at, &of_kind(WatchKind::NeedUnmet), one)?
+        .into_iter()
+        .find_map(|(_, event)| match event {
+            WatchEvent::NeedUnmet { short, .. } => Some(short),
+            _ => None,
+        });
+    Ok(Some(LastReclaim {
+        at,
+        pressure,
+        need,
+        picked,
+        total,
+        freed,
+        short,
+    }))
+}
 
 /// One lane and the leases it holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -221,6 +293,8 @@ pub struct StatusReport {
     pub guard: GuardStatus,
     /// The resources the health check watches.
     pub health: HealthStatus,
+    /// The last reclaim of space; `None` when none has been recorded.
+    pub space: Option<LastReclaim>,
 }
 
 impl GuardStatus {
@@ -330,6 +404,7 @@ impl StatusReport {
             daemon,
             guard,
             health,
+            space: None,
         }
     }
 }
@@ -357,12 +432,10 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
         let settings = &self.settings;
         let mode = settings.guard().mode();
         let watched = settings.health().clone();
-        // What the last census found is classified again against the ledger
-        // and the terms of the same settings; with no `[census]` there is
-        // nothing to show, and the store is not asked.
-        let census = settings
-            .census()
-            .map(|census| (settings.ledger().clone(), *census.terms()));
+        // What the last census found is classified again against the terms of
+        // the same settings; with no `[census]` there is nothing to show, and
+        // the store is not asked.
+        let census = settings.census().map(|census| *census.terms());
         let lines = settings.cleanup().keep().to_vec();
         let report = self
             .ports
@@ -385,11 +458,12 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
                     now,
                 };
                 let census_view = match &census {
-                    Some((ledger, terms)) => CensusView::of(ledger, terms, &tx.census_state()?),
+                    Some(terms) => CensusView::of(terms, &tx.census_state()?),
                     None => None,
                 };
                 let health = HealthStatus::of(&watched, &records, &runs, &facts, census_view);
-                Ok(StatusReport::from_reaped(
+                let space = last_reclaim(tx)?;
+                let mut report = StatusReport::from_reaped(
                     &queue,
                     reaped,
                     now,
@@ -398,7 +472,9 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
                     daemon,
                     guard,
                     health,
-                ))
+                );
+                report.space = space;
+                Ok(report)
             })
             .await?;
         Ok(report)

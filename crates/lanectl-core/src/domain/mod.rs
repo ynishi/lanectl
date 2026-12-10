@@ -24,8 +24,9 @@
 //!   seen so for a set time; nothing is stopped yet (guard).
 //! - Every change of a job's state is an event with its time: queued, started,
 //!   finished, expired (job).
-//! - The build output of a workspace with a lease is kept; only the output
-//!   directories a recipe names are ever removed from a workspace (cleanup).
+//! - A place a live lease works in is claimed: the reclaim of space takes it
+//!   last, and only while the run of the lease is held, which a live lease
+//!   refuses (space, queue).
 //! - A git worktree is removed only when its project's terms are met and none of
 //!   the conditions that keep it holds (a change, an unpushed commit, a lease,
 //!   another work tree inside it, anything that could not be read, and so on);
@@ -46,28 +47,19 @@
 //! - What may be done about a shortage depends on the resource, and the types
 //!   say so: only the disk rule can carry a reaction beyond running a command
 //!   (health).
-//! - Only the output directories a recipe names are removed, only beside their
-//!   marker, only when they are plain directories on the workspace's own
-//!   volume (with a valid tag when the recipe asks for one) that hold no
-//!   boundary, and never the workspace itself (cleanup).
-//! - A workspace that a keep covers is not cleaned, and a workspace is not
-//!   cleaned when whether a keep covers it cannot be told. A keep inside a
-//!   workspace, and another workspace inside it, are boundaries the rest of the
-//!   workspace is cleaned around. A keep that has expired is as if it were not
-//!   there (cleanup).
-//! - What holds disk space is a ledger the user wrote: a holding's kind fixes
-//!   what it may carry, a holding that may be reclaimed is reclaimed only when
-//!   one decision says so and a doubt keeps it, a transcript or a log is only
-//!   measured and warned about, and the census of what no holding accounts for
-//!   only reads (holding, census).
-//! - A workspace is cleaned only when it has been idle for a set time (by its
-//!   jobs and, for a recipe whose output time is trusted, by when its output
-//!   was last written) and no process that may write is inside it or an
-//!   overlapping workspace, and it is held in the queue while it is cleaned: no
-//!   job for it, or for one that overlaps it, is given a slot, and the hold ends
-//!   when its holder is gone or at its time limit (queue, cleanup).
+//! - A keep only puts a place later in the order of the reclaim of space; a
+//!   keep that has expired is as if it were not there (cleanup, space).
+//! - The census of the disk only reads (census).
+//! - A workspace held in the queue gets no slot for a job, nor does one that
+//!   overlaps it, and the hold ends when its holder is gone or at its time
+//!   limit (queue).
 //! - The daemon's local server listens on a loopback host of this machine
 //!   only, 127.0.0.1 or ::1 (listen).
+//! - Space is taken back only inside the Allow rules of a scope, never in a
+//!   denied or protected place; whatever can be had again may be taken, in the
+//!   order Stale < Idle < Recent < Kept < Claimed (a keep and a claim only put
+//!   it later), until the need is met; what cannot be had again is never
+//!   taken (space).
 //!
 //! # Where each decision lives
 //!
@@ -88,16 +80,15 @@
 //!   recipe  Recipes::resolve ───────────> ResolvedRecipe
 //!   guard   classify_all ───────────────> Classified        (uses recipe)
 //!           judge ──────────────────────> Verdict           (uses Queue::workspaces_in_use)
-//!           busy ───────────────────────> Busy              (uses Classified, for the cleanup)
+//!           busy ───────────────────────> Busy              (uses Classified)
 //!           lease_loads / LeaseLoad::observe
 //!           Sighting::step ─────────────> Step { next, stop, event }
 //!           Sighting::stop_answered ────> Answered { next, event }
-//!   cleanup plan ───────────────────────> Plan              (uses guard::busy's answer and KeepAnswer)
-//!           Keeps::in_force ────────────> the keeps that count now
+//!   cleanup Keeps::in_force ────────────> the keeps that count now
 //!           KeepAnswer::of ─────────────> KeepAnswer        (from the adapter's KeepRelation of each keep)
 //!           Keeps::declare / unkeep ────> Declaration / Unkept
-//!           ArtifactRule::select ───────> Selection
 //!           CleanMode::effective ───────> CleanMode
+//!           Urgency::pressure ──────────> Pressure
 //!   health  GaugeRecord::assess ────────> Checked           (GaugeState::assess, ProbeState::assess;
 //!                                                            the events and the ReactionOrder of an alert)
 //!   job     JobCourse::of ──────────────> JobCourse         (the wait, the run and the outcome of a job)
@@ -108,19 +99,19 @@
 //!   inbox   Addressees::of ─────────────> BTreeSet<OwnerName> (whom a note about an event of a group is written for)
 //!           PushRules::for_event ───────> the rules to run for an event of the daemon
 //!           WatchKind::push_standing ───> PushStanding      (whether a rule may name a kind)
-//!   holding Holding::from_parts ────────> Holding           (which kind takes which field; every refusal names its HoldingKeyPath)
-//!           ParsedSweep::parse ─────────> ParsedSweep       (the one place a marker in a sweep's arguments is judged)
-//!           Ledger::new ────────────────> Ledger            (the holdings against each other; each sweep assigned; reclaimable, warnable, free_sweeps)
-//!           plan_reclaim ───────────────> ReclaimDecision   (Reclaim(Action) or Keep(KeepWhy); uses KeepAnswer)
-//!           plan_warn ──────────────────> WarnVerdict       (from the size alone)
-//!           Warnings::step ─────────────> (Warnings, Option<WarnChange>)   (when a warning enters and leaves)
-//!   census  classify ───────────────────> CensusFindings    (what no root accounts for; paths are compared by the adapter)
+//!   census  classify ───────────────────> CensusFindings    (what the largest directories hold; paths are compared by the adapter)
 //!           CensusFindings::to_report ──> CensusReportStep  (what is recorded, and the Reported that stays)
 //!   protected entrance ─────────────────> Entrance          (whether any walk of the disk may enter a directory)
 //!   worktree plan ──────────────────────> WorktreePlan      (Candidate, or Keep with why; protection_of, Shield::of_inner, WorktreeGroup::of)
 //!   watched Watched::begin ─────────────> Begun             (whether there is anything to follow)
 //!           WatchSet::step ─────────────> WatchStep         (whether what is followed has ended)
 //!   listen  ListenAddr::parse ──────────> ListenAddr        (127.0.0.1 or ::1 and a port; any other host refused)
+//!   space   Scope::verdict / entry ─────> Verdict / Entry   (what a walk may take, and go into)
+//!           Recoverable::of ────────────> Recoverable       (GitState::judge for git work)
+//!           Assessment::of ─────────────> Candidate, Guarded (Occupant::classify, surplus, Band::of)
+//!           select ─────────────────────> Selection         (Need::amount, Pressure::reaches)
+//!           Removal::record ────────────> Removal, SpaceEvent
+//!           Claim::of_run ──────────────> Claim             (a live lease's places: its workspace, the fixed places of its resources)
 //!   restore the way back from stored fields (crate-private)
 //! ```
 //!
@@ -135,7 +126,6 @@ pub mod event;
 pub mod guard;
 pub mod health;
 pub mod history;
-pub mod holding;
 pub mod ids;
 pub mod inbox;
 pub mod job;
@@ -148,6 +138,7 @@ pub mod protected;
 pub mod queue;
 pub mod recipe;
 pub(crate) mod restore;
+pub mod space;
 pub mod time;
 pub mod watch;
 pub mod watched;

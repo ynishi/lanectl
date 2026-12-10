@@ -7,7 +7,7 @@
 //!   Store::reaction_runs()       ─┤
 //!   Store::schedules()           ─┤
 //!   Store::census_state()        ─┴─ HealthStatus::of(..) ──> HealthStatus { watched: [WatchedStatus], waiting: [WaitingReaction], schedules: [ScheduleStatus], census: Option<CensusView> }
-//!                                                                    (CensusView: the last census's snapshot classified again, classify(ledger, snapshot, terms))
+//!                                                                    (CensusView: the last census's snapshot classified again, classify(snapshot, terms))
 //!
 //!   per resource   subject  Subject    Disk { slot, path } | Memory | Swap
 //!                  gauge    GaugeView  NotRead | Ok | Short { level, since, reported }   ── GaugeRecord::gauge_view
@@ -49,11 +49,8 @@
 //!   row of a schedule that is no longer written is not shown.
 //! - The census is shown only when `[census]` is written in the settings
 //!   and a census has run: it is what the last one kept, classified
-//!   again by [`classify`] against the ledger and the terms of these settings, so
-//!   a holding removed since shows its directory as stale. Where a directory
-//!   lies was placed by that census and is kept as it was: a holding added since
-//!   does not change it until the next census places it. Nothing is measured and
-//!   no port is asked.
+//!   again by [`classify`] against the terms of these settings, so a `min_size`
+//!   changed since is applied to it. Nothing is measured and no port is asked.
 //! - What is shown is what the daemon stored, as the record itself says it
 //!   ([`GaugeRecord::gauge_view`], [`GaugeRecord::probe_view`]). Whether a
 //!   resource is short is the domain's decision ([`GaugeRecord::assess`]) and
@@ -66,8 +63,6 @@ use crate::domain::health::{
     Alarm, Due, GaugeRecord, GaugeView, ProbeView, ReactionKey, ReactionRecord, ReactionWhat,
     Schedule, ScheduleName, ScheduleRecord, SkipKind, Subject, Waiting, Watched,
 };
-use crate::domain::holding::Ledger;
-use crate::domain::ids::HoldingName;
 use crate::domain::time::Timestamp;
 
 /// One watched resource.
@@ -127,18 +122,15 @@ pub struct ScheduleStatus {
 }
 
 /// What the last census found, as `status` shows it: classified again from the
-/// snapshot the census kept, against the ledger and the terms of the settings.
+/// snapshot the census kept, against the terms of the settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct CensusView {
     /// When the last census was made.
     pub at: Timestamp,
-    /// The directories under no root of the ledger with their residuals, in the
-    /// order the census listed them (the largest first).
+    /// The large directories with their residuals, in the order the census
+    /// listed them (the largest first).
     pub unaccounted: Vec<Unaccounted>,
-    /// Holdings that a listed directory is placed in and the ledger does not
-    /// have.
-    pub stale: Vec<HoldingName>,
     /// Directories the census could not tell.
     pub incomplete: Vec<DirPath>,
     /// Directories the census did not look at, or not at all of, because it
@@ -148,28 +140,20 @@ pub struct CensusView {
     pub withheld: Vec<Withheld>,
     /// Directories whose sizes did not add up.
     pub mismatch: Vec<Mismatch>,
-    /// The holdings warned about now, and since when.
-    pub warned: Vec<(HoldingName, Timestamp)>,
 }
 
 impl CensusView {
-    /// What the last census says, as of the ledger and the terms given. `None`
-    /// when no census has run yet: there is nothing to show.
-    pub(super) fn of(ledger: &Ledger, terms: &CensusTerms, state: &CensusState) -> Option<Self> {
+    /// What the last census says, as of the terms given. `None` when no census
+    /// has run yet: there is nothing to show.
+    pub(super) fn of(terms: &CensusTerms, state: &CensusState) -> Option<Self> {
         let last = state.last.as_ref()?;
-        let findings = classify(ledger, last, terms);
+        let findings = classify(last, terms);
         Some(Self {
             at: last.at,
             unaccounted: findings.unaccounted,
-            stale: findings.stale,
             incomplete: findings.incomplete,
             withheld: findings.withheld,
             mismatch: findings.mismatch,
-            warned: state
-                .warnings
-                .entries()
-                .map(|(name, since)| (name.clone(), since))
-                .collect(),
         })
     }
 }

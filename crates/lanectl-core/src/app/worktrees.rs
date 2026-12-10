@@ -89,8 +89,8 @@
 //! there keeps the worktree. [`WorktreeError::UnknownProject`] when the request
 //! names a project the settings do not have.
 
-use super::clean::CleanEnd;
 use super::clean_cancel::CleanCancel;
+use super::clean_cancel::CleanEnd;
 use super::context::App;
 use super::error::WorktreeError;
 use super::own::Own;

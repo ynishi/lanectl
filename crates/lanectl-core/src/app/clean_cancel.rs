@@ -28,6 +28,18 @@ use tokio::sync::watch;
 
 use crate::domain::cleanup::CancelState;
 
+/// How a run that can be cancelled ended: a reclaim of space, a removal of
+/// worktrees.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize))]
+pub enum CleanEnd {
+    /// It went through everything it was to do.
+    Finished,
+    /// The caller cancelled it: what it was working on was finished or
+    /// stopped, and nothing after it was started.
+    Cancelled,
+}
+
 /// What a use case reads to learn that the cleaning was cancelled.
 #[derive(Debug, Clone)]
 pub struct CleanCancel {

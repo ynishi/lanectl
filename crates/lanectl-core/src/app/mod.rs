@@ -62,20 +62,14 @@
 //!              and run what their alerts ask for                         ──> DaemonEnd
 //!   guard_tick one round of the guard (the daemon's short loop)          ──> ()
 //!   health_tick one round of the health check (part of the slow loop)    ──> [ReactionOrder]
-//!   clean      remove the build output of idle workspaces, holding each
-//!              in the queue while it works (or say what would be removed);
-//!              a workspace a keep covers is left alone, and a keep inside one
-//!              is gone around; the work trees under `cleanup.roots` are
-//!              looked at too; then each sweep (a program for what belongs
-//!              to no workspace) that nothing stops: no build anywhere,
-//!              every known workspace held (a cleaning that a critical alert
-//!              asks for is not stopped by a build: it holds the idle
-//!              workspaces only, and goes on around the others); between the two, the holdings of
-//!              the ledger that may be reclaimed (caches, container stores),
-//!              each through the sweep it names, and then the work copies
-//!              whose owner has ended, each removed whole under a hold     ──> CleanReport
-//!   census     walk the disk, record what no holding of the ledger accounts
-//!              for, and warn about the transcripts and logs over their caps;
+//!   clean      the reclaim of space (space::clean): build the need from the
+//!              free space and `[space]` at a pressure, and reclaim it in the
+//!              order of deletion (space::SpacePorts), a claimed place only
+//!              while the run of its claim is held; or say what it would
+//!              take (a dry run), or survey every occupant in its band;
+//!              records SpaceRemoved, SpaceReclaimed and NeedUnmet         ──> CleanReport
+//!   census     walk the disk, record the largest directories, and warn
+//!              about the transcripts and logs over their caps;
 //!              it reads and removes nothing                               ──> CensusReport
 //!   remove_worktrees  remove the git worktrees of the projects in the settings
 //!              that are no longer used, holding each while it is removed (or
@@ -127,9 +121,7 @@
 
 mod acquire;
 mod census;
-mod clean;
 mod clean_cancel;
-mod clean_tool;
 mod config_show;
 mod context;
 mod daemon;
@@ -163,6 +155,7 @@ mod serve;
 mod service;
 pub mod settings;
 mod signal_number;
+pub mod space;
 mod status;
 mod stop_child;
 mod waiting;
@@ -171,11 +164,7 @@ mod worktrees;
 
 pub use acquire::{AcquireHolder, AcquireRequest, WaitMode};
 pub use census::{CensusError, CensusReport};
-pub use clean::{
-    CleanEnd, CleanReport, CleanRequest, HoldingRun, RemoveOutcome, RemovePlanView, WorkCopyRun,
-    WorkspaceReport,
-};
-pub use clean_cancel::{CancelSwitch, CleanCancel};
+pub use clean_cancel::{CancelSwitch, CleanCancel, CleanEnd};
 pub use config_show::{ConfigLine, config_show};
 pub use context::{App, Ports};
 pub use daemon::{Boot, DaemonEnd, Started};
@@ -202,8 +191,9 @@ pub use service::{
 };
 pub use settings::{Layer, Settings, SourcedSettings};
 pub use signal_number::{signal_name, signal_number};
+pub use space::{CleanOutcome, CleanReport, CleanRequest, CleanRun};
 pub use status::{
-    DaemonStatus, ExpiringLease, GuardStatus, LaneStatus, LoadStatus, ProgramCheck,
+    DaemonStatus, ExpiringLease, GuardStatus, LaneStatus, LastReclaim, LoadStatus, ProgramCheck,
     RECENTLY_CLEARED, Record, StatusReport, WaitingEntry,
 };
 pub use watch::{WatchReport, WatchRequest};

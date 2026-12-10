@@ -1,11 +1,12 @@
 //! `lanectl keep` and `lanectl unkeep` as a user runs them: a workspace in a
-//! temporary directory in which a job ran, a keep that `clean` honours, and
-//! the keep taken back.
+//! temporary directory in which a job ran, a keep that `clean` honours by
+//! putting its place last (the band `kept`), and the keep taken back.
 //!
-//! Every directory is made inside the sandbox's temporary directory, and
-//! lanectl is pointed at no other. The sandbox's settings file sets
-//! `cleanup.idle_after = 0` and `cleanup.mode = "on"`, so a workspace is idle at
-//! once and what is not kept is removed.
+//! Every directory is made inside the sandbox's temporary directory, and the
+//! scope of `[space]` is that directory (by its real path), allowing only the
+//! directories named `target`. What `clean` makes of a place is read from a
+//! survey, which removes nothing; the `target` was just written, so without a
+//! keep it is in the band `recent`.
 
 #![allow(
     clippy::unwrap_used,
@@ -24,33 +25,36 @@ use serde_json::{Value, json};
 /// The lanectl program these tests run.
 const LANECTL: &str = env!("CARGO_BIN_EXE_lanectl");
 
-const SIGNATURE: &str = "Signature: 8a477f597d28d172789f06886806bc55";
+/// The real path of the sandbox: the scope a reclaim walks.
+fn root_of(sandbox: &Sandbox) -> PathBuf {
+    fs::canonicalize(sandbox.path()).unwrap()
+}
 
-/// A sandbox whose settings file has a `[cleanup]` table with the mode `on`,
-/// no idle time and `lines`.
+/// A sandbox whose settings file has a `[space]` over the sandbox and a
+/// `[cleanup]` table with `lines`, and the daemon serving it.
 fn sandbox_with(lines: &str) -> Sandbox {
     let sandbox = Sandbox::new(LANECTL);
+    let root = root_of(&sandbox);
     let config = sandbox.path().join("config.toml");
     let base = fs::read_to_string(&config).unwrap();
     fs::write(
         config,
-        format!("{base}\n[cleanup]\nmode = \"on\"\nidle_after = 0\n{lines}\n"),
+        format!(
+            "{base}\n[space]\nroot = \"{}\"\nallow = [\"name:target\"]\nrecover_above = \"1000TiB\"\n\
+             \n[cleanup]\n{lines}\n",
+            root.display()
+        ),
     )
     .unwrap();
     sandbox.served()
 }
 
-/// A project in the sandbox: a `Cargo.toml` and a `target` directory with a
-/// valid tag. A job has run in it.
+/// A project in the sandbox: a `Cargo.toml` and a `target` directory. A job
+/// has run in it.
 fn project_with_a_job(sandbox: &Sandbox) -> PathBuf {
-    let project = sandbox.path().join("project");
+    let project = root_of(sandbox).join("project");
     fs::create_dir_all(project.join("target").join("debug")).unwrap();
     fs::write(project.join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
-    fs::write(
-        project.join("target").join("CACHEDIR.TAG"),
-        format!("{SIGNATURE}\n"),
-    )
-    .unwrap();
     fs::write(
         project.join("target").join("debug").join("x.bin"),
         vec![7_u8; 1000],
@@ -71,11 +75,12 @@ fn exists(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
 }
 
-/// The one workspace of a `clean` report.
-fn the_workspace(report: &Value) -> Value {
-    let workspaces = report["workspaces"].as_array().unwrap();
-    assert_eq!(workspaces.len(), 1, "{report}");
-    workspaces[0].clone()
+/// The band a survey puts the one place of the scope in.
+fn band(sandbox: &Sandbox) -> Value {
+    let report = sandbox.json(&["clean", "--survey"]);
+    let items = report["outcome"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{report}");
+    items[0]["band"].clone()
 }
 
 /// The owners of the declared keeps `status` shows.
@@ -89,7 +94,7 @@ fn keep_owners(sandbox: &Sandbox) -> Vec<String> {
 }
 
 #[test]
-fn a_kept_workspace_is_not_cleaned_until_the_keep_is_taken_back() {
+fn a_kept_workspace_is_put_last_and_not_reached_until_the_keep_is_taken_back() {
     let sandbox = sandbox_with("");
     let project = project_with_a_job(&sandbox);
     let dir = project.to_str().unwrap();
@@ -98,54 +103,17 @@ fn a_kept_workspace_is_not_cleaned_until_the_keep_is_taken_back() {
     assert_eq!(kept.code, 0, "{kept:?}");
     assert_eq!(kept.json()["keep"]["owner"], "agent-1", "{kept:?}");
     assert_eq!(kept.stderr, "", "{}", kept.stderr);
-
-    let workspace = the_workspace(&sandbox.json(&["clean"]));
-    assert_eq!(workspace["removed"], json!([]), "{workspace}");
-    assert!(
-        workspace["kept"][0]["Workspace"]["Declared"].is_object(),
-        "{workspace}"
-    );
-    assert!(exists(&project.join("target")), "the kept output stays");
+    assert_eq!(band(&sandbox), "kept");
     assert_eq!(keep_owners(&sandbox), ["agent-1"]);
 
     let unkept = sandbox.json(&["unkeep", dir, "--owner", "agent-1"]);
     assert!(unkept["removed"].is_object(), "{unkept}");
-
-    let dry = the_workspace(&sandbox.json(&["clean", "--dry-run"]));
-    assert_eq!(dry["removed"][0]["dir"], "target", "{dry}");
-    assert_eq!(dry["removed"][0]["recipe"], "cargo", "{dry}");
-    assert!(exists(&project.join("target")), "a dry run removes nothing");
+    assert_eq!(band(&sandbox), "recent");
     assert_eq!(keep_owners(&sandbox), Vec::<String>::new());
 
-    let real = sandbox.lanectl(&["clean"]);
+    let real = sandbox.lanectl(&["clean", "--critical"]);
     assert_eq!(real.code, 0, "{real:?}");
     assert!(!exists(&project.join("target")), "{}", real.stdout);
-}
-
-#[test]
-fn clean_names_the_keep_that_stood_for_the_workspace() {
-    let sandbox = sandbox_with("");
-    let project = project_with_a_job(&sandbox);
-    let dir = project.to_str().unwrap();
-    let declared = sandbox.json(&["keep", dir, "--owner", "agent-1"]);
-    assert_eq!(declared["keep"]["owner"], "agent-1");
-    assert_eq!(declared["keep"]["end"], "Never");
-    assert_eq!(declared["replaced"], Value::Null);
-    let id = declared["keep"]["id"].as_str().unwrap().to_owned();
-
-    let workspace = the_workspace(&sandbox.json(&["clean"]));
-
-    assert_eq!(
-        workspace["kept"][0]["Workspace"]["Declared"]["Declared"],
-        Value::String(id),
-        "{workspace}"
-    );
-    assert_eq!(
-        workspace["keeps"][0]["Declared"]["owner"], "agent-1",
-        "{workspace}"
-    );
-    assert!(exists(&project.join("target")));
-    assert_eq!(keep_owners(&sandbox), ["agent-1"]);
 }
 
 #[test]
@@ -155,16 +123,11 @@ fn a_keep_given_through_a_link_is_taken_back_by_the_place_itself_and_the_other_w
     let alias = sandbox.path().join("alias");
     std::os::unix::fs::symlink(&project, &alias).unwrap();
     let (real, link) = (project.to_str().unwrap(), alias.to_str().unwrap());
-    let canonical = fs::canonicalize(&project).unwrap();
 
     // Kept through the link: stored as the place it leads to, and honoured.
     let kept = sandbox.json(&["keep", link, "--owner", "agent-1"]);
-    assert_eq!(kept["keep"]["path"], canonical.to_str().unwrap());
-    let workspace = the_workspace(&sandbox.json(&["clean"]));
-    assert!(
-        workspace["kept"][0]["Workspace"]["Declared"].is_object(),
-        "{workspace}"
-    );
+    assert_eq!(kept["keep"]["path"], real);
+    assert_eq!(band(&sandbox), "kept");
     // Taken back by the place itself: it was found, and it is gone.
     let unkept = sandbox.json(&["unkeep", real, "--owner", "agent-1"]);
     assert_ne!(unkept["removed"], Value::Null, "{unkept}");
@@ -175,9 +138,7 @@ fn a_keep_given_through_a_link_is_taken_back_by_the_place_itself_and_the_other_w
     let unkept = sandbox.json(&["unkeep", link, "--owner", "agent-1"]);
     assert_ne!(unkept["removed"], Value::Null, "{unkept}");
     assert_eq!(keep_owners(&sandbox), Vec::<String>::new());
-    let real_clean = sandbox.lanectl(&["clean"]);
-    assert_eq!(real_clean.code, 0, "{real_clean:?}");
-    assert!(!exists(&project.join("target")), "{}", real_clean.stdout);
+    assert_eq!(band(&sandbox), "recent");
 }
 
 #[test]
@@ -223,52 +184,44 @@ fn another_owners_keep_still_stands_after_one_is_taken_back_and_unkeep_says_so()
 
     assert_eq!(unkept["standing"].as_array().unwrap().len(), 1, "{unkept}");
     assert!(unkept["standing"].to_string().contains("beta"), "{unkept}");
-    let workspace = the_workspace(&sandbox.json(&["clean"]));
-    assert!(
-        workspace["keeps"].to_string().contains("beta"),
-        "{workspace}"
-    );
-    assert_eq!(workspace["removed"], json!([]), "{workspace}");
+    assert_eq!(band(&sandbox), "kept");
+    let report = sandbox.json(&["clean"]);
+    assert_eq!(report["outcome"]["removed"], json!([]), "{report}");
     assert!(exists(&project.join("target")));
 }
 
 #[test]
-fn a_keep_inside_an_output_directory_leaves_that_output_alone() {
+fn a_keep_inside_an_output_directory_puts_that_output_last() {
     let sandbox = sandbox_with("");
     let project = project_with_a_job(&sandbox);
     let inner = project.join("target").join("release");
     sandbox.json(&["keep", inner.to_str().unwrap()]);
 
-    let workspace = the_workspace(&sandbox.json(&["clean"]));
-
-    let directory = &workspace["kept"][0]["Directory"];
-    assert_eq!(directory["dir"], "target", "{workspace}");
-    assert_eq!(directory["why"], "HoldsBoundary", "{workspace}");
+    assert_eq!(band(&sandbox), "kept");
     assert!(exists(&project.join("target").join("debug")));
 }
 
 #[test]
-fn a_keep_of_the_settings_keeps_the_workspace_and_is_marked_as_the_settings_in_status() {
-    let mut sandbox = sandbox_with("");
-    let project = project_with_a_job(&sandbox);
+fn a_keep_of_the_settings_puts_the_workspace_last_and_is_marked_as_the_settings_in_status() {
+    let sandbox = Sandbox::new(LANECTL);
+    let root = root_of(&sandbox);
+    let project = root.join("project");
     let config = sandbox.path().join("config.toml");
     let base = fs::read_to_string(&config).unwrap();
     fs::write(
         &config,
-        base.replace(
-            "idle_after = 0\n",
-            &format!("idle_after = 0\nkeep = [{:?}]\n", project.to_str().unwrap()),
+        format!(
+            "{base}\n[space]\nroot = \"{}\"\nallow = [\"name:target\"]\nrecover_above = \"1000TiB\"\n\
+             \n[cleanup]\nkeep = [{:?}]\n",
+            root.display(),
+            project.to_str().unwrap()
         ),
     )
     .unwrap();
-    // `status` is the daemon's: one that reads the keep.
-    sandbox.restart_daemon();
+    let sandbox = sandbox.served();
+    let project = project_with_a_job(&sandbox);
 
-    let workspace = the_workspace(&sandbox.json(&["clean"]));
-
-    assert_eq!(workspace["removed"], json!([]), "{workspace}");
-    assert!(workspace["kept"][0]["Workspace"].is_object(), "{workspace}");
-    assert!(exists(&project.join("target")));
+    assert_eq!(band(&sandbox), "kept");
     let status = sandbox.status();
     assert!(status["keeps"][0]["Settings"].is_object(), "{status}");
     let (value, layer) = setting(
@@ -277,6 +230,7 @@ fn a_keep_of_the_settings_keeps_the_workspace_and_is_marked_as_the_settings_in_s
     );
     assert_eq!(layer, "File");
     assert!(value.to_string().contains("project"), "{value}");
+    assert!(exists(&project.join("target")));
 }
 
 #[test]

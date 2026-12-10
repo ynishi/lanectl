@@ -5,8 +5,6 @@
 //!   memory_available()    ──> Reading::MemoryAvailable { available, total }   the total is never zero
 //!   swap_used()           ──> Reading::SwapUsed(bytes)
 //!        each: Err(ProbeError) when the machine would not say
-//!   same_volume(workspace, volume) ──> VolumeAnswer { Same | Other | Unknown }
-//!        the key is a directory: a workspace's, or the one a sweep frees space on
 //! ```
 //!
 //! # Invariants
@@ -16,15 +14,10 @@
 //! - Each method reads afresh: an adapter keeps no earlier reading, so a call
 //!   shows the machine as it is now.
 //! - The disk reading is the space available to the user lanectl runs as, on
-//!   the volume that holds the path, and its [`VolumeName`] is the name the
+//!   the volume that holds the path, and its
+//!   [`VolumeName`](crate::domain::health::VolumeName) is the name the
 //!   adapter gives that volume (its mount point). Which volume holds a path is
 //!   the adapter's decision, because it needs the file system.
-//! - [`Probe::same_volume`] names a volume the way a disk reading does, and
-//!   decides by the same rule as [`Probe::disk_free`] which volume holds a
-//!   workspace, so a workspace is on the volume of a reading exactly when a
-//!   reading of the workspace's own path would name that volume. It does not
-//!   fail: what it could not tell is [`VolumeAnswer::Unknown`], which is not
-//!   "another volume".
 //! - Each method is `async` and does not block the polling thread; an adapter
 //!   that has to block moves the read to a thread meant for it. Dropping the
 //!   future abandons the read: nothing is lost, because the port only reads,
@@ -47,9 +40,7 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 use super::SourceError;
-use crate::domain::cleanup::VolumeAnswer;
-use crate::domain::health::{Reading, VolumeName};
-use crate::domain::ids::WorkspaceKey;
+use crate::domain::health::Reading;
 
 /// Why a resource could not be read.
 #[derive(Debug, Error)]
@@ -95,16 +86,4 @@ pub trait Probe: Send + Sync {
     ///
     /// [`ProbeError::Swap`] when the read fails.
     fn swap_used(&self) -> impl Future<Output = Result<Reading, ProbeError>> + Send;
-
-    /// Whether the workspace is on the volume `volume`, as named by a disk
-    /// reading.
-    ///
-    /// The key is the text of a directory, and nothing about it is a
-    /// workspace's: the use case asks it of the directory a sweep frees space
-    /// on as well, spelt as a key (a sweep belongs to no workspace).
-    fn same_volume(
-        &self,
-        workspace: &WorkspaceKey,
-        volume: &VolumeName,
-    ) -> impl Future<Output = VolumeAnswer> + Send;
 }

@@ -488,15 +488,10 @@ mod tests {
     #[test]
     fn clean_gives_0_whatever_it_removed_or_kept_and_a_daemon_that_gave_up_a_cleaning_too() {
         use lanectl::app::DaemonEnd;
-        use lanectl::domain::cleanup::CleanMode;
         let nothing = CleanReport {
-            mode: CleanMode::DryRun,
-            workspaces: Vec::new(),
-            unreadable: Vec::new(),
-            holdings: Vec::new(),
-            work_copies: Vec::new(),
-            sweeps: Vec::new(),
+            at: testkit::at(1),
             end: lanectl::app::CleanEnd::Finished,
+            outcome: lanectl::app::CleanOutcome::NotSet,
         };
         assert_eq!(exit_code(&Ok(CliOutcome::Clean(nothing.clone()))), 0);
         for (signal, code) in [
