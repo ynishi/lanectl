@@ -19,7 +19,7 @@ uuid = { version = "1.29", default-features = false }
 thiserror = "2"
 tokio = { version = "1.54", default-features = false, features = ["macros"] }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
-sysinfo = { version = "0.40", default-features = false, features = ["system", "disk"] }
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 nix = { version = "0.32", default-features = false, features = ["signal", "process", "user", "fs", "dir"] }
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 serde = { version = "1", default-features = false, features = ["derive", "std"] }

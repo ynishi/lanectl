@@ -1,16 +1,15 @@
-//! The probe port over `sysinfo`.
+//! The probe port: the disk by `statfs`, memory and swap over `sysinfo`.
 //!
 //! ```text
-//!   disk_free(path)        spawn_blocking ──> canonicalize(path) ──> the listed volume whose mount point
-//!                          holds it (the longest, by path components) ──> available_space()
-//!                          ──> Reading::DiskFree { volume: mount point, free }
+//!   disk_free(path)        spawn_blocking ──> statfs(path) ──> blocks available to the user × block size
+//!                          ──> Reading::DiskFree { volume: path as given, free }
 //!   memory_available()     spawn_blocking ──> System::new + refresh_memory(ram) ──> available_memory(), total_memory()
 //!                          ──> Reading::MemoryAvailable { available, total }
 //!   swap_used()            spawn_blocking ──> System::new + refresh_memory(swap) ──> used_swap()
 //!        each: a fresh read, nothing kept         failure ──> ProbeError (with the cause)
 //!   same_volume(workspace, volume)
-//!                          spawn_blocking ──> the volume that holds the workspace's canonical path
-//!                          (the same rule as disk_free) ──> Same | Other; any failure ──> Unknown
+//!                          spawn_blocking ──> the device of the workspace's path and of the volume's
+//!                          path (stat) ──> equal: Same | not: Other; any failure ──> Unknown
 //!
 //!   each kind has a flag "a read is on its thread":
 //!        flag set? ──> ProbeError "the previous read has not returned", no thread started
@@ -24,42 +23,43 @@
 //!   side only awaits it. Each call reads afresh; keeping a `System` or a disk
 //!   list between calls would make this adapter stateful. The only thing it
 //!   keeps is whether a read of each kind is still on its thread.
-//! - A read that does not return (the disk list stats every mount, and a mount
-//!   that does not answer blocks it for good) holds one thread, and no more: a
-//!   caller that gave up on the future and calls again while that thread is
-//!   still in the read gets an error, and no second thread is started. So a
-//!   dead mount costs one blocked thread and a failed read per round, never a
-//!   thread per round.
+//! - The disk is read with one `statfs` of the watched path, as `df` reads it:
+//!   only how much is free there, at once. No list of volumes is made and the
+//!   system is not asked what it could purge (`sysinfo` asks every mounted
+//!   volume for its capacity "for important usage", which macOS works out from
+//!   its caches and which took longer than the probe's limit, so the disk went
+//!   unread while it filled, 2026-12-10).
+//! - A read that does not return (a mount that does not answer) holds one
+//!   thread, and no more: a caller that gave up on the future and calls again
+//!   while that thread is still in the read gets an error, and no second thread
+//!   is started. So a dead mount costs one blocked thread and a failed read per
+//!   round, never a thread per round.
 //! - The flag is cleared by the thread that did the read, when it is done, and
 //!   not by the future that awaited it, so dropping the future does not free
 //!   the kind while its thread still reads.
-//! - The volume of a path is the listed mount point that is the longest
-//!   prefix of the canonical path, compared by path components, so `/a/b` is
-//!   not on a volume mounted at `/a/bc`. A path that does not exist, or that
-//!   no listed volume holds, is an error, not a guess.
-//! - The reading is `available_space`, the space the user lanectl runs as
-//!   may use, and not the free space of the whole volume.
-//! - A read that gives no total is an error. `sysinfo` leaves a value at zero
-//!   when the platform would not say, and a disk that reports no capacity or a
-//!   machine that reports no memory is a read that failed, not a shortage.
-//!   (Swap in use is zero on a machine with no swap, so no total is asked of
-//!   it.)
-//! - The name of a disk reading's volume is its mount point as the platform
-//!   lists it. A workspace is on a volume exactly when the longest listed
-//!   mount point that holds its canonical path has that name, which is what a
-//!   disk reading of the workspace's own path would name. A workspace that
-//!   cannot be resolved, a platform with no disk list and a read that is still
-//!   on its thread are `Unknown`, which the cleanup treats as "not this
-//!   volume", never as "this one". The question has an in-flight flag of its
-//!   own, so it starts no second thread while one of its own has not
-//!   returned, and it never makes a reading of the disk by the health check
-//!   fail because a cleaning is asking at the same moment.
+//! - The reading is the blocks available to the user lanectl runs as, times
+//!   the block size (`df`'s "Avail"), and not the free space of the whole
+//!   volume. A path that does not exist is an error, not a guess.
+//! - A read that gives no total is an error: a disk that reports no capacity
+//!   or a machine that reports no memory is a read that failed, not a
+//!   shortage. (Swap in use is zero on a machine with no swap, so no total is
+//!   asked of it.)
+//! - The name of a disk reading's volume is the watched path as written. Two
+//!   paths are on one volume exactly when their files are on one device (the
+//!   `st_dev` of each), so a workspace is on the volume of a reading when its
+//!   path and the reading's path have the same device. A workspace or a volume
+//!   whose path cannot be read, and a read that is still on its thread, are
+//!   `Unknown`, which the cleanup treats as "not this volume", never as "this
+//!   one". The question has an in-flight flag of its own, so it starts no
+//!   second thread while one of its own has not returned, and it never makes a
+//!   reading of the disk by the health check fail because a cleaning is asking
+//!   at the same moment.
 //!
 //! # Errors
 //!
-//! [`ProbeError::Disk`]: the path cannot be resolved, the platform has no disk
-//! list, no volume holds the path, the volume reports no capacity, the previous
-//! read of the disk has not returned, or the blocking task failed.
+//! [`ProbeError::Disk`]: the path cannot be read (`statfs` fails), the volume
+//! reports no capacity, the previous read of the disk has not returned, or the
+//! blocking task failed.
 //! [`ProbeError::Memory`] and [`ProbeError::Swap`]: the platform cannot say,
 //! reports no total memory, the previous read has not returned, or the blocking
 //! task failed. A read that has not returned is a machine problem (a mount that
@@ -67,11 +67,12 @@
 //! returned.
 
 use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use sysinfo::{DiskRefreshKind, Disks, MemoryRefreshKind, System};
+use sysinfo::{MemoryRefreshKind, System};
 use thiserror::Error;
 
 use crate::app::ports::{Probe, ProbeError, SourceError};
@@ -96,15 +97,13 @@ pub struct SysinfoProbe {
 /// Why a disk could not be read.
 #[derive(Debug, Error)]
 enum DiskFailure {
-    #[error("the path could not be resolved")]
-    Resolve(#[source] io::Error),
-    #[error("the volumes could not be listed")]
-    List(#[source] sysinfo::Error),
-    #[error("no listed volume holds {}", .0.display())]
-    NoVolume(PathBuf),
+    #[error("the volume of the path could not be read")]
+    Stat(#[source] nix::Error),
+    #[error("the device of the path could not be read")]
+    Device(#[source] io::Error),
     #[error("the volume at {} reports no capacity", .0.display())]
     NoCapacity(PathBuf),
-    #[error("the mount point is not usable as a name")]
+    #[error("the path is not usable as a name")]
     Name(#[source] InvalidName),
 }
 
@@ -137,60 +136,48 @@ impl Drop for Clear {
     }
 }
 
-/// The listed mount point that holds `canonical`: the longest one, by path
-/// components. The disks are given as (mount point, capacity, available).
-fn holder<'a>(
-    disks: &'a [(PathBuf, u64, u64)],
-    canonical: &Path,
-) -> Option<&'a (PathBuf, u64, u64)> {
-    disks
-        .iter()
-        .filter(|(mount, _, _)| canonical.starts_with(mount))
-        .max_by_key(|(mount, _, _)| mount.components().count())
+/// The bytes of `blocks` blocks of `size` bytes, or `None` when a count does
+/// not fit (a count the platform gives as a signed or narrower number).
+fn bytes_of<B, S>(blocks: B, size: S) -> Option<u64>
+where
+    u64: TryFrom<B> + TryFrom<S>,
+{
+    let blocks = u64::try_from(blocks).ok()?;
+    let size = u64::try_from(size).ok()?;
+    blocks.checked_mul(size)
 }
 
-/// The listed volume that holds `path`, as (mount point, capacity, available).
-/// Blocks. This is the one rule for which volume holds a path, shared by the
-/// reading of a disk and the question whether a workspace is on a volume.
-fn holding_volume(path: &Path) -> Result<(PathBuf, u64, u64), DiskFailure> {
-    // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in the port methods)"
-    let canonical = std::fs::canonicalize(path).map_err(DiskFailure::Resolve)?;
-    let list = Disks::new_with_refreshed_list_specifics(DiskRefreshKind::nothing().with_storage())
-        .map_err(DiskFailure::List)?;
-    let disks: Vec<(PathBuf, u64, u64)> = list
-        .iter()
-        .map(|disk| {
-            (
-                disk.mount_point().to_path_buf(),
-                disk.total_space(),
-                disk.available_space(),
-            )
-        })
-        .collect();
-    holder(&disks, &canonical)
-        .cloned()
-        .ok_or(DiskFailure::NoVolume(canonical))
-}
-
-/// Reads the free space of the volume that holds `path`. Blocks.
+/// Reads the free space of the volume that holds `path`, with one `statfs` of
+/// it, as `df` does. Blocks.
 fn read_disk(path: &Path) -> Result<Reading, DiskFailure> {
-    let (mount, total, available) = holding_volume(path)?;
+    // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in the port methods)"
+    let stat = nix::sys::statfs::statfs(path).map_err(DiskFailure::Stat)?;
+    let total = bytes_of(stat.blocks(), stat.block_size()).unwrap_or(0);
     if total == 0 {
-        return Err(DiskFailure::NoCapacity(mount));
+        return Err(DiskFailure::NoCapacity(path.to_path_buf()));
     }
-    let volume =
-        VolumeName::new(mount.to_string_lossy().into_owned()).map_err(DiskFailure::Name)?;
+    let available = bytes_of(stat.blocks_available(), stat.block_size()).unwrap_or(0);
+    let volume = VolumeName::new(path.to_string_lossy().into_owned()).map_err(DiskFailure::Name)?;
     Ok(Reading::DiskFree {
         volume,
         free: Bytes::new(available),
     })
 }
 
-/// Whether the workspace is on the volume named `volume`: the volume that
-/// holds its path is the one a disk reading of that path would name. Blocks.
+/// The device the file at `path` is on. Blocks.
+fn device_of(path: &Path) -> Result<u64, DiskFailure> {
+    // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in the port methods)"
+    std::fs::metadata(path)
+        .map(|metadata| metadata.dev())
+        .map_err(DiskFailure::Device)
+}
+
+/// Whether the workspace is on the volume named `volume`: its path and the
+/// volume's path are on one device. Blocks.
 fn on_volume(workspace: &Path, volume: &VolumeName) -> Result<VolumeAnswer, DiskFailure> {
-    let (mount, _, _) = holding_volume(workspace)?;
-    Ok(if mount.to_string_lossy() == volume.as_str() {
+    let here = device_of(workspace)?;
+    let there = device_of(Path::new(volume.as_str()))?;
+    Ok(if here == there {
         VolumeAnswer::Same
     } else {
         VolumeAnswer::Other
@@ -284,33 +271,30 @@ impl Probe for SysinfoProbe {
 mod tests {
     use super::*;
 
-    fn disk(mount: &str, total: u64, available: u64) -> (PathBuf, u64, u64) {
-        (PathBuf::from(mount), total, available)
+    #[test]
+    fn blocks_are_counted_in_bytes_and_a_count_that_does_not_fit_is_none() {
+        assert_eq!(bytes_of(10_u64, 4096_u32), Some(40_960));
+        assert_eq!(bytes_of(10_u64, -1_i64), None);
+        assert_eq!(bytes_of(u64::MAX, 2_u32), None);
     }
 
-    #[test]
-    fn the_longest_mount_point_that_holds_the_path_is_its_volume() {
-        let disks = [
-            disk("/", 100, 50),
-            disk("/System/Volumes/Data", 100, 40),
-            disk("/mnt/big", 100, 30),
-        ];
-        let found = |path: &str| holder(&disks, Path::new(path)).map(|(mount, _, _)| mount.clone());
-        assert_eq!(found("/Users/me"), Some(PathBuf::from("/")));
-        assert_eq!(
-            found("/System/Volumes/Data/Users"),
-            Some(PathBuf::from("/System/Volumes/Data"))
+    #[tokio::test]
+    async fn the_free_space_is_what_df_says_of_the_path() {
+        let here = std::env::temp_dir();
+        let Reading::DiskFree { volume, free } =
+            SysinfoProbe::default().disk_free(&here).await.unwrap()
+        else {
+            panic!("a disk reading was expected");
+        };
+        assert_eq!(volume.as_str(), here.to_string_lossy());
+        let stat = nix::sys::statfs::statfs(&here).unwrap();
+        let df = bytes_of(stat.blocks_available(), stat.block_size()).unwrap();
+        // The two reads are a moment apart, and the machine writes meanwhile.
+        assert!(
+            free.get().abs_diff(df) < 1 << 30,
+            "{} against {df}",
+            free.get()
         );
-        assert_eq!(found("/mnt/big/a/b"), Some(PathBuf::from("/mnt/big")));
-        assert_eq!(found("/mnt/big"), Some(PathBuf::from("/mnt/big")));
-    }
-
-    #[test]
-    fn a_mount_point_is_compared_by_components_and_not_by_text() {
-        let disks = [disk("/a/bc", 100, 50)];
-        assert!(holder(&disks, Path::new("/a/b")).is_none());
-        assert!(holder(&disks, Path::new("/a/bcd")).is_none());
-        assert!(holder(&disks, Path::new("/a/bc/d")).is_some());
     }
 
     #[tokio::test]
@@ -348,7 +332,9 @@ mod tests {
             panic!("a disk reading was expected");
         };
         assert_eq!(probe.same_volume(&key, &volume).await, VolumeAnswer::Same);
-        let elsewhere = VolumeName::new("/definitely/not/a/mount/point").unwrap();
+        // `/dev` is a file system of its own on macOS (devfs) and on Linux
+        // (devtmpfs).
+        let elsewhere = VolumeName::new("/dev").unwrap();
         assert_eq!(
             probe.same_volume(&key, &elsewhere).await,
             VolumeAnswer::Other
@@ -356,11 +342,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_workspace_that_cannot_be_resolved_is_on_an_unknown_volume() {
-        let key = WorkspaceKey::new("/definitely/not/a/path/for/lanectl").unwrap();
-        let volume = VolumeName::new("/").unwrap();
-        let answer = SysinfoProbe::default().same_volume(&key, &volume).await;
-        assert_eq!(answer, VolumeAnswer::Unknown);
+    async fn a_workspace_or_a_volume_that_cannot_be_read_is_an_unknown_volume() {
+        let probe = SysinfoProbe::default();
+        let missing = WorkspaceKey::new("/definitely/not/a/path/for/lanectl").unwrap();
+        let root = VolumeName::new("/").unwrap();
+        assert_eq!(
+            probe.same_volume(&missing, &root).await,
+            VolumeAnswer::Unknown
+        );
+        let here = WorkspaceKey::new("/").unwrap();
+        let gone = VolumeName::new("/definitely/not/a/mount/point").unwrap();
+        assert_eq!(probe.same_volume(&here, &gone).await, VolumeAnswer::Unknown);
     }
 
     #[tokio::test]
