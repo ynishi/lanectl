@@ -1,0 +1,59 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "ee4d1bde0132020d565aa3ef81180fc20ca7a630",
+      "hash": "sha256:9d760e029ae17fb0d9448483d1451edf731d101435be5236e6bc1809f6807604",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/settings_health_terms.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "05c0207a186cb75f21e6d030c927b2b2d1e7223f",
+      "hash": "sha256:6104f541ce0ad5b028bc7076862bb8b93bea052d1a692355a21f2d2a9b4e774f",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_health_terms.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "e24db05360eee933d7faf3e61fdc6e736c3c92eb",
+      "hash": "sha256:ef10c39fcf78339711771eccb5069a7b512e35caa2cfbc397d6ba8d019193337",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_health_terms.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796900423843,
+  "expires": null,
+  "frame": [
+    {
+      "address": "6298ee623d9c8e18481e91cf44a841273d237025",
+      "hash": "sha256:f7631635bf638452721c78af14d299375e8ee56b2015c8a51f57abfea4ff1dc5",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "15"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a22528-702a-7420-8311-33701eecdd3a"
+    }
+  ],
+  "id": "01a25f9c-8c3a-74d8-b211-2a9ab03cb4c4",
+  "kind": "decision",
+  "reason": "space model: only regenerable resources are reclaimed, by bands and a needed amount; worktrees with ignored non-cache files are kept; cargo test (2322 passed), clippy -D warnings and fmt passed on feat/space-model",
+  "revision": "57c5f79e824bbc8f3e6370ae1715bf3cbf6abeb2",
+  "seen": "sha256:a7a203d854a3577250c1823fa3b3d799336749477f3c0dc0dd98d2333a72d31a",
+  "seen_address": "d72879acf711f616b87d3106213088c1c4bf1ecf",
+  "subject": "01a22528-702a-7420-8311-33718833d987",
+  "v": 1,
+  "verb": "approve"
+}

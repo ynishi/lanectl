@@ -200,7 +200,7 @@ async fn the_file_writes_the_list_in_the_cleanup_table() {
     let empty = read_file("[cleanup]\nkeep = []\n").await.unwrap();
     assert_eq!(empty.cleanup.keep, Some(Vec::new()));
 
-    let nothing = read_file("[cleanup]\nmode = \"on\"\n").await.unwrap();
+    let nothing = read_file("[cleanup]\nmax_hold = 60\n").await.unwrap();
     assert_eq!(nothing.cleanup.keep, None);
 }
 
@@ -225,12 +225,15 @@ async fn a_list_that_is_not_a_list_of_text_is_refused_naming_the_key() {
 async fn the_environment_does_not_set_a_list() {
     let layer = read_env(&[
         ("LANECTL_CLEANUP_KEEP", "/work/main"),
-        ("LANECTL_CLEANUP_MODE", "on"),
+        ("LANECTL_CLEANUP_MAX_HOLD", "60"),
     ])
     .await;
     assert_eq!(
         layer.cleanup.keep, None,
         "a variable is ignored, with a warning"
     );
-    assert!(layer.cleanup.mode.is_some(), "the scalars still are read");
+    assert!(
+        layer.cleanup.max_hold.is_some(),
+        "the scalars still are read"
+    );
 }

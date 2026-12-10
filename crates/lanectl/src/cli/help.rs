@@ -133,14 +133,16 @@ For a coding agent:
   watches (or a group of processes) and finds short. If a build ended with 143, see whether the guard
   stopped it: `lanectl log --kind stop_asked --since 10m`.
 
-  Keep a workspace whose build output must stay, so that `lanectl clean` never
-  removes it, and take the word back when it need not:
+  Keep a workspace whose build output must stay, so that `lanectl clean` takes
+  it last (only when the disk runs critically short), and take the word back
+  when it need not:
 
       lanectl keep /work/main --until 2026-12-01T09:00:00Z
       lanectl unkeep /work/main
 
-  A keep on a directory inside a workspace protects that directory, and the
-  rest of the workspace is cleaned around it. Two agents that keep one
+  A keep touches the directory it names, what is inside it and what contains
+  it. While your run holds a lease, its workspace is claimed and is not
+  removed at all unless your run can be held. Two agents that keep one
   directory do not undo each other: name yourself with `--owner NAME` on both
   commands (the default owner is `user`).
 
@@ -279,53 +281,34 @@ The settings file:
       above = \"16GiB\"                     # short above this sum; the same fields as swap, with `on_alert` commands only
       recover_below = \"14GiB\"
 
-      [cleanup]                           # what `lanectl clean` and a disk alert's {{ do = \"clean\" }} do
-      mode = \"dry_run\"                    # off | dry_run | on; only `on` removes anything
-      idle_after = 1800                   # seconds a workspace must have gone unused (0 is allowed)
-      max_hold = 1800                     # seconds a workspace is held while it is cleaned, at most
-      keep = [\"/work/main\"]               # absolute paths whose build output is never removed
-      roots = [\"/work\"]                   # absolute directories to look for git work trees under (none by default)
-      work_budget = 900                   # seconds the work of one workspace may take once held (default: from max_hold and timing.signal_grace; `config show` prints it)
-      sweep_budget = 900                  # seconds a sweep may take once every workspace is held (default: from max_hold and timing.signal_grace; `config show` prints it)
+      [space]                             # what `lanectl clean` and a disk alert's {{ do = \"clean\" }} may take; nothing without it
+      root = \"~\"                          # the scope: nothing outside it is walked (the home when not written)
+      allow = [\"~/projects\", \"glob:~/Library/Caches/*\"]   # where resources are looked for
+      deny = [\"~/projects/precious\"]      # never looked into
+      recover_above = \"40GiB\"             # a reclaim frees up to this (not written: [health.disk]'s recover_above)
 
-      [[cleanup.targets]]                 # the work trees at or below `under` are cleaned by this tool instead
-      under = \"/work/big\"
-      tool = {{ program = \"/opt/tools/bin/cleaner\", args = [\"--clean\", \"{{workspace}}\"], scope = \"workspace\" }}
+      [[space.resources]]                 # a resource: places that hold copies of one thing
+      name = \"rust-targets\"
+      kind = \"cargo_target\"               # cargo_target | gradle_build | gradle_project | node_modules | python_venv | cache
+      locations = [\"glob:~/projects/*/target\"]
+      copies = 2                          # the copies beyond this many go first
 
-      [[cleanup.sweeps]]                  # a program for what belongs to no workspace; runs only when no build runs anywhere
-      name = \"caches\"
-      program = \"/opt/tools/bin/free-caches\"   # absolute path
-      args = []                           # no {{workspace}} or {{place}}: a sweep is given no directory
-      frees = \"/\"                         # absolute; the volume it frees space on, and where it starts
-      blocked_by = [\"gradle\"]             # recipes whose heavy processes stop it (default: every recipe)
+      [space.ages.cargo_target]           # seconds untouched before a kind is idle, and before it is stale
+      idle_after = 259200
+      stale_after = 1209600
 
-      [[cleanup.sweeps]]                  # a sweep that only removes is not written with a shell: name what goes
-      name = \"gradle-old\"
-      frees = \"/home/me/.gradle/caches\"   # absolute; the entries are relative to it, and it is not removed itself
-      remove = [\"8.12/transforms\", \"build-cache-1\"]   # one of program, remove (relative paths) or `empty = true` (everything in `frees`)
+      [space.claims]                      # the resources a live lease of each class claims, besides its own workspace
+      rust = [\"rust-targets\"]
 
-      [[holdings]]                        # what holds disk space; read from this file only (none by default)
-      name = \"claude-transcripts\"         # used once
-      kind = \"transcript\"                 # build_output | work_copy | transcript | cache | container_store | log
-      root = \"/home/me/.claude/projects\"  # absolute; used once
-      warn_above = {{ high = \"30GiB\", low = \"20GiB\" }}   # transcript and log only: `holding_warned` above high, and when back to low
-
-      [[holdings]]
-      name = \"gradle-cache\"
-      kind = \"cache\"                      # reclaimed by `lanectl clean` through the sweep it names
-      root = \"/home/me/.gradle/caches\"
-      sweep = \"gradle-caches\"             # a [[cleanup.sweeps]] entry that no other holding names
-      reclaim_when = {{ above = {{ high = \"15GiB\", low = \"8GiB\" }} }}   # or {{ idle_for = 604800 }}
+      [cleanup]                           # the holds and keeps of a reclaim
+      max_hold = 1800                     # seconds the run of a claimed place is held while it is removed, at most
+      keep = [\"/work/main\"]               # absolute paths a reclaim puts last (band `kept`)
 
       [census]                            # without it the census does not run
       scan = [\"/home/me\"]                 # absolute directories to walk (not in a protected place, see below)
       top = 30                            # how many of the largest directories (1 to 1000)
-      min_size = \"2GiB\"                   # what no holding accounts for, below this, is not reported
+      min_size = \"2GiB\"                   # a directory below this is not reported
       min_growth = \"1GiB\"                 # a reported directory is reported again when it grew this much
-
-      [recipes.cargo]                    # the directories a recipe's build writes output to
-      artifacts = [{{ dir = \"target\", beside = [\"Cargo.toml\"], cachedir_tag = true }}]
-      output_clock = \"trusted\"            # their time shows a build (default \"untrusted\"; written with `artifacts`)
 
       [notify]                            # telling owners that a worktree they worked in was removed
       lookback = {lookback_secs:<25}# seconds; an owner whose last job in it is no longer ago than this is told ({lookback})
@@ -343,14 +326,34 @@ The settings file:
   This example does not list every key. A key that is not here is in the output of
   `config show` and in the crate documentation; so are the tables `[defaults]`,
   `[[health.schedule]]`, `[worktrees.projects.NAME]` and `[[notify.push]]`.
-  A `[[holdings]]` entry takes only the fields its kind allows (a `container_store`
-  also has `engine`, `volumes`, `sweep` and `reclaim_when`, and its sweep has
-  `{{volume}}` in its `args`, run once for each volume that no container uses; a
-  `work_copy` has `owner`, `\"job\"` or `\"session:NAME\"`, and `grace`, and its
-  `root` is the copy itself, which `lanectl clean` removes whole once its owner
-  has ended and the grace has passed); a field
-  the kind does not take is refused naming its key. A disk alert's `on_alert`
-  and a `[[health.schedule]]` run also take `{{ do = \"census\" }}`.
+  A disk alert's `on_alert` and a `[[health.schedule]]` run also take
+  `{{ do = \"census\" }}`.
+
+  `[space]` is read from this file only. A reclaim removes regenerable
+  resources only: build output (`target` beside a `Cargo.toml`, `build` and
+  `.gradle` beside a Gradle build file), dependencies (`node_modules` beside a
+  `package.json`, `.venv` beside a Python project file) and the caches of
+  tools (`~/.cargo/registry`, `~/.cargo/git`, `~/.gradle/caches`,
+  `~/.npm/_cacache`, `~/.nuget/packages`, `~/.cache/*`, `~/Library/Caches/*`).
+  It never removes a worktree, a clone, source files or any other directory or
+  file: removing worktrees is `lanectl worktrees`. A rule of `allow` and `deny`
+  is a path (that place and what is below it), `name:NAME` (a directory of
+  that name anywhere in the scope) or `glob:PATTERN`; `deny` wins. The rules
+  say where to look, the kinds what may be removed: an `allow` that names any
+  other directory makes nothing in it removable but the resources inside. Each
+  resource is put in a band by when it was last touched and what marks it, and
+  the bands are taken in this order: `stale`, `idle`, `recent`, `kept` (a keep
+  touches it), `claimed` (a live lease claims it). A disk alert at its first
+  level and a schedule take only `stale` and `idle`; a `critical` level may take
+  every band. A resource that git tracks files in (a committed `dist`, a
+  vendored directory) is never taken, nor one that holds a denied place, nor
+  build output or dependencies that hold a git work tree; git is asked again
+  right before each removal. A claimed place is taken only while the run that
+  claims it is held, so a job for it waits. The keys `cleanup.mode`, `cleanup.idle_after`, `cleanup.roots`,
+  `cleanup.work_budget`, `cleanup.sweep_budget`, `[[cleanup.targets]]`,
+  `[[cleanup.sweeps]]`, `[[holdings]]` and a recipe's `artifacts`, `clean` and
+  `output_clock` were removed: a file that writes one is refused, naming the
+  `[space]` key that replaces it.
   On macOS the census never opens the places the system protects in the home
   (`Documents`, `Desktop`, `Downloads`, `Pictures`, `Movies`, `Music`, `Public`,
   and in `Library` `Mobile Documents`, `CloudStorage`, `Mail`, `Messages`,
@@ -384,59 +387,10 @@ The settings file:
   build); `min_interval` is the least number of seconds between two starts, and
   `timeout` how long it may run. lanectl runs the command and records how it
   ended; what the command restarts or stops is its own. The
-  disk's `on_alert` also takes `{{ do = \"clean\" }}`, which cleans the workspaces on
-  the volume that ran short; memory, swap and the memory pressure refuse it. The directories a
-  cleaning may remove are only the `artifacts` of recipes, which come only from
-  this file as well. `cleanup.keep` and `cleanup.roots` are set in this file;
+  disk's `on_alert` also takes `{{ do = \"clean\" }}`, which runs a reclaim of
+  space for the need `[space]` gives (see `lanectl clean --help`); memory, swap
+  and the memory pressure refuse it. `cleanup.keep` is set in this file;
   `lanectl keep` declares the same kind of keep from the command line.
-  `cleanup.roots` is where `lanectl clean` looks for work trees
-  that no job was run in: nothing is looked for until you write it. Once it is
-  written, a workspace a job was run in outside every root is not cleaned
-  either (it is reported as outside the roots). A root that is or lies in a
-  place the operating system protects (`Desktop`, `Documents` in the home, ..) is
-  refused, as a `census.scan` root is. A recipe's
-  `output_clock` says whether the time its output was last written shows that a
-  build ran (the built-in cargo recipe is `trusted`; a layer that writes
-  `artifacts` without it makes it `untrusted`). A recipe's output can be taken
-  away by a program instead (`[recipes.<name>.clean]` with `tool = {{ program,
-  args, scope }}`), and so can that of the work trees under a directory
-  (`[[cleanup.targets]]`): the program is an absolute path, `scope =
-  \"workspace\"` runs it once and its args hold `{{workspace}}`, `scope =
-  \"place\"` runs it for each place and its args hold `{{place}}`. It runs under
-  the hold of the workspace, only in a directory that holds no keep and no other
-  work tree, and what it removes is its own promise; it is a tool for removing
-  what a build left, not a build, and takes no slot. These come only from this
-  file.
-
-  A sweep (`[[cleanup.sweeps]]`) is a program for what belongs to no workspace,
-  such as a cache every build system shares. It runs after the workspaces, and
-  only when no build runs anywhere on the machine (a build daemon does not
-  count, and what you name in `blocked_by` narrows it to the recipes you list)
-  and every workspace lanectl knows could be held: while it runs, a job for any
-  of them waits, for at most `cleanup.sweep_budget`. A keep on `frees`, above
-  it or inside it stops it.
-  It is not a tool of a workspace: it is given no directory (`{{workspace}}` and
-  `{{place}}` are refused), its program is an absolute path, `frees` is the
-  absolute directory of the volume it frees space on (a disk alert runs only the
-  sweeps whose `frees` is on the volume that ran short) and is where it starts,
-  and its name is used once. What a program sweep removes, and whether it stops
-  build daemons, is its own: that is your choice. A name in `blocked_by` that is
-  no recipe is refused. Without a sweep nothing of this happens.
-
-  A sweep that only removes is not a program: write `remove = [\"a/b\", ..]`
-  (relative paths of plain names, in `frees`; none twice or inside another) or
-  `empty = true` (everything directly in `frees`, not `frees` itself) in place
-  of `program` and `args`, and lanectl removes it itself, under the same hold
-  and the same conditions, only with `cleanup.mode = \"on\"` (`--dry-run` says
-  what it would remove). It first checks where `frees` stands: a plain directory
-  that overlaps no holding's root, nor the home, settings or state directory,
-  or the sweep is not run. Then each entry is removed without following a link,
-  leaving a directory that is another volume's mount, and stopping between two
-  entries when `cleanup.sweep_budget` is over or the cleaning is cancelled. A
-  link on the way, an entry outside `frees` or on another volume is refused and
-  nothing more is removed; a name `empty` cannot remove (a link, a name that is
-  not UTF-8) is left and counted. A read-only directory is not changed to be
-  removed: that entry fails.
 
   A push rule (`[[notify.push]]`) has the daemon run a command for each event of
   the kinds the rule names, in the order the events were recorded, one command
@@ -659,8 +613,9 @@ by a keep (`lanectl keep`), has a process whose working directory is \
 inside it, has a lease, a waiting job or a cleaning hold, or when \
 anything that decides this could not be read. A worktree is removed \
 with `git worktree remove`, without force; git's refusal is in the \
-output, and the branch is never removed. Files git ignores (build \
-output) go with the worktree.
+output, and the branch is never removed. Of the files git ignores, only \
+build output and caches go with the worktree; any other ignored file (a \
+`.env`, local settings, data) keeps it.
 
 It prints each project with each of its worktrees and why it was or was \
 not removed. `--project` looks at one project. The command runs once and by hand; \
@@ -832,13 +787,14 @@ when they are over (unless it has cleared meanwhile). An alert at a \
 `critical` level does not wait: it stops the running order of a schedule \
 or of a lower level (SIGTERM, then SIGKILL after `timing.signal_grace`), \
 which is recorded as `reaction_preempted`, and runs next. A `clean` that a \
-critical disk alert asks for runs even while builds run: it holds the \
-workspaces nothing uses and goes on around the others. They come only \
+critical disk alert asks for may take every band of `[space]`, the \
+claimed places too, each only while the run that claims it is held; \
+any other takes only what is stale or idle. They come only \
 from your own settings file, never from a repository.
 
 It runs the `[[health.schedule]]` entries of the settings, each every \
 `every` seconds or daily at its `at`: commands, `{{ do = \"clean\" }}`, `{{ do = \"worktrees\" }}` and `{{ do = \"census\" }}` \
-(the census walks the disk and only records what no holding of the ledger accounts for). \
+(the census walks the disk and only records its largest directories). \
 It also runs, for each event of the daemon that a `[[notify.push]]` rule \
 names, that rule's command (every `notify.every` seconds, one at a time; \
 the command reads the event with `lanectl log --watch-seq`); with no rule \
@@ -857,8 +813,8 @@ SIGINT, SIGTERM or SIGHUP ends the daemon with exit code {ok}, and \
 `lanectl status` shows whether it runs. A command that is running then \
 is sent SIGTERM and killed when `timing.signal_grace` has passed. A \
 cleaning that is still running then (a disk alert's `{{ do = \"clean\" }}`) \
-is given up after the same time, with a note on stderr; the workspace it \
-holds is released by itself. The server stops after the loops have ended, \
+is given up after the same time, with a note on stderr; a run it holds \
+is released by itself. The server stops after the loops have ended, \
 and `daemon.addr` is removed.",
         ok = EXIT_OK,
         lanectl = EXIT_LANECTL,
@@ -869,81 +825,59 @@ and `daemon.addr` is removed.",
 pub fn clean() -> String {
     format!(
         "\
-Remove the build output of workspaces nobody is using.
+Take disk space back: remove regenerable resources in the scope of \
+`[space]`, in the order of deletion, until the free space is back at \
+`space.recover_above`.
 
-Removes only the directories a recipe names as output (`target` beside a \
-`Cargo.toml`, `build` and `.gradle` of Gradle, `bin` and `obj` of .NET, \
-and what a recipe's `artifacts` setting lists), only beside the marker \
-file that recipe names, in the workspace or in a directory below it where \
-the marker stands, and only from workspaces that have been idle for \
-`cleanup.idle_after`: the workspaces lanectl has run a job in, and the \
-git work trees (a directory with a `.git`) under the directories \
-`cleanup.roots` lists, which is empty unless you write it. When \
-`cleanup.roots` is set, a workspace a job ran in that is not at or under \
-one of them is not looked into and is reported as outside the roots; \
-one under a root that could not be read is reported as such. \
-A place the operating system protects (`Desktop` and `Documents` in the home, \
-the mail and the photos under `Library` in the home, and the like) is never \
-entered: it is left out by rule, and a root may not be or lie in one. \
-`node_modules`, source files and the workspace itself are never removed. \
-A workspace with a lease or a waiting job, or in which (or in one that \
-overlaps it) a build or its daemon runs, is left alone, and so is a \
-directory that is a link, on another volume, or lacks a valid \
-CACHEDIR.TAG when the recipe asks for one. While a workspace is cleaned, \
-jobs for it wait.
+What is removed is regenerable resources only: build output (`target` \
+beside a `Cargo.toml`, `build` and `.gradle` beside a Gradle build file), \
+dependencies (`node_modules` beside a `package.json`, `.venv` beside a \
+Python project file) and the caches of tools (`~/.cargo/registry`, \
+`~/.cargo/git`, `~/.gradle/caches`, `~/.npm/_cacache`, `~/.nuget/packages`, \
+`~/.cache/*`, `~/Library/Caches/*`). A worktree, a clone, source files and \
+any other directory or file are never removed: the walk only goes through \
+them to find the resources inside. Removing worktrees is `lanectl \
+worktrees`.
 
-A workspace is idle when its last job, and the time the build output of \
-a recipe with `output_clock = \"trusted\"` (the built-in cargo recipe) was \
-last written, are both older than that. A work tree no job of lanectl \
-was run in is left alone unless every build system found in it is \
-trusted, because nothing else says it is not in use. A keep on a \
-directory inside a workspace is gone around: the rest of the workspace \
-is cleaned, and so is it around another work tree inside it.
+Nothing is removed unless the settings file has a `[space]` table: without \
+it the command says so and does nothing. The scope is `space.root` (the \
+home when not written); only what `space.allow` covers, and `space.deny` \
+does not, is looked into. The rules say where to look; the kinds say what \
+may be removed. Each resource found is put in a band, and the bands are \
+taken in this order: `stale` and `idle` (untouched for the `stale_after` or \
+`idle_after` of its kind in `[space.ages]`, or a copy of a resource beyond \
+its `copies`), `recent`, `kept` (a keep touches it: `cleanup.keep` or \
+`lanectl keep`), `claimed` (the workspace of a live lease, or a fixed place \
+of a resource `[space.claims]` names for the lease's class). Within a band \
+the oldest goes first, then the largest. A resource that git tracks files \
+in (a committed `dist`, a vendored directory), one that holds a denied \
+place, and build output or dependencies that hold a git work tree are \
+never taken; git is asked again right before each removal.
 
-With the default `cleanup.mode = \"dry_run\"` nothing is removed: the \
-command prints what it would remove, and which workspaces it keeps and \
-why. To remove, set `cleanup.mode = \"on\"` in the settings file. \
-`--dry-run` shows what would be removed without removing it when the \
-mode is `on`; `cleanup.mode = \"off\"` does nothing. The command line can \
-not turn the mode up.
+How much is wanted is `space.recover_above` (or the `recover_above` of \
+`[health.disk]`) less the free space now; with neither written nothing can \
+be wanted, and the command says so. By default only the bands `stale` and \
+`idle` are taken, as a disk alert's first level does; `--critical` takes \
+every band, as a `critical` level does. A claimed place is removed only \
+while the run that claims it is held (a job for it waits); one that cannot \
+be held is skipped. When less is free afterwards than was wanted, \
+`need_unmet` is recorded with how much is still short.
 
-A recipe, or the work trees under a directory, can be cleaned by a \
-program you name in the settings file instead (`clean.tool`, \
-`[[cleanup.targets]]`): it is run under the same hold, once for the \
-workspace or once for each place, never in a directory that holds a \
-keep or another work tree, and `--dry-run` says which program with which \
-arguments would run and starts nothing. The work of one workspace has a \
-time budget (`cleanup.work_budget`). After the workspaces, each sweep \
-of `[[cleanup.sweeps]]` (a program for what belongs to no workspace, or \
-entries lanectl removes itself: `remove`, `empty`) runs \
-only when no build runs anywhere on the machine and every workspace \
-lanectl knows could be held, and a job for any of them waits while it \
-runs; the output says why a sweep did not run. The first SIGINT, SIGTERM \
-or SIGHUP \
-cancels the cleaning: it finishes the directory it is removing or asks \
-the tool to end, releases every hold, starts no other workspace or sweep \
-and exits {signal} plus the signal number.
+`--dry-run` prints what would be taken, in order, with the band, kind and \
+size of each and how much would still be short, and removes nothing. \
+`--survey` prints every resource of the scope in its band, and what is \
+never taken with why, and removes nothing. Each removal is recorded as \
+`space_removed`, and the reclaim as `space_reclaimed`; `lanectl status` \
+shows the last one.
 
-Between the workspaces and the sweeps, each `work_copy` of `[[holdings]]` \
-is removed whole (its `root`, which is the copy itself, and everything in \
-it) once its owner has ended and its `grace` has passed. A `job` owner has \
-ended when none of the jobs lanectl ran in the root, or in a workspace \
-inside it, is open; a `session:NAME` owner when no job of that name is \
-open, which is an approximation, because lanectl holds no process of a \
-session. A copy is left alone when a keep covers it or lies inside it, a \
-process works inside it, another work tree (a `.git` below its root) is \
-inside it, its root is not a directory (a link, or not there) or overlaps \
-the root of another holding, your home, or lanectl's settings or state, it \
-is not on the volume a disk alert is about, a job holds or waits for it, or \
-when any of that could not be read. It is held in the queue while it is \
-removed, what changes fast is read again under the hold, and `--dry-run` \
-says which copies would be removed and holds and removes nothing. A removal \
-is recorded as `work_copy_removed`.
+The first SIGINT, SIGTERM or SIGHUP cancels the reclaim: it finishes the \
+removal it is in, removes nothing more and exits {signal} plus the signal \
+number.
 
 The daemon runs it, with the daemon's settings: an edit to the settings \
 file applies once `lanectl service install` has started the daemon again.
 
-Exits {ok} when it ran, also when nothing was removed or a tool failed, \
+Exits {ok} when it ran, also when nothing was removed or a removal failed, \
 and {lanectl} when lanectl itself failed.",
         ok = EXIT_OK,
         lanectl = EXIT_LANECTL,
@@ -955,15 +889,14 @@ and {lanectl} when lanectl itself failed.",
 pub fn keep() -> String {
     format!(
         "\
-Keep the build output of a workspace: `clean` never removes it.
+Keep the build output of a workspace: `clean` takes it as late as it can.
 
-Say it for a workspace whose build output must stay (a checkout you are \
-about to build in, a target directory you reuse). `clean` leaves a \
-workspace alone when a keep names it or a directory that contains it. \
-A keep that names a directory inside a workspace leaves only that \
-directory alone: the rest of the workspace is cleaned around it, and an \
-output directory that holds it is not removed. The directory need not \
-exist yet. A keep lasts until you take it back with `lanectl unkeep`, \
+Say it for a workspace whose build output should stay (a checkout you are \
+about to build in, a target directory you reuse). A place a keep touches \
+(the directory it names, one inside it or one that contains it) is put in \
+the band `kept` of `clean`, which only a critical reclaim reaches, after \
+every place that is stale, idle or recent; `lanectl worktrees` leaves a \
+worktree a keep covers alone. The directory need not exist yet. A keep lasts until you take it back with `lanectl unkeep`, \
 until `--until`, or, with `--idle SECS`, until the directory has gone \
 that many seconds without work of lanectl in it (a job or a lease in a \
 workspace the keep covers): the daemon then removes it. `--until` and \

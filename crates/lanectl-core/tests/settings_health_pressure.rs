@@ -217,10 +217,7 @@ async fn a_burst_with_the_table_takes_what_the_table_says() {
         commands(&warning),
         [Conditioned::always(CommandLine::new("notify", vec![]))]
     );
-    assert_eq!(
-        sourced.layer_of("health.pressure.hold"),
-        Some(Layer::File)
-    );
+    assert_eq!(sourced.layer_of("health.pressure.hold"), Some(Layer::File));
 }
 
 #[tokio::test]

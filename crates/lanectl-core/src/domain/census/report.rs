@@ -10,8 +10,7 @@ use crate::domain::time::Timestamp;
 use crate::domain::watch::WatchEvent;
 
 /// The directories already reported, with the residual each had when it was
-/// last reported. Saved by the store and passed in by the application, as
-/// [`Warnings`](crate::domain::holding::Warnings) is.
+/// last reported. Saved by the store and passed in by the application.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub struct Reported(BTreeMap<DirPath, Bytes>);
@@ -55,9 +54,8 @@ impl CensusFindings {
     ///   at the new residual. A directory that grows slowly is caught by what
     ///   it has added since it was last reported. Otherwise nothing is
     ///   recorded and its reported residual stays.
-    /// - A directory that is small, held by a root of the ledger, or gone
-    ///   leaves the reported ones, so that when it is unaccounted again it is
-    ///   recorded as new.
+    /// - A directory that is small or gone leaves the reported ones, so that
+    ///   when it is unaccounted again it is recorded as new.
     /// - A reported directory that is not in these findings stays reported, even
     ///   when it could not be looked at: a directory that left the largest ones
     ///   and came back is not reported again, and one that could not be read is
@@ -69,7 +67,7 @@ impl CensusFindings {
         at: Timestamp,
     ) -> CensusReportStep {
         let mut next = reported.0.clone();
-        for dir in self.small.iter().chain(&self.held).chain(&self.gone) {
+        for dir in self.small.iter().chain(&self.gone) {
             next.remove(dir);
         }
         let mut events = Vec::new();
@@ -237,28 +235,16 @@ mod tests {
     }
 
     #[test]
-    fn a_directory_that_is_small_held_or_gone_leaves_the_reported_ones() {
-        for (small, held, gone) in [
-            (true, false, false),
-            (false, true, false),
-            (false, false, true),
-        ] {
+    fn a_directory_that_is_small_or_gone_leaves_the_reported_ones() {
+        for small in [true, false] {
             let mut findings = CensusFindings::default();
             if small {
                 findings.small.push(dir("/a"));
-            }
-            if held {
-                findings.held.push(dir("/a"));
-            }
-            if gone {
+            } else {
                 findings.gone.push(dir("/a"));
             }
             let after = step(&reported(&[("/a", 30), ("/b", 40)]), &findings);
-            assert_eq!(
-                after.reported,
-                reported(&[("/b", 40)]),
-                "{small} {held} {gone}"
-            );
+            assert_eq!(after.reported, reported(&[("/b", 40)]), "small: {small}");
         }
     }
 

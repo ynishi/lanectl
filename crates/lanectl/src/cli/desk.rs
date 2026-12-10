@@ -18,24 +18,25 @@ use std::future::Future;
 use std::pin::Pin;
 
 use lanectl::app::ports::{
-    CleanTools, Cleaner, Clock, ContainerEngine, DiskLedgerProbe, IdSource, LineAnswer, LineAsk,
-    OutputClockReader, Probe, ProcessTable, Runner, Signals, Store, StoreError, WaitNotices,
-    WorkspaceFinder, WorkspaceInspector, Worktrees,
+    Clock, DiskLedgerProbe, IdSource, LineAnswer, LineAsk, Probe, ProcessTable, Runner, Signals,
+    Store, StoreError, WaitNotices, WorkspaceInspector, Worktrees,
 };
+use lanectl::app::space::{GitFacts, Remove, SpaceIds, Walker};
 use lanectl::app::{
-    App, CleanCancel, CleanError, CleanReport, CleanRequest, HeartbeatError, HistoryError,
-    HistoryReport, HistoryRequest, InboxError, InboxReport, InboxRequest, KeepError, KeepRequest,
-    KeptRun, LogError, LogReport, LogRequest, ReleaseError, UnkeepError, UnkeepReport,
+    App, CleanCancel, CleanError, CleanReport, CleanRequest, CleanRun, HeartbeatError,
+    HistoryError, HistoryReport, HistoryRequest, InboxError, InboxReport, InboxRequest, KeepError,
+    KeepRequest, KeptRun, LogError, LogReport, LogRequest, ReleaseError, UnkeepError, UnkeepReport,
     UnkeepRequest, Untracked, WatchError, WatchReport, WatchRequest, WorktreeError, WorktreeReport,
     WorktreeRequest,
 };
-use lanectl::domain::cleanup::{CleanScope, Declaration, Urgency};
+use lanectl::domain::cleanup::Declaration;
 use lanectl::domain::guard::Nesting;
 use lanectl::domain::history::WatchLine;
 use lanectl::domain::ids::{LeaseId, OwnerQuery, ResourceClass};
 use lanectl::domain::job::{RunOutcome, Signal};
 use lanectl::domain::owner::ProcessIdentity;
 use lanectl::domain::queue::{HeartbeatDecision, HoldLimit, ReleaseDecision};
+use lanectl::domain::space::Pressure;
 use lanectl::domain::time::{Span, Timestamp};
 use lanectl::domain::watch::Seq;
 use tokio::sync::watch;
@@ -152,10 +153,12 @@ pub(super) trait Desk: Send + Sync {
     /// A keep taken back.
     fn unkeep(&self, request: UnkeepRequest) -> Reply<'_, Result<UnkeepReport, UnkeepError>>;
 
-    /// A cleaning of every workspace, cancelled when `cancel` is raised.
+    /// A reclaim of space (or its dry run, or a survey) at `pressure`,
+    /// cancelled when `cancel` is raised.
     fn clean(
         &self,
-        dry_run: bool,
+        run: CleanRun,
+        pressure: Pressure,
         cancel: CleanCancel,
     ) -> Reply<'_, Result<CleanReport, CleanError>>;
 
@@ -173,13 +176,13 @@ impl<S, C, I, P, R, G, W, H, L, K, T> Desk for App<S, C, I, P, R, G, W, H, L, K,
 where
     S: Store,
     C: Clock,
-    I: IdSource,
+    I: IdSource + SpaceIds,
     P: ProcessTable,
     R: Runner,
     G: Signals,
-    W: WorkspaceInspector + WorkspaceFinder,
+    W: WorkspaceInspector,
     H: Probe + DiskLedgerProbe,
-    L: Cleaner + OutputClockReader + CleanTools + ContainerEngine,
+    L: Walker + GitFacts + Remove,
     T: Worktrees,
     Self: Send + Sync,
 {
@@ -280,17 +283,16 @@ where
 
     fn clean(
         &self,
-        dry_run: bool,
+        run: CleanRun,
+        pressure: Pressure,
         cancel: CleanCancel,
     ) -> Reply<'_, Result<CleanReport, CleanError>> {
-        // What `lanectl clean` asks: every workspace, at the routine urgency.
         Box::pin(App::clean(
             self,
             CleanRequest {
-                scope: CleanScope::All,
-                dry_run,
+                run,
+                pressure,
                 cancel,
-                urgency: Urgency::Routine,
             },
         ))
     }

@@ -7,15 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use lanectl_core::app::CleanCancel;
-use lanectl_core::app::ports::{
-    Located, WorkspaceError, WorkspaceFinder, WorkspaceInspector, WorkspaceLocation,
-};
-use lanectl_core::domain::cleanup::{
-    ArtifactDir, Discovery, Keep, KeepPath, KeepRelation, RootWalk, ScanDir, TargetMatch,
-    TargetRule, WalkedRoots, WorkspaceGroup,
-};
+use lanectl_core::app::ports::{Located, WorkspaceError, WorkspaceInspector, WorkspaceLocation};
+use lanectl_core::domain::cleanup::{Keep, KeepPath, KeepRelation, WorkspaceGroup};
 use lanectl_core::domain::ids::{RecipeName, WorkspaceKey};
-use lanectl_core::domain::protected::Protection;
 use lanectl_core::domain::recipe::Recipes;
 use lanectl_core::domain::time::Span;
 use lanectl_core::domain::worktree::Inner;
@@ -32,8 +26,6 @@ struct State {
     links: Vec<(PathBuf, PathBuf)>,
     unreadable: Vec<PathBuf>,
     resolve_questions: Vec<PathBuf>,
-    discovery: Discovery,
-    find_questions: Vec<(Vec<ScanDir>, Vec<ArtifactDir>)>,
     inner_answers: BTreeMap<WorkspaceKey, Vec<Inner>>,
     inner_questions: Vec<WorkspaceKey>,
     inner_limits: Vec<Span>,
@@ -117,28 +109,6 @@ impl ScriptedWorkspaces {
         self.0.lock().unwrap().resolve_questions.clone()
     }
 
-    /// What the walk of the roots finds: these work trees, and these
-    /// directories it could not read.
-    pub fn plant_discovery(&self, found: &[&str], unreadable: &[&str]) {
-        self.0.lock().unwrap().discovery = Discovery {
-            found: found
-                .iter()
-                .map(|raw| WorkspaceKey::new(*raw).unwrap())
-                .collect(),
-            unreadable: unreadable
-                .iter()
-                .map(|raw| ScanDir::new(*raw).unwrap())
-                .collect(),
-            roots: WalkedRoots::NotWalked,
-        };
-    }
-
-    /// What each call of `find` was asked: the roots and the directory names
-    /// to skip, in order.
-    pub fn find_questions(&self) -> Vec<(Vec<ScanDir>, Vec<ArtifactDir>)> {
-        self.0.lock().unwrap().find_questions.clone()
-    }
-
     /// What `holds_work_tree` answers for `root`, one answer for each call in
     /// order, the last one for every call after them. A root nothing is
     /// planted for has no other work tree inside.
@@ -205,44 +175,6 @@ impl ScriptedWorkspaces {
     }
 }
 
-impl WorkspaceFinder for ScriptedWorkspaces {
-    /// What was planted, with each root asked for reported as walked, unless
-    /// it was planted as a directory that could not be read: then it is
-    /// reported as one the walk could not go through. A root here is written
-    /// as its canonical path already.
-    fn find(
-        &self,
-        roots: &[ScanDir],
-        skip: &[ArtifactDir],
-        _protection: &Protection,
-    ) -> impl Future<Output = Discovery> + Send {
-        let mut state = self.0.lock().unwrap();
-        state.find_questions.push((roots.to_vec(), skip.to_vec()));
-        let walked = roots
-            .iter()
-            .map(|root| {
-                let canonical = WorkspaceKey::new(root.as_str()).unwrap();
-                if state.discovery.unreadable.contains(root) {
-                    RootWalk::Unreadable {
-                        written: root.clone(),
-                        canonical: Some(canonical),
-                    }
-                } else {
-                    RootWalk::Walked {
-                        written: root.clone(),
-                        canonical,
-                    }
-                }
-            })
-            .collect();
-        let found = Discovery {
-            roots: WalkedRoots::Walked(walked),
-            ..state.discovery.clone()
-        };
-        std::future::ready(found)
-    }
-}
-
 impl WorkspaceInspector for ScriptedWorkspaces {
     /// A directory that is asked for is its own workspace; the current
     /// directory is `/work/main`.
@@ -306,36 +238,6 @@ impl WorkspaceInspector for ScriptedWorkspaces {
             hook();
         }
         std::future::ready(relations)
-    }
-
-    /// The rule whose directory holds the workspace by path components, the
-    /// deepest one when several do, as the adapter answers it; and that it
-    /// could not tell when a rule's directory is at or under a place planted
-    /// as unreadable (`plant_unreadable`), as the adapter does for a directory
-    /// that cannot be read.
-    fn target_match(
-        &self,
-        workspace: &WorkspaceKey,
-        rules: &[TargetRule],
-    ) -> impl Future<Output = TargetMatch> + Send {
-        let unreadable = {
-            let state = self.0.lock().unwrap();
-            rules.iter().any(|rule| {
-                state
-                    .unreadable
-                    .iter()
-                    .any(|place| Path::new(rule.under.as_str()).starts_with(place))
-            })
-        };
-        if unreadable {
-            return std::future::ready(TargetMatch::Unknown);
-        }
-        let at = Path::new(workspace.as_str());
-        let best = rules
-            .iter()
-            .filter(|rule| at.starts_with(rule.under.as_str()))
-            .max_by_key(|rule| Path::new(rule.under.as_str()).components().count());
-        std::future::ready(best.map_or(TargetMatch::None, |rule| TargetMatch::Rule(rule.clone())))
     }
 
     /// The keys among `candidates` strictly inside `outer`, by path

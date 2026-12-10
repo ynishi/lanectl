@@ -176,13 +176,6 @@ fn reported(ended: &Result<ChildExit, Arc<WaitFailure>>) -> Result<ChildExit, Ru
 }
 
 impl LocalChild {
-    /// Whether a `wait` has learned how the child ended. Until then the child
-    /// is, as far as this handle knows, still running (or ended and not yet
-    /// reaped, which keeps its process group's id from being given away).
-    pub(super) fn has_ended(&self) -> bool {
-        self.ended.get().is_some()
-    }
-
     /// Sends `signal` to the child's process group, as [`RunningChild::signal`]
     /// does, for a handle that wraps this one.
     pub(super) fn send(&self, signal: nix_signal::Signal) -> Result<(), RunnerError> {

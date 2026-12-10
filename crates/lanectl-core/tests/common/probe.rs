@@ -16,12 +16,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use lanectl_core::app::ports::{DiskLedgerProbe, Probe, ProbeError};
 use lanectl_core::domain::census::{CensusRoot, DirPath, Protection, Snapshot};
-use lanectl_core::domain::cleanup::{Keep, KeepRelation, VolumeAnswer};
 use lanectl_core::domain::health::{Bytes, GaugeKind, PressureLevel, Reading, VolumeName};
-use lanectl_core::domain::holding::{HoldingRoot, LastWritten, RootPlace};
-use lanectl_core::domain::ids::{HoldingName, WorkspaceKey};
 use lanectl_core::domain::time::Timestamp;
-use lanectl_core::domain::worktree::Read;
 
 use super::holding::ScriptedLedger;
 
@@ -58,9 +54,7 @@ struct State {
     pressure_level: PressureLevel,
     calls: Vec<GaugeKind>,
     disk_paths: Vec<PathBuf>,
-    volumes: BTreeMap<WorkspaceKey, VolumeAnswer>,
-    volume_asked: Vec<(WorkspaceKey, VolumeName)>,
-    /// What the disk of the ledger answers, which `Harness::ledger` hands out.
+    /// What the census walk answers, which `Harness::ledger` hands out.
     ledger: ScriptedLedger,
 }
 
@@ -80,8 +74,6 @@ impl Default for ScriptedProbe {
             pressure_level: PressureLevel::Normal,
             calls: Vec::new(),
             disk_paths: Vec::new(),
-            volumes: BTreeMap::new(),
-            volume_asked: Vec::new(),
             ledger: ScriptedLedger::default(),
         })))
     }
@@ -92,8 +84,7 @@ impl ScriptedProbe {
         self.0.lock().unwrap()
     }
 
-    /// The disk of the ledger this probe answers for: what the roots of the
-    /// ledger take, and the census walk.
+    /// The disk this probe answers the census walk for.
     pub fn ledger(&self) -> ScriptedLedger {
         self.state().ledger.clone()
     }
@@ -192,19 +183,6 @@ impl ScriptedProbe {
     pub fn disk_paths(&self) -> Vec<PathBuf> {
         self.state().disk_paths.clone()
     }
-
-    /// The workspace is, or is not, on the volume the test asks about; a
-    /// workspace nothing was said about is on an unknown volume.
-    pub fn set_volume_of(&self, workspace: &str, answer: VolumeAnswer) {
-        self.state()
-            .volumes
-            .insert(WorkspaceKey::new(workspace).unwrap(), answer);
-    }
-
-    /// Every question about a workspace's volume asked so far, in order.
-    pub fn volume_questions(&self) -> Vec<(WorkspaceKey, VolumeName)> {
-        self.state().volume_asked.clone()
-    }
 }
 
 fn failure() -> Box<dyn std::error::Error + Send + Sync> {
@@ -274,64 +252,19 @@ impl Probe for ScriptedProbe {
         };
         answer(result)
     }
-
-    fn same_volume(
-        &self,
-        workspace: &WorkspaceKey,
-        volume: &VolumeName,
-    ) -> impl Future<Output = VolumeAnswer> + Send {
-        let mut state = self.state();
-        state.volume_asked.push((workspace.clone(), volume.clone()));
-        let found = state
-            .volumes
-            .get(workspace)
-            .copied()
-            .unwrap_or(VolumeAnswer::Unknown);
-        std::future::ready(found)
-    }
 }
 
 impl DiskLedgerProbe for ScriptedProbe {
-    fn root_place(
-        &self,
-        root: &HoldingRoot,
-        others: &[(HoldingName, HoldingRoot)],
-        workspaces: &[WorkspaceKey],
-    ) -> impl Future<Output = RootPlace> + Send {
-        let ledger = self.ledger();
-        std::future::ready(ledger.root_place_now(root, others, workspaces))
-    }
-
-    fn measure(&self, root: &HoldingRoot) -> impl Future<Output = Read<Bytes>> + Send {
-        let ledger = self.ledger();
-        std::future::ready(ledger.measure_now(root))
-    }
-
-    fn last_written(&self, root: &HoldingRoot) -> impl Future<Output = Read<LastWritten>> + Send {
-        let ledger = self.ledger();
-        std::future::ready(ledger.last_written_now(root))
-    }
-
-    fn keep_relation(
-        &self,
-        root: &HoldingRoot,
-        keeps: &[Keep],
-    ) -> impl Future<Output = Vec<KeepRelation>> + Send {
-        let ledger = self.ledger();
-        std::future::ready(ledger.keep_relation_now(root, keeps))
-    }
-
     fn survey(
         &self,
         scan: &[CensusRoot],
         protection: &Protection,
-        holdings: &[(HoldingName, HoldingRoot)],
         top: NonZeroU16,
         reported: &[DirPath],
         at: Timestamp,
     ) -> impl Future<Output = Snapshot> + Send {
         let ledger = self.ledger();
-        let snapshot = ledger.survey_now(scan, protection, holdings, top, reported, at);
+        let snapshot = ledger.survey_now(scan, protection, top, reported, at);
         std::future::ready(snapshot)
     }
 }

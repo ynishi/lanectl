@@ -31,9 +31,10 @@ use common::{
     ChildScript, EARLIER, Failure, Harness, START, acquire_request, run_request, secs, settings,
     signaled,
 };
-use lanectl_core::app::settings::{PartialCensus, PartialDisk, PartialHealth, PartialSchedule};
+use lanectl_core::app::settings::{
+    PartialCensus, PartialDisk, PartialHealth, PartialSchedule, PartialSpace,
+};
 use lanectl_core::app::{AcquireHolder, AcquireReport, DaemonEnd, ScheduleView, WaitMode};
-use lanectl_core::domain::cleanup::CleanMode;
 use lanectl_core::domain::guard::GuardMode;
 use lanectl_core::domain::health::{
     Alarm, BusyWhy, Bytes, Cadence, Conditioned, DiskReaction, DiskSlot, GaugeId, Level, Limit,
@@ -41,6 +42,7 @@ use lanectl_core::domain::health::{
     ScheduledReaction, SkipKind, SkipReason, Waiting, When,
 };
 use lanectl_core::domain::job::{CommandLine, RunOutcome, Signal};
+use lanectl_core::domain::space::{Kind, Pressure};
 use lanectl_core::domain::time::{Span, Timestamp};
 use lanectl_core::domain::watch::WatchEvent;
 
@@ -416,13 +418,12 @@ async fn every_reaction_of_a_schedule_runs_in_turn_and_a_failure_does_not_stop_t
 }
 
 #[tokio::test]
-async fn a_schedule_with_a_cleaning_among_its_reactions_cleans_every_volume() {
+async fn a_schedule_with_a_cleaning_among_its_reactions_reclaims_space_at_the_warning_pressure() {
     let h = Harness::with_settings(settings(|args| {
         args.timing.daemon_tick = Some(TICK);
         args.timing.signal_grace = Some(GRACE);
         args.guard.mode = Some(GuardMode::Off);
-        args.cleanup.mode = Some(CleanMode::On);
-        args.cleanup.idle_after = Some(secs(0));
+        args.space = Some(space_over_work());
         args.health.schedules = Some(vec![schedule(
             "everything",
             1,
@@ -433,15 +434,18 @@ async fn a_schedule_with_a_cleaning_among_its_reactions_cleans_every_volume() {
     }));
     ran_in_workspace(&h).await;
     h.clock.set_auto(false);
-    h.cleaner.plant_output(WORKSPACE, "cargo", "target", 4242);
+    h.space.plant(TARGET, Kind::CargoTarget, 4242, EARLIER);
+    h.space
+        .plant("/work/b/target", Kind::CargoTarget, 4242, at(1));
+    h.probe.set_disk_free(50 * GIB);
     h.store.plant_schedule(name("everything"), EARLIER);
 
     let driver = async {
-        until("the cleaning", || {
+        until("the reclaim", || {
             h.store
                 .watch_events()
                 .iter()
-                .any(|event| matches!(event, WatchEvent::ArtifactsPurged { .. }))
+                .any(|event| matches!(event, WatchEvent::SpaceReclaimed { .. }))
         })
         .await;
         h.signals.push(Signal::Terminate);
@@ -450,11 +454,33 @@ async fn a_schedule_with_a_cleaning_among_its_reactions_cleans_every_volume() {
 
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
     assert_eq!(
-        h.cleaner.removed(),
-        [(WORKSPACE.to_owned(), "target".to_owned())],
-        "a schedule's cleaning is not limited to a volume"
+        h.space.removed(),
+        [TARGET.to_owned()],
+        "a schedule reaches only what is idle or stale, not what was just used"
     );
-    assert!(h.probe.volume_questions().is_empty());
+    assert!(
+        h.store.watch_events().iter().any(|event| matches!(
+            event,
+            WatchEvent::NeedUnmet {
+                pressure: Pressure::Warning,
+                ..
+            }
+        )),
+        "less than 100 GiB is free afterwards"
+    );
+}
+
+/// The output of the workspace a job ran in.
+const TARGET: &str = "/work/a/target";
+
+/// A `[space]` over `/work` that wants 100 GiB free.
+fn space_over_work() -> PartialSpace {
+    PartialSpace {
+        root: Some(PathBuf::from("/work")),
+        allow: vec!["/work".to_owned()],
+        recover_above: Some(Bytes::new(100 * GIB)),
+        ..PartialSpace::default()
+    }
 }
 
 /// A `run` of `cargo build` in the workspace that ends at once, so the
@@ -947,9 +973,7 @@ async fn a_cleaning_whose_limit_comes_is_cancelled_and_waited_for_never_dropped(
         args.timing.daemon_tick = Some(TICK);
         args.timing.signal_grace = Some(GRACE);
         args.guard.mode = Some(GuardMode::Off);
-        args.cleanup.mode = Some(CleanMode::On);
-        args.cleanup.idle_after = Some(secs(0));
-        args.cleanup.max_hold = Some(secs(900));
+        args.space = Some(space_over_work());
         args.health.schedules = Some(vec![schedule(
             "everything",
             100_000,
@@ -960,25 +984,23 @@ async fn a_cleaning_whose_limit_comes_is_cancelled_and_waited_for_never_dropped(
     }));
     ran_in_workspace(&h).await;
     h.clock.set_auto(false);
-    h.cleaner.plant_output(WORKSPACE, "cargo", "target", 4242);
+    h.space.plant(TARGET, Kind::CargoTarget, 8000, EARLIER);
+    h.space
+        .plant("/work/b/target", Kind::CargoTarget, 4242, EARLIER);
+    h.probe.set_disk_free(50 * GIB);
     h.store.plant_schedule(name("everything"), EARLIER);
-    let gate: Gate = h.cleaner.hold_removals();
+    let gate: Gate = h.space.hold_removals();
     let driver = async {
         gate.arrived().await;
-        assert_eq!(
-            h.store.cleanings().len(),
-            1,
-            "the removal runs under a hold"
-        );
         until("the limit to be waited for", || {
             h.clock.sleeps().contains(&secs(30))
         })
         .await;
         h.clock.advance(secs(30));
         let_the_loops_run().await;
-        // The limit came, and the cleaning is still there: its hold is kept
-        // until it returns, and nothing is said before it has.
-        assert_eq!(h.store.cleanings().len(), 1, "the cleaning was not dropped");
+        // The limit came, and the removal is still going: the reclaim is
+        // waited for, and nothing is said before it has returned.
+        assert!(h.space.removed().is_empty(), "the removal was not dropped");
         assert!(timed_out(&h).is_empty());
         assert!(
             !h.store
@@ -995,9 +1017,10 @@ async fn a_cleaning_whose_limit_comes_is_cancelled_and_waited_for_never_dropped(
 
     assert_eq!(end.unwrap(), DaemonEnd::Finished, "nothing was given up");
     assert_eq!(timed_out(&h), [(owner("everything"), ReactionWhat::Clean)]);
-    assert!(
-        h.store.cleanings().is_empty(),
-        "the cleaning ended its hold"
+    assert_eq!(
+        h.space.removed(),
+        [TARGET.to_owned()],
+        "the removal under way was finished, and no other was started"
     );
 }
 
@@ -1159,9 +1182,8 @@ async fn a_schedule_with_a_census_runs_the_census_when_it_is_due_and_removes_not
 
     assert_eq!(h.ledger.surveys().len(), 1, "the census walked the disk");
     assert!(spawned(&h).is_empty(), "no command was run for it");
-    assert!(h.cleaner.removal_calls().is_empty());
-    assert!(h.cleaner.tools_started().is_empty());
-    assert_eq!(h.engine.calls(), 0);
+    assert!(h.space.removed().is_empty());
+    assert_eq!(h.space.walks(), 0, "the census is not a reclaim");
     let found: Vec<WatchEvent> = h
         .store
         .watch_events()

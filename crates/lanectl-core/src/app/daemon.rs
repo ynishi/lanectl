@@ -180,12 +180,12 @@ use super::health::HealthRound;
 use super::order_stop::RunningOrder;
 use super::own::Own;
 use super::ports::{
-    CleanTools, Cleaner, Clock, ContainerEngine, DiskLedgerProbe, OutputClockReader, Probe,
-    ProcessStopper, ProcessTable, Runner, Signals, Store, StoreError, WorkspaceFinder,
-    WorkspaceInspector, Worktrees,
+    Clock, DiskLedgerProbe, Probe, ProcessStopper, ProcessTable, Runner, Signals, Store,
+    StoreError, WorkspaceInspector, Worktrees,
 };
 use super::push::start_push_cursor;
 use super::reclaim::Scope;
+use super::space::{GitFacts, Remove, SpaceIds, Walker};
 use crate::domain::health::{
     Handed, Notice, OrderRank, PendingAlerts, Preempt, Preemption, ReactionOrder, ReactionOwner,
     RoundOrders, ScheduleRounds, ScheduledOrder, SkipReason,
@@ -258,9 +258,10 @@ where
     P: ProcessTable,
     R: Runner,
     G: Signals,
-    W: WorkspaceInspector + WorkspaceFinder,
+    I: SpaceIds,
+    W: WorkspaceInspector,
     H: Probe + DiskLedgerProbe,
-    L: Cleaner + OutputClockReader + CleanTools + ContainerEngine,
+    L: Walker + GitFacts + Remove,
     K: ProcessStopper,
     T: Worktrees,
 {

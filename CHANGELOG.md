@@ -17,7 +17,25 @@ and this project adheres to
   critical at `full avg10` of 10 or more). A level is a stage, not an amount,
   so the table takes no `below`, `above` or `recover_*`. `status` and the
   health records name it `pressure`.
-
+- `lanectl clean --dry-run` prints what a reclaim would take, in order, with
+  the band, kind and size of each place and who claims it, and how much would
+  still be short; `--survey` prints every place of the scope in its band, and
+  what is never taken with why (not with `--dry-run`); `--critical` reclaims
+  at the pressure `critical`. The output is a `CleanReport` (`at`, `end`,
+  `outcome`), with the outcome `not_set`, `no_mark`, `free_unread`,
+  `surveyed`, `planned` or `reclaimed`.
+- A reclaim records `space_removed` for each removal (the location, kind,
+  band, size and outcome), `space_reclaimed` (the pressure, the need, how many
+  places it picked, the space they took and what was freed) and `need_unmet`
+  (the pressure, the need and how much is short) when less is free after it
+  than wanted.
+- `status` has a `space` field: the last reclaim (`at`, `pressure`, `need`,
+  `picked`, `total`, `freed`, `short`), or null when none was recorded.
+- `[space.claims]`: the resources a live lease of each class claims besides
+  its own workspace. Claims are made from the live leases each time and are
+  not stored; a claimed place is removed only by a `critical` reclaim, and
+  only while the run that claims it is held in the queue (under the holder
+  name `lanectl-clean`).
 - A time limit on how long a `run` holds its slot, as a CI job has one:
   `[max_hold]` in the settings file gives seconds (or `"none"`) by class, with
   3600 for `build` and `rust` and no limit for `server` and other classes when
@@ -382,6 +400,56 @@ and this project adheres to
   hold (60 s) and no command, and nothing is refused for its absence. Without a
   burst and without the table, the pressure is not watched. Saved state of an
   earlier build loads as before; the new gauge only adds records.
+- Breaking: `lanectl clean` is now the reclaim of disk space, configured by
+  `[space]` in the settings file (read from the file only; nothing is
+  reclaimed without it), and the cleaning of workspaces, the sweeps, the
+  holdings and the work copies are gone. It is resource management: it
+  removes regenerable resources only, of the kinds `cargo_target`,
+  `gradle_build`, `gradle_project` (build output), `node_modules`,
+  `python_venv` (dependencies, each known by the project file beside it) and
+  `cache` (`~/.cargo/registry`, `~/.cargo/git`, `~/.gradle/caches`,
+  `~/.npm/_cacache`, `~/.nuget/packages`, `~/.cache/*`,
+  `~/Library/Caches/*`). It never removes a worktree, a clone, source files
+  or any other directory or file: it walks through them to find the
+  resources inside, and removing worktrees stays the `worktrees` command and
+  schedule. `[space]` has a scope (`root`, the home unless written, with
+  `allow` and `deny` rules that say where to look; nothing is looked into by
+  default and `deny` wins; an `allow` that names any other directory makes
+  nothing in it removable but the resources inside), `recover_above`
+  (`[health.disk]`'s when not written), `[[space.resources]]` (a build cache,
+  its `kind`, the `locations` of its copies and how many `copies` to have),
+  `[space.ages.<kind>]` (`idle_after`, `stale_after`) and `[space.claims]`.
+  The need is `recover_above` minus the free space now. Each resource found
+  is put in a band, taken in the order `stale`, `idle`, `recent`, `kept`,
+  `claimed`, the largest first within a band. The pressure `warning` (the
+  default, a disk alert's first level, a schedule) reaches `stale` and `idle`
+  only; `critical` (`--critical`, a disk alert's `critical` level) reaches
+  every band. A resource that git tracks files in (a committed `dist`, a
+  vendored directory), one whose tracked files could not be read, one that
+  holds a denied place, and build output or dependencies that hold a git work
+  tree are never taken; git is asked again right before each removal. lanectl
+  removes each resource itself and runs no program for it. A disk alert's and a
+  schedule's `{ do = "clean" }` run the same reclaim, and the first signal
+  stops it before its next removal.
+- Breaking: the keys of the old cleaning are refused, in the settings file or
+  as a `LANECTL_` variable, with an error that names the key and the `[space]`
+  key to use instead: `cleanup.mode`, `cleanup.idle_after`, `cleanup.roots`,
+  `cleanup.work_budget`, `cleanup.sweep_budget`, `[[cleanup.targets]]`,
+  `[[cleanup.sweeps]]`, `[[holdings]]`, and a recipe's `artifacts`, `clean`
+  and `output_clock`. `[cleanup]` keeps `max_hold` (how long a hold for a
+  removal lasts) and `keep`.
+- A keep now orders and no longer forbids: a place a keep touches is in the
+  band `kept`, taken after every place that is not kept or claimed, and only
+  by a `critical` reclaim.
+- The census no longer knows holdings: it walks `census.scan` and records its
+  largest directories (`disk_unaccounted` for one at or above
+  `census.min_size`, again when it has grown by `census.min_growth`).
+  `holding_warned` is gone.
+- The events of the old cleaning are retired: `artifacts_purged`,
+  `artifact_kept`, `clean_tool_ran`, `sweep_ran`, `sweep_skipped`,
+  `sweep_removed`, `holding_warned` and `work_copy_removed`. An older history
+  line of one of these kinds is read as a `retired` event, with its kind and
+  its time only.
 - The state file of an earlier build is upgraded when the daemon opens the
   store, not refused. A `state.json` of version 1 (written by builds before
   the records became the domain types) is copied to `state.json.v1`, the files
@@ -542,6 +610,14 @@ and this project adheres to
 
 ### Fixed
 
+- `lanectl worktrees` no longer removes a worktree that holds files git
+  ignores other than build output and caches (a `.env`, local settings, data,
+  notes): `.gitignore` says what is not shared, not what may be deleted. Such
+  a worktree is kept with the reason `IgnoredNotCache`, and one whose ignored
+  files cannot be read is kept too. Only `target/` (next to a `Cargo.toml`),
+  `build/` (next to a Gradle script), `.gradle/`, `node_modules/` (next to a
+  `package.json`), `.venv/`, `__pycache__/` and `.DS_Store` may go with a
+  worktree.
 - The census no longer enters the places macOS protects in the home directory
   (`Desktop`, `Documents`, `Downloads`, `Pictures`, `Movies`, `Music`, `Public`,
   and in `Library`: `Mobile Documents`, `CloudStorage`, `Mail`, `Messages`,

@@ -1,7 +1,6 @@
 //! The census, as the binary runs it: a schedule with `do = "census"` walks the
-//! scan roots, `log` lists a directory under no holding as `disk_unaccounted`
-//! and a transcript over its cap as `holding_warned`, `status` shows what the
-//! last census found, and nothing is removed for any of it.
+//! scan roots, `log` lists a large directory as `disk_unaccounted`, `status`
+//! shows what the last census found, and nothing is removed for any of it.
 //!
 //! The sandbox's daemon ticks every second, so a schedule of one second is due
 //! at the second round after it was first seen.
@@ -45,19 +44,15 @@ fn fill(dir: &std::path::Path, megabytes: usize) {
 }
 
 #[test]
-fn the_census_lists_what_no_holding_accounts_for_and_the_warnings_and_removes_nothing() {
+fn the_census_lists_the_large_directories_and_removes_nothing() {
     let sandbox = Sandbox::new(LANECTL);
     let scan = sandbox.work_dir().to_path_buf();
     let stray = scan.join("stray");
-    let transcripts = scan.join("transcripts");
     fill(&stray, 3);
-    fill(&transcripts, 3);
     write_settings(
         &sandbox,
         &format!(
             "\n[census]\nscan = [{scan:?}]\ntop = 10\nmin_size = \"1MiB\"\nmin_growth = \"1MiB\"\n\
-             \n[[holdings]]\nname = \"claude\"\nkind = \"transcript\"\nroot = {transcripts:?}\n\
-             warn_above = {{ high = \"2MiB\", low = \"1MiB\" }}\n\
              \n[[health.schedule]]\nname = \"census\"\nevery = 1\ntimeout = 30\n\
              run = [{{ do = \"census\" }}]\n"
         ),
@@ -73,15 +68,10 @@ fn the_census_lists_what_no_holding_accounts_for_and_the_warnings_and_removes_no
             .map(|line| line["Watch"]["event"].to_string())
             .collect()
     };
-    wait_until("the log to name the directory under no holding", || {
+    wait_until("the log to name the large directory", || {
         events("disk_unaccounted")
             .iter()
             .any(|event| event.contains("stray"))
-    });
-    wait_until("the log to say the transcript is over its cap", || {
-        events("holding_warned")
-            .iter()
-            .any(|event| event.contains("claude"))
     });
     wait_until("status to show the last census", || {
         !sandbox.status()["health"]["census"].is_null()
@@ -98,16 +88,7 @@ fn the_census_lists_what_no_holding_accounts_for_and_the_warnings_and_removes_no
         details.iter().any(|detail| detail.contains("stray")),
         "{details:?}"
     );
-    assert!(
-        details.iter().all(|detail| !detail.contains("transcripts")),
-        "a root of the ledger is not unaccounted: {details:?}"
-    );
     assert!(stray.join("data").exists(), "the census removed something");
-    assert!(
-        transcripts.join("data").exists(),
-        "the census removed something"
-    );
-
     assert!(
         status["health"]["census"]["unaccounted"]
             .as_array()
@@ -116,21 +97,19 @@ fn the_census_lists_what_no_holding_accounts_for_and_the_warnings_and_removes_no
             .any(|found| found["dir"].as_str().unwrap().ends_with("stray")),
         "{status}"
     );
-    assert_eq!(status["health"]["census"]["warned"][0][0], "claude");
 }
 
 #[test]
-fn a_census_that_is_not_written_runs_nothing_and_a_holding_that_does_not_fit_its_kind_is_refused() {
+fn a_census_that_is_not_written_runs_nothing_and_a_holding_is_refused_naming_space() {
     let sandbox = Sandbox::new(LANECTL);
     write_settings(
         &sandbox,
-        "\n[[holdings]]\nname = \"claude\"\nkind = \"transcript\"\nroot = \"/tmp\"\n\
-         sweep = \"caches\"\n",
+        "\n[[holdings]]\nname = \"claude\"\nkind = \"transcript\"\nroot = \"/tmp\"\n",
     );
     let refused = sandbox.lanectl(&["status"]);
     assert_ne!(refused.code, 0, "{refused:?}");
     assert!(
-        refused.stderr.contains("holdings[0].sweep"),
-        "the refusal names its key: {refused:?}"
+        refused.stderr.contains("holdings") && refused.stderr.contains("space.resources"),
+        "the refusal names its key and the one to use: {refused:?}"
     );
 }

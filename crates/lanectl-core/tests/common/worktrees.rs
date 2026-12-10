@@ -1,6 +1,7 @@
 //! A worktrees port that answers from what a test plants: a listing for a
 //! repository, the facts of each worktree (one answer for each look, so a fact
-//! can change between the first look and the second), what git refuses to
+//! can change between the first look and the second), what git ignores in
+//! each (likewise one answer for each look; nothing unless planted), what git refuses to
 //! remove, and a hook that runs when a worktree is removed.
 
 use std::collections::BTreeMap;
@@ -11,7 +12,8 @@ use lanectl_core::app::ports::{Listing, RemoveError, Worktrees, WorktreesError};
 use lanectl_core::domain::ids::WorkspaceKey;
 use lanectl_core::domain::time::Timestamp;
 use lanectl_core::domain::worktree::{
-    BranchName, BranchRef, Changes, Listed, Merged, Read, RepoPath, WorktreeFacts, WorktreeSeen,
+    BranchName, BranchRef, Changes, IgnoredEntry, Listed, Marker, Merged, Read, RepoPath,
+    WorktreeFacts, WorktreeSeen,
 };
 
 use super::harness::EARLIER;
@@ -22,6 +24,8 @@ struct State {
     listings: BTreeMap<String, Result<Listing, String>>,
     facts: BTreeMap<WorkspaceKey, Vec<WorktreeFacts>>,
     asked: Vec<(WorkspaceKey, Option<BranchName>)>,
+    ignored: BTreeMap<WorkspaceKey, Vec<Read<Vec<IgnoredEntry>>>>,
+    ignored_asked: Vec<WorkspaceKey>,
     after_facts: Vec<(usize, Box<dyn FnOnce() + Send>)>,
     removed: Vec<WorkspaceKey>,
     refused: BTreeMap<WorkspaceKey, String>,
@@ -49,6 +53,14 @@ pub fn settled() -> WorktreeFacts {
         commit_at: Read::Got(EARLIER),
         head_at: Read::Got(EARLIER),
         reflog_at: Read::Got(Some(EARLIER)),
+    }
+}
+
+/// An entry git ignores, with the markers found beside it.
+pub fn ignored_entry(path: &str, beside: &[Marker]) -> IgnoredEntry {
+    IgnoredEntry {
+        path: path.to_owned(),
+        beside: beside.to_vec(),
     }
 }
 
@@ -114,6 +126,22 @@ impl ScriptedWorktrees {
             .unwrap()
             .facts
             .insert(WorkspaceKey::new(worktree).unwrap(), answers);
+    }
+
+    /// What git ignores in `worktree`, one answer for each look at it in
+    /// order, the last one for every look after them. A worktree nothing is
+    /// planted for ignores nothing (`Read::Got` of an empty list).
+    pub fn plant_ignored(&self, worktree: &str, answers: Vec<Read<Vec<IgnoredEntry>>>) {
+        self.0
+            .lock()
+            .unwrap()
+            .ignored
+            .insert(WorkspaceKey::new(worktree).unwrap(), answers);
+    }
+
+    /// The worktrees `ignored` was asked about, in order.
+    pub fn ignored_questions(&self) -> Vec<WorkspaceKey> {
+        self.0.lock().unwrap().ignored_asked.clone()
     }
 
     /// Runs `hook` right after the `nth` call of `facts` (counting from 1, over
@@ -215,6 +243,28 @@ impl Worktrees for ScriptedWorktrees {
         for (_, hook) in due {
             hook();
         }
+        std::future::ready(answer)
+    }
+
+    fn ignored(
+        &self,
+        _repo: &RepoPath,
+        seen: &WorktreeSeen,
+    ) -> impl Future<Output = Read<Vec<IgnoredEntry>>> + Send {
+        let mut state = self.0.lock().unwrap();
+        state.ignored_asked.push(seen.key.clone());
+        let nth = state
+            .ignored_asked
+            .iter()
+            .filter(|key| **key == seen.key)
+            .count();
+        let answer = state
+            .ignored
+            .get(&seen.key)
+            .and_then(|answers| answers.get(nth - 1).or_else(|| answers.last()))
+            .cloned()
+            .unwrap_or(Read::Got(Vec::new()));
+        drop(state);
         std::future::ready(answer)
     }
 

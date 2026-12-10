@@ -22,6 +22,9 @@
 //!   read `do` (`command` or `clean`) and `argv` only.
 //! - The format is the one in [`config_toml`](super)'s module doc; only the
 //!   shape is read here.
+//! - A key that was removed ([`RemovedKey`], [`RemovedRecipeKey`]) is read as
+//!   anything at all, so that whatever it holds, the file is refused naming
+//!   it and what replaced it, before anything else of the file is read.
 //!
 //! # Errors
 //!
@@ -32,33 +35,31 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 
 use super::values::{self, ValueError};
 use super::{ConfigOrigin, ConfigReadError};
 use crate::app::settings::key::{
     self, CensusKey, CleanupKey, DaemonKey, DefaultsKey, GuardKey, HealthKey, ProjectField,
-    PushField, ReactionEntry, ReactionField, ReactionList, RuleField, ScheduleField, StepEntry,
-    StepField, SweepField, TimingKey, ToolAt, ToolField, health_rule, holding_key,
+    PushField, ReactionEntry, ReactionField, ReactionList, RemovedKey, RemovedRecipeKey, RuleField,
+    ScheduleField, SpaceKey, StepEntry, StepField, TimingKey, health_rule,
 };
 use crate::app::settings::{
-    PartialCensus, PartialCleanup, PartialDaemon, PartialDisk, PartialGuard, PartialHealth,
-    PartialHolding, PartialLane, PartialLevel, PartialMemory, PartialNotify, PartialPressure,
-    PartialProcesses, PartialProject, PartialPush, PartialRecipe, PartialSchedule,
-    PartialSettings, PartialStage, PartialSwap, PartialSweep, PartialTarget, PartialTiming,
-    PartialTool, PartialWorktrees, max_hold_key,
+    PartialAges, PartialCensus, PartialCleanup, PartialDaemon, PartialDisk, PartialGuard,
+    PartialHealth, PartialLane, PartialLevel, PartialMemory, PartialNotify, PartialPressure,
+    PartialProcesses, PartialProject, PartialPush, PartialRecipe, PartialResource, PartialSchedule,
+    PartialSettings, PartialSpace, PartialStage, PartialSwap, PartialTiming, PartialWorktrees,
+    max_hold_key,
 };
-use crate::domain::cleanup::ArtifactRule;
 use crate::domain::guard::ProcessPattern;
 use crate::domain::health::{
     Amount, Bytes, Cadence, Conditioned, DiskName, DiskReaction, DiskSlot, DoKind, DoPlace,
     GaugeId, GroupName, Level, Limit, NotHere, ReactionTerms, ScheduledReaction, When, alert_here,
 };
-use crate::domain::holding::{
-    CapParts, ContainerVolume, HoldingKeyPath, HoldingPart, ReclaimWhenPart, SizeCapPart, WhenParts,
-};
-use crate::domain::ids::{EnvName, HoldingName, LaneName, RecipeName, ResourceClass, SweepName};
+use crate::domain::ids::{EnvName, LaneName, RecipeName, ResourceClass};
 use crate::domain::job::{CommandLine, Priority};
 use crate::domain::queue::HoldLimit;
+use crate::domain::space::ResourceName;
 use crate::domain::time::Span;
 
 #[derive(Debug, Default, Deserialize)]
@@ -85,10 +86,46 @@ struct FileDto {
     notify: NotifyDto,
     #[serde(default)]
     daemon: DaemonDto,
-    holdings: Option<Vec<HoldingDto>>,
+    /// Removed ([`RemovedKey::Holdings`]): read as anything, to be refused.
+    holdings: Option<IgnoredAny>,
     census: Option<CensusDto>,
+    space: Option<SpaceDto>,
     #[serde(default)]
     max_hold: BTreeMap<String, HoldLimitDto>,
+}
+
+/// `[space]`: the root, the rules, the free space to recover above, the
+/// resources, the ages by kind and the claims by class. The names are the
+/// last parts of the keys of [`SpaceKey`].
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SpaceDto {
+    root: Option<String>,
+    allow: Option<Vec<String>>,
+    deny: Option<Vec<String>>,
+    recover_above: Option<SizeDto>,
+    resources: Option<Vec<ResourceDto>>,
+    ages: Option<BTreeMap<String, AgesDto>>,
+    claims: Option<BTreeMap<String, Vec<String>>>,
+}
+
+/// One entry of `[[space.resources]]`. `name`, `kind` and `locations` are
+/// required; `copies` is 1 unless written.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResourceDto {
+    name: Option<String>,
+    kind: Option<String>,
+    locations: Option<Vec<String>>,
+    copies: Option<u16>,
+}
+
+/// `[space.ages.<kind>]`: seconds untouched before idle, and before stale.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgesDto {
+    idle_after: Option<Seconds>,
+    stale_after: Option<Seconds>,
 }
 
 /// One value of `[max_hold]`: seconds, or `"none"`.
@@ -97,46 +134,6 @@ struct FileDto {
 enum HoldLimitDto {
     Seconds(Seconds),
     Text(String),
-}
-
-/// One entry of `[[holdings]]`. The field names are the ones of
-/// [`HoldingPart`]; a test holds the two together. `name`, `kind` and `root`
-/// are required, and a field that the kind of the entry does not take is not
-/// refused here: that is [`Holding::from_parts`](crate::domain::holding::Holding::from_parts)'s
-/// judgement, which names the key.
-///
-/// `owner` is `"job"`, or `"session:"` and the name of a session.
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct HoldingDto {
-    name: Option<String>,
-    kind: Option<String>,
-    root: Option<String>,
-    owner: Option<String>,
-    grace: Option<Seconds>,
-    warn_above: Option<SizeCapDto>,
-    reclaim_when: Option<ReclaimWhenDto>,
-    sweep: Option<String>,
-    engine: Option<String>,
-    volumes: Option<Vec<String>>,
-}
-
-/// A size cap as the file writes it: `{ high = "30GiB", low = "20GiB" }`. The
-/// field names are the ones of [`SizeCapPart`].
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SizeCapDto {
-    high: Option<SizeDto>,
-    low: Option<SizeDto>,
-}
-
-/// `reclaim_when`: `{ above = { high, low } }` or `{ idle_for = 604800 }`, one
-/// of them. The field names are the ones of [`ReclaimWhenPart`].
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ReclaimWhenDto {
-    above: Option<SizeCapDto>,
-    idle_for: Option<Seconds>,
 }
 
 /// `[census]`. Every key is required, and its name is the last part of the key
@@ -179,74 +176,21 @@ struct PushDto {
     timeout: Option<Seconds>,
 }
 
+/// `[cleanup]`: `max_hold` and `keep`. The other fields are the keys that were
+/// removed ([`RemovedKey`]), read as anything so that the file is refused
+/// naming them.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CleanupDto {
-    mode: Option<String>,
-    idle_after: Option<Seconds>,
     max_hold: Option<Seconds>,
-    work_budget: Option<Seconds>,
     keep: Option<Vec<String>>,
-    roots: Option<Vec<String>>,
-    targets: Option<Vec<TargetDto>>,
-    sweep_budget: Option<Seconds>,
-    sweeps: Option<Vec<SweepDto>>,
-}
-
-/// One entry of `[[cleanup.sweeps]]`. A `name` or `frees` that is missing is
-/// refused naming its key. Which of `program`, `remove` and `empty` is written
-/// (exactly one) is the layering's check, not this reader's.
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SweepDto {
-    name: Option<String>,
-    program: Option<String>,
-    args: Option<Vec<String>>,
-    frees: Option<String>,
-    blocked_by: Option<Vec<String>>,
-    remove: Option<Vec<String>>,
-    empty: Option<bool>,
-}
-
-/// A tool as the file writes it. A field that is missing is refused naming the
-/// key of the tool, so that what is wrong is told by one message.
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ToolDto {
-    program: Option<String>,
-    args: Option<Vec<String>>,
-    scope: Option<String>,
-}
-
-/// One entry of `[[cleanup.targets]]`.
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TargetDto {
-    under: Option<String>,
-    tool: Option<ToolDto>,
-}
-
-/// The `[recipes.<r>.clean]` table: the directory rules or the tool, which
-/// together are the recipe's means.
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CleanDto {
-    dirs: Option<Vec<ArtifactDto>>,
-    tool: Option<ToolDto>,
-}
-
-/// One output directory of a recipe as the file writes it. A missing `beside`
-/// is empty, so the domain refuses it with its own message, and a missing
-/// `cachedir_tag` is `false`.
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ArtifactDto {
-    #[serde(default)]
-    dir: String,
-    #[serde(default)]
-    beside: Vec<String>,
-    #[serde(default)]
-    cachedir_tag: bool,
+    mode: Option<IgnoredAny>,
+    idle_after: Option<IgnoredAny>,
+    roots: Option<IgnoredAny>,
+    work_budget: Option<IgnoredAny>,
+    targets: Option<IgnoredAny>,
+    sweep_budget: Option<IgnoredAny>,
+    sweeps: Option<IgnoredAny>,
 }
 
 /// A size as the file writes it: a whole number of bytes, or text with a unit.
@@ -554,9 +498,12 @@ struct RecipeDto {
     light_add: Option<Vec<PatternDto>>,
     value_flags: Option<Vec<String>>,
     daemons: Option<Vec<PatternDto>>,
-    artifacts: Option<Vec<ArtifactDto>>,
-    clean: Option<CleanDto>,
-    output_clock: Option<String>,
+    /// Removed ([`RemovedRecipeKey`]): read as anything, to be refused.
+    artifacts: Option<IgnoredAny>,
+    /// Removed ([`RemovedRecipeKey`]): read as anything, to be refused.
+    clean: Option<IgnoredAny>,
+    /// Removed ([`RemovedRecipeKey`]): read as anything, to be refused.
+    output_clock: Option<IgnoredAny>,
 }
 
 /// The layer the file at `path` writes, from its text.
@@ -572,7 +519,45 @@ pub(super) fn parse(text: &str, path: &Path) -> Result<PartialSettings, ConfigRe
     })
 }
 
+/// Refuses the first key of the file that was removed, naming it and what
+/// replaced it: the keys of `[cleanup]` and `[[holdings]]` in the order of
+/// [`RemovedKey::ALL`], then the recipes in name order.
+fn refuse_removed(dto: &FileDto) -> Result<(), ValueError> {
+    let cleanup = &dto.cleanup;
+    let written = |removed: RemovedKey| match removed {
+        RemovedKey::CleanupMode => cleanup.mode.is_some(),
+        RemovedKey::CleanupIdleAfter => cleanup.idle_after.is_some(),
+        RemovedKey::CleanupRoots => cleanup.roots.is_some(),
+        RemovedKey::CleanupWorkBudget => cleanup.work_budget.is_some(),
+        RemovedKey::CleanupTargets => cleanup.targets.is_some(),
+        RemovedKey::CleanupSweepBudget => cleanup.sweep_budget.is_some(),
+        RemovedKey::CleanupSweeps => cleanup.sweeps.is_some(),
+        RemovedKey::Holdings => dto.holdings.is_some(),
+    };
+    if let Some(removed) = RemovedKey::ALL
+        .into_iter()
+        .find(|removed| written(*removed))
+    {
+        return Err(values::removed(removed.key(), removed.instead()));
+    }
+    for (raw, recipe) in &dto.recipes {
+        let written = |removed: RemovedRecipeKey| match removed {
+            RemovedRecipeKey::Artifacts => recipe.artifacts.is_some(),
+            RemovedRecipeKey::Clean => recipe.clean.is_some(),
+            RemovedRecipeKey::OutputClock => recipe.output_clock.is_some(),
+        };
+        if let Some(removed) = RemovedRecipeKey::ALL
+            .into_iter()
+            .find(|removed| written(*removed))
+        {
+            return Err(values::removed(removed.key(raw), removed.instead()));
+        }
+    }
+    Ok(())
+}
+
 fn layer(dto: FileDto) -> Result<PartialSettings, ValueError> {
+    refuse_removed(&dto)?;
     let class = dto
         .defaults
         .class
@@ -590,18 +575,77 @@ fn layer(dto: FileDto) -> Result<PartialSettings, ValueError> {
         trees: worktrees(dto.trees)?,
         notify: notify(dto.notify)?,
         daemon: daemon(dto.daemon)?,
-        holdings: dto
-            .holdings
-            .map(|entries| {
-                entries
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, entry)| holding(index, entry))
-                    .collect::<Result<Vec<_>, _>>()
-            })
-            .transpose()?,
         census: dto.census.map(census).transpose()?,
+        space: dto.space.map(space).transpose()?,
         max_hold: max_hold(dto.max_hold)?,
+    })
+}
+
+/// `[space]`. A resource's `name`, `kind` and `locations` are required, a kind
+/// is one of the domain's names, and a name is checked; whether the rules
+/// parse and the ages are in order are the layering's checks.
+fn space(dto: SpaceDto) -> Result<PartialSpace, ValueError> {
+    let recover_above = size(SpaceKey::RecoverAbove.key(), dto.recover_above)?;
+    let resources = dto
+        .resources
+        .unwrap_or_default()
+        .into_iter()
+        .enumerate()
+        .map(|(index, entry)| space_resource(index, entry))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut ages = BTreeMap::new();
+    for (raw, entry) in dto.ages.unwrap_or_default() {
+        let kind = values::space_kind(SpaceKey::Ages.key(), &raw)?;
+        let partial = PartialAges {
+            idle_after: span(&key::space_ages_key(&raw, "idle_after"), entry.idle_after)?,
+            stale_after: span(&key::space_ages_key(&raw, "stale_after"), entry.stale_after)?,
+        };
+        ages.insert(kind, partial);
+    }
+    let mut claims = BTreeMap::new();
+    for (raw, names) in dto.claims.unwrap_or_default() {
+        let class = values::name(key::space_claim_key(&raw, None), &raw, ResourceClass::new)?;
+        let names = names
+            .iter()
+            .enumerate()
+            .map(|(index, name)| {
+                values::name(
+                    key::space_claim_key(&raw, Some(index)),
+                    name,
+                    ResourceName::new,
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        claims.insert(class, names);
+    }
+    Ok(PartialSpace {
+        root: dto.root.map(PathBuf::from),
+        allow: dto.allow.unwrap_or_default(),
+        deny: dto.deny.unwrap_or_default(),
+        recover_above,
+        resources,
+        ages,
+        claims,
+    })
+}
+
+/// One entry of `[[space.resources]]`, named by its position.
+fn space_resource(index: usize, dto: ResourceDto) -> Result<PartialResource, ValueError> {
+    let field = |name: &str| key::space_entry_key(SpaceKey::Resources, index, Some(name));
+    let name = dto
+        .name
+        .ok_or_else(|| values::space_missing(field("name")))?;
+    let kind = dto
+        .kind
+        .ok_or_else(|| values::space_missing(field("kind")))?;
+    let locations = dto
+        .locations
+        .ok_or_else(|| values::space_missing(field("locations")))?;
+    Ok(PartialResource {
+        name: values::name(field("name"), &name, ResourceName::new)?,
+        kind: values::space_kind(field("kind"), &kind)?,
+        locations,
+        copies: dto.copies.unwrap_or(1),
     })
 }
 
@@ -620,87 +664,6 @@ fn max_hold(
             Ok((class, limit))
         })
         .collect()
-}
-
-/// One entry of `[[holdings]]`, named by its position. A field that is missing
-/// and a text that is no kind, owner, name or volume are refused here, naming
-/// the key. Whether the kind takes the field, whether the paths are absolute
-/// and whether the caps and lengths are in order are the layering's checks.
-fn holding(index: usize, dto: HoldingDto) -> Result<PartialHolding, ValueError> {
-    let at = |path| holding_key(index, path);
-    let field = |part| at(HoldingKeyPath::Field(part));
-    let name = dto
-        .name
-        .ok_or_else(|| values::holding_missing(field(HoldingPart::Name), HoldingPart::Name))?;
-    let kind = dto
-        .kind
-        .ok_or_else(|| values::holding_missing(field(HoldingPart::Kind), HoldingPart::Kind))?;
-    let root = dto
-        .root
-        .ok_or_else(|| values::holding_missing(field(HoldingPart::Root), HoldingPart::Root))?;
-    let volumes = dto
-        .volumes
-        .map(|names| {
-            names
-                .iter()
-                .map(|raw| values::container_volume(field(HoldingPart::Volumes), raw))
-                .collect::<Result<Vec<ContainerVolume>, _>>()
-        })
-        .transpose()?;
-    let warn_above = dto
-        .warn_above
-        .map(|cap| cap_parts(cap, |part| at(HoldingKeyPath::WarnAbove(part))))
-        .transpose()?;
-    Ok(PartialHolding {
-        name: values::name(field(HoldingPart::Name), &name, HoldingName::new)?,
-        kind: values::holding_kind(field(HoldingPart::Kind), &kind)?,
-        root: PathBuf::from(root),
-        owner: dto
-            .owner
-            .map(|raw| values::work_owner(field(HoldingPart::Owner), &raw))
-            .transpose()?,
-        grace: span(&field(HoldingPart::Grace), dto.grace)?,
-        warn_above,
-        when: dto
-            .reclaim_when
-            .map(|when| when_parts(index, when))
-            .transpose()?,
-        sweep: dto
-            .sweep
-            .map(|raw| values::name(field(HoldingPart::Sweep), &raw, SweepName::new))
-            .transpose()?,
-        engine: dto.engine.map(PathBuf::from),
-        volumes,
-    })
-}
-
-/// A size cap; `key` names one of its marks. A cap needs both marks.
-fn cap_parts(dto: SizeCapDto, key: impl Fn(SizeCapPart) -> String) -> Result<CapParts, ValueError> {
-    let mark = |part: SizeCapPart, written: Option<SizeDto>| {
-        size(&key(part), written)?.ok_or_else(|| values::cap_missing(key(part), part))
-    };
-    Ok(CapParts {
-        high: mark(SizeCapPart::High, dto.high)?,
-        low: mark(SizeCapPart::Low, dto.low)?,
-    })
-}
-
-/// The `reclaim_when` of the entry at `index`: one of `above` and `idle_for`.
-/// Both or neither is refused naming `reclaim_when`.
-fn when_parts(index: usize, dto: ReclaimWhenDto) -> Result<WhenParts, ValueError> {
-    let at = |path| holding_key(index, path);
-    match (dto.above, dto.idle_for) {
-        (Some(cap), None) => Ok(WhenParts::Above(cap_parts(cap, |part| {
-            at(HoldingKeyPath::ReclaimAbove(part))
-        })?)),
-        (None, Some(idle)) => Ok(WhenParts::IdleFor(seconds(
-            &at(HoldingKeyPath::ReclaimWhen(ReclaimWhenPart::IdleFor)),
-            idle,
-        )?)),
-        (Some(_), Some(_)) | (None, None) => Err(values::when_forms(at(HoldingKeyPath::Field(
-            HoldingPart::When,
-        )))),
-    }
 }
 
 /// `[census]`. Every key is required.
@@ -814,131 +777,15 @@ fn worktrees(dto: WorktreesDto) -> Result<PartialWorktrees, ValueError> {
     })
 }
 
+/// `[cleanup]`: `max_hold` and `keep` (the keys that were removed are refused
+/// before, by [`refuse_removed`]).
 fn cleanup(dto: CleanupDto) -> Result<PartialCleanup, ValueError> {
-    let mode = dto
-        .mode
-        .map(|raw| values::clean_mode(CleanupKey::Mode.key(), &raw))
-        .transpose()?;
     Ok(PartialCleanup {
-        mode,
-        idle_after: span(CleanupKey::IdleAfter.key(), dto.idle_after)?,
         max_hold: span(CleanupKey::MaxHold.key(), dto.max_hold)?,
-        work_budget: span(CleanupKey::WorkBudget.key(), dto.work_budget)?,
         keep: dto
             .keep
             .map(|paths| paths.into_iter().map(PathBuf::from).collect()),
-        roots: dto
-            .roots
-            .map(|paths| paths.into_iter().map(PathBuf::from).collect()),
-        targets: dto
-            .targets
-            .map(|entries| {
-                entries
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, entry)| target(index, entry))
-                    .collect::<Result<Vec<_>, _>>()
-            })
-            .transpose()?,
-        sweep_budget: span(CleanupKey::SweepBudget.key(), dto.sweep_budget)?,
-        sweeps: dto
-            .sweeps
-            .map(|entries| {
-                entries
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, entry)| sweep(index, entry))
-                    .collect::<Result<Vec<_>, _>>()
-            })
-            .transpose()?,
     })
-}
-
-/// One entry of `[[cleanup.sweeps]]`, named by its position. Whether exactly
-/// one of `program`, `remove` and `empty` is written, whether the program and
-/// the directory are absolute, whether the entries are plain relative paths,
-/// and whether `blocked_by` names recipes that exist, are the layering's
-/// checks.
-fn sweep(index: usize, dto: SweepDto) -> Result<PartialSweep, ValueError> {
-    let at = |field| key::cleanup_sweep_field(index, field);
-    let name = dto
-        .name
-        .ok_or_else(|| values::sweep_missing(at(SweepField::Name), "a `name`"))?;
-    let frees = dto.frees.ok_or_else(|| {
-        values::sweep_missing(
-            at(SweepField::Frees),
-            "`frees`, the directory it frees space on",
-        )
-    })?;
-    let blocked_by = dto
-        .blocked_by
-        .map(|names| {
-            names
-                .iter()
-                .map(|raw| values::name(at(SweepField::BlockedBy), raw, RecipeName::new))
-                .collect::<Result<Vec<_>, _>>()
-        })
-        .transpose()?;
-    Ok(PartialSweep {
-        name: values::name(at(SweepField::Name), &name, SweepName::new)?,
-        program: dto.program.map(PathBuf::from),
-        args: dto.args.unwrap_or_default(),
-        frees: PathBuf::from(frees),
-        blocked_by,
-        remove: dto.remove,
-        empty: dto.empty,
-    })
-}
-
-/// A tool from what the file wrote at `at`; the program, the scope and the
-/// arguments are what it is made of, and whether they fit each other is the
-/// layering's check.
-fn tool(at: ToolAt<'_>, dto: ToolDto) -> Result<PartialTool, ValueError> {
-    let program = dto
-        .program
-        .ok_or_else(|| values::tool_missing(at.field(ToolField::Program), "a `program`"))?;
-    let scope = dto
-        .scope
-        .ok_or_else(|| values::tool_missing(at.field(ToolField::Scope), "a `scope`"))?;
-    Ok(PartialTool {
-        program: PathBuf::from(program),
-        args: dto.args.unwrap_or_default(),
-        scope: values::tool_scope(at.field(ToolField::Scope), &scope)?,
-    })
-}
-
-/// One entry of `[[cleanup.targets]]`, named by its position.
-fn target(index: usize, dto: TargetDto) -> Result<PartialTarget, ValueError> {
-    let key = key::cleanup_target(index);
-    let (Some(under), Some(tool_dto)) = (dto.under, dto.tool) else {
-        return Err(values::target_missing(key));
-    };
-    Ok(PartialTarget {
-        under: PathBuf::from(under),
-        tool: tool(ToolAt::Target(index), tool_dto)?,
-    })
-}
-
-/// The output directories of the list at `key`; each is named by its position
-/// when it is refused.
-fn artifacts(
-    key: &str,
-    dtos: Option<Vec<ArtifactDto>>,
-) -> Result<Option<Vec<ArtifactRule>>, ValueError> {
-    dtos.map(|dtos| {
-        dtos.into_iter()
-            .enumerate()
-            .map(|(at, dto)| {
-                values::artifact(
-                    format!("{key}[{at}]"),
-                    dto.dir,
-                    dto.beside,
-                    dto.cachedir_tag,
-                )
-            })
-            .collect()
-    })
-    .transpose()
 }
 
 /// A size of the rule at `key`, from the number or the text the file wrote.
@@ -1569,20 +1416,6 @@ fn recipes(
                     Ok((values::name(env_key, &variable, EnvName::new)?, value))
                 })
                 .collect::<Result<_, ValueError>>()?;
-            // `artifacts` is another name for `clean.dirs`: written in either
-            // place it is the recipe's directory rules, and not in both.
-            let (clean_dirs, clean_tool) = match dto.clean {
-                Some(clean) => (clean.dirs, clean.tool),
-                None => (None, None),
-            };
-            if dto.artifacts.is_some() && clean_dirs.is_some() {
-                return Err(values::dirs_twice(key::recipe_clean_dirs(&raw)));
-            }
-            let (dirs_key, dirs) = if clean_dirs.is_some() {
-                (key::recipe_clean_dirs(&raw), clean_dirs)
-            } else {
-                (key::recipe_artifacts(&raw), dto.artifacts)
-            };
             let recipe = PartialRecipe {
                 detect: dto.detect,
                 class,
@@ -1593,23 +1426,15 @@ fn recipes(
                 light_add: patterns(&format!("{}_add", key::recipe_light(&raw)), dto.light_add)?,
                 value_flags: dto.value_flags,
                 daemons: patterns(&key::recipe_daemons(&raw), dto.daemons)?,
-                artifacts: artifacts(&dirs_key, dirs)?,
-                tool: clean_tool
-                    .map(|tool_dto| tool(ToolAt::Recipe(&name), tool_dto))
-                    .transpose()?,
-                output_clock: dto
-                    .output_clock
-                    .map(|text| values::output_clock(key::recipe_output_clock(&raw), &text))
-                    .transpose()?,
             };
             Ok((name, recipe))
         })
         .collect()
 }
 
-/// The keys of the DTOs of a holding are the names the domain declares, so that
-/// a key is spelled once ([`HoldingPart`], [`SizeCapPart`], [`ReclaimWhenPart`],
-/// [`CensusKey`] and [`DaemonKey`]).
+/// The keys of the DTOs are the names the settings declare, so that a key is
+/// spelled once ([`CensusKey`], [`DaemonKey`], [`SpaceKey`], and the removed
+/// keys of [`RemovedKey`] and [`RemovedRecipeKey`]).
 #[cfg(test)]
 mod key_tests {
     use super::*;
@@ -1639,27 +1464,39 @@ mod key_tests {
     }
 
     #[test]
-    fn the_keys_of_a_holding_are_the_parts_the_domain_names() {
-        assert_eq!(
-            keys_of("[[holdings]]\nbogus = 0\n"),
-            sorted(&HoldingPart::NAMES)
-        );
+    fn the_keys_of_space_end_the_keys_the_settings_name() {
+        let tails: Vec<&str> = SpaceKey::ALL
+            .iter()
+            .filter_map(|key| key.key().strip_prefix("space."))
+            .collect();
+        assert_eq!(tails.len(), SpaceKey::ALL.len());
+        assert_eq!(keys_of("[space]\nbogus = 0\n"), sorted(&tails));
     }
 
     #[test]
-    fn the_keys_of_a_cap_are_the_parts_the_domain_names() {
-        assert_eq!(
-            keys_of("[[holdings]]\nwarn_above = { bogus = 0 }\n"),
-            sorted(&SizeCapPart::NAMES)
+    fn the_keys_of_cleanup_are_the_ones_it_has_and_the_ones_that_were_removed() {
+        let mut names: Vec<&str> = CleanupKey::ALL
+            .iter()
+            .filter_map(|key| key.key().strip_prefix("cleanup."))
+            .collect();
+        names.extend(
+            RemovedKey::ALL
+                .iter()
+                .filter_map(|key| key.key().strip_prefix("cleanup.")),
         );
+        assert_eq!(keys_of("[cleanup]\nbogus = 0\n"), sorted(&names));
     }
 
     #[test]
-    fn the_forms_of_reclaim_when_are_the_parts_the_domain_names() {
-        assert_eq!(
-            keys_of("[[holdings]]\nreclaim_when = { bogus = 0 }\n"),
-            sorted(&ReclaimWhenPart::NAMES)
-        );
+    fn every_removed_key_of_a_recipe_is_a_key_the_recipe_reads_to_refuse_it() {
+        let keys = keys_of("[recipes.cargo]\nbogus = 0\n");
+        for removed in RemovedRecipeKey::ALL {
+            assert!(
+                keys.contains(&removed.name().to_owned()),
+                "{}",
+                removed.name()
+            );
+        }
     }
 
     #[test]

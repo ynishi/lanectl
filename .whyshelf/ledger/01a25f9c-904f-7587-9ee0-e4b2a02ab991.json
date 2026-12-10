@@ -1,0 +1,33 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796900423843,
+  "expires": null,
+  "frame": [
+    {
+      "address": "3af44adbf9701d4ddab82c8324200855db0a84ee",
+      "hash": "sha256:77a1fbc4edb2e57f8ff081ff88d82c0dd45c1098153302f41cb6618e8bccf204",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "39"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a25583-3e50-72b4-8560-f72cb9743e1a"
+    }
+  ],
+  "id": "01a25f9c-904f-7587-9ee0-e4b2a02ab991",
+  "kind": "decision",
+  "reason": "space model: only regenerable resources are reclaimed, by bands and a needed amount; worktrees with ignored non-cache files are kept; cargo test (2322 passed), clippy -D warnings and fmt passed on feat/space-model",
+  "revision": "57c5f79e824bbc8f3e6370ae1715bf3cbf6abeb2",
+  "seen": "sha256:8b4e081ee54ca1e940d01ce0c96df9231e4b2687fb98fb85a778088460fa266c",
+  "seen_address": "fd4f75242fb3a8ccdddba947e381c8f2d4984e90",
+  "subject": "01a25583-523e-71a4-8f73-d747f4bad884",
+  "v": 1,
+  "verb": "approve"
+}

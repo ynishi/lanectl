@@ -27,8 +27,8 @@
 //!   POST /inbox      InboxRequestWire     -> RenderedDto (what `inbox` shows)
 //!   POST /keep       KeepRequestWire      -> RenderedDto (what `keep` shows)
 //!   POST /unkeep     UnkeepRequestWire    -> RenderedDto (what `unkeep` shows)
-//!   POST /clean      CleanRequestWire     -> events RemovalEvent: what `clean` shows (the daemon cleans
-//!                                            while the stream is open; POST /stop cancels it)
+//!   POST /clean      CleanRequestWire     -> events RemovalEvent: what `clean` shows (the daemon reclaims
+//!                                            space while the stream is open; POST /stop cancels it)
 //!   POST /worktrees  WorktreesRequestWire -> events RemovalEvent: what `worktrees` shows (likewise)
 //!   POST /config     ConfigRequest        -> RenderedDto (what `config show --daemon` shows)
 //!   a body that is not of the request's type: axum's own 4xx; a value the domain refuses, or a

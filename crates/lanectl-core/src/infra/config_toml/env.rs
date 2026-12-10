@@ -34,7 +34,7 @@ use super::values::{self, Problem, ValueError};
 use super::{ConfigOrigin, ConfigReadError, locations};
 use crate::app::settings::PartialSettings;
 use crate::app::settings::key::{
-    CleanupKey, DaemonKey, DefaultsKey, GuardKey, HealthKey, TimingKey,
+    CleanupKey, DaemonKey, DefaultsKey, GuardKey, HealthKey, RemovedKey, TimingKey,
 };
 use crate::domain::census::{HomeDir, Protection};
 use crate::domain::ids::ResourceClass;
@@ -282,16 +282,18 @@ fn health_reader(key: HealthKey) -> Option<Reader> {
 fn cleanup_reader(key: CleanupKey) -> Option<Reader> {
     let name = key.key();
     match key {
-        CleanupKey::Mode => reader(move |raw, layer| {
-            layer.cleanup.mode = Some(values::clean_mode(name, raw)?);
-            Ok(())
-        }),
-        CleanupKey::IdleAfter => seconds(name, |layer| &mut layer.cleanup.idle_after),
         CleanupKey::MaxHold => seconds(name, |layer| &mut layer.cleanup.max_hold),
-        CleanupKey::WorkBudget => seconds(name, |layer| &mut layer.cleanup.work_budget),
-        CleanupKey::SweepBudget => seconds(name, |layer| &mut layer.cleanup.sweep_budget),
-        CleanupKey::Keep | CleanupKey::Roots | CleanupKey::Targets | CleanupKey::Sweeps => None,
+        CleanupKey::Keep => None,
     }
+}
+
+/// The variable of a key that was removed ([`RemovedKey`]) that `env` sets,
+/// with the key, if any: the first in the order of [`RemovedKey::ALL`].
+fn removed_variable(env: &Environment) -> Option<(String, RemovedKey)> {
+    RemovedKey::ALL
+        .into_iter()
+        .map(|removed| (variable(removed.key()), removed))
+        .find(|(name, _)| env.get(name).is_some())
 }
 
 fn daemon_reader(key: DaemonKey) -> Option<Reader> {
@@ -304,8 +306,15 @@ fn daemon_reader(key: DaemonKey) -> Option<Reader> {
     }
 }
 
+/// Whether lanectl reads `name`: a place, a key a variable writes, or a key
+/// that was removed (read only to be refused, so it is not warned of as one
+/// lanectl does not know).
 fn is_known(name: &str) -> bool {
-    PLACES.contains(&name) || readers().any(|(key, _)| variable(key) == name)
+    PLACES.contains(&name)
+        || readers().any(|(key, _)| variable(key) == name)
+        || RemovedKey::ALL
+            .into_iter()
+            .any(|removed| variable(removed.key()) == name)
 }
 
 /// Warns of each variable that starts with `LANECTL_` and is not one lanectl
@@ -325,6 +334,12 @@ pub(super) fn warn_unknown(env: &Environment) {
 
 /// What the `LANECTL_*` variables of `env` write.
 pub(super) fn layer(env: &Environment) -> Result<PartialSettings, ConfigReadError> {
+    if let Some((name, removed)) = removed_variable(env) {
+        return Err(parse_error(
+            &name,
+            values::removed(removed.key(), removed.instead()),
+        ));
+    }
     let mut layer = PartialSettings::default();
     for (key, read) in readers() {
         let name = variable(key);
@@ -348,13 +363,10 @@ mod tests {
             "defaults.priority" => "7",
             "guard.mode" => "shadow",
             "guard.stop_scope" => "tree",
-            "cleanup.mode" => "dry_run",
             "daemon.listen" => "127.0.0.1:0",
-            "timing.heartbeat_within"
-            | "timing.waiter_stale_after"
-            | "guard.confirm_after"
-            | "cleanup.work_budget"
-            | "cleanup.sweep_budget" => "100",
+            "timing.heartbeat_within" | "timing.waiter_stale_after" | "guard.confirm_after" => {
+                "100"
+            }
             "cleanup.max_hold" => "1000",
             _ => "5",
         }
@@ -392,16 +404,39 @@ mod tests {
         }
         assert!(is_known(locations::CONFIG_VAR));
         assert!(is_known(locations::STATE_VAR));
-        for key in [
-            GuardKey::ExemptAncestors.key(),
-            CleanupKey::Keep.key(),
-            CleanupKey::Roots.key(),
-            CleanupKey::Targets.key(),
-            CleanupKey::Sweeps.key(),
-        ] {
+        for key in [GuardKey::ExemptAncestors.key(), CleanupKey::Keep.key()] {
             assert!(!is_known(&variable(key)), "{key}");
         }
         assert!(!is_known("LANECTL_NOTHING"));
+        for removed in RemovedKey::ALL {
+            assert!(is_known(&variable(removed.key())), "{}", removed.key());
+        }
+    }
+
+    #[test]
+    fn a_variable_of_a_removed_key_is_refused_naming_it_and_what_replaced_it() {
+        for (name, value) in [
+            ("LANECTL_CLEANUP_MODE", "on"),
+            ("LANECTL_CLEANUP_IDLE_AFTER", "90"),
+            ("LANECTL_CLEANUP_WORK_BUDGET", "100"),
+            ("LANECTL_CLEANUP_SWEEP_BUDGET", "100"),
+        ] {
+            let error = layer(&Environment::from_pairs([(name, value)])).unwrap_err();
+            let ConfigReadError::Parse { origin, source } = error else {
+                panic!("{name}: not a parse error");
+            };
+            assert_eq!(origin, ConfigOrigin::Env(name.to_owned()));
+            let said = source.to_string();
+            assert!(said.contains("was removed"), "{name}: {said}");
+        }
+        let said = layer(&Environment::from_pairs([(
+            "LANECTL_CLEANUP_IDLE_AFTER",
+            "90",
+        )]))
+        .unwrap_err()
+        .to_string();
+        assert!(said.contains("LANECTL_CLEANUP_IDLE_AFTER"), "{said}");
+        assert!(layer(&Environment::from_pairs([("LANECTL_CLEANUP_MODE", "")])).is_ok());
     }
 
     #[test]
@@ -413,7 +448,7 @@ mod tests {
                 assert_ne!(one.variable, other.variable);
             }
         }
-        assert_eq!(listed.len(), 24);
+        assert_eq!(listed.len(), 20);
         assert_eq!(
             listed.first().map(|setting| setting.key),
             Some(DefaultsKey::Class.key())

@@ -7,7 +7,7 @@
 //! environment reader and the error that points at it.
 //!
 //! ```text
-//!   TimingKey / DefaultsKey / GuardKey / HealthKey / CleanupKey ──key()──> "timing.poll_interval", "defaults.class", "guard.mode", "cleanup.mode"
+//!   TimingKey / DefaultsKey / GuardKey / HealthKey / CleanupKey ──key()──> "timing.poll_interval", "defaults.class", "guard.mode", "cleanup.max_hold"
 //!        │                                       │
 //!        │                                       └─> the LANECTL_* variable (derived by the environment reader)
 //!        └─ of / slot ──> the field of PartialTiming and Timing it names
@@ -16,9 +16,15 @@
 //!   health_rule(gauge, level, field) ──> "health.disk.below", "health.disk.critical.below", "health.disks.data.path",
 //!                                         "health.swap.recover_below", "health.memory.on_alert",
 //!                                         "health.pressure.hold", "health.pressure.critical.on_alert"
-//!   holding_key(index, HoldingKeyPath) ──> "holdings[1].sweep", "holdings[1].reclaim_when.above.high"
 //!   CensusKey ──key()──> "census.scan", "census.top", "census.min_size", "census.min_growth"
 //!   DaemonKey ──key()──> "daemon.listen"
+//!   SpaceKey ──key()──> "space.root", "space.allow", "space.deny", "space.recover_above",
+//!                       "space.resources", "space.ages", "space.claims"
+//!   space_entry_key(list, index, field) ──> "space.allow[0]", "space.resources[1].copies"
+//!   space_ages_key(kind, field) ──> "space.ages.cargo_target.idle_after"
+//!   space_claim_key(class, index) ──> "space.claims.rust[0]"
+//!   RemovedKey ──key() / instead()──> "cleanup.sweeps", and the `[space]` key that replaced it
+//!   RemovedRecipeKey ──key(recipe) / instead()──> "recipes.cargo.artifacts", and the same
 //! ```
 //!
 //! # Invariants
@@ -26,19 +32,17 @@
 //! - A key has no other spelling in the crate: the places that need one call
 //!   [`TimingKey::key`], [`DefaultsKey::key`], [`GuardKey::key`],
 //!   [`HealthKey::key`], [`CleanupKey::key`], [`CensusKey::key`],
-//!   [`DaemonKey::key`] or a builder of this module.
+//!   [`DaemonKey::key`], [`SpaceKey::key`] or a builder of this module.
 //! - [`TimingKey::ALL`] lists every field of [`Timing`] once, in field order.
-//! - [`holding_key`] is the one function that spells a key of a holding: the
-//!   names below `holdings[i]` come from the declared sets of the domain
-//!   ([`HoldingKeyPath`]), so a refusal of a holding names a key that no string
-//!   of this crate spells by hand.
+//! - A key that was removed is spelt once too, in [`RemovedKey`] or
+//!   [`RemovedRecipeKey`], with the words that name what replaced it: a
+//!   settings file that writes one is refused with them, never read as
+//!   nothing.
 
 use core::fmt::Display;
 
 use super::timing::{PartialTiming, Timing};
 use crate::domain::health::{Direction, DiskSlot, GaugeId, GaugeKind, Level};
-use crate::domain::holding::HoldingKeyPath;
-use crate::domain::ids::RecipeName;
 use crate::domain::names::named;
 use crate::domain::time::Span;
 
@@ -175,163 +179,127 @@ impl GuardKey {
 
 named! {
     lists(pub)
-    /// A key under `cleanup`: how build output is removed.
+    /// A key under `cleanup`: the keeps, and how long the hold of a removal
+    /// lasts.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum CleanupKey {
-        /// The upper limit of what a cleaning may do.
-        Mode => "cleanup.mode",
-        /// How long a workspace must have gone unused to be a candidate.
-        IdleAfter => "cleanup.idle_after",
-        /// How long a hold on a workspace lasts at most.
+        /// How long a hold for a removal lasts at most.
         MaxHold => "cleanup.max_hold",
-        /// The places whose build output is never removed.
+        /// The places a reclaim takes last.
         Keep => "cleanup.keep",
-        /// The directories whose work trees a cleaning looks for.
-        Roots => "cleanup.roots",
-        /// How long the work of one workspace may take after its hold is taken.
-        WorkBudget => "cleanup.work_budget",
-        /// The tools that clean the work trees under a directory.
-        Targets => "cleanup.targets",
-        /// How long a sweep may take after the workspaces are held for it.
-        SweepBudget => "cleanup.sweep_budget",
-        /// The programs that clean what belongs to no workspace.
-        Sweeps => "cleanup.sweeps",
     }
 }
 
 impl CleanupKey {
-    /// The key as the user sees it, such as `cleanup.mode`.
+    /// The key as the user sees it, such as `cleanup.max_hold`.
     pub const fn key(self) -> &'static str {
         self.name()
     }
 }
 
-/// A field of one entry of `cleanup.sweeps`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SweepField {
-    /// The sweep's name.
-    Name,
-    /// The program.
-    Program,
-    /// Its arguments.
-    Args,
-    /// The directory it frees space on.
-    Frees,
-    /// The recipes whose heavy processes stop it.
-    BlockedBy,
-    /// The entries lanectl removes itself.
-    Remove,
-    /// That lanectl empties the directory itself.
-    Empty,
+named! {
+    lists(pub)
+    /// A key lanectl no longer reads: the cleaning of workspaces, the sweeps
+    /// and the holdings, which `[space]` replaced. A settings file (or a
+    /// `LANECTL_*` variable) that writes one is refused with the words of
+    /// [`instead`](Self::instead), never read as nothing.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum RemovedKey {
+        /// The upper limit of what a cleaning did.
+        CleanupMode => "cleanup.mode",
+        /// How long a workspace had to go unused.
+        CleanupIdleAfter => "cleanup.idle_after",
+        /// The directories a cleaning looked for work trees under.
+        CleanupRoots => "cleanup.roots",
+        /// How long the work of one workspace could take.
+        CleanupWorkBudget => "cleanup.work_budget",
+        /// The tools that cleaned the work trees under a directory.
+        CleanupTargets => "cleanup.targets",
+        /// How long a sweep could take.
+        CleanupSweepBudget => "cleanup.sweep_budget",
+        /// The programs that cleaned what belonged to no workspace.
+        CleanupSweeps => "cleanup.sweeps",
+        /// What held disk space (`[[holdings]]`), work copies among them.
+        Holdings => "holdings",
+    }
 }
 
-impl SweepField {
-    /// The field's name in the settings file.
-    pub const fn name(self) -> &'static str {
+impl RemovedKey {
+    /// The key as the user wrote it, such as `cleanup.sweeps`.
+    pub const fn key(self) -> &'static str {
+        self.name()
+    }
+
+    /// What to write instead: the `[space]` key that replaced it, or why
+    /// nothing did.
+    pub fn instead(self) -> String {
+        let (allow, resources, ages) = (
+            SpaceKey::Allow.key(),
+            SpaceKey::Resources.key(),
+            SpaceKey::Ages.key(),
+        );
         match self {
-            Self::Name => "name",
-            Self::Program => "program",
-            Self::Args => "args",
-            Self::Frees => "frees",
-            Self::BlockedBy => "blocked_by",
-            Self::Remove => "remove",
-            Self::Empty => "empty",
+            Self::CleanupMode => {
+                "write what may be reclaimed in `[space]` (no `[space]` means nothing is reclaimed)"
+                    .to_owned()
+            }
+            Self::CleanupIdleAfter => {
+                format!("how long a place goes untouched before it is idle is `{ages}`")
+            }
+            Self::CleanupRoots => format!(
+                "write the places a reclaim may take in `{allow}` (below `{}`)",
+                SpaceKey::Root.key()
+            ),
+            Self::CleanupWorkBudget | Self::CleanupSweepBudget => {
+                "the time a reclaim may take is the time limit of the reaction that runs it"
+                    .to_owned()
+            }
+            Self::CleanupTargets | Self::CleanupSweeps => {
+                format!("write what may be reclaimed in `[space]` (`{allow}`, `{resources}`)")
+            }
+            Self::Holdings => format!(
+                "write what holds space in `{resources}`, and what may be reclaimed in `{allow}`"
+            ),
         }
     }
 }
 
-/// The key of one entry of `cleanup.sweeps`, by its position.
-pub fn cleanup_sweep(index: usize) -> String {
-    format!("{}[{index}]", CleanupKey::Sweeps.key())
-}
-
-/// The key of one field of one entry of `cleanup.sweeps`.
-pub fn cleanup_sweep_field(index: usize, field: SweepField) -> String {
-    format!("{}.{}", cleanup_sweep(index), field.name())
-}
-
-/// The key of one entry of the `remove` list of one entry of `cleanup.sweeps`,
-/// by their positions (`cleanup.sweeps[0].remove[1]`).
-pub fn cleanup_sweep_remove_entry(index: usize, entry: usize) -> String {
-    format!(
-        "{}[{entry}]",
-        cleanup_sweep_field(index, SweepField::Remove)
-    )
-}
-
-/// The key of one entry of `cleanup.targets`, by its position.
-pub fn cleanup_target(index: usize) -> String {
-    format!("{}[{index}]", CleanupKey::Targets.key())
-}
-
-/// A field of one entry of `cleanup.targets`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TargetField {
-    /// The directory whose work trees the tool cleans.
-    Under,
-    /// The tool.
-    Tool,
-}
-
-impl TargetField {
-    /// The field's name in the settings file.
-    pub(crate) const fn name(self) -> &'static str {
-        match self {
-            Self::Under => "under",
-            Self::Tool => "tool",
-        }
+named! {
+    lists(pub)
+    /// A key of a recipe lanectl no longer reads (`recipes.<name>.<key>`): a
+    /// recipe no longer says what a cleaning removes. A settings file that
+    /// writes one is refused with the words of [`instead`](Self::instead).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum RemovedRecipeKey {
+        /// The directories the recipe's build wrote output to.
+        Artifacts => "artifacts",
+        /// The `clean` table: the directory rules (`dirs`) or the tool.
+        Clean => "clean",
+        /// Whether the time of the output showed a build.
+        OutputClock => "output_clock",
     }
 }
 
-/// The key of one field of one entry of `cleanup.targets`.
-pub(crate) fn cleanup_target_field(index: usize, field: TargetField) -> String {
-    format!("{}.{}", cleanup_target(index), field.name())
-}
-
-/// A field of a tool of the cleanup, whether of a target or of a recipe.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ToolField {
-    /// The program.
-    Program,
-    /// Its arguments.
-    Args,
-    /// Where it works.
-    Scope,
-}
-
-impl ToolField {
-    /// The field's name in the settings file.
-    pub(crate) const fn name(self) -> &'static str {
-        match self {
-            Self::Program => "program",
-            Self::Args => "args",
-            Self::Scope => "scope",
-        }
-    }
-}
-
-/// Where a tool of the cleanup is written: in an entry of `cleanup.targets`
-/// or in the `clean` table of a recipe.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ToolAt<'a> {
-    /// The tool of the entry of `cleanup.targets` at this position.
-    Target(usize),
-    /// The tool of this recipe's `clean` table.
-    Recipe(&'a RecipeName),
-}
-
-impl ToolAt<'_> {
-    /// The key of the tool.
-    pub(crate) fn key(self) -> String {
-        match self {
-            Self::Target(index) => cleanup_target_field(index, TargetField::Tool),
-            Self::Recipe(name) => format!("{}.tool", recipe_clean(name)),
-        }
+impl RemovedRecipeKey {
+    /// The key of this field of the recipe `name`, such as
+    /// `recipes.cargo.artifacts`.
+    pub fn key(self, name: impl Display) -> String {
+        format!("{}.{}", recipe(name), self.name())
     }
 
-    /// The key of one field of the tool.
-    pub(crate) fn field(self, field: ToolField) -> String {
-        format!("{}.{}", self.key(), field.name())
+    /// What to write instead: the `[space]` keys that replaced it.
+    pub fn instead(self) -> String {
+        match self {
+            Self::Artifacts | Self::Clean => format!(
+                "a recipe no longer says what is removed: write the build output in `[space]` (`{}`, `{}`)",
+                SpaceKey::Resources.key(),
+                SpaceKey::Allow.key()
+            ),
+            Self::OutputClock => format!(
+                "the time a place was last touched is read from the disk: write how long a kind goes untouched in `{}`",
+                SpaceKey::Ages.key()
+            ),
+        }
     }
 }
 
@@ -488,18 +456,6 @@ pub fn notify_push_field(index: usize, field: PushField) -> String {
     format!("{}.{}", notify_push(index), field.name())
 }
 
-/// The key of the list of holdings (`[[holdings]]`).
-pub const HOLDINGS: &str = "holdings";
-
-/// The key of one value of the entry at `index` of `holdings`: `holdings[<index>].`
-/// followed by the names of `path`, joined with `.`. This is the one function
-/// that spells a key of a holding; the names come from the declared sets of
-/// the domain ([`HoldingKeyPath`]), so no field name is written here.
-pub fn holding_key(index: usize, path: HoldingKeyPath) -> String {
-    let names: Vec<&str> = path.names().collect();
-    format!("{HOLDINGS}[{index}].{}", names.join("."))
-}
-
 named! {
     lists(pub)
     /// A key under `census`: how the census walks the disk.
@@ -537,6 +493,59 @@ impl DaemonKey {
     /// The key as the user sees it, such as `daemon.listen`.
     pub const fn key(self) -> &'static str {
         self.name()
+    }
+}
+
+named! {
+    lists(pub)
+    /// A key under `space`: what a reclaim of space may take, and how much it
+    /// wants.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum SpaceKey {
+        /// The directory whose children a reclaim looks at.
+        Root => "space.root",
+        /// The rules that allow places to be taken.
+        Allow => "space.allow",
+        /// The rules that close places.
+        Deny => "space.deny",
+        /// The free space a reclaim brings the disk above.
+        RecoverAbove => "space.recover_above",
+        /// The build caches with their copies.
+        Resources => "space.resources",
+        /// How long each kind goes untouched before it is idle, and stale.
+        Ages => "space.ages",
+        /// The resources a live lease of each class claims.
+        Claims => "space.claims",
+    }
+}
+
+impl SpaceKey {
+    /// The key as the user sees it, such as `space.root`.
+    pub const fn key(self) -> &'static str {
+        self.name()
+    }
+}
+
+/// The key of one entry of a list under `space` (`space.allow[0]`), or of one
+/// field of it (`space.resources[1].copies`) when `field` is given.
+pub fn space_entry_key(list: SpaceKey, index: usize, field: Option<&str>) -> String {
+    match field {
+        Some(field) => format!("{}[{index}].{field}", list.key()),
+        None => format!("{}[{index}]", list.key()),
+    }
+}
+
+/// The key of a field of the ages of one kind: `space.ages.cargo_target.idle_after`.
+pub fn space_ages_key(kind: &str, field: &str) -> String {
+    format!("{}.{kind}.{field}", SpaceKey::Ages.key())
+}
+
+/// The key of the list of resources one class claims (`space.claims.rust`), or
+/// of one name in it (`space.claims.rust[0]`) when `index` is given.
+pub fn space_claim_key(class: impl Display, index: Option<usize>) -> String {
+    match index {
+        Some(index) => format!("{}.{class}[{index}]", SpaceKey::Claims.key()),
+        None => format!("{}.{class}", SpaceKey::Claims.key()),
     }
 }
 
@@ -831,29 +840,6 @@ pub fn recipe_daemons(name: impl Display) -> String {
     format!("{}.daemons", recipe(name))
 }
 
-/// The key of a recipe's output directories.
-pub fn recipe_artifacts(name: impl Display) -> String {
-    format!("{}.artifacts", recipe(name))
-}
-
-/// The key of a recipe's `clean` table, which holds its directory rules
-/// (`dirs`, also written `artifacts`) or its tool.
-pub fn recipe_clean(name: impl Display) -> String {
-    format!("{}.clean", recipe(name))
-}
-
-/// The key of the directory rules of a recipe's `clean` table, which is the
-/// same setting as [`recipe_artifacts`].
-pub fn recipe_clean_dirs(name: impl Display) -> String {
-    format!("{}.dirs", recipe_clean(name))
-}
-
-/// The key of whether the time a recipe's output directories were last
-/// written is trusted to show a build.
-pub fn recipe_output_clock(name: impl Display) -> String {
-    format!("{}.output_clock", recipe(name))
-}
-
 /// The key of one environment variable of a recipe.
 pub fn recipe_env(name: impl Display, variable: impl Display) -> String {
     format!("{}.env.{variable}", recipe(name))
@@ -863,47 +849,35 @@ pub fn recipe_env(name: impl Display, variable: impl Display) -> String {
 mod tests {
     use super::*;
     use crate::domain::health::{DiskName, GroupName};
-    use crate::domain::holding::{HoldingPart, ReclaimWhenPart, SizeCapPart};
 
     #[test]
-    fn every_key_path_of_a_holding_is_spelled_by_its_names_under_the_entry() {
-        let cases = [
-            (
-                HoldingKeyPath::Field(HoldingPart::Sweep),
-                "holdings[2].sweep",
-            ),
-            (
-                HoldingKeyPath::Field(HoldingPart::When),
-                "holdings[2].reclaim_when",
-            ),
-            (
-                HoldingKeyPath::WarnAbove(SizeCapPart::High),
-                "holdings[2].warn_above.high",
-            ),
-            (
-                HoldingKeyPath::WarnAbove(SizeCapPart::Low),
-                "holdings[2].warn_above.low",
-            ),
-            (
-                HoldingKeyPath::ReclaimWhen(ReclaimWhenPart::IdleFor),
-                "holdings[2].reclaim_when.idle_for",
-            ),
-            (
-                HoldingKeyPath::ReclaimWhen(ReclaimWhenPart::Above),
-                "holdings[2].reclaim_when.above",
-            ),
-            (
-                HoldingKeyPath::ReclaimAbove(SizeCapPart::High),
-                "holdings[2].reclaim_when.above.high",
-            ),
-            (
-                HoldingKeyPath::ReclaimAbove(SizeCapPart::Low),
-                "holdings[2].reclaim_when.above.low",
-            ),
-        ];
-        for (path, expected) in cases {
-            assert_eq!(holding_key(2, path), expected, "{path:?}");
+    fn every_removed_key_names_a_key_of_space_or_says_why_none_replaced_it() {
+        for removed in RemovedKey::ALL {
+            let instead = removed.instead();
+            assert!(
+                instead.contains("space") || instead.contains("time limit of the reaction"),
+                "{}: {instead}",
+                removed.key()
+            );
         }
+        for removed in RemovedRecipeKey::ALL {
+            assert!(removed.instead().contains("space."), "{}", removed.name());
+        }
+        assert_eq!(
+            RemovedRecipeKey::OutputClock.key("cargo"),
+            "recipes.cargo.output_clock"
+        );
+        assert_eq!(RemovedKey::Holdings.key(), "holdings");
+        assert_eq!(CleanupKey::ALL, [CleanupKey::MaxHold, CleanupKey::Keep]);
+        for removed in RemovedKey::ALL {
+            assert_eq!(CleanupKey::from_name(removed.key()), None);
+        }
+    }
+
+    #[test]
+    fn the_key_of_a_claim_is_the_class_under_space_claims() {
+        assert_eq!(space_claim_key("rust", None), "space.claims.rust");
+        assert_eq!(space_claim_key("rust", Some(1)), "space.claims.rust[1]");
     }
 
     #[test]
@@ -1083,31 +1057,6 @@ mod tests {
         for (field, key) in steps {
             assert_eq!(step.field(field), key);
         }
-    }
-
-    #[test]
-    fn a_tool_is_named_by_where_it_is_written() {
-        let target = ToolAt::Target(1);
-        assert_eq!(target.key(), "cleanup.targets[1].tool");
-        assert_eq!(
-            target.field(ToolField::Program),
-            "cleanup.targets[1].tool.program"
-        );
-        assert_eq!(
-            cleanup_target_field(1, TargetField::Under),
-            "cleanup.targets[1].under"
-        );
-        let name = RecipeName::new("gradle").unwrap();
-        let recipe = ToolAt::Recipe(&name);
-        assert_eq!(recipe.key(), "recipes.gradle.clean.tool");
-        assert_eq!(
-            recipe.field(ToolField::Scope),
-            "recipes.gradle.clean.tool.scope"
-        );
-        assert_eq!(
-            recipe.field(ToolField::Args),
-            "recipes.gradle.clean.tool.args"
-        );
     }
 
     #[test]

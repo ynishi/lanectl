@@ -20,20 +20,20 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use super::cleanup::{clean_tool, merge_cleanup};
+use super::census::merge_census;
+use super::cleanup::merge_cleanup;
 use super::daemon::merge_daemon;
 use super::health::merge_health;
 use super::hold::merge_max_hold;
-use super::holdings::merge_holdings;
-use super::key::{self, DefaultsKey, GuardKey, TimingKey, ToolAt};
+use super::key::{self, DefaultsKey, GuardKey, TimingKey};
 use super::notify::merge_notify;
+use super::space::merge_space;
 use super::worktrees::merge_worktrees;
 use super::{
-    ConfigValue, GuardSettings, LONGER_THAN_ZERO, Layer, PartialSettings, PartialTool,
-    SettingEntry, Settings, SettingsError, Sourced, SourcedSettings, Timing,
+    ConfigValue, GuardSettings, LONGER_THAN_ZERO, Layer, PartialSettings, SettingEntry, Settings,
+    SettingsError, Sourced, SourcedSettings, Timing,
 };
 use crate::domain::census::{Entrance, Protection, entrance};
-use crate::domain::cleanup::{ArtifactRule, CleanMeans, OutputClock};
 use crate::domain::guard::{GuardMode, ProcessPattern, StopScope, check_value_flags};
 use crate::domain::ids::{EnvName, LaneName, RecipeName, ResourceClass};
 use crate::domain::job::Priority;
@@ -155,8 +155,7 @@ impl Settings {
     /// # Errors
     ///
     /// As [`layered`](Self::layered), and [`SettingsError::Invalid`] naming
-    /// `census.scan` for a scan root, or `cleanup.roots` for a root, in a
-    /// protected place.
+    /// `census.scan` for a scan root in a protected place.
     pub fn layered_with(
         protection: Protection,
         file: PartialSettings,
@@ -177,9 +176,9 @@ impl Settings {
         let worktrees = merge_worktrees(&stack, &mut entries)?;
         let has_burst = lanes.iter().any(|lane| !lane.bursts().is_empty());
         let health = merge_health(&stack, &mut entries, &worktrees.names(), has_burst)?;
-        let (cleanup, sweeps) =
-            merge_cleanup(&stack, &mut entries, &timing, &recipes, &protection)?;
-        let (ledger, census) = merge_holdings(&stack, &mut entries, sweeps, &protection)?;
+        let cleanup = merge_cleanup(&stack, &mut entries, &timing)?;
+        let census = merge_census(&stack, &mut entries, &protection)?;
+        let space = merge_space(&stack, &mut entries, &protection, &health)?;
         let notify = merge_notify(&stack, &mut entries)?;
         let daemon = merge_daemon(&stack, &mut entries);
         let max_hold = merge_max_hold(&stack, &mut entries)?;
@@ -197,8 +196,8 @@ impl Settings {
                 trees: worktrees,
                 notify,
                 daemon,
-                ledger,
                 census,
+                space,
                 max_hold,
                 protection,
             },
@@ -614,125 +613,11 @@ fn merge_recipe(
         ConfigValue::Patterns(value_flags_value.clone()),
         value_flags.layer,
     );
-    let clean = merge_clean(stack, base, name)?;
-    add(
-        entries,
-        key::recipe_artifacts(name),
-        ConfigValue::Artifacts(clean.means.dir_rules().to_vec()),
-        clean.means_layer,
-    );
-    add(
-        entries,
-        ToolAt::Recipe(name).key(),
-        ConfigValue::Tool(clean.means.tool().cloned()),
-        clean.means_layer,
-    );
-    add(
-        entries,
-        key::recipe_output_clock(name),
-        ConfigValue::OutputClock(clean.means.clock().unwrap_or_default()),
-        clean.clock_layer,
-    );
     let recipe = Recipe::new(name.clone(), detect_value, class_value, env);
     Ok(recipe
         .with_value_flags(value_flags_value)
         .with_patterns(heavy, daemons)
-        .with_light(light)
-        .with_clean(clean.means))
-}
-
-/// How a recipe's output is taken away once the layers are put together, and
-/// which layer each part of it came from.
-struct MergedClean {
-    means: CleanMeans,
-    /// The last layer that wrote the directory rules or the tool.
-    means_layer: Layer,
-    /// The last layer that wrote the clock or rewrote the means.
-    clock_layer: Layer,
-}
-
-/// What the layers said of a recipe's means, so far.
-enum Means<'a> {
-    /// No layer wrote it: the built-in recipe's, or none.
-    Base,
-    /// The directory rules of the last layer that wrote them.
-    Dirs(&'a [ArtifactRule]),
-    /// The tool of the last layer that wrote it.
-    Tool(&'a PartialTool),
-    /// The last layer that wrote either wrote both.
-    Both,
-}
-
-/// A recipe's means is replaced as a whole by the layer that writes its
-/// directory rules (`artifacts`, also written `clean.dirs`) or its tool
-/// (`clean.tool`), and the layers are checked after they are put together, so
-/// a layer that wrote both is refused only if no layer above it rewrote the
-/// means. The clock belongs to the directory rules: a layer that rewrites the
-/// means sets it, to what it says or, when it says nothing, to
-/// [`OutputClock::Untrusted`] (a tool has none, so the clock of the layers
-/// below is dropped), and a layer that writes only the clock sets only that.
-/// Without a layer that writes either, the clock is the built-in recipe's, or
-/// `Untrusted` for a recipe of the user's own. A clock written for a recipe
-/// that a tool cleans is refused naming `output_clock`.
-fn merge_clean(
-    stack: &Stack<'_>,
-    base: Option<&Recipe>,
-    name: &RecipeName,
-) -> Result<MergedClean, SettingsError> {
-    let mut means = Means::Base;
-    let mut means_layer = Layer::Default;
-    let mut clock: Option<OutputClock> = None;
-    let mut clock_layer = Layer::Default;
-    for (layer, partial) in stack.layers() {
-        let Some(written) = partial.recipes.get(name) else {
-            continue;
-        };
-        match (&written.artifacts, &written.tool) {
-            (Some(_), Some(_)) => means = Means::Both,
-            (Some(rules), None) => means = Means::Dirs(rules),
-            (None, Some(tool)) => means = Means::Tool(tool),
-            (None, None) => {
-                if let Some(written_clock) = written.output_clock {
-                    clock = Some(written_clock);
-                    clock_layer = layer;
-                }
-                continue;
-            }
-        }
-        means_layer = layer;
-        clock = written.output_clock;
-        clock_layer = layer;
-    }
-    let base_rules = base.map_or(&[][..], |recipe| recipe.clean().dir_rules());
-    let base_clock = base
-        .and_then(|recipe| recipe.clean().clock())
-        .unwrap_or_default();
-    let merged = match means {
-        Means::Both => {
-            return Err(invalid(
-                key::recipe_clean(name),
-                "writes directory rules (`artifacts` or `clean.dirs`) and a tool (`clean.tool`) together; a recipe's output is taken away by one of them",
-            ));
-        }
-        Means::Tool(tool) => {
-            if clock.is_some() {
-                return Err(invalid(
-                    key::recipe_output_clock(name),
-                    "a recipe cleaned by a tool has no output clock: lanectl cannot read the time of what a tool removes",
-                ));
-            }
-            CleanMeans::Tool(clean_tool(ToolAt::Recipe(name), tool)?)
-        }
-        Means::Dirs(rules) => {
-            CleanMeans::dirs(rules.to_vec(), clock.unwrap_or(OutputClock::Untrusted))
-        }
-        Means::Base => CleanMeans::dirs(base_rules.to_vec(), clock.unwrap_or(base_clock)),
-    };
-    Ok(MergedClean {
-        means: merged,
-        means_layer,
-        clock_layer,
-    })
+        .with_light(light))
 }
 
 /// What a layer wrote of one list of patterns of a recipe.

@@ -1,11 +1,10 @@
 //! The names that every walk of a source tree on the file system agrees on:
 //! the one table of them (rule AR-001).
 //!
-//! Two walks read the same trees: the search of a workspace for places
-//! ([`cleaner_fs`](super::cleaner_fs)) and the search of the roots for work
-//! trees ([`workspace_find`](super::workspace_find)). What they never go into,
-//! and which name makes a directory a work tree of its own, is stated here and
-//! nowhere else, so the two cannot drift apart.
+//! The walk of the scope of `[space]` ([`space_fs`](super::space_fs)) reads
+//! the source trees. What it never goes into, and which name makes a directory
+//! a work tree of its own, is stated here and nowhere else, so a second walk
+//! cannot drift apart from it.
 //!
 //! - [`WORK_TREE_MARK`]: a directory that directly holds an entry of this name
 //!   is a work tree root (rule R-U1), whatever the entry is: a directory (a

@@ -90,8 +90,8 @@ use tokio::sync::watch;
 use super::context::App;
 use super::order_stop::OrderStop;
 use super::ports::{
-    CleanTools, Cleaner, Clock, OutputClockReader, Probe, ProcessTable, Runner, Store, StoreError,
-    StoreTx, WorkspaceFinder, WorkspaceInspector, WorkspaceLocation, Worktrees,
+    Clock, Probe, ProcessTable, Runner, Store, StoreError, StoreTx, WorkspaceInspector,
+    WorkspaceLocation, Worktrees,
 };
 use super::reaction::{Awaited, CommandEnd, Cut};
 use crate::domain::health::Limit;
@@ -150,9 +150,8 @@ where
     C: Clock,
     P: ProcessTable,
     R: Runner,
-    W: WorkspaceInspector + WorkspaceFinder,
+    W: WorkspaceInspector,
     H: Probe,
-    L: Cleaner + OutputClockReader + CleanTools,
     T: Worktrees,
 {
     /// Runs a round at once, then after every `notify.every`, until the stop

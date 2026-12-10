@@ -12,11 +12,7 @@
 //!   Recorder            the notes a call says while it waits, kept for the test to read
 //!   ScriptedProbe       readings of disk, memory and swap set by the test, failures, and a count of
 //!                         what was read
-//!   ScriptedLedger      what the roots of the ledger take, when they were last written, how keeps stand to
-//!                         them, where a root stands (a work copy's), and the census walk, as the test says
-//!                         (a part of the probe: `Harness::ledger`)
-//!   ScriptedEngine      which volumes of a container store are in use, as the test says (a part of the
-//!                         cleaner: `Harness::engine`)
+//!   ScriptedLedger      the census walk, as the test says (a part of the probe: `Harness::ledger`)
 //!   ScriptedPrograms    what the files of executables look like, as the test says, and the one program
 //!                         that asks; an argument of `status`, so a part of the Harness only through
 //!                         its `status`
@@ -24,8 +20,8 @@
 //!   ScriptedSignals     signals delivered now or at a time on the clock
 //!   ScriptedWorkspaces  one fixed workspace, or the directory asked for, the overlaps and the
 //!                         keep relations a test plants
-//!   ScriptedCleaner     the build output a test plants, what was measured and removed (a work copy
-//!                         whole, too), and a gate that holds a removal
+//!   ScriptedSpace       the places a reclaim of space finds (planted by the test), clean git work
+//!                         trees, and the removals, recorded and answered as planted
 //!   ScriptedStopper     records whom it was asked to stop and how, and answers as the test
 //!                         says; it signals nothing
 //!   ScriptedWorktrees   the listing of a repository, the facts of each worktree (one answer for
@@ -37,7 +33,6 @@
 //!   Harness             the fakes above, except that one, over an `App`
 //! ```
 
-pub mod cleaner;
 pub mod clock;
 pub mod harness;
 pub mod holding;
@@ -50,6 +45,7 @@ pub mod program;
 pub mod runner;
 pub mod service;
 pub mod signals;
+pub mod space;
 pub mod stopper;
 pub mod store;
 pub mod view;

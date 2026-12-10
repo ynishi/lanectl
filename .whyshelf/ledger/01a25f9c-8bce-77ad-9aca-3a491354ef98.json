@@ -1,0 +1,67 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "be4f882eebc6b92078eced2eff8aec12c7754169",
+      "hash": "sha256:ac82b9baa26137c24e3142f1de386c84d89636b243a731f72fc6dbd928515c6e",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/settings_guard_patterns.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "a31e0564606b04726976545619645c4fe5f369a8",
+      "hash": "sha256:cb168b797696b8ab6973fb7ab7723d547e35b41b9b57d4ea96422480155739d5",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_guard_light.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "9cdb5d8f8505abd9cc933d93d4648eb469367d7d",
+      "hash": "sha256:9561c9f7aee86955f93489ed6f190d273969e73bc6041f4e3fca8b97b49a5515",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_guard_place.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "c058653c81454f5872bd98b7a64b656bf47fd443",
+      "hash": "sha256:8a6abb60e936c56144ac07d857ae02948ddd36c63852e5deadec91f696c2ffe9",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_guard_place.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796900423843,
+  "expires": null,
+  "frame": [
+    {
+      "address": "3206b02fad8767638d3492232e8fcb8a5445a5ae",
+      "hash": "sha256:1f6144e2a18dd72930da4f3e0052754309f426e3de877dd4c1596247da28c425",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "14"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a22513-1341-7660-877f-a1672b6e6ed8"
+    }
+  ],
+  "id": "01a25f9c-8bce-77ad-9aca-3a491354ef98",
+  "kind": "decision",
+  "reason": "space model: only regenerable resources are reclaimed, by bands and a needed amount; worktrees with ignored non-cache files are kept; cargo test (2322 passed), clippy -D warnings and fmt passed on feat/space-model",
+  "revision": "57c5f79e824bbc8f3e6370ae1715bf3cbf6abeb2",
+  "seen": "sha256:869a816dd035d5bd5e9676c031e196550f1a1032c96456754b0a053b1955b0fa",
+  "seen_address": "c4af3d19faa240047a17c6261e3de7f868d6176c",
+  "subject": "01a22513-1341-7660-877f-a168a05b247b",
+  "v": 1,
+  "verb": "approve"
+}

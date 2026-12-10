@@ -25,7 +25,6 @@ use crate::domain::event::Event;
 use crate::domain::guard::{LeaseLoad, Sighting, Standing};
 use crate::domain::health::{GaugeId, GaugeRecord, ReactionKey, ReactionRecord, ScheduleName};
 use crate::domain::history::{JobFilter, LogFilter, RecordLimit};
-use crate::domain::holding::Warnings;
 use crate::domain::ids::{JobId, KeepId, LeaseId, OwnerName, OwnerQuery, WorkspaceKey};
 use crate::domain::inbox::{Letter, LetterId, Read, Used};
 use crate::domain::job::{Job, JobState};
@@ -922,12 +921,7 @@ impl StoreTx for Tx<'_> {
         Ok(self.data.small.census.clone())
     }
 
-    fn put_census(
-        &mut self,
-        snapshot: &Snapshot,
-        reported: &Reported,
-        warnings: &Warnings,
-    ) -> Result<(), StoreError> {
+    fn put_census(&mut self, snapshot: &Snapshot, reported: &Reported) -> Result<(), StoreError> {
         // What was asked of the reported directories is the answer of one run
         // and is not kept.
         self.data.small.census = CensusState {
@@ -936,7 +930,6 @@ impl StoreTx for Tx<'_> {
                 ..snapshot.clone()
             }),
             reported: reported.clone(),
-            warnings: warnings.clone(),
         };
         Ok(())
     }

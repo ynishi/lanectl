@@ -24,13 +24,11 @@ mod common;
 
 use std::path::PathBuf;
 
-use common::{ChildScript, EARLIER, Harness, START, run_request, secs, settings, signaled};
+use common::{ChildScript, EARLIER, Harness, START, secs, settings, signaled};
 use lanectl_core::app::DaemonEnd;
-use lanectl_core::app::ports::Clock;
 use lanectl_core::app::settings::{
     PartialDisk, PartialHealth, PartialLevel, PartialMemory, PartialSchedule,
 };
-use lanectl_core::domain::cleanup::CleanMode;
 use lanectl_core::domain::guard::GuardMode;
 use lanectl_core::domain::health::{
     Alarm, Bytes, Cadence, Conditioned, DiskReaction, DiskSlot, GaugeId, GaugeKind, Level,
@@ -486,84 +484,4 @@ async fn a_step_that_a_limit_stopped_is_followed_by_the_next_when_nothing_cut_th
     assert_eq!(timed_out(&h), 1);
     assert!(preempted(&h).is_empty());
     assert!(skips(&h).is_empty());
-}
-
-/// A process that cleans for real and runs a schedule that cleans every
-/// volume, due at the first round, beside a disk rule with a critical level.
-async fn watching_a_cleaning_schedule() -> Harness {
-    let h = Harness::with_settings(settings(|args| {
-        args.timing.daemon_tick = Some(TICK);
-        args.timing.signal_grace = Some(GRACE);
-        args.timing.probe_timeout = Some(secs(3));
-        args.timing.waiter_stale_after = Some(secs(100_000));
-        args.guard.mode = Some(GuardMode::Off);
-        args.cleanup.mode = Some(CleanMode::On);
-        args.cleanup.idle_after = Some(secs(0));
-        args.cleanup.max_hold = Some(secs(900));
-        args.health.repeat_after = Some(secs(1_000_000));
-        args.health.schedules = Some(vec![PartialSchedule {
-            name: name("everything"),
-            cadence: Cadence::Every(secs(1000)),
-            when: When::Always,
-            timeout: secs(3600),
-            run: vec![ScheduledReaction::CleanAll],
-        }]);
-        args.health.disk = Some(disk_with_critical());
-    }));
-    // A workspace that lanectl has run a job in, so there is output to remove.
-    h.processes.set_present(4001, EARLIER);
-    h.runner.script_child(ChildScript::exits(4001, secs(1), 0));
-    let mut request = run_request("cargo", &["build"]);
-    request.workspace = Some(PathBuf::from("/work/a"));
-    h.app.run(request).await.unwrap();
-    h.clock.advance(secs(1));
-    h.clock.set_auto(false);
-    h.cleaner.plant_output("/work/a", "cargo", "target", 4242);
-    h.store.plant_schedule(name("everything"), EARLIER);
-    h.probe.set_disk_free(50 * GIB);
-    h
-}
-
-#[tokio::test]
-async fn a_cleaning_that_a_critical_alert_cut_is_given_up_after_the_grace_when_the_daemon_stops() {
-    let h = watching_a_cleaning_schedule().await;
-    let gate = h.cleaner.hold_removals();
-    let driver = async {
-        gate.arrived().await;
-        let_the_loops_run().await;
-        // The critical alert cuts the cleaning, which is waited for: it is
-        // held at the removal, and its hold stays.
-        h.probe.set_disk_free(GIB);
-        h.clock.advance(TICK);
-        let_the_loops_run().await;
-        assert_eq!(
-            h.store.cleanings().len(),
-            1,
-            "the cleaning is waited for, not dropped"
-        );
-        h.signals.push(Signal::Terminate);
-        until("the grace period", || h.clock.sleeps().contains(&GRACE)).await;
-        h.clock.advance(GRACE);
-    };
-
-    let (end, ()) = tokio::join!(h.daemon(), driver);
-
-    assert_eq!(end.unwrap(), DaemonEnd::Abandoned);
-    assert!(h.cleaner.removed().is_empty(), "the removal never ended");
-    assert!(
-        h.store
-            .watch_events()
-            .contains(&WatchEvent::ReactionAbandoned {
-                at: h.clock.now(),
-                owner: schedule_owner("everything"),
-            })
-    );
-    assert!(
-        !spawned(&h).contains(&"crit".to_owned()),
-        "the critical order did not run: the daemon was stopping"
-    );
-    assert!(
-        preempted(&h).is_empty(),
-        "an order that was given up says no more"
-    );
 }

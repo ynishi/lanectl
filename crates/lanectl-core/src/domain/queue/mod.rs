@@ -21,9 +21,7 @@
 //!   reap(observations) ──> expires leases, drops waiters, ends holds ──> Reaped
 //!   heartbeat / attach_child / finish_run / release / lose_run  (by lease id)
 //!   keep_waiting(job id) ──> Waiter | Dropped | NotFound
-//!   hold_for_cleaning / release_cleaning  (a workspace held for a cleaning)
-//!   hold_all  (every known workspace held at once, for a sweep)
-//!   hold_idle (only the workspaces nothing uses held at once, for a sweep of a critical shortage of disk)
+//!   hold_for_cleaning / release_cleaning  (a workspace held for a removal)
 //! ```
 //!
 //! Submodules, one per decision:
@@ -86,10 +84,7 @@ mod waiter;
 use std::collections::BTreeSet;
 
 pub use burst::{BurstGate, Headroom};
-pub use cleaning::{
-    AllHold, AllHoldReceipt, Cleaning, CleaningExpiry, CleaningLiveness, HoldDecision, HoldReceipt,
-    InUse,
-};
+pub use cleaning::{Cleaning, CleaningExpiry, CleaningLiveness, HoldDecision, InUse};
 pub use ending::{FinishDecision, LoseDecision, ReleaseDecision};
 pub use lease_ops::{AttachDecision, HeartbeatDecision, LeaseLookup};
 pub use limit::{Deadline, HoldLimit, Overrun, WaitLimit};

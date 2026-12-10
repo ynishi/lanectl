@@ -131,7 +131,7 @@ fn name_of(component: Component<'_>) -> Option<String> {
 
 /// A place the operating system keeps for the user's own files, and asks the
 /// user to allow before a program reads it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ProtectedPlace {
     /// `Desktop` in the home.
     Desktop,

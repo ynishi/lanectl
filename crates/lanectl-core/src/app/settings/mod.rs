@@ -74,56 +74,20 @@
 //!   refused, because a reaction with terms keeps a record under what it does;
 //!   entries without terms keep none and may repeat. `health.env`
 //!   adds variables to the environment of the commands of every alert, picked
-//!   by name across the layers like a recipe's `env`; it does not reach the
-//!   tools a cleaning runs.
-//! - Nothing is removed by default. `cleanup.mode` is `dry_run` unless written,
-//!   so `lanectl clean` and a disk alert's cleaning only say what they would
-//!   remove; `cleanup.idle_after` (30 minutes, may be zero) and
-//!   `cleanup.max_hold` (30 minutes, longer than zero) are lengths of time. The
-//!   directories a recipe removes are its `artifacts`, replaced as a whole by
-//!   the layer that writes them, and whether the time they were last written
-//!   shows a build is the recipe's `output_clock`, which is `untrusted` unless a
-//!   layer writes it (the built-in Cargo recipe's is `trusted`): a layer that
-//!   writes a recipe's `artifacts` without an `output_clock` makes it
-//!   `untrusted` again. `cleanup.roots`, the directories a cleaning looks for
-//!   work trees under, is empty unless written, and its paths are absolute.
-//!   A recipe's output is taken away by directory rules (`artifacts`, also
-//!   written `clean.dirs`) or by a tool (`clean.tool`), never both: a layer that
-//!   writes either replaces the whole means of the layers below it, a layer
-//!   that writes both is refused after the layers are put together if no layer
-//!   above it rewrites the means, and a recipe cleaned by a tool has no
-//!   `output_clock` (one that is written for it is refused). A tool's program
-//!   is an absolute path and its arguments hold the marker of its scope and not
-//!   the other one, or the settings are refused naming the key. `cleanup.targets`
-//!   (tools for the work trees under a directory) is empty unless written, and
-//!   `cleanup.work_budget` is half of `cleanup.max_hold` unless written, longer
-//!   than zero, and such that it plus `timing.signal_grace` is shorter than
-//!   `cleanup.max_hold` (a tool is killed that long after the budget, and must
-//!   be gone before its hold ends). `cleanup.sweeps` (programs for what belongs
-//!   to no workspace) is empty unless written, each entry's program an absolute
-//!   path, its `frees` an absolute directory, its arguments free of the markers
-//!   of a tool's scope and its `blocked_by`, when written, naming recipes that
-//!   exist, or the settings are refused naming the key of the field;
-//!   `cleanup.sweep_budget` is held to the same limit as `cleanup.work_budget`.
-//!
-//! - Nothing is held unless written. The ledger has no holding unless the
-//!   settings file writes `[[holdings]]`, and no census runs unless it writes
-//!   `[census]`; both are read from the settings file only, never from the
-//!   environment or from a repository. The ledger is made after every layer is
-//!   put together, from the holdings and the sweeps of `cleanup.sweeps`, and
-//!   also when no holding is written, so a sweep with `{volume}` in its
-//!   arguments that no container store names is refused. A holding's root and a
-//!   container store's engine are absolute paths, a kind takes only the fields
-//!   it allows, a cap's high mark is above its low mark and a length of time is
-//!   longer than zero, or the settings are refused naming the key of the field
-//!   (`holdings[1].reclaim_when.idle_for`). `census.scan` names at least one
-//!   absolute directory that is not, and does not lie in, a place the
-//!   operating system protects (what the adapter learned is given to
-//!   [`Settings::layered_with`], and is no layer: `layered` knows no such place;
-//!   the settings keep it as [`Settings::protection`] for every walk of the disk),
-//!   `census.top` is from 1 to 1000, and `census.min_size`
-//!   and `census.min_growth` are more than zero. The list of holdings and the
-//!   `[census]` table are replaced as a whole by the layer that writes them.
+//!   by name across the layers like a recipe's `env`.
+//! - `cleanup.max_hold` (30 minutes) is longer than zero and longer than
+//!   `timing.signal_grace`, and `cleanup.keep` is a list of absolute paths,
+//!   empty unless written (see the cleanup module). A recipe says nothing of
+//!   what is removed: what may be reclaimed is `[space]`.
+//! - No census runs unless the settings file writes `[census]`, read from the
+//!   settings file only, never from the environment or from a repository.
+//!   `census.scan` names at least one absolute directory that is not, and does
+//!   not lie in, a place the operating system protects (what the adapter
+//!   learned is given to [`Settings::layered_with`], and is no layer: `layered`
+//!   knows no such place; the settings keep it as [`Settings::protection`] for
+//!   every walk of the disk), `census.top` is from 1 to 1000, and
+//!   `census.min_size` and `census.min_growth` are more than zero. The table
+//!   is replaced as a whole by the layer that writes it.
 //! - Nothing is pushed unless a rule is written. `notify.lookback` (7 days) and
 //!   `notify.every` (5 seconds) are longer than zero; each `[[notify.push]]`
 //!   entry has a name used once, kinds of events of the daemon that may be
@@ -133,6 +97,16 @@
 //!   `[worktrees.projects.<name>]` with `mode = "on"`, and nothing runs by
 //!   itself unless a schedule is written (see the worktrees module). Those
 //!   keys are merged by project name and by field.
+//! - Nothing is reclaimed for space unless `[space]` is written (from the
+//!   settings file only, replaced as a whole). Its root is the home unless
+//!   written, its rules parse, its resources have names used once and at least
+//!   one copy, the ages of a kind are in order, each name of `space.claims`
+//!   is one of its resources, and its `recover_above` is the leaving limit of
+//!   `[health.disk]` unless written (see the space module).
+//! - A key that was removed (the cleaning of workspaces, the sweeps, the
+//!   holdings, and a recipe's `artifacts`, `clean` and `output_clock`) is
+//!   spelt in [`key::RemovedKey`] and [`key::RemovedRecipeKey`]: a reader that
+//!   finds one refuses the layer, naming the `[space]` key that replaced it.
 //! - `daemon.listen` is `127.0.0.1:0` unless written, and its host is
 //!   127.0.0.1 or ::1 and nothing else (see the daemon module).
 //!
@@ -141,42 +115,43 @@
 //! [`SettingsError`] names the key that is wrong and what is wrong with it, or
 //! the lane that has an unsupported kind.
 
+mod census;
 mod cleanup;
 mod daemon;
 mod entries;
 mod error;
 mod health;
 mod hold;
-mod holdings;
 pub mod key;
 mod layered;
 mod notify;
 mod partial;
+mod space;
 mod timing;
 mod worktrees;
 
+pub use census::CensusSettings;
 pub use cleanup::CleanupSettings;
 pub use daemon::{DEFAULT_LISTEN, DaemonSettings, PartialDaemon};
 pub use entries::{ConfigValue, SettingEntry};
 pub use error::SettingsError;
 pub use health::HealthSettings;
 pub use hold::{DEFAULT_MAX_HOLD, HoldLimits, max_hold_key};
-pub use holdings::CensusSettings;
 pub use layered::DEFAULT_CONFIRM_AFTER;
 pub use notify::{
     DEFAULT_LOOKBACK, DEFAULT_PUSH_TIMEOUT, NotifySettings, PartialNotify, PartialPush,
 };
 pub use partial::{
-    PartialCensus, PartialCleanup, PartialDisk, PartialGuard, PartialHealth, PartialHolding,
+    PartialAges, PartialCensus, PartialCleanup, PartialDisk, PartialGuard, PartialHealth,
     PartialLane, PartialLevel, PartialMemory, PartialPressure, PartialProcesses, PartialProject,
-    PartialRecipe, PartialSchedule, PartialSettings, PartialStage, PartialSwap, PartialSweep,
-    PartialTarget, PartialTool, PartialWorktrees,
+    PartialRecipe, PartialResource, PartialSchedule, PartialSettings, PartialSpace, PartialStage,
+    PartialSwap, PartialWorktrees,
 };
+pub use space::SpaceSettings;
 pub use timing::{PartialTiming, Timing};
 pub use worktrees::{DEFAULT_GIT, DEFAULT_GRACE, WorktreesSettings};
 
 use crate::domain::guard::{GuardMode, GuardPolicy, ProcessPattern, StopScope};
-use crate::domain::holding::Ledger;
 use crate::domain::ids::ResourceClass;
 use crate::domain::job::Priority;
 use crate::domain::lane::Lane;
@@ -285,8 +260,8 @@ pub struct Settings {
     trees: WorktreesSettings,
     notify: NotifySettings,
     daemon: DaemonSettings,
-    ledger: Ledger,
     census: Option<CensusSettings>,
+    space: Option<SpaceSettings>,
     max_hold: HoldLimits,
     protection: Protection,
 }
@@ -339,7 +314,7 @@ impl Settings {
         &self.health
     }
 
-    /// What the cleanup does and when.
+    /// The keeps, and how long the hold of a removal lasts.
     pub fn cleanup(&self) -> &CleanupSettings {
         &self.cleanup
     }
@@ -360,18 +335,16 @@ impl Settings {
         &self.daemon
     }
 
-    /// What holds disk space, with the sweeps of the cleanup assigned: the
-    /// holdings that may be reclaimed or warned about, and the sweeps no holding
-    /// names, which the cleanup runs as they are. Empty unless the settings file
-    /// writes `[[holdings]]` or `[[cleanup.sweeps]]`.
-    pub fn ledger(&self) -> &Ledger {
-        &self.ledger
-    }
-
-    /// The census of what no holding accounts for; `None` unless the settings
-    /// file writes `[census]`.
+    /// The census of the largest directories; `None` unless the settings file
+    /// writes `[census]`.
     pub fn census(&self) -> Option<&CensusSettings> {
         self.census.as_ref()
+    }
+
+    /// What a reclaim of space may take, and how much it wants; `None` unless
+    /// the settings file writes `[space]`.
+    pub fn space(&self) -> Option<&SpaceSettings> {
+        self.space.as_ref()
     }
 }
 

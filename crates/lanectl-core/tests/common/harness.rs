@@ -12,15 +12,15 @@ use lanectl_core::domain::owner::ProcessIdentity;
 use lanectl_core::domain::time::{Span, Timestamp};
 use lanectl_core::domain::watch::{DaemonBeat, Mark, ProgramSeen};
 
-use super::cleaner::ScriptedCleaner;
 use super::clock::ManualClock;
-use super::holding::{ScriptedEngine, ScriptedLedger};
+use super::holding::ScriptedLedger;
 use super::ids::FixedIds;
 use super::probe::ScriptedProbe;
 use super::process::ScriptedProcessTable;
 use super::program::{HERE, HERE_MARK, ScriptedPrograms};
 use super::runner::ScriptedRunner;
 use super::signals::ScriptedSignals;
+use super::space::ScriptedSpace;
 use super::stopper::ScriptedStopper;
 use super::store::MemoryStore;
 use super::workspace::ScriptedWorkspaces;
@@ -36,7 +36,7 @@ pub type TestApp = App<
     ScriptedSignals,
     ScriptedWorkspaces,
     ScriptedProbe,
-    ScriptedCleaner,
+    ScriptedSpace,
     ScriptedStopper,
     ScriptedWorktrees,
 >;
@@ -128,12 +128,11 @@ pub struct Harness {
     pub workspaces: ScriptedWorkspaces,
     /// The probe of this process.
     pub probe: ScriptedProbe,
-    /// The cleaner, shared with every process of the test.
-    pub cleaner: ScriptedCleaner,
-    /// The disk of the ledger, which the probe of this process answers for.
+    /// What the reclaim of space walks and removes, shared with every process
+    /// of the test.
+    pub space: ScriptedSpace,
+    /// The census walk, which the probe of this process answers for.
     pub ledger: ScriptedLedger,
-    /// The container engine, which the cleaner answers for.
-    pub engine: ScriptedEngine,
     /// The stopper of this process.
     pub stopper: ScriptedStopper,
     /// The worktrees port, shared with every process of the test.
@@ -152,13 +151,12 @@ impl Harness {
 
     /// A process with these settings; lanectl itself is process 100.
     pub fn with_settings(settings: SourcedSettings) -> Self {
-        let clock = ManualClock::new(START);
         Self::build(
             MemoryStore::default(),
-            clock.clone(),
+            ManualClock::new(START),
             FixedIds::default(),
             ScriptedWorkspaces::default(),
-            ScriptedCleaner::with_clock(clock),
+            ScriptedSpace::default(),
             ScriptedWorktrees::default(),
             100,
             settings,
@@ -180,7 +178,7 @@ impl Harness {
             self.clock.clone(),
             self.ids.clone(),
             self.workspaces.clone(),
-            self.cleaner.clone(),
+            self.space.clone(),
             self.trees.clone(),
             pid,
             settings,
@@ -196,7 +194,7 @@ impl Harness {
         clock: ManualClock,
         ids: FixedIds,
         workspaces: ScriptedWorkspaces,
-        cleaner: ScriptedCleaner,
+        space: ScriptedSpace,
         worktrees: ScriptedWorktrees,
         pid: u32,
         settings: SourcedSettings,
@@ -207,7 +205,6 @@ impl Harness {
         let signals = ScriptedSignals::new(clock.clone());
         let probe = ScriptedProbe::default();
         let ledger = probe.ledger();
-        let engine = cleaner.engine();
         let stopper = ScriptedStopper::default();
         stopper.watch(&store);
         let ports = Ports {
@@ -219,7 +216,7 @@ impl Harness {
             signals: signals.clone(),
             workspaces: workspaces.clone(),
             probe: probe.clone(),
-            cleaner: cleaner.clone(),
+            space: space.clone(),
             stopper: stopper.clone(),
             trees: worktrees.clone(),
         };
@@ -233,9 +230,8 @@ impl Harness {
             signals,
             workspaces,
             ledger,
-            engine,
             probe,
-            cleaner,
+            space,
             stopper,
             trees: worktrees,
             programs: ScriptedPrograms::default(),

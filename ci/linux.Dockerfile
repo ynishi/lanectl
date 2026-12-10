@@ -23,7 +23,7 @@ USER ${USER_NAME}
 # the toolchain itself stays where the image installed it. The build output's
 # place is given to cargo as `--target-dir`, never as `CARGO_TARGET_DIR`: the
 # tests run cargo in projects of their own, and an inherited variable would
-# send those builds elsewhere (output_clock_fs then fails).
+# send those builds elsewhere.
 ENV CARGO_HOME=${CARGO_DIR}
 RUN mkdir -p "$CARGO_DIR" "$TARGET_DIR"
 WORKDIR /work

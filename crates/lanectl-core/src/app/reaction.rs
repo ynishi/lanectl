@@ -29,12 +29,12 @@
 //!            Census:  App::census (a walk that only reads; what it found is written in one transaction at
 //!                     its end); a time limit or a preemption lets it finish, a shutdown gives it
 //!                     timing.signal_grace
-//!            Clean:   App::clean over the scope of the order, at the urgency of its rank, with a CleanCancel
+//!            Clean:   App::clean (the reclaim of space), at the pressure of the urgency of its rank, with a CleanCancel
 //!                     select! { clean ends ──> go on
 //!                               deadline comes ──> raise the cancel, ReactionTimedOut once the clean
 //!                                  has returned, and wait for it as before
-//!                               preempted ──> raise the cancel (the cleaning closes: between two
-//!                                  directories, or its tool is asked to end) and wait for it, as for the deadline
+//!                               preempted ──> raise the cancel (the reclaim stops before its next
+//!                                  removal) and wait for it, as for the deadline
 //!                               shutdown ──> raise the cancel, then timing.signal_grace passed
 //!                                  ──> drop the clean, record ReactionAbandoned, leave the rest }
 //!        a preempted alert's order ──> the channel back to the slow loop (PendingAlerts::return_preempted)
@@ -146,26 +146,19 @@
 //!   the thing that failed). If that write fails too, only the warning is left.
 //! - A command whose end cannot be learned is killed and not recorded as run:
 //!   a [`RunOutcome`] says how a command ended, and here nothing is known.
-//! - A cleaning is run as `lanectl clean` is, with the scope of the volume that
-//!   ran short and no `--dry-run`; what it does is still limited by
-//!   `cleanup.mode`, which is `dry_run` unless the user wrote otherwise. A
-//!   cleaning that the daemon's stop finds running is told to cancel (the
-//!   [`CleanCancel`] it was given is raised) and waited for for
-//!   `timing.signal_grace`, as a command is. The cleaning closes by itself when
-//!   it can: it stops between two directories, or asks the tool it runs to end
-//!   and kills it after `timing.signal_grace`, ends its hold and returns. If it
-//!   is still running when the grace period is over (a directory removal that
-//!   hangs, or a tool that ignores the request for as long as the grace
-//!   period, since the tool's own kill falls due just after the daemon's wait
-//!   is over), its future is dropped (the last step of `clean`, which would
-//!   end its hold, does not run; the hold ends when its holder is gone or at its
-//!   time limit), [`ReactionAbandoned`](WatchEvent::ReactionAbandoned) is
-//!   recorded, and the loop reports that the daemon ended
+//! - A cleaning is run as `lanectl clean` is: the reclaim of space for the need
+//!   `[space]` gives at the pressure of the order's rank (a critical alert's
+//!   order reaches every band, every other only the stale and idle ones), and
+//!   nothing when `[space]` is not written. A cleaning that the daemon's stop
+//!   finds running is told to cancel (the [`CleanCancel`] it was given is
+//!   raised) and waited for for `timing.signal_grace`, as a command is. The
+//!   reclaim stops before its next removal, gives back the hold it has and
+//!   returns. If it is still running when the grace period is over (a removal
+//!   that hangs), its future is dropped (a hold it took ends when its holder is
+//!   gone or at its time limit), [`ReactionAbandoned`](WatchEvent::ReactionAbandoned)
+//!   is recorded, and the loop reports that the daemon ended
 //!   [`DaemonEnd::Abandoned`]. A removal already started on its thread goes on
-//!   until the process ends, and the handle of a tool that still runs KILLS its
-//!   process group when it is dropped (see the clean tools port): a tool that
-//!   ignored the request to end is not left running without the hold. The kill
-//!   is one system call and is not waited for.
+//!   until the process ends.
 //! - A record that cannot be written is a warning; the loop goes on.
 
 use std::cell::Cell;
@@ -174,16 +167,15 @@ use std::path::PathBuf;
 
 use tokio::sync::{mpsc, watch};
 
-use super::clean::CleanRequest;
 use super::clean_cancel::CleanCancel;
 use super::context::App;
 use super::daemon::DaemonEnd;
 use super::order_stop::{OrderStop, RunningOrder};
 use super::ports::{
-    CleanTools, Cleaner, Clock, ContainerEngine, DiskLedgerProbe, OutputClockReader, Probe,
-    ProcessTable, Runner, RunnerError, RunningChild, Store, StoreError, WorkspaceFinder,
-    WorkspaceInspector, WorkspaceLocation, Worktrees,
+    Clock, DiskLedgerProbe, Probe, ProcessTable, Runner, RunnerError, RunningChild, Store,
+    StoreError, WorkspaceInspector, WorkspaceLocation, Worktrees,
 };
+use super::space::{CleanOutcome, CleanRequest, CleanRun, GitFacts, Remove, SpaceIds, Walker};
 use super::stop_child::Grace;
 use super::worktrees::WorktreeRequest;
 use crate::domain::cleanup::CleanScope;
@@ -306,10 +298,11 @@ where
     S: Store,
     C: Clock,
     P: ProcessTable,
+    I: SpaceIds,
     R: Runner,
-    W: WorkspaceInspector + WorkspaceFinder,
+    W: WorkspaceInspector,
     H: Probe + DiskLedgerProbe,
-    L: Cleaner + OutputClockReader + CleanTools + ContainerEngine,
+    L: Walker + GitFacts + Remove,
     T: Worktrees,
 {
     /// Takes the orders as they come and runs each to its end, until the
@@ -604,40 +597,48 @@ where
         .await;
     }
 
-    /// Runs a cleaning of `scope` and waits for it, unless the daemon is
+    /// Runs a reclaim of space and waits for it, unless the daemon is
     /// stopped and `timing.signal_grace` passes first: then the cleaning is
     /// given up. A cleaning whose `deadline` comes, or that a preemption cuts
     /// short, is cancelled and then waited for like any other: it is not
     /// given up, because a hold that nobody ends must not be left behind in a
     /// daemon that goes on running.
     ///
-    /// The cleaning is asked at the urgency of the rank of the order: the
-    /// order of a critical alert cleans what a build is using around ([`Urgency::Critical`]),
-    /// every other does not. [`OrderRank::urgency`] says it.
+    /// The need is made at the pressure of the urgency of the rank of the
+    /// order ([`Urgency::pressure`]): the order of a critical alert reaches
+    /// every band, every other only the stale and idle ones.
+    /// [`OrderRank::urgency`] says it. The scope of the order is not read: the
+    /// scope of a reclaim is `space.scope`.
     ///
-    /// [`Urgency::Critical`]: crate::domain::cleanup::Urgency::Critical
+    /// [`Urgency::pressure`]: crate::domain::cleanup::Urgency::pressure
     async fn run_clean(
         &self,
         owner: &ReactionOwner,
         what: ReactionWhat,
-        scope: CleanScope,
+        _scope: CleanScope,
         stop: &mut OrderStop,
         deadline: Deadline,
     ) -> DaemonEnd {
-        let urgency = OrderRank::of(owner).urgency();
+        let pressure = OrderRank::of(owner).urgency().pressure();
         let finished = self
             .run_until_done(owner, what, stop, deadline, |cancel| {
                 self.clean(CleanRequest {
-                    scope,
-                    dry_run: false,
+                    run: CleanRun::Reclaim,
+                    pressure,
                     cancel,
-                    urgency,
                 })
             })
             .await;
         match finished {
             Some(Ok(report)) => {
-                tracing::debug!(mode = ?report.mode, "a cleaning of a reaction ended");
+                if matches!(report.outcome, CleanOutcome::NotSet | CleanOutcome::NoMark) {
+                    tracing::warn!(
+                        outcome = ?report.outcome,
+                        "a disk alert asked for a cleaning, but [space] gives no need"
+                    );
+                } else {
+                    tracing::debug!(end = ?report.end, "a cleaning of a reaction ended");
+                }
                 DaemonEnd::Finished
             }
             Some(Err(error)) => {
@@ -736,9 +737,8 @@ where
     C: Clock,
     P: ProcessTable,
     R: Runner,
-    W: WorkspaceInspector + WorkspaceFinder,
+    W: WorkspaceInspector,
     H: Probe,
-    L: Cleaner + OutputClockReader + CleanTools,
     T: Worktrees,
 {
     /// Runs the work `start` begins, given the cancel it must watch, and waits

@@ -7,7 +7,7 @@ title: "A schedule is a second maker of orders with an owner of its own, falls d
 ---
 This widens DEC-10 and DEC-15.
 
-A schedule has a name, an interval, a condition (always, or quiet), a limit of time that must be written, and one or more reactions: a command, or a cleaning of everything, which is a kind of its own and not the cleaning of a short volume that only a disk rule has. The condition belongs to the schedule, not to each reaction.
+A schedule has a name, an interval, a condition (always, or quiet), a limit of time that must be written, and one or more reactions: a command, or a cleaning, which runs the reclaim of space at warning pressure (DEC-42), as the first level of a disk rule does. The condition belongs to the schedule, not to each reaction.
 
 An order now has an owner: a gauge, or a schedule. The order of a schedule is made by one function of the schedule and its fields cannot be set from outside the health module, so nothing else can make one. The events of reactions carry the owner; a stored event names a resource or a schedule, never both, and one function of the owner writes and reads that. What a reaction does, a command or a cleaning, is one value with one table of names, used by the settings, the store and the output.
 

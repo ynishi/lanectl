@@ -117,6 +117,7 @@ pub fn status_holding(lease: ActiveLease) -> StatusReport {
         daemon: answering(),
         guard: quiet_guard(),
         health: nothing_watched(),
+        space: None,
     }
 }
 
@@ -140,6 +141,7 @@ pub fn empty_status() -> StatusReport {
         daemon: answering(),
         guard: quiet_guard(),
         health: nothing_watched(),
+        space: None,
     }
 }
 

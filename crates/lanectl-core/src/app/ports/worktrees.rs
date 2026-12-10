@@ -5,6 +5,7 @@
 //!   list(repo)                      ──> Listing { repo: key of the repository's common dir,
 //!                                                 worktrees: [Listed::Keyed | Listed::Unkeyed] }  (main checkout first)
 //!   facts(repo, seen, main_branch)  ──> WorktreeFacts   (each fact Read::Got or Read::Failed; never an error)
+//!   ignored(repo, seen)             ──> Read<Vec<IgnoredEntry>>  (what git ignores in it; Failed when unread)
 //!   remove(repo, seen)              ──> Ok | RemoveError (git's own refusal, with its words)
 //! ```
 //!
@@ -23,7 +24,7 @@
 //!   lock or a submodule, and that refusal is the answer. It has no time
 //!   limit, is awaited to its end, and is not stopped when its future is
 //!   dropped: a removal that is cut off leaves half a worktree. Dropping the
-//!   future of `list` or `facts` loses nothing; they only read.
+//!   future of `list`, `facts` or `ignored` loses nothing; they only read.
 //!
 //! # Errors
 //!
@@ -36,7 +37,9 @@ use thiserror::Error;
 
 use super::SourceError;
 use crate::domain::ids::WorkspaceKey;
-use crate::domain::worktree::{BranchName, Listed, RepoPath, WorktreeFacts, WorktreeSeen};
+use crate::domain::worktree::{
+    BranchName, IgnoredEntry, Listed, Read, RepoPath, WorktreeFacts, WorktreeSeen,
+};
 
 /// What listing the worktrees of a repository gave.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,6 +110,18 @@ pub trait Worktrees: Send + Sync {
         seen: &WorktreeSeen,
         main: Option<&BranchName>,
     ) -> impl Future<Output = WorktreeFacts> + Send;
+
+    /// The entries git ignores in `seen`, anywhere in it: a file, or a
+    /// directory ignored as a whole, with the markers
+    /// [`CacheKind::marker_for`](crate::domain::worktree::CacheKind::marker_for)
+    /// asks about found beside it. [`Read::Failed`](crate::domain::worktree::Read::Failed)
+    /// when git or a marker could not be read; never an empty list for a
+    /// failure.
+    fn ignored(
+        &self,
+        repo: &RepoPath,
+        seen: &WorktreeSeen,
+    ) -> impl Future<Output = Read<Vec<IgnoredEntry>>> + Send;
 
     /// Removes `seen` with `git worktree remove`, without force, and waits
     /// for it to end.

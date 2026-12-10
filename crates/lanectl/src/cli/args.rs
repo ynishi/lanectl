@@ -150,7 +150,8 @@ pub enum Command {
     /// Run the daemon in the foreground until it gets a signal.
     #[command(long_about = help::daemon())]
     Daemon,
-    /// Remove the build output of workspaces nobody is using.
+    /// Free disk space by removing regenerable resources (build output,
+    /// dependencies, caches); never a worktree, a clone or source.
     #[command(long_about = help::clean())]
     Clean(CleanArgs),
     /// Remove the git worktrees of the projects in the settings that are no
@@ -338,9 +339,18 @@ pub struct ReleaseArgs {
 /// The arguments of `clean`.
 #[derive(Debug, Args)]
 pub struct CleanArgs {
-    /// Only show what would be removed, even when `cleanup.mode` is `on`.
+    /// Only show what would be taken, in the order of deletion, with the band
+    /// and size of each; nothing is removed.
     #[arg(long)]
     pub dry_run: bool,
+    /// Only show every resource in the scope of `[space]` in its band, and
+    /// what is never taken, with why; nothing is removed.
+    #[arg(long, conflicts_with = "dry_run")]
+    pub survey: bool,
+    /// Reclaim at the critical pressure: every band may be taken, not only
+    /// what is stale or idle.
+    #[arg(long, conflicts_with = "survey")]
+    pub critical: bool,
 }
 
 /// The arguments of `worktrees`.
@@ -1043,43 +1053,55 @@ mod tests {
     }
 
     #[test]
-    fn clean_takes_a_dry_run_flag_and_nothing_else() {
+    fn clean_takes_a_dry_run_a_survey_and_a_critical_flag_and_nothing_else() {
         let Command::Clean(plain) = parse(&["clean"]).unwrap().command else {
             panic!("not clean");
         };
-        assert!(!plain.dry_run);
-        let Command::Clean(dry) = parse(&["clean", "--dry-run"]).unwrap().command else {
+        assert!(!plain.dry_run && !plain.survey && !plain.critical);
+        let Command::Clean(dry) = parse(&["clean", "--dry-run", "--critical"])
+            .unwrap()
+            .command
+        else {
             panic!("not clean");
         };
-        assert!(dry.dry_run);
+        assert!(dry.dry_run && dry.critical);
+        let Command::Clean(survey) = parse(&["clean", "--survey"]).unwrap().command else {
+            panic!("not clean");
+        };
+        assert!(survey.survey);
+        assert!(parse(&["clean", "--survey", "--dry-run"]).is_err());
         assert!(parse(&["clean", "--workspace", "/x"]).is_err());
         assert!(parse(&["clean", "/x"]).is_err());
     }
 
     #[test]
-    fn the_help_of_clean_says_what_is_removed_and_that_nothing_is_by_default() {
+    fn the_help_of_clean_says_what_is_taken_in_which_order_and_that_nothing_is_without_space() {
         let help = long_help(&["clean"]);
         for part in [
-            "dry_run",
-            "nothing is removed",
-            "cleanup.mode = \"on\"",
+            "[space]",
+            "space.recover_above",
+            "stale",
+            "idle",
+            "recent",
+            "kept",
+            "claimed",
             "--dry-run",
-            "cleanup.mode = \"off\"",
-            "node_modules",
-            "CACHEDIR.TAG",
-            "idle_after",
-            "cleanup.roots",
-            "output_clock",
+            "--survey",
+            "--critical",
+            "need_unmet",
             "125",
+            "regenerable resources only",
+            "A worktree, a clone, source files",
+            "never removed",
         ] {
             assert!(help.contains(part), "{part} missing:\n{help}");
         }
         let settings = long_help(&["config", "show"]);
         for part in [
-            "[cleanup]",
-            "artifacts",
-            "output_clock",
-            "roots",
+            "[space]",
+            "[[space.resources]]",
+            "[space.claims]",
+            "cleanup.mode",
             "{ do = \"clean\" }",
         ] {
             assert!(settings.contains(part), "{part} missing:\n{settings}");
@@ -1185,8 +1207,9 @@ mod tests {
             "--idle",
             "RFC 3339",
             "--owner",
-            "inside a workspace",
-            "cleaned around it",
+            "one inside it",
+            "band `kept`",
+            "only a critical reclaim",
             "lanectl unkeep",
             "cleanup.keep",
             "125",

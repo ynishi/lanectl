@@ -19,17 +19,17 @@ use std::path::PathBuf;
 use super::daemon::PartialDaemon;
 use super::notify::PartialNotify;
 use super::timing::PartialTiming;
-use crate::domain::cleanup::{ArtifactRule, CleanMode, OutputClock, ToolScope};
+use crate::domain::cleanup::CleanMode;
 use crate::domain::guard::{GuardMode, ProcessPattern, StopScope};
 use crate::domain::health::{
     Amount, Bytes, Cadence, Conditioned, DiskName, DiskReaction, GroupName, ScheduleName,
     ScheduledReaction, When,
 };
-use crate::domain::holding::{CapParts, ContainerVolume, HoldingKind, WhenParts, WorkOwner};
-use crate::domain::ids::{EnvName, HoldingName, LaneName, RecipeName, ResourceClass, SweepName};
+use crate::domain::ids::{EnvName, LaneName, RecipeName, ResourceClass};
 use crate::domain::job::{CommandLine, Priority};
 use crate::domain::lane::LaneKind;
 use crate::domain::queue::HoldLimit;
+use crate::domain::space::{Kind, ResourceName};
 use crate::domain::time::Span;
 use crate::domain::worktree::{BranchName, ProjectName};
 
@@ -46,52 +46,6 @@ pub struct PartialLane {
     /// or for a class with no capacity, is refused when the layers are put
     /// together.
     pub bursts: BTreeMap<ResourceClass, u32>,
-}
-
-/// A tool as one layer wrote it, before it is checked: the program is a path as
-/// written, which [`Settings::layered`](super::Settings::layered) refuses
-/// unless it is absolute.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PartialTool {
-    /// The program, as written.
-    pub program: PathBuf,
-    /// The arguments, with the marker of the scope in them.
-    pub args: Vec<String>,
-    /// What one run covers.
-    pub scope: ToolScope,
-}
-
-/// One entry of `cleanup.targets` as one layer wrote it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PartialTarget {
-    /// The directory the tool is for, as written; it must be absolute.
-    pub under: PathBuf,
-    /// The tool that cleans the work trees at or below it.
-    pub tool: PartialTool,
-}
-
-/// One entry of `cleanup.sweeps` as one layer wrote it, before it is checked:
-/// the paths are as written, which [`Settings::layered`](super::Settings::layered)
-/// refuses unless they are absolute.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PartialSweep {
-    /// The sweep's name, unique among the entries.
-    pub name: SweepName,
-    /// The program, as written. A sweep names exactly one of `program`,
-    /// `remove` and `empty`; which one is checked where the sweeps are read.
-    pub program: Option<PathBuf>,
-    /// Its arguments, which hold no marker of a tool's scope. Only a program
-    /// has any.
-    pub args: Vec<String>,
-    /// The directory it frees space on, as written.
-    pub frees: PathBuf,
-    /// The recipes whose heavy processes stop it. `None` is every recipe.
-    pub blocked_by: Option<Vec<RecipeName>>,
-    /// The entries lanectl removes itself in `frees`, as written, each a
-    /// relative path.
-    pub remove: Option<Vec<String>>,
-    /// `true` when lanectl empties `frees` itself; `false` is refused.
-    pub empty: Option<bool>,
 }
 
 /// What one layer wrote about one recipe.
@@ -122,49 +76,18 @@ pub struct PartialRecipe {
     pub value_flags: Option<Vec<String>>,
     /// The recipe's build daemons. Replaced as a whole like `heavy`.
     pub daemons: Option<Vec<ProcessPattern>>,
-    /// The directories the recipe's build writes output to (`clean.dirs`, which
-    /// `artifacts` is another name for). A layer that writes this or `tool`
-    /// replaces the whole means of the layers below it, like `heavy`.
-    pub artifacts: Option<Vec<ArtifactRule>>,
-    /// The tool that removes the recipe's output instead of directory rules
-    /// (`clean.tool`). Writing it together with `artifacts` in one layer is
-    /// refused when the layers are put together, if that layer is the one that
-    /// wins.
-    pub tool: Option<PartialTool>,
-    /// Whether the time those directories were last written is trusted to show
-    /// a build. It belongs to `artifacts`: a layer that writes `artifacts`
-    /// without it says [`OutputClock::Untrusted`] for them. A recipe that a
-    /// tool cleans has no clock, and one that is written for it is refused.
-    pub output_clock: Option<OutputClock>,
 }
 
-/// What one layer wrote about the cleanup.
+/// What one layer wrote about the cleanup: the keeps, and how long the hold of
+/// a removal lasts.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PartialCleanup {
-    /// The upper limit of what a cleaning may do.
-    pub mode: Option<CleanMode>,
-    /// How long a workspace must have gone unused to be a candidate.
-    pub idle_after: Option<Span>,
-    /// How long a hold on a workspace lasts at most.
+    /// How long a hold for a removal lasts at most.
     pub max_hold: Option<Span>,
-    /// The places whose build output is never removed, as written. Each must
-    /// be absolute, which is checked when the layers are put together.
-    /// Replaced as a whole like the other lists.
+    /// The places a reclaim takes last, as written. Each must be absolute,
+    /// which is checked when the layers are put together. Replaced as a whole
+    /// like the other lists.
     pub keep: Option<Vec<PathBuf>>,
-    /// The directories a cleaning looks for work trees under, as written. Each
-    /// must be absolute, which is checked when the layers are put together.
-    /// Replaced as a whole like the other lists.
-    pub roots: Option<Vec<PathBuf>>,
-    /// How long the work of one workspace may take after its hold is taken.
-    pub work_budget: Option<Span>,
-    /// The tools that clean the work trees under a directory, as written.
-    /// Replaced as a whole like the other lists.
-    pub targets: Option<Vec<PartialTarget>>,
-    /// How long a sweep may take after the workspaces are held for it.
-    pub sweep_budget: Option<Span>,
-    /// The programs that clean what belongs to no workspace, as written.
-    /// Replaced as a whole like the other lists.
-    pub sweeps: Option<Vec<PartialSweep>>,
 }
 
 /// What one layer wrote about the guard.
@@ -387,35 +310,6 @@ pub struct PartialWorktrees {
     pub projects: BTreeMap<ProjectName, PartialProject>,
 }
 
-/// One entry of `[[holdings]]` as one layer wrote it, before it is checked: the
-/// root and the engine are paths as written, which
-/// [`Settings::layered`](super::Settings::layered) refuses unless they are
-/// absolute. Which kind takes which field is not decided here: it is
-/// [`Holding::from_parts`](crate::domain::holding::Holding::from_parts)'s.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PartialHolding {
-    /// The holding's name, unique among the entries.
-    pub name: HoldingName,
-    /// What holds the space.
-    pub kind: HoldingKind,
-    /// The root it accounts for, as written.
-    pub root: PathBuf,
-    /// Who a work copy belongs to.
-    pub owner: Option<WorkOwner>,
-    /// How long a work copy is left alone after its owner has ended.
-    pub grace: Option<Span>,
-    /// The marks a transcript or a log is warned at.
-    pub warn_above: Option<CapParts>,
-    /// When a cache or a container store is reclaimed.
-    pub when: Option<WhenParts>,
-    /// The sweep that reclaims a cache or a container store.
-    pub sweep: Option<SweepName>,
-    /// The container engine, as written.
-    pub engine: Option<PathBuf>,
-    /// The volumes of a container store.
-    pub volumes: Option<Vec<ContainerVolume>>,
-}
-
 /// The `[census]` table as one layer wrote it, before it is checked: `scan`
 /// holds paths as written, and `top` is the number as written.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -428,6 +322,54 @@ pub struct PartialCensus {
     pub min_size: Bytes,
     /// A reported directory is reported again when it grew this much.
     pub min_growth: Bytes,
+}
+
+/// One entry of `space.resources` as the settings file wrote it: the
+/// locations are rule texts, checked when the layers are put together.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartialResource {
+    /// The name of the resource.
+    pub name: ResourceName,
+    /// The kind of its copies.
+    pub kind: Kind,
+    /// Where its copies may be, as rule texts (`glob:/abs/*/target`).
+    pub locations: Vec<String>,
+    /// How many copies are worth keeping, as written.
+    pub copies: u16,
+}
+
+/// The ages of one kind under `space.ages`, as written.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PartialAges {
+    /// How long untouched before idle.
+    pub idle_after: Option<Span>,
+    /// How long untouched before stale.
+    pub stale_after: Option<Span>,
+}
+
+/// The `[space]` table as one layer wrote it, before it is checked: the root
+/// and the rules as written (a leading `~` is the home), the resources and
+/// the ages by kind.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PartialSpace {
+    /// The directory whose children a reclaim looks at; the home when not
+    /// written.
+    pub root: Option<PathBuf>,
+    /// The Allow rules, as written.
+    pub allow: Vec<String>,
+    /// The Deny rules, as written.
+    pub deny: Vec<String>,
+    /// The free space a reclaim brings the disk above; the leaving limit of
+    /// the first level of `[health.disk]` when not written.
+    pub recover_above: Option<Bytes>,
+    /// The build caches with their copies.
+    pub resources: Vec<PartialResource>,
+    /// The ages of the kinds the layer names.
+    pub ages: BTreeMap<Kind, PartialAges>,
+    /// The resources a live lease of each class claims (`[space.claims]`), by
+    /// class, each list in the order written; whether each name is a resource
+    /// of `resources` is checked when the layers are put together.
+    pub claims: BTreeMap<ResourceClass, Vec<ResourceName>>,
 }
 
 /// What one layer wrote.
@@ -455,14 +397,14 @@ pub struct PartialSettings {
     pub notify: PartialNotify,
     /// How the daemon is reached.
     pub daemon: PartialDaemon,
-    /// The holdings, as written. `None` is not written; a layer that writes the
-    /// list replaces the whole list of the layers below it. Only the settings
-    /// file writes it.
-    pub holdings: Option<Vec<PartialHolding>>,
     /// The census, as written. `None` is not written; a layer that writes the
     /// table replaces the whole table of the layers below it. Only the settings
     /// file writes it.
     pub census: Option<PartialCensus>,
+    /// The reclaim of space, as written. `None` is not written; a layer that
+    /// writes the table replaces the whole table of the layers below it. Only
+    /// the settings file writes it.
+    pub space: Option<PartialSpace>,
     /// How long a run of each class may hold its slot, by class; a class this
     /// layer does not name keeps what the layers below it say. Only the
     /// settings file writes it.

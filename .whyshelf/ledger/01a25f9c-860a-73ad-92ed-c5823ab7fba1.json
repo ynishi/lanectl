@@ -1,0 +1,11 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796900422737,
+  "id": "01a25f9c-860a-73ad-92ed-c5823ab7fba1",
+  "kind": "decision",
+  "reason": "the cleaning is rebuilt as a reclaim of regenerable resources over an allow/deny scope with priority bands and a needed amount; this replaces it",
+  "seen": "sha256:8d441d2c76b66cbde5ce72e39ea2cac343b11aed1c391484aba2fe860d39aa6f",
+  "subject": "01a2233e-25bc-726d-b623-29192255d6c7",
+  "v": 1,
+  "verb": "deprecate"
+}

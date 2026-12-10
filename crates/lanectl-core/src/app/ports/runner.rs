@@ -50,9 +50,8 @@ pub enum RunnerError {
     NotExecutable(#[source] SourceError),
     /// The directory the child was to start in is not there (or is not a
     /// directory). Only a port that looks at the directory before it starts
-    /// the child says this, as the clean tools port does; the runner of `run`
-    /// reports the same case as [`NotFound`](Self::NotFound), as the system
-    /// does.
+    /// the child says this; the runner of `run` reports the same case as
+    /// [`NotFound`](Self::NotFound), as the system does.
     #[error("the directory the child was to start in is gone")]
     DirectoryGone(#[source] SourceError),
     /// The child could not be started for another reason.
@@ -70,8 +69,7 @@ impl RunnerError {
     /// How a failed start is recorded. A variant that is not about starting
     /// (`Wait`, `Signal`) is recorded as `Other`, so the mapping from a spawn
     /// result to a record has no case that cannot happen; so is a directory
-    /// that is gone, which is no fault of the program (a tool tells it apart,
-    /// see [`CleanTools`](super::CleanTools)).
+    /// that is gone, which is no fault of the program.
     pub fn spawn_failure(&self) -> SpawnFailure {
         match self {
             Self::NotFound(_) => SpawnFailure::NotFound,

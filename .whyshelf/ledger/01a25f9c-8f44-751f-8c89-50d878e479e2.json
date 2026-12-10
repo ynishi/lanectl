@@ -1,0 +1,123 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "3f9d3a856762fd5b194c64f4dd5fdaf39e3f4c2b",
+      "hash": "sha256:00d6dd8fed691b9776c53fb7c6d28dabd3ebdf8548e3c1dbeca47376e98bf1c6",
+      "link": "tests",
+      "name": "crates/lanectl-core/build.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "8375a3eba3482cae168e1a064f228e1a665f6278",
+      "hash": "sha256:6f677c22dd5be8f5908d0e6777715c1769882c8b09a3d809ccf2891fb7c1a0da",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/infra/platform.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "6bdfffc7d986e0ea6485452e302358d4d524a19d",
+      "hash": "sha256:5ddacdb6eb680a88979de469fc1bb693e6b28fdd1a383301a051cf6ff0b6a596",
+      "link": "tests",
+      "name": "crates/lanectl-machine-tests/tests/isolation_canary.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "fb6735f2d6ccb743ed5f663aa83e347277a40459",
+      "hash": "sha256:2982b485ebdc9748da59a5f584a446d9130b1b1c906bc51ca66b777caf70493d",
+      "link": "tests",
+      "name": "crates/lanectl-test-support/src/isolation.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "3a37bdfcf13e65b49ef9861f8e70dc9c0944b303",
+      "hash": "sha256:54d2b88a4f5fb819edd702eddb7764797442d9410a2ed7e82d1aad588dcfd959",
+      "link": "tests",
+      "name": "crates/xtask/src/gate.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "accca68520b4ca2559587e5dc95be0a7588fa64d",
+      "hash": "sha256:2cae07714a2606091392732ac087bb04655f050edf3fa6722ec6125b601ff82c",
+      "link": "tests",
+      "name": "crates/xtask/src/green.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "260f8c78ce6681b5d556b5bb7638bdb96a68695c",
+      "hash": "sha256:41e3880e2ae48c9ecbfe0712779de02ee4332580a1890553576af0ac9c71b3e4",
+      "link": "tests",
+      "name": "crates/xtask/src/linux.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "4f2d527c5a08375dbc776d71517a80515e7a8c90",
+      "hash": "sha256:a8fa1f8e455a7d32418e22ec499f36b14ea0009b74bdbc259eb11bf797fabb3e",
+      "link": "tests",
+      "name": "crates/xtask/src/macos.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "709ab45ac8b8ed804235629b8b35c7167211744e",
+      "hash": "sha256:db1e675a6fd3f170f5e51b1b9b6947da59177d5dcf701de67491cade24060c1b",
+      "link": "tests",
+      "name": "crates/xtask/src/setup_macos.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "8a6f567c4d76170a2938893d96d5301cdb9465cf",
+      "hash": "sha256:7cef2c40550f521013c69dbeb77b710e495d561f0eb1229cf693f16f38f39c0b",
+      "link": "tests",
+      "name": "crates/xtask/src/tree.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "b53a7cd22fb39a02da0038473f2494bb40cb4732",
+      "hash": "sha256:9a7d004c61933571686b5be899ac3adb7c1bcc54e2ead3a9a53205ddf4bc3aaf",
+      "link": "tests",
+      "name": "crates/xtask/src/verdict.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796900423843,
+  "expires": null,
+  "frame": [
+    {
+      "address": "6e612be0da5f206e3a038d0473fbd1ffaa1a09f9",
+      "hash": "sha256:fad8b29939af7c40a52dfdf003a953691b2ab7f2fe411a50ea2427c9b2fb7a30",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "30"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a23886-be26-72ce-8a31-4426484e33e7"
+    }
+  ],
+  "id": "01a25f9c-8f44-751f-8c89-50d878e479e2",
+  "kind": "decision",
+  "reason": "space model: only regenerable resources are reclaimed, by bands and a needed amount; worktrees with ignored non-cache files are kept; cargo test (2322 passed), clippy -D warnings and fmt passed on feat/space-model",
+  "revision": "57c5f79e824bbc8f3e6370ae1715bf3cbf6abeb2",
+  "seen": "sha256:12de47ebcbcbd04017df4c1f7c7dfd3911fe0ee8445b2b6773ac9dff3dc5ce32",
+  "seen_address": "22119b54b6d32ac15c70959c0dc504f082f967ca",
+  "subject": "01a23886-be26-72ce-8a31-4427c9d85d8b",
+  "v": 1,
+  "verb": "approve"
+}

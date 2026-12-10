@@ -5,7 +5,7 @@
 //! runner), because it is defined in an `impl` block that bounds just those.
 //!
 //! ```text
-//!   Ports { store, clock, ids, processes, runner, signals, workspaces, probe, cleaner, stopper, trees }
+//!   Ports { store, clock, ids, processes, runner, signals, workspaces, probe, space, stopper, trees }
 //!        │
 //!        ▼
 //!   App::new(ports, settings) ──> run  acquire  release  heartbeat
@@ -49,8 +49,10 @@ pub struct Ports<S, C, I, P, R, G, W, H, L, K, T> {
     pub workspaces: W,
     /// Reads disk, memory, swap and the memory pressure.
     pub probe: H,
-    /// Looks at and removes the build output of a workspace.
-    pub cleaner: L,
+    /// What the reclaim of space walks, asks git and removes with
+    /// ([`Walker`](super::space::Walker), [`GitFacts`](super::space::GitFacts),
+    /// [`Remove`](super::space::Remove)).
+    pub space: L,
     /// Asks a process to stop.
     pub stopper: K,
     /// Lists, reads and removes the git worktrees of a project.

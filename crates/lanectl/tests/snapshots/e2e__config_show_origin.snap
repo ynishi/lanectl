@@ -4,13 +4,6 @@ expression: "serde_json::to_string_pretty(&origin).unwrap()"
 ---
 [
   {
-    "key": "cleanup.idle_after",
-    "layer": "Default",
-    "value": {
-      "Span": 1800000000
-    }
-  },
-  {
     "key": "cleanup.keep",
     "layer": "Default",
     "value": {
@@ -22,48 +15,6 @@ expression: "serde_json::to_string_pretty(&origin).unwrap()"
     "layer": "Default",
     "value": {
       "Span": 1800000000
-    }
-  },
-  {
-    "key": "cleanup.mode",
-    "layer": "Default",
-    "value": {
-      "CleanMode": "dry_run"
-    }
-  },
-  {
-    "key": "cleanup.roots",
-    "layer": "Default",
-    "value": {
-      "Paths": []
-    }
-  },
-  {
-    "key": "cleanup.sweep_budget",
-    "layer": "Default",
-    "value": {
-      "Span": 900000000
-    }
-  },
-  {
-    "key": "cleanup.sweeps",
-    "layer": "Default",
-    "value": {
-      "Sweeps": []
-    }
-  },
-  {
-    "key": "cleanup.targets",
-    "layer": "Default",
-    "value": {
-      "Targets": []
-    }
-  },
-  {
-    "key": "cleanup.work_budget",
-    "layer": "Default",
-    "value": {
-      "Span": 900000000
     }
   },
   {
@@ -141,13 +92,6 @@ expression: "serde_json::to_string_pretty(&origin).unwrap()"
     }
   },
   {
-    "key": "holdings",
-    "layer": "Default",
-    "value": {
-      "Holdings": []
-    }
-  },
-  {
     "key": "lanes.local.capacity.build",
     "layer": "Default",
     "value": {
@@ -201,32 +145,10 @@ expression: "serde_json::to_string_pretty(&origin).unwrap()"
     }
   },
   {
-    "key": "recipes.cargo.artifacts",
-    "layer": "Default",
-    "value": {
-      "Artifacts": [
-        {
-          "beside": [
-            "Cargo.toml"
-          ],
-          "cachedir_tag": true,
-          "dir": "target"
-        }
-      ]
-    }
-  },
-  {
     "key": "recipes.cargo.class",
     "layer": "Default",
     "value": {
       "Class": "build"
-    }
-  },
-  {
-    "key": "recipes.cargo.clean.tool",
-    "layer": "Default",
-    "value": {
-      "Tool": null
     }
   },
   {
@@ -297,13 +219,6 @@ expression: "serde_json::to_string_pretty(&origin).unwrap()"
     }
   },
   {
-    "key": "recipes.cargo.output_clock",
-    "layer": "Default",
-    "value": {
-      "OutputClock": "trusted"
-    }
-  },
-  {
     "key": "recipes.cargo.value_flags",
     "layer": "Default",
     "value": {
@@ -316,41 +231,10 @@ expression: "serde_json::to_string_pretty(&origin).unwrap()"
     }
   },
   {
-    "key": "recipes.dotnet.artifacts",
-    "layer": "Default",
-    "value": {
-      "Artifacts": [
-        {
-          "beside": [
-            "*.csproj",
-            "*.fsproj"
-          ],
-          "cachedir_tag": false,
-          "dir": "bin"
-        },
-        {
-          "beside": [
-            "*.csproj",
-            "*.fsproj"
-          ],
-          "cachedir_tag": false,
-          "dir": "obj"
-        }
-      ]
-    }
-  },
-  {
     "key": "recipes.dotnet.class",
     "layer": "Default",
     "value": {
       "Class": "build"
-    }
-  },
-  {
-    "key": "recipes.dotnet.clean.tool",
-    "layer": "Default",
-    "value": {
-      "Tool": null
     }
   },
   {
@@ -405,13 +289,6 @@ expression: "serde_json::to_string_pretty(&origin).unwrap()"
     }
   },
   {
-    "key": "recipes.dotnet.output_clock",
-    "layer": "Default",
-    "value": {
-      "OutputClock": "untrusted"
-    }
-  },
-  {
     "key": "recipes.dotnet.value_flags",
     "layer": "Default",
     "value": {
@@ -419,43 +296,10 @@ expression: "serde_json::to_string_pretty(&origin).unwrap()"
     }
   },
   {
-    "key": "recipes.gradle.artifacts",
-    "layer": "Default",
-    "value": {
-      "Artifacts": [
-        {
-          "beside": [
-            "build.gradle",
-            "build.gradle.kts"
-          ],
-          "cachedir_tag": false,
-          "dir": "build"
-        },
-        {
-          "beside": [
-            "settings.gradle",
-            "settings.gradle.kts",
-            "build.gradle",
-            "build.gradle.kts"
-          ],
-          "cachedir_tag": false,
-          "dir": ".gradle"
-        }
-      ]
-    }
-  },
-  {
     "key": "recipes.gradle.class",
     "layer": "Default",
     "value": {
       "Class": "build"
-    }
-  },
-  {
-    "key": "recipes.gradle.clean.tool",
-    "layer": "Default",
-    "value": {
-      "Tool": null
     }
   },
   {
@@ -547,13 +391,6 @@ expression: "serde_json::to_string_pretty(&origin).unwrap()"
     }
   },
   {
-    "key": "recipes.gradle.output_clock",
-    "layer": "Default",
-    "value": {
-      "OutputClock": "untrusted"
-    }
-  },
-  {
     "key": "recipes.gradle.value_flags",
     "layer": "Default",
     "value": {
@@ -561,24 +398,10 @@ expression: "serde_json::to_string_pretty(&origin).unwrap()"
     }
   },
   {
-    "key": "recipes.node.artifacts",
-    "layer": "Default",
-    "value": {
-      "Artifacts": []
-    }
-  },
-  {
     "key": "recipes.node.class",
     "layer": "Default",
     "value": {
       "Class": "build"
-    }
-  },
-  {
-    "key": "recipes.node.clean.tool",
-    "layer": "Default",
-    "value": {
-      "Tool": null
     }
   },
   {
@@ -627,13 +450,6 @@ expression: "serde_json::to_string_pretty(&origin).unwrap()"
     "layer": "Default",
     "value": {
       "Processes": []
-    }
-  },
-  {
-    "key": "recipes.node.output_clock",
-    "layer": "Default",
-    "value": {
-      "OutputClock": "untrusted"
     }
   },
   {

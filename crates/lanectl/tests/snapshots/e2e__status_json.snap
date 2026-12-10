@@ -50,6 +50,7 @@ expression: redact(&pretty)
     }
   ],
   "max_holds": {},
+  "space": null,
   "waiting": [
     {
       "job": {

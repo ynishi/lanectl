@@ -1,15 +1,14 @@
-//! The removal of what a sweep names, by file descriptor: the adapter side of
-//! [`Cleaner::remove_item`](crate::app::ports::Cleaner::remove_item) and
-//! [`Cleaner::list_contents`](crate::app::ports::Cleaner::list_contents)
-//! (requirement REQ-37, decision DEC-35).
+//! The removal of an occupant of the disk, by file descriptor: what the
+//! adapter of the reclaim of space ([`SpaceFs`](super::space_fs::SpaceFs))
+//! removes with.
 //!
 //! It lives in the `infra` module, so it is built with the `infra` feature that
 //! pulls in `nix` (the calls are `openat`, `fstatat`, `unlinkat` and `Dir`), and
 //! it is for Unix only, like the rest of the file system adapters.
 //!
 //! ```text
-//!   remove_item(item)         spawn_blocking: remove_entry(frees, entry)
-//!        open_frees(frees)    canonicalize: not the text ─> Moved, fewer than three parts ─> TooShallow,
+//!   remove_parts(frees, parts)  (frees: the directory the occupant lies in; parts: its name)
+//!        open_frees_at(frees) canonicalize: not the text ─> Moved, fewer than three parts ─> TooShallow,
 //!                             not a directory ─> NotADirectory; not there ─> Absent
 //!                             stat(canonical) ─ open(O_DIRECTORY | O_NOFOLLOW) ─ fstat: (dev, ino) differ ─> Moved
 //!        each part but the last, openat(dirfd, part, O_DIRECTORY | O_NOFOLLOW):
@@ -27,9 +26,6 @@
 //!                              a directory on another device ─> left, and its parents with it (KeptMount)
 //!                              when a directory has no directory left in it: unlinkat(.., AT_REMOVEDIR);
 //!                              ENOTEMPTY is allowed only for a directory that holds a kept mount
-//!   list_contents(request)    spawn_blocking: open_frees, then the names directly in it, each with what
-//!                             fstatat(AT_SYMLINK_NOFOLLOW) says it is (ListedName), sorted by name;
-//!                             a directory on another device is a Mount (left, not an item)
 //! ```
 //!
 //! # Invariants
@@ -39,8 +35,8 @@
 //!   with `AT_SYMLINK_NOFOLLOW`, and every removal is an `unlinkat` relative to
 //!   that descriptor, so a part of the path that is replaced by a link while the
 //!   walk goes on is not followed: the open fails, or the link itself is
-//!   removed. Only the directory the sweep frees space on is opened by path.
-//! - Nothing is removed on another device than the one the sweep frees space on
+//!   removed. Only the directory the removal starts from is opened by path.
+//! - Nothing is removed on another device than the one the removal starts from
 //!   (a mount point is left and counted; the directories that hold it are left
 //!   too, since they cannot be empty), and nothing is removed above or beside
 //!   the entry.
@@ -97,13 +93,14 @@
 //!
 //! # Errors
 //!
-//! None are returned: what the file system said is an [`ItemOutcome`] or an
-//! [`EntryRefusal`] of the domain, which the use case feeds to the witness as it
-//! is.
+//! None are returned: what the file system said is an [`ItemOutcome`], which
+//! the adapter of the reclaim turns into the domain's
+//! [`RemovalOutcome`](crate::domain::space::RemovalOutcome).
 
-use std::ffi::{CStr, CString, OsStr};
+use std::ffi::{CStr, CString};
+use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
-use std::os::unix::ffi::OsStrExt as _;
+use std::path::{Component, Path, PathBuf};
 
 use nix::dir::Dir;
 use nix::errno::Errno;
@@ -111,12 +108,81 @@ use nix::fcntl::{AtFlags, OFlag, open, openat};
 use nix::sys::stat::{FileStat, Mode, SFlag, fstat, fstatat, stat};
 use nix::unistd::{UnlinkatFlags, unlinkat};
 
-use super::cleaner_fs::{Refusal, Rooted, deep_enough, root_of};
-use crate::domain::cleanup::{
-    EntryRefusal, ItemOutcome, ListedKind, ListedName, RemovalFailure, RemovalItem, SweepDir,
-    SweepEntry,
-};
-use crate::domain::ids::WorkspaceKey;
+/// Why the directory a removal starts from, or a part below it, was not gone
+/// into.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum EntryRefusal {
+    /// The path is not where it was written: a part of it is a link.
+    Moved,
+    /// It is not a directory.
+    NotADirectory,
+    /// It has fewer than [`MIN_PARTS`] parts.
+    TooShallow,
+    /// A part is a link, and is not followed.
+    Link {
+        /// The part.
+        part: String,
+    },
+    /// A part is on another device.
+    OtherVolume {
+        /// The part.
+        part: String,
+    },
+    /// It could not be looked at.
+    Unreadable,
+}
+
+/// Why the removal of something that was allowed failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum RemovalFailure {
+    /// The file system refused a removal.
+    PermissionDenied,
+    /// Something was in use.
+    Busy,
+    /// The tree is deeper than [`MAX_DEPTH`].
+    TooDeep,
+    /// The process ran out of descriptors.
+    NoDescriptors,
+    /// A directory was not empty when it was to be removed.
+    NotEmptied,
+    /// Any other failure.
+    Other,
+}
+
+/// What one removal came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ItemOutcome {
+    /// It is gone, but for the mounts that were left in it.
+    Removed {
+        /// How many mounts were left.
+        kept_mounts: u32,
+    },
+    /// There was nothing to remove.
+    Absent,
+    /// It was not gone into.
+    Refused(EntryRefusal),
+    /// It was gone into and failed part way.
+    Failed(RemovalFailure),
+}
+
+/// How many parts the directory a removal starts from has at least
+/// (`/Users/me/work` has three, `/Users/me` has two): nothing is removed
+/// directly in a directory so near the top.
+const MIN_PARTS: usize = 3;
+
+/// Whether `path` has at least [`MIN_PARTS`] parts (the root `/` is not a
+/// part).
+fn deep_enough(path: &Path) -> bool {
+    path.components()
+        .filter(|part| matches!(part, Component::Normal(_)))
+        .count()
+        >= MIN_PARTS
+}
+
+/// The directory a removal starts from, canonical.
+struct Root {
+    path: PathBuf,
+}
 
 /// How many levels of directories one removal goes down: the directory of the
 /// entry is the first. See the module doc for why it is 64.
@@ -181,21 +247,35 @@ struct Frees {
     found: FileStat,
 }
 
-/// Opens the directory a sweep frees space on, once the path is what it was
+/// Opens the directory the removal starts from, once the path is what it was
 /// written as (canonical), deep enough and a directory, and what was opened is
-/// what `stat` saw. `Ok(None)` when it is not there.
-fn open_frees(frees: &SweepDir) -> Result<Option<Frees>, EntryRefusal> {
-    let key = WorkspaceKey::new(frees.as_str()).map_err(|_| EntryRefusal::Unreadable)?;
-    let root = match root_of(&key) {
-        Rooted::Ready(root) => root,
-        Rooted::Gone => return Ok(None),
-        Rooted::Unusable(Refusal::Moved { .. }) => return Err(EntryRefusal::Moved),
-        Rooted::Unusable(Refusal::NotADirectory { .. }) => return Err(EntryRefusal::NotADirectory),
-        Rooted::Unusable(_) => return Err(EntryRefusal::Unreadable),
+/// what `stat` saw. `Ok(None)` when it is not there. Blocks.
+fn open_frees_at(frees: &str) -> Result<Option<Frees>, EntryRefusal> {
+    let path = PathBuf::from(frees);
+    if !path.is_absolute() {
+        return Err(EntryRefusal::Unreadable);
+    }
+    // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in the port methods)"
+    let resolved = match std::fs::canonicalize(&path) {
+        Ok(resolved) => resolved,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(EntryRefusal::Unreadable),
     };
-    if !deep_enough(&root.path) {
+    if resolved != path {
+        return Err(EntryRefusal::Moved);
+    }
+    // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in the port methods)"
+    match std::fs::metadata(&resolved) {
+        // arch-lint: allow(no-sync-io) reason="is_dir of Metadata already read; no I/O"
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => return Err(EntryRefusal::NotADirectory),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(EntryRefusal::Unreadable),
+    }
+    if !deep_enough(&resolved) {
         return Err(EntryRefusal::TooShallow);
     }
+    let root = Root { path: resolved };
     let before = match stat(root.path.as_path()) {
         Ok(before) => before,
         Err(Errno::ENOENT) => return Ok(None),
@@ -216,20 +296,23 @@ fn open_frees(frees: &SweepDir) -> Result<Option<Frees>, EntryRefusal> {
     Ok(Some(Frees { fd, found }))
 }
 
-/// One entry of a sweep removed, as the item says. Blocks.
-pub(super) fn remove_item_blocking(item: &RemovalItem) -> ItemOutcome {
-    remove_entry(item.frees(), item.entry())
-}
-
-/// `entry` below `frees` removed: the one function the item and the tests
-/// call. Blocks.
-pub(super) fn remove_entry(frees: &SweepDir, entry: &SweepEntry) -> ItemOutcome {
-    let frees = match open_frees(frees) {
+/// The path of plain names `parts` below the directory `frees` (an absolute
+/// path, written as its canonical form) removed, by the same walk as a sweep's
+/// entry: the reclaim of space removes an occupant this way, as the one name
+/// below the directory it lies in. A part that is not one plain name is
+/// refused. Blocks.
+pub(super) fn remove_parts(frees: &str, parts: &[&str]) -> ItemOutcome {
+    let plain =
+        |part: &&str| !part.is_empty() && *part != "." && *part != ".." && !part.contains('/');
+    if !parts.iter().all(plain) {
+        return ItemOutcome::Refused(EntryRefusal::Unreadable);
+    }
+    let frees = match open_frees_at(frees) {
         Ok(Some(frees)) => frees,
         Ok(None) => return ItemOutcome::Absent,
         Err(refusal) => return ItemOutcome::Refused(refusal),
     };
-    match remove_below(&frees, entry) {
+    match remove_below(&frees, parts) {
         Ok(mounts) => ItemOutcome::Removed {
             kept_mounts: mounts,
         },
@@ -241,8 +324,7 @@ pub(super) fn remove_entry(frees: &SweepDir, entry: &SweepEntry) -> ItemOutcome 
 
 /// Walks the parts of `entry` down from `frees`, and removes the last. The
 /// number of mounts that were left.
-fn remove_below(frees: &Frees, entry: &SweepEntry) -> Result<u32, Stop> {
-    let parts: Vec<&str> = entry.parts().collect();
+fn remove_below(frees: &Frees, parts: &[&str]) -> Result<u32, Stop> {
     let Some((last, ways)) = parts.split_last() else {
         return Err(Stop::Absent);
     };
@@ -479,47 +561,6 @@ fn remove_tree(parent: BorrowedFd<'_>, name: &CStr, device: &FileStat) -> Result
             None => return Ok(Subtree::Emptied),
         }
     }
-}
-
-/// The names directly in the directory a sweep empties, each with what it is.
-/// Blocks. A directory that is not there is not a directory.
-pub(super) fn list_contents_blocking(frees: &SweepDir) -> Result<Vec<ListedName>, EntryRefusal> {
-    let Some(frees) = open_frees(frees)? else {
-        return Err(EntryRefusal::NotADirectory);
-    };
-    let mut names = read_names(&frees.fd).map_err(|_| EntryRefusal::Unreadable)?;
-    names.sort();
-    let mut listed = Vec::with_capacity(names.len());
-    for name in names {
-        let bytes = name.to_bytes();
-        let Some(text) = OsStr::from_bytes(bytes).to_str() else {
-            listed.push(ListedName::NotUtf8 {
-                shown: String::from_utf8_lossy(bytes).into_owned(),
-            });
-            continue;
-        };
-        let found = match fstatat(&frees.fd, name.as_c_str(), AtFlags::AT_SYMLINK_NOFOLLOW) {
-            Ok(found) => found,
-            // Gone since it was read: it is not left behind either.
-            Err(Errno::ENOENT) => continue,
-            Err(_) => return Err(EntryRefusal::Unreadable),
-        };
-        let kind = match node_of(&found) {
-            // A mount point directly in the directory: left, as one below an
-            // entry is, rather than refused as an entry on another volume,
-            // which would end the whole removal.
-            Node::Dir if found.st_dev != frees.found.st_dev => ListedKind::Mount,
-            Node::Dir => ListedKind::Dir,
-            Node::File => ListedKind::File,
-            Node::Link => ListedKind::Link,
-            Node::Other => ListedKind::Other,
-        };
-        listed.push(ListedName::Utf8 {
-            name: text.to_owned(),
-            kind,
-        });
-    }
-    Ok(listed)
 }
 
 #[cfg(test)]

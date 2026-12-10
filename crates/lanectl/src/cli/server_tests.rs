@@ -142,7 +142,8 @@ impl Desk for Closed {
 
     fn clean(
         &self,
-        _dry_run: bool,
+        _run: lanectl::app::CleanRun,
+        _pressure: lanectl::domain::space::Pressure,
         _cancel: CleanCancel,
     ) -> Reply<'_, Result<CleanReport, CleanError>> {
         Box::pin(async { Err(CleanError::Store(StoreError::Closed)) })

@@ -23,7 +23,6 @@ use lanectl_core::domain::health::{
     GaugeId, GaugeRecord, ReactionKey, ReactionRecord, ScheduleName,
 };
 use lanectl_core::domain::history::{JobFilter, LogFilter, RecordLimit};
-use lanectl_core::domain::holding::Warnings;
 use lanectl_core::domain::ids::{JobId, KeepId, LeaseId, OwnerName, OwnerQuery, WorkspaceKey};
 use lanectl_core::domain::inbox::{Letter, LetterId, Read, Used};
 use lanectl_core::domain::job::{Job, JobState};
@@ -708,12 +707,7 @@ impl StoreTx for Tx {
         Ok(self.data.census.clone())
     }
 
-    fn put_census(
-        &mut self,
-        snapshot: &Snapshot,
-        reported: &Reported,
-        warnings: &Warnings,
-    ) -> Result<(), StoreError> {
+    fn put_census(&mut self, snapshot: &Snapshot, reported: &Reported) -> Result<(), StoreError> {
         // As the real store keeps it: what was asked of the reported
         // directories is the answer of one run and is not kept.
         self.data.census = CensusState {
@@ -722,7 +716,6 @@ impl StoreTx for Tx {
                 ..snapshot.clone()
             }),
             reported: reported.clone(),
-            warnings: warnings.clone(),
         };
         Ok(())
     }

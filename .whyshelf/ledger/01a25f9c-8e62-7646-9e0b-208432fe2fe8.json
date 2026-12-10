@@ -1,0 +1,43 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "06e7fc2e761741d430a36d5f625630248ed13bdd",
+      "hash": "sha256:ced63c6b57a47ed40e557f22d05d4cee03e8affa4da0f6fac9d33b20360da1c0",
+      "link": "tests",
+      "name": "crates/lanectl/src/cli/args.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796900423843,
+  "expires": null,
+  "frame": [
+    {
+      "address": "e23b5d04cb7be394737cb750f787d6e731081598",
+      "hash": "sha256:34ac480cd7c3e61e154ad340172c63bdec5fa2b45c42872a523cc52a513019ba",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "27"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a234e5-3d6a-77c8-a08f-69bfd701257a"
+    }
+  ],
+  "id": "01a25f9c-8e62-7646-9e0b-208432fe2fe8",
+  "kind": "decision",
+  "reason": "space model: only regenerable resources are reclaimed, by bands and a needed amount; worktrees with ignored non-cache files are kept; cargo test (2322 passed), clippy -D warnings and fmt passed on feat/space-model",
+  "revision": "57c5f79e824bbc8f3e6370ae1715bf3cbf6abeb2",
+  "seen": "sha256:08df24296f292cdcc5c821655a2b17da11d161c05a4fbb456aac61fe8991704e",
+  "seen_address": "fb9f5ee5acd2414a7579933531912a0de75be9c6",
+  "subject": "01a234e5-3d6a-77c8-a08f-69c093da2944",
+  "v": 1,
+  "verb": "approve"
+}

@@ -73,6 +73,48 @@ struct WatchLine<E> {
     event: E,
 }
 
+/// The kinds of watch event earlier versions wrote that this one no longer
+/// has: the cleaning of workspaces, the sweeps, the holdings and the work
+/// copies. A line of one is read as [`WatchEvent::Retired`].
+const RETIRED_KINDS: [&str; 8] = [
+    "artifacts_purged",
+    "artifact_kept",
+    "clean_tool_ran",
+    "sweep_ran",
+    "sweep_skipped",
+    "sweep_removed",
+    "holding_warned",
+    "work_copy_removed",
+];
+
+/// A watch event as the history holds it: one of this version, or one of a
+/// retired kind, kept as its kind and its time.
+#[derive(Debug)]
+struct StoredWatch(WatchEvent);
+
+impl<'de> Deserialize<'de> for StoredWatch {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let retired = value
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .filter(|kind| RETIRED_KINDS.contains(kind))
+            .map(str::to_owned);
+        if let Some(kind) = retired {
+            let at = value
+                .get("at")
+                .cloned()
+                .ok_or_else(|| D::Error::custom(format!("a {kind} event without its time")))?;
+            let at = serde_json::from_value(at).map_err(D::Error::custom)?;
+            return Ok(Self(WatchEvent::Retired { at, kind }));
+        }
+        serde_json::from_value(value)
+            .map(Self)
+            .map_err(D::Error::custom)
+    }
+}
+
 /// What `state.json` holds: the live jobs, the active leases and the rest.
 #[derive(Debug, Serialize, Deserialize)]
 struct StateFile<J, L, S> {
@@ -343,9 +385,9 @@ pub(super) fn load(dir: &Path, limits: Limits) -> Result<(Data, Disk), StoreErro
                 data.events.extend(read_stream::<Event>(&history, stream)?);
             }
             Kind::Watch => {
-                for line in read_stream::<WatchLine<WatchEvent>>(&history, stream)? {
+                for line in read_stream::<WatchLine<StoredWatch>>(&history, stream)? {
                     data.last_seq = data.last_seq.max(line.seq.get());
-                    data.watch.push((line.seq, line.event));
+                    data.watch.push((line.seq, line.event.0));
                 }
                 data.watch.sort_by_key(|(seq, _)| *seq);
             }

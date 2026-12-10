@@ -5,12 +5,11 @@
 //! in a workspace (`detect`), the kind of slot its jobs need (`class`), the
 //! environment variables its child process gets (`env`), how to recognize
 //! its processes in the process table: the commands that are heavy work
-//! (`heavy`) and the helper daemons it leaves running (`daemons`), and the
-//! way its output is taken away (`clean`): the directories its build writes
-//! output to, or a tool.
+//! (`heavy`) and the helper daemons it leaves running (`daemons`).
 //! [`Recipes::resolve`] decides which recipes apply to one request and what
-//! they add up to; the guard reads `heavy` and `daemons`, and the cleanup
-//! reads `clean`.
+//! they add up to; the guard reads `heavy` and `daemons`. What a build leaves
+//! on the disk is the space model's ([`crate::domain::space`]), not a
+//! recipe's.
 //!
 //! ```text
 //!   named (--recipe) ──┐
@@ -41,27 +40,11 @@
 //!   neither), and a settings layer replaces the whole list of a recipe, or
 //!   adds to it (`heavy_add`, `light_add`). A `heavy` command needs a lease and
 //!   the guard judges it; a `light` one writes build output (`cargo check`)
-//!   but needs none, and only the cleanup counts it.
+//!   but needs none.
 //! - `value_flags` are one list per recipe, held by the recipe alone: a pattern
 //!   does not carry it. Whoever matches a command against the patterns of a
 //!   recipe passes the recipe's list, so the first word of a command's
 //!   arguments is found one way for all of them.
-//! - `clean` is stored as given and never used to resolve a request either, and
-//!   a settings layer replaces the whole of it. It is one of two things, never
-//!   both ([`CleanMeans`]): directory rules (`artifacts`, written in the
-//!   settings as `clean.dirs` as well), or a tool. The built-in recipes name
-//!   only what a build regenerates: `target` of Cargo, `build` and `.gradle` of
-//!   Gradle, `bin` and `obj` of .NET. Node names none, so `node_modules` is
-//!   never removed. No built-in recipe has a tool.
-//! - The clock belongs to the directory rules: it says whether the time those
-//!   directories were last written is taken to show that a build ran (a
-//!   cleaning then counts it as a use of the workspace). It is
-//!   [`Untrusted`](OutputClock::Untrusted) unless a layer says otherwise, and a
-//!   layer that replaces the directory rules of a recipe replaces the clock
-//!   with them. A recipe whose means is a tool has no clock. Only the built-in
-//!   recipe whose output was measured to show a rebuild is trusted: Cargo (the
-//!   measurement is in the file system reader of the output time,
-//!   `output_clock_fs`). Gradle and .NET were not measured and stay untrusted.
 //!
 //! # Errors
 //!
@@ -74,7 +57,6 @@ use std::collections::BTreeMap;
 
 use thiserror::Error;
 
-use super::cleanup::{ArtifactRule, CleanMeans, OutputClock};
 use super::guard::ProcessPattern;
 use super::ids::{EnvName, RecipeName, ResourceClass};
 
@@ -89,14 +71,13 @@ pub struct Recipe {
     light: Vec<ProcessPattern>,
     daemons: Vec<ProcessPattern>,
     value_flags: Vec<String>,
-    clean: CleanMeans,
 }
 
 impl Recipe {
     /// A recipe. `detect` lists file name patterns (`Cargo.toml`, `*.csproj`)
     /// whose presence in a workspace means the build system is used there.
-    /// It has no process patterns until [`Recipe::with_patterns`] gives it some
-    /// and no output directory until [`Recipe::with_clean`] does.
+    /// It has no process patterns until [`Recipe::with_patterns`] gives it
+    /// some.
     pub fn new(
         name: RecipeName,
         detect: Vec<String>,
@@ -112,7 +93,6 @@ impl Recipe {
             light: Vec::new(),
             daemons: Vec::new(),
             value_flags: Vec::new(),
-            clean: CleanMeans::default(),
         }
     }
 
@@ -146,15 +126,6 @@ impl Recipe {
         self
     }
 
-    /// This recipe with the way its output is taken away, replacing the one it
-    /// had: the directories its build writes output to with the word on
-    /// whether the time they were last written shows a build, or a tool.
-    #[must_use]
-    pub fn with_clean(mut self, clean: CleanMeans) -> Self {
-        self.clean = clean;
-        self
-    }
-
     /// The recipe's name.
     pub fn name(&self) -> &RecipeName {
         &self.name
@@ -183,8 +154,7 @@ impl Recipe {
     }
 
     /// The commands that write build output but need no lease (a `cargo
-    /// check`). The guard does not judge them; a cleaning counts them as a
-    /// writer.
+    /// check`). The guard does not judge them.
     pub fn light(&self) -> &[ProcessPattern] {
         &self.light
     }
@@ -200,15 +170,6 @@ impl Recipe {
     /// that value.
     pub fn value_flags(&self) -> &[String] {
         &self.value_flags
-    }
-
-    /// How this build system's output is taken away: the directories its
-    /// builds write output to, which a cleaning may remove when their marker
-    /// stands beside them, with the clock that belongs to them (whether the
-    /// time they were last written is taken to show that a build ran), or a
-    /// tool. Nothing else in a workspace is ever removed by lanectl.
-    pub fn clean(&self) -> &CleanMeans {
-        &self.clean
     }
 }
 
@@ -376,59 +337,8 @@ fn builtin_recipe(name: &str, markers: &[&str]) -> Option<Recipe> {
         recipe
             .with_value_flags(builtin_value_flags(name))
             .with_patterns(heavy, daemons)
-            .with_light(light)
-            .with_clean(CleanMeans::dirs(
-                builtin_artifacts(name),
-                builtin_clock(name),
-            )),
+            .with_light(light),
     )
-}
-
-/// Whether the time a built-in recipe's output was last written is trusted to
-/// show a build: only for Cargo, whose `target` was measured to show every
-/// build, check and test run down to two levels below it (the measurement and
-/// the rule are in the file system reader of the output time). Gradle and .NET
-/// were not measured.
-fn builtin_clock(name: &str) -> OutputClock {
-    match name {
-        "cargo" => OutputClock::Trusted,
-        _ => OutputClock::Untrusted,
-    }
-}
-
-/// A rule from words, or `None` for a rule the domain refuses, which no
-/// built-in one is.
-fn artifact(dir: &str, beside: &[&str], cachedir_tag: bool) -> Option<ArtifactRule> {
-    let beside = beside.iter().map(|marker| (*marker).to_owned()).collect();
-    ArtifactRule::new(dir, beside, cachedir_tag).ok()
-}
-
-/// The output directories of a built-in recipe. Node has none: `node_modules`
-/// is an input as much as an output, and removing it frees little for what it
-/// costs to fetch again.
-fn builtin_artifacts(name: &str) -> Vec<ArtifactRule> {
-    let rules = match name {
-        "cargo" => vec![artifact("target", &["Cargo.toml"], true)],
-        "gradle" => vec![
-            artifact("build", &["build.gradle", "build.gradle.kts"], false),
-            artifact(
-                ".gradle",
-                &[
-                    "settings.gradle",
-                    "settings.gradle.kts",
-                    "build.gradle",
-                    "build.gradle.kts",
-                ],
-                false,
-            ),
-        ],
-        "dotnet" => vec![
-            artifact("bin", &["*.csproj", "*.fsproj"], false),
-            artifact("obj", &["*.csproj", "*.fsproj"], false),
-        ],
-        _ => Vec::new(),
-    };
-    rules.into_iter().flatten().collect()
 }
 
 /// A pattern from words, or `None` for the empty program list that no
@@ -943,117 +853,6 @@ mod tests {
                 .value_flags()
                 .is_empty()
         );
-    }
-
-    fn artifacts_of(name: &str) -> Vec<(String, Vec<String>, bool)> {
-        Recipes::builtin()
-            .get(&recipe_name(name))
-            .unwrap()
-            .clean()
-            .dir_rules()
-            .iter()
-            .map(|rule| {
-                (
-                    rule.dir().as_str().to_owned(),
-                    rule.beside().to_vec(),
-                    rule.cachedir_tag(),
-                )
-            })
-            .collect()
-    }
-
-    #[test]
-    fn the_builtin_recipes_name_only_the_directories_their_builds_regenerate() {
-        let words = |list: &[&str]| list.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
-        assert_eq!(
-            artifacts_of("cargo"),
-            [("target".to_owned(), words(&["Cargo.toml"]), true)]
-        );
-        assert_eq!(
-            artifacts_of("gradle"),
-            [
-                (
-                    "build".to_owned(),
-                    words(&["build.gradle", "build.gradle.kts"]),
-                    false
-                ),
-                (
-                    ".gradle".to_owned(),
-                    words(&[
-                        "settings.gradle",
-                        "settings.gradle.kts",
-                        "build.gradle",
-                        "build.gradle.kts"
-                    ]),
-                    false
-                ),
-            ]
-        );
-        assert_eq!(
-            artifacts_of("dotnet"),
-            [
-                ("bin".to_owned(), words(&["*.csproj", "*.fsproj"]), false),
-                ("obj".to_owned(), words(&["*.csproj", "*.fsproj"]), false),
-            ]
-        );
-    }
-
-    #[test]
-    fn node_has_no_output_directory_so_node_modules_is_never_removed() {
-        assert_eq!(artifacts_of("node"), []);
-        let everything: Vec<String> = Recipes::builtin()
-            .iter()
-            .flat_map(|recipe| recipe.clean().dir_rules().iter())
-            .map(|rule| rule.dir().as_str().to_owned())
-            .collect();
-        assert!(!everything.iter().any(|dir| dir == "node_modules"));
-    }
-
-    #[test]
-    fn a_recipe_has_the_output_directories_it_is_given_and_none_before() {
-        let bare = recipe("a", "build", &[]);
-        assert!(bare.clean().dir_rules().is_empty());
-        let rule = ArtifactRule::new("out", vec!["a.marker".to_owned()], false).unwrap();
-        let given = bare.with_clean(CleanMeans::dirs(vec![rule.clone()], OutputClock::default()));
-        assert_eq!(given.clean().dir_rules(), [rule]);
-    }
-
-    #[test]
-    fn a_recipe_can_be_cleaned_by_a_tool_and_then_has_no_directory_and_no_clock() {
-        use crate::domain::cleanup::{CleanTool, ToolProgram, ToolScope};
-        let tool = CleanTool::new(
-            ToolProgram::new("/opt/tools/bin/cleaner").unwrap(),
-            vec!["{workspace}".to_owned()],
-            ToolScope::Workspace,
-        )
-        .unwrap();
-        let by_tool = recipe("a", "build", &[]).with_clean(CleanMeans::Tool(tool.clone()));
-        assert!(by_tool.clean().dir_rules().is_empty());
-        assert_eq!(by_tool.clean().clock(), None);
-        assert_eq!(by_tool.clean().tool(), Some(&tool));
-        assert!(
-            Recipes::builtin()
-                .iter()
-                .all(|recipe| recipe.clean().tool().is_none()),
-            "no built-in recipe has a tool"
-        );
-    }
-
-    #[test]
-    fn only_cargo_trusts_the_time_of_its_output_and_a_recipe_made_by_new_does_not() {
-        let builtin = Recipes::builtin();
-        for recipe in builtin.iter() {
-            let expected = if recipe.name().as_str() == "cargo" {
-                OutputClock::Trusted
-            } else {
-                OutputClock::Untrusted
-            };
-            assert_eq!(recipe.clean().clock(), Some(expected), "{}", recipe.name());
-        }
-        let bare = recipe("a", "build", &[]);
-        assert_eq!(bare.clean().clock(), Some(OutputClock::Untrusted));
-        let trusted = bare.with_clean(CleanMeans::dirs(Vec::new(), OutputClock::Trusted));
-        assert_eq!(trusted.clean().clock(), Some(OutputClock::Trusted));
     }
 
     #[test]

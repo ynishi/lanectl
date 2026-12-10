@@ -36,21 +36,21 @@
 //!   Signals              signals_tokio           SIGINT/SIGTERM/SIGHUP -> Signal
 //!   ProcessStopper       stopper_nix             StopKind -> SIGTERM/SIGKILL for one process; start time checked first
 //!   WorkspaceInspector   workspace_fs            directory -> WorkspaceKey, detected recipes, overlapping workspaces
-//!   WorkspaceFinder      workspace_find          directories under the roots -> the git work tree roots (Discovery)
-//!   DiskLedgerProbe      disk_ledger_fs          a root -> its blocks, its newest write; keeps by path components; where a root stands -> RootPlace; the census walk -> Snapshot
-//!   ContainerEngine      container_engine        the engine's `ps --filter volume=..` -> Busy (the only place its words are read)
-//!   Cleaner              cleaner_fs              directory -> Places, ArtifactCandidate; measures and removes build output; removes the root of a work copy whole, on a WholeRemoval
-//!                        remove_at               what a sweep names -> removed by file descriptor, no link followed, no other device crossed (ItemOutcome, ListedName); cleaner_fs calls it
-//!   CleanTools           clean_tools            ToolStep -> a child of this process in its own group (ToolChild); a dropped one signals its group once
+//!   DiskLedgerProbe      disk_ledger_fs          the census walk -> Snapshot
 //!   Worktrees            worktrees_git           the `git` of the settings, a few of its files -> Listed, WorktreeFacts; `worktree remove` without force
-//!   OutputClockReader    output_clock_fs        output directories -> the newest time they were written (OutputSeen)
+//!   Walker / Remove      space_fs                a Scope -> the resources of the disk it allows (Found: kind by markers, blocks, newest write);
+//!                                                a Deletable -> removed by remove_at (RemovalOutcome); nothing followed, no other device crossed
+//!                        remove_at               a name below a directory -> removed by file descriptor, no link followed,
+//!                                                no other device crossed (ItemOutcome); space_fs calls it
+//!   GitFacts             space_git               a resource directory -> how many files in it git tracks (ls-files) with worktrees_git
+//!   SpaceIds             id_uuid                 UUID v7 -> SelectionId, RemovalId, ClaimId
 //!   ProgramFiles         program_fs              an executable's size and time -> Mark (Read | Missing | Unread); the running program -> ProgramSeen
 //!   (the state places)   placement               owner, user and mode -> Placement (Private | Loose | NotOwner); tightening the loose ones for a daemon
 //!   ServiceManager       service_launchd        ServiceSpec -> a LaunchAgent plist, launchctl; the answer of `launchctl print` -> ServiceRun (macOS)
 //!                        service_systemd         ServiceSpec -> a `--user` unit, systemctl --user; the answer of `systemctl show` -> ServiceRun (Linux)
 //!                        service_unsupported     any other platform: every call is `ServiceError::Unsupported`
 //!                        service_run             the plan's steps, files and the command runner both of the above use
-//!                        tree_names              the names cleaner_fs and workspace_find agree on: what makes a directory a work tree, what no walk enters
+//!                        tree_names              the names the walks agree on: what makes a directory a work tree, what no walk enters
 //!   (settings layers)    config_toml             TOML, LANECTL_* -> PartialSettings
 //!   (one daemon)         instance_lock           flock on <state dir>/daemon.lock -> InstanceLock
 //!   (finding the daemon) daemon_addr             the server's bound address <-> <state dir>/daemon.addr (written by rename)
@@ -73,18 +73,14 @@
 //! two steps the command takes before any use case runs.
 
 pub mod assemble;
-pub mod clean_tools;
-pub mod cleaner_fs;
 pub mod clock_tokio;
 mod command_output;
 pub mod config_toml;
-pub mod container_engine;
 pub mod daemon_addr;
 pub mod disk_ledger_fs;
 mod error_json;
 pub mod id_uuid;
 pub mod instance_lock;
-pub mod output_clock_fs;
 pub mod placement;
 pub mod platform;
 pub mod probe_pressure;
@@ -99,11 +95,12 @@ pub mod service_run;
 pub mod service_systemd;
 pub mod service_unsupported;
 pub mod signals_tokio;
+pub mod space_fs;
+pub mod space_git;
 pub mod stopper_nix;
 pub mod store_files;
 pub mod store_none;
 mod tree_names;
-pub mod workspace_find;
 pub mod workspace_fs;
 pub mod worktrees_git;
 
