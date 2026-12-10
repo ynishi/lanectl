@@ -1,0 +1,67 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "e11d406b039ad124f6564d993548cedd76e760fa",
+      "hash": "sha256:27e6386ee87ce347ae1cd8ba87fcfea2a340e709b530080e8a00082237da8ef1",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/instance_lock.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "10866a60e218c2208303c608bee44f8a02fb8e0c",
+      "hash": "sha256:0833bc87ec615f1f5b099255e5eb380891900f0160512e1fa3f4971392a70bab",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_daemon.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "36141751d4bbad56a1950681273a94a494196f5e",
+      "hash": "sha256:1f5e27acaef54568d0a5b36139ff5c190d04c9582ea5b844be85d6a3616d3c1f",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_health.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "80a2196c9da92e789e2c6c80bde2766a78437f24",
+      "hash": "sha256:6fd43b7b5e6c6898858770562aa88e58936798e8e9b7b55dc1ed4f4b0e825c70",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_daemon.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796901814607,
+  "expires": null,
+  "frame": [
+    {
+      "address": "3bb573b41273c3b214eb40d19ff1bcbea2c926f8",
+      "hash": "sha256:c561ce526e64a47b9307a7741ec08eaf51a93fd579173b2de91dcc6840850f23",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "9"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a2203f-20ff-7225-8574-e30f5c8893e3"
+    }
+  ],
+  "id": "01a25fb1-c26f-7461-a7f0-a3a0f55b4048",
+  "kind": "decision",
+  "reason": "memory pressure is watched as the kernel reports it, merged with the space model; cargo test (2355 passed), clippy -D warnings and fmt passed on the merged main",
+  "revision": "b2658f8d76b8a1efd75e4d087113e98d86bbd56b",
+  "seen": "sha256:cfb66250b2ec4752d090e070ebf5e2fc886e142fe917d9f34a6d1739e9535e4c",
+  "seen_address": "5263fc054330abd992914fc148053c22f39e841d",
+  "subject": "01a2203f-20ff-7225-8574-e31429a0bd50",
+  "v": 1,
+  "verb": "approve"
+}

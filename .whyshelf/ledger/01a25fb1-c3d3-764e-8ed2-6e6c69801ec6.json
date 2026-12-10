@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "6eb90bb9cb1e7d8b9b079b858679064f5d6901b4",
+      "hash": "sha256:e6a3ef17a9509d9e70a470a53614114f1726d13a43e3d6ba2a0795b3d1fd2526",
+      "link": "tests",
+      "name": "README.md",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "079ec3013dbdbab069eefedaa023b50d01dd29b6",
+      "hash": "sha256:508f1cb130e3c9080135672c07fd7bbcd72978bd0678b5e66515fec2c4073b14",
+      "link": "tests",
+      "name": "crates/lanectl/src/cli/help.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796901814607,
+  "expires": null,
+  "frame": [
+    {
+      "address": "dc3d09296395b81fbe132e707bdb8207fe9328b1",
+      "hash": "sha256:6bb7b4e26b650340448c874e462883197f5971d770de432b9f390b5ada62e436",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "32"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a23a81-0640-7680-a4fb-94a82b266d32"
+    }
+  ],
+  "id": "01a25fb1-c3d3-764e-8ed2-6e6c69801ec6",
+  "kind": "decision",
+  "reason": "memory pressure is watched as the kernel reports it, merged with the space model; cargo test (2355 passed), clippy -D warnings and fmt passed on the merged main",
+  "revision": "b2658f8d76b8a1efd75e4d087113e98d86bbd56b",
+  "seen": "sha256:280526d08811ef6118de055b566b07e25064514742e0ca85061638f0f6a60951",
+  "seen_address": "167e9c1b2b9cbc27ff875e19d26723359b6fbee1",
+  "subject": "01a23a81-0714-7590-adbd-78f4acc76c9c",
+  "v": 1,
+  "verb": "approve"
+}

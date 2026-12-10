@@ -1,0 +1,33 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796901814607,
+  "expires": null,
+  "frame": [
+    {
+      "address": "afcec7dcd9f7559cf73a2d30ac091ad423288570",
+      "hash": "sha256:94c30f129ca4e64f2b09074d92ea10c3c794eddf98871ac76368167455f5da14",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "38"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2550f-03a4-73f2-9866-f2dd93ed6f65"
+    }
+  ],
+  "id": "01a25fb1-c432-710d-818c-f43f212dd4d1",
+  "kind": "decision",
+  "reason": "memory pressure is watched as the kernel reports it, merged with the space model; cargo test (2355 passed), clippy -D warnings and fmt passed on the merged main",
+  "revision": "b2658f8d76b8a1efd75e4d087113e98d86bbd56b",
+  "seen": "sha256:ca43a0f77d0ac67f4b6e90d6414860c09e38c2088a4cdd88dbe22c7af740dc01",
+  "seen_address": "8acee3ce8d7ba8d88f14540ced4745acdc1613a1",
+  "subject": "01a2550f-0456-760f-88c5-9eba20949aa2",
+  "v": 1,
+  "verb": "approve"
+}

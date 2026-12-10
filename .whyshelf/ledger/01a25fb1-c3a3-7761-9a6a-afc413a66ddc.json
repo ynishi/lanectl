@@ -1,0 +1,67 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "9265bb01ecbc6d93d9439efca9ddd3b9ce34f898",
+      "hash": "sha256:2e42d1c0b6d76f31e9945713cba691020787491109e998fbf58cf1ab7564a42e",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/app/settings/key.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "7dde436a1717a3ae44811cd9981a7f8deebfaaaa",
+      "hash": "sha256:121cc2f010f483a0559d6f493395a21064099436d8ad594a83f6e235eda00105",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/infra/config_toml/env.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "dd74ae09cbea23f34b894750a5ff1cf5b4f7166a",
+      "hash": "sha256:3e34fac6815b4addd36e89e4308f79ab8524bc6781f285a78edff7630a24ab26",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/settings_guard_scope.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "e30a4de02cc16fe1323bceb8e32c673cce6862f6",
+      "hash": "sha256:ac1e96423ab08183371efeead525533fe135348cb6eb8ffb6f9b87c2c8140088",
+      "link": "tests",
+      "name": "crates/lanectl/src/cli/args.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796901814607,
+  "expires": null,
+  "frame": [
+    {
+      "address": "7142086e6b6735199d01cd068f69f70242f8b68b",
+      "hash": "sha256:1ea3410d7615b5ef5ffe7ff849cb56fce8ccfa06d1a1bc1ba896f86296aa25ee",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "28"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a2353c-c5b6-706c-aed5-eaabda10ed6b"
+    }
+  ],
+  "id": "01a25fb1-c3a3-7761-9a6a-afc413a66ddc",
+  "kind": "decision",
+  "reason": "memory pressure is watched as the kernel reports it, merged with the space model; cargo test (2355 passed), clippy -D warnings and fmt passed on the merged main",
+  "revision": "b2658f8d76b8a1efd75e4d087113e98d86bbd56b",
+  "seen": "sha256:8fcd2694245e3b987ade7b5003f926c3314fc70d371c9bec97411e894caf5cd0",
+  "seen_address": "7186e4a1377dfc1914a5de623ee776809fc2ad56",
+  "subject": "01a2353c-c5b6-706c-aed5-eaacc27e4379",
+  "v": 1,
+  "verb": "approve"
+}
