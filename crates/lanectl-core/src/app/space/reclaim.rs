@@ -3,7 +3,7 @@
 //! ```text
 //!   survey(settings)
 //!        clock.now ─ claims ─ keeps(now) ─ walker.walk(scope)
-//!        each Found: git_state when its kind is git work ─> Recoverable::of ─> Occupant
+//!        each Found (a resource): git.tracked ─> Recoverable::of ─> Occupant
 //!        Assessment::of(occupants, Standing, resources, staleness, now) ──> Survey
 //!
 //!   plan(settings, need)              a dry run: survey ─ select ──> Plan, nothing removed
@@ -18,8 +18,8 @@
 //!                  None                  ──> Skipped(ClaimNotHeld)
 //!                  Some(held)            ──> re-check ─ remove ─ holds.release(held)
 //!             otherwise                  ──> re-check ─ remove
-//!             re-check: git work is read and judged again right before it is removed;
-//!                  now irreplaceable     ──> Skipped(NoLongerRecoverable) (the hold given back)
+//!             re-check: git.tracked again right before the removal ─> Recoverable::of_tracked;
+//!                  tracked files now, or unread ──> Skipped(Tracked) (the hold given back)
 //!             Removal::record            ──> Removed | PartlyRemoved | RemoveFailed
 //!        disk.free(root) (after) ──> Freed
 //!        ──> SpaceReport { need, selection, removals, skipped, guarded, unreadable, freed, events }
@@ -51,8 +51,8 @@ use crate::app::settings::SpaceSettings;
 use crate::domain::cleanup::CancelState;
 use crate::domain::health::Bytes;
 use crate::domain::space::{
-    Assessment, Candidate, Guarded, Irreplaceable, Location, Need, Occupant, Origin, Recoverable,
-    Removal, Selection, Skip, SpaceEvent, Standing, select,
+    Assessment, Candidate, Guarded, Irreplaceable, Location, Need, Occupant, Recoverable, Removal,
+    Selection, Skip, SpaceEvent, Standing, select,
 };
 use crate::domain::time::Timestamp;
 
@@ -69,7 +69,7 @@ pub enum SpaceError {
 pub struct SpacePorts<W, G, R, D, C, K, H, I, T> {
     /// Walks what the scope allows.
     pub walker: W,
-    /// Reads what git says of a work tree.
+    /// Reads which files in a resource git tracks.
     pub git: G,
     /// Removes an occupant.
     pub remove: R,
@@ -155,16 +155,12 @@ where
         let walked = self.walker.walk(settings.scope()).await;
         let mut occupants = Vec::with_capacity(walked.found.len());
         for found in walked.found {
-            let git = if found.holds_denied || found.kind.origin() != Origin::GitWork {
-                None
-            } else {
-                Some(self.git.git_state(&found.location).await)
-            };
+            let tracked = self.git.tracked(&found.location).await;
             let recoverable = Recoverable::of(
                 found.kind,
-                found.allowance,
                 found.holds_denied,
-                git.as_ref(),
+                found.holds_work_tree,
+                tracked,
             );
             occupants.push(Occupant::new(
                 found.location,
@@ -298,8 +294,8 @@ where
             }
             let outcome = match candidate.claim() {
                 None => {
-                    if let Some(why) = self.no_longer_recoverable(candidate).await {
-                        skipped.push(skip(Skip::NoLongerRecoverable(why), &mut events));
+                    if let Some(why) = self.tracked_now(candidate).await {
+                        skipped.push(skip(Skip::Tracked(why), &mut events));
                         continue;
                     }
                     self.remove.remove(candidate.occupant()).await
@@ -313,9 +309,9 @@ where
                         skipped.push(skip(Skip::ClaimNotHeld(claim_id), &mut events));
                         continue;
                     };
-                    if let Some(why) = self.no_longer_recoverable(candidate).await {
+                    if let Some(why) = self.tracked_now(candidate).await {
                         self.holds.release(held).await;
-                        skipped.push(skip(Skip::NoLongerRecoverable(why), &mut events));
+                        skipped.push(skip(Skip::Tracked(why), &mut events));
                         continue;
                     }
                     let outcome = self.remove.remove(candidate.occupant()).await;
@@ -354,16 +350,13 @@ where
         })
     }
 
-    /// Why git work picked by the survey can no longer be had again, judged
-    /// again right before its removal (a change, a commit or a stash may have
-    /// come since); `None` when it still can, or when it is not git work.
-    async fn no_longer_recoverable(&self, candidate: &Candidate) -> Option<Irreplaceable> {
-        if candidate.occupant().kind().origin() != Origin::GitWork {
-            return None;
-        }
-        match self.git.git_state(candidate.location()).await.judge() {
+    /// Why a picked resource is no longer regenerable, asked of git again
+    /// right before its removal (files in it may have been added to git since
+    /// the survey); `None` when git still tracks nothing in it.
+    async fn tracked_now(&self, candidate: &Candidate) -> Option<Irreplaceable> {
+        match Recoverable::of_tracked(self.git.tracked(candidate.location()).await) {
             Recoverable::Irreplaceable(why) => Some(why),
-            Recoverable::Regenerable | Recoverable::Restorable | Recoverable::Released => None,
+            Recoverable::Regenerable => None,
         }
     }
 

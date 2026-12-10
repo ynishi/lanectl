@@ -23,7 +23,7 @@ mod common;
 
 use std::path::PathBuf;
 
-use common::worktrees::{main_checkout, settled, worktree};
+use common::worktrees::{ignored_entry, main_checkout, settled, worktree};
 use common::{
     ChildScript, EARLIER, Failure, Harness, acquire_request, leave_waiting, run_request, secs,
     settings,
@@ -46,8 +46,8 @@ use lanectl_core::domain::owner::ProcessIdentity;
 use lanectl_core::domain::queue::InUse;
 use lanectl_core::domain::watch::WatchEvent;
 use lanectl_core::domain::worktree::{
-    BranchName, Changes, Doubt, Fact, Inner, InsideDoubt, ProjectName, Read, Shield, UnmetTerm,
-    WhyKept,
+    BranchName, Changes, Doubt, Fact, Inner, InsideDoubt, Marker, ProjectName, Read, Shield,
+    UnmetTerm, WhyKept,
 };
 
 const REPO: &str = "/repos/webapp";
@@ -416,6 +416,83 @@ async fn facts_that_changed_after_the_hold_keep_the_worktree_and_release_the_hol
     let report = h.app.remove_worktrees(everywhere(false)).await.unwrap();
 
     assert_eq!(entry(&report, A).verdict, kept(Shield::Dirty));
+    assert_eq!(h.trees.removed(), [key(B)]);
+    assert!(h.store.cleanings().is_empty(), "the hold was released");
+}
+
+#[tokio::test]
+async fn an_ignored_file_that_is_not_a_cache_keeps_a_clean_merged_worktree_and_a_cache_does_not() {
+    let h = harness(CleanMode::On);
+    h.trees.plant_ignored(
+        A,
+        vec![Read::Got(vec![
+            ignored_entry("target/", &[Marker::Cargo]),
+            ignored_entry(".env", &[]),
+        ])],
+    );
+    h.trees.plant_ignored(
+        B,
+        vec![Read::Got(vec![ignored_entry("target/", &[Marker::Cargo])])],
+    );
+    let report = h.app.remove_worktrees(everywhere(false)).await.unwrap();
+
+    assert_eq!(
+        entry(&report, A).verdict,
+        kept(Shield::IgnoredNotCache {
+            count: 1,
+            first: ".env".to_owned(),
+        })
+    );
+    assert_eq!(entry(&report, B).verdict, WorktreeVerdict::Removed);
+    assert_eq!(h.trees.removed(), [key(B)]);
+    assert_eq!(removed_events(&h).len(), 1);
+    assert!(h.store.cleanings().is_empty(), "every hold was released");
+}
+
+#[tokio::test]
+async fn ignored_files_that_cannot_be_read_keep_the_worktree() {
+    let h = harness(CleanMode::On);
+    h.trees.plant_ignored(A, vec![Read::Failed]);
+    let report = h.app.remove_worktrees(everywhere(false)).await.unwrap();
+
+    assert_eq!(
+        entry(&report, A).verdict,
+        kept(Shield::Unknown(Doubt::Fact(Fact::Ignored)))
+    );
+    assert_eq!(h.trees.removed(), [key(B)]);
+}
+
+#[tokio::test]
+async fn an_ignored_file_that_appeared_after_the_hold_keeps_the_worktree_and_releases_the_hold() {
+    let h = harness(CleanMode::On);
+    // The first look sees only a cache; the second, right before the
+    // removal, sees a data directory as well.
+    h.trees.plant_ignored(
+        A,
+        vec![
+            Read::Got(vec![ignored_entry(".venv/", &[])]),
+            Read::Got(vec![
+                ignored_entry(".venv/", &[]),
+                ignored_entry("data/", &[]),
+            ]),
+        ],
+    );
+    let report = h.app.remove_worktrees(everywhere(false)).await.unwrap();
+
+    assert_eq!(
+        entry(&report, A).verdict,
+        kept(Shield::IgnoredNotCache {
+            count: 1,
+            first: "data/".to_owned(),
+        })
+    );
+    let asked_of_a = h
+        .trees
+        .ignored_questions()
+        .into_iter()
+        .filter(|asked| *asked == key(A))
+        .count();
+    assert_eq!(asked_of_a, 2, "asked at the first look and before removing");
     assert_eq!(h.trees.removed(), [key(B)]);
     assert!(h.store.cleanings().is_empty(), "the hold was released");
 }

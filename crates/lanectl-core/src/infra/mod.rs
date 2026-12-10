@@ -36,11 +36,11 @@
 //!   WorkspaceInspector   workspace_fs            directory -> WorkspaceKey, detected recipes, overlapping workspaces
 //!   DiskLedgerProbe      disk_ledger_fs          the census walk -> Snapshot
 //!   Worktrees            worktrees_git           the `git` of the settings, a few of its files -> Listed, WorktreeFacts; `worktree remove` without force
-//!   Walker / Remove      space_fs                a Scope -> the occupants of the disk it allows (Found: kind by markers, blocks, newest write);
+//!   Walker / Remove      space_fs                a Scope -> the resources of the disk it allows (Found: kind by markers, blocks, newest write);
 //!                                                a Deletable -> removed by remove_at (RemovalOutcome); nothing followed, no other device crossed
 //!                        remove_at               a name below a directory -> removed by file descriptor, no link followed,
 //!                                                no other device crossed (ItemOutcome); space_fs calls it
-//!   GitFacts             space_git               a work tree -> GitState (changes, unpushed commits, stash, ignored entries) with worktrees_git
+//!   GitFacts             space_git               a resource directory -> how many files in it git tracks (ls-files) with worktrees_git
 //!   SpaceIds             id_uuid                 UUID v7 -> SelectionId, RemovalId, ClaimId
 //!   ProgramFiles         program_fs              an executable's size and time -> Mark (Read | Missing | Unread); the running program -> ProgramSeen
 //!   (the state places)   placement               owner, user and mode -> Placement (Private | Loose | NotOwner); tightening the loose ones for a daemon

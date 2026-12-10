@@ -1,59 +1,76 @@
-//! The facts of a git work tree for the reclaim of space, read with the `git`
-//! of the settings.
+//! Which files git tracks in a resource directory, for the reclaim of space,
+//! read with the `git` of the settings.
 //!
 //! ```text
-//!   git_state(at)
-//!     changes   ──> GitWorktrees::changes               (status --porcelain: anything uncommitted or untracked)
-//!     unpushed  ──> rev-list --count HEAD --branches --not --remotes
-//!     stash     ──> rev-parse --verify --quiet refs/stash   exit 0 ──> true, 1 ──> false, else Failed
-//!     ignored   ──> status --porcelain=v1 -z --ignored=traditional --untracked-files=normal
-//!                   each `!! <path>`: a build output beside its markers, or what the system writes
-//!                   (`.DS_Store`) ──> regenerable; anything else ──> local
-//!                   each record of a linked worktree in `.git/worktrees` ──> local (removing the
-//!                   clone would strand that worktree: its index and HEAD live there)
+//!   tracked(at)
+//!     `at` is not there                                  ──> Got(0)
+//!     no entry named `.git` in `at` or any directory above it ──> Got(0)   no repository holds it
+//!     ls-files -z -- . (run in `at`)                     ──> Got(how many entries it printed)
+//!     the command could not be run, failed or was late   ──> Failed
 //! ```
 //!
 //! # Invariants
 //!
-//! - A command that could not be run, failed or was late is
-//!   [`Read::Failed`]: the domain then keeps the work tree.
-//! - The adapter only counts; whether the work tree may go is
-//!   [`GitState::judge`](crate::domain::space::GitState)'s.
-//! - An ignored entry is regenerable only when it is recognized; the unknown
-//!   is local.
+//! - A command that could not be run, failed or was late is [`Read::Failed`]:
+//!   the domain then keeps the resource.
+//! - The adapter only counts; whether the resource may go is
+//!   [`Recoverable::of`](crate::domain::space::Recoverable::of)'s.
+//! - git is started only when a repository may hold the place: a cache
+//!   outside every work tree costs no process.
 
-use std::path::{Path, PathBuf};
+use std::io;
+use std::path::Path;
 
-use super::space_fs::regenerates;
+use super::tree_names::WORK_TREE_MARK;
+use super::workspace_fs::is_absent;
 use super::worktrees_git::GitWorktrees;
 use crate::app::space::GitFacts;
-use crate::domain::space::{GitState, IgnoredEntries, Location};
+use crate::domain::space::Location;
 use crate::domain::worktree::Read;
 
-/// The arguments that count the commits of the branches no remote has.
-const UNPUSHED: [&str; 6] = [
-    "rev-list",
-    "--count",
-    "HEAD",
-    "--branches",
-    "--not",
-    "--remotes",
-];
+/// The arguments that list every file git tracks at or below the directory
+/// git runs in, each ended by a NUL.
+const TRACKED: [&str; 4] = ["ls-files", "-z", "--", "."];
 
-/// The arguments whose exit code says whether a stash is kept.
-const STASH: [&str; 4] = ["rev-parse", "--verify", "--quiet", "refs/stash"];
+/// Where a place lies, as far as git is concerned.
+enum Standing {
+    /// It is not there.
+    Gone,
+    /// No directory at or above it holds a `.git`.
+    Outside,
+    /// A directory at or above it holds a `.git`.
+    Inside,
+}
 
-/// The arguments that list the ignored entries, one directory for a whole
-/// ignored directory.
-const IGNORED: [&str; 5] = [
-    "status",
-    "--porcelain=v1",
-    "-z",
-    "--ignored=traditional",
-    "--untracked-files=normal",
-];
+/// Where `at` lies. Blocks.
+fn standing_of(at: &Path) -> io::Result<Standing> {
+    // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in tracked)"
+    match std::fs::symlink_metadata(at) {
+        Ok(_) => {}
+        Err(error) if is_absent(&error) => return Ok(Standing::Gone),
+        Err(error) => return Err(error),
+    }
+    for dir in at.ancestors() {
+        // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in tracked)"
+        match std::fs::symlink_metadata(dir.join(WORK_TREE_MARK)) {
+            Ok(_) => return Ok(Standing::Inside),
+            Err(error) if is_absent(&error) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(Standing::Outside)
+}
 
-/// The facts of a git work tree, read with [`GitWorktrees`].
+/// How many entries a NUL-separated listing holds.
+fn entries(listing: &str) -> u32 {
+    let count = listing
+        .split('\0')
+        .filter(|entry| !entry.is_empty())
+        .count();
+    u32::try_from(count).unwrap_or(u32::MAX)
+}
+
+/// Which files git tracks in a place, read with [`GitWorktrees`].
 #[derive(Debug, Clone)]
 pub struct SpaceGit {
     git: GitWorktrees,
@@ -64,115 +81,40 @@ impl SpaceGit {
     pub const fn new(git: GitWorktrees) -> Self {
         Self { git }
     }
-
-    /// Whether a stash is kept.
-    async fn stash(&self, dir: &Path) -> Read<bool> {
-        match self.git.exit_code_of(dir, &STASH).await {
-            Read::Got(0) => Read::Got(true),
-            Read::Got(1) => Read::Got(false),
-            Read::Got(_) | Read::Failed => Read::Failed,
-        }
-    }
-
-    /// The ignored entries, sorted.
-    async fn ignored(&self, dir: &Path) -> Read<IgnoredEntries> {
-        let Read::Got(listing) = self.git.output_of(dir, &IGNORED).await else {
-            return Read::Failed;
-        };
-        let top = dir.to_path_buf();
-        let mut entries = match tokio::task::spawn_blocking(move || sorted(&top, &listing)).await {
-            Ok(entries) => entries,
-            Err(error) => {
-                tracing::warn!(%error, "the ignored entries of a work tree were not sorted");
-                return Read::Failed;
-            }
-        };
-        let Read::Got(linked) = linked_worktrees(dir).await else {
-            return Read::Failed;
-        };
-        entries.local = entries.local.saturating_add(linked);
-        Read::Got(entries)
-    }
-}
-
-/// How many linked worktrees the repository of the clone `dir` holds the
-/// records of (`.git/worktrees/<name>`): each is counted as a local entry,
-/// since removing the clone removes the repository those worktrees work in
-/// (their index, their HEAD) while their files stay behind. Zero for a work
-/// tree whose `.git` is not a directory.
-async fn linked_worktrees(dir: &Path) -> Read<u32> {
-    let records = dir.join(".git").join("worktrees");
-    match tokio::task::spawn_blocking(move || count_records(&records)).await {
-        Ok(Ok(count)) => Read::Got(count),
-        Ok(Err(error)) => {
-            tracing::warn!(%error, "the linked worktrees of a clone could not be listed");
-            Read::Failed
-        }
-        Err(error) => {
-            tracing::warn!(%error, "the linked worktrees of a clone were not listed");
-            Read::Failed
-        }
-    }
-}
-
-/// How many entries `records` holds; zero when it is not there or not a
-/// directory. Blocks.
-fn count_records(records: &Path) -> std::io::Result<u32> {
-    // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in linked_worktrees)"
-    let listing = match std::fs::read_dir(records) {
-        Ok(listing) => listing,
-        Err(error)
-            if matches!(
-                error.kind(),
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-            ) =>
-        {
-            return Ok(0);
-        }
-        Err(error) => return Err(error),
-    };
-    let mut count: u32 = 0;
-    for entry in listing {
-        entry?;
-        count = count.saturating_add(1);
-    }
-    Ok(count)
-}
-
-/// The ignored entries of the listing `listing` (NUL separated, as `-z`
-/// prints) of the work tree `top`, sorted into the regenerable and the local.
-/// Blocks.
-fn sorted(top: &Path, listing: &str) -> IgnoredEntries {
-    let mut entries = IgnoredEntries::default();
-    for record in listing.split('\0') {
-        let Some(path) = record.strip_prefix("!! ") else {
-            continue;
-        };
-        let path = path.trim_end_matches('/');
-        if path.is_empty() {
-            continue;
-        }
-        let (parent, name) = match path.rsplit_once('/') {
-            Some((parent, name)) => (top.join(parent), name),
-            None => (PathBuf::from(top), path),
-        };
-        if regenerates(&parent, name) {
-            entries.regenerable = entries.regenerable.saturating_add(1);
-        } else {
-            entries.local = entries.local.saturating_add(1);
-        }
-    }
-    entries
 }
 
 impl GitFacts for SpaceGit {
-    async fn git_state(&self, at: &Location) -> GitState {
-        let dir = at.as_path();
-        GitState {
-            changes: self.git.changes(dir).await,
-            unpushed: self.git.count(dir, &UNPUSHED).await,
-            stash: self.stash(dir).await,
-            ignored: self.ignored(dir).await,
+    async fn tracked(&self, at: &Location) -> Read<u32> {
+        let dir = at.as_path().to_path_buf();
+        let standing = match tokio::task::spawn_blocking(move || standing_of(&dir)).await {
+            Ok(Ok(standing)) => standing,
+            Ok(Err(error)) => {
+                tracing::warn!(place = %at, %error, "whether a repository holds a resource could not be read");
+                return Read::Failed;
+            }
+            Err(error) => {
+                tracing::warn!(place = %at, %error, "whether a repository holds a resource was not read");
+                return Read::Failed;
+            }
+        };
+        match standing {
+            Standing::Gone | Standing::Outside => Read::Got(0),
+            Standing::Inside => match self.git.output_of(at.as_path(), &TRACKED).await {
+                Read::Got(listing) => Read::Got(entries(&listing)),
+                Read::Failed => Read::Failed,
+            },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_listing_is_counted_by_its_entries() {
+        assert_eq!(entries(""), 0);
+        assert_eq!(entries("a\0"), 1);
+        assert_eq!(entries("a\0b/c\0"), 2);
     }
 }

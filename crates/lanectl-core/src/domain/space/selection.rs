@@ -57,11 +57,6 @@ impl Candidate {
         &self.occupant
     }
 
-    /// The occupant, given up.
-    pub(super) fn into_occupant(self) -> Deletable {
-        self.occupant
-    }
-
     /// Its band.
     pub const fn band(&self) -> Band {
         self.band
@@ -328,11 +323,11 @@ mod tests {
         // The only way to a Candidate is a Deletable, and the only way to a
         // Deletable is `classify`, which guards an irreplaceable occupant.
         let occupant = Occupant::new(
-            Location::new("/w/dirty").unwrap(),
-            Kind::Worktree,
+            Location::new("/w/p/dist").unwrap(),
+            Kind::CargoTarget,
             Bytes::new(1),
             Timestamp::from_micros(0),
-            Recoverable::Irreplaceable(Irreplaceable::Uncommitted),
+            Recoverable::Irreplaceable(Irreplaceable::Tracked { files: 1 }),
         );
         assert!(matches!(occupant.classify(), Classified::Guarded(_)));
     }

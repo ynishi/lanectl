@@ -106,7 +106,7 @@ The commands, one line each (`lanectl <command> --help` has the details):
 | `inbox` | read the notes about worktrees you worked in that were removed |
 | `wait` | wait until jobs that another session runs have ended |
 | `daemon` | run the daemon in the foreground |
-| `clean` | take disk space back, as `[space]` in your settings file allows |
+| `clean` | take disk space back by removing build output, dependencies and caches, where `[space]` in your settings file allows (never a worktree, a clone or source) |
 | `worktrees` | remove the git worktrees of your projects that nothing uses |
 | `keep`, `unkeep` | say that `clean` should take a directory last, or take it back |
 | `service` | register the daemon as a service of your user (`install`, `uninstall`, `status`) |
@@ -119,21 +119,27 @@ it. The crate documentation (`cargo doc --open`) has the rest.
 
 ### Take disk space back
 
-`lanectl clean` takes disk space back from what a build can make again: Cargo
-`target`, Gradle `build` and `.gradle`, `node_modules`, caches, and git
-worktrees and clones whose work git has elsewhere. It does nothing until you
-write `[space]` in your settings file (it is read from nowhere else):
+`lanectl clean` is resource management: it takes disk space back by removing
+regenerable resources only. That is build output (Cargo `target`, Gradle
+`build` and `.gradle`), dependencies a package manager installs again
+(`node_modules`, a Python `.venv`), and the caches of tools
+(`~/.cargo/registry`, `~/.cargo/git`, `~/.gradle/caches`, `~/.npm/_cacache`,
+`~/.nuget/packages`, `~/.cache/*`, `~/Library/Caches/*`). It never removes a
+worktree, a clone, source files or any other directory or file: it only walks
+through them to find the resources inside. Removing worktrees is
+`lanectl worktrees`, which is unchanged. `clean` does nothing until you write
+`[space]` in your settings file (it is read from nowhere else):
 
 ```toml
 [space]
 root = "~"                       # the scope; the home when not written
-allow = ["~/projects", "name:node_modules", "glob:~/Library/Caches/*"]
+allow = ["~/projects", "glob:~/Library/Caches/*"]   # where resources are looked for
 deny = ["~/projects/precious"]   # deny wins
 recover_above = "40GiB"          # not written: [health.disk]'s recover_above
 
 [[space.resources]]              # one build cache with its copies
 name = "rust-targets"
-kind = "cargo_target"            # cargo_target | gradle_build | gradle_project | node_modules | cache | worktree | clone | other
+kind = "cargo_target"            # cargo_target | gradle_build | gradle_project | node_modules | python_venv | cache
 locations = ["glob:~/projects/*/target"]
 copies = 2                       # copies beyond this many are stale
 
@@ -145,10 +151,16 @@ stale_after = 1209600
 rust = ["rust-targets"]
 ```
 
-Nothing is taken unless an `allow` rule covers it, and `deny` wins. A rule is
-a directory (it and everything below it), `name:NAME` (any path with a part of
-that name) or `glob:PATTERN`. The need is `recover_above` minus the free space
-now. Each place found is put in a band, and the bands are taken in order:
+Nothing is looked into unless an `allow` rule covers it, and `deny` wins. A
+rule is a directory (it and everything below it), `name:NAME` (any path with a
+part of that name) or `glob:PATTERN`. The rules say where to look; the kinds
+say what may be removed, so an `allow` rule that names any other directory
+makes nothing in it removable but the resources inside. A resource is known by
+what stands beside it: `target` beside a `Cargo.toml`, `build` and `.gradle`
+beside a Gradle build file, `node_modules` beside a `package.json`, `.venv`
+beside a `pyproject.toml`, `requirements.txt`, `setup.py`, `setup.cfg` or
+`Pipfile`. The need is `recover_above` minus the free space now. Each resource
+found is put in a band, and the bands are taken in order:
 
 | band | what is in it |
 |---|---|
@@ -163,12 +175,14 @@ met. The pressure `warning` (the default, a disk alert's first level, a
 schedule) reaches only `stale` and `idle`; `critical` (`--critical`, a disk
 alert's `critical` level) reaches every band. A claimed place is removed only
 while the run that claims it is held in the queue (as `lanectl-clean`), and is
-skipped when it cannot be held. Never taken, at any pressure: a git work tree
-with uncommitted or unpushed work, a stash or ignored local files, a place of
-unknown kind that no rule names, and a place the operating system protects.
+skipped when it cannot be held. Never taken, at any pressure: a resource that
+git tracks files in (a committed `dist`, a vendored directory: that is source),
+one that holds a denied place, build output or dependencies that hold a git
+work tree, and a place the operating system protects. git is asked again right
+before each removal.
 
 ```sh
-lanectl clean --survey     # every place in its band, and what is never taken and why
+lanectl clean --survey     # every resource in its band, and what is never taken and why
 lanectl clean --dry-run    # what would be taken, in order, and what would still be short
 lanectl clean              # take it; --critical to reach every band
 ```
@@ -268,12 +282,15 @@ run = [{ do = "worktrees" }]
 
 A worktree is never removed when it is the main checkout, locked or prunable,
 holds another work tree (anywhere below it, in an ignored directory too), has a
-change or an untracked file, a merge, rebase, cherry-pick, revert or bisect in
+change or an untracked file, has a file git ignores that is not build output or
+a cache (only `target/` next to a `Cargo.toml`, `build/` next to a Gradle
+script, `.gradle/`, `node_modules/` next to a `package.json`, `.venv/`,
+`__pycache__/` and `.DS_Store` may go), a merge, rebase, cherry-pick, revert or bisect in
 progress, a submodule or a commit no branch, tag or remote reaches, is covered
 by a `lanectl keep`, has a process working inside it, has a lease, a waiting job
 or a hold for a removal, or when any of that could not be read. It is removed with
-`git worktree remove`, never forced: git's refusal is in the output, files git
-ignores go with the worktree and the branch stays. `lanectl worktrees --dry-run`
+`git worktree remove`, never forced: git's refusal is in the output, only those
+caches go with the worktree, and the branch stays. `lanectl worktrees --dry-run`
 says what would be removed and why each other worktree is kept.
 
 ### Tell agents that their worktree was removed

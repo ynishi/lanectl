@@ -1252,7 +1252,7 @@ pub(super) struct CleanRequestWire {
     pub(super) call: String,
     /// Say what would be taken, and take nothing.
     pub(super) dry_run: bool,
-    /// Show every occupant of the scope in its band, and take nothing; wins
+    /// Show every resource of the scope in its band, and take nothing; wins
     /// over `dry_run`.
     #[serde(default)]
     pub(super) survey: bool,

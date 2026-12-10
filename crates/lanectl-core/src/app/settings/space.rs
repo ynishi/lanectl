@@ -1,9 +1,12 @@
-//! `[space]`: what a reclaim of space may take, and how much it wants.
+//! `[space]`: where a reclaim of space looks for regenerable resources, and
+//! how much it wants. The rules say where to look; what may be removed is the
+//! kinds of [`Kind`](crate::domain::space::Kind) only (build output,
+//! dependencies, caches), never a worktree, a clone or source.
 //!
 //! ```text
 //!   [space]
 //!   root = "~"                                   the home when not written
-//!   allow = ["~/projects", "name:node_modules", "glob:~/Library/Caches/*"]
+//!   allow = ["~/projects", "glob:~/Library/Caches/*"]
 //!   deny = ["~/projects/precious"]
 //!   recover_above = "40GiB"                      the leaving limit of [health.disk] when not written
 //!   [[space.resources]]

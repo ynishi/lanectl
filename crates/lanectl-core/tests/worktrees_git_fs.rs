@@ -24,7 +24,8 @@ use lanectl_core::app::ports::{RemoveError, Worktrees};
 use lanectl_core::domain::ids::WorkspaceKey;
 use lanectl_core::domain::time::Span;
 use lanectl_core::domain::worktree::{
-    BranchName, BranchRef, Changes, Listed, Merged, OperationKind, Read, RepoPath, WorktreeSeen,
+    BranchName, BranchRef, Changes, IgnoredEntry, Listed, Marker, Merged, OperationKind, Read,
+    RepoPath, Shield, WorktreeSeen,
 };
 use lanectl_core::infra::worktrees_git::GitWorktrees;
 use lanectl_test_support::busy;
@@ -469,6 +470,99 @@ async fn a_program_that_cannot_be_started_or_is_late_fails_each_fact_and_never_g
     assert!(late.list(&f.repo()).await.is_err());
     // What does not need git is still read.
     assert_eq!(facts.submodules, Read::Got(false));
+    // The ignored entries are never an empty list for a failure.
+    assert_eq!(missing.ignored(&f.repo(), &seen).await, Read::Failed);
+    assert_eq!(late.ignored(&f.repo(), &seen).await, Read::Failed);
+}
+
+/// Writes `text` to `dir/relative`, making the directories it needs.
+fn plant(dir: &Path, relative: &str, text: &str) {
+    let path = dir.join(relative);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+fn entry(path: &str, beside: &[Marker]) -> IgnoredEntry {
+    IgnoredEntry {
+        path: path.to_owned(),
+        beside: beside.to_vec(),
+    }
+}
+
+#[tokio::test]
+async fn the_ignored_entries_are_listed_anywhere_in_the_tree_with_the_markers_beside_them() {
+    let f = Fixture::new();
+    let a = f.add("a", "feat/a");
+    plant(&a, ".gitignore", "target/\n.env\ndata/\nnode_modules/\n");
+    plant(&a, "Cargo.toml", "[package]\n");
+    plant(&a, "web/README", "web\n");
+    f.git(&a, &["add", ".gitignore", "Cargo.toml", "web/README"]);
+    f.git(&a, &["commit", "-q", "-m", "ignore"]);
+    plant(&a, "target/debug/out", "x");
+    plant(&a, ".env", "TOKEN=1\n");
+    plant(&a, "data/rows.csv", "1\n");
+    // node_modules with no package.json beside it is not told as Node's.
+    plant(&a, "web/node_modules/x/index.js", "");
+
+    let seen = f.seen(&a).await;
+    let Read::Got(mut entries) = f.adapter().ignored(&f.repo(), &seen).await else {
+        panic!("the ignored entries were not read");
+    };
+    entries.sort_by(|x, y| x.path.cmp(&y.path));
+    assert_eq!(
+        entries,
+        vec![
+            entry(".env", &[]),
+            entry("data/", &[]),
+            entry("target/", &[Marker::Cargo]),
+            entry("web/node_modules/", &[]),
+        ]
+    );
+    // Clean and untouched by git, the worktree is still kept for them.
+    assert_eq!(f.facts(&a, None).await.changes, Read::Got(Changes::Clean));
+    assert_eq!(
+        Shield::of_ignored(&Read::Got(entries)),
+        Some(Shield::IgnoredNotCache {
+            count: 3,
+            first: ".env".to_owned(),
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_worktree_that_ignores_only_caches_or_nothing_lets_them_go() {
+    let f = Fixture::new();
+    let caches = f.add("caches", "feat/caches");
+    let nothing = f.add("nothing", "feat/nothing");
+    plant(&caches, ".gitignore", "target/\n.DS_Store\n__pycache__/\n");
+    plant(&caches, "crates/x/Cargo.toml", "[package]\n");
+    f.git(&caches, &["add", ".gitignore", "crates/x/Cargo.toml"]);
+    f.git(&caches, &["commit", "-q", "-m", "ignore"]);
+    plant(&caches, "crates/x/target/out", "x");
+    plant(&caches, ".DS_Store", "x");
+    plant(&caches, "crates/x/__pycache__/m.pyc", "x");
+
+    let adapter = f.adapter();
+    let seen = f.seen(&caches).await;
+    let Read::Got(mut entries) = adapter.ignored(&f.repo(), &seen).await else {
+        panic!("the ignored entries were not read");
+    };
+    entries.sort_by(|x, y| x.path.cmp(&y.path));
+    assert_eq!(
+        entries,
+        vec![
+            entry(".DS_Store", &[]),
+            entry("crates/x/__pycache__/", &[]),
+            entry("crates/x/target/", &[Marker::Cargo]),
+        ]
+    );
+    assert_eq!(Shield::of_ignored(&Read::Got(entries)), None);
+
+    let seen = f.seen(&nothing).await;
+    assert_eq!(
+        adapter.ignored(&f.repo(), &seen).await,
+        Read::Got(Vec::new())
+    );
 }
 
 #[tokio::test]

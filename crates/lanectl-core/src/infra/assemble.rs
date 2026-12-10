@@ -99,8 +99,9 @@ use crate::app::settings::Settings;
 use crate::app::space::{GitFacts, Remove, Walked, Walker};
 use crate::domain::census::{CensusRoot, DirPath, Protection, Snapshot};
 use crate::domain::health::Reading;
-use crate::domain::space::{Deletable, GitState, Location, RemovalOutcome, Scope};
+use crate::domain::space::{Deletable, Location, RemovalOutcome, Scope};
 use crate::domain::time::Timestamp;
+use crate::domain::worktree::Read;
 
 /// The service manager of this platform.
 #[cfg(lanectl_platform = "macos")]
@@ -177,8 +178,8 @@ impl DiskLedgerProbe for MachineProbe {
 }
 
 /// What the reclaim of space reads and removes with: the file system of this
-/// machine ([`SpaceFs`]: the walk and the removal) and git ([`SpaceGit`]: what
-/// it says of a work tree). Each port is answered by the adapter that is the
+/// machine ([`SpaceFs`]: the walk and the removal) and git ([`SpaceGit`]:
+/// which files in a resource it tracks). Each port is answered by the adapter that is the
 /// port's own.
 #[derive(Debug, Clone)]
 pub struct MachineSpace {
@@ -211,8 +212,8 @@ impl Remove for MachineSpace {
 }
 
 impl GitFacts for MachineSpace {
-    async fn git_state(&self, at: &Location) -> GitState {
-        self.git.git_state(at).await
+    async fn tracked(&self, at: &Location) -> Read<u32> {
+        self.git.tracked(at).await
     }
 }
 

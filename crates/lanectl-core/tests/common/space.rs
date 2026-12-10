@@ -1,7 +1,7 @@
 //! The fake of what the reclaim of space walks, asks git and removes: the
-//! places a test plants are what every walk finds, every work tree is clean,
-//! and a removal is recorded and answered as the test says (removed, unless
-//! it planted another outcome), after a gate the test may hold it at.
+//! places a test plants are what every walk finds, git tracks no file in any
+//! of them, and a removal is recorded and answered as the test says (removed,
+//! unless it planted another outcome), after a gate the test may hold it at.
 
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
@@ -9,11 +9,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use lanectl_core::app::space::{Found, GitFacts, Remove, Walked, Walker};
 use lanectl_core::domain::health::Bytes;
-use lanectl_core::domain::space::{
-    Allowance, Deletable, GitState, IgnoredEntries, Kind, Location, RemovalOutcome, Scope,
-};
+use lanectl_core::domain::space::{Deletable, Kind, Location, RemovalOutcome, Scope};
 use lanectl_core::domain::time::Timestamp;
-use lanectl_core::domain::worktree::{Changes, Read};
+use lanectl_core::domain::worktree::Read;
 
 use super::process::Gate;
 
@@ -35,15 +33,16 @@ impl ScriptedSpace {
         self.0.lock().unwrap()
     }
 
-    /// Plants a place every walk finds: allowed, with no denied place in it.
+    /// Plants a resource every walk finds, with no denied place and no work
+    /// tree in it.
     pub fn plant(&self, path: &str, kind: Kind, size: u64, touched: Timestamp) {
         self.state().found.push(Found {
             location: Location::new(path).unwrap(),
             kind,
             size: Bytes::new(size),
             touched,
-            allowance: Allowance::Within,
             holds_denied: false,
+            holds_work_tree: false,
         });
     }
 
@@ -84,13 +83,8 @@ impl Walker for ScriptedSpace {
 }
 
 impl GitFacts for ScriptedSpace {
-    fn git_state(&self, _at: &Location) -> impl Future<Output = GitState> + Send {
-        ready(GitState {
-            changes: Read::Got(Changes::Clean),
-            unpushed: Read::Got(0),
-            stash: Read::Got(false),
-            ignored: Read::Got(IgnoredEntries::default()),
-        })
+    fn tracked(&self, _at: &Location) -> impl Future<Output = Read<u32>> + Send {
+        ready(Read::Got(0))
     }
 }
 

@@ -2,10 +2,11 @@
 //! it is kept (rule R-W4).
 //!
 //! ```text
-//!   plan(WorktreeSeen, WorktreeFacts, Protection, RemovalTerms, now)
+//!   plan(WorktreeSeen, WorktreeFacts, ignored entries, Protection, RemovalTerms, now)
 //!     shields, in this order, the first that applies keeps:
 //!        main checkout ─ prunable ─ locked ─ keep ─ process inside ─ a fact that could not be read
 //!        ─ operation in progress ─ submodules ─ changes ─ commits only it reaches
+//!        ─ ignored files that are not a cache, or ignored files that could not be read (Shield::of_ignored)
 //!     terms, in this order, the first that is not met keeps:
 //!        grace ─ pushed ─ merged ─ idle
 //!     nothing applies ──> Candidate
@@ -21,7 +22,12 @@
 //!   be, the worktree is kept. The fact of a term is read only when the term is
 //!   written: the commits on no remote when `pushed`, whether it is merged when
 //!   `merged`, and the last movement when `idle`. A fact of a term that is not
-//!   written may be unreadable and does not keep the worktree.
+//!   written may be unreadable and does not keep the worktree. The files git
+//!   ignores are always read too; if they could not be, the worktree is kept
+//!   (after the other facts of the shields, as `Fact::Ignored`).
+//! - Being clean, pushed and merged is not enough: a file git ignores exists
+//!   nowhere else, so any ignored entry that is not a cache keeps the
+//!   worktree, whatever the terms say.
 //! - Nothing here looks at another work tree inside the worktree, or at a
 //!   lease, a job or a hold: those are answered by their own entries after
 //!   this says `Candidate` ([`Shield::of_inner`], the hold).
@@ -32,6 +38,7 @@
 //! None.
 
 use super::facts::{Changes, LastTouch, Merged, OperationKind, Read, WorktreeFacts, WorktreeSeen};
+use super::ignored::IgnoredEntry;
 use super::protect::Protection;
 use super::shield::{Doubt, Fact, Shield};
 use super::terms::RemovalTerms;
@@ -216,6 +223,7 @@ fn unmet_term(known: &Known, terms: &RemovalTerms, now: Timestamp) -> Option<Unm
 pub fn plan(
     seen: &WorktreeSeen,
     facts: &WorktreeFacts,
+    ignored: &Read<Vec<IgnoredEntry>>,
     protection: &Protection,
     terms: &RemovalTerms,
     now: Timestamp,
@@ -241,6 +249,9 @@ pub fn plan(
         Err(doubt) => return WorktreePlan::unread(doubt),
     };
     if let Some(shield) = fact_shield(&known) {
+        return kept(shield);
+    }
+    if let Some(shield) = Shield::of_ignored(ignored) {
         return kept(shield);
     }
     match unmet_term(&known, terms, now) {
@@ -327,7 +338,17 @@ mod tests {
         protection: &Protection,
         terms: &RemovalTerms,
     ) -> WorktreePlan {
-        plan(seen, facts, protection, terms, at(NOW))
+        plan(seen, facts, &Got(Vec::new()), protection, terms, at(NOW))
+    }
+
+    fn ignored(paths: &[&str]) -> Read<Vec<IgnoredEntry>> {
+        Got(paths
+            .iter()
+            .map(|path| IgnoredEntry {
+                path: (*path).to_owned(),
+                beside: Vec::new(),
+            })
+            .collect())
     }
 
     fn shield(shield: Shield) -> WorktreePlan {
@@ -717,6 +738,67 @@ mod tests {
         assert_eq!(
             run(&seen(), &f, &protection(), &all_terms()),
             shield(Shield::Unknown(Doubt::Fact(Fact::Changes)))
+        );
+    }
+
+    #[test]
+    fn an_ignored_file_that_is_not_a_cache_keeps_a_worktree_that_meets_every_term() {
+        let t = all_terms();
+        let at_now = at(NOW);
+        assert_eq!(
+            plan(
+                &seen(),
+                &facts(),
+                &ignored(&[".DS_Store", ".venv/"]),
+                &protection(),
+                &t,
+                at_now
+            ),
+            WorktreePlan::Candidate
+        );
+        assert_eq!(
+            plan(
+                &seen(),
+                &facts(),
+                &ignored(&[".venv/", "config/.env"]),
+                &protection(),
+                &t,
+                at_now
+            ),
+            shield(Shield::IgnoredNotCache {
+                count: 1,
+                first: "config/.env".to_owned(),
+            })
+        );
+        assert_eq!(
+            plan(&seen(), &facts(), &Failed, &protection(), &t, at_now),
+            shield(Shield::Unknown(Doubt::Fact(Fact::Ignored)))
+        );
+    }
+
+    #[test]
+    fn the_ignored_files_come_after_the_other_shields_and_before_every_term() {
+        let t = all_terms();
+        let data = ignored(&["data/"]);
+        let mut dirty = facts();
+        dirty.unreferenced = Got(1);
+        assert_eq!(
+            plan(&seen(), &dirty, &data, &protection(), &t, at(NOW)),
+            shield(Shield::Unreferenced { commits: 1 })
+        );
+        let mut fresh = facts();
+        fresh.born = Got(at(NOW - 1));
+        fresh.merged = Got(Merged::No);
+        assert_eq!(
+            plan(&seen(), &fresh, &data, &protection(), &t, at(NOW)),
+            shield(Shield::IgnoredNotCache {
+                count: 1,
+                first: "data/".to_owned(),
+            })
+        );
+        assert_eq!(
+            plan(&seen(), &fresh, &Failed, &protection(), &t, at(NOW)),
+            shield(Shield::Unknown(Doubt::Fact(Fact::Ignored)))
         );
     }
 

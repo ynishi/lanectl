@@ -17,6 +17,10 @@
 //!                   rev-parse --path-format=absolute --git-dir             ──> where git keeps the worktree's records
 //!                   files: the directory's creation time (else the time of `gitdir`), `HEAD`, `logs/HEAD`,
 //!                          the markers of an operation in progress, `.gitmodules`
+//!   ignored(..)     status --porcelain=v1 -z --ignored=traditional --untracked-files=normal
+//!                                                                          ──> the `!!` entries (a directory ignored
+//!                                                                              as a whole is one entry, ending in `/`)
+//!                   files: beside each entry, the marker CacheKind::marker_for names (Cargo.toml, package.json, ..)
 //!   remove(..)      worktree remove <path>        no force, no time limit, awaited, not stopped when dropped
 //! ```
 //!
@@ -64,6 +68,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 use tokio::process::Command;
 
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
+
 use super::workspace_fs::key_of;
 use crate::app::ports::{Listing, RemoveError, Worktrees, WorktreesError};
 use crate::domain::time::{Span, Timestamp};
@@ -71,6 +78,7 @@ use crate::domain::worktree::{
     BranchName, BranchRef, Changes, Listed, Merged, OperationKind, Read, RepoPath, WorktreeFacts,
     WorktreeSeen,
 };
+use crate::domain::worktree::{CacheKind, IgnoredEntry};
 
 /// The files in a worktree's git directory that say an operation is in
 /// progress, with the operation each one is.
@@ -163,7 +171,7 @@ impl GitWorktrees {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
-    pub(super) async fn changes(&self, dir: &Path) -> Read<Changes> {
+    async fn changes(&self, dir: &Path) -> Read<Changes> {
         let args = [
             "status",
             "--porcelain=v1",
@@ -178,7 +186,7 @@ impl GitWorktrees {
     }
 
     /// The count a `rev-list --count` prints.
-    pub(super) async fn count(&self, dir: &Path, args: &[&str]) -> Read<u32> {
+    async fn count(&self, dir: &Path, args: &[&str]) -> Read<u32> {
         match self.text(dir, args).await {
             Ok(text) => text.trim().parse::<u32>().map_or(Read::Failed, Read::Got),
             Err(_) => Read::Failed,
@@ -224,21 +232,11 @@ impl GitWorktrees {
     }
 
     /// What a read command that has to succeed printed, for another adapter
-    /// that reads git the same way (the facts of a work tree for the reclaim
-    /// of space); [`Read::Failed`] when it could not be run, failed or was
-    /// late.
+    /// that reads git the same way (the files git tracks in a resource, for
+    /// the reclaim of space); [`Read::Failed`] when it could not be run,
+    /// failed or was late.
     pub(super) async fn output_of(&self, dir: &Path, args: &[&str]) -> Read<String> {
         self.text(dir, args).await.map_or(Read::Failed, Read::Got)
-    }
-
-    /// The exit code of a read command, for a question git answers by it
-    /// (`rev-parse --verify --quiet`); [`Read::Failed`] when it could not be
-    /// run, was late or ended by a signal.
-    pub(super) async fn exit_code_of(&self, dir: &Path, args: &[&str]) -> Read<i32> {
-        match self.read(dir, args).await {
-            Ok(output) => output.status.code().map_or(Read::Failed, Read::Got),
-            Err(_) => Read::Failed,
-        }
     }
 }
 
@@ -433,6 +431,69 @@ fn read_files(root: &Path, git_dir: Option<&Path>) -> FileFacts {
     }
 }
 
+/// The paths `git status --porcelain=v1 -z` marks as ignored (`!!`), as
+/// bytes; `None` when the output is not understood. The second path of a
+/// rename or a copy is skipped.
+fn ignored_paths(output: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let mut found = Vec::new();
+    let mut fields = output.split(|byte| *byte == 0);
+    while let Some(field) = fields.next() {
+        // The output ends with a NUL, which leaves one empty field.
+        if field.is_empty() {
+            continue;
+        }
+        let (Some(status), Some(b' '), Some(path)) =
+            (field.get(..2), field.get(2).copied(), field.get(3..))
+        else {
+            return None;
+        };
+        if path.is_empty() {
+            return None;
+        }
+        match status {
+            b"!!" => found.push(path.to_vec()),
+            [b'R' | b'C', _] | [_, b'R' | b'C'] => {
+                fields.next()?;
+            }
+            _ => {}
+        }
+    }
+    Some(found)
+}
+
+/// Each ignored path as an entry, with the marker its kind needs (as
+/// [`CacheKind::marker_for`] names it) looked for in the directory that
+/// holds it. A marker that could not be looked at fails the whole answer.
+fn ignored_entries(root: &Path, paths: Vec<Vec<u8>>) -> Read<Vec<IgnoredEntry>> {
+    let mut entries = Vec::with_capacity(paths.len());
+    for raw in paths {
+        let path = String::from_utf8_lossy(&raw).into_owned();
+        let mut beside = Vec::new();
+        if let Some(marker) = CacheKind::marker_for(&path) {
+            let relative = Path::new(OsStr::from_bytes(&raw));
+            let holder = relative
+                .parent()
+                .map_or_else(|| root.to_path_buf(), |parent| root.join(parent));
+            let mut found = false;
+            for name in marker.file_names() {
+                match exists(&holder.join(name)) {
+                    Ok(true) => {
+                        found = true;
+                        break;
+                    }
+                    Ok(false) => {}
+                    Err(_) => return Read::Failed,
+                }
+            }
+            if found {
+                beside.push(marker);
+            }
+        }
+        entries.push(IgnoredEntry { path, beside });
+    }
+    Read::Got(entries)
+}
+
 /// What `remove` could not do, as the port says it.
 fn refused(path: &str, output: &Output) -> RemoveError {
     RemoveError::Refused {
@@ -548,6 +609,38 @@ impl Worktrees for GitWorktrees {
                 head_at: files.head_at,
                 reflog_at: files.reflog_at,
             }
+        }
+    }
+
+    fn ignored(
+        &self,
+        _repo: &RepoPath,
+        seen: &WorktreeSeen,
+    ) -> impl Future<Output = Read<Vec<IgnoredEntry>>> + Send {
+        let root = PathBuf::from(seen.key.as_str());
+        async move {
+            // `--untracked-files=normal` against a setting that hides
+            // untracked files, which would hide the ignored ones too.
+            let args = [
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--ignored=traditional",
+                "--untracked-files=normal",
+            ];
+            let output = match self.read(&root, &args).await {
+                Ok(output) if output.status.success() => output,
+                Ok(_) | Err(_) => return Read::Failed,
+            };
+            let Some(paths) = ignored_paths(&output.stdout) else {
+                return Read::Failed;
+            };
+            if paths.is_empty() {
+                return Read::Got(Vec::new());
+            }
+            tokio::task::spawn_blocking(move || ignored_entries(&root, paths))
+                .await
+                .unwrap_or(Read::Failed)
         }
     }
 

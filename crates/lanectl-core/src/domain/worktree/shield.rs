@@ -3,8 +3,10 @@
 //!
 //! ```text
 //!   plan ───────────────────────────────> Shield::{MainCheckout, Prunable, Locked, Kept, ProcessInside,
-//!                                                   Operation, Submodules, Dirty, Unreferenced, Unknown}
+//!                                                   Operation, Submodules, Dirty, Unreferenced,
+//!                                                   IgnoredNotCache, Unknown}
 //!   Inner (the question of R-W12) ──of_inner──> Option<Shield>::{HoldsWorkTree, Unknown(Doubt::Inner)}
+//!   the ignored entries (R-W14) ──of_ignored──> Option<Shield>::{IgnoredNotCache, Unknown(Fact::Ignored)}  (asked by plan)
 //!   Queue::hold_for_cleaning (R-W7) ────────> Shield::InUse        (made by the use case from the hold's answer)
 //!   a key that could not be made ───────────> Shield::Unknown(Doubt::Key)
 //! ```
@@ -16,14 +18,16 @@
 //!   what it was ([`Doubt`]), so a report can say it.
 //! - Who decides which shield applies is one entry each: [`plan`](super::plan)
 //!   for the facts of the listing, the worktree and the protection; the hold
-//!   for [`Shield::InUse`]; [`Shield::of_inner`] for another work tree inside.
+//!   for [`Shield::InUse`]; [`Shield::of_inner`] for another work tree inside;
+//!   [`Shield::of_ignored`] (called by `plan`) for the files git ignores.
 //!   No call site re-decides any of them.
 //!
 //! # Errors
 //!
 //! None.
 
-use super::facts::OperationKind;
+use super::facts::{OperationKind, Read};
+use super::ignored::{IgnoredEntry, not_cache};
 use super::protect::Inner;
 use crate::domain::cleanup::KeepRef;
 use crate::domain::guard::InsideDoubt;
@@ -49,6 +53,8 @@ pub enum Fact {
     Submodules,
     /// When something last moved.
     LastTouch,
+    /// Which files git ignores in it.
+    Ignored,
 }
 
 impl Fact {
@@ -63,6 +69,7 @@ impl Fact {
             Self::Operation => "whether a git operation is in progress",
             Self::Submodules => "whether it has submodules",
             Self::LastTouch => "when it was last touched",
+            Self::Ignored => "which files git ignores in it",
         }
     }
 }
@@ -127,6 +134,14 @@ pub enum Shield {
     Submodules,
     /// It has a change, or a file git does not track.
     Dirty,
+    /// It has files git ignores that are not the output of a build or a
+    /// tool (a `.env`, local settings, data, notes): they exist nowhere else.
+    IgnoredNotCache {
+        /// How many ignored entries are not a cache.
+        count: u32,
+        /// The first of them, from the top of the worktree, for a report.
+        first: String,
+    },
     /// A keep in force covers it.
     Kept(KeepRef),
     /// A keep in force lies inside it.
@@ -154,6 +169,22 @@ impl Shield {
             Inner::TimedOut => Some(Self::Unknown(Doubt::InnerTimedOut)),
             Inner::Cancelled => Some(Self::Unknown(Doubt::InnerCancelled)),
         }
+    }
+
+    /// What the files git ignores in a worktree say to do: nothing when
+    /// every one is a cache ([`CacheKind::of`](super::ignored::CacheKind::of)),
+    /// else the shield; entries that could not be read keep it. The one place
+    /// they are turned into a shield.
+    pub fn of_ignored(ignored: &Read<Vec<IgnoredEntry>>) -> Option<Self> {
+        let Read::Got(entries) = ignored else {
+            return Some(Self::Unknown(Doubt::Fact(Fact::Ignored)));
+        };
+        let kept = not_cache(entries);
+        let first = kept.first()?;
+        Some(Self::IgnoredNotCache {
+            count: u32::try_from(kept.len()).unwrap_or(u32::MAX),
+            first: first.path.clone(),
+        })
     }
 }
 

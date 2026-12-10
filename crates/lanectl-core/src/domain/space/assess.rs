@@ -7,7 +7,6 @@
 //!        each occupant ──classify──> Guarded                       ──> guarded
 //!                                └─> Deletable ──Band::of(touched, now, ages of its kind,
 //!                                                 Marks { claimed, kept, surplus })──> Candidate
-//!        a candidate that contains a guarded occupant ──> Guarded(HoldsIrreplaceable)
 //! ```
 //!
 //! # Invariants
@@ -16,11 +15,14 @@
 //!   it, the keeps and the resources meet. It decides nothing of its own: each
 //!   rule is its owner's ([`Occupant::classify`], [`surplus`], [`Band::of`],
 //!   [`Standing`]).
+//! - Whatever lies inside a resource is part of it: a tracked file, a denied
+//!   place or a work tree inside it guards the resource itself
+//!   ([`Recoverable::of`](super::occupant::Recoverable::of)), so no candidate
+//!   holds anything that is guarded.
 
 use super::band::{Band, Marks, Staleness};
-use super::location::Location;
 use super::marks::Standing;
-use super::occupant::{Classified, Guarded, Irreplaceable, Occupant};
+use super::occupant::{Classified, Guarded, Occupant};
 use super::resource::{Resource, surplus};
 use super::selection::Candidate;
 use crate::domain::time::Timestamp;
@@ -63,28 +65,6 @@ impl Assessment {
                 Classified::Guarded(guarded) => assessment.guarded.push(guarded),
             }
         }
-        // A candidate that holds a guarded occupant would take it along:
-        // it is guarded too. Containment is transitive, so the guarded found
-        // by `classify` are all that need be looked at.
-        let irreplaceable: Vec<Location> = assessment
-            .guarded
-            .iter()
-            .map(|guarded| guarded.occupant().location().clone())
-            .collect();
-        let (holding, free): (Vec<Candidate>, Vec<Candidate>) =
-            assessment.candidates.into_iter().partition(|candidate| {
-                irreplaceable.iter().any(|place| {
-                    place != candidate.location() && candidate.location().contains(place)
-                })
-            });
-        assessment.candidates = free;
-        assessment
-            .guarded
-            .extend(holding.into_iter().map(|candidate| {
-                candidate
-                    .into_occupant()
-                    .guard(Irreplaceable::HoldsIrreplaceable)
-            }));
         assessment
     }
 
@@ -169,9 +149,9 @@ mod tests {
                 occupant("/w/k/target", Kind::CargoTarget, Recoverable::Regenerable),
                 occupant("/w/s/target", Kind::CargoTarget, Recoverable::Regenerable),
                 occupant(
-                    "/w/dirty",
-                    Kind::Worktree,
-                    Recoverable::Irreplaceable(Irreplaceable::Uncommitted),
+                    "/w/vendored/node_modules",
+                    Kind::NodeModules,
+                    Recoverable::Irreplaceable(Irreplaceable::Tracked { files: 4 }),
                 ),
             ],
             &standing,
@@ -185,32 +165,5 @@ mod tests {
         assert_eq!(band_of(&assessment, "/w/s/target"), Band::Stale);
         assert_eq!(assessment.guarded().len(), 1);
         assert_eq!(assessment.candidates().len(), 3);
-    }
-
-    #[test]
-    fn a_candidate_that_holds_an_irreplaceable_occupant_is_guarded() {
-        let assessment = Assessment::of(
-            vec![
-                occupant("/w/p", Kind::Clone, Recoverable::Restorable),
-                occupant(
-                    "/w/p/inner",
-                    Kind::Worktree,
-                    Recoverable::Irreplaceable(Irreplaceable::Uncommitted),
-                ),
-                occupant("/w/p/target", Kind::CargoTarget, Recoverable::Regenerable),
-            ],
-            &Standing::default(),
-            &[],
-            &Staleness::default(),
-            NOW,
-        );
-        let guarded: Vec<(String, Irreplaceable)> = assessment
-            .guarded()
-            .iter()
-            .map(|guarded| (guarded.occupant().location().to_string(), guarded.why()))
-            .collect();
-        assert!(guarded.contains(&("/w/p".to_owned(), Irreplaceable::HoldsIrreplaceable)));
-        assert_eq!(assessment.candidates().len(), 1);
-        assert_eq!(band_of(&assessment, "/w/p/target"), Band::Recent);
     }
 }

@@ -133,11 +133,13 @@
 //! max_hold = 1800          # seconds a hold for a removal lasts at most (longer than zero and than timing.signal_grace)
 //! keep = ["/work/main"]    # absolute paths a reclaim takes last (none by default)
 //!
-//! # What a reclaim of space may take, and how much it wants. Nothing is reclaimed unless written.
+//! # Where a reclaim of space looks for regenerable resources (build output, dependencies,
+//! # caches: never a worktree, a clone or source), and how much it wants. Nothing is reclaimed
+//! # unless written.
 //! [space]
 //! root = "~"               # the directory whose children a reclaim looks at; the home when not written
-//! allow = ["~/projects", "name:node_modules", "glob:~/Library/Caches/*"]   # what may be taken (nothing by default)
-//! deny = ["~/projects/precious"]   # never taken, over any allow
+//! allow = ["~/projects", "glob:~/Library/Caches/*"]   # where resources are looked for (nowhere by default)
+//! deny = ["~/projects/precious"]   # never looked into, over any allow
 //! recover_above = "40GiB"  # the free space a reclaim brings the disk above; the leaving limit of [health.disk] when not written
 //!
 //! [[space.resources]]      # one build cache with its copies
@@ -336,7 +338,8 @@
 //! holds another work tree, has a change or an untracked file, a git operation in progress, a
 //! submodule or a commit no branch, tag or remote reaches, is covered by a keep, has a process
 //! working inside it, is in use by a lease, a waiting job or a hold, or when anything of that
-//! could not be read. Files git ignores (build output) go with the worktree; the branch stays.
+//! could not be read. Only ignored build output and caches go with the worktree; any other
+//! ignored file keeps it. The branch stays.
 //!
 //! `[notify]` and `[[notify.push]]` are written in the settings file, and
 //! `notify.push` is replaced as a whole by the layer that writes it. A rule that lacks a `name`,

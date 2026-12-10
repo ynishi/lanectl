@@ -5,10 +5,11 @@
 //!        │
 //!   Worktrees::list ──> Listed::{Keyed(WorktreeSeen) | Unkeyed}      (adapter, values only)
 //!   Worktrees::facts ─> WorktreeFacts { Read<T> = Got | Failed }
+//!   Worktrees::ignored ─> Read<Vec<IgnoredEntry>>   (CacheKind::of: only a cache may go)
 //!   protection_of ────> Protected::{Facts(Protection{keep, processes, job}) | Unread(Doubt)}
 //!        │
 //!        ▼
-//!   plan(seen, facts, protection, terms, now) ──> WorktreePlan::{Candidate | Keep(WhyKept)}
+//!   plan(seen, facts, ignored, protection, terms, now) ──> WorktreePlan::{Candidate | Keep(WhyKept)}
 //!        │ Candidate
 //!        ▼
 //!   holds_work_tree ─ Shield::of_inner ─> another work tree inside keeps
@@ -28,9 +29,14 @@
 //!   gives the last movement; [`Shield::of_inner`] turns the question of the
 //!   work trees inside into a shield; [`WorktreeGroup::of`] makes the group the
 //!   hold is taken for. No call site decides any of these again.
+//! - A worktree goes only when every file git ignores in it is a cache of a
+//!   kind [`CacheKind`] lists: `.gitignore` says what is not shared, not what
+//!   may be deleted, and an ignored `.env` or data directory exists nowhere
+//!   else.
 //! - Pure: no file, process, git, environment or clock. The time is an
 //!   argument, and no path text is compared (the adapter answers every
-//!   question about paths).
+//!   question about paths); the one exception is the last name of an ignored
+//!   entry, which [`CacheKind::of`] compares with the names of the kinds.
 //!
 //! # Errors
 //!
@@ -40,6 +46,7 @@
 mod facts;
 mod group;
 mod hold;
+mod ignored;
 mod plan;
 mod project;
 mod protect;
@@ -52,6 +59,7 @@ pub use facts::{
 };
 pub use group::WorktreeGroup;
 pub use hold::hold_has_room;
+pub use ignored::{CacheKind, IgnoredEntry, Marker, not_cache};
 pub use plan::{UnmetTerm, WhyKept, WorktreePlan, plan};
 pub use project::{
     BranchName, InvalidBranchName, InvalidProjectName, InvalidRepoPath, Project, ProjectName,

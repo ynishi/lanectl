@@ -1,34 +1,38 @@
 //! The reclaim of space on the file system: the walk of what a scope allows,
-//! what a directory is (its kind, by the markers beside it), and the removal
-//! of an occupant by file descriptor.
+//! which directories are resources (their kind, by the markers beside them),
+//! and the removal of a resource by file descriptor.
 //!
 //! ```text
 //!   walk(scope)          spawn_blocking: the children of the root are listed, then, for each entry:
 //!        symlink_metadata          a link ──> passed over (never followed); another device ──> passed over
-//!        scope.verdict             Denied ──> nothing is reported of it
+//!        a file                    ──> passed over: a file is never a resource
 //!        a directory:   kind_of(root, dir, name)
-//!             a kind, allowed               ──> Found (measured); build output and caches are not gone into,
-//!                                               a work tree is (what is inside it is found too)
-//!             no kind, allowed as Explicit  ──> Found Kind::Other (measured), not gone into
-//!             else, below WALK_DEPTH, not `.git`/`node_modules`, scope.entry == Enter ──> gone into
-//!        a file allowed as Explicit         ──> Found Kind::Other
+//!             a kind, Allowed      ──> Found (measured), not gone into
+//!             else (no kind: a work tree, a clone, a source directory; or a kind not allowed),
+//!                  below WALK_DEPTH, not `.git`/`node_modules`, scope.entry == Enter ──> gone into, never reported
 //!   measure(place)       blocks (a file with several links once), the newest mtime; a link is counted as
-//!                        itself and not followed, another device is not counted or entered, and a place
-//!                        inside that the scope closes is not entered and makes `holds_denied`; in an
-//!                        occupant of Kind::Other (not gone into by the walk), a `.git` anywhere below
-//!                        makes `holds_denied` too: the git work in it was never judged
+//!                        itself and not followed, another device is not counted or entered, a place
+//!                        inside that the scope closes is not entered and makes `holds_denied`, and an
+//!                        entry named `.git` at any level makes `holds_work_tree`
 //!   remove(Deletable)    spawn_blocking: remove_at::remove_parts(the directory it lies in, [its name])
 //!                        ItemOutcome ──> RemovalOutcome
 //!
-//!   kind_of: `target` beside Cargo.toml ──> CargoTarget; `build` beside a Gradle build file ──> GradleBuild;
-//!            `.gradle` beside one ──> GradleProject; `node_modules` beside package.json ──> NodeModules;
-//!            `.git` a directory in it ──> Clone, a file ──> Worktree;
-//!            `<root>/.cargo/registry`, `<root>/.cargo/git`, `<root>/.gradle/caches`, `<root>/.npm/_cacache`,
-//!            `<root>/.cache/*`, `<root>/Library/Caches/*` ──> Cache
+//!   kind_of (RESOURCES, the one table of the kinds and their markers):
+//!            `target` beside Cargo.toml ──> CargoTarget
+//!            `build` beside build.gradle(.kts) or settings.gradle(.kts) ──> GradleBuild
+//!            `.gradle` beside one of those ──> GradleProject
+//!            `node_modules` beside package.json ──> NodeModules
+//!            `.venv` beside pyproject.toml, requirements.txt, setup.py, setup.cfg or Pipfile ──> PythonVenv
+//!            KNOWN_CACHES below the root: `.cargo/registry`, `.cargo/git`, `.gradle/caches`, `.npm/_cacache`,
+//!            `.nuget/packages`, `.cache/*`, `Library/Caches/*` ──> Cache
+//!            anything else ──> no kind: walked through, never reported
 //! ```
 //!
 //! # Invariants
 //!
+//! - Only a directory of a known kind is reported. A work tree, a clone, a
+//!   source directory and every file are never reported, whatever the rules
+//!   allow: the walk goes through them to find the resources inside.
 //! - The walk asks the domain before it goes into any directory
 //!   ([`Scope::entry`]) and before it reports anything ([`Scope::verdict`]); it
 //!   keeps no list of places of its own but the names no walk of a source tree
@@ -52,8 +56,7 @@ use super::workspace_fs::is_absent;
 use crate::app::space::{Found, Remove, Walked, Walker};
 use crate::domain::health::Bytes;
 use crate::domain::space::{
-    Allowance, Deletable, Effect, Entry, Kind, Location, Origin, RemovalOutcome, Scope, Trouble,
-    Verdict,
+    Deletable, Effect, Entry, Kind, Location, RemovalOutcome, Scope, Trouble, Verdict,
 };
 use crate::domain::time::Timestamp;
 
@@ -87,20 +90,38 @@ const GRADLE_MARKERS: [&str; 4] = [
     "settings.gradle.kts",
 ];
 
+/// The files whose presence beside a `.venv` directory makes it a Python
+/// project's.
+const PYTHON_MARKERS: [&str; 5] = [
+    "pyproject.toml",
+    "requirements.txt",
+    "setup.py",
+    "setup.cfg",
+    "Pipfile",
+];
+
+/// The resources a project holds: the name of the directory, the kind it is,
+/// and the files one of which must lie beside it. The one table of them.
+const RESOURCES: [(&str, Kind, &[&str]); 5] = [
+    ("target", Kind::CargoTarget, &["Cargo.toml"]),
+    ("build", Kind::GradleBuild, &GRADLE_MARKERS),
+    (".gradle", Kind::GradleProject, &GRADLE_MARKERS),
+    ("node_modules", Kind::NodeModules, &["package.json"]),
+    (".venv", Kind::PythonVenv, &PYTHON_MARKERS),
+];
+
 /// The caches below the root that a tool keeps for itself, as names below the
-/// root; `*` is any one name.
-const KNOWN_CACHES: [&[&str]; 6] = [
+/// root; `*` is any one name. The Go module cache (`go/pkg/mod`) is not one:
+/// Go makes it read-only, so a removal by file descriptor cannot empty it.
+const KNOWN_CACHES: [&[&str]; 7] = [
     &[".cargo", "registry"],
     &[".cargo", "git"],
     &[".gradle", "caches"],
     &[".npm", "_cacache"],
+    &[".nuget", "packages"],
     &[".cache", "*"],
     &["Library", "Caches", "*"],
 ];
-
-/// Names an ignored entry of a work tree may have that the system writes again
-/// on its own.
-const SYSTEM_LITTER: [&str; 1] = [".DS_Store"];
 
 /// The reclaim of space on the file system of this machine.
 #[derive(Debug, Clone, Copy, Default)]
@@ -108,30 +129,17 @@ pub struct SpaceFs;
 
 /// Whether an entry named `name` is directly in `dir`. Blocks.
 fn has(dir: &Path, name: &str) -> bool {
-    // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in walk and git_state)"
+    // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in walk)"
     std::fs::symlink_metadata(dir.join(name)).is_ok()
 }
 
-/// The kind of build output `name` is in the directory `parent`, by the
-/// markers beside it; `None` for anything else. Blocks.
-pub(super) fn output_kind(parent: &Path, name: &str) -> Option<Kind> {
-    match name {
-        "target" if has(parent, "Cargo.toml") => Some(Kind::CargoTarget),
-        "build" if GRADLE_MARKERS.iter().any(|marker| has(parent, marker)) => {
-            Some(Kind::GradleBuild)
-        }
-        ".gradle" if GRADLE_MARKERS.iter().any(|marker| has(parent, marker)) => {
-            Some(Kind::GradleProject)
-        }
-        "node_modules" if has(parent, "package.json") => Some(Kind::NodeModules),
-        _ => None,
-    }
-}
-
-/// Whether an ignored entry `name` in `parent` is written again by a build or
-/// by the system. Blocks.
-pub(super) fn regenerates(parent: &Path, name: &str) -> bool {
-    SYSTEM_LITTER.contains(&name) || output_kind(parent, name).is_some()
+/// The kind of resource a project holds in the directory `name` of `parent`,
+/// by the markers beside it; `None` for anything else. Blocks.
+fn project_kind(parent: &Path, name: &str) -> Option<Kind> {
+    RESOURCES
+        .iter()
+        .find(|(dir, _, markers)| *dir == name && markers.iter().any(|marker| has(parent, marker)))
+        .map(|(_, kind, _)| *kind)
 }
 
 /// Whether `dir` is one of the known caches below `root`.
@@ -158,21 +166,14 @@ fn known_cache(root: &Path, dir: &Path) -> bool {
     })
 }
 
-/// What the directory `dir`, named `name`, is. Blocks.
+/// The kind of resource the directory `dir`, named `name`, is; `None` when it
+/// is none (a work tree, a clone, a source directory): such a directory is
+/// only walked through. Blocks.
 fn kind_of(root: &Path, dir: &Path, name: &str) -> Option<Kind> {
-    if let Some(kind) = dir.parent().and_then(|parent| output_kind(parent, name)) {
+    if let Some(kind) = dir.parent().and_then(|parent| project_kind(parent, name)) {
         return Some(kind);
     }
-    if known_cache(root, dir) {
-        return Some(Kind::Cache);
-    }
-    // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in walk)"
-    match std::fs::symlink_metadata(dir.join(WORK_TREE_MARK)) {
-        // arch-lint: allow(no-sync-io) reason="is_dir of a Metadata already read; no I/O"
-        Ok(meta) if meta.is_dir() => Some(Kind::Clone),
-        Ok(_) => Some(Kind::Worktree),
-        Err(_) => None,
-    }
+    known_cache(root, dir).then_some(Kind::Cache)
 }
 
 /// The bytes `meta` adds to a total: its blocks, a file with more than one
@@ -190,6 +191,7 @@ struct Measured {
     size: u64,
     newest: Option<SystemTime>,
     holds_denied: bool,
+    holds_work_tree: bool,
 }
 
 /// The newer of two times.
@@ -202,23 +204,14 @@ fn newer(seen: Option<SystemTime>, time: io::Result<SystemTime>) -> Option<Syste
 
 /// The blocks below `top` on `device`, and the newest time written. Blocks.
 ///
-/// When `git_work_closes` (an occupant of no known origin, taken because a
-/// rule names it), a git work tree found anywhere below it (an entry named
-/// [`WORK_TREE_MARK`]) makes `holds_denied` as a denied place does: the walk
-/// does not go into such an occupant, so the work tree is never judged, and
-/// removing the occupant would remove whatever uncommitted or unpushed work it
-/// holds.
+/// An entry named [`WORK_TREE_MARK`] anywhere below `top` makes
+/// `holds_work_tree`: whether that keeps the resource is the domain's.
 ///
 /// # Errors
 ///
 /// What the file system said when `top` or anything below it could not be
 /// read.
-fn measure(
-    scope: &Scope,
-    top: &Location,
-    device: u64,
-    git_work_closes: bool,
-) -> io::Result<Measured> {
+fn measure(scope: &Scope, top: &Location, device: u64) -> io::Result<Measured> {
     // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in walk)"
     let own = std::fs::symlink_metadata(top.as_path())?;
     let mut seen = HashSet::new();
@@ -226,6 +219,7 @@ fn measure(
         size: counted(&own, &mut seen),
         newest: newer(None, own.modified()),
         holds_denied: false,
+        holds_work_tree: false,
     };
     // arch-lint: allow(no-sync-io) reason="is_dir of a Metadata already read; no I/O"
     if !own.is_dir() {
@@ -254,9 +248,8 @@ fn measure(
             }
             measured.size = measured.size.saturating_add(counted(&meta, &mut seen));
             measured.newest = newer(measured.newest, meta.modified());
-            if git_work_closes && entry.file_name() == WORK_TREE_MARK {
-                measured.holds_denied = true;
-                continue;
+            if entry.file_name() == WORK_TREE_MARK {
+                measured.holds_work_tree = true;
             }
             // arch-lint: allow(no-sync-io) reason="is_dir of a Metadata already read; no I/O"
             let is_dir = meta.is_dir();
@@ -279,28 +272,22 @@ fn measure(
     Ok(measured)
 }
 
-/// One occupant found at `location`, measured; into `unreadable` when it could
+/// One resource found at `location`, measured; into `unreadable` when it could
 /// not be. Blocks.
-fn report(
-    scope: &Scope,
-    location: &Location,
-    kind: Kind,
-    allowance: Allowance,
-    device: u64,
-    walked: &mut Walked,
-) {
-    match measure(scope, location, device, kind == Kind::Other) {
+fn report(scope: &Scope, location: &Location, kind: Kind, device: u64, walked: &mut Walked) {
+    match measure(scope, location, device) {
         Ok(Measured {
             size,
             newest: Some(newest),
             holds_denied,
+            holds_work_tree,
         }) => walked.found.push(Found {
             location: location.clone(),
             kind,
             size: Bytes::new(size),
             touched: timestamp(newest),
-            allowance,
             holds_denied,
+            holds_work_tree,
         }),
         Ok(Measured { newest: None, .. }) => walked.unreadable.push(location.clone()),
         Err(error) => {
@@ -339,45 +326,17 @@ fn visit(
             return;
         }
     };
-    if meta.file_type().is_symlink() || meta.dev() != walk.device {
-        return;
-    }
-    let verdict = walk.scope.verdict(location);
+    // A file is never a resource, whatever the rules allow.
     // arch-lint: allow(no-sync-io) reason="is_dir of a Metadata already read; no I/O"
-    if !meta.is_dir() {
-        if verdict == Verdict::Allowed(Allowance::Explicit) {
-            report(
-                walk.scope,
-                location,
-                Kind::Other,
-                Allowance::Explicit,
-                walk.device,
-                walked,
-            );
-        }
+    if meta.file_type().is_symlink() || meta.dev() != walk.device || !meta.is_dir() {
         return;
     }
     let name = location.name().unwrap_or_default();
-    let kind = kind_of(walk.scope.root().as_path(), path, &name);
-    match (kind, verdict) {
-        (Some(kind), Verdict::Allowed(allowance)) => {
-            report(walk.scope, location, kind, allowance, walk.device, walked);
-            if kind.origin() != Origin::GitWork {
-                return;
-            }
-        }
-        (None, Verdict::Allowed(Allowance::Explicit)) => {
-            report(
-                walk.scope,
-                location,
-                Kind::Other,
-                Allowance::Explicit,
-                walk.device,
-                walked,
-            );
-            return;
-        }
-        _ => {}
+    if let Some(kind) = kind_of(walk.scope.root().as_path(), path, &name)
+        && walk.scope.verdict(location) == Verdict::Allowed
+    {
+        report(walk.scope, location, kind, walk.device, walked);
+        return;
     }
     if level >= WALK_DEPTH || NEVER_ENTERED.contains(&name.as_str()) {
         return;

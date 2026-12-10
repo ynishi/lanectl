@@ -18,8 +18,8 @@
 //!            ──> Signals              signals lanectl receives
 //!            ──> WaitNotices          what a call says while it waits, or when it runs inside a slot (a plain method: no future)
 //!            ──> WorkspaceInspector   where a command runs, which recipes fit, which workspaces overlap
-//!            ──> Walker, GitFacts, Remove   the reclaim of space: walk the scope, what git says of a work tree,
-//!                                     remove an occupant (declared in crate::app::space, one field of the Ports)
+//!            ──> Walker, GitFacts, Remove   the reclaim of space: walk the scope for resources, which files in one
+//!                                     git tracks, remove a resource (declared in crate::app::space, one field of the Ports)
 //!            ──> Worktrees            the git worktrees of a project: list, facts, remove (never forced)
 //!            ──> ServiceManager       registers the daemon with launchd or systemd, as a plan that can be printed
 //!            ──> Lanes                the daemon, which a command that is its client asks for a slot

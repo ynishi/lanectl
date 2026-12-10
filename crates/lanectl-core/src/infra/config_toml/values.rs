@@ -145,7 +145,7 @@ pub(super) enum Problem {
     CensusMissing,
     #[error(transparent)]
     Listen(ListenAddrError),
-    #[error("{text:?} is not a kind of occupant; the kinds are {kinds}")]
+    #[error("{text:?} is not a kind of regenerable resource; the kinds are {kinds}")]
     SpaceKind { text: String, kinds: String },
     #[error("a resource of space needs this key")]
     SpaceMissing,
@@ -470,7 +470,7 @@ pub(super) fn census_missing(key: impl Into<String>) -> ValueError {
     Problem::CensusMissing.at(key)
 }
 
-/// The kind of occupant `raw` names, or the error naming `key` with the kinds
+/// The kind of resource `raw` names, or the error naming `key` with the kinds
 /// of the domain's table.
 pub(super) fn space_kind(
     key: impl Into<String>,

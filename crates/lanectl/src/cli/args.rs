@@ -150,7 +150,8 @@ pub enum Command {
     /// Run the daemon in the foreground until it gets a signal.
     #[command(long_about = help::daemon())]
     Daemon,
-    /// Remove the build output of workspaces nobody is using.
+    /// Free disk space by removing regenerable resources (build output,
+    /// dependencies, caches); never a worktree, a clone or source.
     #[command(long_about = help::clean())]
     Clean(CleanArgs),
     /// Remove the git worktrees of the projects in the settings that are no
@@ -342,8 +343,8 @@ pub struct CleanArgs {
     /// and size of each; nothing is removed.
     #[arg(long)]
     pub dry_run: bool,
-    /// Only show every occupant of `space.scope` in its band, and what is
-    /// never taken, with why; nothing is removed.
+    /// Only show every resource in the scope of `[space]` in its band, and
+    /// what is never taken, with why; nothing is removed.
     #[arg(long, conflicts_with = "dry_run")]
     pub survey: bool,
     /// Reclaim at the critical pressure: every band may be taken, not only
@@ -1088,6 +1089,9 @@ mod tests {
             "--critical",
             "need_unmet",
             "125",
+            "regenerable resources only",
+            "A worktree, a clone, source files",
+            "never removed",
         ] {
             assert!(help.contains(part), "{part} missing:\n{help}");
         }

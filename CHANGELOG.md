@@ -388,20 +388,32 @@ and this project adheres to
 - Breaking: `lanectl clean` is now the reclaim of disk space, configured by
   `[space]` in the settings file (read from the file only; nothing is
   reclaimed without it), and the cleaning of workspaces, the sweeps, the
-  holdings and the work copies are gone. `[space]` has a scope (`root`, the
-  home unless written, with `allow` and `deny` rules; nothing is allowed by
-  default and `deny` wins), `recover_above` (`[health.disk]`'s when not
-  written), `[[space.resources]]` (a build cache, its `kind`, the
-  `locations` of its copies and how many `copies` to have),
+  holdings and the work copies are gone. It is resource management: it
+  removes regenerable resources only, of the kinds `cargo_target`,
+  `gradle_build`, `gradle_project` (build output), `node_modules`,
+  `python_venv` (dependencies, each known by the project file beside it) and
+  `cache` (`~/.cargo/registry`, `~/.cargo/git`, `~/.gradle/caches`,
+  `~/.npm/_cacache`, `~/.nuget/packages`, `~/.cache/*`,
+  `~/Library/Caches/*`). It never removes a worktree, a clone, source files
+  or any other directory or file: it walks through them to find the
+  resources inside, and removing worktrees stays the `worktrees` command and
+  schedule. `[space]` has a scope (`root`, the home unless written, with
+  `allow` and `deny` rules that say where to look; nothing is looked into by
+  default and `deny` wins; an `allow` that names any other directory makes
+  nothing in it removable but the resources inside), `recover_above`
+  (`[health.disk]`'s when not written), `[[space.resources]]` (a build cache,
+  its `kind`, the `locations` of its copies and how many `copies` to have),
   `[space.ages.<kind>]` (`idle_after`, `stale_after`) and `[space.claims]`.
-  The need is `recover_above` minus the free space now. Each place found is put
-  in a band, taken in the order `stale`, `idle`, `recent`, `kept`, `claimed`,
-  the largest first within a band. The pressure `warning` (the default, a disk
-  alert's first level, a schedule) reaches `stale` and `idle` only; `critical`
-  (`--critical`, a disk alert's `critical` level) reaches every band. A git
-  work tree with uncommitted or unpushed work, a stash or ignored local files,
-  and a place of unknown kind that no rule names, are never taken. lanectl
-  removes each place itself and runs no program for it. A disk alert's and a
+  The need is `recover_above` minus the free space now. Each resource found
+  is put in a band, taken in the order `stale`, `idle`, `recent`, `kept`,
+  `claimed`, the largest first within a band. The pressure `warning` (the
+  default, a disk alert's first level, a schedule) reaches `stale` and `idle`
+  only; `critical` (`--critical`, a disk alert's `critical` level) reaches
+  every band. A resource that git tracks files in (a committed `dist`, a
+  vendored directory), one whose tracked files could not be read, one that
+  holds a denied place, and build output or dependencies that hold a git work
+  tree are never taken; git is asked again right before each removal. lanectl
+  removes each resource itself and runs no program for it. A disk alert's and a
   schedule's `{ do = "clean" }` run the same reclaim, and the first signal
   stops it before its next removal.
 - Breaking: the keys of the old cleaning are refused, in the settings file or
@@ -583,6 +595,14 @@ and this project adheres to
 
 ### Fixed
 
+- `lanectl worktrees` no longer removes a worktree that holds files git
+  ignores other than build output and caches (a `.env`, local settings, data,
+  notes): `.gitignore` says what is not shared, not what may be deleted. Such
+  a worktree is kept with the reason `IgnoredNotCache`, and one whose ignored
+  files cannot be read is kept too. Only `target/` (next to a `Cargo.toml`),
+  `build/` (next to a Gradle script), `.gradle/`, `node_modules/` (next to a
+  `package.json`), `.venv/`, `__pycache__/` and `.DS_Store` may go with a
+  worktree.
 - The census no longer enters the places macOS protects in the home directory
   (`Desktop`, `Documents`, `Downloads`, `Pictures`, `Movies`, `Music`, `Public`,
   and in `Library`: `Mobile Documents`, `CloudStorage`, `Mail`, `Messages`,

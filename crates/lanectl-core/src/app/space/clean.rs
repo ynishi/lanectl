@@ -63,7 +63,7 @@ pub enum CleanRun {
     Reclaim,
     /// Say what a reclaim would take, and take nothing.
     DryRun,
-    /// Show every occupant of the scope in its band, and take nothing.
+    /// Show every resource of the scope in its band, and take nothing.
     Survey,
 }
 
@@ -136,19 +136,13 @@ impl GuardedItem {
     }
 }
 
-/// Why an occupant cannot be had again, in words.
+/// Why a resource is never taken, in words.
 fn why_of(why: Irreplaceable) -> String {
     match why {
-        Irreplaceable::Uncommitted => "uncommitted changes".to_owned(),
-        Irreplaceable::Unpushed { commits } => format!("{commits} commits not pushed"),
-        Irreplaceable::Stashed => "a stash".to_owned(),
-        Irreplaceable::IgnoredLocal { entries } => {
-            format!("{entries} ignored local files")
-        }
-        Irreplaceable::Unread(fact) => format!("could not read {fact:?}"),
-        Irreplaceable::UnknownOrigin => "of unknown origin".to_owned(),
+        Irreplaceable::Tracked { files } => format!("git tracks {files} files in it"),
+        Irreplaceable::TrackedUnread => "could not read which files git tracks in it".to_owned(),
         Irreplaceable::HoldsDenied => "holds a denied place".to_owned(),
-        Irreplaceable::HoldsIrreplaceable => "holds an occupant that is never taken".to_owned(),
+        Irreplaceable::HoldsWorkTree => "holds a git work tree".to_owned(),
     }
 }
 
@@ -168,8 +162,8 @@ fn skipped_of(location: &Location, skip: Skip) -> SkippedItem {
         why: match skip {
             Skip::ClaimNotHeld(_) => "claimed by a run that could not be held".to_owned(),
             Skip::Cancelled => "cancelled".to_owned(),
-            Skip::NoLongerRecoverable(why) => {
-                format!("no longer recoverable when its turn came: {}", why_of(why))
+            Skip::Tracked(why) => {
+                format!("not regenerable when its turn came: {}", why_of(why))
             }
         },
     }

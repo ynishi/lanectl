@@ -6,21 +6,21 @@
 //!        Removed, Absent ──> SpaceEvent::Removed
 //!        PartlyRemoved   ──> SpaceEvent::PartlyRemoved
 //!        Failed          ──> SpaceEvent::RemoveFailed
-//!   Skip                 ClaimNotHeld | Cancelled | NoLongerRecoverable(why)
+//!   Skip                 ClaimNotHeld | Cancelled | Tracked(why)
 //!                                                         a picked occupant that was not touched
 //! ```
 //!
 //! # Invariants
 //!
-//! - A removal is of a [`Candidate`], so of a deletable occupant only.
+//! - A removal is of a [`Candidate`], so of a regenerable resource only.
 //! - Every removal gives one event, and [`Removal::record`] is the one place
 //!   that turns an outcome into it.
 //! - A picked occupant a claim is on is removed only while the run that made
 //!   the claim is held; one whose run could not be held is skipped
 //!   ([`Skip::ClaimNotHeld`]), not removed.
-//! - Git work is judged again right before it is removed: work that became
-//!   irreplaceable since the survey (a new change, a commit, a stash) is
-//!   skipped ([`Skip::NoLongerRecoverable`]), not removed.
+//! - Whether git tracks files in a resource is asked again right before it is
+//!   removed: one that git tracks files in now, or that could not be asked,
+//!   is skipped ([`Skip::Tracked`]), not removed.
 
 use super::band::Band;
 use super::event::SpaceEvent;
@@ -110,9 +110,9 @@ pub enum Skip {
     ClaimNotHeld(ClaimId),
     /// The reclaim was cancelled before it came to it.
     Cancelled,
-    /// Judged again right before its removal, it could no longer be had
-    /// again, for this reason.
-    NoLongerRecoverable(Irreplaceable),
+    /// Asked again right before its removal, git tracks files in it, or it
+    /// could not be asked.
+    Tracked(Irreplaceable),
 }
 
 /// The removal of one occupant.

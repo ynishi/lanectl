@@ -1,8 +1,8 @@
 //! What the reclaim of space needs from the outside world.
 //!
 //! ```text
-//!   Walker       walk(scope)        ──> Walked { found, unreadable }   the children of the root, by the scope's rules
-//!   GitFacts     git_state(place)   ──> GitState                       what git says of a work tree
+//!   Walker       walk(scope)        ──> Walked { found, unreadable }   the resources below the root, by the scope's rules
+//!   GitFacts     tracked(place)     ──> Read<u32>                      how many files in a resource git tracks
 //!   Remove       remove(Deletable)  ──> RemovalOutcome                 by file descriptor; never a link, never another device
 //!   DiskFree     free(place)        ──> Bytes                          the free space of the volume (statfs)
 //!   ClaimSource  claims()           ──> [Claim]                        the claims of lanes' runs in force
@@ -16,20 +16,21 @@
 //! - An adapter translates the outside world's words (paths, git's output, the
 //!   markers of a build) into the domain's values, and judges nothing: whether
 //!   an occupant may be taken is the domain's.
+//! - The walker reports resources of a [`Kind`] only: a directory of no kind
+//!   (a work tree, a clone, a source directory) is only walked through, and a
+//!   file is never reported.
 //! - The walker asks the scope ([`Scope::entry`]) before it goes into any
 //!   directory and ([`Scope::verdict`]) before it reports anything, so a denied
 //!   place is never entered; it does not follow a link, does not cross to
 //!   another device, and counts a file with several links once in an occupant.
 //! - The removal port takes a [`Deletable`] only, so an irreplaceable occupant
 //!   cannot reach it.
-//! - Whatever could not be read is said so (`unreadable`, [`Read::Failed`] in
-//!   a [`GitState`], an error of [`DiskFree`]), never a zero.
+//! - Whatever could not be read is said so (`unreadable`, [`Read::Failed`]
+//!   from [`GitFacts`], an error of [`DiskFree`]), never a zero.
 //! - [`RunHold`] holds the run a claim names in the queue, as a cleaning holds
 //!   a workspace; it answers `None` when the run is in use or the hold could not
 //!   be taken. Its futures need not be `Send`: it is driven inside the use
 //!   case that holds the `App` it uses.
-//!
-//! [`Read::Failed`]: crate::domain::worktree::Read::Failed
 
 use std::future::Future;
 
@@ -38,12 +39,13 @@ use thiserror::Error;
 use crate::app::ports::SourceError;
 use crate::domain::health::Bytes;
 use crate::domain::space::{
-    Allowance, Claim, ClaimId, Deletable, GitState, KeepMark, Kind, Location, RemovalId,
-    RemovalOutcome, Scope, SelectionId,
+    Claim, ClaimId, Deletable, KeepMark, Kind, Location, RemovalId, RemovalOutcome, Scope,
+    SelectionId,
 };
 use crate::domain::time::Timestamp;
+use crate::domain::worktree::Read;
 
-/// One occupant the walk found in what the scope allows.
+/// One resource the walk found in what the scope allows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found {
     /// Where it is.
@@ -54,12 +56,11 @@ pub struct Found {
     pub size: Bytes,
     /// The newest time anything in it was written.
     pub touched: Timestamp,
-    /// How the scope allows it.
-    pub allowance: Allowance,
-    /// Whether a place inside it is denied (and was not entered); for an
-    /// occupant of [`Kind::Other`], also whether a git work tree lies inside
-    /// it (the walk does not go into it, so that work is never judged).
+    /// Whether a place inside it is denied (and was not entered).
     pub holds_denied: bool,
+    /// Whether a git work tree lies inside it (an entry named `.git` at any
+    /// level below it).
+    pub holds_work_tree: bool,
 }
 
 /// What a walk found.
@@ -73,16 +74,18 @@ pub struct Walked {
 
 /// Walks what a scope allows.
 pub trait Walker: Send + Sync {
-    /// The occupants below the root of `scope` that it allows: the children of
-    /// the root are listed, and each is matched against the rules.
+    /// The resources below the root of `scope` that it allows: the children
+    /// of the root are listed, each is matched against the rules, and the
+    /// directories of no kind are walked through.
     fn walk(&self, scope: &Scope) -> impl Future<Output = Walked> + Send;
 }
 
-/// Reads what git says of a work tree.
+/// Reads what git says of a resource directory.
 pub trait GitFacts: Send + Sync {
-    /// The state of the work tree at `at`. A fact that could not be read is
-    /// [`Read::Failed`](crate::domain::worktree::Read::Failed).
-    fn git_state(&self, at: &Location) -> impl Future<Output = GitState> + Send;
+    /// How many files at or below `at` git tracks: zero when no repository
+    /// holds `at`, or when `at` is not there any more; [`Read::Failed`] when
+    /// it could not be read.
+    fn tracked(&self, at: &Location) -> impl Future<Output = Read<u32>> + Send;
 }
 
 /// Removes an occupant.

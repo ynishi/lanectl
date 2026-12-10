@@ -106,8 +106,8 @@
 //!   watched Watched::begin ─────────────> Begun             (whether there is anything to follow)
 //!           WatchSet::step ─────────────> WatchStep         (whether what is followed has ended)
 //!   listen  ListenAddr::parse ──────────> ListenAddr        (127.0.0.1 or ::1 and a port; any other host refused)
-//!   space   Scope::verdict / entry ─────> Verdict / Entry   (what a walk may take, and go into)
-//!           Recoverable::of ────────────> Recoverable       (GitState::judge for git work)
+//!   space   Scope::verdict / entry ─────> Verdict / Entry   (where a walk may look for resources, and go into)
+//!           Recoverable::of ────────────> Recoverable       (a resource is regenerable unless git tracks files in it)
 //!           Assessment::of ─────────────> Candidate, Guarded (Occupant::classify, surplus, Band::of)
 //!           select ─────────────────────> Selection         (Need::amount, Pressure::reaches)
 //!           Removal::record ────────────> Removal, SpaceEvent

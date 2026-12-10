@@ -1,16 +1,21 @@
 //! Space on the disk: what holds it, what may be taken back, in which order,
 //! and how much is wanted.
 //!
-//! The target is the whole machine below a root (the home by default),
-//! narrowed by Allow and Deny rules. Inside what is allowed, everything whose
-//! loss can be undone may be taken, in an order of deletion; only what cannot
-//! be had again (git work that git does not have elsewhere) is never taken.
+//! The reclaim is resource management. What it removes is regenerable
+//! resources only: build output (a cargo `target`, a gradle `build` and
+//! `.gradle`), dependencies a package manager installs (`node_modules`, a
+//! Python `.venv`) and the caches tools keep (`~/.cargo/registry`,
+//! `~/.gradle/caches`, `Library/Caches/*`). It never removes a worktree, a
+//! clone, source files or any other directory or file: the walk goes through
+//! them to find the resources inside. The Allow and Deny rules below a root
+//! (the home by default) say where to look; the [`Kind`]s say what may be
+//! removed.
 //!
 //! ```text
-//!   Scope { root, Allow/Deny rules, protection } ──verdict / entry──> what a walk may enter and take
+//!   Scope { root, Allow/Deny rules, protection } ──verdict / entry──> where a walk may look
 //!        │
-//!   the walk (an adapter) ──> Occupant { location, kind, size, touched, Recoverable }
-//!        │                       Recoverable::of(kind, allowance, holds_denied, GitState)
+//!   the walk (an adapter) ──> Occupant { location, Kind, size, touched, Recoverable }   resources only
+//!        │                       Recoverable::of(kind, holds_denied, holds_work_tree, tracked files)
 //!        ▼
 //!   Assessment::of(occupants, Standing { claims, keeps }, resources, staleness, now)
 //!        ├─> Candidate { Deletable, Band, claim }    Band: Stale < Idle < Recent < Kept < Claimed
@@ -20,8 +25,8 @@
 //!        │
 //!   select(id, need, candidates) ──> Selection { picked, total, Fill::{Nothing | Met | Unmet} }
 //!        │
-//!   each picked: (a claimed one only while its run is held) ──> RemovalOutcome
-//!        Removal::record ──> Removal + SpaceEvent
+//!   each picked: (a claimed one only while its run is held; tracked files asked again)
+//!        ──> RemovalOutcome ── Removal::record ──> Removal + SpaceEvent
 //!   SpaceEvent::freed(before, after)                  statfs before and after
 //! ```
 //!
@@ -34,10 +39,9 @@
 //!   default Deny; Deny over Allow; protected places closed;      Scope::verdict, Scope::refusal
 //!     outside the root closed
 //!   a walk never enters what is denied                           Scope::entry
-//!   where the content of a kind comes from                       Kind::origin
-//!   whether losing an occupant can be undone                     Recoverable::of, GitState::judge
+//!   which family a kind of resource is                           Kind::family
+//!   whether a resource is regenerable as it lies                 Recoverable::of, Recoverable::of_tracked
 //!   an irreplaceable occupant is never deletable                 Occupant::classify (Deletable has no other constructor)
-//!   what holds an irreplaceable occupant is guarded too          Assessment::of
 //!   which copies are beyond a resource's count                   resource::surplus
 //!   the band of an occupant                                      Band::of
 //!   which bands a pressure may take from                         Pressure::reaches
@@ -52,13 +56,16 @@
 //!
 //! - Pure: no file system, process, environment, clock or serialization.
 //!   Times, ids and what was read come in as values.
+//! - Only a resource of a [`Kind`] is ever an occupant, so a worktree, a
+//!   clone, a source file or an arbitrary directory is never selected, at any
+//!   pressure. Removing worktrees is the separate `worktrees` schedule.
 //! - A keep and a claim lower the priority of an occupant; they never make it
 //!   impossible to take. Under a critical pressure a kept or a claimed
 //!   occupant may go, a claimed one only while the run that claims it is held.
-//! - An irreplaceable occupant (uncommitted or unpushed work, a stash, ignored
-//!   local files in a work tree, a fact that could not be read, something of
-//!   unknown origin no rule names, or something that holds a denied place) is
-//!   never selected, at any pressure.
+//! - A resource that git tracks files in (a committed `dist/`, a vendored
+//!   directory), one whose tracked files could not be read, one that holds a
+//!   denied place, and build output or dependencies that hold a git work tree
+//!   are never selected, at any pressure.
 
 mod assess;
 mod band;
@@ -78,17 +85,12 @@ pub use assess::Assessment;
 pub use band::{Ages, Band, InvalidAges, Marks, Staleness};
 pub use event::SpaceEvent;
 pub use ids::{ClaimId, RemovalId, SelectionId};
-pub use kind::{Kind, Origin};
+pub use kind::{Family, Kind};
 pub use location::{InvalidLocation, Location};
 pub use marks::{Claim, KeepMark, Standing};
 pub use need::{Need, Pressure};
-pub use occupant::{
-    Classified, Deletable, GitFact, GitState, Guarded, IgnoredEntries, Irreplaceable, Occupant,
-    Recoverable,
-};
+pub use occupant::{Classified, Deletable, Guarded, Irreplaceable, Occupant, Recoverable};
 pub use removal::{Removal, RemovalOutcome, Skip, Trouble};
 pub use resource::{Resource, ResourceName, surplus};
-pub use scope::{
-    Allowance, DenyWhy, Effect, Entry, Glob, InvalidRule, Pattern, Rule, Scope, Verdict,
-};
+pub use scope::{DenyWhy, Effect, Entry, Glob, InvalidRule, Pattern, Rule, Scope, Verdict};
 pub use selection::{Candidate, Fill, Selection, select};

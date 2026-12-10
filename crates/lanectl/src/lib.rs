@@ -620,20 +620,24 @@
 //! ```
 //!
 //! **`clean`** takes disk space back, as `[space]` in the user's own settings
-//! file says. `[space]` is read from that file only, never from the environment
-//! or a repository, and with none written `clean` walks and removes nothing.
-//! The keys are described in [`infra::config_toml`]:
+//! file says. It is resource management: it removes regenerable resources
+//! only (build output, dependencies a package manager installs, the caches of
+//! tools), and never a worktree, a clone, source files or any other directory
+//! or file; removing worktrees is `worktrees`. `[space]` is read from that
+//! file only, never from the environment or a repository, and with none
+//! written `clean` walks and removes nothing. The keys are described in
+//! [`infra::config_toml`]:
 //!
 //! ```toml
 //! [space]
 //! root = "~"                       # the scope; the home when not written
-//! allow = ["~/projects", "name:node_modules", "glob:~/Library/Caches/*"]
+//! allow = ["~/projects", "glob:~/Library/Caches/*"]   # where resources are looked for
 //! deny = ["~/projects/precious"]   # deny wins
 //! recover_above = "40GiB"          # not written: [health.disk]'s recover_above (a size)
 //!
 //! [[space.resources]]
 //! name = "rust-targets"
-//! kind = "cargo_target"            # cargo_target | gradle_build | gradle_project | node_modules | cache | worktree | clone | other
+//! kind = "cargo_target"            # cargo_target | gradle_build | gradle_project | node_modules | python_venv | cache
 //! locations = ["glob:~/projects/*/target"]
 //! copies = 2                       # copies beyond this many are stale (1 unless written)
 //!
@@ -648,17 +652,21 @@
 //! A rule of `allow` or `deny` is a directory, absolute or under `~` (it and
 //! everything below it), `name:NAME` (any path with a part of that name) or
 //! `glob:PATTERN` (`*` and `?` inside a name, `**` for any number of names).
-//! Nothing is allowed unless a rule allows it, and a place outside the root or
-//! one the operating system protects (see the census below) is never looked at,
-//! whatever the rules say. The walk follows no link and does not cross to
-//! another volume. It finds the places that hold space by what stands beside
-//! them: `target` beside a `Cargo.toml` (`cargo_target`), `build` and
-//! `.gradle` beside a Gradle build file (`gradle_build`, `gradle_project`),
-//! `node_modules` beside a `package.json`, the caches under `.cargo`,
-//! `.gradle`, `.npm`, `.cache` and `Library/Caches` of the root (`cache`), and
-//! a git work tree (`worktree` when its `.git` is a file, `clone` when it is a
-//! directory). A directory or file that no kind fits and that a `name:` or
-//! `glob:` rule names itself is `other`.
+//! Nothing is looked into unless a rule allows it, and a place outside the root
+//! or one the operating system protects (see the census below) is never looked
+//! at, whatever the rules say. The rules say where to look; the kinds say what
+//! may be removed. The walk follows no link and does not cross to another
+//! volume. It finds the resources by what stands beside them: `target` beside
+//! a `Cargo.toml` (`cargo_target`), `build` and `.gradle` beside a Gradle build
+//! file (`gradle_build`, `gradle_project`), `node_modules` beside a
+//! `package.json`, `.venv` beside a `pyproject.toml`, `requirements.txt`,
+//! `setup.py`, `setup.cfg` or `Pipfile` (`python_venv`), and the caches
+//! `.cargo/registry`, `.cargo/git`, `.gradle/caches`, `.npm/_cacache`,
+//! `.nuget/packages`, `.cache/*` and `Library/Caches/*` of the root (`cache`).
+//! Any other directory (a git work tree, a clone, a source directory) is only
+//! walked through to find the resources inside, and a file is never taken: an
+//! `allow` rule that names one makes nothing in it removable but the resources
+//! inside.
 //!
 //! Each place is put in a band. A place a live lease claims is `claimed`; one
 //! a keep touches is `kept`; a copy of a resource beyond its `copies` (the
@@ -669,11 +677,12 @@
 //! they are made from the live leases each time, so a claim begins and ends
 //! with its lease.
 //!
-//! Some places are never taken, at any pressure: a git work tree with
-//! uncommitted or unpushed work, a stash, or ignored local files that git does
-//! not have elsewhere; a place that holds a denied place; a place of no known
-//! kind that no `name:` or `glob:` rule names; and a place about which such a
-//! fact could not be read.
+//! Some resources are never taken, at any pressure: one that git tracks files
+//! in (a committed `dist`, a vendored directory: source, not output), one
+//! about which that could not be read, one that holds a denied place, and
+//! build output or dependencies that hold a git work tree (an editable
+//! checkout in a `.venv`). git is asked again right before each removal, and
+//! a resource it tracks files in by then is skipped.
 //!
 //! The need is `recover_above` minus the free space of the volume of the root
 //! now; when that much is free already, a reclaim walks and removes nothing.
@@ -766,8 +775,9 @@
 //! process whose working directory is inside it, has a lease, a waiting job or
 //! a hold for a removal, or when anything that decides this could not be read. It is
 //! removed with `git worktree remove`, without force, so git's refusal is in the
-//! output; the branch is never removed, and files git ignores go with the
-//! worktree. It prints each project with each of its worktrees and why it was
+//! output; the branch is never removed, and of the files git ignores only
+//! build output and caches go with the worktree (any other ignored file keeps
+//! it). It prints each project with each of its worktrees and why it was
 //! or was not removed. The command runs by hand or from a `[[health.schedule]]` entry with
 //! `{ do = "worktrees" }`. When an owner had a job in a worktree that is
 //! removed, it gets a note (see `inbox`). The first SIGINT, SIGTERM or SIGHUP
@@ -1080,12 +1090,13 @@
 //! file. `[space]` is read from the user's own settings file and nowhere else:
 //! no repository, environment variable or command line argument can write it
 //! or widen it, and with none written nothing is removed. It deletes only a
-//! place inside the root of `[space]` that an `allow` rule covers and no
-//! `deny` rule does, never a place the operating system protects, and never
-//! what is guarded: a git work tree whose work git does not have elsewhere
-//! (uncommitted or unpushed work, a stash, ignored local files), a place that
-//! holds a denied place, a place of no known kind that no rule names, or a
-//! place about which such a fact could not be read. lanectl removes a place
+//! regenerable resource of a known kind (build output, dependencies, a cache
+//! of a tool) inside the root of `[space]` that an `allow` rule covers and no
+//! `deny` rule does; never a worktree, a clone, source files or any other
+//! directory or file, never a place the operating system protects, and never
+//! what is guarded: a resource that git tracks files in, a resource that holds
+//! a denied place, build output or dependencies that hold a git work tree, or
+//! a resource about which such a fact could not be read. lanectl removes a place
 //! itself and runs no program for it: by file descriptor, without following a
 //! link, without crossing to another volume, and only from a directory whose
 //! path has at least three parts. Whoever can write under an allowed place can
@@ -1341,13 +1352,10 @@
 //!   inside it is found too. A link is not followed and another volume is not
 //!   entered. What could not be read is listed as such and never measured as
 //!   empty.
-//! - `clean` removes a git work tree or clone as a directory, not with
-//!   `git worktree remove`: git's record of a linked worktree that was removed
-//!   stays until `git worktree prune`. What it reads of git (uncommitted or
-//!   unpushed work, a stash, ignored files) is read once, when the walk finds
-//!   the work tree, and is not read again before the removal: a change made in
-//!   between is not seen. Only a claimed place is held while it is removed; a
-//!   job can start in any other place while it is being removed.
+//! - `clean` removes only regenerable resources (build output, dependency
+//!   directories, caches), never a work tree, a clone, a source directory or a
+//!   file. Only a claimed place is held while it is removed; a job can start
+//!   in any other place while it is being removed.
 //! - A reclaim that the daemon gives up at its stop (one that does not close
 //!   within `timing.signal_grace`) leaves the removal it had started running on
 //!   its thread until the daemon's process ends. Only the first signal that

@@ -1,5 +1,5 @@
-//! What a reclaim of space may look at and take: a root, and Allow and Deny
-//! rules over it.
+//! Where a reclaim of space may look for resources: a root, and Allow and
+//! Deny rules over it.
 //!
 //! ```text
 //!   Pattern::parse(text)
@@ -8,8 +8,7 @@
 //!        "glob:/abs/*/x"    ──> Glob       `*` and `?` inside a name, `**` for any number of names
 //!
 //!   Scope { root, rules, protection }
-//!        verdict(path) ──> Allowed(Explicit | Within)  a name or glob of an Allow rule matches the path itself,
-//!                                                       or an Allow rule covers it as part of an area
+//!        verdict(path) ──> Allowed                      an Allow rule covers it
 //!                      ──> Denied(OutsideRoot | Protected | HomeUnknown | Rule | NoAllow)
 //!        entry(dir)    ──> Enter | Skip(why)   whether a walk goes into a directory
 //!        refusal(path) ──> Option<DenyWhy>     closed whatever the Allow rules say
@@ -17,6 +16,11 @@
 //!
 //! # Invariants
 //!
+//! - The rules say where a walk looks, never what is removed: an allowed
+//!   path is removed only when it is a resource of a
+//!   [`Kind`](super::kind::Kind). An Allow rule that names any other
+//!   directory or file makes nothing in it removable but the resources
+//!   inside.
 //! - Default Deny: a path that no Allow rule covers is [`DenyWhy::NoAllow`].
 //! - A place the operating system protects ([`entrance`]) is always denied,
 //!   and no rule opens it; so is every path when the home is not known. So is
@@ -37,7 +41,7 @@ use crate::domain::protected::{Entrance, ProtectedPlace, Protection, entrance};
 /// What a rule does with the paths it covers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Effect {
-    /// The paths may be taken.
+    /// The resources in the paths may be taken.
     Allow,
     /// The paths are never taken, and a walk does not go into them.
     Deny,
@@ -292,17 +296,6 @@ impl Rule {
     }
 }
 
-/// How an allowed path is allowed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Allowance {
-    /// The name or the glob of an Allow rule matches the path itself: the
-    /// user named such places as things to take.
-    Explicit,
-    /// An Allow rule covers it as part of an area: a prefix (the place
-    /// itself included), or a name or a glob that matches a place above it.
-    Within,
-}
-
 /// Why a path is denied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DenyWhy {
@@ -321,8 +314,8 @@ pub enum DenyWhy {
 /// The verdict on one path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Verdict {
-    /// It may be taken.
-    Allowed(Allowance),
+    /// A resource there may be taken.
+    Allowed,
     /// It may not.
     Denied(DenyWhy),
 }
@@ -388,28 +381,19 @@ impl Scope {
             .then_some(DenyWhy::Rule)
     }
 
-    /// The verdict on `path`: the one place that says whether a path may be
-    /// taken.
+    /// The verdict on `path`: the one place that says whether a resource at
+    /// a path may be taken.
     pub fn verdict(&self, path: &Location) -> Verdict {
         if let Some(why) = self.refusal(path) {
             return Verdict::Denied(why);
         }
-        let allows = || {
-            self.rules
-                .iter()
-                .filter(|rule| rule.effect == Effect::Allow)
-        };
-        // A prefix opens an area; only a name or a glob names the things
-        // themselves.
-        let names = |rule: &&Rule| !matches!(rule.pattern, Pattern::Prefix(_));
-        if allows()
-            .filter(names)
-            .any(|rule| rule.pattern.matches(path))
+        if self
+            .rules
+            .iter()
+            .filter(|rule| rule.effect == Effect::Allow)
+            .any(|rule| self.allow_covers(&rule.pattern, path))
         {
-            return Verdict::Allowed(Allowance::Explicit);
-        }
-        if allows().any(|rule| self.allow_covers(&rule.pattern, path)) {
-            return Verdict::Allowed(Allowance::Within);
+            return Verdict::Allowed;
         }
         Verdict::Denied(DenyWhy::NoAllow)
     }
@@ -512,15 +496,12 @@ mod tests {
     #[test]
     fn an_allow_covers_its_place_and_what_lies_below() {
         let scope = scope(vec![rule(Effect::Allow, "/home/me/projects")]);
-        // A prefix opens an area: it does not name the place as a thing to
-        // take.
-        assert_eq!(
-            scope.verdict(&at("/home/me/projects")),
-            Verdict::Allowed(Allowance::Within)
-        );
+        // An allowed place is where resources are looked for: whether the
+        // place itself may go is its kind's, not the rule's.
+        assert_eq!(scope.verdict(&at("/home/me/projects")), Verdict::Allowed);
         assert_eq!(
             scope.verdict(&at("/home/me/projects/a/target")),
-            Verdict::Allowed(Allowance::Within)
+            Verdict::Allowed
         );
         assert_eq!(
             scope.verdict(&at("/home/me/other")),
@@ -593,7 +574,7 @@ mod tests {
         ]);
         assert_eq!(
             scope.verdict(&at("/home/me/p/node_modules")),
-            Verdict::Allowed(Allowance::Explicit)
+            Verdict::Allowed
         );
         assert_eq!(
             scope.verdict(&at("/home/me/.ssh/node_modules")),
@@ -610,13 +591,10 @@ mod tests {
             scope.verdict(&at("/home/me/projects/x")),
             Verdict::Denied(DenyWhy::NoAllow)
         );
-        assert_eq!(
-            scope.verdict(&at("/home/me/projects/me")),
-            Verdict::Allowed(Allowance::Explicit)
-        );
+        assert_eq!(scope.verdict(&at("/home/me/projects/me")), Verdict::Allowed);
         assert_eq!(
             scope.verdict(&at("/home/me/projects/me/x")),
-            Verdict::Allowed(Allowance::Within)
+            Verdict::Allowed
         );
     }
 
@@ -625,11 +603,11 @@ mod tests {
         let scope = scope(vec![rule(Effect::Allow, "glob:/home/me/Library/Caches/*")]);
         assert_eq!(
             scope.verdict(&at("/home/me/Library/Caches/com.x")),
-            Verdict::Allowed(Allowance::Explicit)
+            Verdict::Allowed
         );
         assert_eq!(
             scope.verdict(&at("/home/me/Library/Caches/com.x/deep")),
-            Verdict::Allowed(Allowance::Within)
+            Verdict::Allowed
         );
         assert_eq!(
             scope.verdict(&at("/home/me/Library/Caches")),

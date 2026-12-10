@@ -1,19 +1,23 @@
-//! What an occupant of the disk is, and where what it holds came from.
+//! What an occupant of the disk is: a regenerable resource, and of which
+//! family.
 //!
 //! ```text
-//!   Kind ──origin()──> Origin::Regenerable   a build writes it again (cargo target, gradle build, node_modules, a cache)
-//!                      Origin::GitWork       a git work tree: what it holds is safe only when git has it elsewhere
-//!                      Origin::Unknown       nothing says where it came from
+//!   Kind ──family()──> Family::BuildOutput    a build writes it again (cargo target, gradle build and .gradle)
+//!                      Family::Dependencies   a package manager installs it again (node_modules, a Python .venv)
+//!                      Family::Cache          a tool fills it again (a registry, Library/Caches/*)
 //! ```
 //!
 //! # Invariants
 //!
+//! - Every kind is a regenerable resource: a reclaim removes nothing else. A
+//!   work tree, a clone, source files and any directory or file of no kind
+//!   are never occupants; a walk goes through them to find the resources
+//!   inside.
 //! - Which kind a directory is, is the adapter's (it reads the markers beside
-//!   it). Where a kind's content came from is decided here, once, by
-//!   [`Kind::origin`].
+//!   it). Which family a kind is in is said here, once, by [`Kind::family`].
 //! - The name of a kind is how the settings and the output write it.
 
-/// What an occupant of the disk is.
+/// What an occupant of the disk is: one of the regenerable resources.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[cfg_attr(
     feature = "infra",
@@ -29,38 +33,32 @@ pub enum Kind {
     GradleProject,
     /// The `node_modules` directory of a package.
     NodeModules,
+    /// The `.venv` directory of a Python project.
+    PythonVenv,
     /// A cache a tool keeps for itself (a registry, `Library/Caches/*`).
     Cache,
-    /// A linked git worktree.
-    Worktree,
-    /// A git clone (a work tree with a repository of its own).
-    Clone,
-    /// Anything else an Allow rule names.
-    Other,
 }
 
-/// Where what an occupant holds came from.
+/// Which family of regenerable resource a kind is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Origin {
-    /// A build or a tool writes it again.
-    Regenerable,
-    /// A git work tree.
-    GitWork,
-    /// Nothing says.
-    Unknown,
+pub enum Family {
+    /// A build writes it again.
+    BuildOutput,
+    /// A package manager installs it again.
+    Dependencies,
+    /// A tool fills it again as it needs.
+    Cache,
 }
 
 impl Kind {
     /// Every kind, in the order of the declaration.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 6] = [
         Self::CargoTarget,
         Self::GradleBuild,
         Self::GradleProject,
         Self::NodeModules,
+        Self::PythonVenv,
         Self::Cache,
-        Self::Worktree,
-        Self::Clone,
-        Self::Other,
     ];
 
     /// The name of the kind, as the settings and the output write it.
@@ -70,10 +68,8 @@ impl Kind {
             Self::GradleBuild => "gradle_build",
             Self::GradleProject => "gradle_project",
             Self::NodeModules => "node_modules",
+            Self::PythonVenv => "python_venv",
             Self::Cache => "cache",
-            Self::Worktree => "worktree",
-            Self::Clone => "clone",
-            Self::Other => "other",
         }
     }
 
@@ -87,17 +83,12 @@ impl Kind {
         Self::ALL.into_iter().map(Self::name)
     }
 
-    /// Where what an occupant of this kind holds came from: the one place it
-    /// is said.
-    pub const fn origin(self) -> Origin {
+    /// The family of the kind: the one place it is said.
+    pub const fn family(self) -> Family {
         match self {
-            Self::CargoTarget
-            | Self::GradleBuild
-            | Self::GradleProject
-            | Self::NodeModules
-            | Self::Cache => Origin::Regenerable,
-            Self::Worktree | Self::Clone => Origin::GitWork,
-            Self::Other => Origin::Unknown,
+            Self::CargoTarget | Self::GradleBuild | Self::GradleProject => Family::BuildOutput,
+            Self::NodeModules | Self::PythonVenv => Family::Dependencies,
+            Self::Cache => Family::Cache,
         }
     }
 }
@@ -125,11 +116,14 @@ mod tests {
     }
 
     #[test]
-    fn build_output_regenerates_and_a_work_tree_is_git_work() {
-        assert_eq!(Kind::CargoTarget.origin(), Origin::Regenerable);
-        assert_eq!(Kind::NodeModules.origin(), Origin::Regenerable);
-        assert_eq!(Kind::Worktree.origin(), Origin::GitWork);
-        assert_eq!(Kind::Clone.origin(), Origin::GitWork);
-        assert_eq!(Kind::Other.origin(), Origin::Unknown);
+    fn each_kind_is_a_resource_of_one_family_and_trees_are_no_kind() {
+        assert_eq!(Kind::CargoTarget.family(), Family::BuildOutput);
+        assert_eq!(Kind::GradleProject.family(), Family::BuildOutput);
+        assert_eq!(Kind::NodeModules.family(), Family::Dependencies);
+        assert_eq!(Kind::PythonVenv.family(), Family::Dependencies);
+        assert_eq!(Kind::Cache.family(), Family::Cache);
+        for gone in ["worktree", "clone", "other"] {
+            assert_eq!(Kind::from_name(gone), None);
+        }
     }
 }

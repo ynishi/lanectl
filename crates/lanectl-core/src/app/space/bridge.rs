@@ -44,10 +44,10 @@ use crate::domain::lease::Lease;
 use crate::domain::owner::ProcessIdentity;
 use crate::domain::queue::{Cleaning, HoldDecision};
 use crate::domain::space::{
-    Claim, ClaimId, Deletable, GitState, KeepMark, Location, RemovalId, RemovalOutcome, Scope,
-    SelectionId,
+    Claim, ClaimId, Deletable, KeepMark, Location, RemovalId, RemovalOutcome, Scope, SelectionId,
 };
 use crate::domain::time::{Span, Timestamp};
+use crate::domain::worktree::Read;
 
 /// A port of the [`App`], lent to the reclaim of space for one call.
 #[derive(Debug)]
@@ -60,8 +60,8 @@ impl<T: Walker> Walker for Borrowed<'_, T> {
 }
 
 impl<T: GitFacts> GitFacts for Borrowed<'_, T> {
-    async fn git_state(&self, at: &Location) -> GitState {
-        self.0.git_state(at).await
+    async fn tracked(&self, at: &Location) -> Read<u32> {
+        self.0.tracked(at).await
     }
 }
 

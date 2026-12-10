@@ -1,6 +1,6 @@
 //! `remove_worktrees`: removes the git worktrees of the projects named in the
 //! settings that are no longer used, holding each worktree in the queue while
-//! it is removed (rules R-W1 to R-W13).
+//! it is removed (rules R-W1 to R-W14).
 //!
 //! For each project, and for each worktree of it, one after the other:
 //!
@@ -10,7 +10,8 @@
 //!                             ── the repository of an earlier project ──> reported as the same repo
 //!   worktree  (the cancel is asked only here, between two worktrees)
 //!       Listed::Unkeyed ───────────────────────────────────────> kept (Doubt::Key); nothing is asked of it
-//!       first look   Worktrees::facts ─> protection_of ─> plan
+//!       first look   Worktrees::facts ─> Worktrees::ignored ─> protection_of ─> plan
+//!                       (an ignored file that is not a cache, or ignored files unread ──> kept)
 //!                       Keep(why) ───────────────────────────────> kept
 //!                    WorkspaceInspector::holds_work_tree ─ Shield::of_inner ─ Some/Unknown ──> kept
 //!       the hold     WorktreeGroup::of(key, known workspaces inside) ─> hold_group(mode) ─> Queue::hold_for_cleaning
@@ -20,7 +21,7 @@
 //!                       a known workspace inside that the group lacks ──> release, kept (Doubt::InsideChanged)
 //!       mode dry_run ──────────────────────────────────────────> "would remove" (the hold was a preview: nothing stored)
 //!       the walk again   holds_work_tree ─ Some/Unknown ─> release, kept
-//!       second look  Worktrees::facts ─> protection_of (the hold's read if the store cannot be read again) ─> plan
+//!       second look  Worktrees::facts ─> Worktrees::ignored ─> protection_of (the hold's read if the store cannot be read again) ─> plan
 //!                       Keep(why) ───────────────────────────────> release, kept
 //!       Worktrees::remove (no force, awaited to its end)
 //!                       Ok ──> WatchEvent::WorktreeRemoved        Err ──> in the report and a warning in the log
@@ -58,7 +59,8 @@
 //!   says what. The store is never taken for empty when it fails.
 //! - A worktree is removed only under the hold of mode `on`, only after the
 //!   second [`plan`] said candidate, and at once after it: the walk for work
-//!   trees, the facts of git, and then the keeps and the processes are read
+//!   trees, the facts of git, the files git ignores, and then the keeps and
+//!   the processes are read
 //!   (in that order, the ones that can change fastest last) and the removal
 //!   follows with nothing between. A removal that has started is awaited to its
 //!   end and is not cut off by the cancel or by a time limit.
@@ -557,7 +559,8 @@ where
         }
     }
 
-    /// One look at one worktree: git's facts, then the protection (the keeps
+    /// One look at one worktree: git's facts and the files it ignores, then
+    /// the protection (the keeps
     /// and the processes, which change fastest, last), then [`plan`]. The same
     /// function for the first look and the second.
     ///
@@ -574,6 +577,9 @@ where
             .trees
             .facts(&run.project.repo, seen, run.main.as_ref())
             .await;
+        // What git ignores is read at every look, the second one right
+        // before the removal included: a file that is not a cache keeps it.
+        let ignored = self.ports.trees.ignored(&run.project.repo, seen).await;
         let (protected, keeps) = self.protection_of(&seen.key, fallback).await;
         let now = self.ports.clock.now();
         match protected {
@@ -583,7 +589,7 @@ where
                     Inside::Some { .. } | Inside::Unknown(_) => 0,
                 };
                 Looked {
-                    plan: plan(seen, &facts, &protection, &run.project.terms, now),
+                    plan: plan(seen, &facts, &ignored, &protection, &run.project.terms, now),
                     keeps,
                     unplaced,
                 }

@@ -275,13 +275,13 @@ The settings file:
 
       [space]                             # what `lanectl clean` and a disk alert's {{ do = \"clean\" }} may take; nothing without it
       root = \"~\"                          # the scope: nothing outside it is walked (the home when not written)
-      allow = [\"~/projects\", \"name:node_modules\", \"glob:~/Library/Caches/*\"]   # what may be taken
-      deny = [\"~/projects/precious\"]      # never taken, and never walked into
+      allow = [\"~/projects\", \"glob:~/Library/Caches/*\"]   # where resources are looked for
+      deny = [\"~/projects/precious\"]      # never looked into
       recover_above = \"40GiB\"             # a reclaim frees up to this (not written: [health.disk]'s recover_above)
 
       [[space.resources]]                 # a resource: places that hold copies of one thing
       name = \"rust-targets\"
-      kind = \"cargo_target\"               # cargo_target | gradle_build | gradle_project | node_modules | cache | worktree | clone | other
+      kind = \"cargo_target\"               # cargo_target | gradle_build | gradle_project | node_modules | python_venv | cache
       locations = [\"glob:~/projects/*/target\"]
       copies = 2                          # the copies beyond this many go first
 
@@ -321,17 +321,27 @@ The settings file:
   A disk alert's `on_alert` and a `[[health.schedule]]` run also take
   `{{ do = \"census\" }}`.
 
-  `[space]` is read from this file only. A rule of `allow` and `deny` is a path
-  (that place and what is below it), `name:NAME` (a directory of that name
-  anywhere in the scope) or `glob:PATTERN`; `deny` wins. Each place a reclaim
-  may take is put in a band by when it was last touched and what marks it, and
+  `[space]` is read from this file only. A reclaim removes regenerable
+  resources only: build output (`target` beside a `Cargo.toml`, `build` and
+  `.gradle` beside a Gradle build file), dependencies (`node_modules` beside a
+  `package.json`, `.venv` beside a Python project file) and the caches of
+  tools (`~/.cargo/registry`, `~/.cargo/git`, `~/.gradle/caches`,
+  `~/.npm/_cacache`, `~/.nuget/packages`, `~/.cache/*`, `~/Library/Caches/*`).
+  It never removes a worktree, a clone, source files or any other directory or
+  file: removing worktrees is `lanectl worktrees`. A rule of `allow` and `deny`
+  is a path (that place and what is below it), `name:NAME` (a directory of
+  that name anywhere in the scope) or `glob:PATTERN`; `deny` wins. The rules
+  say where to look, the kinds what may be removed: an `allow` that names any
+  other directory makes nothing in it removable but the resources inside. Each
+  resource is put in a band by when it was last touched and what marks it, and
   the bands are taken in this order: `stale`, `idle`, `recent`, `kept` (a keep
   touches it), `claimed` (a live lease claims it). A disk alert at its first
   level and a schedule take only `stale` and `idle`; a `critical` level may take
-  every band. A git work tree with uncommitted or unpushed work, a stash or
-  ignored local files is never taken, nor is a place of a kind not known. A
-  claimed place is taken only while the run that claims it is held, so a job
-  for it waits. The keys `cleanup.mode`, `cleanup.idle_after`, `cleanup.roots`,
+  every band. A resource that git tracks files in (a committed `dist`, a
+  vendored directory) is never taken, nor one that holds a denied place, nor
+  build output or dependencies that hold a git work tree; git is asked again
+  right before each removal. A claimed place is taken only while the run that
+  claims it is held, so a job for it waits. The keys `cleanup.mode`, `cleanup.idle_after`, `cleanup.roots`,
   `cleanup.work_budget`, `cleanup.sweep_budget`, `[[cleanup.targets]]`,
   `[[cleanup.sweeps]]`, `[[holdings]]` and a recipe's `artifacts`, `clean` and
   `output_clock` were removed: a file that writes one is refused, naming the
@@ -584,8 +594,9 @@ by a keep (`lanectl keep`), has a process whose working directory is \
 inside it, has a lease, a waiting job or a cleaning hold, or when \
 anything that decides this could not be read. A worktree is removed \
 with `git worktree remove`, without force; git's refusal is in the \
-output, and the branch is never removed. Files git ignores (build \
-output) go with the worktree.
+output, and the branch is never removed. Of the files git ignores, only \
+build output and caches go with the worktree; any other ignored file (a \
+`.env`, local settings, data) keeps it.
 
 It prints each project with each of its worktrees and why it was or was \
 not removed. `--project` looks at one project. The command runs once and by hand; \
@@ -793,22 +804,34 @@ and `daemon.addr` is removed.",
 pub fn clean() -> String {
     format!(
         "\
-Take disk space back: remove what `[space]` allows, in the order of \
-deletion, until the free space is back at `space.recover_above`.
+Take disk space back: remove regenerable resources in the scope of \
+`[space]`, in the order of deletion, until the free space is back at \
+`space.recover_above`.
+
+What is removed is regenerable resources only: build output (`target` \
+beside a `Cargo.toml`, `build` and `.gradle` beside a Gradle build file), \
+dependencies (`node_modules` beside a `package.json`, `.venv` beside a \
+Python project file) and the caches of tools (`~/.cargo/registry`, \
+`~/.cargo/git`, `~/.gradle/caches`, `~/.npm/_cacache`, `~/.nuget/packages`, \
+`~/.cache/*`, `~/Library/Caches/*`). A worktree, a clone, source files and \
+any other directory or file are never removed: the walk only goes through \
+them to find the resources inside. Removing worktrees is `lanectl \
+worktrees`.
 
 Nothing is removed unless the settings file has a `[space]` table: without \
 it the command says so and does nothing. The scope is `space.root` (the \
-home when not written); only what `space.allow` names, and `space.deny` \
-does not, is walked and may be taken. Each place found is put in a band, \
-and the bands are taken in this order: `stale` and `idle` (untouched for \
-the `stale_after` or `idle_after` of its kind in `[space.ages]`, or a copy \
-of a resource beyond its `copies`), `recent`, `kept` (a keep touches it: \
-`cleanup.keep` or `lanectl keep`), `claimed` (the workspace of a live \
-lease, or a fixed place of a resource `[space.claims]` names for the \
-lease's class). Within a band the oldest goes first, then the largest. A \
-git work tree with uncommitted or unpushed work, a stash or ignored local \
-files, a place of a kind not known, and a place that holds one of these, \
-are never taken; git work is judged again right before it is removed.
+home when not written); only what `space.allow` covers, and `space.deny` \
+does not, is looked into. The rules say where to look; the kinds say what \
+may be removed. Each resource found is put in a band, and the bands are \
+taken in this order: `stale` and `idle` (untouched for the `stale_after` or \
+`idle_after` of its kind in `[space.ages]`, or a copy of a resource beyond \
+its `copies`), `recent`, `kept` (a keep touches it: `cleanup.keep` or \
+`lanectl keep`), `claimed` (the workspace of a live lease, or a fixed place \
+of a resource `[space.claims]` names for the lease's class). Within a band \
+the oldest goes first, then the largest. A resource that git tracks files \
+in (a committed `dist`, a vendored directory), one that holds a denied \
+place, and build output or dependencies that hold a git work tree are \
+never taken; git is asked again right before each removal.
 
 How much is wanted is `space.recover_above` (or the `recover_above` of \
 `[health.disk]`) less the free space now; with neither written nothing can \
@@ -821,8 +844,8 @@ be held is skipped. When less is free afterwards than was wanted, \
 
 `--dry-run` prints what would be taken, in order, with the band, kind and \
 size of each and how much would still be short, and removes nothing. \
-`--survey` prints every place of the scope in its band, and what is never \
-taken with why, and removes nothing. Each removal is recorded as \
+`--survey` prints every resource of the scope in its band, and what is \
+never taken with why, and removes nothing. Each removal is recorded as \
 `space_removed`, and the reclaim as `space_reclaimed`; `lanectl status` \
 shows the last one.
 

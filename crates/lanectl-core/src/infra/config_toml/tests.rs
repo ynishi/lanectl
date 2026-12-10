@@ -675,6 +675,23 @@ fn a_claim_that_is_not_a_name_is_refused_by_the_reader_naming_it() {
     );
 }
 
+#[test]
+fn a_worktree_a_clone_or_other_is_no_kind_of_resource_and_is_refused_naming_the_kinds() {
+    for gone in ["worktree", "clone", "other"] {
+        let resource = format!(
+            "[space]\nroot = \"/work\"\nallow = [\"/work\"]\n\n[[space.resources]]\n\
+             name = \"x\"\nkind = \"{gone}\"\nlocations = [\"/work/x\"]\n"
+        );
+        let refused = said(&parsed(&resource).unwrap_err());
+        assert!(refused.contains("space.resources[0].kind"), "{refused}");
+        assert!(refused.contains("python_venv"), "{refused}");
+
+        let ages = format!("[space]\nroot = \"/work\"\n\n[space.ages.{gone}]\nidle_after = 60\n");
+        let refused = said(&parsed(&ages).unwrap_err());
+        assert!(refused.contains("space.ages"), "{refused}");
+    }
+}
+
 // ── the keys that were removed ─────────────────────────────────────────────
 
 #[test]
