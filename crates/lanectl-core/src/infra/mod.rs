@@ -29,7 +29,7 @@
 //!   Clock                clock_tokio             SystemTime, tokio timer <-> Timestamp, Span
 //!   IdSource             id_uuid                 UUID v7 -> JobId, LeaseId
 //!   ProcessTable         process_sysinfo         sysinfo -> ProcessIdentity, OwnerObservation
-//!   Probe                probe_sysinfo           sysinfo disks, memory, swap -> Reading
+//!   Probe                probe_sysinfo           statfs of the disk, sysinfo memory, swap -> Reading
 //!   Runner/RunningChild  runner_local            exit status, spawn errors -> ChildExit, RunnerError
 //!   Signals              signals_tokio           SIGINT/SIGTERM/SIGHUP -> Signal
 //!   ProcessStopper       stopper_nix             StopKind -> SIGTERM/SIGKILL for one process; start time checked first
