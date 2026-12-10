@@ -392,8 +392,8 @@
 //! `cleanup.sweeps`, `[[holdings]]` (work copies among them), and a recipe's
 //! `artifacts`, `clean` and `output_clock`. A settings file that writes one,
 //! whatever its value, is refused naming the key and the `[space]` key that
-//! replaced it (`cleanup.sweeps: was removed: write what may be reclaimed in
-//! `[space]` ...`), and so is a `LANECTL_*` variable of one of the keys of
+//! replaced it (for `cleanup.sweeps`, the error says it was removed and that
+//! what may be reclaimed is written in `[space]`), and so is a `LANECTL_*` variable of one of the keys of
 //! `[cleanup]`; nothing is read as nothing.
 //!
 //! `[census]` is read from the user's own settings file only: neither a
