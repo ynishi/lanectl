@@ -1,7 +1,7 @@
 //! The state in the daemon's memory, and the transaction over it.
 //!
 //! ```text
-//!   Data   jobs, leases (live and ended)   events, watch (the history kept)   Small (the rest)
+//!   Data   jobs, leases (live and ended)   events, watch, free (the history kept)   Small (the rest)
 //!   Tx::writing(data)   Undo { Small as it was, the lengths of the streams, the jobs and
 //!                       leases as they were before their first change in this write }
 //!   Undo::apply(data)   the memory as it was before the write
@@ -18,12 +18,13 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::app::ports::{CensusState, StoreError, StoreTx, Which};
-use crate::domain::census::{Reported, Snapshot};
+use crate::app::ports::{StoreError, StoreTx, Which};
 use crate::domain::cleanup::{DeclaredKeep, WorkspaceUse};
 use crate::domain::event::Event;
 use crate::domain::guard::{LeaseLoad, Sighting, Standing};
-use crate::domain::health::{GaugeId, GaugeRecord, ReactionKey, ReactionRecord, ScheduleName};
+use crate::domain::health::{
+    DiskSlot, FreePoint, GaugeId, GaugeRecord, ReactionKey, ReactionRecord, ScheduleName,
+};
 use crate::domain::history::{JobFilter, LogFilter, RecordLimit};
 use crate::domain::ids::{JobId, KeepId, LeaseId, OwnerName, OwnerQuery, WorkspaceKey};
 use crate::domain::inbox::{Letter, LetterId, Read, Used};
@@ -60,7 +61,9 @@ fn later(was: Option<Timestamp>, at: Timestamp) -> Option<Timestamp> {
 }
 
 /// Everything but the jobs, the leases and the streams of the history: small
-/// enough to be copied whole for the undo of a write.
+/// enough to be copied whole for the undo of a write. A field an older version
+/// wrote and this one no longer has (the census) is passed over when it is
+/// read, as serde passes over a field it does not know.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub(super) struct Small {
@@ -84,7 +87,6 @@ pub(super) struct Small {
     pub(super) notes: Vec<Note>,
     pub(super) next_note: i64,
     pub(super) push_cursor: Option<Seq>,
-    pub(super) census: CensusState,
     #[serde(with = "pairs")]
     pub(super) uses: BTreeMap<WorkspaceKey, Uses>,
 }
@@ -122,6 +124,9 @@ pub(super) struct Data {
     pub(super) leases: BTreeMap<LeaseId, Lease>,
     pub(super) events: Vec<Event>,
     pub(super) watch: Vec<(Seq, WatchEvent)>,
+    /// The points of the free space of the watched disks, in the order they
+    /// were kept.
+    pub(super) free: Vec<FreePoint>,
     pub(super) last_seq: i64,
     pub(super) small: Small,
 }
@@ -194,9 +199,22 @@ impl Data {
 
     /// Drops the oldest records of each stream of the history beyond `limit`,
     /// once there are a quarter more than it: the events, the watch events
-    /// (and the notes about them), and the jobs and the leases that ended.
+    /// (and the notes about them), the points of the free space, and the jobs
+    /// and the leases that ended. The points of the free space older than the
+    /// window back from the newest one ([`FreePoint::window_start`]) are
+    /// dropped too.
     pub(super) fn trim(&mut self, limit: usize) {
         let over = |len: usize| len > limit.saturating_add(limit / 4);
+        if let Some(newest) = self.free.last().map(|point| point.at) {
+            let start = FreePoint::window_start(newest);
+            if self.free.first().is_some_and(|point| point.at < start) {
+                self.free.retain(|point| point.at >= start);
+            }
+        }
+        if over(self.free.len()) {
+            let surplus = self.free.len().saturating_sub(limit);
+            self.free.drain(..surplus);
+        }
         if over(self.events.len()) {
             let surplus = self.events.len().saturating_sub(limit);
             self.events.drain(..surplus);
@@ -245,6 +263,7 @@ pub(super) struct Undo {
     small: Option<Small>,
     events_len: usize,
     watch_len: usize,
+    free_len: usize,
     last_seq: i64,
     jobs: BTreeMap<JobId, Option<Job>>,
     leases: BTreeMap<LeaseId, Option<Lease>>,
@@ -258,6 +277,7 @@ impl Undo {
         }
         data.events.truncate(self.events_len);
         data.watch.truncate(self.watch_len);
+        data.free.truncate(self.free_len);
         data.last_seq = self.last_seq;
         for (id, was) in self.jobs {
             match was {
@@ -281,6 +301,11 @@ impl Undo {
     /// The watch events the write appended.
     pub(super) fn new_watch<'d>(&self, data: &'d Data) -> &'d [(Seq, WatchEvent)] {
         data.watch.get(self.watch_len..).unwrap_or_default()
+    }
+
+    /// The points of the free space the write appended.
+    pub(super) fn new_free<'d>(&self, data: &'d Data) -> &'d [FreePoint] {
+        data.free.get(self.free_len..).unwrap_or_default()
     }
 
     /// The jobs the write put.
@@ -325,6 +350,7 @@ impl<'d> Tx<'d> {
             small: Some(data.small.clone()),
             events_len: data.events.len(),
             watch_len: data.watch.len(),
+            free_len: data.free.len(),
             last_seq: data.last_seq,
             ..Undo::default()
         };
@@ -917,20 +943,28 @@ impl StoreTx for Tx<'_> {
         Ok(())
     }
 
-    fn census_state(&self) -> Result<CensusState, StoreError> {
-        Ok(self.data.small.census.clone())
+    fn last_free_point(&self, disk: &DiskSlot) -> Result<Option<FreePoint>, StoreError> {
+        Ok(self
+            .data
+            .free
+            .iter()
+            .rev()
+            .find(|point| &point.disk == disk)
+            .cloned())
     }
 
-    fn put_census(&mut self, snapshot: &Snapshot, reported: &Reported) -> Result<(), StoreError> {
-        // What was asked of the reported directories is the answer of one run
-        // and is not kept.
-        self.data.small.census = CensusState {
-            last: Some(Snapshot {
-                reported: Vec::new(),
-                ..snapshot.clone()
-            }),
-            reported: reported.clone(),
-        };
+    fn append_free_point(&mut self, point: &FreePoint) -> Result<(), StoreError> {
+        self.data.free.push(point.clone());
         Ok(())
+    }
+
+    fn free_points_since(&self, since: Timestamp) -> Result<Vec<FreePoint>, StoreError> {
+        Ok(self
+            .data
+            .free
+            .iter()
+            .filter(|point| point.at >= since)
+            .cloned()
+            .collect())
     }
 }

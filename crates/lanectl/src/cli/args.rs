@@ -74,10 +74,11 @@ use clap::error::ErrorKind;
 use clap::{Args, Parser, Subcommand};
 use lanectl::app::settings::{PartialSettings, PartialTiming};
 use lanectl::app::{
-    AcquireHolder, AcquireRequest, HistoryRequest, InboxMode, InboxRequest, KeepRequest,
-    LogRequest, RunRequest, UnkeepRequest, WaitMode, WatchRequest,
+    AcquireHolder, AcquireRequest, FreeSpaceRequest, HistoryRequest, InboxMode, InboxRequest,
+    KeepRequest, LogRequest, RunRequest, UnkeepRequest, WaitMode, WatchRequest,
 };
 use lanectl::domain::cleanup::KeepEnd;
+use lanectl::domain::health::FREE_WINDOW;
 use lanectl::domain::history::{DEFAULT_BACK, LogFilter, LogKind, RecordLimit};
 use lanectl::domain::ids::{
     InvalidName, JobId, LeaseId, OwnerName, OwnerQuery, RecipeName, ResourceClass,
@@ -141,6 +142,10 @@ pub enum Command {
     /// List what happened, oldest first: the events of jobs and of the daemon.
     #[command(long_about = help::log())]
     Log(LogArgs),
+    /// Show the free space of each watched disk over time, and where it fell
+    /// most.
+    #[command(long_about = help::disk())]
+    Disk(DiskArgs),
     /// Read the notes about places you worked in that were removed.
     #[command(long_about = help::inbox())]
     Inbox(InboxArgs),
@@ -436,6 +441,24 @@ pub struct HistoryArgs {
     /// At most this many jobs that ended, the newest first.
     #[arg(long, value_name = "N", value_parser = record_limit, help = help::history_limit())]
     pub limit: Option<RecordLimit>,
+}
+
+/// The arguments of `disk`.
+#[derive(Debug, Args)]
+pub struct DiskArgs {
+    /// How far back to look, as a length.
+    #[arg(long, value_name = "LENGTH", value_parser = lookback, help = help::disk_since())]
+    pub since: Option<Span>,
+}
+
+impl DiskArgs {
+    /// The request for the use case: the whole window the series keeps when
+    /// no length is given.
+    pub fn into_request(self) -> FreeSpaceRequest {
+        FreeSpaceRequest {
+            back: self.since.unwrap_or(FREE_WINDOW),
+        }
+    }
 }
 
 /// The arguments of `log`.
@@ -1389,6 +1412,22 @@ mod tests {
         ] {
             assert!(since(refused).is_err(), "{refused:?} was accepted");
         }
+    }
+
+    #[test]
+    fn disk_looks_back_over_the_whole_window_unless_a_length_is_given() {
+        let request = |args: &[&str]| {
+            let Command::Disk(disk) = parse(args).unwrap().command else {
+                panic!("not disk");
+            };
+            disk.into_request()
+        };
+        assert_eq!(request(&["disk"]).back, FREE_WINDOW);
+        assert_eq!(
+            request(&["disk", "--since", "6h"]).back,
+            Span::from_secs(21_600)
+        );
+        assert!(parse(&["disk", "--since", "6"]).is_err());
     }
 
     #[test]

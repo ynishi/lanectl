@@ -23,8 +23,8 @@ use std::path::PathBuf;
 
 use lanectl::app::ports::{LineAnswer, LineAsk, LineWait};
 use lanectl::app::{
-    CleanRun, HistoryRequest, InboxMode, InboxRequest, KeepRequest, LogRequest, UnkeepRequest,
-    Untracked, WaitEnd, WaiterGone,
+    CleanRun, FreeSpaceRequest, HistoryRequest, InboxMode, InboxRequest, KeepRequest, LogRequest,
+    UnkeepRequest, Untracked, WaitEnd, WaiterGone,
 };
 use lanectl::domain::cleanup::KeepEnd;
 use lanectl::domain::guard::{Nesting, NestingUnknown};
@@ -1052,6 +1052,29 @@ impl TryFrom<HistoryRequestWire> for HistoryRequest {
             owner: wire.owner.map(OwnerQuery::new).transpose()?,
             workspace: wire.workspace,
         })
+    }
+}
+
+/// `POST /disk`: the series of the free space `disk` shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub(super) struct DiskRequestWire {
+    /// How far back to look, from now.
+    back_micros: u64,
+}
+
+impl From<&FreeSpaceRequest> for DiskRequestWire {
+    fn from(request: &FreeSpaceRequest) -> Self {
+        Self {
+            back_micros: request.back.as_micros(),
+        }
+    }
+}
+
+impl From<DiskRequestWire> for FreeSpaceRequest {
+    fn from(wire: DiskRequestWire) -> Self {
+        Self {
+            back: Span::from_micros(wire.back_micros),
+        }
     }
 }
 

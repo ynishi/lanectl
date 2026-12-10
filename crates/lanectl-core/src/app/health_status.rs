@@ -5,9 +5,7 @@
 //!   settings.health().watches()  ─┐
 //!   Store::gauge_states()        ─┤
 //!   Store::reaction_runs()       ─┤
-//!   Store::schedules()           ─┤
-//!   Store::census_state()        ─┴─ HealthStatus::of(..) ──> HealthStatus { watched: [WatchedStatus], schedules: [ScheduleStatus], census: Option<CensusView> }
-//!                                                                    (CensusView: the last census's snapshot classified again, classify(snapshot, terms))
+//!   Store::schedules()           ─┴─ HealthStatus::of(..) ──> HealthStatus { watched: [WatchedStatus], schedules: [ScheduleStatus] }
 //!
 //!   per resource   subject  Subject    Disk { slot, path } | Memory | Swap
 //!                  gauge    GaugeView  NotRead | Ok | Short { level, since, reported }   ── GaugeRecord::gauge_view
@@ -39,18 +37,12 @@
 //!   moment [`Schedule::due`] says (the same function the round uses), or,
 //!   when it is due and was not started, since when. A stored row of a
 //!   schedule that is no longer written is not shown.
-//! - The census is shown only when `[census]` is written in the settings
-//!   and a census has run: it is what the last one kept, classified
-//!   again by [`classify`] against the terms of these settings, so a `min_size`
-//!   changed since is applied to it. Nothing is measured and no port is asked.
 //! - What is shown is what the daemon stored, as the record itself says it
 //!   ([`GaugeRecord::gauge_view`], [`GaugeRecord::probe_view`]). Whether a
 //!   resource is short is the domain's decision ([`GaugeRecord::assess`]) and
 //!   is not made again here.
 
-use super::ports::CensusState;
 use super::settings::HealthSettings;
-use crate::domain::census::{CensusTerms, DirPath, Mismatch, Unaccounted, Withheld, classify};
 use crate::domain::health::{
     Due, GaugeRecord, GaugeView, ProbeView, ReactionKey, ReactionRecord, Schedule, ScheduleName,
     ScheduleRecord, Subject,
@@ -96,43 +88,6 @@ pub struct ScheduleStatus {
     pub view: ScheduleView,
 }
 
-/// What the last census found, as `status` shows it: classified again from the
-/// snapshot the census kept, against the terms of the settings.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "infra", derive(serde::Serialize))]
-pub struct CensusView {
-    /// When the last census was made.
-    pub at: Timestamp,
-    /// The large directories with their residuals, in the order the census
-    /// listed them (the largest first).
-    pub unaccounted: Vec<Unaccounted>,
-    /// Directories the census could not tell.
-    pub incomplete: Vec<DirPath>,
-    /// Directories the census did not look at, or not at all of, because it
-    /// must not (a protected place, a directory with one in it, a scan root
-    /// that was not walked because the home is not known), each with its
-    /// reason: not a read that failed.
-    pub withheld: Vec<Withheld>,
-    /// Directories whose sizes did not add up.
-    pub mismatch: Vec<Mismatch>,
-}
-
-impl CensusView {
-    /// What the last census says, as of the terms given. `None` when no census
-    /// has run yet: there is nothing to show.
-    pub(super) fn of(terms: &CensusTerms, state: &CensusState) -> Option<Self> {
-        let last = state.last.as_ref()?;
-        let findings = classify(last, terms);
-        Some(Self {
-            at: last.at,
-            unaccounted: findings.unaccounted,
-            incomplete: findings.incomplete,
-            withheld: findings.withheld,
-            mismatch: findings.mismatch,
-        })
-    }
-}
-
 /// What `status` reports about the health check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "infra", derive(serde::Serialize))]
@@ -144,9 +99,6 @@ pub struct HealthStatus {
     /// The schedules written in the settings, in the order written. Empty
     /// when none is written.
     pub schedules: Vec<ScheduleStatus>,
-    /// What the last census found. `None` when `[census]` is not written in the
-    /// settings, and when no census has run yet.
-    pub census: Option<CensusView>,
 }
 
 /// What `status` reads of the store for the schedules: when each was first
@@ -167,7 +119,6 @@ impl HealthStatus {
         health: &HealthSettings,
         records: &[GaugeRecord],
         schedule_facts: &ScheduleFacts<'_>,
-        census: Option<CensusView>,
     ) -> Self {
         // Each watch with the record kept for it, as the rule says it stands
         // now: the one place a stored record is read for a report.
@@ -199,11 +150,7 @@ impl HealthStatus {
                 view: schedule_view(schedule, schedule_facts),
             })
             .collect();
-        Self {
-            watched,
-            schedules,
-            census,
-        }
+        Self { watched, schedules }
     }
 }
 

@@ -157,14 +157,6 @@
 //! [space.claims]
 //! rust = ["rust-targets"]
 //!
-//! # The census walks these directories and reports the largest. It runs only when a
-//! # schedule says `{ do = "census" }` (or a disk alert's `on_alert`). It only reads. All four keys are required.
-//! [census]
-//! scan = ["/Users/me"]      # absolute directories
-//! top = 30                  # 1 to 1000 directories listed
-//! min_size = "2GiB"         # what remains of a directory below this is not reported
-//! min_growth = "1GiB"       # a reported directory is reported again when it grew this much
-//!
 //! [health.memory]          # the memory available to programs
 //! below = "2GiB"
 //! recover_above = "3GiB"
@@ -412,11 +404,11 @@
 //! what may be reclaimed is written in `[space]`), and so is a `LANECTL_*` variable of one of the keys of
 //! `[cleanup]`; nothing is read as nothing.
 //!
-//! `[census]` is read from the user's own settings file only: neither a
-//! `LANECTL_*` variable nor a repository can add one. The file reader checks
-//! the shape (all four keys are required, a size is spelt as above) and each
-//! refusal names its key; a layer that writes `[census]` replaces the whole
-//! table of the layers below it.
+//! The census was removed too: a settings file that writes `[census]`,
+//! whatever it holds, is refused naming `census`, and an `on_alert` or `run`
+//! entry that writes `{ do = "census" }` is refused naming its `do`; both say
+//! that nothing replaced it and that `lanectl disk` shows when the free space
+//! of a watched disk fell.
 //!
 //! A process pattern, `{ program = [..], any_arg = [..], no_arg = [..] }`,
 //! names the programs it accepts (at least one; the name of the program, not

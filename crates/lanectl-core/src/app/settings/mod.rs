@@ -80,15 +80,10 @@
 //!   `timing.signal_grace`, and `cleanup.keep` is a list of absolute paths,
 //!   empty unless written (see the cleanup module). A recipe says nothing of
 //!   what is removed: what may be reclaimed is `[space]`.
-//! - No census runs unless the settings file writes `[census]`, read from the
-//!   settings file only, never from the environment or from a repository.
-//!   `census.scan` names at least one absolute directory that is not, and does
-//!   not lie in, a place the operating system protects (what the adapter
-//!   learned is given to [`Settings::layered_with`], and is no layer: `layered`
-//!   knows no such place; the settings keep it as [`Settings::protection`] for
-//!   every walk of the disk), `census.top` is from 1 to 1000, and
-//!   `census.min_size` and `census.min_growth` are more than zero. The table
-//!   is replaced as a whole by the layer that writes it.
+//! - What the operating system protects is what the adapter learned and gave
+//!   to [`Settings::layered_with`]; it is no layer (`layered` knows no such
+//!   place), and the settings keep it as [`Settings::protection`] for every
+//!   walk of the disk.
 //! - Nothing is pushed unless a rule is written. `notify.lookback` (7 days) and
 //!   `notify.every` (5 seconds) are longer than zero; each `[[notify.push]]`
 //!   entry has a name used once, kinds of events of the daemon that may be
@@ -105,9 +100,11 @@
 //!   is one of its resources, and its `recover_above` is the leaving limit of
 //!   `[health.disk]` unless written (see the space module).
 //! - A key that was removed (the cleaning of workspaces, the sweeps, the
-//!   holdings, and a recipe's `artifacts`, `clean` and `output_clock`) is
-//!   spelt in [`key::RemovedKey`] and [`key::RemovedRecipeKey`]: a reader that
-//!   finds one refuses the layer, naming the `[space]` key that replaced it.
+//!   holdings, the census, and a recipe's `artifacts`, `clean` and
+//!   `output_clock`) is spelt in [`key::RemovedKey`] and
+//!   [`key::RemovedRecipeKey`]: a reader that finds one refuses the layer,
+//!   naming what replaced it. So is a `do` that was removed
+//!   ([`key::RemovedDo`]: `census`).
 //! - `daemon.listen` is `127.0.0.1:0` unless written, and its host is
 //!   127.0.0.1 or ::1 and nothing else (see the daemon module).
 //!
@@ -116,7 +113,6 @@
 //! [`SettingsError`] names the key that is wrong and what is wrong with it, or
 //! the lane that has an unsupported kind.
 
-mod census;
 mod cleanup;
 mod daemon;
 mod entries;
@@ -131,7 +127,6 @@ mod space;
 mod timing;
 mod worktrees;
 
-pub use census::CensusSettings;
 pub use cleanup::CleanupSettings;
 pub use daemon::{DEFAULT_LISTEN, DaemonSettings, PartialDaemon};
 pub use entries::{ConfigValue, SettingEntry};
@@ -143,10 +138,10 @@ pub use notify::{
     DEFAULT_LOOKBACK, DEFAULT_PUSH_TIMEOUT, NotifySettings, PartialNotify, PartialPush,
 };
 pub use partial::{
-    PartialAges, PartialCensus, PartialCleanup, PartialDisk, PartialGuard, PartialHealth,
-    PartialLane, PartialLevel, PartialMemory, PartialPressure, PartialProcesses, PartialProject,
-    PartialRecipe, PartialResource, PartialSchedule, PartialSettings, PartialSpace, PartialStage,
-    PartialSwap, PartialWorktrees,
+    PartialAges, PartialCleanup, PartialDisk, PartialGuard, PartialHealth, PartialLane,
+    PartialLevel, PartialMemory, PartialPressure, PartialProcesses, PartialProject, PartialRecipe,
+    PartialResource, PartialSchedule, PartialSettings, PartialSpace, PartialStage, PartialSwap,
+    PartialWorktrees,
 };
 pub use space::SpaceSettings;
 pub use timing::{PartialTiming, Timing};
@@ -261,7 +256,6 @@ pub struct Settings {
     trees: WorktreesSettings,
     notify: NotifySettings,
     daemon: DaemonSettings,
-    census: Option<CensusSettings>,
     space: Option<SpaceSettings>,
     max_hold: HoldLimits,
     protection: Protection,
@@ -334,12 +328,6 @@ impl Settings {
     /// How the daemon is reached: the address its local server listens on.
     pub fn daemon(&self) -> &DaemonSettings {
         &self.daemon
-    }
-
-    /// The census of the largest directories; `None` unless the settings file
-    /// writes `[census]`.
-    pub fn census(&self) -> Option<&CensusSettings> {
-        self.census.as_ref()
     }
 
     /// What a reclaim of space may take, and how much it wants; `None` unless

@@ -75,7 +75,6 @@ use crate::app::CleanCancel;
 use crate::app::ports::{Located, WorkspaceError, WorkspaceInspector, WorkspaceLocation};
 use crate::domain::cleanup::{CancelState, Keep, KeepRelation, WorkspaceGroup};
 use crate::domain::ids::{RecipeName, WorkspaceKey};
-use crate::domain::protected::{HomeDir, Protection};
 use crate::domain::recipe::Recipes;
 use crate::domain::time::Span;
 use crate::domain::worktree::Inner;
@@ -386,21 +385,6 @@ pub(super) fn resolved(path: &Path) -> io::Result<PathBuf> {
             Err(error) => return Err(error),
         }
     }
-}
-
-/// The protection with its home made canonical, the way the paths of a walk
-/// are, so that a home reached through a link compares with them. A home that
-/// cannot be made canonical cannot be compared with anything: it is not known.
-/// Every walk of the disk asks the domain's
-/// [`entrance`](crate::domain::protected::entrance) with this. Blocks.
-pub(super) fn canonical_protection(protection: &Protection) -> Protection {
-    let Protection::InHome(home) = protection else {
-        return protection.clone();
-    };
-    let real = resolved(Path::new(home.as_str()))
-        .ok()
-        .and_then(|real| real.to_str().and_then(|text| HomeDir::new(text).ok()));
-    real.map_or(Protection::HomeUnknown, Protection::InHome)
 }
 
 /// The keys among `candidates` strictly inside `outer`, by path components; no

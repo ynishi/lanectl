@@ -13,7 +13,6 @@ use lanectl_core::domain::time::{Span, Timestamp};
 use lanectl_core::domain::watch::{DaemonBeat, Mark, ProgramSeen};
 
 use super::clock::ManualClock;
-use super::holding::ScriptedLedger;
 use super::ids::FixedIds;
 use super::probe::ScriptedProbe;
 use super::process::ScriptedProcessTable;
@@ -131,8 +130,6 @@ pub struct Harness {
     /// What the reclaim of space walks and removes, shared with every process
     /// of the test.
     pub space: ScriptedSpace,
-    /// The census walk, which the probe of this process answers for.
-    pub ledger: ScriptedLedger,
     /// The stopper of this process.
     pub stopper: ScriptedStopper,
     /// The worktrees port, shared with every process of the test.
@@ -204,7 +201,6 @@ impl Harness {
         let runner = ScriptedRunner::new(clock.clone());
         let signals = ScriptedSignals::new(clock.clone());
         let probe = ScriptedProbe::default();
-        let ledger = probe.ledger();
         let stopper = ScriptedStopper::default();
         stopper.watch(&store);
         let ports = Ports {
@@ -229,7 +225,6 @@ impl Harness {
             runner,
             signals,
             workspaces,
-            ledger,
             probe,
             space,
             stopper,

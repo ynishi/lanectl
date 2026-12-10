@@ -455,7 +455,7 @@ fn a_variable_that_is_not_text_is_left_out_of_the_settings_part() {
 #[cfg(lanectl_platform = "macos")]
 #[test]
 fn the_places_to_keep_out_of_are_below_the_home_the_environment_names() {
-    use crate::domain::census::{HomeDir, Protection};
+    use crate::domain::protected::{HomeDir, Protection};
     let home = env_of(&[("HOME", "/home/me")]).protection();
     assert_eq!(home, Protection::InHome(HomeDir::new("/home/me").unwrap()));
     for pairs in [
@@ -471,7 +471,7 @@ fn the_places_to_keep_out_of_are_below_the_home_the_environment_names() {
 #[cfg(lanectl_platform = "linux")]
 #[test]
 fn there_are_no_places_to_keep_out_of_on_this_platform() {
-    use crate::domain::census::Protection;
+    use crate::domain::protected::Protection;
     for pairs in [&[][..], &[("HOME", "/home/me")][..]] {
         assert_eq!(env_of(pairs).protection(), Protection::NoPlaces);
     }
@@ -734,6 +734,11 @@ fn every_removed_key_is_refused_naming_it_and_the_key_of_space_that_replaced_it(
             "space.resources",
         ),
         (
+            "[census]\nscan = [\"/work\"]\ntop = 30\nmin_size = \"2GiB\"\nmin_growth = \"1GiB\"\n",
+            "census",
+            "lanectl disk",
+        ),
+        (
             "[recipes.cargo]\nartifacts = [{ dir = \"target\", beside = [\"Cargo.toml\"] }]\n",
             "recipes.cargo.artifacts",
             "space.resources",
@@ -775,6 +780,8 @@ fn a_removed_key_is_refused_whatever_its_value_and_beside_keys_that_stay() {
         "[cleanup]\nmax_hold = 600\nkeep = [\"/work/main\"]\nmode = \"enforce\"\n",
         "[cleanup]\nidle_after = \"soon\"\n",
         "holdings = 3\n",
+        "census = \"yes\"\n",
+        "[census]\n",
     ] {
         let error = parsed(text).unwrap_err();
         assert!(
@@ -786,6 +793,48 @@ fn a_removed_key_is_refused_whatever_its_value_and_beside_keys_that_stay() {
     let kept = parsed("[cleanup]\nmax_hold = 600\nkeep = [\"/work/main\"]\n").unwrap();
     assert_eq!(kept.cleanup.max_hold, Some(Span::from_secs(600)));
     assert_eq!(kept.cleanup.keep, Some(vec![PathBuf::from("/work/main")]));
+}
+
+#[test]
+fn a_do_of_the_census_is_refused_naming_its_do_and_saying_it_was_removed() {
+    let disk = "[health.disk]\npath = \"/\"\nbelow = \"10GiB\"\nrecover_above = \"12GiB\"\n";
+    let cases = [
+        (
+            format!("{disk}on_alert = [{{ do = \"census\" }}]\n"),
+            "health.disk.on_alert[0].do",
+        ),
+        (
+            format!(
+                "{disk}on_alert = [{{ do = \"clean\" }}, {{ do = \"census\", argv = [\"x\"] }}]\n"
+            ),
+            "health.disk.on_alert[1].do",
+        ),
+        (
+            "[health.memory]\nbelow = \"2GiB\"\nrecover_above = \"3GiB\"\n\
+             on_alert = [{ do = \"census\" }]\n"
+                .to_owned(),
+            "health.memory.on_alert[0].do",
+        ),
+        (
+            "[[health.schedule]]\nname = \"census\"\nevery = 21600\ntimeout = 600\n\
+             run = [{ do = \"clean\" }, { do = \"census\" }]\n"
+                .to_owned(),
+            "health.schedule[0].run[1].do",
+        ),
+    ];
+    for (text, key) in cases {
+        let error = parsed(&text).unwrap_err();
+        assert!(
+            matches!(error, ConfigReadError::Parse { .. }),
+            "{text:?}: {error:?}"
+        );
+        let said = said(&error);
+        assert!(
+            said.contains(&format!("{key}: \"census\" was removed")),
+            "{text:?}: {said}"
+        );
+        assert!(said.contains("lanectl disk"), "{text:?}: {said}");
+    }
 }
 
 #[test]

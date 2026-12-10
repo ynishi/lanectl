@@ -25,7 +25,8 @@
 //! live and ended, and how many builds were seen below each lease. What the
 //! health check follows is kept there too: one record per watched resource, of
 //! whether it is short, whether it can be read, when it was last read and what
-//! it was judged for. What the reactions of an alert that run under terms keep
+//! it was judged for, and the series of the free space of each watched disk
+//! (a point per reading worth keeping, within a window). What the reactions of an alert that run under terms keep
 //! is kept there too: one record per reaction, of when it was last started and
 //! what it waits for; a schedule keeps its record the same way, and one row
 //! more, of when a daemon first saw it. What a cleaning holds is kept there too,
@@ -72,11 +73,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
 use super::SourceError;
-use crate::domain::census::{Reported, Snapshot};
 use crate::domain::cleanup::{DeclaredKeep, WorkspaceUse};
 use crate::domain::event::Event;
 use crate::domain::guard::{LeaseLoad, Sighting};
-use crate::domain::health::{GaugeId, GaugeRecord, ReactionKey, ReactionRecord, ScheduleName};
+use crate::domain::health::{
+    DiskSlot, FreePoint, GaugeId, GaugeRecord, ReactionKey, ReactionRecord, ScheduleName,
+};
 use crate::domain::history::{JobFilter, LogFilter, RecordLimit};
 use crate::domain::ids::{JobId, KeepId, LeaseId, OwnerName, OwnerQuery, WorkspaceKey};
 use crate::domain::inbox::{Letter, LetterId, Used};
@@ -651,41 +653,32 @@ pub trait StoreTx {
     /// A [`StoreError`] when the write fails.
     fn delete_keep(&mut self, id: KeepId) -> Result<(), StoreError>;
 
-    /// What the census keeps between runs: the last snapshot and the
-    /// directories already reported. Both empty before the first census.
+    /// The last point of the free space kept of the disk `disk`, if any is
+    /// kept.
     ///
     /// # Errors
     ///
-    /// A [`StoreError`] when the read fails, or [`StoreError::Corrupt`] when a
-    /// row does not map to a value of the census.
-    fn census_state(&self) -> Result<CensusState, StoreError>;
+    /// A [`StoreError`] when the read fails.
+    fn last_free_point(&self, disk: &DiskSlot) -> Result<Option<FreePoint>, StoreError>;
 
-    /// Replaces what the census keeps with these: the snapshot of the last run
-    /// (the one before it is dropped) and the directories reported. The states
-    /// of the directories of `Snapshot::reported` are not kept: they answer a
-    /// question of one run.
+    /// Appends `point` to the series of the free space. The store keeps the
+    /// points of the window back from the newest one
+    /// ([`FreePoint::window_start`]) and drops the older ones; whether a
+    /// reading is a point to keep is the caller's
+    /// ([`FreePoint::follows`]).
     ///
     /// # Errors
     ///
     /// A [`StoreError`] when the write fails.
-    fn put_census(&mut self, snapshot: &Snapshot, reported: &Reported) -> Result<(), StoreError>;
-}
+    fn append_free_point(&mut self, point: &FreePoint) -> Result<(), StoreError>;
 
-/// What the census keeps between runs.
-///
-/// A state written by an older version may carry a `warnings` field (the
-/// warnings of a ledger of holdings, which is gone): it is not a field of this
-/// type, and serde passes over a field it does not know, so such a state is
-/// still read.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
-pub struct CensusState {
-    /// The snapshot of the last census; none before the first. Its `reported`
-    /// is empty: what was asked of the reported directories is not kept.
-    pub last: Option<Snapshot>,
-    /// The directories already reported, each with the residual it was last
-    /// reported at.
-    pub reported: Reported,
+    /// The points of the free space kept at or after `since`, of every disk,
+    /// oldest first.
+    ///
+    /// # Errors
+    ///
+    /// A [`StoreError`] when the read fails.
+    fn free_points_since(&self, since: Timestamp) -> Result<Vec<FreePoint>, StoreError>;
 }
 
 /// A durable store that runs closures inside transactions.

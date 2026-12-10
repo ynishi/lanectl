@@ -68,9 +68,9 @@
 //!              while the run of its claim is held; or say what it would
 //!              take (a dry run), or survey every occupant in its band;
 //!              records SpaceRemoved, SpaceReclaimed and NeedUnmet         ──> CleanReport
-//!   census     walk the disk, record the largest directories, and warn
-//!              about the transcripts and logs over their caps;
-//!              it reads and removes nothing                               ──> CensusReport
+//!   free_space the points of the free space of the watched disks that the
+//!              health round kept, within a length of now, and the largest
+//!              falls among them (`lanectl disk`)                          ──> FreeSpaceReport
 //!   remove_worktrees  remove the git worktrees of the projects in the settings
 //!              that are no longer used, holding each while it is removed (or
 //!              say what would be removed); a worktree that holds another work
@@ -113,19 +113,19 @@
 //!
 //! One enum per use case ([`RunError`], [`AcquireError`], [`ReleaseError`],
 //! [`HeartbeatError`], [`StatusError`], [`DaemonError`], [`GuardError`],
-//! [`HealthError`], [`CleanError`], [`CensusError`], [`KeepError`], [`UnkeepError`], [`KeepRoundError`], [`InboxError`]), keeping the failure of the port or the
+//! [`HealthError`], [`CleanError`], [`FreeSpaceError`], [`KeepError`], [`UnkeepError`], [`KeepRoundError`], [`InboxError`]), keeping the failure of the port or the
 //! domain value that caused it as its source. The service use cases have nothing
 //! to fail with but the port, so they return its [`ports::ServiceError`]. A
 //! warning that a store failure did not stop a command is logged through
 //! `tracing`, never swallowed.
 
 mod acquire;
-mod census;
 mod clean_cancel;
 mod config_show;
 mod context;
 mod daemon;
 mod error;
+mod free_space;
 mod guard;
 mod health;
 mod health_status;
@@ -163,18 +163,18 @@ mod watch;
 mod worktrees;
 
 pub use acquire::{AcquireHolder, AcquireRequest, WaitMode};
-pub use census::{CensusError, CensusReport};
 pub use clean_cancel::{CancelSwitch, CleanCancel, CleanEnd};
 pub use config_show::{ConfigLine, config_show};
 pub use context::{App, Ports};
 pub use daemon::{Boot, DaemonEnd, Started};
 pub use error::{
-    AcquireError, CleanError, DaemonError, GuardError, HealthError, HeartbeatError, HistoryError,
-    InboxError, KeepError, KeepRoundError, LogError, ReleaseError, RunError, StatusError,
-    UnkeepError, WatchError, WorktreeError,
+    AcquireError, CleanError, DaemonError, FreeSpaceError, GuardError, HealthError, HeartbeatError,
+    HistoryError, InboxError, KeepError, KeepRoundError, LogError, ReleaseError, RunError,
+    StatusError, UnkeepError, WatchError, WorktreeError,
 };
+pub use free_space::{FreeSpaceReport, FreeSpaceRequest};
 pub use guard::KEPT_CLEARED_SIGHTINGS;
-pub use health_status::{CensusView, HealthStatus, ScheduleStatus, ScheduleView, WatchedStatus};
+pub use health_status::{HealthStatus, ScheduleStatus, ScheduleView, WatchedStatus};
 pub use history::{HistoryReport, HistoryRequest, HistoryRow, LogReport, LogRequest};
 pub use inbox::{ALL_LIMIT, InboxMode, InboxReport, InboxRequest};
 pub use keep::{KeepPathError, KeepRequest, UnkeepReport, UnkeepRequest};

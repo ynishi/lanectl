@@ -18,7 +18,7 @@
 //!   log --watch-seq   1 no event of the daemon is at that place (stderr says so), the code `wait --job` has for
 //!                     a job that is not there; 0 otherwise
 //!   inbox      0 it listed (also when there is no note)
-//!   status, history, log, config show, --help, --version    0
+//!   status, history, log, disk, config show, --help, --version    0
 //!   clean      0 it ran, whatever it removed or kept (also nothing, and also a tool that failed)
 //!              | 128+n a signal n cancelled it: it closed by itself first (see `lanectl::app::CleanCancel`)
 //!   worktrees  0 it ran, whatever it removed or kept (also nothing, and also a worktree git refused)
@@ -83,8 +83,8 @@ use lanectl::app::StatusReport;
 use lanectl::app::ports::ServiceState;
 use lanectl::app::{AcquireReport, DaemonEnd, RunReport, WaitEnd, signal_number};
 use lanectl::app::{
-    CleanReport, ConfigLine, HistoryReport, InboxReport, InstallReport, LogReport, UninstallReport,
-    UnkeepReport, WatchReport, WorktreeReport,
+    CleanReport, ConfigLine, FreeSpaceReport, HistoryReport, InboxReport, InstallReport, LogReport,
+    UninstallReport, UnkeepReport, WatchReport, WorktreeReport,
 };
 use lanectl::domain::cleanup::Declaration;
 use lanectl::domain::job::{ChildExit, Signal, SpawnFailure};
@@ -150,6 +150,8 @@ pub enum CliOutcome {
     Status(Box<StatusShown>),
     /// The jobs `history` listed.
     History(HistoryReport),
+    /// The points of the free space `disk` listed, and the largest falls.
+    Disk(FreeSpaceReport),
     /// The events `log` listed.
     Log(LogReport),
     /// `log --watch-seq` found no event of the daemon at that place.
@@ -257,6 +259,7 @@ pub fn exit_code(result: &Result<CliOutcome, CliError>) -> u8 {
             CliOutcome::Help(_)
             | CliOutcome::Status(_)
             | CliOutcome::History(_)
+            | CliOutcome::Disk(_)
             | CliOutcome::Log(_)
             | CliOutcome::Inbox(_)
             | CliOutcome::Daemon(_)
