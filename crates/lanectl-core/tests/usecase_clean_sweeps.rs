@@ -36,8 +36,8 @@ use lanectl_core::app::{
     AcquireHolder, AcquireReport, CleanCancel, CleanEnd, CleanReport, CleanRequest, WaitMode,
 };
 use lanectl_core::domain::cleanup::{
-    CleanMode, CleanScope, KeepRelation, StopCause, SweepAction, SweepResult, SweepRun, SweepSkip,
-    ToolEnd, ToolProgram, VolumeAnswer, WorkspaceGroup,
+    CleanMode, CleanScope, KeepPath, KeepRef, KeepRefs, KeepRelation, KeptWhole, StopCause,
+    SweepAction, SweepResult, SweepRun, SweepSkip, ToolEnd, ToolProgram, VolumeAnswer, WorkspaceGroup,
 };
 use lanectl_core::domain::guard::{TableName, Unsure, Unsures};
 use lanectl_core::domain::health::{
@@ -912,7 +912,7 @@ async fn a_table_that_cannot_be_listed_is_not_taken_for_no_build() {
 }
 
 #[tokio::test]
-async fn a_keep_does_not_stop_it() {
+async fn a_keep_of_a_workspace_that_stands_apart_from_what_it_frees_does_not_stop_it() {
     let h = harness_in(CleanMode::On, |args| {
         args.cleanup.keep = Some(vec![PathBuf::from(A)]);
     });
@@ -930,6 +930,51 @@ async fn a_keep_does_not_stop_it() {
         "the workspace is kept: {report:?}"
     );
     assert_eq!(result_of(&report), ran(ToolEnd::Exited(0)));
+}
+
+#[tokio::test]
+async fn a_keep_that_covers_or_lies_inside_what_it_frees_stops_it_before_anything_is_held() {
+    for (relation, why) in [
+        (
+            KeepRelation::Covers,
+            KeptWhole::Covers(KeepRef::Settings(KeepPath::new(FREES).unwrap())),
+        ),
+        (
+            KeepRelation::Inside,
+            KeptWhole::Inside(KeepRefs::one(KeepRef::Settings(
+                KeepPath::new(FREES).unwrap(),
+            ))),
+        ),
+        (
+            KeepRelation::Unknown,
+            KeptWhole::Unknown(KeepRef::Settings(KeepPath::new(FREES).unwrap())),
+        ),
+    ] {
+        let h = harness_in(CleanMode::On, |args| {
+            args.cleanup.keep = Some(vec![PathBuf::from(FREES)]);
+        });
+        rested(&h, &[A]).await;
+        h.ledger.plant_keep_relation(FREES, FREES, relation);
+        h.cleaner.script_tool(exits(901, 0));
+
+        let report = clean_all(&h).await;
+
+        let skip = SweepSkip::Kept(why);
+        assert_eq!(result_of(&report), skipped(skip.clone()), "{relation:?}");
+        assert!(h.cleaner.tools_started().is_empty(), "{relation:?}");
+        assert!(
+            h.store.cleanings().is_empty(),
+            "nothing stays held: {relation:?}"
+        );
+        assert!(
+            h.ledger
+                .keep_questions()
+                .iter()
+                .any(|(root, keeps)| root == FREES && keeps == &[FREES.to_owned()]),
+            "the keeps were asked of what it frees: {relation:?}"
+        );
+        assert!(recorded_skip(&h, skip), "{relation:?}");
+    }
 }
 
 // ── the roots ──────────────────────────────────────────────────────────────

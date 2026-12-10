@@ -10,7 +10,7 @@ use super::cap::ReclaimWhen;
 use super::kind::FactKind;
 use super::ledger::{Reclaimable, ReclaimableKind, Warnable};
 use super::volume::{ContainerVolume, Volumes};
-use crate::domain::cleanup::{KeepAnswer, KeepRef};
+use crate::domain::cleanup::{KeepAnswer, KeepRef, KeptWhole};
 use crate::domain::health::Bytes;
 use crate::domain::ids::SweepName;
 use crate::domain::time::Timestamp;
@@ -114,6 +114,17 @@ pub enum KeepWhy {
     },
 }
 
+impl From<KeptWhole> for KeepWhy {
+    /// What [`KeepAnswer::whole`] decided, as the reason a holding is kept.
+    fn from(kept: KeptWhole) -> Self {
+        match kept {
+            KeptWhole::Covers(keep) => Self::Kept(keep),
+            KeptWhole::Unknown(keep) => Self::KeepUnknown(keep),
+            KeptWhole::Inside(keeps) => Self::KeepInside(keeps.into()),
+        }
+    }
+}
+
 /// What [`plan_reclaim`] says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "infra", derive(serde::Serialize))]
@@ -180,15 +191,8 @@ pub fn plan_reclaim(
     now: Timestamp,
 ) -> ReclaimDecision {
     use ReclaimDecision::{Keep, Reclaim};
-    match &facts.keep {
-        KeepAnswer::Covers(keep) => return Keep(KeepWhy::Kept(keep.clone())),
-        KeepAnswer::Unknown(keep) => return Keep(KeepWhy::KeepUnknown(keep.clone())),
-        KeepAnswer::Inside(keeps) => {
-            return Keep(KeepWhy::KeepInside(
-                keeps.iter().map(|keep| keep.reference()).collect(),
-            ));
-        }
-        KeepAnswer::NotCovered => {}
+    if let Some(why) = facts.keep.whole() {
+        return Keep(why.into());
     }
     let size = got(FactKind::Size, facts.size.as_ref());
     let last_written = got(FactKind::LastWritten, facts.last_written.as_ref());

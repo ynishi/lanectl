@@ -82,6 +82,29 @@ impl<S, C, I, P, R, G, W, H, L, K, T> App<S, C, I, P, R, G, W, H, L, K, T>
 where
     S: Store,
     C: Clock,
+    H: DiskLedgerProbe,
+{
+    /// What the keeps in force say of `root`, read now: the declared keeps of
+    /// the store and the lines of the settings, the ones in force, how each
+    /// stands to the root, and what they add up to. The one reading the reclaim
+    /// of a holding, the removal of a work copy and a sweep (of the directory it
+    /// frees space on) go by.
+    pub(super) async fn keep_of_root(&self, root: &HoldingRoot) -> Result<KeepAnswer, StoreError> {
+        let declared = self.ports.store.read(|tx| tx.keeps()).await?;
+        let lines = self.settings.cleanup().keep().iter().cloned();
+        let keeps = Keeps::new(declared, lines).in_force(self.ports.clock.now());
+        let relations = self.ports.probe.keep_relation(root, keeps.all()).await;
+        Ok(KeepAnswer::of(KeepRelation::pair_up(
+            keeps.all(),
+            relations,
+        )))
+    }
+}
+
+impl<S, C, I, P, R, G, W, H, L, K, T> App<S, C, I, P, R, G, W, H, L, K, T>
+where
+    S: Store,
+    C: Clock,
     P: ProcessTable,
     W: WorkspaceInspector + WorkspaceFinder,
     H: Probe + DiskLedgerProbe,
@@ -152,21 +175,6 @@ where
             busy,
             keep,
         })
-    }
-
-    /// What the keeps in force say of `root`, read now: the declared keeps of
-    /// the store and the lines of the settings, the ones in force, how each
-    /// stands to the root, and what they add up to. The one reading both the
-    /// reclaim of a holding and the removal of a work copy go by.
-    pub(super) async fn keep_of_root(&self, root: &HoldingRoot) -> Result<KeepAnswer, StoreError> {
-        let declared = self.ports.store.read(|tx| tx.keeps()).await?;
-        let lines = self.settings.cleanup().keep().iter().cloned();
-        let keeps = Keeps::new(declared, lines).in_force(self.ports.clock.now());
-        let relations = self.ports.probe.keep_relation(root, keeps.all()).await;
-        Ok(KeepAnswer::of(KeepRelation::pair_up(
-            keeps.all(),
-            relations,
-        )))
     }
 
     /// The sweeps `decision` says to run, one at a time, each through the gates

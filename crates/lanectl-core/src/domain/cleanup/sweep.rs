@@ -39,6 +39,9 @@
 //!                               PlaceProblem::of(place)   Skip(Unplaced(why))   (not there, not a plain directory,
 //!                                                          overlapping a holding's root, a workspace lanectl knows or a
 //!                                                          guarded directory, not known)
+//!        the keeps:             not asked yet             Ask(Keeps)
+//!                               KeepAnswer::whole         Skip(Kept(why))   (a keep is or holds `frees`,
+//!                                                          one lies inside it, or one could not be told)
 //!        the process lanectl runs as could not be read    Skip(OwnProcessUnreadable)  (it holds nothing)
 //!        the workspaces:       not held yet              Ask(Hold(the process lanectl runs as, HoldScope))
 //!                               (Routine: HoldScope::All, every known workspace;
@@ -61,10 +64,11 @@
 //!
 //! - [`Sweep::decide`] is the one place that decides whether a sweep runs, and
 //!   in what order the reasons are looked at: the mode, whether the walk of the
-//!   roots was complete, the volume, the place (a sweep that removes), the hold,
-//!   the builds. A caller matches on the [`SweepStep`] it gives and never on a
-//!   reason: it does not compare the mode, the volume, the place, the hold, the
-//!   builds or the [`Urgency`] itself.
+//!   roots was complete, the volume, the place (a sweep that removes, so that
+//!   a `frees` that is not there is unplaced and not kept), the keeps, the
+//!   hold, the builds. A caller matches on the [`SweepStep`] it
+//!   gives and never on a reason: it does not compare the mode, the volume, the
+//!   keeps, the place, the hold, the builds or the [`Urgency`] itself.
 //! - [`Urgency::Critical`] is read here and nowhere else in the cleanup: it
 //!   changes which workspaces are held ([`HoldScope::Idle`], which a hold
 //!   cannot refuse, and which leaves a workspace in use, a waiting one and one
@@ -82,8 +86,13 @@
 //!   first thing that is needed, and only then. The hold is taken before the
 //!   builds are looked at, so a build that starts between the two is seen, and
 //!   jobs of the known workspaces already wait.
-//! - A keep does not stop a sweep: a sweep touches no workspace, so nothing in
-//!   the facts is about keeps.
+//! - A keep stops a sweep, whatever its urgency, when it is `frees` or holds
+//!   it, when it lies inside `frees`, or when how it stands to `frees` could not
+//!   be told ([`KeepAnswer::whole`]): a sweep acts on `frees` whole, so there is
+//!   no going around a keep as the cleaning of a workspace does. A program
+//!   removes what it chooses, so the keeps are asked of it as of a sweep that
+//!   removes. The keeps are those in force, asked of `frees` the way a holding's
+//!   root is asked, before anything is held.
 //! - A mode that does not inspect ([`CleanMode::inspects`]) is
 //!   [`SweepSkip::ModeOff`]; a dry run decides exactly as a real run does, on
 //!   the same facts, and differs only in what the use case does with
@@ -147,8 +156,8 @@ use core::fmt;
 use thiserror::Error;
 
 use super::{
-    CleanMode, CleanScope, Discovery, HoldScope, RemovalEnd, RemovalPlan, StopCause, ToolEnd,
-    ToolProgram, ToolScope, Urgency, VolumeAnswer,
+    CleanMode, CleanScope, Discovery, HoldScope, KeepAnswer, KeptWhole, RemovalEnd, RemovalPlan,
+    StopCause, ToolEnd, ToolProgram, ToolScope, Urgency, VolumeAnswer,
 };
 use crate::domain::guard::{BuildsAnywhere, Unsures};
 use crate::domain::health::VolumeName;
@@ -695,7 +704,8 @@ impl Sweep {
             }
         }
         // A sweep that removes itself is asked where `frees` stands, as a work
-        // copy is; a program is its own promise and is not asked.
+        // copy is, and before the keeps: a `frees` that is not there is
+        // unplaced, not kept. A program is its own promise and is not asked.
         if let SweepAction::Remove(_) = &self.action {
             match &facts.place {
                 Fact::NotYet => return SweepStep::Ask(SweepAsk::Place),
@@ -703,6 +713,14 @@ impl Sweep {
                     if let Err(problem) = PlaceProblem::of(place.clone()) {
                         return SweepStep::Skip(SweepSkip::Unplaced(problem));
                     }
+                }
+            }
+        }
+        match &facts.keep {
+            Fact::NotYet => return SweepStep::Ask(SweepAsk::Keeps),
+            Fact::Known(answer) => {
+                if let Some(why) = answer.whole() {
+                    return SweepStep::Skip(SweepSkip::Kept(why));
                 }
             }
         }
@@ -780,6 +798,8 @@ pub struct SweepFacts<'a> {
     /// Whether `frees` is on the volume of the scope. Not read for a scope that
     /// has no volume.
     pub volume: Fact<VolumeAnswer>,
+    /// What the keeps in force say of `frees`.
+    pub keep: Fact<KeepAnswer>,
     /// Where `frees` stands, which only a sweep that removes asks.
     pub place: Fact<RootPlace>,
     /// What came of holding every known workspace.
@@ -804,6 +824,7 @@ impl<'a> SweepFacts<'a> {
             holder,
             urgency,
             volume: Fact::NotYet,
+            keep: Fact::NotYet,
             place: Fact::NotYet,
             hold: Fact::NotYet,
             builds: Fact::NotYet,
@@ -836,6 +857,8 @@ pub enum SweepAsk {
     /// Whether the directory the sweep frees space on is on this volume (the
     /// one of the disk alert).
     Volume(VolumeName),
+    /// What the keeps in force say of the directory the sweep frees space on.
+    Keeps,
     /// Where the directory the sweep frees space on stands: a sweep that
     /// removes asks it.
     Place,
@@ -882,6 +905,9 @@ pub enum SweepSkip {
     /// A disk alert on a volume asked, and which volume the sweep frees space
     /// on could not be told.
     VolumeUnknown,
+    /// A keep stands in the way of the directory it frees space on
+    /// ([`KeepAnswer::whole`]).
+    Kept(KeptWhole),
     /// A sweep that removes: the directory it frees space on is not a plain
     /// directory apart from every holding's root, every workspace lanectl
     /// knows and every guarded directory.
@@ -914,6 +940,8 @@ named! {
         OtherVolume => "other_volume",
         /// [`SweepSkip::VolumeUnknown`].
         VolumeUnknown => "volume_unknown",
+        /// [`SweepSkip::Kept`].
+        Kept => "kept",
         /// [`SweepSkip::Unplaced`].
         Unplaced => "unplaced",
         /// [`SweepSkip::OwnProcessUnreadable`].
@@ -937,6 +965,7 @@ impl SweepSkip {
             Self::DiscoveryIncomplete => SweepSkipKind::DiscoveryIncomplete,
             Self::OtherVolume => SweepSkipKind::OtherVolume,
             Self::VolumeUnknown => SweepSkipKind::VolumeUnknown,
+            Self::Kept(_) => SweepSkipKind::Kept,
             Self::Unplaced(_) => SweepSkipKind::Unplaced,
             Self::OwnProcessUnreadable => SweepSkipKind::OwnProcessUnreadable,
             Self::InUse(_) => SweepSkipKind::InUse,
@@ -961,6 +990,7 @@ impl SweepSkip {
             Self::DiscoveryIncomplete
             | Self::OtherVolume
             | Self::VolumeUnknown
+            | Self::Kept(_)
             | Self::Unplaced(_)
             | Self::OwnProcessUnreadable
             | Self::InUse(_)
@@ -1013,6 +1043,7 @@ mod tests {
     use super::*;
     use crate::domain::cleanup::LeftTally;
     use crate::domain::cleanup::ScanDir;
+    use crate::domain::cleanup::{Keep, KeepPath, KeepRef, KeepRefs};
     use crate::domain::guard::Unsure;
     use crate::domain::health::{Conditioned, DiskReaction, Reaction, ReactionOrder};
     use crate::domain::holding::OverlapWith;
@@ -1111,19 +1142,27 @@ mod tests {
         )
     }
 
-    /// The facts of a run over `scope` with this discovery, nothing asked.
+    /// The facts of a run over `scope` with this discovery, nothing asked but
+    /// the keeps, none of which is near `frees`: the tests of the keeps set
+    /// them themselves.
     fn start<'a>(
         mode: CleanMode,
         scope: &'a CleanScope,
         discovery: &'a Discovery,
     ) -> SweepFacts<'a> {
-        SweepFacts::at_start(
+        let mut facts = SweepFacts::at_start(
             mode,
             scope,
             discovery,
             Holder::Process(pid(7, 1)),
             Urgency::Routine,
-        )
+        );
+        facts.keep = Fact::Known(KeepAnswer::NotCovered);
+        facts
+    }
+
+    fn settings_keep(path: &str) -> KeepRef {
+        KeepRef::Settings(KeepPath::new(path).unwrap())
     }
 
     /// Like [`start`], for a critical run.
@@ -1132,13 +1171,15 @@ mod tests {
         scope: &'a CleanScope,
         discovery: &'a Discovery,
     ) -> SweepFacts<'a> {
-        SweepFacts::at_start(
+        let mut facts = SweepFacts::at_start(
             mode,
             scope,
             discovery,
             Holder::Process(pid(7, 1)),
             Urgency::Critical,
-        )
+        );
+        facts.keep = Fact::Known(KeepAnswer::NotCovered);
+        facts
     }
 
     fn unreadable() -> Discovery {
@@ -1482,6 +1523,12 @@ mod tests {
             SweepStep::Skip(SweepSkip::OtherVolume)
         );
         facts.volume = Fact::Known(VolumeAnswer::Same);
+        facts.keep = Fact::Known(KeepAnswer::Covers(settings_keep("/cache")));
+        assert_eq!(
+            sweep(&[]).decide(&facts),
+            SweepStep::Skip(SweepSkip::Kept(KeptWhole::Covers(settings_keep("/cache"))))
+        );
+        facts.keep = Fact::Known(KeepAnswer::NotCovered);
         assert_eq!(
             sweep(&[]).decide(&facts),
             SweepStep::Skip(SweepSkip::InUse(InUse::Waiting))
@@ -1494,16 +1541,18 @@ mod tests {
     }
 
     #[test]
-    fn what_is_asked_for_is_asked_once_in_the_order_volume_hold_builds() {
+    fn what_is_asked_for_is_asked_once_in_the_order_volume_keeps_hold_builds() {
         let (scope, discovery) = (disk_scope(), Discovery::default());
         let sweep = sweep(&[]);
         let mut facts = start(CleanMode::On, &scope, &discovery);
+        facts.keep = Fact::NotYet;
         let mut asked = Vec::new();
         let step = loop {
             match sweep.decide(&facts) {
                 SweepStep::Ask(ask) => {
                     match &ask {
                         SweepAsk::Volume(_) => facts.volume = Fact::Known(VolumeAnswer::Same),
+                        SweepAsk::Keeps => facts.keep = Fact::Known(KeepAnswer::NotCovered),
                         SweepAsk::Place => facts.place = Fact::Known(RootPlace::Plain),
                         SweepAsk::Hold(..) => facts.hold = Fact::Known(all_held()),
                         SweepAsk::Builds => facts.builds = Fact::Known(BuildsAnywhere::None),
@@ -1518,11 +1567,65 @@ mod tests {
             asked,
             [
                 SweepAsk::Volume(VolumeName::new("/").unwrap()),
+                SweepAsk::Keeps,
                 SweepAsk::Hold(pid(7, 1), HoldScope::All),
                 SweepAsk::Builds
             ],
             "a program is not asked where it stands"
         );
+    }
+
+    #[test]
+    fn a_keep_that_is_holds_or_lies_inside_frees_or_cannot_be_told_stops_every_sweep() {
+        let (scope, discovery) = (CleanScope::All, Discovery::default());
+        let inner = Keep::Settings {
+            path: KeepPath::new("/cache/keep").unwrap(),
+        };
+        let cases = [
+            (
+                KeepAnswer::Covers(settings_keep("/cache")),
+                Some(KeptWhole::Covers(settings_keep("/cache"))),
+            ),
+            (
+                KeepAnswer::Unknown(settings_keep("/gone")),
+                Some(KeptWhole::Unknown(settings_keep("/gone"))),
+            ),
+            (
+                KeepAnswer::Inside(vec![inner]),
+                Some(KeptWhole::Inside(KeepRefs::one(settings_keep(
+                    "/cache/keep",
+                )))),
+            ),
+            (KeepAnswer::NotCovered, None),
+        ];
+        for (answer, kept) in cases {
+            for (sweep, critical) in [
+                (sweep(&[]), false),
+                (remover(&["a"]), false),
+                (sweep(&[]), true),
+                (remover(&["a"]), true),
+            ] {
+                let mut facts = if critical {
+                    start_critical(CleanMode::On, &scope, &discovery)
+                } else {
+                    start(CleanMode::On, &scope, &discovery)
+                };
+                facts.place = Fact::Known(RootPlace::Plain);
+                facts.keep = Fact::Known(answer.clone());
+                let step = sweep.decide(&facts);
+                match &kept {
+                    Some(why) => assert_eq!(
+                        step,
+                        SweepStep::Skip(SweepSkip::Kept(why.clone())),
+                        "{answer:?} critical {critical}"
+                    ),
+                    None => assert!(
+                        matches!(step, SweepStep::Ask(SweepAsk::Hold(..))),
+                        "{answer:?} critical {critical}: {step:?}"
+                    ),
+                }
+            }
+        }
     }
 
     #[test]
@@ -1532,12 +1635,14 @@ mod tests {
         // critical run asks none.
         let sweep = sweep(&["gradle"]);
         let mut facts = start_critical(CleanMode::On, &scope, &discovery);
+        facts.keep = Fact::NotYet;
         let mut asked = Vec::new();
         let step = loop {
             match sweep.decide(&facts) {
                 SweepStep::Ask(ask) => {
                     match &ask {
                         SweepAsk::Volume(_) => facts.volume = Fact::Known(VolumeAnswer::Same),
+                        SweepAsk::Keeps => facts.keep = Fact::Known(KeepAnswer::NotCovered),
                         SweepAsk::Place => facts.place = Fact::Known(RootPlace::Plain),
                         SweepAsk::Hold(..) => facts.hold = Fact::Known(all_held()),
                         SweepAsk::Builds => facts.builds = Fact::Known(BuildsAnywhere::None),
@@ -1552,6 +1657,7 @@ mod tests {
             asked,
             [
                 SweepAsk::Volume(VolumeName::new("/").unwrap()),
+                SweepAsk::Keeps,
                 SweepAsk::Hold(pid(7, 1), HoldScope::Idle),
             ],
             "the builds are never asked"
@@ -1609,12 +1715,14 @@ mod tests {
         let (scope, discovery) = (disk_scope(), Discovery::default());
         let sweep = remover(&["a"]);
         let mut facts = start(CleanMode::On, &scope, &discovery);
+        facts.keep = Fact::NotYet;
         let mut asked = Vec::new();
         let step = loop {
             match sweep.decide(&facts) {
                 SweepStep::Ask(ask) => {
                     match &ask {
                         SweepAsk::Volume(_) => facts.volume = Fact::Known(VolumeAnswer::Same),
+                        SweepAsk::Keeps => facts.keep = Fact::Known(KeepAnswer::NotCovered),
                         SweepAsk::Place => facts.place = Fact::Known(RootPlace::Plain),
                         SweepAsk::Hold(..) => facts.hold = Fact::Known(all_held()),
                         SweepAsk::Builds => facts.builds = Fact::Known(BuildsAnywhere::None),
@@ -1629,14 +1737,38 @@ mod tests {
             [
                 SweepAsk::Volume(VolumeName::new("/").unwrap()),
                 SweepAsk::Place,
+                SweepAsk::Keeps,
                 SweepAsk::Hold(pid(7, 1), HoldScope::All),
                 SweepAsk::Builds
-            ]
+            ],
+            "a sweep that removes is asked where it stands before the keeps"
         );
         assert!(
             matches!(step, SweepStep::Run(SweepLaunch::Remove(_))),
             "{step:?}"
         );
+    }
+
+    #[test]
+    fn a_sweep_that_removes_and_whose_frees_is_missing_is_unplaced_and_not_kept() {
+        let (scope, discovery) = (CleanScope::All, Discovery::default());
+        for sweep in [remover(&["a"]), emptier()] {
+            let mut facts = start(CleanMode::On, &scope, &discovery);
+            facts.place = Fact::Known(RootPlace::Missing);
+            // What the keeps say of a directory that is not there: its path
+            // could not be read.
+            facts.keep = Fact::Known(KeepAnswer::Unknown(settings_keep("/work")));
+            assert_eq!(
+                sweep.decide(&facts),
+                SweepStep::Skip(SweepSkip::Unplaced(PlaceProblem::Missing))
+            );
+            facts.keep = Fact::NotYet;
+            assert_eq!(
+                sweep.decide(&facts),
+                SweepStep::Skip(SweepSkip::Unplaced(PlaceProblem::Missing)),
+                "the keeps are not asked of what is not there"
+            );
+        }
     }
 
     #[test]
@@ -1719,6 +1851,10 @@ mod tests {
             (SweepSkip::DiscoveryIncomplete, true),
             (SweepSkip::OtherVolume, true),
             (SweepSkip::VolumeUnknown, true),
+            (
+                SweepSkip::Kept(KeptWhole::Covers(settings_keep("/k"))),
+                true,
+            ),
             (SweepSkip::Unplaced(PlaceProblem::Missing), true),
             (SweepSkip::OwnProcessUnreadable, true),
             (SweepSkip::InUse(InUse::Leased), true),

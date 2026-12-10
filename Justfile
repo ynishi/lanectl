@@ -1,5 +1,5 @@
-# `check` is the definition of green: every gate verified on this work tree, and
-# every one of them passed. CI verifies the same gates and adds them up with the
+# `check-all` is the definition of green: every gate verified on this work tree,
+# and every one of them passed. CI verifies the same gates and adds them up with the
 # same `xtask green`. What each gate runs, and the commit of whyshelf the books
 # are checked with, are in crates/xtask; a recipe here only calls it, so a gate
 # added there is picked up here and in CI without a second edit.
@@ -9,8 +9,15 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 default:
     @just --list
 
-# Everything a change owes before it is handed over: verify every gate, then green.
+# What a change owes on this Mac before it is handed over: the common gate and
+# the macos gate. The linux gate (a Docker image and two volumes) is left to CI,
+# so a local check builds nothing for Linux. `check-all` is every gate, then green.
 check:
+    cargo run -p xtask --locked -- verify common
+    cargo run -p xtask --locked -- verify macos
+
+# Every gate, the linux one in Docker included, then green: what CI adds up.
+check-all:
     cargo run -p xtask --locked -- check
 
 # One gate: common (fmt, rustdoc, deny, books), macos or linux. Writes

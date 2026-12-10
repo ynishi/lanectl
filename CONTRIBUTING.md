@@ -57,7 +57,9 @@ Green means every gate passed on this work tree. A gate is a unit of checking:
 `common` (formatting, the rustdoc with warnings denied, `cargo deny` and the
 books) and one for each platform lanectl supports (`macos`, `linux`).
 `just verify <gate>` runs one and writes its verdict to `target/verify/<gate>.json`
-with the id of the work tree it was made for. `just check` clears the verdicts,
+with the id of the work tree it was made for. `just check` verifies the
+`common` and `macos` gates only, so a local check builds nothing for Linux; the
+`linux` gate is left to CI. `just check-all` clears the verdicts,
 verifies every gate and then runs `cargo run -p xtask -- green`, the one place
 that adds them up: a gate with no verdict, one that cannot be read, one made for
 another tree and one that failed are not green. CI verifies the same gates and
