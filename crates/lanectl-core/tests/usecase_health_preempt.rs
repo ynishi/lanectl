@@ -1,8 +1,7 @@
 //! What happens to an alert's order when the reaction loop is busy: it is made
-//! again at the next round while its level is short, an order of a critical
-//! alert cuts short the running order of a schedule or a warning, the order that
-//! was cut short is made again (an alert's) or waits for its next period (a
-//! schedule's), and the order of an alert that has cleared is not made.
+//! again at the next round while its level is short, a disk alert's order runs
+//! in the disk's own loop beside whatever runs and cuts nothing, and the order
+//! of an alert that has cleared is not made.
 //!
 //! The clock is moved by the test and the daemon runs beside a driver, as in the
 //! other tests of the health check. A round is ten seconds of the fake clock.
@@ -24,15 +23,15 @@ mod common;
 
 use std::path::PathBuf;
 
-use common::{ChildScript, EARLIER, Harness, START, secs, settings, signaled};
+use common::{ChildScript, EARLIER, Harness, secs, settings, signaled};
 use lanectl_core::app::DaemonEnd;
 use lanectl_core::app::settings::{
     PartialDisk, PartialHealth, PartialLevel, PartialMemory, PartialSchedule,
 };
 use lanectl_core::domain::guard::GuardMode;
 use lanectl_core::domain::health::{
-    Alarm, Bytes, Cadence, Conditioned, DiskReaction, DiskSlot, GaugeId, Level, ReactionOwner,
-    ScheduleName, ScheduledReaction, SkipReason,
+    Alarm, Bytes, Cadence, Conditioned, DiskReaction, ReactionOwner, ScheduleName,
+    ScheduledReaction, SkipReason,
 };
 use lanectl_core::domain::job::{ChildExit, CommandLine, Signal};
 use lanectl_core::domain::time::{Span, Timestamp};
@@ -41,11 +40,6 @@ use lanectl_core::domain::watch::WatchEvent;
 const GIB: u64 = 1024 * 1024 * 1024;
 const TICK: Span = Span::from_secs(10);
 const GRACE: Span = Span::from_secs(5);
-
-/// `n` seconds after the start of the clock.
-fn at(n: u64) -> Timestamp {
-    START.saturating_add(secs(n))
-}
 
 fn gib(n: u64) -> Bytes {
     Bytes::new(n * GIB)
@@ -57,24 +51,6 @@ fn command(program: &str) -> CommandLine {
 
 fn name(text: &str) -> ScheduleName {
     ScheduleName::new(text).unwrap()
-}
-
-fn schedule_owner(text: &str) -> ReactionOwner {
-    ReactionOwner::Schedule(name(text))
-}
-
-fn memory_owner() -> ReactionOwner {
-    ReactionOwner::Gauge(Alarm {
-        gauge: GaugeId::Memory,
-        level: Level::Warning,
-    })
-}
-
-fn critical_disk() -> Alarm {
-    Alarm {
-        gauge: GaugeId::Disk(DiskSlot::Main),
-        level: Level::Critical,
-    }
 }
 
 /// A schedule that runs `programs` in turn, due at the first round, each with
@@ -246,7 +222,7 @@ async fn rounds(h: &Harness, rounds: usize, mut between: impl FnMut(usize)) {
 }
 
 #[tokio::test]
-async fn a_critical_alert_cuts_a_running_schedule_short_and_its_order_runs_in_the_next_round() {
+async fn a_disk_alert_runs_beside_a_running_schedule_without_waiting_for_it() {
     let h = watching(|health| {
         health.schedules = Some(vec![slow_schedule(&["slow", "after"])]);
         health.disk = Some(disk_with_critical());
@@ -263,26 +239,19 @@ async fn a_critical_alert_cuts_a_running_schedule_short_and_its_order_runs_in_th
     })
     .await;
 
-    assert_eq!(spawned(&h), ["slow", "crit"], "`after` was left out");
-    let child = &h.runner.children()[0];
     assert_eq!(
-        child.signals(),
-        [(Signal::Terminate, at(10))],
-        "stopped the way a stop of the daemon stops it"
+        spawned(&h),
+        ["slow", "crit"],
+        "the disk's order ran in the round after the shortage, while `slow` still ran"
     );
-    assert_eq!(
-        preempted(&h),
-        [(at(10), schedule_owner("slow"), critical_disk())]
-    );
-    assert_eq!(
-        skips(&h),
-        [(schedule_owner("slow"), SkipReason::Preempted)],
-        "the steps that were left are said once"
+    assert!(
+        preempted(&h).is_empty(),
+        "the schedule was not cut: the disk has its own loop"
     );
 }
 
 #[tokio::test]
-async fn a_critical_alert_cuts_a_warning_order_short_and_the_warning_runs_again_after_it() {
+async fn a_disk_alert_runs_beside_a_running_warning_order_without_cutting_it() {
     let h = watching(|health| {
         health.memory = Some(memory_rule());
         health.disk = Some(disk_with_critical());
@@ -291,9 +260,8 @@ async fn a_critical_alert_cuts_a_warning_order_short_and_the_warning_runs_again_
     h.probe.set_memory_available(GIB);
     h.runner.script_child(long_running(900));
     h.runner.script_child(quick(901));
-    h.runner.script_child(quick(902));
 
-    rounds(&h, 4, |n| {
+    rounds(&h, 3, |n| {
         if n == 1 {
             h.probe.set_disk_free(GIB);
         }
@@ -302,15 +270,10 @@ async fn a_critical_alert_cuts_a_warning_order_short_and_the_warning_runs_again_
 
     assert_eq!(
         spawned(&h),
-        ["warnmem", "crit", "warnmem"],
-        "the critical order goes first, and the warning is ordered again once \
-         the critical one is in its cooldown"
+        ["warnmem", "crit"],
+        "freeing space does not wait for the memory's order"
     );
-    assert_eq!(
-        preempted(&h),
-        [(at(10), memory_owner(), critical_disk())],
-        "said once, and who cut it"
-    );
+    assert!(preempted(&h).is_empty(), "the memory's order was not cut");
     assert!(
         skips(&h)
             .iter()
@@ -366,70 +329,6 @@ async fn the_order_of_an_alert_that_cleared_before_the_loop_was_free_is_not_run(
         spawned(&h),
         ["slow"],
         "the memory recovered before the loop was free"
-    );
-}
-
-#[tokio::test]
-async fn a_critical_alert_after_a_limit_came_leaves_the_steps_left_out_once_and_they_do_not_run() {
-    // A grace period longer than a round, and a command that ignores SIGTERM:
-    // the critical alert is said while the first step is still in its grace
-    // period, after its limit came.
-    let h = watching_with_grace(secs(25), |health| {
-        health.schedules = Some(vec![limited_schedule(&["slow", "after"], 15)]);
-        health.disk = Some(disk_with_critical());
-    });
-    h.store.plant_schedule(name("slow"), EARLIER);
-    h.probe.set_disk_free(50 * GIB);
-    h.runner
-        .script_child(ChildScript::exits(900, secs(100_000), 0));
-    h.runner.script_child(quick(901));
-    let driver = async {
-        until("the first command", || spawned(&h).len() == 1).await;
-        until("the limit to be waited for", || {
-            h.clock.sleeps().contains(&secs(15))
-        })
-        .await;
-        h.clock.advance(secs(15));
-        until("the signal of the limit", || {
-            !h.runner.children()[0].signals().is_empty()
-        })
-        .await;
-        let_the_loops_run().await;
-        h.probe.set_disk_free(GIB);
-        h.clock.advance(TICK);
-        let_the_loops_run().await;
-        assert!(
-            preempted(&h).is_empty(),
-            "the step is still in its grace period: nothing is said yet"
-        );
-        // The grace period is over: the step is killed, the order ends.
-        h.clock.advance(secs(15));
-        until("the cut to be said", || !preempted(&h).is_empty()).await;
-        for _ in 0..3 {
-            if spawned(&h).len() == 2 {
-                break;
-            }
-            h.clock.advance(TICK);
-            let_the_loops_run().await;
-        }
-        until("the critical command", || spawned(&h).len() == 2).await;
-        let_the_loops_run().await;
-        h.signals.push(Signal::Terminate);
-    };
-
-    let (end, ()) = tokio::join!(h.daemon(), driver);
-
-    assert_eq!(end.unwrap(), DaemonEnd::Finished);
-    assert_eq!(spawned(&h), ["slow", "crit"], "`after` did not run");
-    assert_eq!(timed_out(&h), 1);
-    let said = preempted(&h);
-    assert_eq!(said.len(), 1, "{said:?}");
-    assert_eq!(said[0].1, schedule_owner("slow"));
-    assert_eq!(said[0].2, critical_disk());
-    assert_eq!(
-        skips(&h),
-        [(schedule_owner("slow"), SkipReason::Preempted)],
-        "the steps that were left out are said once"
     );
 }
 

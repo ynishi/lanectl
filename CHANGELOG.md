@@ -402,6 +402,10 @@ and this project adheres to
 
 ### Changed
 
+- A disk alert's reactions run in a reaction loop of their own, so freeing
+  space never waits for another alert's order or a schedule that runs, and a
+  disk order no longer cuts them short. In the disk's loop a critical order
+  still cuts a warning one.
 - The reclaim of space no longer measures anything. The walk starts at the
   fixed place of each `allow` rule, tells a resource by its name and the
   marker beside it in the same listing (no look per entry), never enters a

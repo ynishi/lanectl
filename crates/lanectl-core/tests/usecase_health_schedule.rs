@@ -483,7 +483,7 @@ async fn ran_in_workspace(h: &Harness) {
 }
 
 #[tokio::test]
-async fn an_alert_is_handed_on_before_a_schedule_and_the_schedule_waits_for_a_round_without_one() {
+async fn a_disk_alert_and_a_due_schedule_both_run_in_the_same_round() {
     let h = watching_every(TICK, |health| {
         health.disk = Some(disk(vec![notify()]));
         health.schedules = Some(vec![plain("free", 1, &["free"])]);
@@ -491,28 +491,22 @@ async fn an_alert_is_handed_on_before_a_schedule_and_the_schedule_waits_for_a_ro
     h.probe.set_disk_free(GIB);
     h.store.plant_schedule(name("free"), EARLIER);
     script_runs(&h, 2);
-    let mut after_round: Vec<Vec<String>> = Vec::new();
+    let mut after_round: Vec<String> = Vec::new();
 
-    rounds_every(&h, TICK, 2, |n| {
-        after_round.push(spawned(&h));
-        if n == 1 {
-            // The shortage is over from the second round on.
-            h.probe.set_disk_free(20 * GIB);
-        }
+    rounds_every(&h, TICK, 1, |_| {
+        after_round = spawned(&h);
     })
     .await;
 
+    after_round.sort();
     assert_eq!(
         after_round,
-        [
-            vec!["notify".to_owned()],
-            vec!["notify".to_owned(), "free".to_owned()]
-        ],
-        "the schedule was left for the round without an alert"
+        ["free", "notify"],
+        "the disk's order runs in its own loop: the schedule does not wait for it"
     );
     assert!(
         skips(&h).is_empty(),
-        "a schedule that an alert displaced is not said to be busy: {:?}",
+        "nothing is said to be busy: {:?}",
         skips(&h)
     );
 }

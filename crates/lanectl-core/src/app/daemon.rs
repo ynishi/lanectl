@@ -17,6 +17,9 @@
 //!                            │             ─> health_tick: an order for each level that alerts
 //!                            │             ─> the reaction records ─> ReactionOrder::due (only the reactions
 //!                            │                 out of their cooldown; an order with none left is dropped)
+//!                            │             ─> the disk's alerts ─> the highest one to the disk's own
+//!                            │                 reaction loop (never behind anything else; a critical
+//!                            │                 disk order cuts a warning one there)
 //!                            │             ─> schedule_round ─> RoundOrders::of(alerts, due) ─> the order
 //!                            │                 of the highest rank (an alert, or else one schedule):
 //!                            │               an alert:    "running" is None and the channel is empty ──> sent
@@ -35,7 +38,8 @@
 //!                            │           select! { biased;
 //!                            │             stop flag changed ──> break
 //!                            │             Clock::sleep(timing.guard_tick) ──> next turn } }
-//!                            ├─ the reaction loop: see the `reaction` module
+//!                            ├─ the reaction loop, and the disk's reaction loop (the same, fed only
+//!                            │  by the disk's alerts): see the `reaction` module
 //!                            │    recv an order ─> "running" (a tokio::sync::watch) := Some(the order, its
 //!                            │       number, the handle that cuts it short), at once
 //!                            │    ─> run its commands in turn through the Runner (a stop passes SIGTERM
@@ -71,7 +75,11 @@
 //!   the loop began does not skip the first round: it runs once (it is short)
 //!   and the loop ends at the first sleep. The health check is part of the
 //!   slow round and keeps to its tick: it has no timing of its own.
-//! - The four loops are one `join!`: none waits for another, so a slow
+//! - Freeing space comes first: a disk alert's order goes to a reaction loop
+//!   of its own at every round, so no other alert's order and no schedule
+//!   that runs (or a loop that is held) makes the disk wait. In that loop at
+//!   most one disk order runs; a critical one cuts a warning one short.
+//! - The five loops are one `join!`: none waits for another, so a slow
 //!   reclaim does not delay a round of the guard, a command that a reaction
 //!   runs for minutes delays neither, a command of a push rule delays none of
 //!   the three, and the daemon ends when all have ended.
@@ -100,7 +108,7 @@
 //!   either: a read that never returns delays the round, the reclaim of the
 //!   next one and the end of the daemon by at most that long for each resource
 //!   that is watched, and no more.
-//! - At most one order runs at a time. The slow loop sends one only when
+//! - Besides the disk's loop, at most one order runs at a time. The slow loop sends one only when
 //!   nothing runs and the channel is empty, so there is never more than one in
 //!   the reaction loop. The slow loop only passes on the orders that
 //!   `health_tick` returned (the alerts), with only the reactions out of their
@@ -221,6 +229,12 @@ struct Road {
     running: watch::Receiver<Option<RunningOrder>>,
     /// What is remembered of the schedules the loop handed on or could not.
     schedules: ScheduleRounds,
+    /// The disk's own road: a disk alert's order runs in a reaction loop of
+    /// its own, so nothing that runs for another alert or a schedule makes it
+    /// wait. Freeing space comes first.
+    disk_orders: mpsc::Sender<ReactionOrder>,
+    /// The order the disk's reaction loop runs; `None` between two orders.
+    disk_running: watch::Receiver<Option<RunningOrder>>,
 }
 
 /// How `daemon` ended when lanectl itself did not fail.
@@ -333,18 +347,30 @@ where
         // short.
         let (orders, taken) = mpsc::channel(1);
         let (running_tx, running) = watch::channel(None);
+        // The disk's alerts have a reaction loop of their own: freeing space
+        // never waits for another reaction.
+        let (disk_orders, disk_taken) = mpsc::channel(1);
+        let (disk_running_tx, disk_running) = watch::channel(None);
         let road = Road {
             orders,
             running,
             schedules: ScheduleRounds::new(),
+            disk_orders,
+            disk_running,
         };
         let loops = async {
-            let (beat, (), end, ()) = tokio::join!(
+            let (beat, (), end, disk_end, ()) = tokio::join!(
                 self.slow_loop(beat, stopped.clone(), road),
                 self.guard_loop(stopped.clone()),
                 self.reaction_loop(taken, running_tx, stopped.clone()),
+                self.reaction_loop(disk_taken, disk_running_tx, stopped.clone()),
                 self.push_loop(stopped.clone(), exe)
             );
+            let end = if disk_end == DaemonEnd::Abandoned {
+                DaemonEnd::Abandoned
+            } else {
+                end
+            };
             (beat, end)
         };
         tokio::select! {
@@ -430,6 +456,18 @@ where
             }
         };
         let alerts = self.due_alerts(orders).await;
+        // The disk's alerts go to the disk's own loop at every round, before
+        // and beside everything else: the one of the highest rank (a critical
+        // before a warning).
+        let (disk, alerts): (Vec<ReactionOrder>, Vec<ReactionOrder>) = alerts
+            .into_iter()
+            .partition(|order| matches!(order, ReactionOrder::Disk { .. }));
+        if let Some(order) = disk
+            .into_iter()
+            .max_by_key(|order| OrderRank::of(&order.owner()))
+        {
+            self.hand_alert(road, order).await;
+        }
         let due = match self.schedule_round(&mut road.schedules).await {
             Ok(due) => due,
             Err(error) => {
@@ -487,6 +525,29 @@ where
     /// ([`Preemption::decide`]), and the alert is handed on in a later round,
     /// when the loop is free.
     async fn hand_alert(&self, road: &Road, order: ReactionOrder) {
+        if matches!(order, ReactionOrder::Disk { .. }) {
+            // The disk's own loop: a critical disk order cuts a warning one
+            // that runs there; nothing else stands before it.
+            let running = road.disk_running.borrow().clone();
+            if let Some(running) = running {
+                let rank = OrderRank::of(&order.owner());
+                let running_rank = OrderRank::of(&running.owner);
+                let decided = Preemption::decide((running.seq, &running_rank), &rank);
+                if let (Preempt::Cut { seq }, Some(by)) = (decided, rank.alarm()) {
+                    running.stop.preempt(seq, by.clone());
+                }
+                return;
+            }
+            if let Err(TrySendError::Closed(order)) = road.disk_orders.try_send(order) {
+                self.record_watch(WatchEvent::ReactionSkipped {
+                    at: self.ports.clock.now(),
+                    owner: order.owner(),
+                    reason: SkipReason::ShuttingDown,
+                })
+                .await;
+            }
+            return;
+        }
         let running = road.running.borrow().clone();
         if let Some(running) = running {
             let rank = OrderRank::of(&order.owner());

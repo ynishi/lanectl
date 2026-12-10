@@ -1128,7 +1128,7 @@ async fn an_order_made_while_a_command_still_runs_is_made_again_and_run_when_the
 }
 
 #[tokio::test]
-async fn of_two_orders_made_in_one_round_the_second_runs_in_the_next_when_the_first_cools_down() {
+async fn a_disk_order_and_another_alert_made_in_one_round_both_run_in_it() {
     let h = watching(|health| {
         health.disk = Some(disk(0, vec![command("disk", &[])]));
         health.memory = Some(PartialMemory {
@@ -1144,26 +1144,24 @@ async fn of_two_orders_made_in_one_round_the_second_runs_in_the_next_when_the_fi
     h.runner.script_child(ChildScript::exits(900, secs(0), 0));
     h.runner.script_child(ChildScript::exits(901, secs(0), 0));
     let driver = async {
-        until("the first command", || ran(&h) == 1).await;
-        h.clock.advance(TICK);
-        until("the second command", || ran(&h) == 2).await;
+        until("both commands", || ran(&h) == 2).await;
         h.signals.push(Signal::Terminate);
     };
 
     let (end, ()) = tokio::join!(h.daemon(), driver);
 
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
-    let programs: Vec<String> = h
+    let mut programs: Vec<String> = h
         .runner
         .spawned()
         .iter()
         .map(|s| s.command.program().to_owned())
         .collect();
+    programs.sort();
     assert_eq!(
         programs,
-        ["memory", "disk"],
-        "of the two alerts of one tier the memory goes first; in its cooldown it \
-         is not due, so the disk goes next"
+        ["disk", "memory"],
+        "the disk has its own loop: it does not wait for the memory's order"
     );
     assert_eq!(skipped(&h, SkipReason::Busy), 0, "nothing is said busy");
 }
