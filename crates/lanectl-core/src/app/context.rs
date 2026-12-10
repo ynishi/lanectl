@@ -47,7 +47,7 @@ pub struct Ports<S, C, I, P, R, G, W, H, L, K, T> {
     pub signals: G,
     /// Locates workspaces.
     pub workspaces: W,
-    /// Reads disk, memory and swap.
+    /// Reads disk, memory, swap and the memory pressure.
     pub probe: H,
     /// Looks at and removes the build output of a workspace.
     pub cleaner: L,

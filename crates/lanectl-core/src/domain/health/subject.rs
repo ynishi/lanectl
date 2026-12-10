@@ -6,6 +6,7 @@
 //!   Subject::Memory                the memory available to programs
 //!   Subject::Swap                  the swap in use
 //!   Subject::Processes { name, selection }   the processes a group's patterns and filters pick out
+//!   Subject::Pressure                      the memory pressure of the system
 //!
 //!   Subject::id()                         ──> GaugeId   (the name; the kind follows from it)
 //!   Subject::stored()                     ──> Option<&str>   the text a store keeps: a disk's path, a group's mark
@@ -82,6 +83,8 @@ pub enum Subject {
         /// What its patterns and filters look for.
         selection: SelectionMark,
     },
+    /// How hard the system says the memory is pressed.
+    Pressure,
 }
 
 impl Subject {
@@ -92,6 +95,7 @@ impl Subject {
             Self::Memory => GaugeId::Memory,
             Self::Swap => GaugeId::Swap,
             Self::Processes { name, .. } => GaugeId::Processes(name.clone()),
+            Self::Pressure => GaugeId::Pressure,
         }
     }
 
@@ -101,7 +105,7 @@ impl Subject {
         match self {
             Self::Disk { path, .. } => Some(path),
             Self::Processes { selection, .. } => Some(selection.as_str()),
-            Self::Memory | Self::Swap => None,
+            Self::Memory | Self::Swap | Self::Pressure => None,
         }
     }
 
@@ -121,9 +125,12 @@ impl Subject {
             }),
             (GaugeId::Memory, None) => Ok(Self::Memory),
             (GaugeId::Swap, None) => Ok(Self::Swap),
+            (GaugeId::Pressure, None) => Ok(Self::Pressure),
             (GaugeId::Disk(_), None) => Err(InvalidSubject::DiskWithoutPath),
             (GaugeId::Processes(_), None) => Err(InvalidSubject::GroupWithoutMark),
-            (GaugeId::Memory | GaugeId::Swap, Some(_)) => Err(InvalidSubject::TextWithoutHolder),
+            (GaugeId::Memory | GaugeId::Swap | GaugeId::Pressure, Some(_)) => {
+                Err(InvalidSubject::TextWithoutHolder)
+            }
         }
     }
 }
@@ -159,6 +166,7 @@ mod tests {
             (disk(data(), "/vol/data"), "disk:data", GaugeKind::DiskFree),
             (Subject::Memory, "memory", GaugeKind::MemoryAvailable),
             (Subject::Swap, "swap", GaugeKind::SwapUsed),
+            (Subject::Pressure, "pressure", GaugeKind::MemoryPressure),
             (
                 group("java", "m"),
                 "processes:java",
@@ -194,6 +202,7 @@ mod tests {
             disk(data(), "/vol/data"),
             Subject::Memory,
             Subject::Swap,
+            Subject::Pressure,
             group("java", "/pattern/program=1/4:java"),
         ] {
             let text = subject.stored().map(str::to_owned);
@@ -207,7 +216,7 @@ mod tests {
             Subject::from_stored(group("java", "m").id(), None),
             Err(InvalidSubject::GroupWithoutMark)
         );
-        for id in [GaugeId::Memory, GaugeId::Swap] {
+        for id in [GaugeId::Memory, GaugeId::Swap, GaugeId::Pressure] {
             assert_eq!(
                 Subject::from_stored(id, Some("/".into())),
                 Err(InvalidSubject::TextWithoutHolder)
@@ -221,5 +230,6 @@ mod tests {
         assert_eq!(group("java", "mark").stored(), Some("mark"));
         assert_eq!(Subject::Memory.stored(), None);
         assert_eq!(Subject::Swap.stored(), None);
+        assert_eq!(Subject::Pressure.stored(), None);
     }
 }

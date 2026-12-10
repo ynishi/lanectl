@@ -78,9 +78,24 @@ list is refused at once with exit 3. `lanectl config show --origin` shows
 A class can also have a burst, next to its capacity: `burst = { build = 3 }`
 under `[lanes.local]`. When every slot within the capacity is held, one more
 job may start, up to the burst, but only while the daemon's health check finds
-memory and swap normal, readable and read recently (both need a rule under
-`[health]`), and only one such job each `timing.burst_settle` (60 s by
-default). When memory or swap is short or not known, or the last such job
+the OS memory pressure normal, readable and read recently, and only one such
+job each `timing.burst_settle` (60 s by default). The pressure is the level the
+OS itself gives (`kern.memorystatus_vm_pressure_level` on macOS, PSI
+`/proc/pressure/memory` on Linux), not an amount: the memory available and the
+swap in use are capacity and do not decide a burst. A lane with a burst has the
+pressure watched even when `[health.pressure]` is not written (hold 60 s, no
+command); write the table to change the hold or to run a command on an alert:
+
+```toml
+[health.pressure]                 # warning while the pressure is elevated
+hold = 60
+on_alert = [{ do = "command", argv = ["/opt/tools/bin/notify", "pressure"] }]
+
+[health.pressure.critical]        # optional: while the pressure is critical
+hold = 10
+```
+
+When the pressure is elevated, critical or not known, or the last such job
 started less than `timing.burst_settle` ago, jobs wait at the capacity and
 `status` says which of these it is. A running job is never stopped for this. A burst below
 the capacity, or for a class with no capacity, is refused.

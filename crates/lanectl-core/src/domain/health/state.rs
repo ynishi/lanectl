@@ -198,8 +198,9 @@ mod tests {
     use crate::domain::health::bytes::Bytes;
     use crate::domain::health::gauge_id::{Alarm, DiskSlot, GaugeId, Level};
     use crate::domain::health::order::DiskReaction;
-    use crate::domain::health::reading::VolumeName;
-    use crate::domain::health::rule::{StepSpec, Watched};
+    use crate::domain::health::pressure::PressureLevel;
+    use crate::domain::health::reading::{ReadingNote, VolumeName};
+    use crate::domain::health::rule::{StageSpec, StepSpec, Watched};
     use crate::domain::health::terms::Conditioned;
     use crate::domain::job::CommandLine;
     use crate::domain::testkit::{at, secs};
@@ -541,6 +542,87 @@ mod tests {
         ));
         let pending_back = GaugeState::Pending { since: at(0) }.assess(&used(7), at(10), &swap());
         assert_eq!(pending_back, Assessed::quiet(GaugeState::Normal));
+    }
+
+    fn pressure(hold: u64) -> StepRef<'static> {
+        level(Watched::pressure(
+            StageSpec {
+                hold: secs(hold),
+                reactions: vec![Conditioned::always(command())],
+            },
+            None,
+            secs(900),
+        ))
+    }
+
+    fn stage(level: PressureLevel) -> Reading {
+        Reading::MemoryPressure(level)
+    }
+
+    /// An elevated stage that lasts the hold alerts, and a drop to normal ends
+    /// it at once: there is no band between, as there is between two limits.
+    #[test]
+    fn pressure_alerts_from_elevated_after_its_hold_and_recovers_the_moment_it_is_normal() {
+        let rule = pressure(60);
+        let pending = GaugeState::Normal.assess(&stage(PressureLevel::Elevated), at(0), &rule);
+        assert_eq!(pending.next, GaugeState::Pending { since: at(0) });
+        let alerted = pending
+            .next
+            .assess(&stage(PressureLevel::Elevated), at(60), &rule);
+        assert_eq!(
+            alerted.next,
+            GaugeState::Alerting {
+                since: at(0),
+                notified_at: at(60)
+            }
+        );
+        assert_eq!(
+            alerted.order,
+            Some(ReactionOrder::Other {
+                alarm: Alarm {
+                    gauge: GaugeId::Pressure,
+                    level: Level::Warning
+                },
+                since: at(0),
+                commands: vec![Conditioned::always(command())]
+            })
+        );
+        assert!(matches!(
+            alerted.event,
+            Some(WatchEvent::GaugeAlert {
+                repeat: false,
+                reading: ReadingNote::MemoryPressure(PressureLevel::Elevated),
+                ..
+            })
+        ));
+        let recovered = alerted
+            .next
+            .assess(&stage(PressureLevel::Normal), at(70), &rule);
+        assert_eq!(recovered.next, GaugeState::Normal);
+        assert!(matches!(
+            recovered.event,
+            Some(WatchEvent::GaugeRecovered {
+                reading: ReadingNote::MemoryPressure(PressureLevel::Normal),
+                ..
+            })
+        ));
+        assert_eq!(recovered.order, None);
+    }
+
+    #[test]
+    fn a_pressure_that_drops_before_its_hold_records_nothing_and_a_critical_stage_is_short_too() {
+        let rule = pressure(60);
+        let pending = GaugeState::Pending { since: at(0) };
+        assert_eq!(
+            pending.assess(&stage(PressureLevel::Normal), at(10), &rule),
+            Assessed::quiet(GaugeState::Normal)
+        );
+        assert!(matches!(
+            GaugeState::Normal
+                .assess(&stage(PressureLevel::Critical), at(0), &pressure(0))
+                .next,
+            GaugeState::Alerting { .. }
+        ));
     }
 
     #[test]

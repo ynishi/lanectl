@@ -20,8 +20,8 @@ use lanectl_core::app::settings::{
 use lanectl_core::app::{Settings, SourcedSettings};
 use lanectl_core::domain::guard::ProcessPattern;
 use lanectl_core::domain::health::{
-    Alarm, Amount, Bytes, Conditioned, GaugeId, GroupName, Level, Percent, Reactions, StepRef,
-    Watched,
+    Alarm, Amount, Bytes, Conditioned, GaugeId, GroupName, Level, Limits, Percent, Reactions,
+    StepRef, Watched,
 };
 use lanectl_core::domain::job::CommandLine;
 use lanectl_core::domain::time::Span;
@@ -96,6 +96,20 @@ fn level<'a>(sourced: &'a SourcedSettings, name: &str, level: Level) -> StepRef<
     watched(sourced, name)
         .step(level)
         .unwrap_or_else(|| panic!("{name} has no {level:?}"))
+}
+
+/// The limits of a step that is judged by amounts: every step these tests ask
+/// for is, and a step of the memory pressure, which has a stage, is not.
+trait Amounts {
+    fn limits(&self) -> &Limits;
+}
+
+impl Amounts for StepRef<'_> {
+    fn limits(&self) -> &Limits {
+        self.bounds()
+            .limits()
+            .expect("the step is judged by amounts")
+    }
 }
 
 fn value_of(sourced: &SourcedSettings, key: &str) -> ConfigValue {

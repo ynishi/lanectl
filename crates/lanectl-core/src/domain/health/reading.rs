@@ -9,9 +9,11 @@
 //!   Reading::MemoryAvailable { available, total }              memory available to programs, and all of it
 //!   Reading::SwapUsed(bytes)                                   swap in use
 //!   Reading::ProcessMemory { group, resident, count, unread }  resident memory of a group of processes
+//!   Reading::MemoryPressure(PressureLevel)                     the stage of memory pressure the system reports
 //!
 //!   Reading::measured_for(gauge, unit) ──> Measured   what the reading says in the unit of a limit
-//!   Reading::note()                    ──> ReadingNote   what an event writes down
+//!   Reading::pressure()                ──> Option<PressureLevel>   the stage, for a level that is judged by a stage
+//!   Reading::note()                   ──> ReadingNote   what an event writes down
 //! ```
 //!
 //! # Invariants
@@ -26,7 +28,9 @@
 //!   takes a number out of a reading to compare it. It answers for a gauge of
 //!   the reading's own kind only (a group's reading only for the group of that
 //!   name), so a reading of another resource is not "a reading of zero" for
-//!   this one but no answer. Only `StepRef::judge` calls it.
+//!   this one but no answer. Only `StepRef::judge` calls it. A stage of
+//!   memory pressure is no size and no share: it has no [`Measured`], and is
+//!   read by [`Reading::pressure`], which `StepRef::judge` alone calls too.
 //! - What an event keeps of a reading is a [`ReadingNote`], not the reading:
 //!   a note holds what a person reads in the log (the memory that was
 //!   available, not the total), and nothing is judged by it.
@@ -39,6 +43,7 @@ use super::amount::{Measured, Unit};
 use super::bytes::Bytes;
 use super::gauge_id::{GaugeId, GroupName};
 use super::kind::GaugeKind;
+use super::pressure::PressureLevel;
 use crate::domain::ids::InvalidName;
 
 /// The name of a volume: the mount point the adapter found it under.
@@ -105,6 +110,8 @@ pub enum Reading {
         /// memory, and are not in the sum.
         unread: u32,
     },
+    /// The stage of memory pressure the system reports.
+    MemoryPressure(PressureLevel),
 }
 
 /// What an event writes down of a reading: the same things a person reads in
@@ -135,6 +142,8 @@ pub enum ReadingNote {
         /// How many that belong to it could not be read.
         unread: u32,
     },
+    /// The stage of memory pressure that was reported.
+    MemoryPressure(PressureLevel),
 }
 
 impl Reading {
@@ -145,6 +154,19 @@ impl Reading {
             Self::MemoryAvailable { .. } => GaugeKind::MemoryAvailable,
             Self::SwapUsed(_) => GaugeKind::SwapUsed,
             Self::ProcessMemory { .. } => GaugeKind::ProcessMemory,
+            Self::MemoryPressure(_) => GaugeKind::MemoryPressure,
+        }
+    }
+
+    /// The stage of memory pressure this reading says, or `None` when it is
+    /// the reading of another resource. Only `StepRef::judge` compares it.
+    pub const fn pressure(&self) -> Option<PressureLevel> {
+        match self {
+            Self::MemoryPressure(level) => Some(*level),
+            Self::DiskFree { .. }
+            | Self::MemoryAvailable { .. }
+            | Self::SwapUsed(_)
+            | Self::ProcessMemory { .. } => None,
         }
     }
 
@@ -176,6 +198,8 @@ impl Reading {
                 Self::DiskFree { .. } | Self::SwapUsed(_) | Self::ProcessMemory { .. },
                 Unit::Share,
             ) => None,
+            // A stage is neither a size nor a share.
+            (Self::MemoryPressure(_), Unit::Size | Unit::Share) => None,
         }
     }
 
@@ -199,6 +223,7 @@ impl Reading {
                 count: *count,
                 unread: *unread,
             },
+            Self::MemoryPressure(level) => ReadingNote::MemoryPressure(*level),
         }
     }
 }
@@ -253,6 +278,10 @@ mod tests {
         }
     }
 
+    fn pressure(level: PressureLevel) -> Reading {
+        Reading::MemoryPressure(level)
+    }
+
     #[test]
     fn a_volume_name_is_not_empty_and_is_kept_as_written() {
         assert_eq!(
@@ -274,6 +303,20 @@ mod tests {
         assert_eq!(memory().kind(), GaugeKind::MemoryAvailable);
         assert_eq!(swap().kind(), GaugeKind::SwapUsed);
         assert_eq!(processes("java").kind(), GaugeKind::ProcessMemory);
+        assert_eq!(
+            pressure(PressureLevel::Normal).kind(),
+            GaugeKind::MemoryPressure
+        );
+    }
+
+    #[test]
+    fn only_a_reading_of_pressure_says_a_stage() {
+        for level in PressureLevel::ALL {
+            assert_eq!(pressure(level).pressure(), Some(level));
+        }
+        for other in [disk(), memory(), swap(), processes("java")] {
+            assert_eq!(other.pressure(), None, "{other:?}");
+        }
     }
 
     fn gauges() -> Vec<(&'static str, GaugeId)> {
@@ -283,6 +326,7 @@ mod tests {
             ("swap", GaugeId::Swap),
             ("java", GaugeId::Processes(group("java"))),
             ("other", GaugeId::Processes(group("other"))),
+            ("pressure", GaugeId::Pressure),
         ]
     }
 
@@ -304,6 +348,8 @@ mod tests {
             (swap(), "swap", size(7), None),
             (processes("java"), "java", size(8), None),
             (processes("other"), "other", size(8), None),
+            // A stage is no size and no share, even for its own gauge.
+            (pressure(PressureLevel::Critical), "pressure", None, None),
         ];
         for (reading, own, as_size, as_share) in cases {
             for (name, gauge) in gauges() {
@@ -345,6 +391,10 @@ mod tests {
                 count: 2,
                 unread: 1,
             }
+        );
+        assert_eq!(
+            pressure(PressureLevel::Elevated).note(),
+            ReadingNote::MemoryPressure(PressureLevel::Elevated)
         );
     }
 }

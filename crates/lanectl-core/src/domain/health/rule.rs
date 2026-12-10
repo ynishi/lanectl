@@ -5,19 +5,23 @@
 //!   Limits { enter, leave }        short when past `enter`, recovered when past `leave`
 //!                                  (the same side as `enter` is short, `leave` is further out);
 //!                                  each an Amount: a size (12 GiB) or a share of the total (15%)
-//!   Step<R>  { limits, hold, reactions }          one level
+//!   Bounds::Amount(Limits)         a level judged by two limits over an amount
+//!   Bounds::Stage(PressureLevel)   a level that is short from a stage of memory pressure up, recovered below it
+//!   Step<R>  { bounds, hold, reactions }          one level
 //!   Ladder<R> { warning: Step, critical: Option<Step>, repeat_after }
 //!   Watched::Disk      { slot, path, ladder: Ladder<DiskReaction> }
 //!   Watched::Memory    { ladder: Ladder<CommandLine> }
 //!   Watched::Swap      { ladder: Ladder<CommandLine> }
 //!   Watched::Processes { group: ProcessGroup, ladder: Ladder<CommandLine> }
+//!   Watched::Pressure  { ladder: Ladder<CommandLine> }
 //!
-//!   Watched::step(Level) ──> StepRef { alarm, limits, hold, repeat_after, reactions }   one level, borrowed
+//!   Watched::step(Level) ──> StepRef { alarm, bounds, hold, repeat_after, reactions }   one level, borrowed
 //!   StepRef::judge(&Reading) ──> Option<Standing>   Short | Between | Recovered; None: not this gauge's reading
 //!
 //!   disk, memory      warning: enter = 30 GiB  leave = 32 GiB       critical: enter = 10 GiB  leave = 12 GiB
 //!   memory (shares)   warning: enter = 15%     leave = 20%          critical: enter =  5%     leave =  8%
 //!   swap, processes   warning: enter =  8 GiB  leave =  6 GiB       critical: enter = 16 GiB  leave = 12 GiB
+//!   pressure          warning: from Elevated                        critical: from Critical      (no limits; no Between)
 //! ```
 //!
 //! # Invariants
@@ -41,11 +45,23 @@
 //!   entering limit cannot leave at zero, one that is short below it cannot
 //!   leave at the whole (100%, or the largest size). A level that can never be
 //!   short is allowed: it watches without alerting.
-//! - A reading meets a level in [`StepRef::judge`] and nowhere else. It asks
-//!   whether the reading is of this gauge (the same kind and, for a group, the
-//!   same name), takes the value in the unit of the limits and compares it
-//!   with them ([`Limits::standing`]); the answer is [`Standing`], or `None`
-//!   for a reading that is not this gauge's, which changes no state.
+//! - A reading meets a level in [`StepRef::judge`] and nowhere else. For a
+//!   level of limits it asks whether the reading is of this gauge (the same
+//!   kind and, for a group, the same name), takes the value in the unit of the
+//!   limits and compares it with them ([`Limits::standing`]). For a level of a
+//!   stage ([`Bounds::Stage`]) it takes the stage of the reading, and the
+//!   level is short when that stage is at or above the level's own and
+//!   recovered when it is below: the system's own stage is already smoothed, so
+//!   there is no band between, and a level that is short alerts once its hold
+//!   has passed and ends the moment the stage falls below it. The answer is
+//!   [`Standing`], or `None` for a reading that is not this gauge's, which
+//!   changes no state.
+//! - The stage of each level of the memory pressure is fixed by
+//!   [`Watched::pressure`] (the first level from [`PressureLevel::Elevated`],
+//!   the critical level from [`PressureLevel::Critical`]), so the critical
+//!   level lies past the first by the order of the stages, and the settings
+//!   write no limit for it. A [`Bounds::Stage`] is made nowhere else: a
+//!   [`Step`] cannot be made outside this module.
 //! - The critical level lies past the warning level: its entering limit is
 //!   strictly further into the short side than the warning one, and its
 //!   leaving limit is not further into the healthy side than the warning one
@@ -79,6 +95,7 @@ use super::bytes::Bytes;
 use super::gauge_id::{Alarm, DiskSlot, GaugeId, Level};
 use super::kind::Direction;
 use super::order::{DiskReaction, ReactionOrder, ReactionWhat};
+use super::pressure::PressureLevel;
 use super::process_group::ProcessGroup;
 use super::reading::Reading;
 use super::subject::Subject;
@@ -392,24 +409,100 @@ pub struct StepSpec<R, A = Bytes> {
     pub reactions: Vec<Conditioned<R>>,
 }
 
+/// One level of the memory pressure as the settings write it: the time a
+/// shortage must last, and what to do. It carries no stage: which stage a
+/// level is short from is [`Watched::pressure`]'s, so no caller outside the
+/// domain says it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StageSpec<R> {
+    /// How long a shortage must last before it is reported. Zero reports it at
+    /// the first reading that is short.
+    pub hold: Span,
+    /// What to do at each alert, in order, under which terms.
+    pub reactions: Vec<Conditioned<R>>,
+}
+
+/// What decides whether a reading is short at one level of a rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bounds {
+    /// Two limits over an amount: short past the entering limit, recovered
+    /// past the leaving limit.
+    Amount(Limits),
+    /// A stage of memory pressure: short when the reading's stage is at or
+    /// above this one, recovered when it is below. Only [`Watched::pressure`]
+    /// makes a level of this kind.
+    Stage(PressureLevel),
+}
+
+impl Bounds {
+    /// The limits, when the level is judged by limits.
+    pub const fn limits(&self) -> Option<&Limits> {
+        match self {
+            Self::Amount(limits) => Some(limits),
+            Self::Stage(_) => None,
+        }
+    }
+
+    /// The stage the level is short from, when the level is judged by a stage.
+    pub const fn stage(&self) -> Option<PressureLevel> {
+        match self {
+            Self::Amount(_) => None,
+            Self::Stage(at) => Some(*at),
+        }
+    }
+
+    /// Where `reading` of `gauge` stands against these bounds; `None` when the
+    /// reading is not of `gauge`'s kind (or group). Only [`StepRef::judge`]
+    /// calls it.
+    fn judge(&self, gauge: &GaugeId, reading: &Reading) -> Option<Standing> {
+        match self {
+            Self::Amount(limits) => {
+                let measured = reading.measured_for(gauge, limits.unit())?;
+                limits.standing(measured)
+            }
+            Self::Stage(at) => {
+                let stage = reading.pressure()?;
+                Some(if stage >= *at {
+                    Standing::Short
+                } else {
+                    Standing::Recovered
+                })
+            }
+        }
+    }
+}
+
 /// One level of a rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Step<R> {
-    limits: Limits,
+    bounds: Bounds,
     hold: Span,
     reactions: Vec<Conditioned<R>>,
 }
 
 impl<R> Step<R> {
+    /// A level of limits, and the limits it was made of.
     fn new<A: Into<Amount>>(
         direction: Direction,
         spec: StepSpec<R, A>,
-    ) -> Result<Self, InvalidLimits> {
-        Ok(Self {
-            limits: Limits::new(direction, spec.enter.into(), spec.leave.into())?,
+    ) -> Result<(Self, Limits), InvalidLimits> {
+        let limits = Limits::new(direction, spec.enter.into(), spec.leave.into())?;
+        let step = Self {
+            bounds: Bounds::Amount(limits),
             hold: spec.hold,
             reactions: spec.reactions,
-        })
+        };
+        Ok((step, limits))
+    }
+
+    /// A level that is short from the stage `at`. Only [`Watched::pressure`]
+    /// calls it.
+    fn staged(at: PressureLevel, spec: StageSpec<R>) -> Self {
+        Self {
+            bounds: Bounds::Stage(at),
+            hold: spec.hold,
+            reactions: spec.reactions,
+        }
     }
 }
 
@@ -436,18 +529,20 @@ impl<R> Ladder<R> {
         critical: Option<StepSpec<R, A>>,
         repeat_after: Span,
     ) -> Result<Self, InvalidLadder> {
-        let warning = Step::new(direction, warning).map_err(|source| InvalidLadder::Step {
-            level: Level::Warning,
-            source,
-        })?;
+        let (warning, warning_limits) =
+            Step::new(direction, warning).map_err(|source| InvalidLadder::Step {
+                level: Level::Warning,
+                source,
+            })?;
         let critical = critical
             .map(|spec| -> Result<Step<R>, InvalidLadder> {
-                let step = Step::new(direction, spec).map_err(|source| InvalidLadder::Step {
-                    level: Level::Critical,
-                    source,
-                })?;
-                check_units(&warning.limits, &step.limits)?;
-                check_past(direction, &warning.limits, &step.limits)?;
+                let (step, limits) =
+                    Step::new(direction, spec).map_err(|source| InvalidLadder::Step {
+                        level: Level::Critical,
+                        source,
+                    })?;
+                check_units(&warning_limits, &limits)?;
+                check_past(direction, &warning_limits, &limits)?;
                 Ok(step)
             })
             .transpose()?;
@@ -537,11 +632,11 @@ pub enum Reactions<'a> {
 }
 
 /// One level of a [`Watched`], lent to the judgement: which alarm it is, its
-/// limits and times, and what it does. Only [`Watched::step`] makes one.
+/// bounds and times, and what it does. Only [`Watched::step`] makes one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StepRef<'a> {
     alarm: Alarm,
-    limits: &'a Limits,
+    bounds: &'a Bounds,
     hold: Span,
     repeat_after: Span,
     reactions: Reactions<'a>,
@@ -553,9 +648,10 @@ impl<'a> StepRef<'a> {
         &self.alarm
     }
 
-    /// The two limits.
-    pub const fn limits(&self) -> &Limits {
-        self.limits
+    /// What decides whether a reading is short at this level: the two limits,
+    /// or the stage of memory pressure it is short from.
+    pub const fn bounds(&self) -> &Bounds {
+        self.bounds
     }
 
     /// How long a shortage must last before it is reported.
@@ -578,8 +674,7 @@ impl<'a> StepRef<'a> {
     /// the same kind of resource, or the reading of another group), which says
     /// nothing about it. This is the one place a reading meets a level.
     pub fn judge(&self, reading: &Reading) -> Option<Standing> {
-        let measured = reading.measured_for(&self.alarm.gauge, self.limits.unit())?;
-        self.limits.standing(measured)
+        self.bounds.judge(&self.alarm.gauge, reading)
     }
 
     /// Every reaction of the level that has terms, in order, with its name and
@@ -623,7 +718,8 @@ impl<'a> StepRef<'a> {
                 Reactions::Commands(commands),
                 Reading::MemoryAvailable { .. }
                 | Reading::SwapUsed(_)
-                | Reading::ProcessMemory { .. },
+                | Reading::ProcessMemory { .. }
+                | Reading::MemoryPressure(_),
             ) if !commands.is_empty() => Some(ReactionOrder::Other {
                 alarm: self.alarm.clone(),
                 since,
@@ -661,6 +757,11 @@ pub enum Watched {
     Processes {
         /// Which processes are counted, under which name.
         group: ProcessGroup,
+        /// The levels, and the commands to run.
+        ladder: Ladder<CommandLine>,
+    },
+    /// How hard the system says the memory is pressed.
+    Pressure {
         /// The levels, and the commands to run.
         ladder: Ladder<CommandLine>,
     },
@@ -747,11 +848,33 @@ impl Watched {
         })
     }
 
+    /// The memory pressure the system reports: the first level is short from
+    /// [`PressureLevel::Elevated`] up, the critical level from
+    /// [`PressureLevel::Critical`]. A level has no limits to give: the stage a
+    /// level is short from is fixed here and nowhere else, and the stages are
+    /// ordered, so the critical level lies past the first one. Nothing can be
+    /// refused, so this is no `Result`.
+    pub fn pressure(
+        warning: StageSpec<CommandLine>,
+        critical: Option<StageSpec<CommandLine>>,
+        repeat_after: Span,
+    ) -> Self {
+        Self::Pressure {
+            ladder: Ladder {
+                warning: Step::staged(PressureLevel::Elevated, warning),
+                critical: critical.map(|spec| Step::staged(PressureLevel::Critical, spec)),
+                repeat_after,
+            },
+        }
+    }
+
     /// The group of processes the watch counts, when it is one.
     pub const fn group(&self) -> Option<&ProcessGroup> {
         match self {
             Self::Processes { group, .. } => Some(group),
-            Self::Disk { .. } | Self::Memory { .. } | Self::Swap { .. } => None,
+            Self::Disk { .. } | Self::Memory { .. } | Self::Swap { .. } | Self::Pressure { .. } => {
+                None
+            }
         }
     }
 
@@ -768,6 +891,7 @@ impl Watched {
                 name: group.name().clone(),
                 selection: group.selection().mark(),
             },
+            Self::Pressure { .. } => Subject::Pressure,
         }
     }
 
@@ -786,20 +910,21 @@ impl Watched {
         match self {
             Self::Disk { ladder, .. } => ladder.step(level).map(|step| StepRef {
                 alarm,
-                limits: &step.limits,
+                bounds: &step.bounds,
                 hold: step.hold,
                 repeat_after: ladder.repeat_after,
                 reactions: Reactions::Disk(&step.reactions),
             }),
-            Self::Memory { ladder } | Self::Swap { ladder } | Self::Processes { ladder, .. } => {
-                ladder.step(level).map(|step| StepRef {
-                    alarm,
-                    limits: &step.limits,
-                    hold: step.hold,
-                    repeat_after: ladder.repeat_after,
-                    reactions: Reactions::Commands(&step.reactions),
-                })
-            }
+            Self::Memory { ladder }
+            | Self::Swap { ladder }
+            | Self::Processes { ladder, .. }
+            | Self::Pressure { ladder } => ladder.step(level).map(|step| StepRef {
+                alarm,
+                bounds: &step.bounds,
+                hold: step.hold,
+                repeat_after: ladder.repeat_after,
+                reactions: Reactions::Commands(&step.reactions),
+            }),
         }
     }
 
@@ -807,9 +932,10 @@ impl Watched {
     pub const fn probe_hold(&self) -> Span {
         match self {
             Self::Disk { ladder, .. } => ladder.probe_hold(),
-            Self::Memory { ladder } | Self::Swap { ladder } | Self::Processes { ladder, .. } => {
-                ladder.probe_hold()
-            }
+            Self::Memory { ladder }
+            | Self::Swap { ladder }
+            | Self::Processes { ladder, .. }
+            | Self::Pressure { ladder } => ladder.probe_hold(),
         }
     }
 
@@ -817,9 +943,10 @@ impl Watched {
     pub const fn repeat_after(&self) -> Span {
         match self {
             Self::Disk { ladder, .. } => ladder.repeat_after(),
-            Self::Memory { ladder } | Self::Swap { ladder } | Self::Processes { ladder, .. } => {
-                ladder.repeat_after()
-            }
+            Self::Memory { ladder }
+            | Self::Swap { ladder }
+            | Self::Processes { ladder, .. }
+            | Self::Pressure { ladder } => ladder.repeat_after(),
         }
     }
 
@@ -1388,6 +1515,10 @@ mod tests {
                     Some(spec(crit_enter, crit_leave)),
                     span,
                 ),
+                // No limits to put out of order: the table has no such case.
+                GaugeKind::MemoryPressure => {
+                    Ok(Watched::pressure(stage_spec(60), Some(stage_spec(0)), span))
+                }
             };
             assert_eq!(
                 made.map(|_| ()),
@@ -1441,7 +1572,8 @@ mod tests {
         let warning = one.step(Level::Warning).unwrap();
         assert_eq!(warning.hold(), hold);
         assert_eq!(warning.repeat_after(), repeat);
-        assert_eq!(warning.limits().enter(), size(8));
+        assert_eq!(warning.bounds().limits().map(Limits::enter), Some(size(8)));
+        assert_eq!(warning.bounds().stage(), None);
         assert_eq!(
             warning.alarm(),
             &Alarm {
@@ -1761,6 +1893,98 @@ mod tests {
         assert_eq!(
             critical.judge(&bytes_of_memory(49, 1000)),
             Some(Standing::Short)
+        );
+    }
+
+    fn stage_spec(hold: u64) -> StageSpec<CommandLine> {
+        StageSpec {
+            hold: Span::from_secs(hold),
+            reactions: vec![],
+        }
+    }
+
+    fn stage(level: PressureLevel) -> Reading {
+        Reading::MemoryPressure(level)
+    }
+
+    /// The first level is short from Elevated and the critical level from
+    /// Critical, whatever the settings say; below its stage a level is
+    /// recovered at once, and there is no band between.
+    #[test]
+    fn the_levels_of_pressure_are_short_from_their_own_stage_and_recovered_below_it() {
+        use PressureLevel::{Critical, Elevated, Normal};
+        use Standing::{Recovered, Short};
+        let watched = Watched::pressure(stage_spec(60), Some(stage_spec(0)), Span::from_secs(900));
+        assert_eq!(watched.id(), GaugeId::Pressure);
+        assert_eq!(watched.subject(), Subject::Pressure);
+        let warning = watched.step(Level::Warning).unwrap();
+        let critical = watched.step(Level::Critical).unwrap();
+        assert_eq!(warning.bounds().stage(), Some(Elevated));
+        assert_eq!(critical.bounds().stage(), Some(Critical));
+        assert_eq!(warning.bounds().limits(), None);
+        for (reading, first, second) in [
+            (Normal, Recovered, Recovered),
+            (Elevated, Short, Recovered),
+            (Critical, Short, Short),
+        ] {
+            assert_eq!(warning.judge(&stage(reading)), Some(first), "{reading:?}");
+            assert_eq!(critical.judge(&stage(reading)), Some(second), "{reading:?}");
+        }
+        assert_eq!(watched.probe_hold(), Span::from_secs(60));
+        assert_eq!(watched.repeat_after(), Span::from_secs(900));
+        assert_eq!(critical.hold(), Span::from_secs(0));
+        assert_eq!(
+            watched.step(Level::Warning).map(|step| step.alarm().name()),
+            Some("pressure".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_level_of_pressure_gives_no_answer_for_another_resource_and_no_other_level_for_pressure() {
+        let span = Span::from_secs(1);
+        let watched = Watched::pressure(stage_spec(1), None, span);
+        assert!(watched.step(Level::Critical).is_none());
+        let warning = watched.step(Level::Warning).unwrap();
+        for other in [
+            disk_reading(1),
+            memory_reading(1, 8),
+            Reading::SwapUsed(gib(100)),
+            processes_reading("java", 100),
+        ] {
+            assert_eq!(warning.judge(&other), None, "{other:?}");
+        }
+        let swap = Watched::swap(spec(8, 6), None, span).unwrap();
+        assert_eq!(
+            swap.step(Level::Warning)
+                .unwrap()
+                .judge(&stage(PressureLevel::Critical)),
+            None
+        );
+    }
+
+    #[test]
+    fn an_alert_of_pressure_orders_commands_like_memory_does() {
+        let line = CommandLine::new("notify", vec![]);
+        let began = Timestamp::from_micros(5_000_000);
+        let watched = Watched::pressure(
+            StageSpec {
+                hold: Span::from_secs(1),
+                reactions: vec![Conditioned::always(line.clone())],
+            },
+            None,
+            Span::from_secs(1),
+        );
+        let warning = watched.step(Level::Warning).unwrap();
+        assert_eq!(
+            warning.order_for(&stage(PressureLevel::Elevated), began),
+            Some(ReactionOrder::Other {
+                alarm: Alarm {
+                    gauge: GaugeId::Pressure,
+                    level: Level::Warning
+                },
+                since: began,
+                commands: vec![Conditioned::always(line)]
+            })
         );
     }
 }

@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use lanectl_core::app::ports::{DiskLedgerProbe, Probe, ProbeError};
 use lanectl_core::domain::census::{CensusRoot, DirPath, Protection, Snapshot};
 use lanectl_core::domain::cleanup::{Keep, KeepRelation, VolumeAnswer};
-use lanectl_core::domain::health::{Bytes, GaugeKind, Reading, VolumeName};
+use lanectl_core::domain::health::{Bytes, GaugeKind, PressureLevel, Reading, VolumeName};
 use lanectl_core::domain::holding::{HoldingRoot, LastWritten, RootPlace};
 use lanectl_core::domain::ids::{HoldingName, WorkspaceKey};
 use lanectl_core::domain::time::Timestamp;
@@ -52,6 +52,10 @@ struct State {
     /// available.
     memory_total: u64,
     swap: Answer,
+    /// Whether the memory pressure reads, fails or hangs; the stage it reads
+    /// as is `pressure_level`.
+    pressure: Answer,
+    pressure_level: PressureLevel,
     calls: Vec<GaugeKind>,
     disk_paths: Vec<PathBuf>,
     volumes: BTreeMap<WorkspaceKey, VolumeAnswer>,
@@ -72,6 +76,8 @@ impl Default for ScriptedProbe {
             memory: Answer::Unscripted,
             memory_total: DEFAULT_MEMORY_TOTAL,
             swap: Answer::Unscripted,
+            pressure: Answer::Unscripted,
+            pressure_level: PressureLevel::Normal,
             calls: Vec::new(),
             disk_paths: Vec::new(),
             volumes: BTreeMap::new(),
@@ -140,6 +146,16 @@ impl ScriptedProbe {
         };
     }
 
+    /// The memory pressure reads as `level`, from now on.
+    pub fn set_pressure(&self, level: PressureLevel) {
+        let mut state = self.state();
+        state.pressure = Answer::Reads {
+            volume: String::new(),
+            bytes: 0,
+        };
+        state.pressure_level = level;
+    }
+
     /// Reading `kind` fails, from now on.
     pub fn fail(&self, kind: GaugeKind) {
         let mut state = self.state();
@@ -147,6 +163,7 @@ impl ScriptedProbe {
             GaugeKind::DiskFree => state.disk = Answer::Fails,
             GaugeKind::MemoryAvailable => state.memory = Answer::Fails,
             GaugeKind::SwapUsed => state.swap = Answer::Fails,
+            GaugeKind::MemoryPressure => state.pressure = Answer::Fails,
             // The probe reads no process: the process table fails instead.
             GaugeKind::ProcessMemory => {}
         }
@@ -160,6 +177,7 @@ impl ScriptedProbe {
             GaugeKind::DiskFree => state.disk = Answer::Hangs,
             GaugeKind::MemoryAvailable => state.memory = Answer::Hangs,
             GaugeKind::SwapUsed => state.swap = Answer::Hangs,
+            GaugeKind::MemoryPressure => state.pressure = Answer::Hangs,
             // The probe reads no process: the process table's gate holds it.
             GaugeKind::ProcessMemory => {}
         }
@@ -241,6 +259,17 @@ impl Probe for ScriptedProbe {
         let result = match &state.swap {
             Answer::Reads { bytes, .. } => Some(Ok(Reading::SwapUsed(Bytes::new(*bytes)))),
             Answer::Unscripted | Answer::Fails => Some(Err(ProbeError::Swap(failure()))),
+            Answer::Hangs => None,
+        };
+        answer(result)
+    }
+
+    fn memory_pressure(&self) -> impl Future<Output = Result<Reading, ProbeError>> + Send {
+        let mut state = self.state();
+        state.calls.push(GaugeKind::MemoryPressure);
+        let result = match &state.pressure {
+            Answer::Reads { .. } => Some(Ok(Reading::MemoryPressure(state.pressure_level))),
+            Answer::Unscripted | Answer::Fails => Some(Err(ProbeError::Pressure(failure()))),
             Answer::Hangs => None,
         };
         answer(result)

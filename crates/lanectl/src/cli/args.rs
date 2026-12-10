@@ -902,6 +902,7 @@ mod tests {
             "[recipes.cargo]",
             "[health.disk]",
             "[health.swap]",
+            "[health.pressure]",
             "[daemon]",
             "listen = \"127.0.0.1:0\"",
             "LANECTL_",

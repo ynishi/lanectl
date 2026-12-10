@@ -29,8 +29,11 @@
 //! - `process_group`: which processes a group of processes counts, and the
 //!   one function that sums them ([`ProcessGroup`], [`Selection`],
 //!   [`SelectionMark`], [`ProcessGroup::measure`]).
-//! - `rule`: a watched thing with the limits and times of its levels, and what
-//!   to do ([`Watched`], [`StepSpec`], [`StepRef`], [`Standing`]).
+//! - `pressure`: the stage of memory pressure the system reports, the measure
+//!   of load ([`PressureLevel`]).
+//! - `rule`: a watched thing with the bounds and times of its levels, and what
+//!   to do ([`Watched`], [`StepSpec`], [`StageSpec`], [`StepRef`], [`Bounds`],
+//!   [`Standing`]).
 //! - `order`: the reactions a rule carries and the order one alert makes
 //!   ([`DiskReaction`], [`Reaction`], [`ReactionOrder`], [`SkipReason`]).
 //! - `terms`: the conditions a reaction runs under, how long it may run, and
@@ -74,8 +77,10 @@
 //!   no reading was ever taken of is not "ok": it is not read.
 //! - A state is kept only for the rule it was judged for ([`Subject`], and
 //!   [`GaugeRecord::kept_for`] for the levels).
-//! - A reading meets a level in [`StepRef::judge`] and nowhere else; which
-//!   process belongs to a group is [`ProcessGroup::measure`]'s alone.
+//! - A reading meets a level in [`StepRef::judge`] and nowhere else, whether
+//!   the level is bounded by limits (an amount) or by a stage of memory
+//!   pressure ([`Bounds`]); which process belongs to a group is
+//!   [`ProcessGroup::measure`]'s alone.
 //! - What a thing is called, and which resource that is, is [`GaugeId`]'s: its
 //!   name is [`GaugeId::name`] and its kind is [`GaugeId::kind`], and a level's
 //!   name is [`Level::name`]. Nothing else says them.
@@ -86,8 +91,10 @@
 //!   a more serious one, is [`LadderState::assess`]'s alone; a thing alerts at
 //!   one level at most in a round.
 //! - A [`Watched`] is made by the constructor of its kind with the limits of
-//!   its levels as [`StepSpec`]s, which carry no direction; the limits, the
-//!   levels and the ladder cannot be made outside this module.
+//!   its levels as [`StepSpec`]s, which carry no direction (the levels of the
+//!   memory pressure as [`StageSpec`]s, which carry no stage: the stage of each
+//!   level is fixed by [`Watched::pressure`]); the limits, the levels and the
+//!   ladder cannot be made outside this module.
 //! - Whether a reaction of an order runs now is decided by
 //!   [`Conditioned::admit`], whether the machine is quiet by
 //!   [`Quietness::of`], and what a reaction is called by [`ReactionKey::of`]
@@ -116,6 +123,7 @@ mod order;
 mod owner;
 mod pending;
 mod preempt;
+mod pressure;
 mod probe_state;
 mod process_group;
 mod quiet;
@@ -147,6 +155,7 @@ pub(crate) use order::{DoPlace, NotHere, ProjectWithoutWorktrees, alert_here};
 pub use owner::{InvalidOwnerFields, OwnerFields, ReactionOwner};
 pub use pending::{AlarmStatus, PendingAlerts};
 pub use preempt::{OrderCut, OrderSeq, Preempt, Preemption};
+pub use pressure::PressureLevel;
 pub use probe_state::ProbeState;
 pub use process_group::{InvalidSelection, ProcessGroup, Selection, SelectionMark};
 pub use quiet::{BusyWhy, Quietness};
@@ -154,8 +163,8 @@ pub use rank::{OrderRank, Tier};
 pub use reading::{Probe, Reading, ReadingNote, VolumeName};
 pub use record::{Checked, GaugeRecord};
 pub use rule::{
-    InvalidLadder, InvalidLimits, Ladder, LimitSide, Limits, Reactions, Standing, StepRef,
-    StepSpec, Watched,
+    Bounds, InvalidLadder, InvalidLimits, Ladder, LimitSide, Limits, Reactions, StageSpec,
+    Standing, StepRef, StepSpec, Watched,
 };
 pub(crate) use schedule::RefusedStep;
 pub use schedule::{

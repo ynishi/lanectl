@@ -1,18 +1,19 @@
 //! What the queue is told about the machine before it gives a slot above a
-//! lane's capacity: how much room the health check last found in memory and
-//! swap ([`Headroom`]), and when the last such slot was given ([`BurstGate`]).
+//! lane's capacity: how much load the health check last found, as the memory
+//! pressure the system reports ([`Headroom`]), and when the last such slot was
+//! given ([`BurstGate`]).
 //!
 //! ```text
-//!   the rules of the settings (memory, swap) ─┐
+//!   the rules of the settings (the pressure) ─┐
 //!   the gauge records the daemon stored ──────┼─ Headroom::of(.., now, health interval) ──> Open | Short | Unknown
 //!                                             │
-//!   for memory and for swap, each:            │
+//!   for each gauge of Headroom::NEEDS:        │
 //!     no rule, no record, never read ─────────┼──> Unknown
 //!     reads fail, or last read more than      │
 //!       FRESH_INTERVALS health intervals ago ─┼──> Unknown
 //!     a level pending or alerting ────────────┼──> Short
 //!     otherwise ──────────────────────────────┴──> Open
-//!   both together: any Short ──> Short, else any Unknown ──> Unknown, else Open
+//!   all together: any Short ──> Short, else any Unknown ──> Unknown, else Open
 //!
 //!   BurstGate { headroom, last burst grant, burst_settle } ──> Queue::with_burst ──> read by `place`
 //! ```
@@ -22,6 +23,10 @@
 //! - This module only describes the machine; whether a slot above the
 //!   capacity is given is decided in `place` alone, from a [`BurstGate`] and
 //!   the time of the placement.
+//! - Which gauges the gate needs is [`Headroom::NEEDS`] and nowhere else. They
+//!   are the load of the machine, which is the memory pressure the system
+//!   reports; how much memory is free or how much swap is in use is capacity,
+//!   and is watched on its own without closing the gate.
 //! - [`Headroom::of`] reads no clock and no store: the rules, the records,
 //!   the time and the health interval are its arguments. A record is taken as
 //!   the health check keeps it for the rule ([`GaugeRecord::kept_for`]) and
@@ -42,15 +47,15 @@
 use crate::domain::health::{GaugeId, GaugeRecord, GaugeView, ProbeView, Watched};
 use crate::domain::time::{Span, Timestamp};
 
-/// What the health check last found of the memory and the swap, as far as a
+/// What the health check last found of the load of the machine, as far as a
 /// slot above a lane's capacity is concerned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Headroom {
-    /// Memory and swap both have a rule, can be read, were read recently, and
-    /// are not short at any level.
+    /// Every gauge of [`Headroom::NEEDS`] has a rule, can be read, was read
+    /// recently, and is not short at any level.
     Open,
-    /// Memory or swap is short at some level (pending or alerting), as last
-    /// read.
+    /// A gauge of [`Headroom::NEEDS`] is short at some level (pending or
+    /// alerting), as last read.
     Short,
     /// It is not known: a rule is missing, or a resource was never read,
     /// cannot be read now, or was not read recently.
@@ -63,9 +68,14 @@ impl Headroom {
     /// allow for two rounds that were late or failed to write.
     pub const FRESH_INTERVALS: u64 = 3;
 
+    /// The gauges the gate looks at, the one place that says it: the memory
+    /// pressure the system reports. A gate that is told only of these is open
+    /// only while the system says memory is not under pressure.
+    pub const NEEDS: [GaugeId; 1] = [GaugeId::Pressure];
+
     /// The headroom the rules `watched` and the stored `records` say at `now`,
-    /// when the health check reads once every `interval`. Only the memory and
-    /// the swap count; every other rule and record is ignored.
+    /// when the health check reads once every `interval`. Only the gauges of
+    /// [`Headroom::NEEDS`] count; every other rule and record is ignored.
     pub fn of(
         watched: &[Watched],
         records: &[GaugeRecord],
@@ -73,11 +83,14 @@ impl Headroom {
         interval: Span,
     ) -> Self {
         let window = Span::from_micros(interval.as_micros().saturating_mul(Self::FRESH_INTERVALS));
-        let each = [GaugeId::Memory, GaugeId::Swap].map(|gauge| {
-            let rule = watched.iter().find(|rule| rule.id() == gauge);
-            let record = records.iter().find(|record| record.id() == gauge);
-            Self::of_one(rule, record, now, window)
-        });
+        let each: Vec<Self> = Self::NEEDS
+            .iter()
+            .map(|gauge| {
+                let rule = watched.iter().find(|rule| rule.id() == *gauge);
+                let record = records.iter().find(|record| record.id() == *gauge);
+                Self::of_one(rule, record, now, window)
+            })
+            .collect();
         if each.contains(&Self::Short) {
             Self::Short
         } else if each.contains(&Self::Unknown) {
@@ -169,7 +182,7 @@ impl BurstGate {
 mod tests {
     use super::*;
     use crate::domain::health::{
-        Amount, Bytes, GaugeState, LadderState, Level, ProbeState, StepSpec, Subject,
+        Amount, Bytes, GaugeState, LadderState, Level, ProbeState, StageSpec, StepSpec, Subject,
     };
     use crate::domain::testkit::{at, secs};
 
@@ -207,8 +220,20 @@ mod tests {
         .unwrap()
     }
 
+    fn pressure_rule() -> Watched {
+        Watched::pressure(
+            StageSpec {
+                hold: secs(60),
+                reactions: vec![],
+            },
+            None,
+            secs(900),
+        )
+    }
+
+    /// The pressure, and the capacity rules a settings file carries beside it.
     fn rules() -> Vec<Watched> {
-        vec![memory_rule(), swap_rule()]
+        vec![pressure_rule(), memory_rule(), swap_rule()]
     }
 
     /// A record of `subject`, normal, readable and read at `read_secs`.
@@ -247,8 +272,8 @@ mod tests {
     const INTERVAL: Span = Span::from_secs(60);
 
     #[test]
-    fn both_resources_normal_readable_and_read_recently_open_the_headroom() {
-        let records = [read(Subject::Memory, 100), read(Subject::Swap, 100)];
+    fn a_pressure_that_is_normal_readable_and_read_recently_opens_the_headroom() {
+        let records = [read(Subject::Pressure, 100)];
         assert_eq!(
             Headroom::of(&rules(), &records, at(130), INTERVAL),
             Headroom::Open
@@ -261,50 +286,62 @@ mod tests {
     }
 
     #[test]
-    fn a_resource_that_is_pending_or_alerting_makes_the_headroom_short() {
-        for short in [pending(Subject::Swap, 100), alerting(Subject::Swap, 100)] {
-            let records = [read(Subject::Memory, 100), short];
+    fn a_pressure_that_is_pending_or_alerting_makes_the_headroom_short() {
+        for short in [
+            pending(Subject::Pressure, 100),
+            alerting(Subject::Pressure, 100),
+        ] {
             assert_eq!(
-                Headroom::of(&rules(), &records, at(130), INTERVAL),
+                Headroom::of(&rules(), &[short], at(130), INTERVAL),
                 Headroom::Short
             );
         }
-        let records = [alerting(Subject::Memory, 100), read(Subject::Swap, 100)];
-        assert_eq!(
-            Headroom::of(&rules(), &records, at(130), INTERVAL),
-            Headroom::Short
-        );
     }
 
     #[test]
-    fn a_short_resource_outweighs_one_that_is_not_known() {
-        let records = [alerting(Subject::Memory, 100)];
+    fn only_the_pressure_counts_and_the_capacity_gauges_are_not_looked_at() {
+        // Memory and swap are short, and the system says there is no pressure:
+        // the gate is open, because they are capacity and not load.
+        let records = [
+            read(Subject::Pressure, 100),
+            alerting(Subject::Memory, 100),
+            alerting(Subject::Swap, 100),
+        ];
         assert_eq!(
-            Headroom::of(&[memory_rule()], &records, at(130), INTERVAL),
-            Headroom::Short
+            Headroom::of(&rules(), &records, at(130), INTERVAL),
+            Headroom::Open
         );
+        // And memory and swap that are fine do not open it by themselves.
+        let without = [read(Subject::Memory, 100), read(Subject::Swap, 100)];
+        assert_eq!(
+            Headroom::of(&rules(), &without, at(130), INTERVAL),
+            Headroom::Unknown
+        );
+        assert_eq!(Headroom::NEEDS, [GaugeId::Pressure]);
     }
 
     #[test]
     fn a_missing_rule_makes_the_headroom_unknown() {
-        let records = [read(Subject::Memory, 100), read(Subject::Swap, 100)];
-        assert_eq!(
-            Headroom::of(&[memory_rule()], &records, at(130), INTERVAL),
-            Headroom::Unknown
-        );
-        assert_eq!(
-            Headroom::of(&[swap_rule()], &records, at(130), INTERVAL),
-            Headroom::Unknown
-        );
-        assert_eq!(
-            Headroom::of(&[], &records, at(130), INTERVAL),
-            Headroom::Unknown
-        );
+        let records = [
+            read(Subject::Pressure, 100),
+            read(Subject::Memory, 100),
+            read(Subject::Swap, 100),
+        ];
+        for rules in [
+            vec![memory_rule(), swap_rule()],
+            vec![memory_rule()],
+            vec![],
+        ] {
+            assert_eq!(
+                Headroom::of(&rules, &records, at(130), INTERVAL),
+                Headroom::Unknown
+            );
+        }
     }
 
     #[test]
-    fn a_resource_never_read_or_with_no_record_makes_the_headroom_unknown() {
-        let never = [GaugeRecord::new(Subject::Memory), read(Subject::Swap, 100)];
+    fn a_pressure_never_read_or_with_no_record_makes_the_headroom_unknown() {
+        let never = [GaugeRecord::new(Subject::Pressure)];
         assert_eq!(
             Headroom::of(&rules(), &never, at(130), INTERVAL),
             Headroom::Unknown
@@ -317,27 +354,26 @@ mod tests {
     }
 
     #[test]
-    fn a_resource_whose_reads_fail_makes_the_headroom_unknown() {
+    fn a_pressure_whose_reads_fail_makes_the_headroom_unknown() {
         let failing = GaugeRecord {
             probe: ProbeState::Failing { since: at(110) },
-            ..read(Subject::Memory, 100)
+            ..read(Subject::Pressure, 100)
         };
-        let records = [failing, read(Subject::Swap, 100)];
         assert_eq!(
-            Headroom::of(&rules(), &records, at(130), INTERVAL),
+            Headroom::of(&rules(), &[failing], at(130), INTERVAL),
             Headroom::Unknown
         );
     }
 
     #[test]
     fn a_reading_older_than_three_health_intervals_makes_the_headroom_unknown() {
-        let records = [read(Subject::Memory, 100), read(Subject::Swap, 100)];
+        let records = [read(Subject::Pressure, 100)];
         assert_eq!(
             Headroom::of(&rules(), &records, at(281), INTERVAL),
             Headroom::Unknown
         );
         // An old reading that was short is not known any more either.
-        let old_short = [alerting(Subject::Memory, 100), read(Subject::Swap, 100)];
+        let old_short = [alerting(Subject::Pressure, 100)];
         assert_eq!(
             Headroom::of(&rules(), &old_short, at(1_000), INTERVAL),
             Headroom::Unknown
@@ -350,11 +386,7 @@ mod tests {
             slot: crate::domain::health::DiskSlot::Main,
             path: "/".into(),
         };
-        let records = [
-            alerting(disk, 100),
-            read(Subject::Memory, 100),
-            read(Subject::Swap, 100),
-        ];
+        let records = [alerting(disk, 100), read(Subject::Pressure, 100)];
         assert_eq!(
             Headroom::of(&rules(), &records, at(130), INTERVAL),
             Headroom::Open

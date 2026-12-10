@@ -5,13 +5,14 @@
 //!   MemoryAvailable   short when BELOW the entering limit   recovered when ABOVE the leaving limit
 //!   SwapUsed          short when ABOVE the entering limit   recovered when BELOW the leaving limit
 //!   ProcessMemory     short when ABOVE the entering limit   recovered when BELOW the leaving limit
+//!   MemoryPressure    short when the stage is AT or ABOVE the level's stage   recovered below it
 //! ```
 //!
 //! # Invariants
 //!
 //! - The set is closed: a resource that is added is a new variant, and the
 //!   compiler lists every place that has to learn it.
-//! - Each kind has one stable name (`disk`, `memory`, `swap`, `processes`),
+//! - Each kind has one stable name (`disk`, `memory`, `swap`, `processes`, `pressure`),
 //!   spelt here and nowhere else. Settings, the store and the output all take it from
 //!   [`GaugeKind::name`].
 //! - Which way is short is a property of the kind ([`GaugeKind::direction`]),
@@ -33,6 +34,9 @@ named! {
         SwapUsed => "swap",
         /// The resident memory of a group of processes.
         ProcessMemory => "processes",
+        /// How hard the system says the memory is pressed: the load, as the
+        /// memory and the swap in use are capacity.
+        MemoryPressure => "pressure",
     }
 }
 
@@ -52,7 +56,7 @@ impl GaugeKind {
     pub const fn direction(self) -> Direction {
         match self {
             Self::DiskFree | Self::MemoryAvailable => Direction::Below,
-            Self::SwapUsed | Self::ProcessMemory => Direction::Above,
+            Self::SwapUsed | Self::ProcessMemory | Self::MemoryPressure => Direction::Above,
         }
     }
 }
@@ -64,7 +68,7 @@ mod tests {
     #[test]
     fn each_kind_has_one_name_and_the_name_finds_the_kind() {
         let names: Vec<&str> = GaugeKind::ALL.iter().map(|kind| kind.name()).collect();
-        assert_eq!(names, ["disk", "memory", "swap", "processes"]);
+        assert_eq!(names, ["disk", "memory", "swap", "processes", "pressure"]);
         for kind in GaugeKind::ALL {
             assert_eq!(GaugeKind::from_name(kind.name()), Some(kind));
         }
@@ -73,10 +77,11 @@ mod tests {
     }
 
     #[test]
-    fn disk_and_memory_are_short_below_and_swap_and_processes_are_short_above() {
+    fn disk_and_memory_are_short_below_and_swap_processes_and_pressure_are_short_above() {
         assert_eq!(GaugeKind::DiskFree.direction(), Direction::Below);
         assert_eq!(GaugeKind::MemoryAvailable.direction(), Direction::Below);
         assert_eq!(GaugeKind::SwapUsed.direction(), Direction::Above);
         assert_eq!(GaugeKind::ProcessMemory.direction(), Direction::Above);
+        assert_eq!(GaugeKind::MemoryPressure.direction(), Direction::Above);
     }
 }

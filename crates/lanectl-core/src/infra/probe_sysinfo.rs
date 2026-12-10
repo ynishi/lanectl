@@ -1,4 +1,6 @@
-//! The probe port: the disk by `statfs`, memory and swap over `sysinfo`.
+//! The disk, memory and swap reads of the probe port: the disk by `statfs`,
+//! memory and swap over `sysinfo` (`MachineProbe` answers the port with these
+//! and the memory pressure of [`probe_pressure`](super::probe_pressure)).
 //!
 //! ```text
 //!   disk_free(path)        spawn_blocking ──> statfs(path) ──> blocks available to the user × block size
@@ -75,14 +77,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use sysinfo::{MemoryRefreshKind, System};
 use thiserror::Error;
 
-use crate::app::ports::{Probe, ProbeError, SourceError};
+use crate::app::ports::{ProbeError, SourceError};
 use crate::domain::cleanup::VolumeAnswer;
 use crate::domain::health::{Bytes, Reading, VolumeName};
 use crate::domain::ids::{InvalidName, WorkspaceKey};
 
 /// Whether a read of one kind is still on its thread.
 #[derive(Debug, Clone, Default)]
-struct InFlight(Arc<AtomicBool>);
+pub(super) struct InFlight(Arc<AtomicBool>);
 
 /// Reads the disk, memory and swap of the machine lanectl runs on. Clones
 /// share what each kind has in flight.
@@ -208,8 +210,9 @@ fn read_swap() -> Result<Reading, MemoryFailure> {
 /// `in_flight` stands for is still on its thread: then it is an error and no
 /// thread is started. The flag is set before the thread is asked for and
 /// cleared by the thread, so the future being dropped leaves it set until the
-/// read is really over.
-async fn blocking<T, E>(
+/// read is really over. The probe of memory pressure
+/// ([`probe_pressure`](super::probe_pressure)) reads under the same rule.
+pub(super) async fn blocking<T, E>(
     in_flight: &InFlight,
     work: impl FnOnce() -> Result<T, E> + Send + 'static,
 ) -> Result<T, SourceError>
@@ -232,8 +235,16 @@ where
     }
 }
 
-impl Probe for SysinfoProbe {
-    async fn disk_free(&self, path: &Path) -> Result<Reading, ProbeError> {
+/// The reads [`MachineProbe`](super::assemble::MachineProbe) answers
+/// [`Probe`](crate::app::ports::Probe) with, but for the memory pressure,
+/// which the operating system reports and `sysinfo` does not read.
+impl SysinfoProbe {
+    /// The free space of the volume that holds `path`.
+    ///
+    /// # Errors
+    ///
+    /// [`ProbeError::Disk`], as the module document lists.
+    pub async fn disk_free(&self, path: &Path) -> Result<Reading, ProbeError> {
         let at = path.to_path_buf();
         blocking(&self.disk, move || read_disk(&at))
             .await
@@ -243,19 +254,30 @@ impl Probe for SysinfoProbe {
             })
     }
 
-    async fn memory_available(&self) -> Result<Reading, ProbeError> {
+    /// The memory available and the total memory.
+    ///
+    /// # Errors
+    ///
+    /// [`ProbeError::Memory`], as the module document lists.
+    pub async fn memory_available(&self) -> Result<Reading, ProbeError> {
         blocking(&self.memory, read_memory)
             .await
             .map_err(ProbeError::Memory)
     }
 
-    async fn swap_used(&self) -> Result<Reading, ProbeError> {
+    /// The swap in use.
+    ///
+    /// # Errors
+    ///
+    /// [`ProbeError::Swap`], as the module document lists.
+    pub async fn swap_used(&self) -> Result<Reading, ProbeError> {
         blocking(&self.swap, read_swap)
             .await
             .map_err(ProbeError::Swap)
     }
 
-    async fn same_volume(&self, workspace: &WorkspaceKey, volume: &VolumeName) -> VolumeAnswer {
+    /// Whether `workspace` is on the volume named `volume`.
+    pub async fn same_volume(&self, workspace: &WorkspaceKey, volume: &VolumeName) -> VolumeAnswer {
         let (path, volume) = (PathBuf::from(workspace.as_str()), volume.clone());
         match blocking(&self.volume, move || on_volume(&path, &volume)).await {
             Ok(answer) => answer,

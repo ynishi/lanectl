@@ -10,6 +10,14 @@ and this project adheres to
 
 ### Added
 
+- The OS memory pressure as a gauge of the health check: `[health.pressure]`
+  (`hold`, `on_alert`) and an optional `[health.pressure.critical]` watch the
+  level the OS gives (`kern.memorystatus_vm_pressure_level` on macOS; PSI
+  `/proc/pressure/memory` on Linux, elevated at `some avg10` of 10 or more and
+  critical at `full avg10` of 10 or more). A level is a stage, not an amount,
+  so the table takes no `below`, `above` or `recover_*`. `status` and the
+  health records name it `pressure`.
+
 - A time limit on how long a `run` holds its slot, as a CI job has one:
   `[max_hold]` in the settings file gives seconds (or `"none"`) by class, with
   3600 for `build` and `rust` and no limit for `server` and other classes when
@@ -366,6 +374,14 @@ and this project adheres to
 
 ### Changed
 
+- A burst is judged by the OS memory pressure only. The memory available and
+  the swap in use are capacity: a machine can have little of either free and
+  still be under no pressure, so they no longer close or open the gate of a
+  burst. Settings files written before keep loading unchanged: a lane with a
+  burst and no `[health.pressure]` has the pressure watched with the default
+  hold (60 s) and no command, and nothing is refused for its absence. Without a
+  burst and without the table, the pressure is not watched. Saved state of an
+  earlier build loads as before; the new gauge only adds records.
 - The state file of an earlier build is upgraded when the daemon opens the
   store, not refused. A `state.json` of version 1 (written by builds before
   the records became the domain types) is copied to `state.json.v1`, the files

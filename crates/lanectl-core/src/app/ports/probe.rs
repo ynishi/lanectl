@@ -1,9 +1,11 @@
-//! The probe port: reading how much disk, memory and swap the machine has.
+//! The probe port: reading how much disk, memory and swap the machine has, and
+//! how hard the system says the memory is pressed.
 //!
 //! ```text
 //!   disk_free(path)       ──> Reading::DiskFree { volume, free }   the volume that holds `path`
 //!   memory_available()    ──> Reading::MemoryAvailable { available, total }   the total is never zero
 //!   swap_used()           ──> Reading::SwapUsed(bytes)
+//!   memory_pressure()     ──> Reading::MemoryPressure(PressureLevel)   the stage the system reports
 //!        each: Err(ProbeError) when the machine would not say
 //!   same_volume(workspace, volume) ──> VolumeAnswer { Same | Other | Unknown }
 //!        the key is a directory: a workspace's, or the one a sweep frees space on
@@ -36,10 +38,13 @@
 //!
 //! # Errors
 //!
-//! [`ProbeError::Disk`], [`ProbeError::Memory`] and [`ProbeError::Swap`] say
-//! which reading failed and keep why. The health check treats each as "the
-//! resource could not be read this time" (rule R-H3), never as a shortage. A
-//! read it gave up on after `timing.probe_timeout` is treated the same way.
+//! [`ProbeError::Disk`], [`ProbeError::Memory`], [`ProbeError::Swap`] and
+//! [`ProbeError::Pressure`] say which reading failed and keep why. The health
+//! check treats each as "the resource could not be read this time" (rule
+//! R-H3), never as a shortage. A read it gave up on after
+//! `timing.probe_timeout` is treated the same way. A stage the system gave that
+//! is none of the three stages is an error too, and so is a system that has no
+//! such reading at all, which the adapter's own doc says for each platform.
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -69,6 +74,9 @@ pub enum ProbeError {
     /// The swap in use could not be read.
     #[error("the swap in use could not be read")]
     Swap(#[source] SourceError),
+    /// The stage of memory pressure could not be read.
+    #[error("the memory pressure could not be read")]
+    Pressure(#[source] SourceError),
 }
 
 /// Reads the resources of the machine.
@@ -95,6 +103,16 @@ pub trait Probe: Send + Sync {
     ///
     /// [`ProbeError::Swap`] when the read fails.
     fn swap_used(&self) -> impl Future<Output = Result<Reading, ProbeError>> + Send;
+
+    /// How hard the system says the memory is pressed: the stage it reports,
+    /// which is how the load on the memory is read (the memory available and
+    /// the swap in use are capacity).
+    ///
+    /// # Errors
+    ///
+    /// [`ProbeError::Pressure`] when the system gives no stage, or one that is
+    /// none of the three.
+    fn memory_pressure(&self) -> impl Future<Output = Result<Reading, ProbeError>> + Send;
 
     /// Whether the workspace is on the volume `volume`, as named by a disk
     /// reading.

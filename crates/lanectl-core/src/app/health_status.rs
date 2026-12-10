@@ -179,7 +179,7 @@ impl CensusView {
 #[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct HealthStatus {
     /// The watched resources, in the order of their names
-    /// ([`GaugeId`](crate::domain::health::GaugeId)): the disks, memory, swap.
+    /// ([`GaugeId`](crate::domain::health::GaugeId)): the disks, memory, swap, the memory pressure.
     /// Empty when no rule is written.
     pub watched: Vec<WatchedStatus>,
     /// The reactions that wait, in the order of the resources and of each

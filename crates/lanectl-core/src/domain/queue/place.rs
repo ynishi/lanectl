@@ -59,9 +59,9 @@
 //!   waits for the gate (`ResourcesShort`, `ResourcesUnknown`,
 //!   `BurstSettling`) instead of for a slot: a slot above a capacity is there,
 //!   and the gate decides when it opens. The reason says what keeps the gate
-//!   shut: memory or swap short beats not known, and only a machine with
-//!   headroom waits for `burst_settle`, so `BurstSettling` is said only when
-//!   memory and swap are known to have room.
+//!   shut: a memory pressure that is not normal beats not known, and only a
+//!   machine with headroom waits for `burst_settle`, so `BurstSettling` is said
+//!   only when the memory pressure is known to be normal.
 //! - Nothing here stops what runs: a shut gate only keeps a new job from a
 //!   slot above a capacity.
 //! - Room is counted only through
@@ -93,20 +93,20 @@ pub enum WaitReason {
     /// waits until the hold ends.
     WorkspaceBeingCleaned,
     /// Every slot within the capacities is held; a lane has room above its
-    /// capacity, but memory or swap is short.
+    /// capacity, but the memory pressure is not normal.
     ResourcesShort,
     /// Every slot within the capacities is held; a lane has room above its
-    /// capacity, but it is not known that memory and swap have room: they are
-    /// not watched, cannot be read, or were not read recently.
+    /// capacity, but it is not known that the memory pressure is normal: it is
+    /// not watched, cannot be read, or was not read recently.
     ResourcesUnknown,
     /// Every slot within the capacities is held; a lane has room above its
-    /// capacity and memory and swap have room, but the last slot above a
+    /// capacity and the memory pressure is normal, but the last slot above a
     /// capacity was given less than `burst_settle` ago, so what it uses is not
     /// measured yet.
     BurstSettling {
         /// When `burst_settle` has passed since the last slot above a
-        /// capacity: the first moment the job can take one, if memory and
-        /// swap still have room then.
+        /// capacity: the first moment the job can take one, if the memory
+        /// pressure is still normal then.
         until: Timestamp,
     },
 }

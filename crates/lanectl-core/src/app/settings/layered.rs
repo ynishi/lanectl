@@ -175,7 +175,8 @@ impl Settings {
         let recipes = merge_recipes(&stack, &mut entries)?;
         let guard = merge_guard(&stack, &mut entries, &timing)?;
         let worktrees = merge_worktrees(&stack, &mut entries)?;
-        let health = merge_health(&stack, &mut entries, &worktrees.names())?;
+        let has_burst = lanes.iter().any(|lane| !lane.bursts().is_empty());
+        let health = merge_health(&stack, &mut entries, &worktrees.names(), has_burst)?;
         let (cleanup, sweeps) =
             merge_cleanup(&stack, &mut entries, &timing, &recipes, &protection)?;
         let (ledger, census) = merge_holdings(&stack, &mut entries, sweeps, &protection)?;

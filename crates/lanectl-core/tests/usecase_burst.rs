@@ -1,6 +1,7 @@
 //! A slot above a lane's capacity: `acquire` takes one only while the health
-//! check last found memory and swap normal, readable and read recently, and
-//! only one each `burst_settle`.
+//! check last found the memory pressure normal, readable and read recently, and
+//! only one each `burst_settle`. The amount of memory and swap does not decide
+//! it.
 //!
 //! The records of the health check are planted in the store, as a daemon would
 //! have left them; the clock is moved by the test.
@@ -23,11 +24,15 @@ mod common;
 use std::collections::{BTreeMap, BTreeSet};
 
 use common::{EARLIER, Harness, START, acquire_request, secs, settings, settings_with_burst};
-use lanectl_core::app::settings::{PartialLane, PartialMemory, PartialSwap};
+use lanectl_core::app::settings::{
+    PartialLane, PartialMemory, PartialPressure, PartialStage, PartialSwap,
+};
 use lanectl_core::app::{AcquireHolder, AcquireReport, WaitMode};
 use lanectl_core::domain::event::Event;
 use lanectl_core::domain::guard::GuardMode;
-use lanectl_core::domain::health::{Bytes, GaugeRecord, GaugeState, LadderState, Level, Subject};
+use lanectl_core::domain::health::{
+    Bytes, GaugeId, GaugeRecord, GaugeState, LadderState, Level, Subject,
+};
 use lanectl_core::domain::ids::{LaneName, LeaseId, ResourceClass};
 use lanectl_core::domain::lane::{Capacity, Slot};
 use lanectl_core::domain::queue::WaitReason;
@@ -45,8 +50,9 @@ fn build() -> ResourceClass {
 }
 
 /// A process whose `local` lane has a capacity of 1 and a burst of 3 for
-/// `build`, with a memory and a swap rule, a health interval of 60 s and the
-/// guard off.
+/// `build`, with a memory pressure rule (the one the burst reads) and a memory
+/// and a swap rule (which it does not look at), a health interval of 60 s and
+/// the guard off.
 fn watched() -> Harness {
     Harness::with_settings(settings(|args| {
         args.lanes.insert(
@@ -57,6 +63,14 @@ fn watched() -> Harness {
                 bursts: [(build(), 3)].into(),
             },
         );
+        args.health.pressure = Some(PartialPressure {
+            hold: Some(secs(60)),
+            on_alert: Some(vec![]),
+            critical: Some(PartialStage {
+                hold: None,
+                on_alert: Some(vec![]),
+            }),
+        });
         args.health.memory = Some(PartialMemory {
             below: Some(gib(2).into()),
             recover_above: Some(gib(3).into()),
@@ -84,11 +98,11 @@ fn normal(subject: Subject, read_at: Timestamp) -> GaugeRecord {
     }
 }
 
-/// A record of `subject` alerting at its first level, last read at `read_at`.
-fn alerting(subject: Subject, read_at: Timestamp) -> GaugeRecord {
+/// A record of `subject` alerting at `level`, last read at `read_at`.
+fn alerting_at(subject: Subject, level: Level, read_at: Timestamp) -> GaugeRecord {
     GaugeRecord {
         ladder: LadderState::normal().with(
-            Level::Warning,
+            level,
             GaugeState::Alerting {
                 since: read_at,
                 notified_at: read_at,
@@ -96,6 +110,11 @@ fn alerting(subject: Subject, read_at: Timestamp) -> GaugeRecord {
         ),
         ..normal(subject, read_at)
     }
+}
+
+/// A record of `subject` alerting at its first level, last read at `read_at`.
+fn alerting(subject: Subject, read_at: Timestamp) -> GaugeRecord {
+    alerting_at(subject, Level::Warning, read_at)
 }
 
 /// An `acquire` of `name` held by heartbeats, that does not wait.
@@ -137,10 +156,9 @@ fn granted_slots(h: &Harness) -> Vec<Slot> {
 }
 
 #[tokio::test]
-async fn a_second_job_is_granted_above_the_capacity_while_memory_and_swap_are_normal() {
+async fn a_second_job_is_granted_above_the_capacity_while_the_pressure_is_normal() {
     let h = watched();
-    h.store.plant_gauge_state(normal(Subject::Memory, START));
-    h.store.plant_gauge_state(normal(Subject::Swap, START));
+    h.store.plant_gauge_state(normal(Subject::Pressure, START));
 
     granted(acquire(&h, "first").await);
     granted(acquire(&h, "second").await);
@@ -156,8 +174,7 @@ async fn a_second_job_is_granted_above_the_capacity_while_memory_and_swap_are_no
 #[tokio::test]
 async fn status_names_the_lease_granted_above_the_capacity_and_not_the_one_within_it() {
     let h = watched();
-    h.store.plant_gauge_state(normal(Subject::Memory, START));
-    h.store.plant_gauge_state(normal(Subject::Swap, START));
+    h.store.plant_gauge_state(normal(Subject::Pressure, START));
     let within = granted(acquire(&h, "first").await);
 
     let before = h.status().await.unwrap();
@@ -179,14 +196,13 @@ async fn status_names_the_lease_granted_above_the_capacity_and_not_the_one_withi
 #[tokio::test]
 async fn a_second_slot_above_the_capacity_waits_for_burst_settle() {
     let h = watched();
-    h.store.plant_gauge_state(normal(Subject::Memory, START));
-    h.store.plant_gauge_state(normal(Subject::Swap, START));
+    h.store.plant_gauge_state(normal(Subject::Pressure, START));
     granted(acquire(&h, "first").await);
     granted(acquire(&h, "second").await);
 
-    // The burst ceiling (3) has room and memory and swap are normal, but the
-    // last burst was just now: the job waits for `burst_settle`, and says
-    // when it ends, not that memory and swap are unknown.
+    // The burst ceiling (3) has room and the pressure is normal, but the last
+    // burst was just now: the job waits for `burst_settle`, and says when it
+    // ends, not that the pressure is unknown.
     assert_eq!(
         busy(acquire(&h, "third").await),
         WaitReason::BurstSettling {
@@ -194,7 +210,7 @@ async fn a_second_slot_above_the_capacity_waits_for_burst_settle() {
         }
     );
 
-    // `burst_settle` is 60 s by default; the readings are still recent.
+    // `burst_settle` is 60 s by default; the reading is still recent.
     h.clock.advance(secs(60));
     granted(acquire(&h, "fourth").await);
     assert_eq!(
@@ -204,10 +220,10 @@ async fn a_second_slot_above_the_capacity_waits_for_burst_settle() {
 }
 
 #[tokio::test]
-async fn a_job_waits_at_the_capacity_when_memory_is_alerting() {
+async fn a_job_waits_at_the_capacity_when_the_pressure_is_elevated() {
     let h = watched();
-    h.store.plant_gauge_state(alerting(Subject::Memory, START));
-    h.store.plant_gauge_state(normal(Subject::Swap, START));
+    h.store
+        .plant_gauge_state(alerting(Subject::Pressure, START));
     granted(acquire(&h, "first").await);
 
     assert_eq!(
@@ -218,11 +234,25 @@ async fn a_job_waits_at_the_capacity_when_memory_is_alerting() {
 }
 
 #[tokio::test]
-async fn a_job_waits_at_the_capacity_when_the_readings_are_stale() {
+async fn a_job_waits_at_the_capacity_when_the_pressure_is_critical() {
+    let h = watched();
+    h.store
+        .plant_gauge_state(alerting_at(Subject::Pressure, Level::Critical, START));
+    granted(acquire(&h, "first").await);
+
+    assert_eq!(
+        busy(acquire(&h, "second").await),
+        WaitReason::ResourcesShort
+    );
+    assert_eq!(granted_slots(&h), [Slot::Capacity]);
+}
+
+#[tokio::test]
+async fn a_job_waits_at_the_capacity_when_the_reading_is_stale() {
     let h = watched();
     // Read long before three health intervals ago: a daemon that stopped.
-    h.store.plant_gauge_state(normal(Subject::Memory, EARLIER));
-    h.store.plant_gauge_state(normal(Subject::Swap, EARLIER));
+    h.store
+        .plant_gauge_state(normal(Subject::Pressure, EARLIER));
     granted(acquire(&h, "first").await);
 
     assert_eq!(
@@ -233,7 +263,9 @@ async fn a_job_waits_at_the_capacity_when_the_readings_are_stale() {
 }
 
 #[tokio::test]
-async fn a_job_waits_at_the_capacity_when_memory_and_swap_are_not_watched() {
+async fn a_job_waits_at_the_capacity_when_the_pressure_was_never_read() {
+    // The settings watch the pressure, as a burst needs, but no daemon has
+    // read it: memory and swap that are normal do not stand in for it.
     let h = Harness::with_settings(settings_with_burst(1, 3));
     h.store.plant_gauge_state(normal(Subject::Memory, START));
     h.store.plant_gauge_state(normal(Subject::Swap, START));
@@ -244,4 +276,37 @@ async fn a_job_waits_at_the_capacity_when_memory_and_swap_are_not_watched() {
         WaitReason::ResourcesUnknown
     );
     assert_eq!(granted_slots(&h), [Slot::Capacity]);
+}
+
+#[tokio::test]
+async fn memory_and_swap_that_alert_do_not_close_the_gate_while_the_pressure_is_normal() {
+    let h = watched();
+    h.store.plant_gauge_state(normal(Subject::Pressure, START));
+    h.store.plant_gauge_state(alerting(Subject::Memory, START));
+    h.store.plant_gauge_state(alerting(Subject::Swap, START));
+
+    granted(acquire(&h, "first").await);
+    granted(acquire(&h, "second").await);
+
+    assert_eq!(granted_slots(&h), [Slot::Capacity, Slot::Burst]);
+}
+
+#[tokio::test]
+async fn settings_with_a_burst_and_no_pressure_table_watch_the_pressure_and_open_the_gate() {
+    // A settings file written before `[health.pressure]` existed: a burst and
+    // no table. The pressure is watched anyway, so a normal reading opens the
+    // gate.
+    let sourced = settings_with_burst(1, 3);
+    let watches = sourced.settings().health().watches();
+    let h = Harness::with_settings(sourced);
+    assert_eq!(
+        watches.iter().map(|rule| rule.id()).collect::<Vec<_>>(),
+        [GaugeId::Pressure]
+    );
+    h.store.plant_gauge_state(normal(Subject::Pressure, START));
+
+    granted(acquire(&h, "first").await);
+    granted(acquire(&h, "second").await);
+
+    assert_eq!(granted_slots(&h), [Slot::Capacity, Slot::Burst]);
 }

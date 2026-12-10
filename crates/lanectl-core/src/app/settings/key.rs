@@ -14,7 +14,8 @@
 //!   lane / recipe ... ──format──> "lanes.<name>.capacity.<class>", "lanes.<name>.burst.<class>",
 //!                                 "recipes.<name>.env.<VAR>"
 //!   health_rule(gauge, level, field) ──> "health.disk.below", "health.disk.critical.below", "health.disks.data.path",
-//!                                         "health.swap.recover_below", "health.memory.on_alert"
+//!                                         "health.swap.recover_below", "health.memory.on_alert",
+//!                                         "health.pressure.hold", "health.pressure.critical.on_alert"
 //!   holding_key(index, HoldingKeyPath) ──> "holdings[1].sweep", "holdings[1].reclaim_when.above.high"
 //!   CensusKey ──key()──> "census.scan", "census.top", "census.min_size", "census.min_growth"
 //!   DaemonKey ──key()──> "daemon.listen"
@@ -584,7 +585,7 @@ impl RuleField {
 
 /// The key of the table of one level of the rule of a watched thing: the
 /// table of `gauge` itself for the first level (`health.disk`,
-/// `health.disks.data`, `health.memory`, `health.swap`,
+/// `health.disks.data`, `health.memory`, `health.swap`, `health.pressure`,
 /// `health.processes.java`), and a table inside it named by the level
 /// (`health.disk.critical`) for a level after the first. `None` is the first
 /// level.
@@ -592,7 +593,7 @@ pub fn health_table(gauge: &GaugeId, level: Option<Level>) -> String {
     let table = match gauge {
         GaugeId::Disk(DiskSlot::Named(name)) => health_disk_written(name),
         GaugeId::Processes(name) => health_group_written(name),
-        GaugeId::Disk(DiskSlot::Main) | GaugeId::Memory | GaugeId::Swap => {
+        GaugeId::Disk(DiskSlot::Main) | GaugeId::Memory | GaugeId::Swap | GaugeId::Pressure => {
             format!("health.{}", gauge.kind().name())
         }
     };
@@ -790,7 +791,7 @@ pub fn lane_capacity(name: impl Display, class: impl Display) -> String {
 }
 
 /// The key of a lane's burst for one class: how many slots it may hold at
-/// most while memory and swap have room, a sibling of its capacity.
+/// most while the memory pressure is normal, a sibling of its capacity.
 pub fn lane_burst(name: impl Display, class: impl Display) -> String {
     format!("{}.burst.{class}", lane(name))
 }
@@ -1006,6 +1007,24 @@ mod tests {
                 Some(Level::Critical),
                 RuleField::Leave,
                 "health.swap.critical.recover_below",
+            ),
+            (
+                &GaugeId::Pressure,
+                None,
+                RuleField::Hold,
+                "health.pressure.hold",
+            ),
+            (
+                &GaugeId::Pressure,
+                Some(Level::Warning),
+                RuleField::OnAlert,
+                "health.pressure.on_alert",
+            ),
+            (
+                &GaugeId::Pressure,
+                Some(Level::Critical),
+                RuleField::OnAlert,
+                "health.pressure.critical.on_alert",
             ),
         ];
         for (gauge, level, field, key) in cases {

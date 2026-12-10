@@ -28,13 +28,15 @@
 //! - **Burst**: an optional ceiling of a class on a lane, at least its capacity
 //!   (`burst = { build = 3 }` under `[lanes.local]`). When every slot within the
 //!   capacity is held, the next job in line may take a slot above it, up to the
-//!   burst, only while the health check finds memory and swap normal, readable
-//!   and read within three daemon ticks, and only one each `timing.burst_settle`
-//!   (60 s by default). Otherwise the job waits and says why:
-//!   `resources_short` when memory or swap is short, `resources_unknown` when
-//!   they are not known to have room, and `burst_settling` (with
-//!   `until_micros`, when the next slot above the capacity may be given) when
-//!   they have room but the last such slot was given less than
+//!   burst, only while the health check finds the OS memory pressure normal,
+//!   readable and read within three daemon ticks, and only one each
+//!   `timing.burst_settle` (60 s by default). The memory available and the swap
+//!   in use are capacity and do not decide it. Otherwise the job waits and says
+//!   why: `resources_short` when the pressure is elevated or critical,
+//!   `resources_unknown` when it is not known to be normal, and
+//!   `burst_settling` (with `until_micros`, when the next slot above the
+//!   capacity may be given) when it is normal but the last such slot was given
+//!   less than
 //!   `timing.burst_settle` ago. A job that runs is never stopped for this. The
 //!   grant is recorded as a `lease_granted` event marked `burst`.
 //! - **Lane**: a place a job runs. Only a local lane, this machine, runs jobs
@@ -132,10 +134,11 @@
 //!   own session (a LaunchAgent on macOS, a `--user` unit on Linux), so that it
 //!   runs without being started by hand. A service manager does not promise one
 //!   instance; the lock of the state directory does.
-//! - **Health check**: the daemon's reading of the disk, the memory and the
-//!   swap, for the resources the settings have a rule for. A rule has a limit
-//!   to enter a shortage, a limit to leave it and a time the shortage must
-//!   last; a shortage that has lasted is an alert, and the rule may list
+//! - **Health check**: the daemon's reading of the disk, the memory, the swap
+//!   and the OS memory pressure, for the resources the settings have a rule
+//!   for. A rule has a limit to enter a shortage, a limit to leave it and a
+//!   time the shortage must last (the pressure has a stage in place of the
+//!   limits); a shortage that has lasted is an alert, and the rule may list
 //!   commands to run at an alert.
 //!
 //! # Map
@@ -514,10 +517,16 @@
 //! only those the settings file has a rule for: `[health.disk]` (the free space
 //! of the volume that holds a path), `[health.memory]` (the memory available to
 //! programs, as a size or as a share of the total) and `[health.swap]` (the
-//! swap in use), and `[health.processes.<name>]`, the resident memory of the
-//! processes a `match` of patterns names, summed (named `processes:<name>`; it
-//! reads the process table once in a round that watches such a group). With no
-//! rule written, which is the default, nothing is read. A rule gives two limits and a holding time:
+//! swap in use), `[health.pressure]` (the memory pressure the OS gives:
+//! `kern.memorystatus_vm_pressure_level` on macOS, PSI `/proc/pressure/memory`
+//! on Linux; warning while it is elevated and, with
+//! `[health.pressure.critical]`, critical while it is critical; it takes `hold`
+//! and `on_alert` and no limits), and `[health.processes.<name>]`, the resident
+//! memory of the processes a `match` of patterns names, summed (named
+//! `processes:<name>`; it reads the process table once in a round that watches
+//! such a group). With no rule written, which is the default, nothing is read,
+//! except that a lane with a burst has the pressure watched with the default
+//! hold and no command when `[health.pressure]` is not written. A rule gives two limits and a holding time:
 //! a resource that is past the first limit for the whole of `hold` is recorded
 //! as an alert, the alert is recorded again every `health.repeat_after` while
 //! the shortage lasts, and a reading past the second limit records the
@@ -1432,8 +1441,8 @@
 //! - A slot above a capacity (a burst) counts every job alike: a heavy build
 //!   and a light one take one slot each. What keeps the machine from too many
 //!   is the burst itself, one such slot each `timing.burst_settle`, and the
-//!   memory and swap rules of the health check, which must both be written for
-//!   any such slot to be given. Whether a reading is recent is judged with the
+//!   memory pressure the health check reads, which is watched whenever a lane
+//!   has a burst. Whether a reading is recent is judged with the
 //!   `timing.daemon_tick` of the command that asks, so a daemon started with a
 //!   longer tick can leave its readings looking old, and then no such slot is
 //!   given.

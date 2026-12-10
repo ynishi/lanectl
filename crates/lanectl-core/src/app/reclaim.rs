@@ -38,7 +38,7 @@
 //!   in, so the domain can answer for an id that has ended.
 //! - When some lane has a burst, the queue of step 3 (and of a preview) is
 //!   told the burst gate in the same transaction: the headroom of the stored
-//!   memory and swap records ([`Headroom::of`], with the daemon's tick as the
+//!   memory pressure record ([`Headroom::of`], with the daemon's tick as the
 //!   health interval) and the last grant above a capacity
 //!   ([`StoreTx::last_burst_grant`]). So a grant above a capacity is decided
 //!   on what is stored at that moment, and two callers cannot both take the
@@ -134,7 +134,7 @@ fn record_reaped(tx: &mut dyn StoreTx, reaped: &Reaped) -> Result<(), StoreError
 }
 
 /// What the settings say about slots above a capacity: the rules of the
-/// health check (of which the memory and the swap count), how often it reads,
+/// health check (of which the memory pressure counts), how often it reads,
 /// and how long after one such slot the next waits.
 #[derive(Debug)]
 struct BurstInputs {

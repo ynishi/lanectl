@@ -63,8 +63,8 @@ impl LinePosition {
 /// Whether a wait for a slot can end by waiting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WaitOutlook {
-    /// A slot can come free, the hold can end, memory and swap can be found
-    /// to have room, or `burst_settle` can pass, so waiting can end.
+    /// A slot can come free, the hold can end, the memory pressure can be found
+    /// normal, or `burst_settle` can pass, so waiting can end.
     MayEnd,
     /// Nothing that a waiting job sees changes the answer: the settings of this
     /// process decide it, and they are read once at its start.

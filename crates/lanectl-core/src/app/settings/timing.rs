@@ -14,7 +14,7 @@
 //!   probe timeout        10 s     how long the health check waits for one read of a resource
 //!   wait notice every    60 s     how often a wait that has nothing new to say says it is still waiting
 //!   burst settle         60 s     how long after a slot above a capacity the next waits; one daemon tick, so the
-//!                                 health check reads memory and swap with the new build running before another
+//!                                 health check reads the memory pressure with the new build running before another
 //! ```
 //!
 //! # Invariants

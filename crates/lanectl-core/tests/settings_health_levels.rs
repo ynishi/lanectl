@@ -19,8 +19,8 @@ use lanectl_core::app::settings::{
 };
 use lanectl_core::app::{Settings, SourcedSettings};
 use lanectl_core::domain::health::{
-    Alarm, Bytes, Conditioned, DiskName, DiskReaction, DiskSlot, GaugeId, Level, ReactionKey,
-    Reactions, StepSpec, Watched,
+    Alarm, Bytes, Conditioned, DiskName, DiskReaction, DiskSlot, GaugeId, Level, Limits,
+    ReactionKey, Reactions, StepSpec, Watched,
 };
 use lanectl_core::domain::job::CommandLine;
 use lanectl_core::domain::time::Span;
@@ -90,6 +90,20 @@ fn level<'a>(
     watched(sourced, name)
         .step(level)
         .unwrap_or_else(|| panic!("{name} has no {level:?}"))
+}
+
+/// The limits of a step that is judged by amounts: every step these tests ask
+/// for is, and a step of the memory pressure, which has a stage, is not.
+trait Amounts {
+    fn limits(&self) -> &Limits;
+}
+
+impl Amounts for lanectl_core::domain::health::StepRef<'_> {
+    fn limits(&self) -> &Limits {
+        self.bounds()
+            .limits()
+            .expect("the step is judged by amounts")
+    }
 }
 
 const DISK: &str = "[health.disk]\npath = \"/\"\nbelow = \"30GiB\"\nrecover_above = \"32GiB\"\n";

@@ -7,6 +7,7 @@
 //!   GaugeId::Memory                          "memory"
 //!   GaugeId::Swap                            "swap"
 //!   GaugeId::Processes(java)                 "processes:java"   a group of processes, `[health.processes.java]`
+//!   GaugeId::Pressure                        "pressure"      the memory pressure of the system, `[health.pressure]`
 //!
 //!   Level::Warning < Level::Critical         "warning" "critical"
 //!   Alarm { gauge, level }                   "disk"   "disk critical"   "disk:data critical"
@@ -216,6 +217,8 @@ pub enum GaugeId {
     Swap,
     /// The resident memory of one group of processes.
     Processes(GroupName),
+    /// How hard the system says the memory is pressed.
+    Pressure,
 }
 
 impl GaugeId {
@@ -226,6 +229,7 @@ impl GaugeId {
             Self::Memory => GaugeKind::MemoryAvailable,
             Self::Swap => GaugeKind::SwapUsed,
             Self::Processes(_) => GaugeKind::ProcessMemory,
+            Self::Pressure => GaugeKind::MemoryPressure,
         }
     }
 
@@ -237,7 +241,9 @@ impl GaugeId {
                 format!("{}:{name}", self.kind().name())
             }
             Self::Processes(name) => format!("{}:{name}", self.kind().name()),
-            Self::Disk(DiskSlot::Main) | Self::Memory | Self::Swap => self.kind().name().to_owned(),
+            Self::Disk(DiskSlot::Main) | Self::Memory | Self::Swap | Self::Pressure => {
+                self.kind().name().to_owned()
+            }
         }
     }
 
@@ -269,6 +275,7 @@ impl GaugeId {
             Some(GaugeKind::DiskFree) => Ok(Self::Disk(DiskSlot::Main)),
             Some(GaugeKind::MemoryAvailable) => Ok(Self::Memory),
             Some(GaugeKind::SwapUsed) => Ok(Self::Swap),
+            Some(GaugeKind::MemoryPressure) => Ok(Self::Pressure),
             // A group is always named: the kind's name alone names no gauge.
             Some(GaugeKind::ProcessMemory) | None => {
                 Err(InvalidGaugeName::Unknown(text.to_owned()))
@@ -480,6 +487,7 @@ mod tests {
                 "processes:old-daemons",
                 GaugeKind::ProcessMemory,
             ),
+            (GaugeId::Pressure, "pressure", GaugeKind::MemoryPressure),
         ];
         for (id, name, kind) in cases {
             assert_eq!(id.name(), name);
@@ -497,6 +505,8 @@ mod tests {
             "disk ",
             "memory:x",
             "swap:a",
+            "pressure:x",
+            "Pressure",
             "disk:disk:x",
         ] {
             assert!(GaugeId::from_name(text).is_err(), "{text:?}");
@@ -526,6 +536,7 @@ mod tests {
             group("b"),
             named("a"),
             group("a"),
+            GaugeId::Pressure,
             GaugeId::Disk(DiskSlot::Main),
         ];
         ids.sort();
@@ -539,7 +550,8 @@ mod tests {
                 "memory",
                 "swap",
                 "processes:a",
-                "processes:b"
+                "processes:b",
+                "pressure"
             ]
         );
     }

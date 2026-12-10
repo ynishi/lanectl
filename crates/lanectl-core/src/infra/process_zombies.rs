@@ -21,10 +21,10 @@
 //! - Nothing here is `unsafe`, and nothing is kept between calls.
 
 use std::collections::HashSet;
-use std::io::Read;
-use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::process::Command;
 use std::time::Duration;
+
+use super::command_output::output_within;
 
 /// The pids that are zombies now, or `None` when that could not be told.
 /// Blocks, for `limit` at most.
@@ -49,34 +49,9 @@ pub(super) fn zombie_pids(limit: Duration) -> Option<HashSet<u32>> {
 /// What `/bin/ps -axo pid=,stat=` printed, or `None` when it failed or was late.
 #[cfg_attr(not(lanectl_platform = "macos"), allow(dead_code))]
 fn ps_output(limit: Duration) -> Option<String> {
-    use std::os::unix::process::CommandExt;
-    let mut child = Command::new("/bin/ps")
-        .args(["-axo", "pid=,stat="])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()
-        .ok()?;
-    let mut out = child.stdout.take()?;
-    let (send, receive) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut text = String::new();
-        let read = out.read_to_string(&mut text);
-        // The receiver may be gone when the limit passed.
-        let _ = send.send(read.map(|_| text));
-    });
-    match receive.recv_timeout(limit) {
-        Ok(Ok(text)) => {
-            let status = child.wait().ok()?;
-            status.success().then_some(text)
-        }
-        Ok(Err(_)) | Err(_) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            None
-        }
-    }
+    let mut command = Command::new("/bin/ps");
+    command.args(["-axo", "pid=,stat="]);
+    output_within(command, limit)
 }
 
 /// The zombie pids in the output of `ps -axo pid=,stat=`; `None` when a line

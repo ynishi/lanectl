@@ -129,7 +129,7 @@ For a coding agent:
   not). The name lanectl gives a `run` with no `--owner` is never told.
 
   Builds started without `lanectl run` are recorded by the daemon and shown by
-  `lanectl status`, which also shows a disk, memory or swap that the daemon
+  `lanectl status`, which also shows a disk, memory, swap or memory pressure that the daemon
   watches (or a group of processes) and finds short. If a build ended with 143, see whether the guard
   stopped it: `lanectl log --kind stop_asked --since 10m`.
 
@@ -207,11 +207,12 @@ The settings file:
 
       [lanes.local]
       capacity = {{ build = 2 }}            # two builds at a time
-      burst = {{ build = 3 }}               # optional: a third while memory and swap have room; at least the capacity
+      burst = {{ build = 3 }}               # optional: a third while the memory pressure is normal; at least the capacity
+                                          # (the pressure is watched for it, with [health.pressure] or without)
 
       [timing]
       wait_timeout = 600                  # seconds
-      probe_timeout = 10                  # seconds the daemon waits for one read of disk, memory or swap
+      probe_timeout = 10                  # seconds the daemon waits for one read of disk, memory, swap or the memory pressure
       wait_notice_every = 60              # seconds between \"still waiting\" lines of a wait that has nothing new to say
       burst_settle = 60                   # seconds after a slot above the capacity before the next one
 
@@ -263,6 +264,13 @@ The settings file:
       [health.memory]                     # short BELOW `below`; a size or a share of the total, one unit for the rule
       below = \"15%\"                       # a whole number 0 to 100 and a percent sign (only memory takes one)
       recover_above = \"20%\"
+
+      [health.pressure]                   # the memory pressure the operating system reports: normal, elevated, critical
+      hold = 30                           # seconds it stays elevated before the alert; it has no limits to write
+      on_alert = [{{ do = \"command\", argv = [\"notify-send\", \"memory pressure\"] }}]
+
+      [health.pressure.critical]          # alerts at the stage critical; written only with the table above
+      hold = 0                            # not written: the rule's own `hold`
 
       [health.processes.java]             # the resident memory of the processes that `match`, summed; watched as `processes:java`
       match = [{{ program = [\"java\"] }}]    # one or more; each takes `program`, `any_arg` and `no_arg` (whole words)
@@ -354,6 +362,17 @@ The settings file:
   A `[[health.schedule]]` entry has an `every` (seconds) or an `at` (daily, as in
   `at = \"03:00+09:00\"`; the offset from UTC is required), not both.
 
+  [health.pressure] is the one measure of load: the stage of the memory
+  pressure that the operating system itself reports (on macOS the sysctl
+  `kern.memorystatus_vm_pressure_level`, on Linux `/proc/pressure/memory`, which
+  needs a kernel with PSI: without it the pressure cannot be read and a burst
+  never opens). It has no limits: the first level alerts at `elevated`, `critical`
+  at `critical`, and each recovers below its stage. A lane's `burst` opens only
+  while the stage is normal. Settings with a `burst` and no [health.pressure]
+  still load: the pressure is watched with a `hold` of 60 and no command.
+  [health.memory] and [health.swap] stay as watches of capacity and do not
+  decide a burst.
+
   [health.memory] has `below` and `recover_above` like the disk, and
   [health.memory.critical], [health.swap.critical] and
   [health.processes.<name>.critical] are written as the disk's. A limit that
@@ -366,7 +385,7 @@ The settings file:
   `timeout` how long it may run. lanectl runs the command and records how it
   ended; what the command restarts or stops is its own. The
   disk's `on_alert` also takes `{{ do = \"clean\" }}`, which cleans the workspaces on
-  the volume that ran short; memory and swap refuse it. The directories a
+  the volume that ran short; memory, swap and the memory pressure refuse it. The directories a
   cleaning may remove are only the `artifacts` of recipes, which come only from
   this file as well. `cleanup.keep` and `cleanup.roots` are set in this file;
   `lanectl keep` declares the same kind of keep from the command line.
@@ -795,10 +814,12 @@ then SIGKILL after `guard.stop_grace`), and with `guard.stop_scope` \
 `lanectl status` shows what it found and how many builds ran below each \
 lease.
 
-It also watches the disk, the memory and the swap, and the resident \
+It also watches the disk, the memory, the swap, the memory pressure \
+(the stage the operating system reports) and the resident \
 memory of groups of processes, but only those the settings file has a \
 rule for (`[health.disk]`, `[health.memory]`, `[health.swap]`, \
-`[health.processes.<name>]`); with none written it reads nothing. A resource that is \
+`[health.pressure]`, `[health.processes.<name>]`); with none written it reads nothing, \
+except the memory pressure, which a lane with a `burst` has watched anyway. A resource that is \
 past its limit for the rule's `hold` is recorded as an alert, again \
 every `health.repeat_after` while it lasts, and once more when it has \
 recovered. A read that takes longer than `timing.probe_timeout` is given \

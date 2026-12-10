@@ -46,7 +46,9 @@
 //!   has a capacity on that lane, and is at least that capacity; it is checked
 //!   after the layers are merged, like every other value. No burst is written
 //!   by default, so a lane gives no slot above its capacity unless a layer
-//!   asks for it.
+//!   asks for it. A slot above a capacity is given only while the memory
+//!   pressure is normal, so a lane that has a burst has the memory pressure
+//!   watched, with the defaults when no layer wrote `[health.pressure]`.
 //! - `guard.confirm_after` is at least twice `timing.guard_tick`, so a build
 //!   is read as a stray at two rounds, at least, before it is flagged, and a
 //!   workspace first used between two rounds cannot be flagged by one. A
@@ -58,8 +60,10 @@
 //!   pattern by pattern.
 //! - Nothing is watched by default. The health check reads a resource only
 //!   when a layer wrote its table (`health.disk`, `health.memory`,
-//!   `health.swap`), and `health.repeat_after` is 15 minutes unless written.
-//!   A rule needs its two limits (and the disk its absolute `path`); its
+//!   `health.swap`, `health.pressure`; the memory pressure also when a lane
+//!   has a burst), and `health.repeat_after` is 15 minutes unless written.
+//!   A rule needs its two limits (and the disk its absolute `path`; the memory
+//!   pressure has no limits, its stages are the domain's); its
 //!   holding time is 60 s unless written and may be zero; its leaving limit
 //!   is on the healthy side of its entering limit, or at it; its `on_alert`
 //!   replaces as a whole and is empty unless written (the alert is then only
@@ -164,9 +168,9 @@ pub use notify::{
 };
 pub use partial::{
     PartialCensus, PartialCleanup, PartialDisk, PartialGuard, PartialHealth, PartialHolding,
-    PartialLane, PartialLevel, PartialMemory, PartialProcesses, PartialProject, PartialRecipe,
-    PartialSchedule, PartialSettings, PartialSwap, PartialSweep, PartialTarget, PartialTool,
-    PartialWorktrees,
+    PartialLane, PartialLevel, PartialMemory, PartialPressure, PartialProcesses, PartialProject,
+    PartialRecipe, PartialSchedule, PartialSettings, PartialStage, PartialSwap, PartialSweep,
+    PartialTarget, PartialTool, PartialWorktrees,
 };
 pub use timing::{PartialTiming, Timing};
 pub use worktrees::{DEFAULT_GIT, DEFAULT_GRACE, WorktreesSettings};

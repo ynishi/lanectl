@@ -16,6 +16,8 @@
 //!   read as a size or a share (`values::amount`). A `do` that an entry does not know is refused naming its key.
 //!   Every entry may carry `when` (`always` or `quiet`), `min_interval` and
 //!   `timeout` (seconds); `[health.env]` is a table of names and values.
+//!   `[health.pressure]` has no limits, so its DTO has `hold`, `on_alert` and
+//!   `critical` only and a key such as `below` is refused as unknown.
 //!   `[[health.schedule]]` has its own DTO, and so do its `run` entries, which
 //!   read `do` (`command` or `clean`) and `argv` only.
 //! - The format is the one in [`config_toml`](super)'s module doc; only the
@@ -40,9 +42,10 @@ use crate::app::settings::key::{
 };
 use crate::app::settings::{
     PartialCensus, PartialCleanup, PartialDaemon, PartialDisk, PartialGuard, PartialHealth,
-    PartialHolding, PartialLane, PartialLevel, PartialMemory, PartialNotify, PartialProcesses,
-    PartialProject, PartialPush, PartialRecipe, PartialSchedule, PartialSettings, PartialSwap,
-    PartialSweep, PartialTarget, PartialTiming, PartialTool, PartialWorktrees, max_hold_key,
+    PartialHolding, PartialLane, PartialLevel, PartialMemory, PartialNotify, PartialPressure,
+    PartialProcesses, PartialProject, PartialPush, PartialRecipe, PartialSchedule,
+    PartialSettings, PartialStage, PartialSwap, PartialSweep, PartialTarget, PartialTiming,
+    PartialTool, PartialWorktrees, max_hold_key,
 };
 use crate::domain::cleanup::ArtifactRule;
 use crate::domain::guard::ProcessPattern;
@@ -393,6 +396,26 @@ struct SwapCriticalDto {
     on_alert: Option<Vec<CommandActionDto>>,
 }
 
+/// The table of the memory pressure, `[health.pressure]`. It has no limits: the
+/// stages are the operating system's, so a key such as `below` or `above` is
+/// refused as one the table does not have. Its first level reports at the
+/// stage `elevated`, and `critical` at the stage `critical`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PressureDto {
+    hold: Option<Seconds>,
+    on_alert: Option<Vec<CommandActionDto>>,
+    critical: Option<PressureCriticalDto>,
+}
+
+/// The `critical` table of the memory pressure.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PressureCriticalDto {
+    hold: Option<Seconds>,
+    on_alert: Option<Vec<CommandActionDto>>,
+}
+
 /// One pattern of the `match` of a group of processes: `program`, `any_arg`
 /// and `no_arg` only. It has no `lead` and no `script`, so a key that is not
 /// one of the three is refused naming it, which is what keeps a group from a
@@ -445,6 +468,7 @@ struct HealthDto {
     disks: BTreeMap<String, DiskDto>,
     memory: Option<MemoryDto>,
     swap: Option<SwapDto>,
+    pressure: Option<PressureDto>,
     #[serde(default)]
     processes: BTreeMap<String, ProcessesDto>,
 }
@@ -1268,6 +1292,39 @@ fn swap(dto: SwapDto) -> Result<PartialSwap, ValueError> {
     })
 }
 
+/// The hold and the alert of one level of the memory pressure, named in an
+/// error by that level's keys.
+fn stage(
+    level: Level,
+    hold: Option<Seconds>,
+    on_alert: Option<Vec<CommandActionDto>>,
+) -> Result<PartialStage, ValueError> {
+    let gauge = GaugeId::Pressure;
+    Ok(PartialStage {
+        hold: span(&health_rule(&gauge, Some(level), RuleField::Hold), hold)?,
+        on_alert: commands(
+            ReactionList {
+                gauge: &gauge,
+                level,
+            },
+            on_alert,
+        )?,
+    })
+}
+
+fn pressure(dto: PressureDto) -> Result<PartialPressure, ValueError> {
+    let own = stage(Level::Warning, dto.hold, dto.on_alert)?;
+    let critical = dto
+        .critical
+        .map(|critical| stage(Level::Critical, critical.hold, critical.on_alert))
+        .transpose()?;
+    Ok(PartialPressure {
+        hold: own.hold,
+        on_alert: own.on_alert,
+        critical,
+    })
+}
+
 /// The patterns of the `match` of a group of processes at `key`; each is named
 /// by its position when it is refused. A pattern is made of `program`,
 /// `any_arg` and `no_arg` alone.
@@ -1372,6 +1429,7 @@ fn health(dto: HealthDto) -> Result<PartialHealth, ValueError> {
         disks: disks(dto.disks)?,
         memory: dto.memory.map(memory).transpose()?,
         swap: dto.swap.map(swap).transpose()?,
+        pressure: dto.pressure.map(pressure).transpose()?,
         processes: processes_tables(dto.processes)?,
     })
 }

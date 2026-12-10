@@ -122,6 +122,7 @@ fn alarm(kind: GaugeKind) -> Alarm {
             GaugeKind::DiskFree => GaugeId::Disk(DiskSlot::Main),
             GaugeKind::MemoryAvailable => GaugeId::Memory,
             GaugeKind::SwapUsed => GaugeId::Swap,
+            GaugeKind::MemoryPressure => GaugeId::Pressure,
             GaugeKind::ProcessMemory => {
                 panic!("a group of processes is named, not picked by kind")
             }

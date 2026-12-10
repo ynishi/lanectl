@@ -95,8 +95,8 @@ pub struct LaneStatus {
     pub kind: LaneKind,
     /// Its capacity per class.
     pub capacities: BTreeMap<ResourceClass, Capacity>,
-    /// Its burst per class: the most slots of a class it may hold while memory
-    /// and swap have room. Empty when none is written.
+    /// Its burst per class: the most slots of a class it may hold while the
+    /// memory pressure is normal. Empty when none is written.
     pub bursts: BTreeMap<ResourceClass, Capacity>,
     /// The leases it holds that survive a reclaim.
     pub leases: Vec<ActiveLease>,

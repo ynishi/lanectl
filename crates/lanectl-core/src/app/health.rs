@@ -2,8 +2,8 @@
 //! resources, judges each against its rule and records what changed.
 //!
 //! ```text
-//!   1. no transaction   for each watch in the settings (a disk for each name, memory, swap):
-//!                       Probe::disk_free / memory_available / swap_used,
+//!   1. no transaction   for each watch in the settings (a disk for each name, memory, swap, pressure):
+//!                       Probe::disk_free / memory_available / swap_used / memory_pressure,
 //!                       each raced against Clock::sleep(timing.probe_timeout)
 //!                       (an error or a timeout is `Probe::Failed`)
 //!                       with a group of processes watched: ProcessTable::usage once, under the same
@@ -375,6 +375,9 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H: Probe, L, K, T>
                 }
                 Watched::Swap { .. } => {
                     Read::Probed(self.read_within(self.ports.probe.swap_used()).await)
+                }
+                Watched::Pressure { .. } => {
+                    Read::Probed(self.read_within(self.ports.probe.memory_pressure()).await)
                 }
                 Watched::Processes { group, .. } => Read::Listed(group.clone()),
             };

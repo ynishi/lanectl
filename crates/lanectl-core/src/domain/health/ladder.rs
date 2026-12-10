@@ -235,8 +235,9 @@ mod tests {
     use crate::domain::health::bytes::Bytes;
     use crate::domain::health::gauge_id::{Alarm, DiskSlot, GaugeId};
     use crate::domain::health::order::DiskReaction;
+    use crate::domain::health::pressure::PressureLevel;
     use crate::domain::health::reading::VolumeName;
-    use crate::domain::health::rule::StepSpec;
+    use crate::domain::health::rule::{StageSpec, StepSpec};
     use crate::domain::health::terms::Conditioned;
     use crate::domain::job::CommandLine;
     use crate::domain::testkit::{at, secs};
@@ -632,6 +633,79 @@ mod tests {
         let later = back.next.assess(&free(BETWEEN), at(60), &watched);
         assert_eq!(later.next, LadderState::new(alerting(0, 60), normal()));
         assert_eq!(spoke(&later), [("alert", Level::Warning)]);
+    }
+
+    fn commands(word: &str) -> Vec<Conditioned<CommandLine>> {
+        vec![Conditioned::always(CommandLine::new(word, vec![]))]
+    }
+
+    /// Memory pressure with a first level held 60 s and a critical level held
+    /// 0 s, repeated every 900 s.
+    fn pressure() -> Watched {
+        Watched::pressure(
+            StageSpec {
+                hold: secs(60),
+                reactions: commands("warn"),
+            },
+            Some(StageSpec {
+                hold: secs(0),
+                reactions: commands("crit"),
+            }),
+            secs(900),
+        )
+    }
+
+    fn stage(level: PressureLevel) -> Reading {
+        Reading::MemoryPressure(level)
+    }
+
+    /// The first level is short from Elevated and the critical level from
+    /// Critical; the critical level covers the first while it alerts and gives
+    /// it back when the stage falls to Elevated.
+    #[test]
+    fn the_levels_of_pressure_move_together_by_the_stage() {
+        let watched = pressure();
+        // Elevated: only the first level is short.
+        let first = LadderState::normal().assess(&stage(PressureLevel::Elevated), at(0), &watched);
+        assert_eq!(first.next, LadderState::new(pending(0), normal()));
+        assert!(first.events.is_empty());
+        let second = first
+            .next
+            .assess(&stage(PressureLevel::Elevated), at(60), &watched);
+        assert_eq!(second.next, LadderState::new(alerting(0, 60), normal()));
+        assert_eq!(second.events.len(), 1);
+        // Critical: the critical level alerts at once and covers the first.
+        let third = second
+            .next
+            .assess(&stage(PressureLevel::Critical), at(70), &watched);
+        assert_eq!(
+            third.next,
+            LadderState::new(alerting(0, 60), alerting(70, 70))
+        );
+        assert_eq!(spoke(&third), [("alert", Level::Critical)]);
+        // Back to Elevated: the critical level recovers and the first goes on.
+        let fourth = third
+            .next
+            .assess(&stage(PressureLevel::Elevated), at(80), &watched);
+        assert_eq!(fourth.next, LadderState::new(alerting(0, 60), normal()));
+        assert_eq!(spoke(&fourth), [("recovered", Level::Critical)]);
+        // Normal: the first level recovers.
+        let fifth = fourth
+            .next
+            .assess(&stage(PressureLevel::Normal), at(90), &watched);
+        assert_eq!(fifth.next, LadderState::normal());
+        assert_eq!(spoke(&fifth), [("recovered", Level::Warning)]);
+    }
+
+    #[test]
+    fn a_reading_of_pressure_moves_no_level_of_a_disk_and_a_disk_reading_none_of_pressure() {
+        let state = LadderState::new(pending(1), alerting(2, 3));
+        let done = state.assess(&stage(PressureLevel::Critical), at(1000), &disk(60, 0));
+        assert_eq!(done.next, state);
+        assert!(done.events.is_empty());
+        let done = state.assess(&free(CRITICAL_SHORT), at(1000), &pressure());
+        assert_eq!(done.next, state);
+        assert!(done.events.is_empty());
     }
 
     #[test]

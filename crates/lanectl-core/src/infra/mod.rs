@@ -30,6 +30,8 @@
 //!   IdSource             id_uuid                 UUID v7 -> JobId, LeaseId
 //!   ProcessTable         process_sysinfo         sysinfo -> ProcessIdentity, OwnerObservation
 //!   Probe                probe_sysinfo           statfs of the disk, sysinfo memory, swap -> Reading
+//!                        probe_pressure          the sysctl of macOS, PSI of Linux -> PressureLevel (the only place their numbers are read)
+//!                        command_output          one program's output under a time limit (process_zombies and probe_pressure call it)
 //!   Runner/RunningChild  runner_local            exit status, spawn errors -> ChildExit, RunnerError
 //!   Signals              signals_tokio           SIGINT/SIGTERM/SIGHUP -> Signal
 //!   ProcessStopper       stopper_nix             StopKind -> SIGTERM/SIGKILL for one process; start time checked first
@@ -74,6 +76,7 @@ pub mod assemble;
 pub mod clean_tools;
 pub mod cleaner_fs;
 pub mod clock_tokio;
+mod command_output;
 pub mod config_toml;
 pub mod container_engine;
 pub mod daemon_addr;
@@ -84,6 +87,7 @@ pub mod instance_lock;
 pub mod output_clock_fs;
 pub mod placement;
 pub mod platform;
+pub mod probe_pressure;
 pub mod probe_sysinfo;
 pub mod process_sysinfo;
 mod process_zombies;

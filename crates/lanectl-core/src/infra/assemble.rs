@@ -5,7 +5,7 @@
 //!   assemble(settings, locations)   the daemon's: the one command that has a store
 //!       state dir ──create if missing, and the parents it lacks, mode 0700──> StoreDir (nothing read yet)
 //!       TokioClock  UuidIds  SysinfoProcesses  LocalRunner  TokioSignals::install()  FsWorkspaces  NixStopper
-//!       MachineProbe    (SysinfoProbe for Probe, DiskLedgerFs for DiskLedgerProbe, built with the guarded
+//!       MachineProbe    (SysinfoProbe and PressureProbe for Probe, DiskLedgerFs for DiskLedgerProbe, built with the guarded
 //!                        directories: the home, the directory of the settings file and the state directory)
 //!       MachineCleaner  (FsCleaner for Cleaner, OutputClockReader and CleanTools, ContainerEngineCli for ContainerEngine)
 //!       GitWorktrees (the `git` of worktrees.git, each read under timing.probe_timeout)
@@ -76,6 +76,7 @@ use super::container_engine::ContainerEngineCli;
 use super::disk_ledger_fs::{DiskLedgerFs, GuardedDirs};
 use super::id_uuid::UuidIds;
 use super::placement::{self, Placed};
+use super::probe_pressure::PressureProbe;
 use super::probe_sysinfo::SysinfoProbe;
 use super::process_sysinfo::SysinfoProcesses;
 use super::program_fs::FsPrograms;
@@ -148,14 +149,18 @@ pub type LocalPorts = Ports<
     GitWorktrees,
 >;
 
-/// What reads the machine: the disk, memory and swap, and the file system for
-/// the ledger. [`Probe`] is answered by the adapter of the process table's
-/// library, [`DiskLedgerProbe`] by the walk of the file system, each as it is
-/// alone.
+/// What reads the machine: the disk, memory and swap, the stage of the memory
+/// pressure, and the file system for the ledger. [`Probe`] is answered by the
+/// adapter of the disk, memory and swap and, for the pressure, by the adapter
+/// of the operating system's own stage; [`DiskLedgerProbe`] by the walk of the
+/// file system, each as it is alone.
 #[derive(Debug, Clone, Default)]
 pub struct MachineProbe {
-    /// Answers [`Probe`].
+    /// Answers [`Probe`] but for the memory pressure.
     pub sysinfo: SysinfoProbe,
+    /// Answers [`Probe::memory_pressure`]: the stage the operating system itself
+    /// reports.
+    pub pressure: PressureProbe,
     /// Answers [`DiskLedgerProbe`].
     pub ledger: DiskLedgerFs,
     /// The directories no root of a work copy may be or contain (the home, and
@@ -175,6 +180,10 @@ impl Probe for MachineProbe {
 
     async fn swap_used(&self) -> Result<Reading, ProbeError> {
         self.sysinfo.swap_used().await
+    }
+
+    async fn memory_pressure(&self) -> Result<Reading, ProbeError> {
+        self.pressure.read().await
     }
 
     async fn same_volume(&self, workspace: &WorkspaceKey, volume: &VolumeName) -> VolumeAnswer {

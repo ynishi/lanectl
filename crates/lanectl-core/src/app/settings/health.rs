@@ -9,6 +9,9 @@
 //!   [health.memory]       below recover_above hold on_alert      ──> Watched::Memory   (and [health.memory.critical]);
 //!                                                                    the limits are sizes or shares ("15%"), all of one unit
 //!   [health.swap]         above recover_below hold on_alert      ──> Watched::Swap     (and [health.swap.critical])
+//!   [health.pressure]     hold on_alert                          ──> Watched::Pressure (and [health.pressure.critical]);
+//!                                                                    no limits: the stages of its levels are the domain's;
+//!                                                                    watched with the defaults when some lane has a burst
 //!   [health.processes.<name>]   match older_than? larger_than? above recover_below hold on_alert
 //!                                                                ──> Watched::Processes, one for each name
 //!                                                                    (and [health.processes.<name>.critical])
@@ -24,7 +27,18 @@
 //! # Invariants
 //!
 //! - By default nothing is watched: a resource is watched only when a layer
-//!   wrote its table.
+//!   wrote its table. The one exception is the memory pressure, which the
+//!   burst gate reads: when some lane has a burst it is watched even if no
+//!   layer wrote `[health.pressure]`, with the default hold and no `on_alert`,
+//!   so a settings file written before the table existed keeps its bursts.
+//! - The levels of every rule are put together by one function
+//!   (`merge_ladder`): the first level always, the critical level only when a
+//!   layer wrote its table, with the hold of the first level as its own unless
+//!   a layer writes one. How the limits of a level are read is a part of it
+//!   that the memory pressure leaves out, and the hold and the alerts of a
+//!   level are read by one function for every rule (`merge_terms`), so the
+//!   memory pressure has no decision of its own about them. It has no limits
+//!   to be wrong, and the domain makes it without a refusal.
 //! - Every key of a rule is picked across the layers like any other, and
 //!   [`SettingsError::Invalid`] names the key that is wrong: a missing
 //!   entering or leaving limit, a `path` that is not absolute, a `repeat_after`
@@ -92,7 +106,7 @@ use super::{ConfigValue, Layer, PartialHealth, SettingEntry, SettingsError, Sour
 use crate::domain::health::{
     Alarm, Amount, Bytes, Conditioned, DiskName, DiskReaction, DiskSlot, Doing, GaugeId, GroupName,
     InvalidLadder, InvalidSchedule, Level, Limit, LimitSide, ProcessGroup, ReactionKey, Schedule,
-    ScheduledReaction, Selection, StepSpec, Watched,
+    ScheduledReaction, Selection, StageSpec, StepSpec, Watched,
 };
 use crate::domain::ids::EnvName;
 use crate::domain::job::CommandLine;
@@ -154,9 +168,16 @@ impl HealthSettings {
         self.get(&GaugeId::Swap)
     }
 
+    /// The memory pressure rule, when a layer wrote one or some lane has a
+    /// burst.
+    pub fn pressure(&self) -> Option<&Watched> {
+        self.get(&GaugeId::Pressure)
+    }
+
     /// Everything that is watched, in the order of the names: the disks, the
     /// main one first, then memory, then swap, then the groups of processes
-    /// by name. Empty when no rule was written.
+    /// by name, then the memory pressure. Empty when no rule was written and
+    /// no lane has a burst.
     pub fn watches(&self) -> Vec<Watched> {
         self.watched.clone()
     }
@@ -208,13 +229,46 @@ fn key_of<R, A>(source: &LevelSource<'_, R, A>, field: RuleField) -> String {
     health_rule(source.gauge, Some(source.level), field)
 }
 
-/// One level of a rule, picked across the layers, and listed. `A` is what the
-/// rule's limits are written in: [`Bytes`], or [`Amount`] for memory.
-fn merge_level<R: Doing + Clone, A: Copy>(
+/// What a layer wrote of the terms of one level: how long a shortage must
+/// last, and what an alert does. Every level has them, whatever its bounds
+/// are (limits, or a stage of memory pressure).
+struct WrittenTerms<R> {
+    hold: Option<Span>,
+    on_alert: Option<Vec<Conditioned<R>>>,
+}
+
+/// Where the terms of one level are in a layer's [`PartialHealth`], and what
+/// they are called.
+struct TermsSource<'a, R> {
+    /// What is watched.
+    gauge: &'a GaugeId,
+    /// Which level.
+    level: Level,
+    /// What a layer wrote of the terms of the level, when it wrote the table
+    /// of it.
+    written: &'a dyn Fn(&PartialHealth) -> Option<WrittenTerms<R>>,
+    /// The holding time when no layer writes one, and the layer it came from
+    /// (the first level's hold, with its own origin, for a later level).
+    default_hold: Sourced<Span>,
+    /// How the reactions are listed in `config show`.
+    listed: fn(Vec<Conditioned<R>>) -> ConfigValue,
+}
+
+/// The terms of one level once the layers are put together.
+struct MergedTerms<R> {
+    /// The holding time, with the layer it came from.
+    hold: Sourced<Span>,
+    /// What an alert at the level does.
+    reactions: Vec<Conditioned<R>>,
+}
+
+/// The two limits of one level, picked across the layers, and listed. `A` is
+/// what the rule's limits are written in: [`Bytes`], or [`Amount`] for memory.
+fn merge_limits<R, A: Copy>(
     stack: &Stack<'_>,
     entries: &mut Vec<SettingEntry>,
     source: &LevelSource<'_, R, A>,
-) -> Result<(StepSpec<R, A>, Sourced<Span>), SettingsError> {
+) -> Result<(A, A), SettingsError> {
     let written = |p: &super::PartialSettings| (source.written)(&p.health, source.level);
     let enter_key = key_of(source, RuleField::Enter);
     let leave_key = key_of(source, RuleField::Leave);
@@ -226,41 +280,83 @@ fn merge_level<R: Doing + Clone, A: Copy>(
         stack.pick_opt(None, |p| written(p).and_then(|level| level.leave)),
         &leave_key,
     )?;
+    add(entries, enter_key, (source.shown)(enter.value), enter.layer);
+    add(entries, leave_key, (source.shown)(leave.value), leave.layer);
+    Ok((enter.value, leave.value))
+}
+
+/// The hold and the alerts of one level, picked across the layers, checked
+/// and listed. The one place they are read, for a level of limits and for a
+/// level of a stage alike.
+fn merge_terms<R: Doing + Clone>(
+    stack: &Stack<'_>,
+    entries: &mut Vec<SettingEntry>,
+    source: &TermsSource<'_, R>,
+) -> Result<MergedTerms<R>, SettingsError> {
+    let written = |p: &super::PartialSettings| (source.written)(&p.health);
     let mut hold = stack.pick(source.default_hold.value, |p| {
-        written(p).and_then(|l| l.hold)
+        written(p).and_then(|terms| terms.hold)
     });
     if hold.layer == Layer::Default {
         hold.layer = source.default_hold.layer;
     }
     let reactions: Sourced<Vec<Conditioned<R>>> =
-        stack.pick(Vec::new(), |p| written(p).and_then(|level| level.on_alert));
+        stack.pick(Vec::new(), |p| written(p).and_then(|terms| terms.on_alert));
     let alarm = Alarm {
         gauge: source.gauge.clone(),
         level: source.level,
     };
     check_reactions(&alarm, &reactions.value)?;
-    add(entries, enter_key, (source.shown)(enter.value), enter.layer);
-    add(entries, leave_key, (source.shown)(leave.value), leave.layer);
     add(
         entries,
-        key_of(source, RuleField::Hold),
+        health_rule(source.gauge, Some(source.level), RuleField::Hold),
         ConfigValue::Span(hold.value),
         hold.layer,
     );
     add(
         entries,
-        key_of(source, RuleField::OnAlert),
+        health_rule(source.gauge, Some(source.level), RuleField::OnAlert),
         (source.listed)(reactions.value.clone()),
         reactions.layer,
     );
+    Ok(MergedTerms {
+        hold,
+        reactions: reactions.value,
+    })
+}
+
+/// One level of a rule of limits: its limits ([`merge_limits`]) and its terms
+/// ([`merge_terms`]).
+fn merge_level<R: Doing + Clone, A: Copy>(
+    stack: &Stack<'_>,
+    entries: &mut Vec<SettingEntry>,
+    source: &LevelSource<'_, R, A>,
+) -> Result<(StepSpec<R, A>, Sourced<Span>), SettingsError> {
+    let (enter, leave) = merge_limits(stack, entries, source)?;
+    let terms = merge_terms(
+        stack,
+        entries,
+        &TermsSource {
+            gauge: source.gauge,
+            level: source.level,
+            written: &|h| {
+                (source.written)(h, source.level).map(|level| WrittenTerms {
+                    hold: level.hold,
+                    on_alert: level.on_alert,
+                })
+            },
+            default_hold: source.default_hold.clone(),
+            listed: source.listed,
+        },
+    )?;
     Ok((
         StepSpec {
-            enter: enter.value,
-            leave: leave.value,
-            hold: hold.value,
-            reactions: reactions.value,
+            enter,
+            leave,
+            hold: terms.hold.value,
+            reactions: terms.reactions,
         },
-        hold,
+        terms.hold,
     ))
 }
 
@@ -484,10 +580,41 @@ fn merge_env(stack: &Stack<'_>, entries: &mut Vec<SettingEntry>) -> BTreeMap<Env
     env
 }
 
-/// The rule of a watch whose alert runs commands (memory, swap, a group of
-/// processes), which are made alike and differ in the fields of the table they
-/// are read from, in what their limits are written in (`A`) and in how the
-/// watch is made (`make`).
+/// How one level of a rule is read, whatever the rule's bounds are: given the
+/// level and the holding time its own starts from, what the domain's
+/// constructor takes of it (`S`) and the hold that was picked, which the next
+/// level starts from.
+type ReadLevel<'a, S> = dyn Fn(&mut Vec<SettingEntry>, Level, Sourced<Span>) -> Result<(S, Sourced<Span>), SettingsError>
+    + 'a;
+
+/// The levels of a rule: the first level always, and the critical level only
+/// when some layer wrote the table of it (`critical_written`), with the hold of
+/// the first level as the one it starts from. The one place that says so, for a
+/// rule of limits and for the memory pressure alike; how a level is read
+/// (`read`) is the only difference between them.
+fn merge_ladder<S>(
+    stack: &Stack<'_>,
+    entries: &mut Vec<SettingEntry>,
+    critical_written: &dyn Fn(&PartialHealth) -> bool,
+    read: &ReadLevel<'_, S>,
+) -> Result<(S, Option<S>), SettingsError> {
+    let default_hold = Sourced {
+        value: Span::from_secs(DEFAULT_HOLD_SECS),
+        layer: Layer::Default,
+    };
+    let (warning, warning_hold) = read(entries, Level::Warning, default_hold)?;
+    let critical = if stack.partials().any(|p| critical_written(&p.health)) {
+        Some(read(entries, Level::Critical, warning_hold)?.0)
+    } else {
+        None
+    };
+    Ok((warning, critical))
+}
+
+/// The rule of a watch whose alert runs commands over limits (memory, swap, a
+/// group of processes), which are made alike and differ in the fields of the
+/// table they are read from, in what their limits are written in (`A`) and in
+/// how the watch is made (`make`).
 fn merge_commands<A: Copy>(
     stack: &Stack<'_>,
     entries: &mut Vec<SettingEntry>,
@@ -497,31 +624,82 @@ fn merge_commands<A: Copy>(
     shown: fn(A) -> ConfigValue,
     make: &MakeWatch<'_, A>,
 ) -> Result<Watched, SettingsError> {
-    let level_of = |level: Level| LevelSource {
-        gauge,
-        level,
-        written,
-        default_hold: Sourced {
-            value: Span::from_secs(DEFAULT_HOLD_SECS),
-            layer: Layer::Default,
+    let (warning, critical) = merge_ladder(
+        stack,
+        entries,
+        &|h| written(h, Level::Critical).is_some(),
+        &|entries: &mut Vec<SettingEntry>, level: Level, default_hold: Sourced<Span>| {
+            let source = LevelSource {
+                gauge,
+                level,
+                written,
+                default_hold,
+                listed: ConfigValue::Commands,
+                shown,
+            };
+            merge_level(stack, entries, &source)
         },
-        listed: ConfigValue::Commands,
-        shown,
-    };
-    let (warning, warning_hold) = merge_level(stack, entries, &level_of(Level::Warning))?;
-    let critical = if stack
-        .partials()
-        .any(|p| written(&p.health, Level::Critical).is_some())
-    {
-        let source = LevelSource {
-            default_hold: warning_hold,
-            ..level_of(Level::Critical)
-        };
-        Some(merge_level(stack, entries, &source)?.0)
-    } else {
-        None
-    };
+    )?;
     make(warning, critical, repeat_after).map_err(|error| ladder_error(gauge, &error))
+}
+
+/// What a layer wrote of the terms of one level of the memory pressure.
+fn pressure_terms(h: &PartialHealth, level: Level) -> Option<WrittenTerms<CommandLine>> {
+    let table = h.pressure.as_ref()?;
+    match level {
+        Level::Warning => Some(WrittenTerms {
+            hold: table.hold,
+            on_alert: table.on_alert.clone(),
+        }),
+        Level::Critical => table.critical.as_ref().map(|stage| WrittenTerms {
+            hold: stage.hold,
+            on_alert: stage.on_alert.clone(),
+        }),
+    }
+}
+
+/// The memory pressure rule. It has no limits to read and none to refuse, so
+/// the domain makes it without a refusal ([`Watched::pressure`]) and no
+/// [`ladder_error`] is in its way; which levels there are and where the hold
+/// of the second starts is [`merge_ladder`]'s, as for any rule. With no table
+/// written in any layer it is the first level alone, with the default hold
+/// and no alert commands.
+fn merge_pressure(
+    stack: &Stack<'_>,
+    entries: &mut Vec<SettingEntry>,
+    repeat_after: Span,
+) -> Result<Watched, SettingsError> {
+    let gauge = GaugeId::Pressure;
+    let (warning, critical) = merge_ladder(
+        stack,
+        entries,
+        &|h| {
+            h.pressure
+                .as_ref()
+                .is_some_and(|table| table.critical.is_some())
+        },
+        &|entries: &mut Vec<SettingEntry>, level: Level, default_hold: Sourced<Span>| {
+            let terms = merge_terms(
+                stack,
+                entries,
+                &TermsSource {
+                    gauge: &gauge,
+                    level,
+                    written: &|h| pressure_terms(h, level),
+                    default_hold,
+                    listed: ConfigValue::Commands,
+                },
+            )?;
+            Ok((
+                StageSpec {
+                    hold: terms.hold.value,
+                    reactions: terms.reactions,
+                },
+                terms.hold,
+            ))
+        },
+    )?;
+    Ok(Watched::pressure(warning, critical, repeat_after))
 }
 
 /// The entries of `health.schedule` as schedules, in the order written. A name
@@ -687,11 +865,13 @@ fn merge_processes(
     )
 }
 
-/// Puts the health keys of the layers together.
+/// Puts the health keys of the layers together. `has_burst` says whether some
+/// lane has a burst, whose gate needs the memory pressure watched.
 pub(super) fn merge_health(
     stack: &Stack<'_>,
     entries: &mut Vec<SettingEntry>,
     projects: &BTreeSet<ProjectName>,
+    has_burst: bool,
 ) -> Result<HealthSettings, SettingsError> {
     let repeat = stack.pick(Span::from_secs(DEFAULT_REPEAT_AFTER_SECS), |p| {
         p.health.repeat_after
@@ -751,6 +931,11 @@ pub(super) fn merge_health(
     }
     for name in written_groups(stack) {
         watched.push(merge_processes(stack, entries, &name, repeat.value)?);
+    }
+    // The burst gate reads the memory pressure, so a lane with a burst has it
+    // watched even when no layer wrote its table.
+    if has_burst || written(|h| h.pressure.is_some()) {
+        watched.push(merge_pressure(stack, entries, repeat.value)?);
     }
     Ok(HealthSettings {
         repeat_after: repeat.value,

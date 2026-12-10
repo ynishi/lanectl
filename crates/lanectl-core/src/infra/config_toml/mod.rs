@@ -59,7 +59,7 @@
 //! [lanes.local]
 //! kind = "local"           # only local is accepted; a lane of another kind is refused
 //! capacity = { build = 1, test = 4 }
-//! burst = { build = 2 }    # optional: up to this many while memory and swap have room; at least the capacity
+//! burst = { build = 2 }    # optional: up to this many while the memory pressure is normal; at least the capacity
 //!
 //! [recipes.cargo]
 //! detect = ["Cargo.toml"]  # marker file names; `*` matches any run of characters
@@ -255,6 +255,22 @@
 //! path = "/Volumes/data"
 //! below = "50GiB"
 //! recover_above = "55GiB"
+//!
+//! # The memory pressure, as the operating system itself reports it: normal, elevated or critical.
+//! # This is the load of the machine; [health.memory] and [health.swap] are capacity. The table has
+//! # no limits (a `below` or an `above` here is refused): the first level alerts when the pressure
+//! # is elevated, `critical` when it is critical, and each recovers when the pressure is below its
+//! # stage. Only `hold` and `on_alert` are written; the `critical` table's `hold` is this table's
+//! # unless written. A burst of a lane is given only while the pressure is normal; when some lane
+//! # has a burst and this table is not written, the pressure is watched with the default `hold`
+//! # and no `on_alert`. Where the pressure cannot be read (a Linux kernel without PSI, another
+//! # system), the burst stays closed.
+//! [health.pressure]
+//! hold = 30
+//! on_alert = [{ do = "command", argv = ["notify-send", "memory pressure"] }]
+//!
+//! [health.pressure.critical]
+//! hold = 0
 //!
 //! # The limits of memory may be shares of the total instead of sizes ("15%": a whole number from 0
 //! # to 100 and a percent sign), all of one unit in the rule. No other limit takes a share.

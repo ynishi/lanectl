@@ -42,7 +42,7 @@ pub struct PartialLane {
     /// when the layers are put together.
     pub capacities: BTreeMap<ResourceClass, u32>,
     /// Burst per class, as written: the most slots of the class the lane may
-    /// hold while memory and swap have room. One below the class's capacity,
+    /// hold while the memory pressure is normal. One below the class's capacity,
     /// or for a class with no capacity, is refused when the layers are put
     /// together.
     pub bursts: BTreeMap<ResourceClass, u32>,
@@ -262,6 +262,31 @@ pub struct PartialSwap {
     pub critical: Option<PartialLevel<CommandLine>>,
 }
 
+/// What one layer wrote about the critical level of the memory pressure
+/// (`[health.pressure.critical]`): the hold and the alerts of a level, with
+/// no limits, because the stage a level is short from is the domain's
+/// ([`Watched::pressure`](crate::domain::health::Watched::pressure)).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PartialStage {
+    /// How long the pressure must be at this stage before it is reported; the
+    /// rule's own hold when no layer writes one.
+    pub hold: Option<Span>,
+    /// What an alert at this level does, under which terms. Replaced as a
+    /// whole.
+    pub on_alert: Option<Vec<Conditioned<CommandLine>>>,
+}
+
+/// What one layer wrote about the memory pressure rule (`[health.pressure]`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PartialPressure {
+    /// How long the pressure must be at its first stage before it is reported.
+    pub hold: Option<Span>,
+    /// The commands an alert runs, under which terms. Replaced as a whole.
+    pub on_alert: Option<Vec<Conditioned<CommandLine>>>,
+    /// The critical level (`[health.pressure.critical]`).
+    pub critical: Option<PartialStage>,
+}
+
 /// What one layer wrote about the rule of one group of processes
 /// (`[health.processes.<name>]`): which processes it counts, and the rule of
 /// their resident memory.
@@ -325,6 +350,8 @@ pub struct PartialHealth {
     pub memory: Option<PartialMemory>,
     /// The swap rule.
     pub swap: Option<PartialSwap>,
+    /// The memory pressure rule.
+    pub pressure: Option<PartialPressure>,
     /// The groups of processes, by name (`[health.processes.<name>]`).
     pub processes: BTreeMap<GroupName, PartialProcesses>,
 }
