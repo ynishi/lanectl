@@ -5,7 +5,7 @@
 //!   assemble(settings, locations)   the daemon's: the one command that has a store
 //!       state dir ──create if missing, and the parents it lacks, mode 0700──> StoreDir (nothing read yet)
 //!       TokioClock  UuidIds  SysinfoProcesses  LocalRunner  TokioSignals::install()  FsWorkspaces  NixStopper
-//!       MachineProbe    (SysinfoProbe and PressureProbe for Probe, DiskLedgerFs for DiskLedgerProbe: the census walk)
+//!       MachineProbe    (SysinfoProbe and PressureProbe for Probe)
 //!       MachineSpace    (SpaceFs for Walker and Remove, SpaceCacheFile in the state dir for FoundCache,
 //!                        SpaceGit for GitFacts: the reclaim of space; its git is /usr/bin/git, each
 //!                        read under timing.probe_timeout)
@@ -62,7 +62,6 @@
 //! [`AssembleError::Store`]: the files of the store could not be read.
 //! [`AssembleError::Signals`]: the signal handlers could not be registered.
 
-use core::num::NonZeroU16;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -70,7 +69,6 @@ use thiserror::Error;
 
 use super::clock_tokio::TokioClock;
 use super::config_toml::{Environment, Locations};
-use super::disk_ledger_fs::DiskLedgerFs;
 use super::id_uuid::UuidIds;
 use super::placement::{self, Placed};
 use super::probe_pressure::PressureProbe;
@@ -95,13 +93,11 @@ use super::store_files::{FileStore, HISTORY_DIR, STATE_FILE};
 use super::store_none::NoStore;
 use super::workspace_fs::FsWorkspaces;
 use crate::app::Ports;
-use crate::app::ports::{DiskLedgerProbe, Probe, ProbeError, StoreError};
+use crate::app::ports::{Probe, ProbeError, StoreError};
 use crate::app::settings::Settings;
 use crate::app::space::{Discovery, FoundCache, GitFacts, Remove, Walked, Walker};
-use crate::domain::census::{CensusRoot, DirPath, Protection, Snapshot};
 use crate::domain::health::{Bytes, Reading};
 use crate::domain::space::{Deletable, Location, Read, RemovalOutcome, Scope};
-use crate::domain::time::Timestamp;
 
 /// The service manager of this platform.
 #[cfg(lanectl_platform = "macos")]
@@ -135,11 +131,10 @@ pub type LocalPorts = Ports<
     NixStopper,
 >;
 
-/// What reads the machine: the disk, memory and swap, the stage of the memory
-/// pressure, and the file system for the census. [`Probe`] is answered by the
-/// adapter of the disk, memory and swap and, for the pressure, by the adapter
-/// of the operating system's own stage; [`DiskLedgerProbe`] by the walk of the
-/// file system, each as it is alone.
+/// What reads the machine: the disk, memory and swap, and the stage of the
+/// memory pressure. [`Probe`] is answered by the adapter of the disk, memory
+/// and swap and, for the pressure, by the adapter of the operating system's
+/// own stage, each as it is alone.
 #[derive(Debug, Clone, Default)]
 pub struct MachineProbe {
     /// Answers [`Probe`] but for the memory pressure.
@@ -147,8 +142,6 @@ pub struct MachineProbe {
     /// Answers [`Probe::memory_pressure`]: the stage the operating system itself
     /// reports.
     pub pressure: PressureProbe,
-    /// Answers [`DiskLedgerProbe`].
-    pub ledger: DiskLedgerFs,
 }
 
 impl Probe for MachineProbe {
@@ -166,21 +159,6 @@ impl Probe for MachineProbe {
 
     async fn memory_pressure(&self) -> Result<Reading, ProbeError> {
         self.pressure.read().await
-    }
-}
-
-impl DiskLedgerProbe for MachineProbe {
-    async fn survey(
-        &self,
-        scan: &[CensusRoot],
-        protection: &Protection,
-        top: NonZeroU16,
-        reported: &[DirPath],
-        at: Timestamp,
-    ) -> Snapshot {
-        self.ledger
-            .survey(scan, protection, top, reported, at)
-            .await
     }
 }
 

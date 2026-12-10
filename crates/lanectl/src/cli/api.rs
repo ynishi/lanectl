@@ -26,6 +26,7 @@
 //!   POST /clean      CleanRequestWire     -> events RemovalEvent: what `clean` shows (the daemon reclaims
 //!                                            space while the stream is open; POST /stop cancels it)
 //!   POST /config     ConfigRequest        -> RenderedDto (what `config show --daemon` shows)
+//!   POST /disk       DiskRequestWire      -> RenderedDto (what `disk` shows)
 //!   a body that is not of the request's type: axum's own 4xx; a value the domain refuses, or a
 //!   request the use case refuses (a place that cannot be read): 422 ErrorDto "invalid"
 //! ```
@@ -85,11 +86,13 @@ pub(super) enum Endpoint {
     Clean,
     /// `POST /config`: `lanectl config show --daemon`.
     Config,
+    /// `POST /disk`: `lanectl disk`.
+    Disk,
 }
 
 impl Endpoint {
     /// Every endpoint, in the order `GET /schema` lists them.
-    pub(super) const ALL: [Self; 16] = [
+    pub(super) const ALL: [Self; 17] = [
         Self::Status,
         Self::Schema,
         Self::Line,
@@ -106,6 +109,7 @@ impl Endpoint {
         Self::LogEvent,
         Self::Clean,
         Self::Config,
+        Self::Disk,
     ];
 
     /// The method it answers.
@@ -125,7 +129,8 @@ impl Endpoint {
             | Self::Log
             | Self::LogEvent
             | Self::Clean
-            | Self::Config => "POST",
+            | Self::Config
+            | Self::Disk => "POST",
         }
     }
 
@@ -148,6 +153,7 @@ impl Endpoint {
             Self::LogEvent => "/log/event",
             Self::Clean => "/clean",
             Self::Config => "/config",
+            Self::Disk => "/disk",
         }
     }
 
@@ -231,6 +237,11 @@ impl Endpoint {
             ),
             Self::Config => (
                 Some(schemars::schema_for!(wire::ConfigRequest).to_value()),
+                rendered(),
+                error,
+            ),
+            Self::Disk => (
+                Some(schemars::schema_for!(wire::DiskRequestWire).to_value()),
                 rendered(),
                 error,
             ),

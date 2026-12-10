@@ -271,20 +271,6 @@ pub struct PartialHealth {
     pub processes: BTreeMap<GroupName, PartialProcesses>,
 }
 
-/// The `[census]` table as one layer wrote it, before it is checked: `scan`
-/// holds paths as written, and `top` is the number as written.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PartialCensus {
-    /// The directories the census walks from, as written.
-    pub scan: Vec<PathBuf>,
-    /// How many of the largest directories are listed.
-    pub top: u16,
-    /// What remains of a directory below this size is not reported.
-    pub min_size: Bytes,
-    /// A reported directory is reported again when it grew this much.
-    pub min_growth: Bytes,
-}
-
 /// One entry of `space.resources` as the settings file wrote it: the
 /// locations are rule texts, checked when the layers are put together.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -356,10 +342,6 @@ pub struct PartialSettings {
     pub notify: PartialNotify,
     /// How the daemon is reached.
     pub daemon: PartialDaemon,
-    /// The census, as written. `None` is not written; a layer that writes the
-    /// table replaces the whole table of the layers below it. Only the settings
-    /// file writes it.
-    pub census: Option<PartialCensus>,
     /// The reclaim of space, as written. `None` is not written; a layer that
     /// writes the table replaces the whole table of the layers below it. Only
     /// the settings file writes it.

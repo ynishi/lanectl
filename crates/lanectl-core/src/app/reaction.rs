@@ -27,9 +27,6 @@
 //!                                       a cut, or the deadline comes, while it runs
 //!                                          ──> pass_on(Terminate), then kill after timing.signal_grace
 //!                                          (the deadline: ReactionTimedOut first)
-//!            Census:  App::census (a walk that only reads; what it found is written in one transaction at
-//!                     its end); a time limit or a preemption lets it finish, a shutdown gives it
-//!                     timing.signal_grace
 //!            Clean:   App::clean (the reclaim of space), at the pressure of the urgency of its rank, with a CleanCancel
 //!                     select! { clean ends ──> go on
 //!                               deadline comes ──> raise the cancel, ReactionTimedOut once the clean
@@ -169,8 +166,8 @@ use super::context::App;
 use super::daemon::DaemonEnd;
 use super::order_stop::{OrderStop, RunningOrder};
 use super::ports::{
-    Clock, DiskLedgerProbe, Probe, ProcessTable, Runner, RunnerError, RunningChild, Store,
-    WorkspaceInspector, WorkspaceLocation,
+    Clock, Probe, ProcessTable, Runner, RunnerError, RunningChild, Store, WorkspaceInspector,
+    WorkspaceLocation,
 };
 use super::space::{
     CleanOutcome, CleanRequest, CleanRun, FoundCache, GitFacts, Remove, SpaceIds, Walker,
@@ -262,7 +259,7 @@ where
     I: SpaceIds,
     R: Runner,
     W: WorkspaceInspector,
-    H: Probe + DiskLedgerProbe,
+    H: Probe,
     L: Walker + FoundCache + GitFacts + Remove,
 {
     /// Takes the orders as they come and runs each to its end, until the
@@ -358,11 +355,6 @@ where
                     if self.run_clean(&owner, what, scope, stop, deadline).await
                         == DaemonEnd::Abandoned
                     {
-                        return DaemonEnd::Abandoned;
-                    }
-                }
-                Reaction::Census => {
-                    if self.run_census(&owner, what, stop, deadline).await == DaemonEnd::Abandoned {
                         return DaemonEnd::Abandoned;
                     }
                 }
@@ -546,40 +538,6 @@ where
             None => {
                 tracing::warn!(
                     "a cleaning was still running when the daemon stopped; it was given up"
-                );
-                DaemonEnd::Abandoned
-            }
-        }
-    }
-
-    /// Takes a census and waits for it, as [`run_clean`](Self::run_clean) does a
-    /// cleaning. A census has nothing to cancel in the middle: its walk only
-    /// reads, and what it found is written in one transaction at its end, so a
-    /// time limit that comes lets it finish, and one that is still going when the
-    /// daemon's stop has been waited for is given up without leaving anything
-    /// behind.
-    async fn run_census(
-        &self,
-        owner: &ReactionOwner,
-        what: ReactionWhat,
-        stop: &mut OrderStop,
-        deadline: Deadline,
-    ) -> DaemonEnd {
-        let finished = self
-            .run_until_done(owner, what, stop, deadline, |_cancel| self.census())
-            .await;
-        match finished {
-            Some(Ok(report)) => {
-                tracing::debug!(recorded = report.recorded, "a census of a reaction ended");
-                DaemonEnd::Finished
-            }
-            Some(Err(error)) => {
-                tracing::warn!(?error, "a census of a schedule or a disk alert failed");
-                DaemonEnd::Finished
-            }
-            None => {
-                tracing::warn!(
-                    "a census was still running when the daemon stopped; it was given up"
                 );
                 DaemonEnd::Abandoned
             }

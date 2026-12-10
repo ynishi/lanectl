@@ -72,7 +72,7 @@ use thiserror::Error;
 
 use super::context::App;
 use super::error::StatusError;
-use super::health_status::{CensusView, HealthStatus, ScheduleFacts};
+use super::health_status::{HealthStatus, ScheduleFacts};
 use super::ports::{Clock, ProcessTable, ProgramFiles, Store, StoreError, StoreTx};
 use crate::domain::guard::{GuardMode, LeaseLoad, Sighting, Standing};
 use crate::domain::health::Bytes;
@@ -416,10 +416,6 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K> App<S, C, I, P, R
         let settings = &self.settings;
         let mode = settings.guard().mode();
         let watched = settings.health().clone();
-        // What the last census found is classified again against the terms of
-        // the same settings; with no `[census]` there is nothing to show, and
-        // the store is not asked.
-        let census = settings.census().map(|census| *census.terms());
         let report = self
             .ports
             .store
@@ -439,11 +435,7 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K> App<S, C, I, P, R
                     runs: &runs,
                     now,
                 };
-                let census_view = match &census {
-                    Some(terms) => CensusView::of(terms, &tx.census_state()?),
-                    None => None,
-                };
-                let health = HealthStatus::of(&watched, &records, &facts, census_view);
+                let health = HealthStatus::of(&watched, &records, &facts);
                 let space = last_reclaim(tx)?;
                 let mut report = StatusReport::from_reaped(
                     &queue,

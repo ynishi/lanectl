@@ -16,30 +16,31 @@
 //!   health_rule(gauge, level, field) ──> "health.disk.below", "health.disk.critical.below", "health.disks.data.path",
 //!                                         "health.swap.recover_below", "health.memory.on_alert",
 //!                                         "health.pressure.hold", "health.pressure.critical.on_alert"
-//!   CensusKey ──key()──> "census.scan", "census.top", "census.min_size", "census.min_growth"
 //!   DaemonKey ──key()──> "daemon.listen"
 //!   SpaceKey ──key()──> "space.root", "space.allow", "space.deny", "space.recover_above",
 //!                       "space.resources", "space.ages", "space.claims"
 //!   space_entry_key(list, index, field) ──> "space.allow[0]", "space.resources[1].copies"
 //!   space_ages_key(kind, field) ──> "space.ages.cargo_target.idle_after"
 //!   space_claim_key(class, index) ──> "space.claims.rust[0]"
-//!   RemovedKey ──key() / instead()──> "cleanup.sweeps", and the `[space]` key that replaced it
-//!                                     (or "worktrees", and why nothing did)
+//!   RemovedKey ──key() / instead()──> "cleanup.sweeps", and the `[space]` key that replaced it;
+//!                                     "census" or "worktrees", and why nothing did
 //!   RemovedRecipeKey ──key(recipe) / instead()──> "recipes.cargo.artifacts", and the same
+//!   RemovedDo ──name() / instead()──> the `do` "census", and that nothing replaced it
 //! ```
 //!
 //! # Invariants
 //!
 //! - A key has no other spelling in the crate: the places that need one call
 //!   [`TimingKey::key`], [`DefaultsKey::key`], [`GuardKey::key`],
-//!   [`HealthKey::key`], [`CleanupKey::key`], [`CensusKey::key`],
-//!   [`DaemonKey::key`], [`SpaceKey::key`] or a builder of this module.
+//!   [`HealthKey::key`], [`CleanupKey::key`], [`DaemonKey::key`],
+//!   [`SpaceKey::key`] or a builder of this module.
 //! - [`TimingKey::ALL`] lists every field of [`Timing`] once, in field order.
 //! - A key that was removed is spelt once too, in [`RemovedKey`] or
 //!   [`RemovedRecipeKey`], with the words that name what replaced it (or say
 //!   that nothing did): a
 //!   settings file that writes one is refused with them, never read as
-//!   nothing.
+//!   nothing. A `do` that was removed is spelt in [`RemovedDo`], and an entry
+//!   that writes it is refused the same way.
 
 use core::fmt::Display;
 
@@ -199,10 +200,11 @@ impl CleanupKey {
 named! {
     lists(pub)
     /// A key lanectl no longer reads: the cleaning of workspaces, the sweeps
-    /// and the holdings, which `[space]` replaced; the keeps, the removal of
-    /// worktrees and the lookback of the inbox, which nothing replaced (a
-    /// reclaim takes only what a build makes again, and the claim of a lane's
-    /// run is the only hold). A settings file (or a `LANECTL_*` variable) that
+    /// and the holdings, which `[space]` replaced; the census, the keeps, the
+    /// removal of worktrees and the lookback of the inbox, which nothing
+    /// replaced (a reclaim takes only what a build makes again, and the claim
+    /// of a lane's run is the only hold). A settings file (or a `LANECTL_*`
+    /// variable) that
     /// writes one is refused with the words of [`instead`](Self::instead),
     /// never read as nothing.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -230,8 +232,18 @@ named! {
         /// How far back an owner's use of a removed place made it told in its
         /// inbox.
         NotifyLookback => "notify.lookback",
+        /// The walk of the disk that listed its largest directories
+        /// (`[census]`).
+        Census => "census",
     }
 }
+
+/// What the census was removed for, and what shows where the space went
+/// instead: the words a file that still writes `[census]` or
+/// `do = "census"` is refused with.
+pub const CENSUS_REMOVED: &str = "the census of the largest directories is gone and nothing \
+    replaced it; what may be reclaimed is written in `[space]`, and `lanectl disk` shows when \
+    the free space of a watched disk fell";
 
 impl RemovedKey {
     /// The key as the user wrote it, such as `cleanup.sweeps`.
@@ -280,6 +292,28 @@ impl RemovedKey {
                 "nothing replaced it: the inbox it was for was removed; the events are pushed by `[[notify.push]]`"
                     .to_owned()
             }
+            Self::Census => CENSUS_REMOVED.to_owned(),
+        }
+    }
+}
+
+named! {
+    /// A `do` of a reaction that lanectl no longer has. An entry of an
+    /// `on_alert` list or of a schedule's `run` that writes one is refused
+    /// with the words of [`instead`](Self::instead), not as a `do` it never
+    /// knew.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum RemovedDo {
+        /// The census of the disk.
+        Census => "census",
+    }
+}
+
+impl RemovedDo {
+    /// What to do instead, or why nothing replaced it.
+    pub const fn instead(self) -> &'static str {
+        match self {
+            Self::Census => CENSUS_REMOVED,
         }
     }
 }
@@ -474,29 +508,6 @@ pub fn notify_push(index: usize) -> String {
 /// The key of one field of one entry of `notify.push`.
 pub fn notify_push_field(index: usize, field: PushField) -> String {
     format!("{}.{}", notify_push(index), field.name())
-}
-
-named! {
-    lists(pub)
-    /// A key under `census`: how the census walks the disk.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum CensusKey {
-        /// The directories the census walks from.
-        Scan => "census.scan",
-        /// How many of the largest directories are listed.
-        Top => "census.top",
-        /// What remains of a directory below this size is not reported.
-        MinSize => "census.min_size",
-        /// A reported directory is reported again when it grew this much.
-        MinGrowth => "census.min_growth",
-    }
-}
-
-impl CensusKey {
-    /// The key as the user sees it, such as `census.scan`.
-    pub const fn key(self) -> &'static str {
-        self.name()
-    }
 }
 
 named! {
@@ -856,17 +867,19 @@ mod tests {
     }
 
     #[test]
-    fn the_keys_of_the_census_are_spelled_once() {
-        let keys: Vec<&str> = CensusKey::ALL.iter().map(|key| key.key()).collect();
-        assert_eq!(
-            keys,
-            [
-                "census.scan",
-                "census.top",
-                "census.min_size",
-                "census.min_growth"
-            ]
-        );
+    fn the_census_is_refused_as_a_table_and_as_a_do_with_the_same_words() {
+        assert_eq!(RemovedKey::Census.key(), "census");
+        assert_eq!(RemovedKey::Census.instead(), CENSUS_REMOVED);
+        assert_eq!(RemovedDo::from_name("census"), Some(RemovedDo::Census));
+        assert_eq!(RemovedDo::Census.instead(), CENSUS_REMOVED);
+        assert!(CENSUS_REMOVED.contains("lanectl disk"));
+        for removed in RemovedDo::ALL {
+            assert_eq!(
+                crate::domain::health::DoKind::from_name(removed.name()),
+                None,
+                "a removed do is no kind a reaction does"
+            );
+        }
     }
 
     fn data() -> GaugeId {

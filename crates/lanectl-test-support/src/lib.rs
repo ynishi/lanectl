@@ -128,7 +128,8 @@ impl Sandbox {
 
     /// This sandbox with a daemon running in it, for the commands that ask the
     /// daemon (`run`, `acquire`, `release`, `heartbeat`, `wait`, `clean`,
-    /// `history`, `log`). The daemon is killed when the sandbox is dropped.
+    /// `history`, `disk`, `log`). The daemon is killed when the sandbox is
+    /// dropped.
     pub fn served(mut self) -> Self {
         self.daemon = Some(self.start_daemon());
         self

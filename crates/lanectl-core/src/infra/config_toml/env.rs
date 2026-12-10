@@ -36,9 +36,9 @@ use crate::app::settings::PartialSettings;
 use crate::app::settings::key::{
     CleanupKey, DaemonKey, DefaultsKey, GuardKey, HealthKey, RemovedKey, TimingKey,
 };
-use crate::domain::census::{HomeDir, Protection};
 use crate::domain::ids::ResourceClass;
 use crate::domain::job::Priority;
+use crate::domain::protected::{HomeDir, Protection};
 use crate::domain::time::Span;
 
 /// The environment variables lanectl reads, captured once so the functions
@@ -96,12 +96,12 @@ impl Environment {
             .collect()
     }
 
-    /// What the census must keep out of on this platform. A platform that has
-    /// places in the home directory the census must not enter (macOS) learns
-    /// where the home is from `HOME`, and, when it is not an absolute path of
-    /// valid UTF-8, says that it is not known; a platform that has none says so.
-    /// The one place the platform is chosen for the census, so that the walk and
-    /// the settings are given the same value.
+    /// What every walk of the disk must keep out of on this platform. A
+    /// platform that has places in the home directory a walk must not enter
+    /// (macOS) learns where the home is from `HOME`, and, when it is not an
+    /// absolute path of valid UTF-8, says that it is not known; a platform that
+    /// has none says so. The one place the platform is chosen for the walks,
+    /// so that a walk and the settings are given the same value.
     pub fn protection(&self) -> Protection {
         #[cfg(lanectl_platform = "macos")]
         {

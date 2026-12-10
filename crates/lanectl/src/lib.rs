@@ -69,11 +69,10 @@
 //! - **Claim**: the word of a live lease that a place is in use: its own
 //!   workspace, and the places of the resources `[space.claims]` names for its
 //!   class. Claims are not stored; they are made from the leases each time.
-//! - **Census**: the walk of the disk, a `do = "census"` of a `[[health.schedule]]`
-//!   or a disk alert, that records the largest directories under `census.scan`.
-//!   A directory that holds `census.min_size` or more is recorded as
-//!   `disk_unaccounted`, again only when it has grown by `census.min_growth`
-//!   since. The census only reads; it removes nothing.
+//! - **Free-space series**: the free space of each watched disk over time,
+//!   kept by the daemon from the reading of its health round (a point when the
+//!   space moved by 256 MiB or 15 minutes passed, for 14 days) and shown by
+//!   `lanectl disk` with the largest falls.
 //! - **Hold**: the fact that a workspace is held for a removal, kept in the
 //!   queue beside the leases (and listed as `cleanings` by `status`). While it
 //!   lasts, no job for that workspace, or for one that contains it or lies
@@ -307,7 +306,7 @@
 //! - `health`: each watched resource with its gauge (`NotRead`, `Ok`, or
 //!   `Short` with its level and since when) and whether it can be read, each
 //!   schedule the settings write (`NotSeen`, `Next`, or `Overdue` and since
-//!   when), and the census.
+//!   when).
 //!
 //! It writes nothing. A daemon reads its settings once, when it starts, and
 //! builds the report with them, so an edit to the settings file shows only
@@ -616,7 +615,7 @@
 //! everything below it), `name:NAME` (any path with a part of that name) or
 //! `glob:PATTERN` (`*` and `?` inside a name, `**` for any number of names).
 //! Nothing is looked into unless a rule allows it, and a place outside the root
-//! or one the operating system protects (see the census below) is never looked
+//! or one the operating system protects (see below) is never looked
 //! at, whatever the rules say. The rules say where to look; the kinds say what
 //! may be removed. The walk starts at the fixed place of each `allow` rule (the
 //! directory of a path rule, the part of a glob before its first wildcard, the
@@ -709,29 +708,33 @@
 //! refused, in the settings file or as a `LANECTL_` variable, with an error
 //! that names the key and the `[space]` key to use instead.
 //!
-//! **The census.** `[census]` (`scan`, `top`, `min_size`, `min_growth`, all
-//! written) and `{ do = "census" }` in a `[[health.schedule]]` run, or in a disk
-//! alert's `on_alert`, make the daemon walk the directories of `census.scan`
-//! and record the largest directories under them. A directory that holds
-//! `min_size` or more is recorded as `disk_unaccounted`, once, and again when
-//! it has grown by `min_growth` since it was last recorded. What could not be
-//! read is not said to be gone. The census only reads: nothing is removed for
-//! it. `status` shows the last census.
+//! The census of the largest directories (`[census]` and `{ do = "census" }`)
+//! was removed: a settings file that still writes either is refused, saying
+//! so. Where the free space went over time is `lanectl disk`.
 //!
-//! On macOS no walk of the disk (the census, the reclaim of space) enters the
-//! places the system protects in the home directory: `Desktop`, `Documents`, `Downloads`, `Pictures`, `Movies`, `Music`
-//! and `Public`, and in `Library` `Mobile Documents`, `CloudStorage`, `Mail`,
-//! `Messages`, `Safari`, `Calendars`, `Containers`, `Group Containers`,
-//! `Application Support/AddressBook` and `Photos`, so that walking a scan root in
-//! the home does not make macOS ask for permission. Such a directory is counted
-//! as the entry it is and is never opened; `status` lists it as "not looked at
-//! (protected place)", which is not "could not tell", and the directories above
-//! it as "not all counted". A `census.scan` root that is, or lies in, one of
-//! them is refused naming the root and the place. The home directory is read
-//! from `HOME`; when it is not an absolute path, no scan root is walked (the
-//! census cannot tell which are protected) and `status` says "not looked at (the
-//! home directory is not known)"; the reclaim of space then takes nothing.
-//! Linux has no such places.
+//! On macOS the reclaim of space never enters the places the system protects
+//! in the home directory: `Desktop`, `Documents`, `Downloads`, `Pictures`,
+//! `Movies`, `Music` and `Public`, and in `Library` `Mobile Documents`,
+//! `CloudStorage`, `Mail`, `Messages`, `Safari`, `Calendars`, `Containers`,
+//! `Group Containers`, `Application Support/AddressBook` and `Photos`, so that
+//! walking the home does not make macOS ask for permission. The home directory
+//! is read from `HOME`; when it is not an absolute path, the reclaim of space
+//! takes nothing. Linux has no such places.
+//!
+//! **`disk`** shows the free space of each watched disk (`[health.disk]` and
+//! each `[health.disks.NAME]`) over time. The daemon keeps a point of the
+//! reading of each round when the free space moved by 256 MiB or more since
+//! the last point of that disk, or 15 minutes have passed since it, and keeps
+//! 14 days of points. `lanectl disk` prints the points (`points`: `at`, `disk`,
+//! `volume`, `free`) since `--since` (a length; the 14 days by default) and the
+//! largest falls among them (`falls`: at most 5, each from the highest point of
+//! the hour before a point to that point, largest first, none overlapping a
+//! larger one of its disk). It reads and writes nothing else; with no disk
+//! watched there are no points.
+//!
+//! ```text
+//! lanectl disk --since 6h
+//! ```
 //!
 //! ```text
 //! lanectl clean --dry-run
@@ -943,18 +946,21 @@
 //! cursor, and so on), written to a temporary file
 //! and renamed over the old one; and `history/`, one JSON Lines file per
 //! segment of each stream: `history/jobs.NNNNNN.jsonl` (the jobs and leases
-//! that ended), `history/events.NNNNNN.jsonl` (the events of jobs) and
+//! that ended), `history/events.NNNNNN.jsonl` (the events of jobs),
 //! `history/watch.NNNNNN.jsonl` (the events of the daemon, each with its
-//! `seq`). A segment closes at 10,000 records, and the newest 4 segments of
+//! `seq`) and `history/free.NNNNNN.jsonl` (the points of the free space, of
+//! which the newest 14 days are read). A segment closes at 10,000 records, and the newest 4 segments of
 //! each stream are kept. A daemon that finds a `state.json` of version 1 (the
 //! format of an earlier lanectl) upgrades it once: it keeps the jobs and
 //! leases that have not ended, the schedules and the last use of each
 //! workspace, copies the old file to `state.json.v1`, renames each history
 //! file to its name with `.v1` after it, never read again, and starts a new
-//! history. What it drops (the gauges, the sightings, the census) it observes
-//! again. The keeps, the notes of the inbox and the records of removed
-//! worktrees that an earlier lanectl stored are read and dropped: the store
-//! still loads.
+//! history. What it drops (the gauges, the sightings) it observes again. The
+//! keeps, the notes of the inbox and the records of removed worktrees that an
+//! earlier lanectl stored are read and dropped, and a `state.json` that still
+//! holds what the removed census kept is read with it passed over; an event of
+//! the census, of the keeps or of removed worktrees in the history is read as
+//! an event of a retired kind.
 //!
 //! The commands and directories of jobs are in these files, so they are for
 //! their owner alone. The state directory lanectl makes (and any parent of it
@@ -1273,15 +1279,13 @@
 //! - A request no lane can run (a class no lane has) is not waited for: `run`
 //!   and `acquire` end with 3 and say why. The way out is a capacity for the
 //!   class in the settings.
-//! - The census lists directories to a fixed depth below the scan roots: what
-//!   lies deeper counts in the size of the directory that holds it. A size is
-//!   what the blocks of a tree take, links not followed, so a file with several
-//!   hard links in one tree counts once and a mount point inside a tree counts
-//!   what the mount holds.
 //! - A place the system protects is told by its name below the home directory,
 //!   as `HOME` gives it, without regard to the case of the letters. What is in a
-//!   protected place is not in any size the census lists, and is never taken by
-//!   `clean`.
+//!   protected place is never taken by `clean`.
+//! - The free-space series has a point only when the daemon's round read the
+//!   disk: while the daemon is stopped, or the disk could not be read, there
+//!   is a gap, and a fall across the gap is listed only when the points on
+//!   either side are within an hour of each other.
 #![warn(missing_docs)]
 
 pub use lanectl_core::*;

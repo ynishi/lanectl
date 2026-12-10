@@ -25,8 +25,6 @@
 //!                      ├──> SpaceRemoved (each occupant it tried, what came of it, what the disk freed)
 //!                      │    then SpaceReclaimed (the need, how many it tried, what the disk freed, how long it took)
 //!                      │    then NeedUnmet (only when less is free than it was to leave)
-//!                      │ the census, for what it found
-//!                      ├──> DiskUnaccounted (a large directory, new or grown)
 //!                      │ an older history
 //!                      ├──> Retired (an event of a kind this version no longer has: its kind and time;
 //!                      │    the keeps and the removal of worktrees among them)
@@ -66,7 +64,6 @@
 
 use std::fmt;
 
-use super::census::DirPath;
 use super::guard::{Origin, Place, SightingEnd, StopKind};
 use super::health::{
     Alarm, Bytes, GaugeId, ReactionOwner, ReactionWhat, ReadingNote, ScheduleName, SkipReason,
@@ -270,19 +267,6 @@ pub enum WatchEvent {
         /// What went wrong.
         why: PushFailure,
     },
-    /// The census found a large directory, new or grown by the census's
-    /// `min_growth` since it was last reported. The census only reads: nothing
-    /// is removed for it.
-    DiskUnaccounted {
-        /// When the census was made.
-        at: Timestamp,
-        /// The directory.
-        dir: DirPath,
-        /// What it holds.
-        residual: Bytes,
-        /// What it was when it was last reported; none when it is new.
-        reported_before: Option<Bytes>,
-    },
     /// A reclaim of space removed an occupant, or part of it, or could not.
     /// One event for each occupant it picked and tried; a dry run and a
     /// survey remove nothing and have none.
@@ -338,8 +322,8 @@ pub enum WatchEvent {
         short: Bytes,
     },
     /// An event of a kind this version no longer has (the cleaning of
-    /// workspaces, the sweeps, the holdings and the work copies of earlier
-    /// versions), as the store reads it from an older history: its kind and
+    /// workspaces, the sweeps, the holdings, the work copies, the census, the
+    /// keeps and the removal of worktrees of earlier versions), as the store reads it from an older history: its kind and
     /// its time, and nothing else. Nothing makes one now.
     Retired {
         /// When it happened.
@@ -450,8 +434,6 @@ named! {
         ReactionTimedOut => "reaction_timed_out",
         /// [`WatchEvent::PushFailed`].
         PushFailed => "push_failed",
-        /// [`WatchEvent::DiskUnaccounted`].
-        DiskUnaccounted => "disk_unaccounted",
         /// [`WatchEvent::ReactionPreempted`].
         ReactionPreempted => "reaction_preempted",
         /// [`WatchEvent::SpaceRemoved`].
@@ -488,7 +470,6 @@ impl WatchKind {
             | Self::ReactionPreempted
             | Self::ReactionAbandoned
             | Self::ReactionTimedOut
-            | Self::DiskUnaccounted
             | Self::SpaceRemoved
             | Self::SpaceReclaimed
             | Self::NeedUnmet
@@ -530,7 +511,6 @@ impl WatchEvent {
             Self::ReactionAbandoned { .. } => WatchKind::ReactionAbandoned,
             Self::ReactionTimedOut { .. } => WatchKind::ReactionTimedOut,
             Self::PushFailed { .. } => WatchKind::PushFailed,
-            Self::DiskUnaccounted { .. } => WatchKind::DiskUnaccounted,
             Self::SpaceRemoved { .. } => WatchKind::SpaceRemoved,
             Self::SpaceReclaimed { .. } => WatchKind::SpaceReclaimed,
             Self::NeedUnmet { .. } => WatchKind::NeedUnmet,
@@ -584,7 +564,6 @@ impl WatchEvent {
             | Self::ReactionAbandoned { at, .. }
             | Self::ReactionTimedOut { at, .. }
             | Self::PushFailed { at, .. }
-            | Self::DiskUnaccounted { at, .. }
             | Self::SpaceRemoved { at, .. }
             | Self::SpaceReclaimed { at, .. }
             | Self::NeedUnmet { at, .. }
@@ -853,19 +832,13 @@ mod tests {
             rule: PushName::new("tell-agents").unwrap(),
             why: PushFailure::EndUnknown,
         };
-        let unaccounted = WatchEvent::DiskUnaccounted {
-            at: at(17),
-            dir: DirPath::new("/home/me/.cache").unwrap(),
-            residual: Bytes::new(3 << 30),
-            reported_before: None,
-        };
         let preempted = WatchEvent::ReactionPreempted {
-            at: at(18),
+            at: at(17),
             owner: disk_owner(),
             by: warning(GaugeId::Swap),
         };
         let space_removed = WatchEvent::SpaceRemoved {
-            at: at(19),
+            at: at(18),
             location: "/work/ws/target".to_owned(),
             kind: Kind::CargoTarget,
             band: Band::Stale,
@@ -873,7 +846,7 @@ mod tests {
             outcome: RemovalOutcome::Removed,
         };
         let reclaimed = WatchEvent::SpaceReclaimed {
-            at: at(20),
+            at: at(19),
             pressure: Pressure::Warning,
             need: Bytes::new(4 << 30),
             picked: 1,
@@ -881,13 +854,13 @@ mod tests {
             took: Some(Span::from_secs(12)),
         };
         let unmet = WatchEvent::NeedUnmet {
-            at: at(21),
+            at: at(20),
             pressure: Pressure::Warning,
             need: Bytes::new(4 << 30),
             short: Bytes::new(2 << 30),
         };
         let retired = WatchEvent::Retired {
-            at: at(22),
+            at: at(21),
             kind: "sweep_ran".to_owned(),
         };
         let mut every: Vec<&WatchEvent> = events
@@ -899,7 +872,6 @@ mod tests {
                 &cleared,
                 &timed_out,
                 &push_failed,
-                &unaccounted,
                 &preempted,
                 &space_removed,
                 &reclaimed,
@@ -909,8 +881,8 @@ mod tests {
             .collect();
         every.sort_by_key(|event| event.at());
         let times: Vec<Timestamp> = every.iter().map(|event| event.at()).collect();
-        let expected: Vec<Timestamp> = (1..=22).map(at).collect();
-        assert_eq!(times, expected, "one event for each time 1 to 22");
+        let expected: Vec<Timestamp> = (1..=21).map(at).collect();
+        assert_eq!(times, expected, "one event for each time 1 to 21");
         let kinds: Vec<WatchKind> = every.into_iter().map(WatchEvent::kind).collect();
         let mut sorted = kinds;
         sorted.sort_unstable();
@@ -922,10 +894,10 @@ mod tests {
     /// The names the store keeps and `log --kind` takes, in the order of
     /// [`WatchKind::ALL`]. They are written out here on purpose: this list is
     /// what fixes the stored names, so a change to `WatchKind::name` has to
-    /// change it too. The kinds of the old cleaning, of the keeps and of the
-    /// removal of worktrees are gone; the store reads an event of one as
-    /// [`WatchEvent::Retired`].
-    const STORED_NAMES: [&str; 22] = [
+    /// change it too. The kinds of the old cleaning, of the census, of the
+    /// keeps and of the removal of worktrees are gone; the store reads an event
+    /// of one as [`WatchEvent::Retired`].
+    const STORED_NAMES: [&str; 21] = [
         "daemon_started",
         "daemon_stopped",
         "stray_seen",
@@ -942,7 +914,6 @@ mod tests {
         "reaction_abandoned",
         "reaction_timed_out",
         "push_failed",
-        "disk_unaccounted",
         "reaction_preempted",
         "space_removed",
         "space_reclaimed",

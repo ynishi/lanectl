@@ -25,8 +25,8 @@
 //!   [`StoreError::Corrupt`]. A program that cannot be named does not fail
 //!   `status`: the report says that it is not known whether the file is the
 //!   one the daemon started as.
-//! - [`HistoryError`], [`LogError`] and [`WatchError`] carry the
-//!   store's failure as well. [`HistoryError`] also says that the workspace asked for could not
+//! - [`HistoryError`], [`LogError`], [`FreeSpaceError`] and [`WatchError`]
+//!   carry the store's failure as well. [`HistoryError`] also says that the workspace asked for could not
 //!   be read or is no valid key. A [`WatchError::Store`] is also what a lease
 //!   whose job is not in the store is: [`StoreError::Corrupt`].
 //! - [`DaemonError::OwnProcessUnreadable`] means the daemon could not read the
@@ -141,6 +141,15 @@ pub enum LogError {
     #[error("the store failed")]
     Store(#[from] StoreError),
 }
+
+/// Why `disk`, the series of the free space, failed.
+#[derive(Debug, Error)]
+pub enum FreeSpaceError {
+    /// The store failed.
+    #[error("the store failed")]
+    Store(#[from] StoreError),
+}
+
 
 /// Why `wait` failed.
 #[derive(Debug, Error)]

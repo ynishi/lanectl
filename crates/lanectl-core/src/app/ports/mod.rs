@@ -13,7 +13,6 @@
 //!            ──> ProcessStopper       asks one process to stop (outside any transaction; the mode enforce)
 //!            ──> ProgramFiles         what an executable looks like, and which one this process runs (an argument of `status`, not a part of the `App`)
 //!            ──> Probe                disk, memory, swap and memory pressure readings (outside any transaction)
-//!            ──> DiskLedgerProbe      the census walk (outside any transaction)
 //!            ──> Runner / RunningChild   the command a `run` starts
 //!            ──> Signals              signals lanectl receives
 //!            ──> WaitNotices          what a call says while it waits, or when it runs inside a slot (a plain method: no future)
@@ -49,7 +48,6 @@
 //! fail, so a message says which step failed and the source says why.
 
 mod clock;
-mod holding;
 mod ids;
 mod lanes;
 mod later;
@@ -65,7 +63,6 @@ mod store;
 mod workspace;
 
 pub use clock::Clock;
-pub use holding::DiskLedgerProbe;
 pub use ids::IdSource;
 pub use lanes::{Answer, Lanes, LanesError, LineAnswer, LineAsk, LineWait};
 pub use later::{HarnessEvents, Notifier, RemoteLane};
@@ -83,7 +80,7 @@ pub use service::{
 };
 pub use signals::Signals;
 pub use stopper::{ProcessStopper, StopError};
-pub use store::{CensusState, Store, StoreError, StoreTx};
+pub use store::{Store, StoreError, StoreTx};
 pub use workspace::{Located, WorkspaceError, WorkspaceInspector, WorkspaceLocation};
 
 /// The cause an adapter keeps inside a port's error.

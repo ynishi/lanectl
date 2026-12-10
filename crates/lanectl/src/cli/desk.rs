@@ -17,14 +17,15 @@ use std::future::Future;
 use std::pin::Pin;
 
 use lanectl::app::ports::{
-    Clock, DiskLedgerProbe, IdSource, LineAnswer, LineAsk, Probe, ProcessTable, Runner, Signals,
-    Store, StoreError, WaitNotices, WorkspaceInspector,
+    Clock, IdSource, LineAnswer, LineAsk, Probe, ProcessTable, Runner, Signals, Store, StoreError,
+    WaitNotices, WorkspaceInspector,
 };
 use lanectl::app::space::{FoundCache, GitFacts, Remove, SpaceIds, Walker};
 use lanectl::app::{
-    App, CleanCancel, CleanError, CleanReport, CleanRequest, CleanRun, HeartbeatError,
-    HistoryError, HistoryReport, HistoryRequest, KeptRun, LogError, LogReport, LogRequest,
-    ReleaseError, Untracked, WatchError, WatchReport, WatchRequest,
+    App, CleanCancel, CleanError, CleanReport, CleanRequest, CleanRun, FreeSpaceError,
+    FreeSpaceReport, FreeSpaceRequest, HeartbeatError, HistoryError, HistoryReport, HistoryRequest,
+    KeptRun, LogError, LogReport, LogRequest, ReleaseError, Untracked, WatchError, WatchReport,
+    WatchRequest,
 };
 use lanectl::domain::guard::Nesting;
 use lanectl::domain::history::WatchLine;
@@ -131,6 +132,12 @@ pub(super) trait Desk: Send + Sync {
     /// The jobs `history` shows.
     fn history(&self, request: HistoryRequest) -> Reply<'_, Result<HistoryReport, HistoryError>>;
 
+    /// The series of the free space `disk` shows.
+    fn free_space(
+        &self,
+        request: FreeSpaceRequest,
+    ) -> Reply<'_, Result<FreeSpaceReport, FreeSpaceError>>;
+
     /// The events `log` shows.
     fn log(&self, request: LogRequest) -> Reply<'_, Result<LogReport, LogError>>;
 
@@ -159,7 +166,7 @@ where
     R: Runner,
     G: Signals,
     W: WorkspaceInspector,
-    H: Probe + DiskLedgerProbe,
+    H: Probe,
     L: Walker + FoundCache + GitFacts + Remove,
     Self: Send + Sync,
 {
@@ -232,6 +239,13 @@ where
 
     fn history(&self, request: HistoryRequest) -> Reply<'_, Result<HistoryReport, HistoryError>> {
         Box::pin(App::history(self, request))
+    }
+
+    fn free_space(
+        &self,
+        request: FreeSpaceRequest,
+    ) -> Reply<'_, Result<FreeSpaceReport, FreeSpaceError>> {
+        Box::pin(App::free_space(self, request))
     }
 
     fn log(&self, request: LogRequest) -> Reply<'_, Result<LogReport, LogError>> {

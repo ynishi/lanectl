@@ -17,8 +17,8 @@
 //! # Invariants
 //!
 //! - [`entrance`] is the one place that says a directory is not to be entered.
-//!   Every walk of the disk (the census, the search of a workspace for the
-//!   places of its recipes, the search of the roots for work trees) and the
+//!   Every walk of the disk (the reclaim of space, the search of a workspace
+//!   for the places of its recipes, the search of the roots for work trees) and the
 //!   check of the settings ask it with a [`Standing`] before they enter a
 //!   directory, the one they start at included, and keep no list of names of
 //!   their own. Entering one of these places makes the operating system ask

@@ -173,8 +173,8 @@ use super::error::DaemonError;
 use super::order_stop::RunningOrder;
 use super::own::Own;
 use super::ports::{
-    Clock, DiskLedgerProbe, Probe, ProcessStopper, ProcessTable, Runner, Signals, Store,
-    StoreError, WorkspaceInspector,
+    Clock, Probe, ProcessStopper, ProcessTable, Runner, Signals, Store, StoreError,
+    WorkspaceInspector,
 };
 use super::push::start_push_cursor;
 use super::reclaim::Scope;
@@ -248,7 +248,7 @@ where
     G: Signals,
     I: SpaceIds,
     W: WorkspaceInspector,
-    H: Probe + DiskLedgerProbe,
+    H: Probe,
     L: Walker + FoundCache + GitFacts + Remove,
     K: ProcessStopper,
 {

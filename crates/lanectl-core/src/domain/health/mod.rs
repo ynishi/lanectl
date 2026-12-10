@@ -60,6 +60,9 @@
 //! - `record`: all of it, kept together between rounds ([`GaugeRecord::assess`],
 //!   [`GaugeRecord::kept_for`], [`GaugeRecord::gauge_view`]).
 //! - `view`: how a record reads to a person ([`GaugeView`], [`ProbeView`]).
+//! - `free`: the free space of a watched disk over time, which readings of it
+//!   are kept and where it fell most ([`FreePoint`], [`FreePoint::follows`],
+//!   [`FreeFall`], [`free_falls`]).
 //!
 //! # Invariants
 //!
@@ -116,6 +119,7 @@
 
 mod amount;
 mod bytes;
+mod free;
 mod gauge_id;
 mod kind;
 mod ladder;
@@ -138,6 +142,9 @@ mod view;
 
 pub use amount::{Amount, InvalidPercent, Measured, Percent, Unit};
 pub use bytes::Bytes;
+pub use free::{
+    FALL_WITHIN, FALLS_LISTED, FREE_EVERY, FREE_STEP, FREE_WINDOW, FreeFall, FreePoint, free_falls,
+};
 pub use gauge_id::{
     Alarm, AlarmFields, DiskName, DiskSlot, GaugeId, GroupName, InvalidAlarmFields,
     InvalidDiskName, InvalidGaugeName, InvalidGroupName, Level,

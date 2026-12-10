@@ -14,6 +14,8 @@
 //!                       record is deleted
 //!                       ─> GaugeRecord::assess(probe, now, watch), one thing at a time
 //!                       ─> put_gauge_state (what changed) + append_watch_event (what it recorded)
+//!                       ─> a disk read: FreePoint::of ─> follows(last_free_point of its disk)
+//!                          ─> append_free_point (the series of the free space, `lanectl disk`)
 //!                       ─> the orders of this round: one for each thing whose level alerts after it,
 //!                          whether or not the alert is said again (none after a read that failed)
 //!   3. after the commit a read that failed is logged: a warning on the round its probe state turned
@@ -52,6 +54,11 @@
 //!   of the watch ([`GaugeId`]) and nothing else. What runs an order is the
 //!   daemon's reaction loop, and whether a reaction of it is out of its
 //!   cooldown is asked there.
+//! - A reading of a watched disk is offered to the series of the free space
+//!   in the same write that judges it; whether it is kept is
+//!   [`FreePoint::follows`]'s, against the last point kept of its disk. The
+//!   series takes no read of its own: a disk with no rule has no point, and a
+//!   failed read none either.
 //! - A failed read is a [`Probe::Failed`], never an error of the round: the
 //!   other resources are still judged. A resource that keeps failing warns once.
 //! - A record of a resource nobody watches any more is deleted, so a rule
@@ -75,7 +82,7 @@ use super::error::HealthError;
 use super::ports::{Clock, ListError, Probe, ProbeError, ProcessTable, Store, StoreError, StoreTx};
 use crate::domain::guard::ProcessUsage;
 use crate::domain::health::{
-    self, GaugeId, GaugeRecord, ProcessGroup, ReactionOrder, Reading, Watched,
+    self, FreePoint, GaugeId, GaugeRecord, ProcessGroup, ReactionOrder, Reading, Watched,
 };
 use crate::domain::time::{Span, Timestamp};
 
@@ -209,6 +216,12 @@ fn judge_round(
             .cloned()
             .unwrap_or_else(|| GaugeRecord::new(watched.subject()));
         let checked = before.assess(&probe, now, &watched);
+        if let health::Probe::Read(reading) = &probe
+            && let Some(point) = FreePoint::of(&gauge, reading, now)
+            && point.follows(tx.last_free_point(&point.disk)?.as_ref())
+        {
+            tx.append_free_point(&point)?;
+        }
         let known = stored.iter().find(|record| record.id() == gauge);
         if known != Some(&checked.next) {
             tx.put_gauge_state(&checked.next)?;

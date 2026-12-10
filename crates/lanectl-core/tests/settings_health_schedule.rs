@@ -300,7 +300,7 @@ async fn an_unknown_do_of_a_step_is_refused_with_the_full_text_of_the_place() {
     let text =
         "[[health.schedule]]\nname = \"a\"\nevery = 1\ntimeout = 1\nrun = [{ do = \"x\" }]\n";
     let cause = read_file(text).await.unwrap_err();
-    let shown = "health.schedule[0].run[0].do: \"x\" is not something a schedule does; the ones are \"command\", \"clean\" and \"census\"";
+    let shown = "health.schedule[0].run[0].do: \"x\" is not something a schedule does; the ones are \"command\" and \"clean\"";
     assert!(cause.contains(shown), "{cause}");
 }
 

@@ -84,10 +84,6 @@ pub enum DiskReaction {
     /// Clean the workspaces on the volume that ran short, as `lanectl clean`
     /// does, in the mode the settings give (`cleanup.mode`).
     Clean,
-    /// Take a census of the disk, as the schedule's `census` does: what no
-    /// holding of the ledger accounts for is recorded, so that a shortage of
-    /// space comes with where it went. It only reads.
-    Census,
 }
 
 impl DiskReaction {
@@ -99,10 +95,6 @@ impl DiskReaction {
                 clean_takes_no_words(argv)?;
                 Ok(Self::Clean)
             })),
-            DoKind::Census => Ok(Pending::new(|argv| {
-                census_takes_no_words(argv)?;
-                Ok(Self::Census)
-            })),
         }
     }
 
@@ -111,7 +103,6 @@ impl DiskReaction {
         match self {
             Self::Command(_) => DoKind::Command,
             Self::Clean => DoKind::Clean,
-            Self::Census => DoKind::Census,
         }
     }
 }
@@ -121,7 +112,7 @@ impl DiskReaction {
 pub(crate) fn alert_here(kind: DoKind) -> Result<Pending<CommandLine>, NotHere> {
     match kind {
         DoKind::Command => Ok(Pending::new(command_of)),
-        DoKind::Clean | DoKind::Census => Err(NotHere),
+        DoKind::Clean => Err(NotHere),
     }
 }
 
@@ -201,15 +192,6 @@ pub(crate) fn clean_takes_no_words(argv: Option<Vec<String>>) -> Result<(), Inva
     argv.map_or(Ok(()), |_| Err(InvalidDo::CleanWithArgv))
 }
 
-/// That a census has no `argv`. The one place this rule is written.
-///
-/// # Errors
-///
-/// [`InvalidDo::CensusWithArgv`] when there is an `argv`, even an empty one.
-pub(crate) fn census_takes_no_words(argv: Option<Vec<String>>) -> Result<(), InvalidDo> {
-    argv.map_or(Ok(()), |_| Err(InvalidDo::CensusWithArgv))
-}
-
 /// One step of an order, ready to be run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reaction<'a> {
@@ -217,8 +199,6 @@ pub enum Reaction<'a> {
     Command(&'a CommandLine),
     /// Clean the workspaces within this scope.
     Clean(CleanScope),
-    /// Take a census of the disk: it reads, and removes nothing.
-    Census,
 }
 
 /// What one alert asks to be done.
@@ -293,9 +273,6 @@ named! {
         Command => "command",
         /// Clean workspaces.
         Clean => "clean",
-        /// Take a census of the disk: what no holding of the ledger accounts
-        /// for (a schedule's, or a disk alert's).
-        Census => "census",
     }
 }
 
@@ -308,8 +285,6 @@ pub enum ReactionWhat {
     Command(CommandLine),
     /// A cleaning.
     Clean,
-    /// A census of the disk.
-    Census,
 }
 
 impl ReactionWhat {
@@ -319,7 +294,6 @@ impl ReactionWhat {
         match reaction {
             Reaction::Command(line) => Self::Command((*line).clone()),
             Reaction::Clean(_) => Self::Clean,
-            Reaction::Census => Self::Census,
         }
     }
 
@@ -328,7 +302,6 @@ impl ReactionWhat {
         match self {
             Self::Command(_) => DoKind::Command,
             Self::Clean => DoKind::Clean,
-            Self::Census => DoKind::Census,
         }
     }
 
@@ -341,13 +314,13 @@ impl ReactionWhat {
     pub const fn command(&self) -> Option<&CommandLine> {
         match self {
             Self::Command(line) => Some(line),
-            Self::Clean | Self::Census => None,
+            Self::Clean => None,
         }
     }
 
     /// What a stored name and command line say: a command needs its line and
     /// a cleaning has none. `None` for any other name (a kind this version
-    /// dropped, such as `worktrees`) or any other pairing.
+    /// dropped, such as `census` or `worktrees`) or any other pairing.
     pub fn from_stored(name: &str, command: Option<CommandLine>) -> Option<Self> {
         let kind = DoKind::from_name(name)?;
         Self::from_parts(kind, command.as_ref().map(CommandLine::words)).ok()
@@ -364,7 +337,6 @@ impl ReactionWhat {
         match kind {
             DoKind::Command => command_of(argv).map(Self::Command),
             DoKind::Clean => clean_takes_no_words(argv).map(|()| Self::Clean),
-            DoKind::Census => census_takes_no_words(argv).map(|()| Self::Census),
         }
     }
 }
@@ -381,9 +353,6 @@ pub enum InvalidDo {
     /// A cleaning with an `argv`.
     #[error("a cleaning takes no argv")]
     CleanWithArgv,
-    /// A census with an `argv`.
-    #[error("a census takes no argv")]
-    CensusWithArgv,
 }
 
 impl ReactionOrder {
@@ -415,7 +384,7 @@ impl ReactionOrder {
                 .iter()
                 .filter_map(|reaction| match &reaction.what {
                     DiskReaction::Command(line) => Some(line),
-                    DiskReaction::Clean | DiskReaction::Census => None,
+                    DiskReaction::Clean => None,
                 })
                 .collect(),
             Self::Other { commands, .. } => commands.iter().map(|step| &step.what).collect(),
@@ -512,7 +481,6 @@ impl ReactionOrder {
                     reaction.map(|what| match what {
                         DiskReaction::Command(line) => Reaction::Command(line),
                         DiskReaction::Clean => Reaction::Clean(CleanScope::of_disk(volume.clone())),
-                        DiskReaction::Census => Reaction::Census,
                     })
                 })
                 .collect(),
@@ -904,7 +872,6 @@ mod tests {
         let table = [
             (DoKind::Command, true, true, true),
             (DoKind::Clean, false, true, true),
-            (DoKind::Census, false, true, true),
         ];
         for (kind, resource, disk, step) in table {
             assert_eq!(alert_here(kind).is_ok(), resource, "{kind:?} on a resource");
@@ -920,7 +887,6 @@ mod tests {
             );
         }
         assert!(matches!(alert_here(DoKind::Clean), Err(NotHere)));
-        assert!(matches!(alert_here(DoKind::Census), Err(NotHere)));
         assert_eq!(
             DoKind::from_name("worktrees"),
             None,
@@ -929,24 +895,12 @@ mod tests {
     }
 
     #[test]
-    fn a_census_takes_no_words_and_is_a_disk_reaction_that_asks_nothing_of_a_volume() {
+    fn the_census_is_no_kind_of_thing_a_reaction_does() {
+        assert_eq!(DoKind::from_name("census"), None);
         assert_eq!(
-            DiskReaction::here(DoKind::Census).unwrap().build(None),
-            Ok(DiskReaction::Census)
+            DoKind::ALL.map(DoKind::name),
+            ["command", "clean"]
         );
-        assert_eq!(
-            DiskReaction::here(DoKind::Census)
-                .unwrap()
-                .build(words(&[])),
-            Err(InvalidDo::CensusWithArgv)
-        );
-        assert_eq!(DiskReaction::Census.kind(), DoKind::Census);
-        assert_eq!(
-            ReactionWhat::from_parts(DoKind::Census, None),
-            Ok(ReactionWhat::Census)
-        );
-        assert_eq!(ReactionWhat::Census.name(), "census");
-        assert_eq!(ReactionWhat::of(&Reaction::Census), ReactionWhat::Census);
     }
 
     #[test]
@@ -954,7 +908,7 @@ mod tests {
         assert_eq!(DoPlace::ResourceAlert.admitted(), [DoKind::Command]);
         assert_eq!(
             DoPlace::DiskAlert.admitted(),
-            [DoKind::Command, DoKind::Clean, DoKind::Census]
+            [DoKind::Command, DoKind::Clean]
         );
         assert_eq!(DoPlace::ScheduleStep.admitted(), DoKind::ALL);
     }

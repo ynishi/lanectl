@@ -10,8 +10,9 @@ use serde_json::{Value, json};
 
 use super::{FileStore, HISTORY_DIR, STATE_FILE};
 use crate::app::ports::{Store, StoreError};
-use crate::domain::census::DirPath;
-use crate::domain::health::{Bytes, ReactionKey, ReactionRecord, ScheduleName};
+use crate::domain::health::{
+    Bytes, DiskSlot, FREE_WINDOW, FreePoint, ReactionKey, ReactionRecord, ScheduleName, VolumeName,
+};
 use crate::domain::ids::WorkspaceKey;
 use crate::domain::job::JobState;
 use crate::domain::lease::Lease;
@@ -743,17 +744,17 @@ async fn a_store_of_version_1_with_a_lease_that_cannot_be_read_fails_and_is_left
 }
 
 #[tokio::test]
-async fn a_census_kept_with_the_warnings_of_the_old_ledger_is_read_without_them() {
+async fn a_store_that_kept_a_census_opens_with_the_census_passed_over() {
     let dir = tempfile::tempdir().unwrap();
-    // What the census kept while it had a ledger of holdings: the warnings of
-    // the holdings, the size of each root and the placement of each directory
-    // are passed over.
+    // What an earlier version kept of its census, beside a schedule this one
+    // still has: the census is passed over, the schedule is read.
     let state = json!({
         "version": 2,
         "last_seq": 0,
         "jobs": [],
         "leases": [],
         "small": {
+            "schedules": [["disk-free", 500]],
             "census": {
                 "last": {
                     "at": 1_000,
@@ -781,12 +782,172 @@ async fn a_census_kept_with_the_warnings_of_the_old_ledger_is_read_without_them(
     .unwrap();
 
     let store = FileStore::open(dir.path()).unwrap();
-    let census = store.read(|tx| tx.census_state()).await.unwrap();
-    let big = DirPath::new("/home/big").unwrap();
-    assert_eq!(census.reported.residual_of(&big), Some(Bytes::new(3)));
-    let last = census.last.unwrap();
-    assert_eq!(last.top.len(), 1);
-    assert_eq!(last.top[0].dir, big);
+    let schedules = store.read(|tx| tx.schedules()).await.unwrap();
+    assert_eq!(
+        schedules
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect::<Vec<_>>(),
+        vec![ScheduleName::new("disk-free").unwrap()]
+    );
+    // The census is not written again.
+    store
+        .write(|tx| tx.put_push_cursor(Seq::new(1)))
+        .await
+        .unwrap();
+    let text = tokio::fs::read_to_string(dir.path().join(STATE_FILE))
+        .await
+        .unwrap();
+    assert!(!text.contains("census"), "{text}");
+}
+
+#[tokio::test]
+async fn a_census_event_and_a_time_limit_of_a_census_are_read_as_their_kind_and_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path()).unwrap();
+    append(&store, 10).await;
+    drop(store);
+    let file = dir.path().join(HISTORY_DIR).join("watch.000001.jsonl");
+    let mut text = tokio::fs::read_to_string(&file).await.unwrap();
+    let first: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+    let events = [
+        json!({
+            "type": "disk_unaccounted",
+            "at": first["event"]["at"],
+            "dir": "/home/big",
+            "size": 3,
+        }),
+        json!({
+            "type": "reaction_timed_out",
+            "at": first["event"]["at"],
+            "owner": {"Schedule": "census"},
+            "what": "Census",
+        }),
+        json!({
+            "type": "reaction_timed_out",
+            "at": first["event"]["at"],
+            "owner": {"Schedule": "trees"},
+            "what": {"Worktrees": "web"},
+        }),
+    ];
+    for (n, event) in events.into_iter().enumerate() {
+        let line = json!({"seq": n + 2, "event": event});
+        text.push_str(&format!("{line}\n"));
+    }
+    tokio::fs::write(&file, text).await.unwrap();
+
+    let store = FileStore::open(dir.path()).unwrap();
+    assert_eq!(
+        watch(&store).await,
+        vec![
+            (Seq::new(1), started(10)),
+            (
+                Seq::new(2),
+                WatchEvent::Retired {
+                    at: at(10),
+                    kind: "disk_unaccounted".to_owned(),
+                }
+            ),
+            (
+                Seq::new(3),
+                WatchEvent::Retired {
+                    at: at(10),
+                    kind: "reaction_timed_out".to_owned(),
+                }
+            ),
+            (
+                Seq::new(4),
+                WatchEvent::Retired {
+                    at: at(10),
+                    kind: "reaction_timed_out".to_owned(),
+                }
+            ),
+        ]
+    );
+}
+
+fn free_point(secs: u64, free: u64) -> FreePoint {
+    FreePoint {
+        at: Timestamp::from_micros(0).saturating_add(Span::from_secs(secs)),
+        disk: DiskSlot::Main,
+        volume: VolumeName::new("/").unwrap(),
+        free: Bytes::new(free),
+    }
+}
+
+/// Every point of the free space kept, oldest first.
+async fn free_points(store: &FileStore) -> Vec<FreePoint> {
+    store
+        .read(|tx| tx.free_points_since(Timestamp::from_micros(0)))
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn the_points_of_the_free_space_are_there_after_a_reopen_and_the_last_is_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path()).unwrap();
+    let points = vec![free_point(60, 50), free_point(120, 40)];
+    for point in points.clone() {
+        store
+            .write(move |tx| tx.append_free_point(&point))
+            .await
+            .unwrap();
+    }
+    // A write that fails leaves no point.
+    let failed: Result<(), StoreError> = store
+        .write(|tx| {
+            tx.append_free_point(&free_point(180, 30))?;
+            Err(StoreError::Write("on purpose".into()))
+        })
+        .await;
+    assert!(failed.is_err());
+    drop(store);
+
+    let store = FileStore::open(dir.path()).unwrap();
+    assert_eq!(free_points(&store).await, points);
+    let last = store
+        .read(|tx| tx.last_free_point(&DiskSlot::Main))
+        .await
+        .unwrap();
+    assert_eq!(last, Some(free_point(120, 40)));
+    let since = store
+        .read(|tx| {
+            tx.free_points_since(Timestamp::from_micros(0).saturating_add(Span::from_secs(100)))
+        })
+        .await
+        .unwrap();
+    assert_eq!(since, vec![free_point(120, 40)]);
+    assert!(
+        files_in(&dir.path().join(HISTORY_DIR))
+            .await
+            .contains("free.000001.jsonl")
+    );
+}
+
+#[tokio::test]
+async fn the_points_older_than_the_window_from_the_newest_are_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = FileStore::open(dir.path()).unwrap();
+    let window = FREE_WINDOW.as_micros() / 1_000_000;
+    let old = free_point(60, 50);
+    let kept = free_point(window, 45);
+    let newest = free_point(window + 120, 40);
+    for point in [old, kept.clone(), newest.clone()] {
+        store
+            .write(move |tx| tx.append_free_point(&point))
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        free_points(&store).await,
+        vec![kept.clone(), newest.clone()]
+    );
+    drop(store);
+
+    // The file still has the old line; the memory read from it does not.
+    let store = FileStore::open(dir.path()).unwrap();
+    assert_eq!(free_points(&store).await, vec![kept, newest]);
 }
 
 #[tokio::test]

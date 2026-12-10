@@ -12,7 +12,6 @@
 //!   Recorder            the notes a call says while it waits, kept for the test to read
 //!   ScriptedProbe       readings of disk, memory and swap set by the test, failures, and a count of
 //!                         what was read
-//!   ScriptedLedger      the census walk, as the test says (a part of the probe: `Harness::ledger`)
 //!   ScriptedPrograms    what the files of executables look like, as the test says, and the one program
 //!                         that asks; an argument of `status`, so a part of the Harness only through
 //!                         its `status`
@@ -33,7 +32,6 @@
 
 pub mod clock;
 pub mod harness;
-pub mod holding;
 pub mod ids;
 pub mod listing;
 pub mod notices;

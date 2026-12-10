@@ -11,9 +11,10 @@ use std::time::Duration;
 
 use lanectl::app::ports::{LineAnswer, LineAsk, StoreError, WaitNotices};
 use lanectl::app::{
-    CleanCancel, CleanError, CleanReport, HeartbeatError, HistoryError, HistoryReport,
-    HistoryRequest, KeptRun, LogError, LogReport, LogRequest, ReleaseError, StatusError,
-    StatusReport, Untracked, WatchError, WatchReport, WatchRequest,
+    CleanCancel, CleanError, CleanReport, FreeSpaceError, FreeSpaceReport, FreeSpaceRequest,
+    HeartbeatError, HistoryError, HistoryReport, HistoryRequest, KeptRun, LogError, LogReport,
+    LogRequest, ReleaseError, StatusError, StatusReport, Untracked, WatchError, WatchReport,
+    WatchRequest,
 };
 use lanectl::domain::guard::Nesting;
 use lanectl::domain::history::WatchLine;
@@ -111,6 +112,13 @@ impl Desk for Closed {
 
     fn history(&self, _request: HistoryRequest) -> Reply<'_, Result<HistoryReport, HistoryError>> {
         Box::pin(async { Err(HistoryError::Store(StoreError::Closed)) })
+    }
+
+    fn free_space(
+        &self,
+        _request: FreeSpaceRequest,
+    ) -> Reply<'_, Result<FreeSpaceReport, FreeSpaceError>> {
+        Box::pin(async { Err(FreeSpaceError::Store(StoreError::Closed)) })
     }
 
     fn log(&self, _request: LogRequest) -> Reply<'_, Result<LogReport, LogError>> {
@@ -316,6 +324,7 @@ async fn schema_lists_every_endpoint_with_the_schemas_of_its_request_and_answers
             ("POST", "/log/event", false),
             ("POST", "/clean", true),
             ("POST", "/config", false),
+            ("POST", "/disk", false),
         ]
     );
     let status = &schema.endpoints[0];

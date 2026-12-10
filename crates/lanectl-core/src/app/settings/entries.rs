@@ -21,10 +21,7 @@
 //!   `recipes.<recipe>.value_flags`, `recipes.<recipe>.daemons`,
 //!   `recipes.<recipe>.env.<VARIABLE>`, `guard.mode`, `guard.confirm_after`,
 //!   `guard.stop_grace`, `guard.exempt_ancestors`, `cleanup.max_hold`,
-//!   and, only when the settings file wrote `[census]`,
-//!   `census.scan` (a [`ConfigValue::Paths`]), `census.top` (a
-//!   [`ConfigValue::Count`]), `census.min_size` and `census.min_growth` (each a
-//!   [`ConfigValue::Size`]), and, only when it wrote `[space]`, `space.root`,
+//!   and, only when the settings file wrote `[space]`, `space.root`,
 //!   `space.allow`, `space.deny`, `space.recover_above` (when there is one),
 //!   `space.resources`, `space.ages` and `space.claims`,
 //!   `notify.every`, `notify.push`,
@@ -93,8 +90,6 @@ pub enum ConfigValue {
     Schedules(Vec<Schedule>),
     /// The push rules, in the order written.
     Pushes(Vec<PushRule>),
-    /// A whole number, such as how many directories the census lists.
-    Count(u16),
     /// How long a run of a class may hold its slot.
     HoldLimit(HoldLimit),
 }

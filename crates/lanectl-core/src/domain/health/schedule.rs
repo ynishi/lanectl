@@ -67,8 +67,7 @@ use std::collections::BTreeMap;
 use thiserror::Error;
 
 use super::order::{
-    DoKind, InvalidDo, NotHere, Reaction, ReactionOrder, census_takes_no_words,
-    clean_takes_no_words, command_of,
+    DoKind, InvalidDo, NotHere, Reaction, ReactionOrder, clean_takes_no_words, command_of,
 };
 use super::rank::OrderRank;
 use super::terms::{Conditioned, Limit, ReactionKey};
@@ -144,10 +143,6 @@ pub enum ScheduledReaction {
     /// Clean the workspaces on every volume, as `lanectl clean` does, in the
     /// mode the settings give (`cleanup.mode`).
     CleanAll,
-    /// Take a census of the disk: what no holding of the ledger accounts for is
-    /// recorded, and the transcripts and logs that are over their caps are
-    /// warned about. It only reads.
-    Census,
 }
 
 impl ScheduledReaction {
@@ -161,10 +156,6 @@ impl ScheduledReaction {
                 clean_takes_no_words(argv)?;
                 Ok(Self::CleanAll)
             })),
-            DoKind::Census => Ok(PendingStep::new(|argv| {
-                census_takes_no_words(argv)?;
-                Ok(Self::Census)
-            })),
         }
     }
 
@@ -173,7 +164,6 @@ impl ScheduledReaction {
         match self {
             Self::Command(_) => DoKind::Command,
             Self::CleanAll => DoKind::Clean,
-            Self::Census => DoKind::Census,
         }
     }
 }
@@ -385,7 +375,7 @@ impl ScheduledOrder {
             .iter()
             .filter_map(|step| match step {
                 ScheduledReaction::Command(line) => Some(line),
-                ScheduledReaction::CleanAll | ScheduledReaction::Census => None,
+                ScheduledReaction::CleanAll => None,
             })
             .collect()
     }
@@ -399,7 +389,6 @@ impl ScheduledOrder {
                 let what = match step {
                     ScheduledReaction::Command(line) => Reaction::Command(line),
                     ScheduledReaction::CleanAll => Reaction::Clean(CleanScope::All),
-                    ScheduledReaction::Census => Reaction::Census,
                 };
                 Conditioned::limited(what, None, Limit::Within(self.timeout))
             })
@@ -593,11 +582,6 @@ mod tests {
                 step(DoKind::Clean).build(None),
                 ScheduledReaction::CleanAll,
             ),
-            (
-                DoKind::Census,
-                step(DoKind::Census).build(None),
-                ScheduledReaction::Census,
-            ),
         ];
         for (kind, built, expected) in made {
             let built = built.unwrap();
@@ -620,10 +604,6 @@ mod tests {
         assert_eq!(
             refused(DoKind::Clean, words(&["x"])),
             Err(InvalidDo::CleanWithArgv)
-        );
-        assert_eq!(
-            refused(DoKind::Census, words(&["x"])),
-            Err(InvalidDo::CensusWithArgv)
         );
     }
 

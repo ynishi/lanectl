@@ -13,14 +13,15 @@
 //!   among them), and so do their `on_alert` entries: what the disk may do on
 //!   an alert is read by the disk's entry type alone, and the entries of
 //!   memory, swap and a group read only `command`. Only memory's limits are
-//!   read as a size or a share (`values::amount`). A `do` that an entry does not know is refused naming its key.
+//!   read as a size or a share (`values::amount`). A `do` that an entry does not know is refused naming its key;
+//!   a `do` that was removed ([`RemovedDo`]: `census`) is refused saying so, before anything else of the entry.
 //!   Every entry may carry `min_interval` and `timeout` (seconds); `[health.env]`
 //!   is a table of names and values. A `when`, of an entry or of a schedule,
 //!   was removed: it is read as anything at all and refused naming its key.
 //!   `[health.pressure]` has no limits, so its DTO has `hold`, `on_alert` and
 //!   `critical` only and a key such as `below` is refused as unknown.
 //!   `[[health.schedule]]` has its own DTO, and so do its `run` entries, which
-//!   read `do` (`command`, `clean` or `census`) and `argv` only. A `run` entry
+//!   read `do` (`command` or `clean`) and `argv` only. A `run` entry
 //!   whose `do` is `worktrees`, or that writes `project`, is refused as removed
 //!   naming its key.
 //! - The format is the one in [`config_toml`](super)'s module doc; only the
@@ -28,7 +29,8 @@
 //! - A key that was removed ([`RemovedKey`], [`RemovedRecipeKey`]) is read as
 //!   anything at all, so that whatever it holds, the file is refused naming
 //!   it and what replaced it (or that nothing did), before anything else of
-//!   the file is read. The whole `[worktrees]` table is one such key.
+//!   the file is read. The whole `[census]` and `[worktrees]` tables are such
+//!   keys.
 //!
 //! # Errors
 //!
@@ -44,15 +46,15 @@ use serde::de::IgnoredAny;
 use super::values::{self, ValueError};
 use super::{ConfigOrigin, ConfigReadError};
 use crate::app::settings::key::{
-    self, CensusKey, CleanupKey, DaemonKey, DefaultsKey, GuardKey, HealthKey, PushField,
-    ReactionEntry, ReactionField, ReactionList, RemovedKey, RemovedRecipeKey, RuleField,
+    self, CleanupKey, DaemonKey, DefaultsKey, GuardKey, HealthKey, PushField, ReactionEntry,
+    ReactionField, ReactionList, RemovedDo, RemovedKey, RemovedRecipeKey, RuleField,
     ScheduleField, SpaceKey, StepEntry, StepField, TimingKey, health_rule,
 };
 use crate::app::settings::{
-    PartialAges, PartialCensus, PartialCleanup, PartialDaemon, PartialDisk, PartialGuard,
-    PartialHealth, PartialLane, PartialLevel, PartialMemory, PartialNotify, PartialPressure,
-    PartialProcesses, PartialPush, PartialRecipe, PartialResource, PartialSchedule,
-    PartialSettings, PartialSpace, PartialStage, PartialSwap, PartialTiming, max_hold_key,
+    PartialAges, PartialCleanup, PartialDaemon, PartialDisk, PartialGuard, PartialHealth,
+    PartialLane, PartialLevel, PartialMemory, PartialNotify, PartialPressure, PartialProcesses,
+    PartialPush, PartialRecipe, PartialResource, PartialSchedule, PartialSettings, PartialSpace,
+    PartialStage, PartialSwap, PartialTiming, max_hold_key,
 };
 use crate::domain::guard::ProcessPattern;
 use crate::domain::health::{
@@ -91,7 +93,8 @@ struct FileDto {
     daemon: DaemonDto,
     /// Removed ([`RemovedKey::Holdings`]): read as anything, to be refused.
     holdings: Option<IgnoredAny>,
-    census: Option<CensusDto>,
+    /// Removed ([`RemovedKey::Census`]): read as anything, to be refused.
+    census: Option<IgnoredAny>,
     space: Option<SpaceDto>,
     #[serde(default)]
     max_hold: BTreeMap<String, HoldLimitDto>,
@@ -137,17 +140,6 @@ struct AgesDto {
 enum HoldLimitDto {
     Seconds(Seconds),
     Text(String),
-}
-
-/// `[census]`. Every key is required, and its name is the last part of the key
-/// of [`CensusKey`].
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CensusDto {
-    scan: Option<Vec<String>>,
-    top: Option<u16>,
-    min_size: Option<SizeDto>,
-    min_growth: Option<SizeDto>,
 }
 
 /// `[notify]`: how often the push loop runs, and the push rules. `lookback`
@@ -248,7 +240,7 @@ struct ScheduleDto {
 }
 
 /// One entry of the `run` list of a schedule. What a schedule does is a
-/// command, the cleaning of every volume or a census, and the entry has no
+/// command or the cleaning of every volume, and the entry has no
 /// terms of its own: the time limit is the schedule's.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -508,9 +500,9 @@ pub(super) fn parse(text: &str, path: &Path) -> Result<PartialSettings, ConfigRe
 }
 
 /// Refuses the first key of the file that was removed, naming it and what
-/// replaced it: the keys of `[cleanup]`, `[[holdings]]`, `[worktrees]` and
-/// `notify.lookback` in the order of [`RemovedKey::ALL`], then the recipes in
-/// name order.
+/// replaced it: the keys of `[cleanup]`, `[[holdings]]`, `[worktrees]`,
+/// `notify.lookback` and `[census]` in the order of [`RemovedKey::ALL`], then
+/// the recipes in name order.
 fn refuse_removed(dto: &FileDto) -> Result<(), ValueError> {
     let cleanup = &dto.cleanup;
     let written = |removed: RemovedKey| match removed {
@@ -525,6 +517,7 @@ fn refuse_removed(dto: &FileDto) -> Result<(), ValueError> {
         RemovedKey::CleanupKeep => cleanup.keep.is_some(),
         RemovedKey::Worktrees => dto.worktrees.is_some(),
         RemovedKey::NotifyLookback => dto.notify.lookback.is_some(),
+        RemovedKey::Census => dto.census.is_some(),
     };
     if let Some(removed) = RemovedKey::ALL
         .into_iter()
@@ -566,7 +559,6 @@ fn layer(dto: FileDto) -> Result<PartialSettings, ValueError> {
         cleanup: cleanup(dto.cleanup)?,
         notify: notify(dto.notify)?,
         daemon: daemon(dto.daemon)?,
-        census: dto.census.map(census).transpose()?,
         space: dto.space.map(space).transpose()?,
         max_hold: max_hold(dto.max_hold)?,
     })
@@ -655,26 +647,6 @@ fn max_hold(
             Ok((class, limit))
         })
         .collect()
-}
-
-/// `[census]`. Every key is required.
-fn census(dto: CensusDto) -> Result<PartialCensus, ValueError> {
-    let scan = dto
-        .scan
-        .ok_or_else(|| values::census_missing(CensusKey::Scan.key()))?;
-    let top = dto
-        .top
-        .ok_or_else(|| values::census_missing(CensusKey::Top.key()))?;
-    let min_size = size(CensusKey::MinSize.key(), dto.min_size)?
-        .ok_or_else(|| values::census_missing(CensusKey::MinSize.key()))?;
-    let min_growth = size(CensusKey::MinGrowth.key(), dto.min_growth)?
-        .ok_or_else(|| values::census_missing(CensusKey::MinGrowth.key()))?;
-    Ok(PartialCensus {
-        scan: scan.into_iter().map(PathBuf::from).collect(),
-        top,
-        min_size,
-        min_growth,
-    })
 }
 
 /// `[notify]`. Whether the lengths are longer than zero, the names differ and
@@ -775,6 +747,7 @@ fn commands(
                     let at = list.entry(index);
                     // `do` is checked first, so an entry wrong in both says so
                     // of `do`.
+                    refuse_removed_do(&at.field(ReactionField::Do), &entry.action)?;
                     let pending = DoKind::from_name(&entry.action)
                         .ok_or(NotHere)
                         .and_then(alert_here)
@@ -811,6 +784,7 @@ fn reactions(
                     let at = list.entry(index);
                     // `do` is checked first, so an entry wrong in both says so
                     // of `do`.
+                    refuse_removed_do(&at.field(ReactionField::Do), &entry.action)?;
                     let pending = DoKind::from_name(&entry.action)
                         .ok_or(NotHere)
                         .and_then(DiskReaction::here)
@@ -831,6 +805,14 @@ fn reactions(
                 .collect()
         })
         .transpose()
+}
+
+/// Refuses a `do` that was removed ([`RemovedDo`]), at `key`, with the words
+/// of what replaced it; any other `do` is left to the entry's own place.
+fn refuse_removed_do(key: &str, action: &str) -> Result<(), ValueError> {
+    RemovedDo::from_name(action).map_or(Ok(()), |removed| {
+        Err(values::removed_do(key, action, removed.instead()))
+    })
 }
 
 /// What `when` was removed for: the words a file that still writes it is
@@ -935,6 +917,7 @@ fn schedule(index: usize, dto: ScheduleDto) -> Result<PartialSchedule, ValueErro
                     RemovedKey::Worktrees.instead(),
                 ));
             }
+            refuse_removed_do(&at.field(StepField::Do), &entry.action)?;
             let pending = DoKind::from_name(&entry.action)
                 .ok_or(NotHere)
                 .and_then(ScheduledReaction::here)
@@ -1404,7 +1387,7 @@ fn recipes(
 }
 
 /// The keys of the DTOs are the names the settings declare, so that a key is
-/// spelled once ([`CensusKey`], [`DaemonKey`], [`SpaceKey`], and the removed
+/// spelled once ([`DaemonKey`], [`SpaceKey`], and the removed
 /// keys of [`RemovedKey`] and [`RemovedRecipeKey`]).
 #[cfg(test)]
 mod key_tests {
@@ -1468,16 +1451,6 @@ mod key_tests {
                 removed.name()
             );
         }
-    }
-
-    #[test]
-    fn the_keys_of_the_census_end_the_keys_the_settings_name() {
-        let tails: Vec<&str> = CensusKey::ALL
-            .iter()
-            .filter_map(|key| key.key().strip_prefix("census."))
-            .collect();
-        assert_eq!(tails.len(), CensusKey::ALL.len());
-        assert_eq!(keys_of("[census]\nbogus = 0\n"), sorted(&tails));
     }
 
     #[test]

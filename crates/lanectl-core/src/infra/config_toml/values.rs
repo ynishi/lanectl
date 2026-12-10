@@ -96,6 +96,8 @@ pub(super) enum Problem {
     NoArgv,
     #[error("was removed: {0}")]
     Removed(String),
+    #[error("{text:?} was removed: {instead}")]
+    RemovedDo { text: String, instead: &'static str },
     #[error("not a valid schedule name")]
     ScheduleName(#[source] InvalidScheduleName),
     #[error("not a valid disk name")]
@@ -119,14 +121,10 @@ pub(super) enum Problem {
     TimeOfDayShape(String),
     #[error("not a valid time of day")]
     TimeOfDay(#[source] InvalidTimeOfDay),
-    #[error("a census takes no argv: write `{{ do = \"census\" }}`")]
-    CensusWithArgv,
     #[error("a push rule needs {0}")]
     PushMissing(&'static str),
     #[error("{0:?} is not a kind of event")]
     PushKind(String),
-    #[error("the census needs this key")]
-    CensusMissing,
     #[error(transparent)]
     Listen(ListenAddrError),
     #[error("{text:?} is not a kind of regenerable resource; the kinds are {kinds}")]
@@ -278,7 +276,6 @@ pub(super) fn invalid_do(key: &str, error: InvalidDo) -> ValueError {
         InvalidDo::CommandWithoutArgv => Problem::NoArgv,
         InvalidDo::CommandWithEmptyArgv => Problem::EmptyArgv,
         InvalidDo::CleanWithArgv => Problem::CleanWithArgv,
-        InvalidDo::CensusWithArgv => Problem::CensusWithArgv,
     };
     problem.at(key)
 }
@@ -315,6 +312,17 @@ fn not_here_what(place: &DoPlace) -> String {
 /// ([`RemovedKey::instead`](crate::app::settings::key::RemovedKey::instead)).
 pub(super) fn removed(key: impl Into<String>, instead: String) -> ValueError {
     Problem::Removed(instead).at(key)
+}
+
+/// The error for a `do` that was removed: `key` is the key of the `do`, `text`
+/// what it says, and `instead` the words of the key module
+/// ([`RemovedDo::instead`](crate::app::settings::key::RemovedDo::instead)).
+pub(super) fn removed_do(key: &str, text: &str, instead: &'static str) -> ValueError {
+    Problem::RemovedDo {
+        text: text.to_owned(),
+        instead,
+    }
+    .at(key)
 }
 
 /// A checked schedule name, or the error naming `key`.
@@ -409,11 +417,6 @@ pub(super) fn push_missing(key: impl Into<String>, what: &'static str) -> ValueE
 /// kind may be pushed is the layering's check.
 pub(super) fn push_kind(key: impl Into<String>, raw: &str) -> Result<LogKind, ValueError> {
     LogKind::parse(raw).map_err(|_| Problem::PushKind(raw.to_owned()).at(key))
-}
-
-/// The error for a key of `[census]` that is missing.
-pub(super) fn census_missing(key: impl Into<String>) -> ValueError {
-    Problem::CensusMissing.at(key)
 }
 
 /// The kind of resource `raw` names, or the error naming `key` with the kinds
