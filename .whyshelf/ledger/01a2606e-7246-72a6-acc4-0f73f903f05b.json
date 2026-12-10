@@ -1,0 +1,67 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "5bb2bc7d1eb185839447ab86b62d994d99236475",
+      "hash": "sha256:83a4512731d604e5169927bf1900eedad1207607edd59b47ad0f9262dc385f5b",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/infra/store_files/tests.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "82a2b3841505e056ff12b400e9b63efe1cf67bf6",
+      "hash": "sha256:8d1af8f468b78abd202dbe2aacbedde4d773036c30a14da0fa2542eda96a16bf",
+      "link": "tests",
+      "name": "crates/lanectl/src/cli/server_tests.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "29f60333140124082781c37dbedf79afb4dc0e34",
+      "hash": "sha256:4a6c5cda64d6c752a54a150807a03cb333452dd5296d491c4a6381da70847e62",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "54f2903261efbfc222585482dc4059d94f4d364f",
+      "hash": "sha256:82619ebfcd6470ba3b04e62d8ad475371dafada92952686e9088e92de707ce64",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_daemon_server.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796914179363,
+  "expires": null,
+  "frame": [
+    {
+      "address": "1fe0f51e11e6696e3da6443ac5ac83ffacfc1bfd",
+      "hash": "sha256:e49a5e5a93bdfe0f72f31ce9b296032ced31d3675ad7cc9c3b78745f7e80fb97",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "39"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a259f2-1ca7-7386-bd0c-573262703407"
+    }
+  ],
+  "id": "01a2606e-7246-72a6-acc4-0f73f903f05b",
+  "kind": "decision",
+  "reason": "monitoring is only a trigger: a short level orders its reactions every round and only a cooldown holds one back; cargo test (2317 passed), clippy -D warnings and fmt passed",
+  "revision": "7b8a61ca5b69c6492be155c667323f29bcbcd49b",
+  "seen": "sha256:7251fd8f06b1ae1b33120168d986cd524d1b2c4834ae91427647d30d8c6fd5a0",
+  "seen_address": "678d49f69436f53a276639440d2639b61964cd4c",
+  "subject": "01a259f2-4255-7769-bce0-1be366492c2f",
+  "v": 1,
+  "verb": "approve"
+}

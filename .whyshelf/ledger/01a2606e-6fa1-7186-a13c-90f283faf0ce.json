@@ -1,0 +1,33 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796914179363,
+  "expires": null,
+  "frame": [
+    {
+      "address": "8ab62225b42ba96e5180a2b8b4ce3ee663161788",
+      "hash": "sha256:976569683d3f635699b75c73b99b07de88da95483dec5d086a1ac212d9520acb",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "14"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a22528-702a-7420-8311-336fe4120ee9"
+    }
+  ],
+  "id": "01a2606e-6fa1-7186-a13c-90f283faf0ce",
+  "kind": "decision",
+  "reason": "monitoring is only a trigger: a short level orders its reactions every round and only a cooldown holds one back; cargo test (2317 passed), clippy -D warnings and fmt passed",
+  "revision": "7b8a61ca5b69c6492be155c667323f29bcbcd49b",
+  "seen": "sha256:f7631635bf638452721c78af14d299375e8ee56b2015c8a51f57abfea4ff1dc5",
+  "seen_address": "6298ee623d9c8e18481e91cf44a841273d237025",
+  "subject": "01a22528-702a-7420-8311-33701eecdd3a",
+  "v": 1,
+  "verb": "approve"
+}

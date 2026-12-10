@@ -1,0 +1,59 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "7fcaa2c8a80765f4565737449921c256c5153b88",
+      "hash": "sha256:0e03949debb5f731ab041a276d3ec82a99f99a3dd008c94dee2ab4088317f015",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/settings_health_schedule.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "180685f125596b004f0dedfff0ffe29a0252a866",
+      "hash": "sha256:6f7ce1583f2a0424f10cff52140635b8aefe33eebb5874330da974522560f195",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_health_schedule.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "e44a01c08c5c0ec3983e9271782720f03d86824a",
+      "hash": "sha256:b76a9d2df2446df2a8ec844f482128a548ba4ad8403f1a6ca9023ad2a5aa7291",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_health_schedule.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796914179363,
+  "expires": null,
+  "frame": [
+    {
+      "address": "83d913b3a93cfcca6952da26e2620be255f13369",
+      "hash": "sha256:cf286416bfa5ecb82ad88b93e7ab7b7b87c09fe995b171542f9011f7a03b720e",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "17"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a225c4-c3a4-72d2-a9b2-12ce7ff89000"
+    }
+  ],
+  "id": "01a2606e-7066-766f-b20c-867e56faabd5",
+  "kind": "decision",
+  "reason": "monitoring is only a trigger: a short level orders its reactions every round and only a cooldown holds one back; cargo test (2317 passed), clippy -D warnings and fmt passed",
+  "revision": "7b8a61ca5b69c6492be155c667323f29bcbcd49b",
+  "seen": "sha256:4ed5414545fd332fce230e3448b242662e75a4fc92a2c23c03f2d4414dc55b81",
+  "seen_address": "c849ebb093ff341c28da512eebf24a0813e8c2d0",
+  "subject": "01a225c4-c3a4-72d2-a9b2-12cf1f18faf8",
+  "v": 1,
+  "verb": "approve"
+}

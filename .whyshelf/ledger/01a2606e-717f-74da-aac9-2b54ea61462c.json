@@ -1,0 +1,75 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "56e53376fc43f3d554f98624efa1fb20976425a3",
+      "hash": "sha256:9ca4753b253b5a2efee7510a1a6969e584da26cc7b1a15d30eb22f8c47cf1b57",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/health/order.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "10f0f8127e47098491b1c78529c7d2a71cf9fff7",
+      "hash": "sha256:0ed41dd731b0cab6f0aeaa8c65e68e22db833d52147cd1c89fadd35bc22d7df1",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/health/schedule.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "08c79a2051dba7c378093d6fcb2fcb154516dc85",
+      "hash": "sha256:d583c65df7330e8ba14e29a83f6ed6b516af2d9394795f14b449f47a44587aa3",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/job/spec.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "9bf65439a96fe9933f7c35dc7aae449fe948e6d6",
+      "hash": "sha256:3c49df44555c27a9b711f45eb5828c32aeb3cb02748125b9d02049975086ad4e",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/settings_health.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "7fcaa2c8a80765f4565737449921c256c5153b88",
+      "hash": "sha256:0e03949debb5f731ab041a276d3ec82a99f99a3dd008c94dee2ab4088317f015",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/settings_health_schedule.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796914179363,
+  "expires": null,
+  "frame": [
+    {
+      "address": "320f5fe317a505162fab85a47d07f6235a139b57",
+      "hash": "sha256:0336a4f17f9a7873bd8fa9ae05e6deeb1041cdf0a924f885ef20418c261e64db",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "29"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a2359f-7e36-74c8-b86c-507b37e186fd"
+    }
+  ],
+  "id": "01a2606e-717f-74da-aac9-2b54ea61462c",
+  "kind": "decision",
+  "reason": "monitoring is only a trigger: a short level orders its reactions every round and only a cooldown holds one back; cargo test (2317 passed), clippy -D warnings and fmt passed",
+  "revision": "7b8a61ca5b69c6492be155c667323f29bcbcd49b",
+  "seen": "sha256:891038bb486951afc92f0703d4e762395c6eb411e9e11c33179fcd82d0354afe",
+  "seen_address": "73679bb21877452ac24ddfb3afba9e97fbffa890",
+  "subject": "01a2359f-7e36-74c8-b86c-507ca42968d5",
+  "v": 1,
+  "verb": "approve"
+}

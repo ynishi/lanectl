@@ -1,0 +1,131 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "3979013db528c29e4599bb334033f9930375336d",
+      "hash": "sha256:9646a613919b6072f1374577923de57a84aa9a0b8ed50de2034d5ee7bf149f55",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/health/gauge_id.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "f15690f521f206fcda3d7d326daabb59c4613186",
+      "hash": "sha256:3d5df36019bfca56a52a69be0cc197456be9721f2ed21886ffba422cec98643b",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/health/ladder.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "61bd1be2388af772e2f8be915b82cc4bac2d77a7",
+      "hash": "sha256:1dd8ff4f13b634878af75938ca9b3be338413d5e65fcfccdc73cacbdc5196d32",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/health/pressure.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "90080482494ea4a29dccaee6757de503194b5069",
+      "hash": "sha256:24044e34b6c183e42181ca1be0b8db1050cd676864ef4a3a97c4d39adfb53dc6",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/health/reading.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "01aa315a8a8b0da9ccfc5d35f48731758a7d15e1",
+      "hash": "sha256:dc826455dd0e48633fe747ecb1a4061f651e5c204bfca11749f0dccc11438437",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/health/rule.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "ee3d8e8ebe7566f4c69c93376a54280055380643",
+      "hash": "sha256:85d900dc41da87cecbd060bd3a05c215c698bf12476a03db65fcf3878262b17a",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/health/state.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "5ef9ea75b0b6223fd2315ffa185670c50c047ad2",
+      "hash": "sha256:c406a8edd7f056da9b6f8b2b1aa103e8a5a708c49c37fcec77b88ee6c349e625",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/health/subject.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "37da4ff42c3b65d9fb0984394840300a529d0169",
+      "hash": "sha256:4897b72f1320db82348932b7d5bc3182d16a4aa6d6705f4815d03f465adbb05a",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/queue/burst.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "1bb0e7910de1cfe12b8910d9304d150a01cde8ed",
+      "hash": "sha256:8445c6820c1b9c588375c9eaa418dae1b93a7873614ea6c8b8145a7ec09fdadb",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/infra/command_output.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "5204d605a4dbd36a9c6a416204d18011cf4c9a88",
+      "hash": "sha256:1cd30c8451919f1feb52a163e41839c1a1b9d466943c33fbf2ccc55bb38c5f30",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/infra/probe_pressure.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "53351b78a057ef28d4fe89cf500565616133f525",
+      "hash": "sha256:65d8c341d2f10eb43a5799ce8b7ab52efaaabc0713355b63722c55cf518bf47d",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/settings_health_pressure.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "5df3838a03300649357879b5c49097a66920a8c5",
+      "hash": "sha256:0824778acdd6f7d41939e16076247a958ab9b08064e71d4d783d4579285f9872",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_burst.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796914179363,
+  "expires": null,
+  "frame": [
+    {
+      "address": "8acee3ce8d7ba8d88f14540ced4745acdc1613a1",
+      "hash": "sha256:ca43a0f77d0ac67f4b6e90d6414860c09e38c2088a4cdd88dbe22c7af740dc01",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "36"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a2550f-0456-760f-88c5-9eba20949aa2"
+    }
+  ],
+  "id": "01a2606e-71e1-7077-a468-a48f6b8b5ae2",
+  "kind": "decision",
+  "reason": "monitoring is only a trigger: a short level orders its reactions every round and only a cooldown holds one back; cargo test (2317 passed), clippy -D warnings and fmt passed",
+  "revision": "7b8a61ca5b69c6492be155c667323f29bcbcd49b",
+  "seen": "sha256:a40c2cf7fa37e9d173451286e75fda3fe9ef6bdb180f3849f988189d53d30f00",
+  "seen_address": "00067a906ad6094525ae309270a18423f9bd3c39",
+  "subject": "01a25525-3841-70b4-bf42-5bb6f2d82d02",
+  "v": 1,
+  "verb": "approve"
+}

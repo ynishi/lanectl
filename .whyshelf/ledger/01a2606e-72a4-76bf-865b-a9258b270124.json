@@ -1,0 +1,50 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796914179363,
+  "expires": null,
+  "frame": [
+    {
+      "address": "8ab62225b42ba96e5180a2b8b4ce3ee663161788",
+      "hash": "sha256:976569683d3f635699b75c73b99b07de88da95483dec5d086a1ac212d9520acb",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "14"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a22528-702a-7420-8311-336fe4120ee9"
+    },
+    {
+      "address": "f178e6e57eac3f2a7f5d05db6a4c5b42817139d1",
+      "hash": "sha256:f457f91cc62d5b0e9272d75c26f44f97a4224578f49d37064252d4bd4c801fe1",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "16"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a225c4-c3a4-72d2-a9b2-12cd53bbebd3"
+    }
+  ],
+  "id": "01a2606e-72a4-76bf-865b-a9258b270124",
+  "kind": "decision",
+  "reason": "monitoring is only a trigger: a short level orders its reactions every round and only a cooldown holds one back; cargo test (2317 passed), clippy -D warnings and fmt passed",
+  "revision": "7b8a61ca5b69c6492be155c667323f29bcbcd49b",
+  "seen": "sha256:df54fc4fd17937cb91294d297ea17a6ce5f56bedcad5f841e026ad83cb3d9daf",
+  "seen_address": "adf9746afeecd16f7f58bc06cb4f6799de91d195",
+  "subject": "01a2605c-8f8e-720e-856c-3d7f8e404360",
+  "v": 1,
+  "verb": "approve"
+}

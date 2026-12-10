@@ -1,0 +1,15 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796914179363,
+  "expires": null,
+  "frame": [],
+  "id": "01a2606e-6f72-751e-9077-b313dd8c4524",
+  "kind": "decision",
+  "reason": "monitoring is only a trigger: a short level orders its reactions every round and only a cooldown holds one back; cargo test (2317 passed), clippy -D warnings and fmt passed",
+  "revision": "7b8a61ca5b69c6492be155c667323f29bcbcd49b",
+  "seen": "sha256:976569683d3f635699b75c73b99b07de88da95483dec5d086a1ac212d9520acb",
+  "seen_address": "8ab62225b42ba96e5180a2b8b4ce3ee663161788",
+  "subject": "01a22528-702a-7420-8311-336fe4120ee9",
+  "v": 1,
+  "verb": "approve"
+}

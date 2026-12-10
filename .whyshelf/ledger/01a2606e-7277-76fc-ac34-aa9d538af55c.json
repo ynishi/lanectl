@@ -1,0 +1,59 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "6c4ff3345d8c3df73a9ed288109c0a78ad94c469",
+      "hash": "sha256:2aeefc39fd5f6c428ab3c03be399e94d76a282c1761c321e97c983160d69ceae",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/infra/assemble.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "5bb2bc7d1eb185839447ab86b62d994d99236475",
+      "hash": "sha256:83a4512731d604e5169927bf1900eedad1207607edd59b47ad0f9262dc385f5b",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/infra/store_files/tests.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "b867516e56ae3c1b759081431630c107f1c54fc8",
+      "hash": "sha256:964a137ec72110e27c2914abacd172f5c20f61e7171390f4a95558075cb44fb8",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/store_read_contract.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796914179363,
+  "expires": null,
+  "frame": [
+    {
+      "address": "225f5773161a1fc9feec75601c771cf05ce3a149",
+      "hash": "sha256:ccbe81cdbee242778450e3ca95b2cc1afe773ae5c5b058a90eb402175ac034cb",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "41"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a25b10-4a23-7c03-9d03-6e2f3a4b5c03"
+    }
+  ],
+  "id": "01a2606e-7277-76fc-ac34-aa9d538af55c",
+  "kind": "decision",
+  "reason": "monitoring is only a trigger: a short level orders its reactions every round and only a cooldown holds one back; cargo test (2317 passed), clippy -D warnings and fmt passed",
+  "revision": "7b8a61ca5b69c6492be155c667323f29bcbcd49b",
+  "seen": "sha256:228e9a7cf9195a21bed900f3f3c348e63b6278455f2dae2cc03b8ffd7c370243",
+  "seen_address": "5a44d4e5bc5fcb8a4b79e4bb27060624427d63dc",
+  "subject": "01a25b10-4a24-7c04-9d04-6e2f3a4b5c04",
+  "v": 1,
+  "verb": "approve"
+}
