@@ -12,6 +12,8 @@
 //!                      ──> Denied(OutsideRoot | Protected | HomeUnknown | Rule | NoAllow)
 //!        entry(dir)    ──> Enter | Skip(why)   whether a walk goes into a directory
 //!        refusal(path) ──> Option<DenyWhy>     closed whatever the Allow rules say
+//!        starts()      ──> [Location]          where a walk starts: the fixed place of each Allow rule
+//!        closes_inside(place) ──> bool         a Deny path or glob, or a protected place, below it
 //! ```
 //!
 //! # Invariants
@@ -30,6 +32,10 @@
 //! - [`Scope::entry`] is the one question a walk asks before it goes into a
 //!   directory: a directory that is denied is never entered, and one below
 //!   which no Allow rule could cover anything is not entered either.
+//! - A walk starts at [`Scope::starts`], never above an Allow rule's fixed
+//!   place: everything an Allow rule can cover lies in one of them.
+//! - [`Scope::closes_inside`] is told from the rules and the path alone: a
+//!   resource is never listed to learn whether it holds a closed place.
 
 use core::fmt;
 
@@ -117,6 +123,19 @@ impl Glob {
     /// Whether some path that starts with `parts` could match.
     fn may_extend(&self, parts: &[String]) -> bool {
         may_extend(&self.segments, parts)
+    }
+
+    /// The place every path the glob matches lies in: its leading names that
+    /// hold no `*`, `?` or `**`.
+    fn fixed_head(&self) -> Option<Location> {
+        let mut head = std::path::PathBuf::from("/");
+        for segment in &self.segments {
+            match segment {
+                Segment::Name(name) if !name.contains(['*', '?']) => head.push(name),
+                Segment::Name(_) | Segment::AnyDepth => break,
+            }
+        }
+        Location::new(head).ok()
     }
 }
 
@@ -434,6 +453,62 @@ impl Scope {
             Entry::Skip(DenyWhy::NoAllow)
         }
     }
+
+    /// Where a walk starts: the fixed place of each Allow rule (a path rule's
+    /// place, the leading names of a glob), or the root for a name rule and
+    /// for a place above the root. A place outside the root is no start, and
+    /// one inside another start is not a start of its own. Nothing that lies
+    /// outside every start can be allowed, so a walk from the starts finds
+    /// what a walk from the root finds.
+    pub fn starts(&self) -> Vec<Location> {
+        let mut starts: Vec<Location> = Vec::new();
+        for rule in self
+            .rules
+            .iter()
+            .filter(|rule| rule.effect == Effect::Allow)
+        {
+            let place = match &rule.pattern {
+                Pattern::Prefix(place) => Some(place.clone()),
+                Pattern::Glob(glob) => glob.fixed_head(),
+                Pattern::Name(_) => None,
+            };
+            let start = match place {
+                Some(place) if self.root.contains(&place) => place,
+                Some(place) if !place.contains(&self.root) => continue,
+                Some(_) | None => self.root.clone(),
+            };
+            starts.push(start);
+        }
+        starts.sort();
+        starts.dedup();
+        let all = starts.clone();
+        starts.retain(|start| {
+            !all.iter()
+                .any(|other| other != start && other.contains(start))
+        });
+        starts
+    }
+
+    /// Whether a place strictly below `place` may be closed, so that taking
+    /// `place` whole would take what is closed: a Deny rule of a path below
+    /// it, a Deny glob that could match below it, or a protected place below
+    /// it. It is told from the rules and the path alone, without a look
+    /// inside: a Deny name rule is asked of the path of `place` itself (by
+    /// [`Scope::refusal`]), not of the names inside it, which no walk lists.
+    pub fn closes_inside(&self, place: &Location) -> bool {
+        if self.protection.holds_place_below(place.as_path()) {
+            return true;
+        }
+        let parts = place.parts();
+        self.rules
+            .iter()
+            .filter(|rule| rule.effect == Effect::Deny)
+            .any(|rule| match &rule.pattern {
+                Pattern::Prefix(denied) => denied != place && place.contains(denied),
+                Pattern::Glob(glob) => glob.may_extend(&parts),
+                Pattern::Name(_) => false,
+            })
+    }
 }
 
 #[cfg(test)]
@@ -624,5 +699,48 @@ mod tests {
         assert!(!deep.matches(&at("/a/x/y")));
         assert!(wildcard("b?ild*", "build-x"));
         assert!(!wildcard("b?ild", "bild"));
+    }
+
+    #[test]
+    fn a_walk_starts_at_the_fixed_place_of_each_allow_rule() {
+        let fixed = scope(vec![
+            rule(Effect::Allow, "/home/me/projects"),
+            rule(Effect::Allow, "/home/me/projects/a"),
+            rule(Effect::Allow, "/home/me/.cargo/registry"),
+            rule(Effect::Allow, "glob:/home/me/Library/Caches/*"),
+            rule(Effect::Allow, "/srv"),
+            rule(Effect::Deny, "/home/me/.cargo"),
+        ]);
+        assert_eq!(
+            fixed.starts(),
+            [
+                at("/home/me/.cargo/registry"),
+                at("/home/me/Library/Caches"),
+                at("/home/me/projects"),
+            ]
+        );
+        // A name rule can match anywhere: the walk starts at the root.
+        let named = scope(vec![
+            rule(Effect::Allow, "name:node_modules"),
+            rule(Effect::Allow, "/home/me/projects"),
+        ]);
+        assert_eq!(named.starts(), [at("/home/me")]);
+        assert!(scope(Vec::new()).starts().is_empty());
+    }
+
+    #[test]
+    fn a_closed_place_inside_is_told_from_the_rules_and_the_path() {
+        let scope = scope(vec![
+            rule(Effect::Allow, "/home/me"),
+            rule(Effect::Deny, "/home/me/p/target/keep"),
+            rule(Effect::Deny, "glob:/home/me/q/*/secret"),
+            rule(Effect::Deny, "name:.ssh"),
+        ]);
+        assert!(scope.closes_inside(&at("/home/me/p/target")));
+        assert!(scope.closes_inside(&at("/home/me/q/node_modules")));
+        assert!(!scope.closes_inside(&at("/home/me/r/target")));
+        assert!(!scope.closes_inside(&at("/home/me/p/target/keep")));
+        // Above a protected place: `Library` holds `Library/Mail`.
+        assert!(scope.closes_inside(&at("/home/me/Library")));
     }
 }

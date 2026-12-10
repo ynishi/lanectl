@@ -1256,6 +1256,10 @@ pub(super) struct CleanRequestWire {
     /// over `dry_run`.
     #[serde(default)]
     pub(super) survey: bool,
+    /// With `survey`: measure the space each resource takes too (the slow
+    /// survey).
+    #[serde(default)]
+    pub(super) sizes: bool,
     /// Reclaim at the critical pressure (every band), not the warning one
     /// (only what is stale or idle).
     #[serde(default)]
@@ -1266,7 +1270,7 @@ impl CleanRequestWire {
     /// What the reclaim is to do.
     pub(super) const fn run(&self) -> CleanRun {
         if self.survey {
-            CleanRun::Survey
+            CleanRun::Survey { sizes: self.sizes }
         } else if self.dry_run {
             CleanRun::DryRun
         } else {

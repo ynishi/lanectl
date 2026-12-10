@@ -1,8 +1,10 @@
-//! The walk and the removal of the reclaim of space on a real directory tree:
-//! a denied place is never entered, a link is never followed, a resource is
-//! known by the markers beside it, only resources are ever reported (never a
-//! work tree, a clone, a source directory or a file, whatever the rules
-//! allow), and a removal takes the whole resource.
+//! The walk, the looks and the removal of the reclaim of space on a real
+//! directory tree: a denied place is never entered, a link is never followed,
+//! a resource is known by its name and the marker beside it and is never
+//! entered, only resources are ever reported (never a work tree, a clone, a
+//! source directory or a file, whatever the rules allow), the walk starts at
+//! the fixed places of the allow rules, the age is read from markers, and a
+//! removal takes the whole resource.
 
 #![allow(
     clippy::unwrap_used,
@@ -15,6 +17,7 @@
 use std::fs;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use lanectl_core::app::space::{Found, Remove as _, Walker as _};
 use lanectl_core::domain::health::Bytes;
@@ -37,6 +40,17 @@ fn text(path: &Path) -> String {
     path.to_str().unwrap().to_owned()
 }
 
+fn at(path: &Path) -> Location {
+    Location::new(path).unwrap()
+}
+
+/// A canonical temporary root.
+fn root_dir() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    (dir, root)
+}
+
 /// A tree under a canonical temporary root:
 ///
 /// ```text
@@ -45,8 +59,7 @@ fn text(path: &Path) -> String {
 ///   linked -> keep_out/proj
 /// ```
 fn tree() -> (tempfile::TempDir, PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
-    let root = fs::canonicalize(dir.path()).unwrap();
+    let (dir, root) = root_dir();
     write(&root.join("proj/Cargo.toml"), 10);
     write(&root.join("proj/target/out.bin"), 64 * 1024);
     write(&root.join("keep_out/proj/Cargo.toml"), 10);
@@ -57,11 +70,20 @@ fn tree() -> (tempfile::TempDir, PathBuf) {
 
 fn scope(root: &Path) -> Scope {
     Scope::new(
-        Location::new(root).unwrap(),
+        at(root),
         vec![
             Rule::allow(Pattern::parse(&text(root)).unwrap()),
             Rule::deny(Pattern::parse(&text(&root.join("keep_out"))).unwrap()),
         ],
+        Protection::NoPlaces,
+    )
+}
+
+/// A scope of `root` that allows all of it.
+fn everything(root: &Path) -> Scope {
+    Scope::new(
+        at(root),
+        vec![Rule::allow(Pattern::parse(&text(root)).unwrap())],
         Protection::NoPlaces,
     )
 }
@@ -76,25 +98,15 @@ fn places(found: &[Found]) -> Vec<PathBuf> {
     places
 }
 
-/// What a reclaim at a critical pressure with a need larger than the disk
-/// would pick of what the walk found, git tracking nothing in any of it.
-fn picked_at_critical(found: Vec<Found>) -> Vec<PathBuf> {
+/// The order in which a reclaim at a critical pressure would take what the
+/// walk found, sorted by place.
+fn order_at_critical(found: Vec<Found>) -> Vec<PathBuf> {
     let occupants = found
         .into_iter()
         .map(|found| {
-            let recoverable = Recoverable::of(
-                found.kind,
-                found.holds_denied,
-                found.holds_work_tree,
-                Read::Got(0),
-            );
-            Occupant::new(
-                found.location,
-                found.kind,
-                found.size,
-                found.touched,
-                recoverable,
-            )
+            let recoverable =
+                Recoverable::as_found(found.kind, found.holds_denied, found.holds_work_tree);
+            Occupant::new(found.location, found.kind, found.touched, recoverable)
         })
         .collect();
     let (candidates, _guarded) = Assessment::of(
@@ -107,13 +119,32 @@ fn picked_at_critical(found: Vec<Found>) -> Vec<PathBuf> {
     .into_parts();
     let need = Need::of(Bytes::new(u64::MAX), Bytes::new(0), Pressure::Critical);
     let selection = select(SelectionId::new(Uuid::from_u128(1)), need, candidates);
-    let mut picked: Vec<PathBuf> = selection
-        .picked()
+    let mut order: Vec<PathBuf> = selection
+        .order()
         .iter()
         .map(|candidate| candidate.location().as_path().to_path_buf())
         .collect();
-    picked.sort();
-    picked
+    order.sort();
+    order
+}
+
+/// Removes the build output at `place` as a reclaim would.
+async fn remove_target(place: &Path) -> RemovalOutcome {
+    let occupant = Occupant::new(
+        at(place),
+        Kind::CargoTarget,
+        Timestamp::from_micros(0),
+        Recoverable::Regenerable,
+    );
+    let Classified::Deletable(deletable) = occupant.classify() else {
+        panic!("build output is deletable");
+    };
+    SpaceFs.remove(&deletable).await
+}
+
+/// Sets the modification time of the directory or file at `path`.
+fn set_modified(path: &Path, time: SystemTime) {
+    fs::File::open(path).unwrap().set_modified(time).unwrap();
 }
 
 #[tokio::test]
@@ -132,13 +163,11 @@ async fn a_denied_place_is_never_entered_and_a_link_is_never_followed() {
     assert_eq!(target.kind, Kind::CargoTarget);
     assert!(!target.holds_denied);
     assert!(!target.holds_work_tree);
-    assert!(target.size.get() >= 64 * 1024);
 }
 
 #[tokio::test]
 async fn an_allow_rule_on_an_arbitrary_directory_selects_nothing_in_it_but_resources() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = fs::canonicalize(dir.path()).unwrap();
+    let (_dir, root) = root_dir();
     write(&root.join("scratch/notes.txt"), 4096);
     write(&root.join("scratch/data/big.bin"), 64 * 1024);
     write(&root.join("scratch/proj/Cargo.toml"), 10);
@@ -147,7 +176,7 @@ async fn an_allow_rule_on_an_arbitrary_directory_selects_nothing_in_it_but_resou
     // `target` beside no Cargo.toml is no resource.
     write(&root.join("scratch/loose/target/out.bin"), 64 * 1024);
     let scope = Scope::new(
-        Location::new(&root).unwrap(),
+        at(&root),
         vec![
             Rule::allow(Pattern::parse(&format!("glob:{}", text(&root.join("scratch")))).unwrap()),
             Rule::allow(Pattern::parse("name:data").unwrap()),
@@ -161,15 +190,14 @@ async fn an_allow_rule_on_an_arbitrary_directory_selects_nothing_in_it_but_resou
     assert!(walked.unreadable.is_empty(), "{:?}", walked.unreadable);
     assert_eq!(places(&walked.found), [root.join("scratch/proj/target")]);
     assert_eq!(
-        picked_at_critical(walked.found),
+        order_at_critical(walked.found),
         [root.join("scratch/proj/target")]
     );
 }
 
 #[tokio::test]
 async fn a_worktree_or_a_clone_is_never_selected_even_at_critical() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = fs::canonicalize(dir.path()).unwrap();
+    let (_dir, root) = root_dir();
     // A clone: `.git` is a directory.
     write(&root.join("repo/.git/HEAD"), 10);
     write(&root.join("repo/Cargo.toml"), 10);
@@ -183,7 +211,7 @@ async fn a_worktree_or_a_clone_is_never_selected_even_at_critical() {
     write(&root.join("other/Cargo.toml"), 10);
     write(&root.join("other/target/dep/.git/HEAD"), 10);
     let scope = Scope::new(
-        Location::new(&root).unwrap(),
+        at(&root),
         vec![
             Rule::allow(Pattern::parse(&text(&root)).unwrap()),
             Rule::allow(Pattern::parse(&format!("glob:{}", text(&root.join("repo")))).unwrap()),
@@ -202,34 +230,26 @@ async fn a_worktree_or_a_clone_is_never_selected_even_at_critical() {
             root.join("repo/target"),
         ]
     );
-    let other = walked
-        .found
-        .iter()
-        .find(|found| found.location.as_path() == root.join("other/target"))
-        .unwrap();
-    assert!(other.holds_work_tree);
-    let picked = picked_at_critical(walked.found);
+    // The clone in `other/target` lies deeper than the walk looks: it is seen
+    // by the look made right before a removal.
+    let order = order_at_critical(walked.found);
+    let mut removed = Vec::new();
+    for place in &order {
+        match SpaceFs.work_tree_below(&at(place)).await {
+            Read::Got(false) => {}
+            Read::Got(true) => continue,
+            Read::Failed => panic!("{} could not be listed", place.display()),
+        }
+        assert_eq!(remove_target(place).await, RemovalOutcome::Removed);
+        removed.push(place.clone());
+    }
     assert_eq!(
-        picked,
+        removed,
         [
             root.join("repo/.worktrees/wt/target"),
             root.join("repo/target")
         ]
     );
-
-    for place in &picked {
-        let occupant = Occupant::new(
-            Location::new(place).unwrap(),
-            Kind::CargoTarget,
-            Bytes::new(0),
-            Timestamp::from_micros(0),
-            Recoverable::Regenerable,
-        );
-        let Classified::Deletable(deletable) = occupant.classify() else {
-            panic!("build output is deletable");
-        };
-        assert_eq!(SpaceFs.remove(&deletable).await, RemovalOutcome::Removed);
-    }
     for kept in [
         "repo/.git/HEAD",
         "repo/src/main.rs",
@@ -244,9 +264,20 @@ async fn a_worktree_or_a_clone_is_never_selected_even_at_critical() {
 }
 
 #[tokio::test]
+async fn a_git_entry_directly_in_a_resource_is_seen_by_the_walk() {
+    let (_dir, root) = root_dir();
+    write(&root.join("p/pyproject.toml"), 10);
+    write(&root.join("p/.venv/.git/HEAD"), 10);
+
+    let walked = SpaceFs.walk(&everything(&root)).await;
+
+    assert_eq!(places(&walked.found), [root.join("p/.venv")]);
+    assert!(walked.found[0].holds_work_tree);
+}
+
+#[tokio::test]
 async fn each_kind_is_known_by_its_markers() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = fs::canonicalize(dir.path()).unwrap();
+    let (_dir, root) = root_dir();
     write(&root.join("g/build.gradle.kts"), 10);
     write(&root.join("g/build/out.bin"), 10);
     write(&root.join("g/.gradle/x.bin"), 10);
@@ -257,13 +288,8 @@ async fn each_kind_is_known_by_its_markers() {
     write(&root.join("q/.venv/bin/python"), 10);
     write(&root.join(".cargo/registry/cache/x.crate"), 10);
     write(&root.join(".cache/tool/blob"), 10);
-    let scope = Scope::new(
-        Location::new(&root).unwrap(),
-        vec![Rule::allow(Pattern::parse(&text(&root)).unwrap())],
-        Protection::NoPlaces,
-    );
 
-    let walked = SpaceFs.walk(&scope).await;
+    let walked = SpaceFs.walk(&everything(&root)).await;
 
     let mut kinds: Vec<(PathBuf, Kind)> = walked
         .found
@@ -285,21 +311,126 @@ async fn each_kind_is_known_by_its_markers() {
 }
 
 #[tokio::test]
+async fn node_modules_without_a_package_json_beside_it_is_not_found() {
+    let (_dir, root) = root_dir();
+    write(&root.join("lone/node_modules/m/index.js"), 10);
+    write(&root.join("lone/index.js"), 10);
+
+    let walked = SpaceFs.walk(&everything(&root)).await;
+
+    assert!(walked.found.is_empty(), "{:?}", walked.found);
+}
+
+#[tokio::test]
+async fn a_resource_found_is_not_entered() {
+    let (_dir, root) = root_dir();
+    write(&root.join("n/package.json"), 10);
+    write(&root.join("n/node_modules/m/package.json"), 10);
+    write(&root.join("n/node_modules/m/node_modules/x/index.js"), 10);
+    write(&root.join("c/Cargo.toml"), 10);
+    write(&root.join("c/target/package/x/Cargo.toml"), 10);
+    write(&root.join("c/target/package/x/target/out.bin"), 10);
+
+    let walked = SpaceFs.walk(&everything(&root)).await;
+
+    assert_eq!(
+        places(&walked.found),
+        [root.join("c/target"), root.join("n/node_modules")],
+        "what lies in a resource goes with it"
+    );
+}
+
+#[tokio::test]
+async fn a_cache_at_the_fixed_place_of_an_allow_rule_is_found_without_a_walk_below_it_or_beside_it()
+{
+    let (_dir, root) = root_dir();
+    write(&root.join(".cargo/registry/cache/x.crate"), 10);
+    // A closed directory in the cache: a walk into the cache would list it
+    // and find it unreadable.
+    write(&root.join(".cargo/registry/closed/x"), 10);
+    // A resource beside the start, which only a walk from the root finds.
+    write(&root.join("proj/Cargo.toml"), 10);
+    write(&root.join("proj/target/out.bin"), 10);
+    let closed = root.join(".cargo/registry/closed");
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+    let scope = Scope::new(
+        at(&root),
+        vec![Rule::allow(
+            Pattern::parse(&text(&root.join(".cargo/registry"))).unwrap(),
+        )],
+        Protection::NoPlaces,
+    );
+
+    let walked = SpaceFs.walk(&scope).await;
+
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(walked.unreadable.is_empty(), "{:?}", walked.unreadable);
+    assert_eq!(places(&walked.found), [root.join(".cargo/registry")]);
+    assert_eq!(walked.found[0].kind, Kind::Cache);
+}
+
+#[tokio::test]
+async fn the_age_of_a_target_is_read_from_its_markers_not_from_every_file() {
+    let (_dir, root) = root_dir();
+    write(&root.join("proj/Cargo.toml"), 10);
+    write(&root.join("proj/target/debug/deps/deep.rlib"), 10);
+    let target = root.join("proj/target");
+    let older = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    let marker = UNIX_EPOCH + Duration::from_secs(1_500_000_000);
+    set_modified(&target.join("debug"), marker);
+    set_modified(&target, older);
+
+    let walked = SpaceFs.walk(&everything(&root)).await;
+
+    assert_eq!(places(&walked.found), [target]);
+    assert_eq!(
+        walked.found[0].touched,
+        Timestamp::from_micros(1_500_000_000 * 1_000_000),
+        "the newest of the target and its markers; `deps` was written now and is not looked at"
+    );
+}
+
+#[tokio::test]
+async fn present_says_which_places_are_still_directories() {
+    let (_dir, root) = tree();
+    write(&root.join("a_file"), 10);
+
+    let there = SpaceFs
+        .present(vec![
+            at(&root.join("proj/target")),
+            at(&root.join("gone/target")),
+            at(&root.join("a_file")),
+            at(&root.join("linked")),
+        ])
+        .await;
+
+    assert_eq!(there, [true, false, false, false]);
+}
+
+#[tokio::test]
+async fn a_measure_reads_every_file_and_a_place_gone_is_unread() {
+    let (_dir, root) = tree();
+
+    let sizes = SpaceFs
+        .measure(
+            &scope(&root),
+            vec![at(&root.join("proj/target")), at(&root.join("gone"))],
+        )
+        .await;
+
+    let Read::Got(size) = sizes[0] else {
+        panic!("the target was not measured: {sizes:?}");
+    };
+    assert!(size.get() >= 64 * 1024, "{size:?}");
+    assert_eq!(sizes[1], Read::Failed);
+}
+
+#[tokio::test]
 async fn a_deletable_occupant_is_removed_whole() {
     let (_dir, root) = tree();
     let target = root.join("proj/target");
-    let occupant = Occupant::new(
-        Location::new(&target).unwrap(),
-        Kind::CargoTarget,
-        Bytes::new(0),
-        Timestamp::from_micros(0),
-        Recoverable::Regenerable,
-    );
-    let Classified::Deletable(deletable) = occupant.classify() else {
-        panic!("build output is deletable");
-    };
 
-    let outcome = SpaceFs.remove(&deletable).await;
+    let outcome = remove_target(&target).await;
 
     assert_eq!(outcome, RemovalOutcome::Removed);
     assert!(!target.exists());

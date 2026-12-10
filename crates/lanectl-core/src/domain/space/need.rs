@@ -3,6 +3,8 @@
 //! ```text
 //!   Need::of(recover_above, free, pressure)
 //!        amount = recover_above - free      (zero when free is already above it)
+//!        met_at(free now)                   free now >= recover_above: the reclaim stops
+//!        short_after(free after)            recover_above - free after, none when met
 //!   Pressure::Warning   reaches Stale and Idle
 //!   Pressure::Critical  reaches every band, Kept and Claimed included
 //! ```
@@ -93,19 +95,21 @@ impl Need {
         self.recover_above
     }
 
-    /// How much is still short after a reclaim; `None` when the need is met.
-    /// `free_after` is the free space read after the removals; when it could
-    /// not be read, what was `removed` is taken off the amount instead. The
-    /// one place that decides whether a reclaim ends with
+    /// Whether the disk meets the need when `free` is free: the one place a
+    /// reclaim asks, after each removal, whether to stop.
+    pub const fn met_at(&self, free: Bytes) -> bool {
+        free.get() >= self.recover_above.get()
+    }
+
+    /// How much is still short after a reclaim, when `free_after` is free;
+    /// `None` when the need is met. The one place that decides whether a
+    /// reclaim ends with
     /// [`NeedUnmet`](crate::domain::watch::WatchEvent::NeedUnmet).
-    pub const fn short_after(&self, free_after: Option<Bytes>, removed: Bytes) -> Option<Bytes> {
+    pub const fn short_after(&self, free_after: Bytes) -> Option<Bytes> {
         if self.is_nothing() {
             return None;
         }
-        let short = match free_after {
-            Some(free) => self.recover_above.get().saturating_sub(free.get()),
-            None => self.amount().get().saturating_sub(removed.get()),
-        };
+        let short = self.recover_above.get().saturating_sub(free_after.get());
         if short == 0 {
             None
         } else {
@@ -129,17 +133,14 @@ mod tests {
     }
 
     #[test]
-    fn what_is_short_after_a_reclaim_is_read_from_the_disk_or_else_from_what_was_removed() {
+    fn what_is_short_after_a_reclaim_and_whether_it_is_met_are_read_from_the_disk() {
         let need = Need::of(Bytes::new(100), Bytes::new(30), Pressure::Warning);
-        assert_eq!(
-            need.short_after(Some(Bytes::new(80)), Bytes::new(70)),
-            Some(Bytes::new(20))
-        );
-        assert_eq!(need.short_after(Some(Bytes::new(100)), Bytes::new(0)), None);
-        assert_eq!(need.short_after(None, Bytes::new(50)), Some(Bytes::new(20)));
-        assert_eq!(need.short_after(None, Bytes::new(70)), None);
+        assert_eq!(need.short_after(Bytes::new(80)), Some(Bytes::new(20)));
+        assert_eq!(need.short_after(Bytes::new(100)), None);
+        assert!(!need.met_at(Bytes::new(99)));
+        assert!(need.met_at(Bytes::new(100)));
         let met = Need::of(Bytes::new(100), Bytes::new(130), Pressure::Warning);
-        assert_eq!(met.short_after(Some(Bytes::new(10)), Bytes::new(0)), None);
+        assert_eq!(met.short_after(Bytes::new(10)), None);
     }
 
     #[test]

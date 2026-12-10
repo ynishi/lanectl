@@ -171,10 +171,16 @@ rule is a directory (it and everything below it), `name:NAME` (any path with a
 part of that name) or `glob:PATTERN`. The rules say where to look; the kinds
 say what may be removed, so an `allow` rule that names any other directory
 makes nothing in it removable but the resources inside. A resource is known by
-what stands beside it: `target` beside a `Cargo.toml`, `build` and `.gradle`
-beside a Gradle build file, `node_modules` beside a `package.json`, `.venv`
-beside a `pyproject.toml`, `requirements.txt`, `setup.py`, `setup.cfg` or
-`Pipfile`. The need is `recover_above` minus the free space now. Each resource
+its name and what stands beside it in the same directory listing: `target`
+beside a `Cargo.toml`, `build` and `.gradle` beside a Gradle build file,
+`node_modules` beside a `package.json`, `.venv` beside a `pyproject.toml`,
+`requirements.txt`, `setup.py`, `setup.cfg` or `Pipfile`. The walk starts at
+the fixed place of each `allow` rule (so `~/.cargo/registry` is found without
+walking the home), does not enter a resource it found, and reads the age of a
+resource from a few marker files in it (a profile directory of `target`, the
+lock file a package manager writes in `node_modules`), not from every file.
+What a walk found is kept for six hours and used again. The need is
+`recover_above` minus the free space now. Each resource
 found is put in a band, and the bands are taken in order:
 
 | band | what is in it |
@@ -185,20 +191,22 @@ found is put in a band, and the bands are taken in order:
 | `kept` | a keep touches it |
 | `claimed` | a live lease claims it: its own workspace, or a resource `[space.claims]` names for its class |
 
-Within a band the oldest goes first, then the largest, and the reclaim stops once the need is
-met. The pressure `warning` (the default, a disk alert's first level, a
+Within a band the oldest goes first. Nothing is measured: resources are removed
+one at a time, the free space of the disk is read again after each, and the
+reclaim stops as soon as the need is met. The pressure `warning` (the default, a disk alert's first level, a
 schedule) reaches only `stale` and `idle`; `critical` (`--critical`, a disk
 alert's `critical` level) reaches every band. A claimed place is removed only
 while the run that claims it is held in the queue (as `lanectl-clean`), and is
 skipped when it cannot be held. Never taken, at any pressure: a resource that
 git tracks files in (a committed `dist`, a vendored directory: that is source),
 one that holds a denied place, build output or dependencies that hold a git
-work tree, and a place the operating system protects. git is asked again right
-before each removal.
+work tree, and a place the operating system protects. git is asked only of the
+resource about to be removed, right before its removal.
 
 ```sh
 lanectl clean --survey     # every resource in its band, and what is never taken and why
-lanectl clean --dry-run    # what would be taken, in order, and what would still be short
+lanectl clean --survey --sizes   # the same, with the size of each (reads every file)
+lanectl clean --dry-run    # the order in which resources would be taken
 lanectl clean              # take it; --critical to reach every band
 ```
 
@@ -473,7 +481,7 @@ lanectl records each run in its log (`lanectl log --kind <kind>`):
 command and how it ended (`exited 0`, `killed by signal 9`, or `could not
 start` and why); `reaction_timed_out` when its
 `timeout` came; `reaction_preempted` with the critical alert that stopped an
-order; `space_reclaimed` when a `clean` ends, with what it picked, what the
+order; `space_reclaimed` when a `clean` ends, with how many places it tried, what the
 disk freed and how long it took; and `reaction_skipped` with the reason when an
 order was left out (`busy` for a schedule, `preempted`, `shutting_down`, or
 `unchecked` when its record could not be read or written). An entry in its

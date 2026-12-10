@@ -2,13 +2,19 @@
 //! the one door from an occupant to what may be removed.
 //!
 //! ```text
-//!   Recoverable::of(kind, holds_denied, holds_work_tree, tracked)
+//!   Recoverable::as_found(kind, holds_denied, holds_work_tree)      what the walk can tell
 //!        holds a denied place                           ──> Irreplaceable(HoldsDenied)
-//!        holds a work tree, not a cache                 ──> Irreplaceable(HoldsWorkTree)
-//!        Recoverable::of_tracked(tracked)
-//!             git tracks no file in it (or no repository has it) ──> Regenerable
-//!             git tracks files in it                    ──> Irreplaceable(Tracked { files })
-//!             it could not be read                      ──> Irreplaceable(TrackedUnread)
+//!        a `.git` directly inside, not a cache          ──> Irreplaceable(HoldsWorkTree)
+//!        otherwise                                      ──> Regenerable
+//!
+//!   right before a removal:
+//!   Recoverable::of_work_tree(kind, work tree below)    the look below it, a few levels deep
+//!        a work tree there, not a cache                 ──> Irreplaceable(HoldsWorkTree)
+//!        it could not be read, not a cache              ──> Irreplaceable(WorkTreeUnread)
+//!   Recoverable::of_tracked(tracked)
+//!        git tracks no file in it (or no repository has it) ──> Regenerable
+//!        git tracks files in it                         ──> Irreplaceable(Tracked { files })
+//!        it could not be read                           ──> Irreplaceable(TrackedUnread)
 //!
 //!   Occupant::classify ──> Classified::Deletable(Deletable)       the only way a Deletable is made
 //!                      ──> Classified::Guarded(Guarded)           never selected, at any pressure
@@ -19,18 +25,21 @@
 //! - An occupant is a regenerable resource of a [`Kind`]; nothing else is
 //!   ever one, so a work tree, a clone or a source file never reaches a
 //!   selection.
+//! - An occupant carries no size: what a removal freed is what the disk says
+//!   (statfs) before and after it, so nothing is measured to choose.
 //! - A resource directory that git tracks files in (a committed `dist/`, a
 //!   vendored directory) is not regenerable: git has those files as source.
-//!   It is never a [`Deletable`]. Whether git tracks files in it is asked at
-//!   the survey and again right before its removal.
+//!   Whether git tracks files in it is asked right before its removal, and
+//!   one that it does is skipped, never removed.
 //! - What could not be read is a doubt, and a doubt keeps:
-//!   [`Irreplaceable::TrackedUnread`].
+//!   [`Irreplaceable::TrackedUnread`], [`Irreplaceable::WorkTreeUnread`].
 //! - An occupant that holds a place a Deny rule or the operating system
 //!   closes is irreplaceable as a whole: removing it would remove that place.
 //!   So is build output or dependencies that hold a git work tree (an
 //!   editable checkout in a `.venv`, a clone put inside a `target`): removing
 //!   it would remove that work tree. A cache may hold git checkouts of its
-//!   own (`~/.cargo/git`): the tool fetches them again.
+//!   own (`~/.cargo/git`): the tool fetches them again
+//!   ([`Recoverable::work_tree_counts`]).
 //! - An irreplaceable occupant never becomes a [`Deletable`]: the type has no
 //!   public constructor, and [`Occupant::classify`] makes one only of a
 //!   regenerable occupant. A selection and a removal take `Deletable` values
@@ -38,7 +47,6 @@
 
 use super::kind::{Family, Kind};
 use super::location::Location;
-use crate::domain::health::Bytes;
 use crate::domain::time::Timestamp;
 use crate::domain::worktree::Read;
 
@@ -56,6 +64,9 @@ pub enum Irreplaceable {
     HoldsDenied,
     /// It holds a git work tree (a clone or a worktree), and it is no cache.
     HoldsWorkTree,
+    /// Whether it holds a git work tree could not be read, and it is no
+    /// cache.
+    WorkTreeUnread,
 }
 
 /// Whether losing an occupant can be undone.
@@ -68,23 +79,44 @@ pub enum Recoverable {
 }
 
 impl Recoverable {
-    /// Whether a resource of `kind` can be had again: the one place that says
-    /// it. `holds_denied` is whether the walk found a denied place inside it,
-    /// `holds_work_tree` whether it found a git work tree inside it, and
-    /// `tracked` how many files in it git tracks.
-    pub fn of(kind: Kind, holds_denied: bool, holds_work_tree: bool, tracked: Read<u32>) -> Self {
+    /// Whether a git work tree inside a resource of `kind` keeps it: build
+    /// output and dependencies yes, a cache no (it fetches its checkouts
+    /// again). The one place that says it.
+    pub const fn work_tree_counts(kind: Kind) -> bool {
+        matches!(kind.family(), Family::BuildOutput | Family::Dependencies)
+    }
+
+    /// Whether a resource of `kind` is regenerable as far as the walk can
+    /// tell: `holds_denied` is whether a closed place may lie inside it,
+    /// `holds_work_tree` whether an entry `.git` lies directly in it. git is
+    /// asked, and a work tree deeper inside looked for, right before a removal
+    /// ([`Recoverable::of_work_tree`], [`Recoverable::of_tracked`]).
+    pub const fn as_found(kind: Kind, holds_denied: bool, holds_work_tree: bool) -> Self {
         if holds_denied {
             return Self::Irreplaceable(Irreplaceable::HoldsDenied);
         }
-        if holds_work_tree && kind.family() != Family::Cache {
+        if holds_work_tree && Self::work_tree_counts(kind) {
             return Self::Irreplaceable(Irreplaceable::HoldsWorkTree);
         }
-        Self::of_tracked(tracked)
+        Self::Regenerable
+    }
+
+    /// Whether a resource of `kind` is regenerable, by the look for a git
+    /// work tree below it made right before its removal: `Got(true)` when one
+    /// was seen.
+    pub const fn of_work_tree(kind: Kind, work_tree: Read<bool>) -> Self {
+        if !Self::work_tree_counts(kind) {
+            return Self::Regenerable;
+        }
+        match work_tree {
+            Read::Got(false) => Self::Regenerable,
+            Read::Got(true) => Self::Irreplaceable(Irreplaceable::HoldsWorkTree),
+            Read::Failed => Self::Irreplaceable(Irreplaceable::WorkTreeUnread),
+        }
     }
 
     /// Whether a resource that git tracks `tracked` files in is regenerable:
-    /// asked at the survey ([`Recoverable::of`]) and again right before a
-    /// removal.
+    /// asked right before a removal.
     pub const fn of_tracked(tracked: Read<u32>) -> Self {
         match tracked {
             Read::Got(0) => Self::Regenerable,
@@ -94,13 +126,12 @@ impl Recoverable {
     }
 }
 
-/// A resource that holds space: where, what, how much, when it was last
-/// touched, and whether losing it can be undone.
+/// A resource that holds space: where, what, when it was last touched, and
+/// whether losing it can be undone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Occupant {
     location: Location,
     kind: Kind,
-    size: Bytes,
     touched: Timestamp,
     recoverable: Recoverable,
 }
@@ -110,14 +141,12 @@ impl Occupant {
     pub const fn new(
         location: Location,
         kind: Kind,
-        size: Bytes,
         touched: Timestamp,
         recoverable: Recoverable,
     ) -> Self {
         Self {
             location,
             kind,
-            size,
             touched,
             recoverable,
         }
@@ -133,12 +162,7 @@ impl Occupant {
         self.kind
     }
 
-    /// The space it takes.
-    pub const fn size(&self) -> Bytes {
-        self.size
-    }
-
-    /// When it was last written.
+    /// When it was last written, as the walk read it.
     pub const fn touched(&self) -> Timestamp {
         self.touched
     }
@@ -178,11 +202,6 @@ impl Deletable {
     /// What it is.
     pub const fn kind(&self) -> Kind {
         self.0.kind()
-    }
-
-    /// The space it takes.
-    pub const fn size(&self) -> Bytes {
-        self.0.size()
     }
 
     /// When it was last written.
@@ -227,7 +246,6 @@ mod tests {
         Occupant::new(
             Location::new("/w/p/target").unwrap(),
             Kind::CargoTarget,
-            Bytes::new(1),
             Timestamp::from_micros(0),
             recoverable,
         )
@@ -236,7 +254,11 @@ mod tests {
     #[test]
     fn a_resource_git_tracks_nothing_in_regenerates() {
         assert_eq!(
-            Recoverable::of(Kind::CargoTarget, false, false, Read::Got(0)),
+            Recoverable::of_tracked(Read::Got(0)),
+            Recoverable::Regenerable
+        );
+        assert_eq!(
+            Recoverable::as_found(Kind::CargoTarget, false, false),
             Recoverable::Regenerable
         );
     }
@@ -244,23 +266,19 @@ mod tests {
     #[test]
     fn a_resource_with_tracked_files_is_source_and_a_doubt_keeps_it() {
         assert_eq!(
-            Recoverable::of(Kind::NodeModules, false, false, Read::Got(3)),
+            Recoverable::of_tracked(Read::Got(3)),
             Recoverable::Irreplaceable(Irreplaceable::Tracked { files: 3 })
         );
         assert_eq!(
-            Recoverable::of(Kind::CargoTarget, false, false, Read::Failed),
+            Recoverable::of_tracked(Read::Failed),
             Recoverable::Irreplaceable(Irreplaceable::TrackedUnread)
-        );
-        assert_eq!(
-            Recoverable::of_tracked(Read::Got(1)),
-            Recoverable::Irreplaceable(Irreplaceable::Tracked { files: 1 })
         );
     }
 
     #[test]
     fn holding_a_denied_place_is_irreplaceable_whatever_the_kind() {
         assert_eq!(
-            Recoverable::of(Kind::Cache, true, false, Read::Got(0)),
+            Recoverable::as_found(Kind::Cache, true, false),
             Recoverable::Irreplaceable(Irreplaceable::HoldsDenied)
         );
     }
@@ -268,17 +286,30 @@ mod tests {
     #[test]
     fn a_work_tree_inside_output_or_dependencies_keeps_them_but_not_a_cache() {
         assert_eq!(
-            Recoverable::of(Kind::PythonVenv, false, true, Read::Got(0)),
+            Recoverable::as_found(Kind::PythonVenv, false, true),
             Recoverable::Irreplaceable(Irreplaceable::HoldsWorkTree)
         );
         assert_eq!(
-            Recoverable::of(Kind::CargoTarget, false, true, Read::Got(0)),
+            Recoverable::of_work_tree(Kind::CargoTarget, Read::Got(true)),
             Recoverable::Irreplaceable(Irreplaceable::HoldsWorkTree)
         );
         assert_eq!(
-            Recoverable::of(Kind::Cache, false, true, Read::Got(0)),
+            Recoverable::of_work_tree(Kind::NodeModules, Read::Failed),
+            Recoverable::Irreplaceable(Irreplaceable::WorkTreeUnread)
+        );
+        assert_eq!(
+            Recoverable::of_work_tree(Kind::CargoTarget, Read::Got(false)),
             Recoverable::Regenerable
         );
+        assert_eq!(
+            Recoverable::as_found(Kind::Cache, false, true),
+            Recoverable::Regenerable
+        );
+        assert_eq!(
+            Recoverable::of_work_tree(Kind::Cache, Read::Failed),
+            Recoverable::Regenerable
+        );
+        assert!(!Recoverable::work_tree_counts(Kind::Cache));
     }
 
     #[test]

@@ -5,17 +5,20 @@
 //! ```text
 //!   clean(CleanRequest { run, pressure, cancel })
 //!        no [space] in the settings ─────────────────> NotSet       (nothing is walked or removed)
-//!        Survey:  SpacePorts::survey(space) ─────────> Surveyed     (every occupant in its band, and what is never taken)
+//!        Survey { sizes }: SpacePorts::survey(space, sizes)
+//!                                     ───────────────> Surveyed     (every occupant in its band, and what is never taken;
+//!                                                                    the space of each only when sizes are asked)
 //!        otherwise: ProbeDisk::free(the root of the scope)
 //!                       could not be read ───────────> FreeUnread
 //!                   SpaceSettings::need(free, pressure)
 //!                       no recover_above ────────────> NoMark
-//!             DryRun:  SpacePorts::plan(space, need) ─> Planned   (what would be taken, in order, with its band)
+//!             DryRun:  SpacePorts::plan(space, need) ─> Planned   (the order it would go through, with each band)
 //!             Reclaim: SpacePorts::reclaim(space, need, cancel), with
-//!                        LeaseClaims (the claims of the live leases), StoreKeeps, QueueHold
+//!                        LeaseClaims (the claims of the live leases), StoreKeeps, QueueHold,
+//!                        and the places the last walk found (the FoundCache of the App's space port)
 //!                      ──> Reclaimed; recorded in one write (release_and_record):
 //!                        SpaceRemoved for each removal, SpaceReclaimed, and NeedUnmet when
-//!                        Need::short_after says less is free than it was to leave
+//!                        less is free at the end than it was to leave
 //! ```
 //!
 //! # Invariants
@@ -25,6 +28,8 @@
 //! - Nothing is reclaimed unless `[space]` is written: there is no mode and no
 //!   default scope.
 //! - A dry run and a survey remove nothing and record nothing.
+//! - A size is shown only by a survey that asks for it: a reclaim and a dry
+//!   run measure nothing, and what a removal freed is what the disk says.
 //! - A claimed occupant is taken only while the run of its claim is held, and
 //!   the hold is taken in the name of [`HOLDER`] by the process lanectl runs as;
 //!   when that process cannot be read no hold is taken, so nothing claimed is
@@ -37,7 +42,7 @@
 //! refused.
 
 use super::bridge::{Borrowed, LeaseClaims, ProbeDisk, QueueHold, StoreKeeps};
-use super::ports::{DiskFree, GitFacts, Remove, SpaceIds, Walker};
+use super::ports::{DiskFree, FoundCache, GitFacts, Remove, SpaceIds, Walker};
 use super::reclaim::{Plan, SpacePorts, SpaceReport, Survey};
 use crate::app::clean_cancel::{CleanCancel, CleanEnd};
 use crate::app::context::App;
@@ -47,11 +52,12 @@ use crate::domain::health::Bytes;
 use crate::domain::ids::OwnerName;
 use crate::domain::inbox::Recorded;
 use crate::domain::space::{
-    Band, Candidate, Fill, Guarded, Irreplaceable, Kind, Location, Pressure, RemovalOutcome, Skip,
+    Band, Candidate, Guarded, Irreplaceable, Kind, Location, Pressure, RemovalOutcome, Skip,
     Standing,
 };
 use crate::domain::time::Timestamp;
 use crate::domain::watch::WatchEvent;
+use crate::domain::worktree::Read;
 
 /// The name a reclaim of space holds the run of a claim under.
 pub const HOLDER: &str = "lanectl-clean";
@@ -64,7 +70,11 @@ pub enum CleanRun {
     /// Say what a reclaim would take, and take nothing.
     DryRun,
     /// Show every resource of the scope in its band, and take nothing.
-    Survey,
+    Survey {
+        /// Measure the space each takes too: every file of each is read, so
+        /// this is the slow survey.
+        sizes: bool,
+    },
 }
 
 /// What a caller asks of `clean`.
@@ -89,19 +99,20 @@ pub struct SpaceItem {
     pub kind: Kind,
     /// Its band: where it stands in the order of deletion.
     pub band: Band,
-    /// The space it takes.
-    pub size: Bytes,
+    /// The space it takes: only in a survey asked for sizes, and only when it
+    /// could be read.
+    pub size: Option<Bytes>,
     /// Who claims it, when a live lease does.
     pub claimed_by: Option<OwnerName>,
 }
 
 impl SpaceItem {
-    fn of(candidate: &Candidate, standing: &Standing) -> Self {
+    fn of(candidate: &Candidate, standing: &Standing, size: Option<Bytes>) -> Self {
         Self {
             location: candidate.location().to_string(),
             kind: candidate.occupant().kind(),
             band: candidate.band(),
-            size: candidate.size(),
+            size,
             claimed_by: candidate
                 .claim()
                 .and_then(|id| standing.claim(id))
@@ -118,19 +129,19 @@ pub struct GuardedItem {
     pub location: String,
     /// What it is.
     pub kind: Kind,
-    /// The space it takes.
-    pub size: Bytes,
+    /// The space it takes: only in a survey asked for sizes.
+    pub size: Option<Bytes>,
     /// Why it cannot be had again.
     pub why: String,
 }
 
 impl GuardedItem {
-    fn of(guarded: &Guarded) -> Self {
+    fn of(guarded: &Guarded, size: Option<Bytes>) -> Self {
         let occupant = guarded.occupant();
         Self {
             location: occupant.location().to_string(),
             kind: occupant.kind(),
-            size: occupant.size(),
+            size,
             why: why_of(guarded.why()),
         }
     }
@@ -143,10 +154,13 @@ fn why_of(why: Irreplaceable) -> String {
         Irreplaceable::TrackedUnread => "could not read which files git tracks in it".to_owned(),
         Irreplaceable::HoldsDenied => "holds a denied place".to_owned(),
         Irreplaceable::HoldsWorkTree => "holds a git work tree".to_owned(),
+        Irreplaceable::WorkTreeUnread => {
+            "could not read whether it holds a git work tree".to_owned()
+        }
     }
 }
 
-/// A picked occupant that was not touched, with why.
+/// An occupant of the order that was not touched, with why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct SkippedItem {
@@ -162,7 +176,7 @@ fn skipped_of(location: &Location, skip: Skip) -> SkippedItem {
         why: match skip {
             Skip::ClaimNotHeld(_) => "claimed by a run that could not be held".to_owned(),
             Skip::Cancelled => "cancelled".to_owned(),
-            Skip::Tracked(why) => {
+            Skip::NotRegenerable(why) => {
                 format!("not regenerable when its turn came: {}", why_of(why))
             }
         },
@@ -179,8 +193,9 @@ pub struct RemovedItem {
     pub kind: Kind,
     /// Its band when it was picked.
     pub band: Band,
-    /// The space it took when it was measured.
-    pub size: Bytes,
+    /// What the disk says the removal freed; none when that could not be
+    /// read.
+    pub freed: Option<Bytes>,
     /// What came of the removal.
     pub outcome: RemovalOutcome,
 }
@@ -207,12 +222,9 @@ pub struct PlanView {
     pub free: Bytes,
     /// How much is wanted.
     pub need: Bytes,
-    /// What it would take, in order.
-    pub picked: Vec<SpaceItem>,
-    /// The space of what it would take.
-    pub total: Bytes,
-    /// How much would still be short, when the bands it reaches run out.
-    pub short: Option<Bytes>,
+    /// What it would take, in order: a reclaim stops in it as soon as the
+    /// disk has what is wanted, so it may take only the first few.
+    pub order: Vec<SpaceItem>,
     /// How many occupants are never taken.
     pub guarded: usize,
     /// The places that could not be read.
@@ -231,12 +243,15 @@ pub struct ReclaimView {
     pub need: Bytes,
     /// The removals, in order.
     pub removed: Vec<RemovedItem>,
-    /// The picked occupants that were not touched.
+    /// The occupants of the order that were not touched.
     pub skipped: Vec<SkippedItem>,
     /// What the disk says was freed; none when it could not be read.
     pub freed: Option<Bytes>,
     /// How much is still short; none when the need is met.
     pub short: Option<Bytes>,
+    /// Whether the scope was walked, rather than only the places the last
+    /// walk found looked at again.
+    pub walked: bool,
     /// The places that could not be read.
     pub unreadable: Vec<String>,
 }
@@ -287,7 +302,7 @@ where
     I: SpaceIds,
     P: ProcessTable,
     H: Probe,
-    L: Walker + GitFacts + Remove,
+    L: Walker + FoundCache + GitFacts + Remove,
 {
     /// The reclaim of space: a survey, a dry run or a reclaim, as `request`
     /// says (see the module doc).
@@ -317,9 +332,10 @@ where
             holds: QueueHold::of(self, holder).await,
             ids: Borrowed(&self.ports.ids),
             clock: Borrowed(&self.ports.clock),
+            cache: Borrowed(&self.ports.space),
         };
-        if request.run == CleanRun::Survey {
-            let survey = ports.survey(space).await?;
+        if let CleanRun::Survey { sizes } = request.run {
+            let survey = ports.survey(space, sizes).await?;
             return Ok(report(CleanOutcome::Surveyed(survey_view(&survey))));
         }
         let free = match ports.disk.free(space.scope().root()).await {
@@ -368,18 +384,10 @@ where
                 location: removal.location().to_string(),
                 kind: removal.kind(),
                 band: removal.band(),
-                size: removal.expected(),
+                freed: removal.freed(),
                 outcome: removal.outcome(),
             })
             .collect();
-        let taken = removed
-            .iter()
-            .filter(|item| item.outcome == RemovalOutcome::Removed)
-            .fold(0_u64, |sum, item| sum.saturating_add(item.size.get()));
-        let free_after = done
-            .freed
-            .map(|freed| Bytes::new(free.get().saturating_add(freed.get())));
-        let short = need.short_after(free_after, Bytes::new(taken));
         let mut events: Vec<Recorded> = removed
             .iter()
             .map(|item| {
@@ -388,7 +396,7 @@ where
                     location: item.location.clone(),
                     kind: item.kind,
                     band: item.band,
-                    size: item.size,
+                    freed: item.freed,
                     outcome: item.outcome,
                 })
             })
@@ -397,12 +405,11 @@ where
             at: now,
             pressure: need.pressure(),
             need: need.amount(),
-            picked: u32::try_from(done.selection.picked().len()).unwrap_or(u32::MAX),
-            total: done.selection.total(),
+            picked: u32::try_from(done.removals.len()).unwrap_or(u32::MAX),
             freed: done.freed,
             took: Some(now.since(started)),
         }));
-        if let Some(short) = short {
+        if let Some(short) = done.short {
             events.push(Recorded::nobody(WatchEvent::NeedUnmet {
                 at: now,
                 pressure: need.pressure(),
@@ -424,7 +431,8 @@ where
                 .map(|(location, why)| skipped_of(location, *why))
                 .collect(),
             freed: done.freed,
-            short,
+            short: done.short,
+            walked: done.walked,
             unreadable: places(&done.unreadable),
         };
         (view, cancelled)
@@ -432,19 +440,23 @@ where
 }
 
 fn survey_view(survey: &Survey) -> SurveyView {
+    let size_of = |location: &Location| match survey.sizes.get(location) {
+        Some(Read::Got(size)) => Some(*size),
+        Some(Read::Failed) | None => None,
+    };
     // The order of deletion: the lowest band first, then the oldest, then the
-    // largest (the order `select` applies).
+    // place (the order `select` applies).
     let mut candidates: Vec<&Candidate> = survey.assessment.candidates().iter().collect();
     candidates.sort_by_key(|candidate| {
         (
             candidate.band(),
             candidate.occupant().touched(),
-            core::cmp::Reverse(candidate.size()),
+            candidate.location().clone(),
         )
     });
     let items: Vec<SpaceItem> = candidates
         .into_iter()
-        .map(|candidate| SpaceItem::of(candidate, &survey.standing))
+        .map(|candidate| SpaceItem::of(candidate, &survey.standing, size_of(candidate.location())))
         .collect();
     SurveyView {
         items,
@@ -452,7 +464,7 @@ fn survey_view(survey: &Survey) -> SurveyView {
             .assessment
             .guarded()
             .iter()
-            .map(GuardedItem::of)
+            .map(|guarded| GuardedItem::of(guarded, size_of(guarded.occupant().location())))
             .collect(),
         unreadable: places(&survey.unreadable),
     }
@@ -465,16 +477,11 @@ fn plan_view(plan: &Plan, free: Bytes) -> PlanView {
         pressure: need.pressure(),
         free,
         need: need.amount(),
-        picked: selection
-            .picked()
+        order: selection
+            .order()
             .iter()
-            .map(|candidate| SpaceItem::of(candidate, &plan.standing))
+            .map(|candidate| SpaceItem::of(candidate, &plan.standing, None))
             .collect(),
-        total: selection.total(),
-        short: match selection.fill() {
-            Fill::Unmet { short } => Some(short),
-            Fill::Nothing | Fill::Met => None,
-        },
         guarded: plan.guarded.len(),
         unreadable: places(&plan.unreadable),
     }

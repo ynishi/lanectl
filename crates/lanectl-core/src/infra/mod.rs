@@ -38,8 +38,11 @@
 //!   WorkspaceInspector   workspace_fs            directory -> WorkspaceKey, detected recipes, overlapping workspaces
 //!   DiskLedgerProbe      disk_ledger_fs          the census walk -> Snapshot
 //!   Worktrees            worktrees_git           the `git` of the settings, a few of its files -> Listed, WorktreeFacts; `worktree remove` without force
-//!   Walker / Remove      space_fs                a Scope -> the resources of the disk it allows (Found: kind by markers, blocks, newest write);
+//!   Walker / Remove      space_fs                a Scope -> the resources of the disk it allows, from its starts (Found: kind by name
+//!                                                and a marker of the same listing, age by a few looks; nothing measured);
+//!                                                a look again, a work tree below, the blocks for a survey that asks;
 //!                                                a Deletable -> removed by remove_at (RemovalOutcome); nothing followed, no other device crossed
+//!   FoundCache           space_cache_fs          what the last walk found <-> <state dir>/space-found.json (written by rename)
 //!                        remove_at               a name below a directory -> removed by file descriptor, no link followed,
 //!                                                no other device crossed (ItemOutcome); space_fs calls it
 //!   GitFacts             space_git               a resource directory -> how many files in it git tracks (ls-files) with worktrees_git
@@ -95,6 +98,7 @@ pub mod service_run;
 pub mod service_systemd;
 pub mod service_unsupported;
 pub mod signals_tokio;
+pub mod space_cache_fs;
 pub mod space_fs;
 pub mod space_git;
 pub mod stopper_nix;

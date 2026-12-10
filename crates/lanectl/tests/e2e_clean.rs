@@ -103,12 +103,12 @@ fn a_dry_run_says_what_it_would_take_in_order_with_its_band_and_removes_nothing(
 
     let planned = outcome(&report, "planned");
     assert_eq!(planned["pressure"], "critical", "{report}");
-    let picked = planned["picked"].as_array().unwrap();
-    assert_eq!(picked.len(), 1, "{report}");
-    assert_eq!(picked[0]["location"], target.to_str().unwrap(), "{report}");
-    assert_eq!(picked[0]["kind"], "cargo_target", "{report}");
-    assert_eq!(picked[0]["band"], "recent", "{report}");
-    assert!(picked[0]["size"].as_u64().unwrap() >= 1000, "{report}");
+    let order = planned["order"].as_array().unwrap();
+    assert_eq!(order.len(), 1, "{report}");
+    assert_eq!(order[0]["location"], target.to_str().unwrap(), "{report}");
+    assert_eq!(order[0]["kind"], "cargo_target", "{report}");
+    assert_eq!(order[0]["band"], "recent", "{report}");
+    assert_eq!(order[0]["size"], Value::Null, "a plan measures nothing");
     assert!(exists(&target.join("debug").join("x.bin")));
 }
 
@@ -121,8 +121,8 @@ fn a_reclaim_at_the_warning_pressure_does_not_reach_what_was_just_used() {
 
     let planned = outcome(&report, "planned");
     assert_eq!(planned["pressure"], "warning", "{report}");
-    assert_eq!(planned["picked"], json!([]), "{report}");
-    assert!(planned["short"].as_u64().unwrap() > 0, "{report}");
+    assert_eq!(planned["order"], json!([]), "{report}");
+    assert!(planned["need"].as_u64().unwrap() > 0, "{report}");
     assert!(exists(&project.join("target")));
 }
 
@@ -163,8 +163,14 @@ fn a_survey_shows_each_place_in_its_band_and_removes_nothing() {
     let items = surveyed["items"].as_array().unwrap();
     assert_eq!(items.len(), 1, "{report}");
     assert_eq!(items[0]["band"], "recent", "{report}");
+    assert_eq!(items[0]["size"], Value::Null, "no size unless asked");
     assert!(exists(&project.join("target")));
     assert_eq!(sandbox.status()["space"], Value::Null);
+
+    let sized = sandbox.json(&["clean", "--survey", "--sizes"]);
+
+    let items = outcome(&sized, "surveyed")["items"].as_array().unwrap();
+    assert!(items[0]["size"].as_u64().unwrap() >= 1000, "{sized}");
 }
 
 #[test]

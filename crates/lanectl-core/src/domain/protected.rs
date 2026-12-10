@@ -116,6 +116,25 @@ impl Protection {
             },
         }
     }
+
+    /// Whether a protected place lies strictly below `path`, so that taking
+    /// `path` whole would take it: compared by components, as
+    /// [`Protection::standing_of`] does, with no file touched. With the home
+    /// not known it cannot be told, and that is a yes.
+    pub fn holds_place_below(&self, path: &Path) -> bool {
+        match self.standing_of(path) {
+            Standing::Unguarded | Standing::Apart => false,
+            Standing::HomeUnknown => true,
+            Standing::Below(names) => ProtectedPlace::ALL.into_iter().any(|place| {
+                let wanted = place.path();
+                wanted.len() > names.len()
+                    && names
+                        .iter()
+                        .zip(wanted)
+                        .all(|(name, wanted)| name.eq_ignore_ascii_case(wanted))
+            }),
+        }
+    }
 }
 
 /// The name a component adds below the home. A `..` is kept, so that a path
@@ -322,6 +341,24 @@ mod tests {
         ] {
             assert_eq!(judged(&home(), path), Entrance::Open, "{path}");
         }
+    }
+
+    #[test]
+    fn a_place_above_a_protected_place_holds_it_and_one_beside_it_does_not() {
+        let home = home();
+        for path in ["/home/me", "/home/me/Library", "/home/me/library"] {
+            assert!(home.holds_place_below(Path::new(path)), "{path}");
+        }
+        for path in [
+            "/home/me/Documents",
+            "/home/me/Library/Caches/x",
+            "/home/me/projects/a/target",
+            "/srv",
+        ] {
+            assert!(!home.holds_place_below(Path::new(path)), "{path}");
+        }
+        assert!(!Protection::NoPlaces.holds_place_below(Path::new("/home/me")));
+        assert!(Protection::HomeUnknown.holds_place_below(Path::new("/x")));
     }
 
     #[test]

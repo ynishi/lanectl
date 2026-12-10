@@ -15,10 +15,11 @@
 //!   it, the keeps and the resources meet. It decides nothing of its own: each
 //!   rule is its owner's ([`Occupant::classify`], [`surplus`], [`Band::of`],
 //!   [`Standing`]).
-//! - Whatever lies inside a resource is part of it: a tracked file, a denied
-//!   place or a work tree inside it guards the resource itself
-//!   ([`Recoverable::of`](super::occupant::Recoverable::of)), so no candidate
-//!   holds anything that is guarded.
+//! - Whatever lies inside a resource is part of it: a denied place or a work
+//!   tree inside it guards the resource itself
+//!   ([`Recoverable::as_found`](super::occupant::Recoverable::as_found)), and
+//!   a tracked file or a deeper work tree skips it when its turn comes, so no
+//!   removal takes anything that is guarded.
 
 use super::band::{Band, Marks, Staleness};
 use super::marks::Standing;
@@ -87,7 +88,6 @@ impl Assessment {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::health::Bytes;
     use crate::domain::ids::{OwnerName, WorkspaceKey};
     use crate::domain::space::ids::ClaimId;
     use crate::domain::space::kind::Kind;
@@ -106,7 +106,6 @@ mod tests {
         Occupant::new(
             Location::new(path).unwrap(),
             kind,
-            Bytes::new(10),
             NOW.saturating_sub(Span::from_secs(60)),
             recoverable,
         )

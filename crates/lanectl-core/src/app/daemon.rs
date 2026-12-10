@@ -181,7 +181,7 @@ use super::ports::{
 };
 use super::push::start_push_cursor;
 use super::reclaim::Scope;
-use super::space::{GitFacts, Remove, SpaceIds, Walker};
+use super::space::{FoundCache, GitFacts, Remove, SpaceIds, Walker};
 use crate::domain::health::{
     Handed, OrderRank, Preempt, Preemption, ReactionKey, ReactionOrder, ReactionOwner, RoundOrders,
     ScheduleRounds, ScheduledOrder, SkipReason,
@@ -252,7 +252,7 @@ where
     I: SpaceIds,
     W: WorkspaceInspector,
     H: Probe + DiskLedgerProbe,
-    L: Walker + GitFacts + Remove,
+    L: Walker + FoundCache + GitFacts + Remove,
     K: ProcessStopper,
     T: Worktrees,
 {

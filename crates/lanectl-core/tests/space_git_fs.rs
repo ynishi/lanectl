@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use lanectl_core::app::space::GitFacts as _;
-use lanectl_core::domain::space::{Irreplaceable, Kind, Location, Recoverable};
+use lanectl_core::domain::space::{Irreplaceable, Location, Recoverable};
 use lanectl_core::domain::time::Span;
 use lanectl_core::domain::worktree::Read;
 use lanectl_core::infra::space_git::SpaceGit;
@@ -106,7 +106,7 @@ async fn a_vendored_directory_git_tracks_is_never_regenerable() {
 
     assert_eq!(tracked, Read::Got(2));
     assert_eq!(
-        Recoverable::of(Kind::NodeModules, false, false, tracked),
+        Recoverable::of_tracked(tracked),
         Recoverable::Irreplaceable(Irreplaceable::Tracked { files: 2 })
     );
 }
@@ -118,10 +118,7 @@ async fn build_output_git_does_not_track_is_regenerable() {
     let tracked = f.adapter().tracked(&at(&f.repo().join("target"))).await;
 
     assert_eq!(tracked, Read::Got(0));
-    assert_eq!(
-        Recoverable::of(Kind::CargoTarget, false, false, tracked),
-        Recoverable::Regenerable
-    );
+    assert_eq!(Recoverable::of_tracked(tracked), Recoverable::Regenerable);
 }
 
 #[tokio::test]
@@ -149,7 +146,7 @@ async fn a_repository_git_cannot_read_is_a_doubt() {
 
     assert_eq!(tracked, Read::Failed);
     assert_eq!(
-        Recoverable::of(Kind::CargoTarget, false, false, tracked),
+        Recoverable::of_tracked(tracked),
         Recoverable::Irreplaceable(Irreplaceable::TrackedUnread)
     );
 }

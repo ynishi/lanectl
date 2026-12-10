@@ -172,7 +172,9 @@ use super::ports::{
     Clock, DiskLedgerProbe, Probe, ProcessTable, Runner, RunnerError, RunningChild, Store,
     WorkspaceInspector, WorkspaceLocation, Worktrees,
 };
-use super::space::{CleanOutcome, CleanRequest, CleanRun, GitFacts, Remove, SpaceIds, Walker};
+use super::space::{
+    CleanOutcome, CleanRequest, CleanRun, FoundCache, GitFacts, Remove, SpaceIds, Walker,
+};
 use super::stop_child::Grace;
 use super::worktrees::WorktreeRequest;
 use crate::domain::cleanup::CleanScope;
@@ -263,7 +265,7 @@ where
     R: Runner,
     W: WorkspaceInspector,
     H: Probe + DiskLedgerProbe,
-    L: Walker + GitFacts + Remove,
+    L: Walker + FoundCache + GitFacts + Remove,
     T: Worktrees,
 {
     /// Takes the orders as they come and runs each to its end, until the

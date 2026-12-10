@@ -99,10 +99,8 @@ pub struct LastReclaim {
     pub pressure: Pressure,
     /// How much was wanted.
     pub need: Bytes,
-    /// How many occupants it picked.
+    /// How many occupants it tried to remove.
     pub picked: u32,
-    /// The space the picked occupants took when they were measured.
-    pub total: Bytes,
     /// What the disk says was freed; none when it could not be read.
     pub freed: Option<Bytes>,
     /// How much was still short after it (its `NeedUnmet`); none when the
@@ -132,7 +130,6 @@ fn last_reclaim(tx: &dyn StoreTx) -> Result<Option<LastReclaim>, StoreError> {
             pressure,
             need,
             picked,
-            total,
             freed,
             ..
         },
@@ -152,7 +149,6 @@ fn last_reclaim(tx: &dyn StoreTx) -> Result<Option<LastReclaim>, StoreError> {
         pressure,
         need,
         picked,
-        total,
         freed,
         short,
     }))

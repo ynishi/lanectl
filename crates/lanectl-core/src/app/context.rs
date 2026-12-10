@@ -49,9 +49,10 @@ pub struct Ports<S, C, I, P, R, G, W, H, L, K, T> {
     pub workspaces: W,
     /// Reads disk, memory, swap and the memory pressure.
     pub probe: H,
-    /// What the reclaim of space walks, asks git and removes with
-    /// ([`Walker`](super::space::Walker), [`GitFacts`](super::space::GitFacts),
-    /// [`Remove`](super::space::Remove)).
+    /// What the reclaim of space walks, keeps what it found in, asks git and
+    /// removes with ([`Walker`](super::space::Walker),
+    /// [`FoundCache`](super::space::FoundCache),
+    /// [`GitFacts`](super::space::GitFacts), [`Remove`](super::space::Remove)).
     pub space: L,
     /// Asks a process to stop.
     pub stopper: K,

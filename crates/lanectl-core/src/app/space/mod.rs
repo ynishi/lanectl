@@ -5,11 +5,12 @@
 //!   App::clean(CleanRequest { run, pressure, cancel })   (clean.rs: the one entry point of
 //!        a disk alert, a schedule and `lanectl clean`)
 //!        builds a Need (SpaceSettings::need(free, pressure)) and calls
-//!   SpacePorts::reclaim(settings, need, cancel) ──> SpaceReport { selection, removals, skipped, freed, events }
+//!   SpacePorts::reclaim(settings, need, cancel) ──> SpaceReport { removals, skipped, freed, short, events }
 //!   SpacePorts::plan(settings, need)            ──> Plan { selection, standing, guarded, unreadable }
-//!   SpacePorts::survey(settings)                ──> Survey { assessment, standing, unreadable }
+//!   SpacePorts::survey(settings, sizes)         ──> Survey { assessment, standing, unreadable, sizes }
 //!
-//!   ports (ports.rs)    Walker, GitFacts, Remove, DiskFree, ClaimSource, KeepSource, RunHold, SpaceIds
+//!   ports (ports.rs)    Walker, FoundCache, GitFacts, Remove, DiskFree, ClaimSource, KeepSource,
+//!                       RunHold, SpaceIds
 //!   bridges (bridge.rs) ProbeDisk (DiskFree over the Probe), StoreKeeps (KeepSource over the Store),
 //!                       LeaseClaims (ClaimSource over the live leases),
 //!                       QueueHold (RunHold over the queue's hold of a workspace),
@@ -36,7 +37,7 @@ pub use clean::{
     RemovedItem, SkippedItem, SpaceItem, SurveyView,
 };
 pub use ports::{
-    ClaimSource, DiskFree, DiskFreeError, Found, GitFacts, KeepSource, MarksError, NoClaims,
-    Remove, RunHold, SpaceIds, Walked, Walker,
+    ClaimSource, Discovery, DiskFree, DiskFreeError, Found, FoundCache, GitFacts, KeepSource,
+    MarksError, NoClaims, Remove, RunHold, SpaceIds, Walked, Walker,
 };
 pub use reclaim::{Plan, SpaceError, SpacePorts, SpaceReport, Survey};
