@@ -133,8 +133,8 @@ pub use layered::DEFAULT_CONFIRM_AFTER;
 pub use notify::{DEFAULT_PUSH_TIMEOUT, NotifySettings, PartialNotify, PartialPush};
 pub use partial::{
     PartialAges, PartialCleanup, PartialDisk, PartialGuard, PartialHealth, PartialLane,
-    PartialLevel, PartialMemory, PartialPressure, PartialProcesses, PartialRecipe,
-    PartialResource, PartialSchedule, PartialSettings, PartialSpace, PartialStage, PartialSwap,
+    PartialLevel, PartialMemory, PartialPressure, PartialProcesses, PartialRecipe, PartialResource,
+    PartialSchedule, PartialSettings, PartialSpace, PartialStage, PartialSwap,
 };
 pub use space::SpaceSettings;
 pub use timing::{PartialTiming, Timing};

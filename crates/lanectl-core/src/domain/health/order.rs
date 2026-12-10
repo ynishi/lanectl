@@ -897,10 +897,7 @@ mod tests {
     #[test]
     fn the_census_is_no_kind_of_thing_a_reaction_does() {
         assert_eq!(DoKind::from_name("census"), None);
-        assert_eq!(
-            DoKind::ALL.map(DoKind::name),
-            ["command", "clean"]
-        );
+        assert_eq!(DoKind::ALL.map(DoKind::name), ["command", "clean"]);
     }
 
     #[test]

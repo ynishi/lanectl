@@ -150,7 +150,6 @@ pub enum FreeSpaceError {
     Store(#[from] StoreError),
 }
 
-
 /// Why `wait` failed.
 #[derive(Debug, Error)]
 pub enum WatchError {

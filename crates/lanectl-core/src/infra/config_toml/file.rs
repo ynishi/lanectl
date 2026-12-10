@@ -47,8 +47,8 @@ use super::values::{self, ValueError};
 use super::{ConfigOrigin, ConfigReadError};
 use crate::app::settings::key::{
     self, CleanupKey, DaemonKey, DefaultsKey, GuardKey, HealthKey, PushField, ReactionEntry,
-    ReactionField, ReactionList, RemovedDo, RemovedKey, RemovedRecipeKey, RuleField,
-    ScheduleField, SpaceKey, StepEntry, StepField, TimingKey, health_rule,
+    ReactionField, ReactionList, RemovedDo, RemovedKey, RemovedRecipeKey, RuleField, ScheduleField,
+    SpaceKey, StepEntry, StepField, TimingKey, health_rule,
 };
 use crate::app::settings::{
     PartialAges, PartialCleanup, PartialDaemon, PartialDisk, PartialGuard, PartialHealth,

@@ -108,9 +108,9 @@ fn is_retired_timeout(value: &serde_json::Value) -> bool {
     }
     match value.get("what") {
         Some(serde_json::Value::String(what)) => RETIRED_WHATS.contains(&what.as_str()),
-        Some(serde_json::Value::Object(map)) => {
-            map.keys().any(|what| RETIRED_WHATS.contains(&what.as_str()))
-        }
+        Some(serde_json::Value::Object(map)) => map
+            .keys()
+            .any(|what| RETIRED_WHATS.contains(&what.as_str())),
         _ => false,
     }
 }

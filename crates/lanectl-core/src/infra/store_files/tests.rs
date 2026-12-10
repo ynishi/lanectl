@@ -16,7 +16,7 @@ use crate::domain::health::{
 use crate::domain::ids::WorkspaceKey;
 use crate::domain::job::JobState;
 use crate::domain::lease::Lease;
-use crate::domain::time::Timestamp;
+use crate::domain::time::{Span, Timestamp};
 use crate::domain::watch::{Seq, WatchEvent};
 
 fn at(micros: i64) -> Timestamp {
