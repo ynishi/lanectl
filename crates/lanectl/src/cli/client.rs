@@ -13,7 +13,7 @@
 //!
 //!   reach(state dir)      the same address, and GET /schema ── no daemon ──> None (the command says how to start one)
 //!   Daemon::post          one JSON request, one JSON answer (nesting, child, finish, release, heartbeat, unread, stop,
-//!                         history, log, log/event, inbox, keep, unkeep, config)
+//!                         history, log, log/event, inbox, keep, unkeep, config, disk)
 //!   Daemon::open          one JSON request, an answer of server-sent events read one at a time (Events::next)
 //!   HttpLanes             the daemon as the Lanes port of `run` and `acquire`:
 //!       line     POST /line: notes to the notices; the command's signal ──> POST /stop; the end event
@@ -27,7 +27,7 @@
 //!   wait(daemon, request, signals)   POST /wait: notes to stderr; the signal ──> POST /stop; what `wait` shows
 //!   clean, worktrees(daemon, .., signals)   POST /clean, /worktrees: the daemon removes; the signal ──>
 //!                                    POST /stop (the removal closes by itself); what the command shows
-//!   history, log, log_event, inbox, keep, unkeep, config   one POST each: what the command shows
+//!   history, log, log_event, inbox, keep, unkeep, config, disk   one POST each: what the command shows
 //! ```
 //!
 //! `Asked::NoDaemon`, like `reach` finding none, stops the command and says
@@ -69,8 +69,8 @@ use lanectl::app::ports::{
     Answer, Lanes, LanesError, LineAnswer, LineAsk, Signals, WaitNote, WaitNotices,
 };
 use lanectl::app::{
-    HistoryRequest, InboxMode, InboxRequest, KeepRequest, LogRequest, UnkeepRequest, Untracked,
-    WatchRequest,
+    FreeSpaceRequest, HistoryRequest, InboxMode, InboxRequest, KeepRequest, LogRequest,
+    UnkeepRequest, Untracked, WatchRequest,
 };
 use lanectl::domain::guard::Nesting;
 use lanectl::domain::ids::{LeaseId, OwnerQuery, ResourceClass};
@@ -89,11 +89,12 @@ use tokio::task::JoinHandle;
 use super::api::{Endpoint, ErrorDto};
 use super::args::CleanArgs;
 use super::wire::{
-    ChildRequest, ChildWire, CleanRequestWire, ConfigRequest, FinishRequest, HeartbeatRequest,
-    HistoryRequestWire, InboxRequestWire, Invalid, KeepRequestWire, KeptEvent, LineEvent,
-    LineRequest, LogEventRequest, LogRequestWire, NestingRequest, NestingWire, ReleaseRequest,
-    RemovalEvent, RenderedDto, RunBackEvent, RunBackRequest, StopRequest, UnkeepRequestWire,
-    UnreadDto, UnreadRequest, WaitEvent, WaitRequest, WorktreesRequestWire, lease_of, lease_text,
+    ChildRequest, ChildWire, CleanRequestWire, ConfigRequest, DiskRequestWire, FinishRequest,
+    HeartbeatRequest, HistoryRequestWire, InboxRequestWire, Invalid, KeepRequestWire, KeptEvent,
+    LineEvent, LineRequest, LogEventRequest, LogRequestWire, NestingRequest, NestingWire,
+    ReleaseRequest, RemovalEvent, RenderedDto, RunBackEvent, RunBackRequest, StopRequest,
+    UnkeepRequestWire, UnreadDto, UnreadRequest, WaitEvent, WaitRequest, WorktreesRequestWire,
+    lease_of, lease_text,
 };
 
 /// How long a connection to the daemon may take; on this machine it is taken
@@ -841,6 +842,19 @@ pub(super) async fn history(
 ) -> Result<RenderedDto, ClientError> {
     let asked = HistoryRequestWire::from(request);
     daemon.post(Endpoint::History, &asked).await
+}
+
+/// `disk`, asked of the daemon: what the command shows.
+///
+/// # Errors
+///
+/// [`ClientError`] when the daemon fails or answers with an error.
+pub(super) async fn disk(
+    daemon: &Daemon,
+    request: &FreeSpaceRequest,
+) -> Result<RenderedDto, ClientError> {
+    let asked = DiskRequestWire::from(request);
+    daemon.post(Endpoint::Disk, &asked).await
 }
 
 /// `log`, asked of the daemon: what the command shows.

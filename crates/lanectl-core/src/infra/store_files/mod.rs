@@ -5,7 +5,7 @@
 //!   <state dir>/
 //!     state.json                     what must outlive a restart: the live jobs and the active
 //!                                    leases, the keeps, the schedules and the runs of the reactions,
-//!                                    the gauges, the sightings, the load of each lease, the census,
+//!                                    the gauges, the sightings, the load of each lease,
 //!                                    the inbox and the push cursor, the last use of each workspace,
 //!                                    the last watch seq and the next note number
 //!                                    (written to state.json.tmp, synced, renamed over);
@@ -15,6 +15,7 @@
 //!       jobs.000001.jsonl            a job or a lease as it ended: {"job": ..} or {"lease": ..}
 //!       events.000001.jsonl          the events of jobs, one per line, in the order they happened
 //!       watch.000001.jsonl           the watch events, one per line, with their seq
+//!       free.000001.jsonl            the points of the free space of the watched disks, one per line
 //!       <stream>.<n>.jsonl.v1        a history file of version 1, set aside by an upgrade, never read
 //!
 //!   FileStore::open(dir)   a state.json of version 1 ── v1::upgrade ──> what it carries, as version 2
@@ -46,7 +47,9 @@
 //!   renamed over.
 //! - A history file holds at most [`SEGMENT_RECORDS`] lines; when one is full
 //!   the next is started, and only the newest [`KEPT_SEGMENTS`] of each stream
-//!   are kept. The memory keeps as many records of each stream. The last use
+//!   are kept. The memory keeps as many records of each stream, and of the
+//!   points of the free space only those within
+//!   [`FREE_WINDOW`](crate::domain::health::FREE_WINDOW) of the newest. The last use
 //!   of each workspace is kept in `state.json`, so it outlives the history
 //!   that showed it.
 //! - The beat and the run of the daemon, and the holds for a cleaning, live

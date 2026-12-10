@@ -31,7 +31,7 @@
 //!                            the call's stop, a closed connection (a hang-up) or the daemon's stop
 //!                            raises the cancel, and the removal closes by itself ── what the command
 //!                            shows; when the daemon stopped, a failure that says so
-//!            POST /history, /log, /log/event, /inbox, /keep, /unkeep: the use case ── what the command shows
+//!            POST /history, /log, /log/event, /inbox, /keep, /unkeep, /disk: the use case ── what the command shows
 //!            POST /config    ConfigSource(origin) ── what `config show --daemon` shows
 //!            POST /nesting, /child, /finish, /release, /heartbeat, /unread: one JSON answer
 //!            any other path ──> 404, another method ──> 405 (axum's own answers)
@@ -85,9 +85,10 @@ use axum::routing::{get, post};
 use futures_util::stream::Stream;
 use lanectl::app::ports::{LineAnswer, Signals as _, StoreError, WaitNote, WaitNotices};
 use lanectl::app::{
-    CancelSwitch, CleanCancel, CleanEnd, HistoryError, HistoryRequest, InboxError, InboxRequest,
-    KeepError, KeepRequest, KeptRun, LogError, LogReport, LogRequest, StatusError, StatusReport,
-    UnkeepError, UnkeepRequest, WatchRequest, WorktreeRequest,
+    CancelSwitch, CleanCancel, CleanEnd, FreeSpaceError, FreeSpaceRequest, HistoryError,
+    HistoryRequest, InboxError, InboxRequest, KeepError, KeepRequest, KeptRun, LogError, LogReport,
+    LogRequest, StatusError, StatusReport, UnkeepError, UnkeepRequest, WatchRequest,
+    WorktreeRequest,
 };
 use lanectl::domain::history::LogLine;
 use lanectl::domain::ids::{LeaseId, OwnerQuery, ResourceClass};
@@ -108,12 +109,12 @@ use super::error::causes;
 use super::exit::{CliOutcome, DaemonConfig, StatusShown};
 use super::notices::note_text;
 use super::wire::{
-    ChildRequest, ChildWire, CleanRequestWire, ConfigRequest, DoneDto, FinishRequest,
-    HeartbeatRequest, HistoryRequestWire, InboxRequestWire, Invalid, KeepRequestWire, KeptEvent,
-    LineEvent, LineRequest, LogEventRequest, LogRequestWire, NestingRequest, NestingWire,
-    ReleaseRequest, RemovalEvent, RenderedDto, RunBackEvent, RunBackRequest, StopRequest,
-    UnkeepRequestWire, UnreadDto, UnreadRequest, VoiceWire, WaitEvent, WaitRequest,
-    WorktreesRequestWire, lease_of,
+    ChildRequest, ChildWire, CleanRequestWire, ConfigRequest, DiskRequestWire, DoneDto,
+    FinishRequest, HeartbeatRequest, HistoryRequestWire, InboxRequestWire, Invalid,
+    KeepRequestWire, KeptEvent, LineEvent, LineRequest, LogEventRequest, LogRequestWire,
+    NestingRequest, NestingWire, ReleaseRequest, RemovalEvent, RenderedDto, RunBackEvent,
+    RunBackRequest, StopRequest, UnkeepRequestWire, UnreadDto, UnreadRequest, VoiceWire, WaitEvent,
+    WaitRequest, WorktreesRequestWire, lease_of,
 };
 
 /// How long a daemon that has just started grants nothing new: the runs whose
@@ -449,6 +450,7 @@ pub(super) fn router(served: Served) -> Router {
             Endpoint::Clean => router.route(path, post(clean)),
             Endpoint::Worktrees => router.route(path, post(worktrees)),
             Endpoint::Config => router.route(path, post(config)),
+            Endpoint::Disk => router.route(path, post(disk)),
         };
     }
     router.with_state(served)
@@ -1002,6 +1004,20 @@ async fn history(
             _ => ApiError::failed(&error, None),
         })?;
     rendered(CliOutcome::History(report))
+}
+
+async fn disk(
+    State(served): State<Served>,
+    Json(request): Json<DiskRequestWire>,
+) -> Result<Json<RenderedDto>, ApiError> {
+    let report = served
+        .desk
+        .free_space(FreeSpaceRequest::from(request))
+        .await
+        .map_err(|error| match &error {
+            FreeSpaceError::Store(store) => ApiError::failed(&error, Some(store)),
+        })?;
+    rendered(CliOutcome::Disk(report))
 }
 
 async fn log(

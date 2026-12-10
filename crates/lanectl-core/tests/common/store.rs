@@ -14,13 +14,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use lanectl_core::app::ports::{CensusState, Store, StoreError, StoreTx, Which};
-use lanectl_core::domain::census::{Reported, Snapshot};
+use lanectl_core::app::ports::{Store, StoreError, StoreTx, Which};
 use lanectl_core::domain::cleanup::{DeclaredKeep, WorkspaceUse};
 use lanectl_core::domain::event::Event;
 use lanectl_core::domain::guard::{LeaseLoad, Sighting, Standing};
 use lanectl_core::domain::health::{
-    GaugeId, GaugeRecord, ReactionKey, ReactionRecord, ScheduleName,
+    DiskSlot, FreePoint, GaugeId, GaugeRecord, ReactionKey, ReactionRecord, ScheduleName,
 };
 use lanectl_core::domain::history::{JobFilter, LogFilter, RecordLimit};
 use lanectl_core::domain::ids::{JobId, KeepId, LeaseId, OwnerName, OwnerQuery, WorkspaceKey};
@@ -50,7 +49,7 @@ struct Data {
     keeps: BTreeMap<KeepId, DeclaredKeep>,
     letters: Vec<Letter>,
     push_cursor: Option<Seq>,
-    census: CensusState,
+    free: Vec<FreePoint>,
 }
 
 /// The place of the watch event at `index` of the list, as the real store
@@ -703,21 +702,32 @@ impl StoreTx for Tx {
         Ok(())
     }
 
-    fn census_state(&self) -> Result<CensusState, StoreError> {
-        Ok(self.data.census.clone())
+    fn last_free_point(&self, disk: &DiskSlot) -> Result<Option<FreePoint>, StoreError> {
+        Ok(self
+            .data
+            .free
+            .iter()
+            .rev()
+            .find(|point| point.disk == *disk)
+            .cloned())
     }
 
-    fn put_census(&mut self, snapshot: &Snapshot, reported: &Reported) -> Result<(), StoreError> {
-        // As the real store keeps it: what was asked of the reported
-        // directories is the answer of one run and is not kept.
-        self.data.census = CensusState {
-            last: Some(Snapshot {
-                reported: Vec::new(),
-                ..snapshot.clone()
-            }),
-            reported: reported.clone(),
-        };
+    fn append_free_point(&mut self, point: &FreePoint) -> Result<(), StoreError> {
+        // As the real store keeps them: only the window back from the newest.
+        self.data.free.push(point.clone());
+        let start = FreePoint::window_start(point.at);
+        self.data.free.retain(|kept| kept.at >= start);
         Ok(())
+    }
+
+    fn free_points_since(&self, since: Timestamp) -> Result<Vec<FreePoint>, StoreError> {
+        Ok(self
+            .data
+            .free
+            .iter()
+            .filter(|point| point.at >= since)
+            .cloned()
+            .collect())
     }
 }
 
@@ -849,15 +859,14 @@ impl MemoryStore {
         self.state().data.keeps_in_order()
     }
 
-    /// What the census keeps between runs: the last snapshot, the directories
-    /// reported and the holdings warned about.
-    pub fn census(&self) -> CensusState {
-        self.state().data.census.clone()
+    /// The points of the free space kept, oldest first.
+    pub fn free_points(&self) -> Vec<FreePoint> {
+        self.state().data.free.clone()
     }
 
-    /// Plants what the census keeps, as an earlier census would have left it.
-    pub fn plant_census(&self, census: CensusState) {
-        self.state().data.census = census;
+    /// Plants a point of the free space, as an earlier round would have kept it.
+    pub fn plant_free_point(&self, point: FreePoint) {
+        self.state().data.free.push(point);
     }
 
     /// Plants a keep, as another lanectl process would have declared it.

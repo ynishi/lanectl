@@ -242,40 +242,29 @@ has used the directory for an hour, and the daemon then removes it. Keeping the
 directory again starts the hour again. `--idle` and `--until` cannot be given
 together.
 
-### Know what holds the disk
+### See when the disk filled
 
-The census walks the directories you name and records the largest of them. It
-only reads.
+While the daemon watches a disk (`[health.disk]` or `[health.disks.NAME]`), it
+keeps the free space of each round as a series: a point when the free space
+moved by 256 MiB or more, or every 15 minutes, for 14 days. `lanectl disk`
+prints the points and the largest falls among them (each within an hour), so
+you can see when the space went and match it with `lanectl history` and
+`lanectl log`:
 
-```toml
-[census]                      # without it the census does not run
-scan = ["/Users/me"]
-top = 30
-min_size = "2GiB"             # a directory below this is not reported
-min_growth = "1GiB"           # a directory reported before is reported again when it grew this much
-
-[[health.schedule]]
-name = "census"
-every = 21600
-timeout = 900
-run = [{ do = "census" }]
+```sh
+lanectl disk --since 6h
 ```
 
-`lanectl log --kind disk_unaccounted` lists the large directories it found, and
-`status` shows the last census.
+The census of the largest directories (`[census]`, `{ do = "census" }`) was
+removed; a settings file that still writes it is refused, saying so.
 
-On macOS the census never opens the places the system protects in the home
-directory (`Documents`, `Desktop`, `Downloads`, `Pictures`, `Movies`, `Music`,
-`Public`, and in `Library`: `Mobile Documents`, `CloudStorage`, `Mail`,
-`Messages`, `Safari`, `Calendars`, `Containers`, `Group Containers`,
-`Application Support/AddressBook` and `Photos`), so a scan root in the home does
-not make macOS ask for permission. Such a directory is counted as the entry it
-is, and `status` lists it as "not looked at (protected place)", and the
-directories above it as "not all counted". A scan root that is, or lies in, one
-of them is refused in the settings. The walk of `clean` never enters them
-either, whatever `[space]` allows. When the home directory is not known, no
-scan root is walked, `status` says so, and `clean` takes nothing. Linux has no
-such places.
+On macOS the walk of `clean` never opens the places the system protects in the
+home directory (`Documents`, `Desktop`, `Downloads`, `Pictures`, `Movies`,
+`Music`, `Public`, and in `Library`: `Mobile Documents`, `CloudStorage`,
+`Mail`, `Messages`, `Safari`, `Calendars`, `Containers`, `Group Containers`,
+`Application Support/AddressBook` and `Photos`), whatever `[space]` allows, so
+it does not make macOS ask for permission. When the home directory is not
+known, `clean` takes nothing. Linux has no such places.
 
 ### Remove git worktrees nobody uses
 

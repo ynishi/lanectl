@@ -11,11 +11,11 @@ use std::time::Duration;
 
 use lanectl::app::ports::{LineAnswer, LineAsk, StoreError, WaitNotices};
 use lanectl::app::{
-    CleanCancel, CleanError, CleanReport, HeartbeatError, HistoryError, HistoryReport,
-    HistoryRequest, InboxError, InboxReport, InboxRequest, KeepError, KeepRequest, KeptRun,
-    LogError, LogReport, LogRequest, ReleaseError, StatusError, StatusReport, UnkeepError,
-    UnkeepReport, UnkeepRequest, Untracked, WatchError, WatchReport, WatchRequest, WorktreeError,
-    WorktreeReport, WorktreeRequest,
+    CleanCancel, CleanError, CleanReport, FreeSpaceError, FreeSpaceReport, FreeSpaceRequest,
+    HeartbeatError, HistoryError, HistoryReport, HistoryRequest, InboxError, InboxReport,
+    InboxRequest, KeepError, KeepRequest, KeptRun, LogError, LogReport, LogRequest, ReleaseError,
+    StatusError, StatusReport, UnkeepError, UnkeepReport, UnkeepRequest, Untracked, WatchError,
+    WatchReport, WatchRequest, WorktreeError, WorktreeReport, WorktreeRequest,
 };
 use lanectl::domain::cleanup::Declaration;
 use lanectl::domain::guard::Nesting;
@@ -118,6 +118,13 @@ impl Desk for Closed {
 
     fn history(&self, _request: HistoryRequest) -> Reply<'_, Result<HistoryReport, HistoryError>> {
         Box::pin(async { Err(HistoryError::Store(StoreError::Closed)) })
+    }
+
+    fn free_space(
+        &self,
+        _request: FreeSpaceRequest,
+    ) -> Reply<'_, Result<FreeSpaceReport, FreeSpaceError>> {
+        Box::pin(async { Err(FreeSpaceError::Store(StoreError::Closed)) })
     }
 
     fn log(&self, _request: LogRequest) -> Reply<'_, Result<LogReport, LogError>> {
@@ -347,6 +354,7 @@ async fn schema_lists_every_endpoint_with_the_schemas_of_its_request_and_answers
             ("POST", "/clean", true),
             ("POST", "/worktrees", true),
             ("POST", "/config", false),
+            ("POST", "/disk", false),
         ]
     );
     let status = &schema.endpoints[0];

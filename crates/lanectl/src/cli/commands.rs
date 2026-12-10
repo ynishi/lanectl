@@ -10,11 +10,11 @@
 //!       ── service? ── local_service(env) ── one service function ──> CliOutcome   (no store)
 //!       ── status? ── client::status(state dir) ── the daemon answered ──> Shown   (no store)
 //!                                              └─ no daemon ──> CliError::NoDaemon (exit 125)
-//!       ── asks_daemon (run, acquire, release, heartbeat, wait, clean, worktrees, history, log, inbox,
-//!          keep, unkeep) ── client::reach(state dir) ── none ──> CliError::NoDaemon (exit 125)
+//!       ── asks_daemon (run, acquire, release, heartbeat, wait, clean, worktrees, history, disk, log,
+//!          inbox, keep, unkeep) ── client::reach(state dir) ── none ──> CliError::NoDaemon (exit 125)
 //!             assemble_client (no store) ── App::new(..).through(HttpLanes) ── one use case, or one
-//!             client function (release, heartbeat, wait, clean, worktrees, history, log, inbox, keep,
-//!             unkeep ──> Shown, what the daemon rendered)
+//!             client function (release, heartbeat, wait, clean, worktrees, history, disk, log, inbox,
+//!             keep, unkeep ──> Shown, what the daemon rendered)
 //!       ── daemon, the one command that opens the store:
 //!             assemble ── App::new (shared: Arc) ── the use case ──> CliOutcome
 //!
@@ -92,11 +92,10 @@
 //!   out.
 //! - Settings are built in one function, [`settings_from`], for every command
 //!   and for the daemon, which reads them once when it starts.
-//! - What the census must keep out of ([`Environment::protection`]: the home
-//!   from `HOME` on a platform that has such places) is read from the
-//!   environment here and handed to the settings as a value; it is no layer.
-//!   The settings refuse a scan root in such a place, and the use case passes
-//!   the same value to the walk.
+//! - What the walks of the disk must keep out of
+//!   ([`Environment::protection`]: the home from `HOME` on a platform that has
+//!   such places) is read from the environment here and handed to the
+//!   settings as a value; it is no layer.
 //! - The daemon, the one command that opens the store, makes its places
 //!   private before it records anything ([`assemble`]).
 //!
@@ -108,8 +107,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use lanectl::app::ports::{
-    Clock, DiskLedgerProbe, IdSource, Lanes, Probe, ProcessStopper, ProcessTable, ProgramFiles,
-    Runner, Signals, Store, WorkspaceInspector, Worktrees,
+    Clock, IdSource, Lanes, Probe, ProcessStopper, ProcessTable, ProgramFiles, Runner, Signals,
+    Store, WorkspaceInspector, Worktrees,
 };
 use lanectl::app::settings::{PartialSettings, Settings, SettingsError, SourcedSettings};
 use lanectl::app::space::{FoundCache, GitFacts, Remove, SpaceIds, Walker};
@@ -117,8 +116,8 @@ use lanectl::app::{
     App, Boot, RunInput, ServiceMode, ServiceRequest, StatusError, config_show, service_install,
     service_status, service_uninstall,
 };
-use lanectl::domain::census::Protection;
 use lanectl::domain::ids::OwnerQuery;
+use lanectl::domain::protected::Protection;
 use lanectl::domain::queue::WaitLimit;
 use lanectl::domain::watch::{Mark, ProgramSeen};
 use lanectl::infra::{
@@ -239,6 +238,7 @@ fn asks_daemon(command: &Command) -> bool {
         | Command::Clean(_)
         | Command::Worktrees(_)
         | Command::History(_)
+        | Command::Disk(_)
         | Command::Log(_)
         | Command::Inbox(_)
         | Command::Keep(_)
@@ -294,7 +294,7 @@ impl From<BuildError> for CliError {
 /// The settings that `input` and the command line's layer `args` make: the one
 /// way settings are built, for every command and for the daemon.
 ///
-/// `protection` is what the census must keep out of on this machine, which the
+/// `protection` is what the walks of the disk must keep out of on this machine, which the
 /// environment of this process says ([`Environment::protection`]): it is not a
 /// setting and is not in the input.
 fn settings_from(
@@ -433,7 +433,7 @@ where
     R: Runner + 'static,
     G: Signals + 'static,
     W: WorkspaceInspector + 'static,
-    H: Probe + DiskLedgerProbe + 'static,
+    H: Probe + 'static,
     L: Walker + FoundCache + GitFacts + Remove + 'static,
     K: ProcessStopper + 'static,
     T: Worktrees + 'static,
@@ -644,6 +644,7 @@ fn owner_choice(command: &Command) -> OwnerChoice {
         | Command::Heartbeat(_)
         | Command::Status
         | Command::History(_)
+        | Command::Disk(_)
         | Command::Log(_)
         | Command::Inbox(_)
         | Command::Daemon
@@ -671,7 +672,7 @@ where
     R: Runner + 'static,
     G: Signals + 'static,
     W: WorkspaceInspector + 'static,
-    H: Probe + DiskLedgerProbe + 'static,
+    H: Probe + 'static,
     L: Walker + FoundCache + GitFacts + Remove + 'static,
     K: ProcessStopper + 'static,
     T: Worktrees + 'static,
@@ -704,7 +705,7 @@ where
     R: Runner + 'static,
     G: Signals + 'static,
     W: WorkspaceInspector + 'static,
-    H: Probe + DiskLedgerProbe + 'static,
+    H: Probe + 'static,
     L: Walker + FoundCache + GitFacts + Remove + 'static,
     K: ProcessStopper + 'static,
     T: Worktrees + 'static,
@@ -729,6 +730,9 @@ where
         Command::History(args) => {
             let request = args.into_request(made_absolute)?;
             CliOutcome::Shown(client::history(called.daemon()?, &request).await?)
+        }
+        Command::Disk(args) => {
+            CliOutcome::Shown(client::disk(called.daemon()?, &args.into_request()).await?)
         }
         Command::Log(args) => CliOutcome::Shown(match args.watch_seq {
             Some(seq) => client::log_event(called.daemon()?, seq).await?,
@@ -839,6 +843,7 @@ mod tests {
             &["release", "--lease", "00000000-0000-0000-0000-000000000001"],
             &["status"],
             &["history", "--owner", "agent-a"],
+            &["disk"],
             &["inbox", "--owner", "agent-a"],
             &["log"],
             &["clean"],

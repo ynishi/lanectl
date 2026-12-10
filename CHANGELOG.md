@@ -10,6 +10,14 @@ and this project adheres to
 
 ### Added
 
+- A series of the free space of each watched disk: the daemon keeps a point
+  of the reading of its health round when the free space moved by 256 MiB or
+  more since the last point of that disk, or 15 minutes have passed, for 14
+  days (`history/free.NNNNNN.jsonl` in the state directory). `lanectl disk`
+  prints the points (`at`, `disk`, `volume`, `free`) since `--since` (14 days
+  by default) and the largest falls among them (at most 5, each within an
+  hour: `from`, `to`, `before`, `after`, `fell`); the daemon answers it at
+  `POST /disk`.
 - The OS memory pressure as a gauge of the health check: `[health.pressure]`
   (`hold`, `on_alert`) and an optional `[health.pressure.critical]` watch the
   level the OS gives (`kern.memorystatus_vm_pressure_level` on macOS; PSI
@@ -640,6 +648,15 @@ and this project adheres to
 
 ### Removed
 
+- The census: `[census]`, `{ do = "census" }` in a disk alert's `on_alert` or
+  a `[[health.schedule]]` run, the walk of the largest directories, the
+  `disk_unaccounted` event and `health.census` of `status`. A settings file
+  (or a `LANECTL_CENSUS` variable) that still writes the table is refused
+  naming `census`, and an entry that still writes the `do` is refused naming
+  its `do`; both say it was removed and that `lanectl disk` shows when the
+  free space fell. A store that kept a census still loads, with it passed
+  over, and `disk_unaccounted` events and time limits of a census in the
+  history are read back as retired records.
 - `when` (`always` or `quiet`) of an `on_alert` entry and of a
   `[[health.schedule]]`. A settings file that still writes it is refused
   naming its key (`health.disk.on_alert[0].when`, `health.schedule[0].when`):

@@ -10,16 +10,11 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use lanectl_core::app::ports::{DiskLedgerProbe, Probe, ProbeError};
-use lanectl_core::domain::census::{CensusRoot, DirPath, Protection, Snapshot};
+use lanectl_core::app::ports::{Probe, ProbeError};
 use lanectl_core::domain::health::{Bytes, GaugeKind, PressureLevel, Reading, VolumeName};
-use lanectl_core::domain::time::Timestamp;
-
-use super::holding::ScriptedLedger;
 
 /// The total memory a read gives when the test set none: more than any test
 /// puts available.
@@ -54,8 +49,6 @@ struct State {
     pressure_level: PressureLevel,
     calls: Vec<GaugeKind>,
     disk_paths: Vec<PathBuf>,
-    /// What the census walk answers, which `Harness::ledger` hands out.
-    ledger: ScriptedLedger,
 }
 
 /// The probe the use cases run on in a test.
@@ -74,7 +67,6 @@ impl Default for ScriptedProbe {
             pressure_level: PressureLevel::Normal,
             calls: Vec::new(),
             disk_paths: Vec::new(),
-            ledger: ScriptedLedger::default(),
         })))
     }
 }
@@ -82,11 +74,6 @@ impl Default for ScriptedProbe {
 impl ScriptedProbe {
     fn state(&self) -> MutexGuard<'_, State> {
         self.0.lock().unwrap()
-    }
-
-    /// The disk this probe answers the census walk for.
-    pub fn ledger(&self) -> ScriptedLedger {
-        self.state().ledger.clone()
     }
 
     /// The disk reads as `free` bytes free on the volume `/`, from now on.
@@ -251,20 +238,5 @@ impl Probe for ScriptedProbe {
             Answer::Hangs => None,
         };
         answer(result)
-    }
-}
-
-impl DiskLedgerProbe for ScriptedProbe {
-    fn survey(
-        &self,
-        scan: &[CensusRoot],
-        protection: &Protection,
-        top: NonZeroU16,
-        reported: &[DirPath],
-        at: Timestamp,
-    ) -> impl Future<Output = Snapshot> + Send {
-        let ledger = self.ledger();
-        let snapshot = ledger.survey_now(scan, protection, top, reported, at);
-        std::future::ready(snapshot)
     }
 }

@@ -30,6 +30,7 @@ pub fn to_json(outcome: &CliOutcome) -> Result<Option<String>, serde_json::Error
         CliOutcome::Heartbeat(decision) => serde_json::to_string(decision),
         CliOutcome::Status(status) => serde_json::to_string(status),
         CliOutcome::History(report) => serde_json::to_string(report),
+        CliOutcome::Disk(report) => serde_json::to_string(report),
         CliOutcome::Log(report) => serde_json::to_string(report),
         CliOutcome::NoSuchWatchEvent(seq) => serde_json::to_string(seq),
         CliOutcome::Inbox(report) => serde_json::to_string(report),

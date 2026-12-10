@@ -13,6 +13,7 @@ use lanectl::app::settings::{
     DEFAULT_PUSH_TIMEOUT, Timing,
 };
 use lanectl::app::{ALL_LIMIT, ROUND_EVENTS};
+use lanectl::domain::health::{FALL_WITHIN, FALLS_LISTED, FREE_EVERY, FREE_STEP, FREE_WINDOW};
 use lanectl::domain::history::{DEFAULT_BACK, RecordLimit};
 use lanectl::domain::job::Priority;
 use lanectl::domain::time::Span;
@@ -304,12 +305,6 @@ The settings file:
       max_hold = 1800                     # seconds the run of a claimed place is held while it is removed, at most
       keep = [\"/work/main\"]               # absolute paths a reclaim puts last (band `kept`)
 
-      [census]                            # without it the census does not run
-      scan = [\"/home/me\"]                 # absolute directories to walk (not in a protected place, see below)
-      top = 30                            # how many of the largest directories (1 to 1000)
-      min_size = \"2GiB\"                   # a directory below this is not reported
-      min_growth = \"1GiB\"                 # a reported directory is reported again when it grew this much
-
       [notify]                            # telling owners that a worktree they worked in was removed
       lookback = {lookback_secs:<25}# seconds; an owner whose last job in it is no longer ago than this is told ({lookback})
       every = 5                           # seconds the daemon waits between two rounds of pushing events
@@ -326,8 +321,9 @@ The settings file:
   This example does not list every key. A key that is not here is in the output of
   `config show` and in the crate documentation; so are the tables `[defaults]`,
   `[[health.schedule]]`, `[worktrees.projects.NAME]` and `[[notify.push]]`.
-  A disk alert's `on_alert` and a `[[health.schedule]]` run also take
-  `{{ do = \"census\" }}`.
+  The census was removed: a file that writes `[census]` or
+  `{{ do = \"census\" }}` is refused; `lanectl disk` shows when the free
+  space of a watched disk fell.
 
   `[space]` is read from this file only. A reclaim removes regenerable
   resources only: build output (`target` beside a `Cargo.toml`, `build` and
@@ -354,14 +350,12 @@ The settings file:
   `[[cleanup.sweeps]]`, `[[holdings]]` and a recipe's `artifacts`, `clean` and
   `output_clock` were removed: a file that writes one is refused, naming the
   `[space]` key that replaces it.
-  On macOS the census never opens the places the system protects in the home
+  On macOS a reclaim never opens the places the system protects in the home
   (`Documents`, `Desktop`, `Downloads`, `Pictures`, `Movies`, `Music`, `Public`,
   and in `Library` `Mobile Documents`, `CloudStorage`, `Mail`, `Messages`,
   `Safari`, `Calendars`, `Containers`, `Group Containers`,
-  `Application Support/AddressBook` and `Photos`): `status` lists them as not
-  looked at (protected place) and the directories above them as not all
-  counted, and a `scan` root in one of them is refused. With the home not known
-  no root is walked, and `status` says so.
+  `Application Support/AddressBook` and `Photos`). With the home not known it
+  takes nothing.
   A `[[health.schedule]]` entry has an `every` (seconds) or an `at` (daily, as in
   `at = \"03:00+09:00\"`; the offset from UTC is required), not both.
 
@@ -796,8 +790,10 @@ any other takes only what is stale or idle. They come only \
 from your own settings file, never from a repository.
 
 It runs the `[[health.schedule]]` entries of the settings, each every \
-`every` seconds or daily at its `at`: commands, `{{ do = \"clean\" }}`, `{{ do = \"worktrees\" }}` and `{{ do = \"census\" }}` \
-(the census walks the disk and only records its largest directories). \
+`every` seconds or daily at its `at`: commands, `{{ do = \"clean\" }}` and `{{ do = \"worktrees\" }}`. \
+Each round that reads a watched disk keeps a point of its free space \
+when it moved by {step} or more, or {every} have passed, for {window} \
+(`lanectl disk` shows them). \
 It also runs, for each event of the daemon that a `[[notify.push]]` rule \
 names, that rule's command (every `notify.every` seconds, one at a time; \
 the command reads the event with `lanectl log --watch-seq`); with no rule \
@@ -821,6 +817,50 @@ is released by itself. The server stops after the loops have ended, \
 and `daemon.addr` is removed.",
         ok = EXIT_OK,
         lanectl = EXIT_LANECTL,
+        step = FREE_STEP,
+        every = length(FREE_EVERY),
+        window = length(FREE_WINDOW),
+    )
+}
+
+/// The long help of `disk`.
+pub fn disk() -> String {
+    format!(
+        "\
+Show the free space of each watched disk over time, and where it fell most.
+
+The daemon keeps a point of the free space of each disk its health check \
+watches (`[health.disk]`, `[health.disks.NAME]`) from the reading of its \
+round: when the space moved by {step} or more since the last point of that \
+disk, or {every} have passed since it. It keeps {window} of points.
+
+It prints the points (`points`, oldest first: `at`, `disk`, `volume`, \
+`free`) within `--since` of now (a length: `90s`, `15m`, `2h`, `3d`; \
+{window} by default), and the largest falls among them (`falls`, largest \
+first, at most {listed}): each from the highest point of the {within} before \
+a point to that point (`from`, `to`, `before`, `after`, `fell`), none \
+overlapping a larger one of its disk. A time is microseconds since the \
+epoch and a size is bytes. With no disk watched, or while the daemon was \
+stopped, there are no points.
+
+It reads and writes nothing else. Exit codes: {ok} it listed (also \
+nothing); {lanectl} lanectl itself failed.",
+        step = FREE_STEP,
+        every = length(FREE_EVERY),
+        window = length(FREE_WINDOW),
+        listed = FALLS_LISTED,
+        within = length(FALL_WITHIN),
+        ok = EXIT_OK,
+        lanectl = EXIT_LANECTL,
+    )
+}
+
+/// The help of `disk --since`.
+pub fn disk_since() -> String {
+    format!(
+        "How far back to look, as a length: `90s`, `15m`, `2h` or `3d`. The \
+default is {}, all the series keeps",
+        length(FREE_WINDOW),
     )
 }
 

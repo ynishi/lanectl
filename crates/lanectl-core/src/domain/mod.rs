@@ -49,7 +49,8 @@
 //!   (health).
 //! - A keep only puts a place later in the order of the reclaim of space; a
 //!   keep that has expired is as if it were not there (cleanup, space).
-//! - The census of the disk only reads (census).
+//! - The free space of a disk is kept as a series of points, thinned and cut
+//!   to a window, and the falls of it are read from the points kept (health).
 //! - A workspace held in the queue gets no slot for a job, nor does one that
 //!   overlaps it, and the hold ends when its holder is gone or at its time
 //!   limit (queue).
@@ -99,8 +100,8 @@
 //!   inbox   Addressees::of ─────────────> BTreeSet<OwnerName> (whom a note about an event of a group is written for)
 //!           PushRules::for_event ───────> the rules to run for an event of the daemon
 //!           WatchKind::push_standing ───> PushStanding      (whether a rule may name a kind)
-//!   census  classify ───────────────────> CensusFindings    (what the largest directories hold; paths are compared by the adapter)
-//!           CensusFindings::to_report ──> CensusReportStep  (what is recorded, and the Reported that stays)
+//!   health  FreePoint::follows ─────────> bool              (whether a reading of a disk's free space is kept)
+//!           free_falls ─────────────────> [FreeFall]        (the largest falls of free space, each within an hour)
 //!   protected entrance ─────────────────> Entrance          (whether any walk of the disk may enter a directory)
 //!   worktree plan ──────────────────────> WorktreePlan      (Candidate, or Keep with why; protection_of, Shield::of_inner, WorktreeGroup::of)
 //!   watched Watched::begin ─────────────> Begun             (whether there is anything to follow)
@@ -124,7 +125,6 @@
 //! clock or serializes a value: ids and times come in as arguments, and storing
 //! is the job of the adapters that use these types.
 
-pub mod census;
 pub mod cleanup;
 pub mod event;
 pub mod guard;

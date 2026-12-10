@@ -36,7 +36,6 @@
 //!   Signals              signals_tokio           SIGINT/SIGTERM/SIGHUP -> Signal
 //!   ProcessStopper       stopper_nix             StopKind -> SIGTERM/SIGKILL for one process; start time checked first
 //!   WorkspaceInspector   workspace_fs            directory -> WorkspaceKey, detected recipes, overlapping workspaces
-//!   DiskLedgerProbe      disk_ledger_fs          the census walk -> Snapshot
 //!   Worktrees            worktrees_git           the `git` of the settings, a few of its files -> Listed, WorktreeFacts; `worktree remove` without force
 //!   Walker / Remove      space_fs                a Scope -> the resources of the disk it allows, from its starts (Found: kind by name
 //!                                                and a marker of the same listing, age by a few looks; nothing measured);
@@ -80,7 +79,6 @@ pub mod clock_tokio;
 mod command_output;
 pub mod config_toml;
 pub mod daemon_addr;
-pub mod disk_ledger_fs;
 mod error_json;
 pub mod id_uuid;
 pub mod instance_lock;

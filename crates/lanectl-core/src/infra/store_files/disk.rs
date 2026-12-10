@@ -6,8 +6,8 @@
 //!   persist(data, what the write changed)
 //!       the jobs and leases it ended ──> jobs    ┐
 //!       the events it appended       ──> events  ├─ appended to the newest file of each stream,
-//!       the watch events it appended ──> watch   ┘  synced; a full one is followed by a new one,
-//!                                                   and the oldest beyond KEPT_SEGMENTS removed
+//!       the watch events it appended ──> watch   │  synced; a full one is followed by a new one,
+//!       the points of free space     ──> free    ┘  and the oldest beyond KEPT_SEGMENTS removed
 //!       the state, when it is not what was last written ──> state.json.tmp ── sync ── rename
 //! ```
 //!
@@ -25,6 +25,7 @@ use super::memory::{Data, Small, Undo, lease_id};
 use super::{HISTORY_DIR, KEPT_SEGMENTS, SEGMENT_RECORDS, STATE_FILE};
 use crate::app::ports::StoreError;
 use crate::domain::event::Event;
+use crate::domain::health::FreePoint;
 use crate::domain::job::Job;
 use crate::domain::lease::Lease;
 use crate::domain::watch::{Seq, WatchEvent};
@@ -74,9 +75,9 @@ struct WatchLine<E> {
 }
 
 /// The kinds of watch event earlier versions wrote that this one no longer
-/// has: the cleaning of workspaces, the sweeps, the holdings and the work
-/// copies. A line of one is read as [`WatchEvent::Retired`].
-const RETIRED_KINDS: [&str; 8] = [
+/// has: the cleaning of workspaces, the sweeps, the holdings, the work
+/// copies and the census. A line of one is read as [`WatchEvent::Retired`].
+const RETIRED_KINDS: [&str; 9] = [
     "artifacts_purged",
     "artifact_kept",
     "clean_tool_ran",
@@ -85,7 +86,23 @@ const RETIRED_KINDS: [&str; 8] = [
     "sweep_removed",
     "holding_warned",
     "work_copy_removed",
+    "disk_unaccounted",
 ];
+
+/// What a timed-out reaction was that earlier versions wrote and this one no
+/// longer has: the census. A `reaction_timed_out` line of it is read as
+/// [`WatchEvent::Retired`] of that kind.
+const RETIRED_WHATS: [&str; 1] = ["Census"];
+
+/// Whether `value` is a `reaction_timed_out` event of a reaction this version
+/// no longer has.
+fn is_retired_timeout(value: &serde_json::Value) -> bool {
+    value.get("type").and_then(serde_json::Value::as_str) == Some("reaction_timed_out")
+        && value
+            .get("what")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|what| RETIRED_WHATS.contains(&what))
+}
 
 /// The reasons for a skipped reaction that earlier versions wrote and this one
 /// no longer has: a reaction waiting for its interval, and one waiting for a
@@ -110,8 +127,8 @@ fn is_retired_skip(value: &serde_json::Value) -> bool {
 }
 
 /// A watch event as the history holds it: one of this version, or one of a
-/// retired kind (or a skip for a retired reason), kept as its kind and its
-/// time.
+/// retired kind (or a skip for a retired reason, or a time limit of a retired
+/// reaction), kept as its kind and its time.
 #[derive(Debug)]
 struct StoredWatch(WatchEvent);
 
@@ -122,7 +139,11 @@ impl<'de> Deserialize<'de> for StoredWatch {
         let retired = value
             .get("type")
             .and_then(serde_json::Value::as_str)
-            .filter(|kind| RETIRED_KINDS.contains(kind) || is_retired_skip(&value))
+            .filter(|kind| {
+                RETIRED_KINDS.contains(kind)
+                    || is_retired_skip(&value)
+                    || is_retired_timeout(&value)
+            })
             .map(str::to_owned);
         if let Some(kind) = retired {
             let at = value
@@ -158,22 +179,24 @@ pub(super) fn open_failed(path: &Path, error: &io::Error) -> StoreError {
     StoreError::Open(format!("{}: {error}", path.display()).into())
 }
 
-/// The three streams of the history.
+/// The four streams of the history.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Jobs,
     Events,
     Watch,
+    Free,
 }
 
 impl Kind {
-    const ALL: [Self; 3] = [Self::Jobs, Self::Events, Self::Watch];
+    const ALL: [Self; 4] = [Self::Jobs, Self::Events, Self::Watch, Self::Free];
 
     fn name(self) -> &'static str {
         match self {
             Self::Jobs => "jobs",
             Self::Events => "events",
             Self::Watch => "watch",
+            Self::Free => "free",
         }
     }
 }
@@ -414,6 +437,11 @@ pub(super) fn load(dir: &Path, limits: Limits) -> Result<(Data, Disk), StoreErro
                 }
                 data.watch.sort_by_key(|(seq, _)| *seq);
             }
+            Kind::Free => {
+                data.free
+                    .extend(read_stream::<FreePoint>(&history, stream)?);
+                data.free.sort_by_key(|point| point.at);
+            }
         }
     }
     let path = dir.join(STATE_FILE);
@@ -579,7 +607,12 @@ impl Disk {
             .iter()
             .map(|(seq, event)| line_of(&WatchLine { seq: *seq, event }))
             .collect::<Result<Vec<_>, _>>()?;
-        if !(jobs.is_empty() && events.is_empty() && watch.is_empty()) {
+        let free = undo
+            .new_free(data)
+            .iter()
+            .map(line_of)
+            .collect::<Result<Vec<_>, _>>()?;
+        if !(jobs.is_empty() && events.is_empty() && watch.is_empty() && free.is_empty()) {
             let history = self.dir.join(HISTORY_DIR);
             make_dir(&history)?;
             let limits = self.limits;
@@ -588,6 +621,7 @@ impl Disk {
                 (Kind::Jobs, jobs),
                 (Kind::Events, events),
                 (Kind::Watch, watch),
+                (Kind::Free, free),
             ] {
                 if lines.is_empty() {
                     continue;
