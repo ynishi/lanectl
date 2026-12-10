@@ -308,7 +308,8 @@ named! {
     /// A key directly under `health` that holds one scalar.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum HealthKey {
-        /// How long a shortage that goes on is reported again.
+        /// How long a shortage that goes on is reported again. It holds back
+        /// no reaction.
         RepeatAfter => "health.repeat_after",
     }
 }
@@ -332,7 +333,8 @@ pub enum ScheduleField {
     Every,
     /// The time of day it runs at, with its offset from UTC.
     At,
-    /// When it may run.
+    /// When it could run (`always` or `quiet`): removed, and named only to
+    /// refuse a file that still writes it.
     When,
     /// How long each of its reactions may run.
     Timeout,
@@ -639,7 +641,8 @@ pub(crate) enum ReactionField {
     Do,
     /// The command it runs.
     Argv,
-    /// When it may run.
+    /// When it could run (`always` or `quiet`): removed, and named only to
+    /// refuse a file that still writes it.
     When,
     /// How long must pass before it runs again.
     MinInterval,

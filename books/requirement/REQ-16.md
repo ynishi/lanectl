@@ -4,9 +4,9 @@ key: "REQ-16"
 grounds: ["F-15"]
 title: "Reactions can run on a schedule of their own, every reaction of a schedule has a limit of time, and an alert's reaction can have one"
 ---
-The settings can name schedules. A schedule has a name, an interval, the reactions it runs, a limit of time for each of them, and optionally the condition that the machine is quiet. It runs whether or not any resource is watched. Settings that loaded before still load.
+The settings can name schedules. A schedule has a name, an interval, the reactions it runs, and a limit of time for each of them. It runs whether or not any resource is watched. Settings that loaded before still load.
 
-A schedule does not run while the daemon is down, and the time it missed is not made up: after a start it runs once when it is due. A clock set back never makes it run sooner. A schedule that could not run stays due and says why, once for as long as the reason is of one kind.
+A schedule does not run while the daemon is down, and the time it missed is not made up: after a start it runs once when it is due. A clock set back never makes it run sooner. A schedule that could not run because the reaction loop was busy stays due, says so once for its due moment, and is tried again at the next round.
 
 An alert comes first. A schedule never causes the reaction of an alert to be skipped in the round they fall in together.
 

@@ -87,8 +87,31 @@ const RETIRED_KINDS: [&str; 8] = [
     "work_copy_removed",
 ];
 
+/// The reasons for a skipped reaction that earlier versions wrote and this one
+/// no longer has: a reaction waiting for its interval, and one waiting for a
+/// quiet machine. A `reaction_skipped` line with one is read as
+/// [`WatchEvent::Retired`] of that kind.
+const RETIRED_SKIP_REASONS: [&str; 2] = ["TooSoon", "NotQuiet"];
+
+/// Whether `value` is a `reaction_skipped` event whose reason this version no
+/// longer has. A reason that carried something is written as an object keyed
+/// by its name, one that did not as the bare name.
+fn is_retired_skip(value: &serde_json::Value) -> bool {
+    if value.get("type").and_then(serde_json::Value::as_str) != Some("reaction_skipped") {
+        return false;
+    }
+    match value.get("reason") {
+        Some(serde_json::Value::String(name)) => RETIRED_SKIP_REASONS.contains(&name.as_str()),
+        Some(serde_json::Value::Object(map)) => map
+            .keys()
+            .any(|name| RETIRED_SKIP_REASONS.contains(&name.as_str())),
+        _ => false,
+    }
+}
+
 /// A watch event as the history holds it: one of this version, or one of a
-/// retired kind, kept as its kind and its time.
+/// retired kind (or a skip for a retired reason), kept as its kind and its
+/// time.
 #[derive(Debug)]
 struct StoredWatch(WatchEvent);
 
@@ -99,7 +122,7 @@ impl<'de> Deserialize<'de> for StoredWatch {
         let retired = value
             .get("type")
             .and_then(serde_json::Value::as_str)
-            .filter(|kind| RETIRED_KINDS.contains(kind))
+            .filter(|kind| RETIRED_KINDS.contains(kind) || is_retired_skip(&value))
             .map(str::to_owned);
         if let Some(kind) = retired {
             let at = value

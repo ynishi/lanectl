@@ -1,8 +1,8 @@
 //! The two levels of a health rule and the disks that can be added, through
 //! `health_tick`, `status` and the daemon: which level alerts and which is
 //! covered, that a thing alerts at one level at most in a round, that a failed
-//! read moves neither level, how a record is fitted to the rule of now, which
-//! waiting reactions `status` shows, and that two disks are judged apart.
+//! read moves neither level, how a record is fitted to the rule of now, that a
+//! level orders at every round it alerts, and that two disks are judged apart.
 //!
 //! The clock is moved by the test and the probe says what each disk reads. The
 //! first level of the disk is short below 30 GiB (recovered above 32) and the
@@ -25,13 +25,12 @@ mod common;
 
 use std::path::PathBuf;
 
-use common::{Harness, START, secs, settings};
+use common::{ChildScript, Harness, START, secs, settings};
 use lanectl_core::app::settings::{PartialDisk, PartialHealth, PartialLevel};
 use lanectl_core::domain::guard::GuardMode;
 use lanectl_core::domain::health::{
     Alarm, Bytes, Conditioned, DiskName, DiskReaction, DiskSlot, GaugeId, GaugeRecord, GaugeState,
-    GaugeView, LadderState, Level, ProbeState, ReactionKey, ReactionOrder, ReactionRecord,
-    ReactionTerms, Reading, SkipKind, Subject, VolumeName, Waiting, When,
+    GaugeView, LadderState, Level, ProbeState, ReactionOrder, Reading, Subject, VolumeName,
 };
 use lanectl_core::domain::job::{CommandLine, Signal};
 use lanectl_core::domain::time::{Span, Timestamp};
@@ -245,7 +244,11 @@ async fn leaving_the_critical_level_into_the_first_band_alerts_the_first_level_i
     h.app.health_tick().await.unwrap();
     // The critical level goes on, covering; the first level's hold passes.
     let orders = tick_after(&h, 100).await;
-    assert!(orders.is_empty(), "the critical alert is not due again");
+    assert_eq!(
+        owners(&orders),
+        ["disk critical"],
+        "the critical level orders again, though its alert is not said again"
+    );
     assert_eq!(ladder(&h, "disk"), (pending(0), alerting(0, 0)));
 
     h.probe.set_disk_free(40 * GIB);
@@ -296,7 +299,7 @@ async fn a_critical_hold_longer_than_the_first_levels_lets_the_first_level_alert
     assert_eq!(
         owners(&orders),
         ["disk critical"],
-        "the critical repeat only"
+        "the critical level only, which covers the first"
     );
     assert_eq!(ladder(&h, "disk"), (alerting(0, 60), alerting(0, 1200)));
     assert_eq!(
@@ -334,10 +337,13 @@ async fn a_thing_alerts_at_one_level_at_most_in_a_round_whatever_the_readings_an
                 alerts <= 1,
                 "two alerts in round {round} with holds {warning_hold}/{critical_hold}: {events:?}"
             );
-            assert_eq!(
-                orders.len(),
-                alerts,
-                "an order for each alert, round {round}, holds {warning_hold}/{critical_hold}"
+            assert!(
+                orders.len() <= 1,
+                "two orders in round {round}, holds {warning_hold}/{critical_hold}"
+            );
+            assert!(
+                alerts == 0 || orders.len() == 1,
+                "an alert orders, round {round}, holds {warning_hold}/{critical_hold}"
             );
         }
     }
@@ -432,9 +438,10 @@ async fn a_critical_level_that_the_settings_no_longer_have_is_normal_in_the_next
 
     let orders = tick_after(&h, 10).await;
 
-    assert!(
-        orders.is_empty(),
-        "the first level alerted at 0 and is not due"
+    assert_eq!(
+        orders.len(),
+        1,
+        "the first level still alerts, so it orders; the critical one is gone"
     );
     assert_eq!(ladder(&h, "disk"), (alerting(0, 0), GaugeState::Normal));
     assert!(
@@ -499,7 +506,7 @@ async fn a_daemon_that_starts_takes_over_each_level_apart_and_a_level_the_rule_l
 }
 
 #[tokio::test]
-async fn a_daemon_that_starts_keeps_an_alert_of_either_level() {
+async fn a_daemon_that_starts_keeps_an_alert_of_either_level_and_orders_at_its_first_round() {
     let h = watching_two_levels(60, 60);
     let kept = LadderState::new(alerting(0, 0), alerting(0, 0));
     h.store.plant_gauge_state(GaugeRecord {
@@ -512,8 +519,12 @@ async fn a_daemon_that_starts_keeps_an_alert_of_either_level() {
         read_at: Some(at(0)),
     });
     h.probe.set_disk_free(5 * GIB);
+    h.runner.script_child(ChildScript::exits(900, secs(0), 0));
     let driver = async {
         until_sleeps(&h, 1).await;
+        for _ in 0..300 {
+            tokio::task::yield_now().await;
+        }
         h.signals.push(Signal::Terminate);
     };
 
@@ -521,6 +532,17 @@ async fn a_daemon_that_starts_keeps_an_alert_of_either_level() {
 
     end.unwrap();
     assert_eq!(stored(&h, "disk").ladder, kept);
+    let spawned: Vec<String> = h
+        .runner
+        .spawned()
+        .iter()
+        .map(|s| s.command.program().to_owned())
+        .collect();
+    assert_eq!(
+        spawned,
+        ["crit"],
+        "the level that still alerts orders at once, with no new alert"
+    );
 }
 
 // ── two disks ──────────────────────────────────────────────────────────────
@@ -728,118 +750,6 @@ async fn status_lists_the_added_disks_with_their_names_and_paths_in_the_order_of
         .collect();
     assert_eq!(names, ["disk", "disk:data"]);
     assert!(health.watched.iter().all(|w| w.gauge == GaugeView::NotRead));
-}
-
-/// A waiting reaction of the quiet kind under every level.
-fn quiet_clean() -> Vec<Conditioned<DiskReaction>> {
-    vec![Conditioned::new(
-        DiskReaction::Clean,
-        ReactionTerms {
-            when: When::Quiet,
-            min_interval: None,
-        },
-    )]
-}
-
-fn waiting(kind: SkipKind, since: u64) -> ReactionRecord {
-    ReactionRecord {
-        last_attempt_at: None,
-        waiting: Some(Waiting {
-            kind,
-            since: at(since),
-        }),
-    }
-}
-
-#[tokio::test]
-async fn a_waiting_reaction_of_the_first_level_is_judged_by_that_levels_shortage_and_not_by_the_line_status_shows()
- {
-    let h = watching(|health| {
-        health.disk = Some(PartialDisk {
-            on_alert: Some(quiet_clean()),
-            critical: Some(PartialLevel {
-                on_alert: Some(quiet_clean()),
-                ..two_levels(0, 0).critical.unwrap()
-            }),
-            ..two_levels(0, 0)
-        });
-    });
-    // The first level has been short since 5 s and the critical one since
-    // 50 s: the line says the critical level, the first level's waiting (said
-    // at 6 s) is still of its own shortage.
-    h.store.plant_gauge_state(GaugeRecord {
-        subject: Subject::Disk {
-            slot: DiskSlot::Main,
-            path: "/data".into(),
-        },
-        ladder: LadderState::new(alerting(5, 5), alerting(50, 50)),
-        probe: ProbeState::Readable,
-        read_at: Some(at(50)),
-    });
-    let clean = |level| ReactionKey::of(&disk_alarm(level), &DiskReaction::Clean);
-    h.store
-        .plant_reaction_run(clean(Level::Warning), waiting(SkipKind::Leases, 6));
-    h.store
-        .plant_reaction_run(clean(Level::Critical), waiting(SkipKind::BuildsRunning, 51));
-
-    let health = h.status().await.unwrap().health;
-
-    assert_eq!(
-        health.watched[0].gauge,
-        GaugeView::Short {
-            level: Level::Critical,
-            since: at(50),
-            reported: true
-        }
-    );
-    let shown: Vec<(String, SkipKind, Timestamp)> = health
-        .waiting
-        .iter()
-        .map(|w| (w.alarm.name(), w.why, w.since))
-        .collect();
-    assert_eq!(
-        shown,
-        [
-            ("disk".to_owned(), SkipKind::Leases, at(6)),
-            ("disk critical".to_owned(), SkipKind::BuildsRunning, at(51)),
-        ]
-    );
-}
-
-#[tokio::test]
-async fn a_waiting_reaction_said_before_its_levels_shortage_or_while_that_level_is_not_short_is_not_shown()
- {
-    let h = watching(|health| {
-        health.disk = Some(PartialDisk {
-            on_alert: Some(quiet_clean()),
-            critical: Some(PartialLevel {
-                on_alert: Some(quiet_clean()),
-                ..two_levels(0, 0).critical.unwrap()
-            }),
-            ..two_levels(0, 0)
-        });
-    });
-    // Only the critical level is short (the first, covered, is normal).
-    h.store.plant_gauge_state(GaugeRecord {
-        subject: Subject::Disk {
-            slot: DiskSlot::Main,
-            path: "/data".into(),
-        },
-        ladder: LadderState::new(GaugeState::Normal, alerting(50, 50)),
-        probe: ProbeState::Readable,
-        read_at: Some(at(50)),
-    });
-    let clean = |level| ReactionKey::of(&disk_alarm(level), &DiskReaction::Clean);
-    // Said while the first level was short, which it is not now.
-    h.store
-        .plant_reaction_run(clean(Level::Warning), waiting(SkipKind::Leases, 60));
-    // Said before the critical shortage began.
-    h.store
-        .plant_reaction_run(clean(Level::Critical), waiting(SkipKind::Leases, 49));
-
-    let health = h.status().await.unwrap().health;
-
-    assert!(health.waiting.is_empty(), "{:?}", health.waiting);
 }
 
 #[tokio::test]

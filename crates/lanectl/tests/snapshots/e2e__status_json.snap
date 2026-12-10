@@ -14,7 +14,6 @@ expression: redact(&pretty)
   "health": {
     "census": null,
     "schedules": [],
-    "waiting": [],
     "watched": []
   },
   "keeps": [],

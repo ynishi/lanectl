@@ -2,12 +2,12 @@
 id: "01a22528-702a-7420-8311-336fe4120ee9"
 key: "REQ-14"
 grounds: ["F-13"]
-title: "A reaction can wait for a quiet machine and keep an interval of its own, says so when it is held back, and runs with the environment the settings give"
+title: "A shortage triggers its reactions at every round, a reaction keeps a cooldown of its own, and runs with the environment the settings give"
 ---
-Each reaction of a rule can say that it runs only while the machine is quiet, and can say how long must pass before it is tried again. A reaction that says neither runs as before, and settings that loaded before still load.
+While a level of a rule stays short, its reactions are due at every round; a short blip is still filtered by the hold. Each reaction can say how long must pass from its last run before it runs again (its cooldown). A reaction without one runs at every round while the shortage lasts.
 
-Quiet means that no lease is held, no job waits, no cleaning holds a workspace and no build runs anywhere. When it cannot be told whether a build runs, the machine is not taken for quiet.
+Nothing on the machine holds a reaction back: a held lease, a waiting job, a cleaning or a build does not stop it. A restart of the daemon or a change of the settings does not hold firing back, and a cooldown is kept across a restart.
 
-A reaction that is held back is recorded with the reason, once for as long as the same kind of reason lasts, and `status` shows what waits while the shortage lasts. When the facts needed to decide could not be read, the reaction does not run and that is recorded too.
+A settings file that still writes the removed condition `when` is refused naming its key. Records of reactions an earlier version wrote still load. When the record needed to decide could not be read or written, the reaction does not run and that is recorded.
 
 The settings can name environment variables for the commands of reactions.

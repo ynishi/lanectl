@@ -1,12 +1,15 @@
-//! The terms of the reactions of an alert, run by the daemon: a reaction that
-//! asks for a quiet machine, one with a minimum interval, how each is recorded
-//! and when a skip is said, that a reaction without terms reads no fact, and
-//! the environment `[health.env]` gives a command.
+//! The terms of the reactions of an alert, run by the daemon: a level that
+//! stays short orders its reactions at every round, a reaction runs unless its
+//! cooldown (`min_interval`, from its last run) is still on, nothing on the
+//! machine (a lease, a waiting job, a cleaning, a build) holds a reaction back,
+//! a restart or a change of the settings does not hold firing back, how a
+//! cooldown is recorded and what happens when its record cannot be read or
+//! written, and the environment `[health.env]` gives a command.
 //!
 //! The clock is moved by the test and the daemon runs beside a driver, as in the
-//! other tests of the health check. The alert repeats at every round (the
-//! repeat interval is the tick), so each round of the daemon makes an order,
-//! and what the reaction loop does with it is read from the store and the runner.
+//! other tests of the health check. The disk is short from the start, so each
+//! round of the daemon makes an order, and what the reaction loop does with it
+//! is read from the store and the runner.
 
 #![allow(
     clippy::unwrap_used,
@@ -30,28 +33,27 @@ use common::{
     ChildScript, EARLIER, Failure, Harness, START, StartFailure, acquire_request, leave_waiting,
     run_request, secs, settings,
 };
-use lanectl_core::app::settings::{PartialDisk, PartialHealth, PartialMemory};
+use lanectl_core::app::settings::{
+    PartialDisk, PartialHealth, PartialMemory, PartialSpace, SourcedSettings,
+};
 use lanectl_core::app::{AcquireHolder, AcquireReport, DaemonEnd, WaitMode};
 use lanectl_core::domain::cleanup::WorkspaceGroup;
 use lanectl_core::domain::guard::GuardMode;
 use lanectl_core::domain::health::{
-    Alarm, BusyWhy, Bytes, Conditioned, DiskReaction, DiskSlot, GaugeId, GaugeKind, GaugeRecord,
-    GaugeState, LadderState, Level, ProbeState, ReactionKey, ReactionRecord, ReactionTerms,
-    SkipKind, SkipReason, Subject, Waiting, When,
+    Alarm, Bytes, Conditioned, DiskReaction, DiskSlot, GaugeId, Level, ReactionKey, ReactionRecord,
+    SkipReason,
 };
 use lanectl_core::domain::ids::{EnvName, OwnerName, WorkspaceKey};
 use lanectl_core::domain::job::{ChildExit, CommandLine, RunOutcome, Signal, SpawnFailure};
 use lanectl_core::domain::owner::ProcessIdentity;
 use lanectl_core::domain::queue::{HoldDecision, Queue};
+use lanectl_core::domain::space::Kind;
 use lanectl_core::domain::time::{Span, Timestamp};
 use lanectl_core::domain::watch::WatchEvent;
 
 const GIB: u64 = 1024 * 1024 * 1024;
 const TICK: Span = Span::from_secs(10);
 const HOUR: u64 = 3600;
-/// How long a look at the process table that could not be told waits before it
-/// is made again (the cleanup's own constant, which a reaction's look shares).
-const LOOK_AGAIN: Span = Span::from_micros(250_000);
 
 /// `n` seconds after the start of the clock.
 fn at(n: u64) -> Timestamp {
@@ -66,32 +68,29 @@ fn command(program: &str) -> CommandLine {
     CommandLine::new(program, vec!["--now".to_owned()])
 }
 
-fn terms(when: When, min_interval: Option<u64>) -> ReactionTerms {
-    ReactionTerms {
-        when,
-        min_interval: min_interval.map(secs),
-    }
+/// A command reaction with this cooldown in seconds, if any.
+fn run(program: &str, min_interval: Option<u64>) -> Conditioned<DiskReaction> {
+    Conditioned::new(
+        DiskReaction::Command(command(program)),
+        min_interval.map(secs),
+    )
 }
 
-fn quiet() -> ReactionTerms {
-    terms(When::Quiet, None)
-}
-
-fn run(program: &str, terms: ReactionTerms) -> Conditioned<DiskReaction> {
-    Conditioned::new(DiskReaction::Command(command(program)), terms)
-}
-
-/// A disk rule for `/data` that alerts at the first short reading and again at
-/// every round, with these reactions.
-fn disk(reactions: Vec<Conditioned<DiskReaction>>) -> PartialDisk {
+/// A disk rule for `path` that alerts at the first short reading and stays
+/// alerting while it is short, with these reactions.
+fn disk_at(path: &str, reactions: Vec<Conditioned<DiskReaction>>) -> PartialDisk {
     PartialDisk {
-        path: Some(PathBuf::from("/data")),
+        path: Some(PathBuf::from(path)),
         below: Some(gib(10)),
         recover_above: Some(gib(12)),
         hold: Some(secs(0)),
         on_alert: Some(reactions),
         critical: None,
     }
+}
+
+fn disk(reactions: Vec<Conditioned<DiskReaction>>) -> PartialDisk {
+    disk_at("/data", reactions)
 }
 
 /// A process that watches the disk with these reactions, short from the start,
@@ -101,7 +100,15 @@ fn watching(reactions: Vec<Conditioned<DiskReaction>>) -> Harness {
 }
 
 fn watching_with(edit: impl FnOnce(&mut PartialHealth)) -> Harness {
-    let h = Harness::with_settings(settings(|args| {
+    let h = Harness::with_settings(health_settings(edit));
+    h.probe.set_disk_free(GIB);
+    h.clock.set_auto(false);
+    h
+}
+
+/// The settings of [`watching_with`]: a ten-second tick and no guard.
+fn health_settings(edit: impl FnOnce(&mut PartialHealth)) -> SourcedSettings {
+    settings(|args| {
         args.timing.daemon_tick = Some(TICK);
         args.timing.signal_grace = Some(secs(5));
         args.timing.probe_timeout = Some(secs(3));
@@ -109,30 +116,19 @@ fn watching_with(edit: impl FnOnce(&mut PartialHealth)) -> Harness {
         args.guard.mode = Some(GuardMode::Off);
         args.health.repeat_after = Some(TICK);
         edit(&mut args.health);
-    }));
-    h.probe.set_disk_free(GIB);
-    h.clock.set_auto(false);
-    h
+    })
 }
 
-/// The alarm of the first level of the disk of `[health.disk]`, or of memory.
-fn alarm(kind: GaugeKind) -> Alarm {
+/// The alarm of the first level of the disk of `[health.disk]`.
+fn alarm() -> Alarm {
     Alarm {
-        gauge: match kind {
-            GaugeKind::DiskFree => GaugeId::Disk(DiskSlot::Main),
-            GaugeKind::MemoryAvailable => GaugeId::Memory,
-            GaugeKind::SwapUsed => GaugeId::Swap,
-            GaugeKind::MemoryPressure => GaugeId::Pressure,
-            GaugeKind::ProcessMemory => {
-                panic!("a group of processes is named, not picked by kind")
-            }
-        },
+        gauge: GaugeId::Disk(DiskSlot::Main),
         level: Level::Warning,
     }
 }
 
 fn key(program: &str) -> ReactionKey {
-    ReactionKey::of(&alarm(GaugeKind::DiskFree), &command(program))
+    ReactionKey::of(&alarm(), &command(program))
 }
 
 /// What is kept of the reaction that runs `program`.
@@ -162,10 +158,6 @@ fn skips(h: &Harness) -> Vec<SkipReason> {
             _ => None,
         })
         .collect()
-}
-
-fn not_quiet(why: BusyWhy) -> SkipReason {
-    SkipReason::NotQuiet(why)
 }
 
 async fn until(what: &str, done: impl Fn() -> bool) {
@@ -270,183 +262,51 @@ fn script_runs(h: &Harness, n: u32) {
     }
 }
 
-// ── when quiet ─────────────────────────────────────────────────────────────
+// ── a short level orders at every round ───────────────────────────────────
 
 #[tokio::test]
-async fn a_reaction_that_asks_for_a_quiet_machine_runs_when_the_machine_is_quiet() {
-    let h = watching(vec![run("free", quiet())]);
-    script_runs(&h, 1);
+async fn a_reaction_without_a_cooldown_runs_at_every_round_while_the_level_alerts() {
+    let h = watching(vec![run("free", None)]);
+    script_runs(&h, 4);
+    let mut after_round: Vec<usize> = Vec::new();
 
-    daemon_rounds(&h, 1).await;
+    daemon_rounds_with(&h, 4, |_| after_round.push(h.runner.spawned().len())).await;
 
-    assert_eq!(spawned(&h), ["free"]);
+    assert_eq!(after_round, [1, 2, 3, 4], "once a round, every round");
     assert!(skips(&h).is_empty());
     assert_eq!(
         record(&h, "free"),
-        Some(ReactionRecord {
-            last_attempt_at: Some(START),
-            waiting: None
-        }),
-        "the time it was started is kept"
-    );
-    assert!(
-        h.store
-            .watch_events()
-            .iter()
-            .any(|event| matches!(event, WatchEvent::ReactionRan { .. }))
-    );
-}
-
-/// The reaction was left out once, for `why`, and no start was recorded for
-/// it; its waiting began at `since`.
-fn said_once_since(h: &Harness, why: BusyWhy, since: Timestamp) {
-    assert_eq!(skips(h), [not_quiet(why)]);
-    assert_eq!(
-        record(h, "free"),
-        Some(ReactionRecord {
-            last_attempt_at: None,
-            waiting: Some(Waiting {
-                kind: why.kind(),
-                since
-            })
-        }),
-        "no start is recorded for a reaction that did not run"
-    );
-}
-
-fn said_once(h: &Harness, why: BusyWhy) {
-    said_once_since(h, why, START);
-}
-
-#[tokio::test]
-async fn a_reaction_is_left_out_while_a_lease_is_active() {
-    let h = watching(vec![run("free", quiet())]);
-    hold(&h, "holder", 300).await;
-    daemon_rounds(&h, 1).await;
-
-    assert!(spawned(&h).is_empty());
-    said_once(&h, BusyWhy::Leases(1));
-}
-
-#[tokio::test]
-async fn a_reaction_is_left_out_while_a_job_waits() {
-    let h = watching(vec![run("free", quiet())]);
-    // A cleaning holds the workspace, so the job waits with no lease behind it.
-    plant_cleaning(&h, "/work/a", 777);
-    leave_a_job_waiting(&h, "/work/a").await;
-    daemon_rounds(&h, 1).await;
-
-    assert!(spawned(&h).is_empty());
-    said_once(&h, BusyWhy::Waiting(1));
-}
-
-#[tokio::test]
-async fn a_reaction_is_left_out_while_a_cleaning_holds_a_workspace() {
-    let h = watching(vec![run("free", quiet())]);
-    plant_cleaning(&h, "/work/a", 777);
-    daemon_rounds(&h, 1).await;
-
-    assert!(spawned(&h).is_empty());
-    said_once(&h, BusyWhy::Cleaning(1));
-}
-
-#[tokio::test]
-async fn a_reaction_is_left_out_while_a_build_runs_anywhere() {
-    let h = watching(vec![run("free", quiet())]);
-    h.processes
-        .set_listing(vec![mine(10, None, "cargo", &["build"])]);
-    daemon_rounds(&h, 1).await;
-
-    assert!(spawned(&h).is_empty());
-    said_once(&h, BusyWhy::BuildsRunning(1));
-}
-
-#[tokio::test]
-async fn a_reaction_is_not_run_when_it_cannot_be_told_whether_a_build_runs() {
-    let h = watching(vec![run("free", quiet())]);
-    h.processes.fail_listing();
-    let driver = async {
-        // The look is made again twice, a moment apart, before it gives up.
-        for looks in 1..=2 {
-            until("a look to wait", || {
-                h.clock
-                    .sleeps()
-                    .iter()
-                    .filter(|s| **s == LOOK_AGAIN)
-                    .count()
-                    >= looks
-            })
-            .await;
-            h.clock.advance(LOOK_AGAIN);
-        }
-        let_the_loops_run().await;
-        h.signals.push(Signal::Terminate);
-    };
-
-    let (end, ()) = tokio::join!(h.daemon(), driver);
-
-    assert_eq!(end.unwrap(), DaemonEnd::Finished);
-    assert!(spawned(&h).is_empty(), "not knowing is not quiet");
-    // The two looks took half a second of the clock before it was decided.
-    said_once_since(
-        &h,
-        BusyWhy::BuildsUnknown,
-        START.saturating_add(Span::from_micros(500_000)),
+        None,
+        "a reaction without a cooldown keeps no record"
     );
 }
 
 #[tokio::test]
-async fn a_reaction_that_is_left_out_does_not_stop_the_ones_after_it() {
-    let h = watching(vec![
-        run("free", quiet()),
-        run("notify", ReactionTerms::ALWAYS),
-    ]);
-    hold(&h, "holder", 300).await;
-    script_runs(&h, 1);
-
-    daemon_rounds(&h, 1).await;
-
-    assert_eq!(spawned(&h), ["notify"]);
-}
-
-// ── min_interval ───────────────────────────────────────────────────────────
-
-#[tokio::test]
-async fn a_reaction_within_its_interval_is_left_out_until_the_interval_is_over() {
-    let h = watching(vec![run("free", terms(When::Always, Some(HOUR)))]);
+async fn a_reaction_with_a_cooldown_runs_again_at_the_first_round_after_it_is_over() {
+    let h = watching(vec![run("free", Some(30))]);
     script_runs(&h, 2);
-    let driver = async {
-        round_done(&h, 0, 1).await;
-        assert_eq!(spawned(&h), ["free"], "the first order runs it");
-        h.clock.advance(TICK);
-        round_done(&h, 0, 2).await;
-        assert_eq!(spawned(&h), ["free"], "ten seconds later it is too soon");
-        h.clock.advance(secs(HOUR));
-        round_done(&h, 0, 3).await;
-        h.signals.push(Signal::Terminate);
-    };
+    let mut after_round: Vec<usize> = Vec::new();
 
-    let (end, ()) = tokio::join!(h.daemon(), driver);
+    // Rounds at 0, 10, 20, 30 and 40 seconds.
+    daemon_rounds_with(&h, 5, |_| after_round.push(h.runner.spawned().len())).await;
 
-    assert_eq!(end.unwrap(), DaemonEnd::Finished);
-    assert_eq!(
-        spawned(&h),
-        ["free", "free"],
-        "and an hour on it runs again"
+    assert_eq!(after_round, [1, 1, 1, 2, 2]);
+    assert!(
+        skips(&h).is_empty(),
+        "a reaction in its cooldown is not due, and nothing is said of it"
     );
-    assert_eq!(skips(&h), [SkipReason::TooSoon { again_at: at(HOUR) }]);
     assert_eq!(
         record(&h, "free"),
         Some(ReactionRecord {
-            last_attempt_at: Some(at(HOUR + 10)),
-            waiting: None
-        })
+            last_attempt_at: Some(at(30)),
+        }),
+        "the cooldown counts from the last run"
     );
 }
 
 #[tokio::test]
-async fn a_reaction_that_could_not_be_started_keeps_to_its_interval() {
-    let h = watching(vec![run("broken", terms(When::Always, Some(HOUR)))]);
+async fn a_reaction_that_could_not_be_started_keeps_to_its_cooldown() {
+    let h = watching(vec![run("broken", Some(HOUR))]);
     h.runner.script_failure(StartFailure::NotFound);
 
     daemon_rounds(&h, 3).await;
@@ -462,11 +322,7 @@ async fn a_reaction_that_could_not_be_started_keeps_to_its_interval() {
         })
         .collect();
     assert_eq!(outcomes, [RunOutcome::NotStarted(SpawnFailure::NotFound)]);
-    assert_eq!(
-        skips(&h),
-        [SkipReason::TooSoon { again_at: at(HOUR) }],
-        "the later rounds found it too soon, and said so once"
-    );
+    assert!(skips(&h).is_empty());
     assert_eq!(
         record(&h, "broken").unwrap().last_attempt_at,
         Some(START),
@@ -475,139 +331,152 @@ async fn a_reaction_that_could_not_be_started_keeps_to_its_interval() {
 }
 
 #[tokio::test]
-async fn the_interval_comes_before_quietness_in_the_reason() {
-    let h = watching(vec![run("free", terms(When::Quiet, Some(HOUR)))]);
+async fn a_reaction_in_its_cooldown_does_not_hold_back_one_without() {
+    let h = watching(vec![run("free", Some(HOUR)), run("notify", None)]);
+    script_runs(&h, 3);
+
+    daemon_rounds(&h, 2).await;
+
+    assert_eq!(spawned(&h), ["free", "notify", "notify"]);
+}
+
+// ── nothing on the machine holds a reaction back ───────────────────────────
+
+#[tokio::test]
+async fn a_lease_a_waiting_job_a_cleaning_and_a_build_do_not_hold_a_reaction_back() {
+    let h = watching(vec![run("free", Some(HOUR))]);
+    hold(&h, "holder", 300).await;
+    plant_cleaning(&h, "/work/a", 777);
+    leave_a_job_waiting(&h, "/work/a").await;
+    h.processes
+        .set_listing(vec![mine(10, None, "cargo", &["build"])]);
     script_runs(&h, 1);
+
+    daemon_rounds(&h, 1).await;
+
+    assert_eq!(spawned(&h), ["free"]);
+    assert!(skips(&h).is_empty());
+}
+
+/// The output of the workspace a job ran in.
+const TARGET: &str = "/work/a/target";
+
+/// A `run` of `cargo build` in `/work/a` that ends at once, so the workspace
+/// is one lanectl has run a job in, then lets it rest.
+async fn ran_in_workspace(h: &Harness) {
+    h.processes.set_present(4001, EARLIER);
+    h.runner.script_child(ChildScript::exits(4001, secs(1), 0));
+    let mut request = run_request("cargo", &["build"]);
+    request.workspace = Some(PathBuf::from("/work/a"));
+    h.app.run(request).await.unwrap();
+    h.clock.advance(secs(1));
+}
+
+#[tokio::test]
+async fn a_held_lease_does_not_stop_a_clean_and_the_event_says_what_it_freed() {
+    let h = Harness::with_settings(settings(|args| {
+        args.timing.daemon_tick = Some(TICK);
+        args.timing.signal_grace = Some(secs(5));
+        args.guard.mode = Some(GuardMode::Off);
+        args.space = Some(PartialSpace {
+            root: Some(PathBuf::from("/work")),
+            allow: vec!["/work".to_owned()],
+            recover_above: Some(gib(100)),
+            ..PartialSpace::default()
+        });
+        args.health.disk = Some(disk_at(
+            "/work",
+            vec![Conditioned::always(DiskReaction::Clean)],
+        ));
+    }));
+    ran_in_workspace(&h).await;
+    h.clock.set_auto(false);
+    h.space.plant(TARGET, Kind::CargoTarget, 4242, EARLIER);
+    h.probe.set_disk_free(GIB);
+    hold(&h, "holder", 300).await;
+
     let driver = async {
-        round_done(&h, 0, 1).await;
-        hold(&h, "holder", 300).await;
-        h.clock.advance(TICK);
-        round_done(&h, 0, 2).await;
+        until("the reclaim", || {
+            h.store
+                .watch_events()
+                .iter()
+                .any(|event| matches!(event, WatchEvent::SpaceReclaimed { .. }))
+        })
+        .await;
         h.signals.push(Signal::Terminate);
     };
-
     let (end, ()) = tokio::join!(h.daemon(), driver);
 
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
     assert_eq!(
-        skips(&h),
-        [SkipReason::TooSoon { again_at: at(HOUR) }],
-        "a lease is active too, and the interval is what was said"
+        h.space.removed(),
+        [TARGET.to_owned()],
+        "the lease held nothing back"
     );
+    let reclaimed: Vec<(u32, Option<Span>)> = h
+        .store
+        .watch_events()
+        .into_iter()
+        .filter_map(|event| match event {
+            WatchEvent::SpaceReclaimed { picked, took, .. } => Some((picked, took)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reclaimed.len(), 1);
+    assert_eq!(reclaimed[0].0, 1, "it says what it picked");
+    assert!(reclaimed[0].1.is_some(), "and how long it took");
+    assert!(skips(&h).is_empty());
 }
 
-// ── saying a skip once ─────────────────────────────────────────────────────
+// ── a restart and a change of the settings ────────────────────────────────
 
 #[tokio::test]
-async fn a_skip_is_said_once_for_as_long_as_its_kind_stays_the_same() {
-    let h = watching(vec![run("free", quiet())]);
-    hold(&h, "first", 300).await;
-
-    daemon_rounds_with(&h, 5, |round| {
-        if round == 2 {
-            // Another lease: the number changes, the kind does not.
-            h.processes.set_present(301, EARLIER);
-        }
-    })
-    .await;
-
-    assert!(spawned(&h).is_empty());
-    assert_eq!(skips(&h), [not_quiet(BusyWhy::Leases(1))]);
-}
-
-#[tokio::test]
-async fn a_skip_is_said_again_when_its_kind_changes() {
-    let h = watching(vec![run("free", quiet())]);
-    hold(&h, "holder", 300).await;
-
-    daemon_rounds_with(&h, 4, |round| {
-        if round == 2 {
-            h.processes.set_absent(300);
-            h.processes
-                .set_listing(vec![mine(10, None, "cargo", &["build"])]);
-        }
-    })
-    .await;
-
-    assert_eq!(
-        skips(&h),
-        [
-            not_quiet(BusyWhy::Leases(1)),
-            not_quiet(BusyWhy::BuildsRunning(1))
-        ]
-    );
-}
-
-#[tokio::test]
-async fn a_skip_is_said_again_after_the_reaction_ran() {
-    let h = watching(vec![run("free", quiet())]);
-    plant_cleaning(&h, "/work/a", 777);
-    script_runs(&h, 1);
-
-    daemon_rounds_with(&h, 4, |round| match round {
-        // The hold ends (its holder is gone), so round 3 is quiet and the
-        // reaction runs.
-        2 => h.processes.set_absent(777),
-        // Busy again in round 4, in the same shortage and by the same kind of
-        // reason as the first time.
-        3 => plant_cleaning(&h, "/work/b", 778),
-        _ => {}
-    })
-    .await;
-
-    assert_eq!(spawned(&h), ["free"], "it ran in the quiet round");
-    assert_eq!(
-        skips(&h),
-        [
-            not_quiet(BusyWhy::Cleaning(1)),
-            not_quiet(BusyWhy::Cleaning(1))
-        ],
-        "what ran ended the waiting, so the same reason is said again"
-    );
-}
-
-#[tokio::test]
-async fn a_skip_is_said_again_for_a_new_shortage() {
-    let h = watching(vec![run("free", quiet())]);
-    hold(&h, "holder", 300).await;
-
-    daemon_rounds_with(&h, 5, |round| match round {
-        // Round 2 is told the disk has recovered, round 3 that it is short again.
-        1 => h.probe.set_disk_free(20 * GIB),
-        2 => h.probe.set_disk_free(GIB),
-        _ => {}
-    })
-    .await;
-
-    assert_eq!(
-        skips(&h),
-        [not_quiet(BusyWhy::Leases(1)), not_quiet(BusyWhy::Leases(1))],
-        "the same reason, said once for each shortage"
-    );
-}
-
-#[tokio::test]
-async fn a_skip_is_said_again_when_the_daemon_starts() {
-    let h = watching(vec![run("free", quiet())]);
-    hold(&h, "holder", 300).await;
-    daemon_rounds(&h, 3).await;
-    assert_eq!(skips(&h), [not_quiet(BusyWhy::Leases(1))]);
+async fn after_a_restart_a_level_that_is_still_short_orders_at_the_first_round() {
+    let h = watching(vec![run("free", None)]);
+    script_runs(&h, 2);
+    daemon_rounds(&h, 2).await;
+    assert_eq!(spawned(&h), ["free", "free"]);
 
     // The same shortage, a new run of the daemon.
     h.clock.advance(TICK);
     let second = h.another_process(101);
     second.probe.set_disk_free(GIB);
-    second.processes.set_present(300, EARLIER);
     second.clock.set_auto(false);
-    daemon_rounds(&second, 2).await;
+    script_runs(&second, 1);
+    daemon_rounds(&second, 1).await;
 
-    assert_eq!(
-        skips(&h),
-        [not_quiet(BusyWhy::Leases(1)), not_quiet(BusyWhy::Leases(1))]
-    );
+    assert_eq!(spawned(&second), ["free"], "it fired at its first round");
 }
 
-// ── what a reaction without terms reads and what writes a record ──────────
+#[tokio::test]
+async fn a_restart_keeps_a_cooldown_and_a_change_of_the_settings_does_not_hold_firing_back() {
+    let h = watching(vec![run("free", Some(HOUR))]);
+    script_runs(&h, 1);
+    daemon_rounds(&h, 1).await;
+    assert_eq!(spawned(&h), ["free"]);
+
+    h.clock.advance(TICK);
+    let same = h.another_process(101);
+    same.probe.set_disk_free(GIB);
+    same.clock.set_auto(false);
+    daemon_rounds(&same, 1).await;
+    assert!(
+        spawned(&same).is_empty(),
+        "the cooldown is in the store, not the process"
+    );
+
+    // The settings drop the cooldown: the next run fires at its first round.
+    h.clock.advance(TICK);
+    let changed = health_settings(|health| health.disk = Some(disk(vec![run("free", None)])));
+    let third = h.another_process_with(102, changed);
+    third.probe.set_disk_free(GIB);
+    third.clock.set_auto(false);
+    script_runs(&third, 1);
+    daemon_rounds(&third, 1).await;
+    assert_eq!(spawned(&third), ["free"]);
+}
+
+// ── what reads and writes a record ─────────────────────────────────────────
 
 /// What one round of the daemon read and wrote with this reaction.
 struct Footprint {
@@ -629,61 +498,64 @@ async fn footprint(reaction: Conditioned<DiskReaction>) -> Footprint {
 }
 
 #[tokio::test]
-async fn a_reaction_without_terms_reads_no_fact_and_one_with_terms_does() {
-    let plain = footprint(run("free", ReactionTerms::ALWAYS)).await;
+async fn a_reaction_without_a_cooldown_keeps_no_record_and_one_with_a_cooldown_reads_it_once() {
+    let plain = footprint(run("free", None)).await;
     assert_eq!(plain.lists, 0, "the process table was not listed");
     assert_eq!(plain.records, 0, "and nothing was recorded");
 
-    let interval_only = footprint(run("free", terms(When::Always, Some(HOUR)))).await;
+    let cooled = footprint(run("free", Some(HOUR))).await;
+    assert_eq!(cooled.lists, 0, "a cooldown asks nothing of the builds");
+    assert_eq!(cooled.records, 1);
     assert_eq!(
-        interval_only.lists, 0,
-        "an interval asks nothing of the builds"
-    );
-    assert_eq!(interval_only.records, 1);
-
-    let bound = footprint(run("free", terms(When::Quiet, Some(HOUR)))).await;
-    assert_eq!(bound.lists, 1, "the table was listed once for the builds");
-    assert_eq!(bound.records, 1);
-    assert_eq!(
-        bound.store_reads,
-        plain.store_reads + 2,
-        "the queue as `status` reads it, and the record: two reads and no more"
+        cooled.store_reads,
+        plain.store_reads + 1,
+        "the record, read once more by the reaction loop"
     );
 }
 
 #[tokio::test]
-async fn the_round_of_the_check_never_reads_or_writes_a_record() {
-    let h = watching(vec![run("free", quiet())]);
+async fn the_round_of_the_check_never_writes_a_record() {
+    let h = watching(vec![run("free", Some(HOUR))]);
     let planted = ReactionRecord {
         last_attempt_at: Some(at(1)),
-        waiting: Some(Waiting {
-            kind: SkipKind::Leases,
-            since: at(2),
-        }),
     };
     h.store.plant_reaction_run(key("free"), planted);
 
-    // An alert, its repeat and the recovery: three rounds that make orders and
-    // end one, and none of them touches the record.
+    // An alert, a reading that stays short and the recovery: the first two
+    // make an order and none of them touches the record.
     let first = h.app.health_tick().await.unwrap();
     h.clock.advance(TICK);
-    let repeated = h.app.health_tick().await.unwrap();
+    let again = h.app.health_tick().await.unwrap();
     h.probe.set_disk_free(20 * GIB);
     h.clock.advance(TICK);
     let recovered = h.app.health_tick().await.unwrap();
 
-    assert_eq!((first.len(), repeated.len(), recovered.len()), (1, 1, 0));
+    assert_eq!((first.len(), again.len(), recovered.len()), (1, 1, 0));
     assert_eq!(h.store.reaction_runs(), [(key("free"), planted)]);
 }
 
-// ── terms that could not be checked ────────────────────────────────────────
+#[tokio::test]
+async fn a_reaction_in_its_cooldown_is_left_out_silently_and_its_record_stays() {
+    let h = watching(vec![run("free", Some(HOUR))]);
+    let planted = ReactionRecord {
+        last_attempt_at: Some(START),
+    };
+    h.store.plant_reaction_run(key("free"), planted);
 
-/// How many reads and writes of the store one round of a daemon makes with this
-/// reaction when nothing fails. The reads and the writes of the reaction's
-/// terms are the last two reads and the writes before the record of the run and
-/// the stop.
-async fn counts_of_a_quiet_round() -> (usize, usize) {
-    let h = watching(vec![run("free", quiet())]);
+    daemon_rounds(&h, 3).await;
+
+    assert!(spawned(&h).is_empty());
+    assert!(skips(&h).is_empty(), "a cooldown is no skip");
+    assert_eq!(record(&h, "free"), Some(planted));
+}
+
+// ── a record that could not be read or written ─────────────────────────────
+
+/// How many reads and writes of the store one round of a daemon makes with a
+/// reaction that has a cooldown, when nothing fails. The read of its record is
+/// the last read; its write comes before the record of the run and the stop.
+async fn counts_of_a_round() -> (usize, usize) {
+    let h = watching(vec![run("free", Some(HOUR))]);
     script_runs(&h, 1);
     daemon_rounds(&h, 1).await;
     assert_eq!(spawned(&h), ["free"]);
@@ -691,24 +563,22 @@ async fn counts_of_a_quiet_round() -> (usize, usize) {
 }
 
 #[tokio::test]
-async fn a_reaction_whose_facts_cannot_be_read_is_not_run_and_the_event_says_so() {
-    let (reads, _) = counts_of_a_quiet_round().await;
-    let h = watching(vec![run("free", quiet())]);
-    // The first of the two reads of the reaction's terms.
-    h.store.fail_read(reads - 1, Failure::Query);
+async fn a_reaction_whose_record_cannot_be_read_is_not_run_and_the_event_says_so() {
+    let (reads, _) = counts_of_a_round().await;
+    let h = watching(vec![run("free", Some(HOUR))]);
+    h.store.fail_read(reads, Failure::Query);
 
     daemon_rounds(&h, 1).await;
 
-    assert!(spawned(&h).is_empty(), "not knowing is not quiet");
+    assert!(spawned(&h).is_empty(), "not knowing is not a reason to run");
     assert_eq!(skips(&h), [SkipReason::Unchecked]);
     assert_eq!(record(&h, "free"), None, "nothing could be recorded either");
 }
 
 #[tokio::test]
 async fn a_reaction_whose_record_cannot_be_written_is_not_run_and_the_event_says_so() {
-    let (_, writes) = counts_of_a_quiet_round().await;
-    let h = watching(vec![run("free", quiet())]);
-    // The write of the record comes before the one of the run and the stop.
+    let (_, writes) = counts_of_a_round().await;
+    let h = watching(vec![run("free", Some(HOUR))]);
     h.store.fail_write(writes - 2, Failure::Query);
 
     daemon_rounds(&h, 1).await;
@@ -724,19 +594,19 @@ async fn a_reaction_whose_record_cannot_be_written_is_not_run_and_the_event_says
 // ── the environment ────────────────────────────────────────────────────────
 
 #[tokio::test]
-async fn the_variables_of_health_env_reach_a_command_with_terms_and_one_without() {
+async fn the_variables_of_health_env_reach_a_command_with_a_cooldown_and_one_without() {
     let h = watching_with(|health| {
         health.env = tools_env();
         health.disk = Some(disk(vec![
-            run("with-terms", terms(When::Always, Some(HOUR))),
-            run("without", ReactionTerms::ALWAYS),
+            run("with-cooldown", Some(HOUR)),
+            run("without", None),
         ]));
     });
     script_runs(&h, 2);
 
     daemon_rounds(&h, 1).await;
 
-    assert_eq!(spawned(&h), ["with-terms", "without"]);
+    assert_eq!(spawned(&h), ["with-cooldown", "without"]);
     for spawn in h.runner.spawned() {
         assert_eq!(env_of(&spawn), TOOLS, "{}", spawn.command.program());
     }
@@ -782,7 +652,7 @@ fn env_of(spawn: &common::runner::Spawned) -> Vec<(&str, &str)> {
 
 #[tokio::test]
 async fn without_health_env_a_command_gets_no_variable_of_its_own() {
-    let h = watching(vec![run("free", ReactionTerms::ALWAYS)]);
+    let h = watching(vec![run("free", None)]);
     script_runs(&h, 1);
 
     daemon_rounds(&h, 1).await;
@@ -790,126 +660,9 @@ async fn without_health_env_a_command_gets_no_variable_of_its_own() {
     assert!(h.runner.spawned()[0].env.is_empty());
 }
 
-// ── status ─────────────────────────────────────────────────────────────────
-
-#[tokio::test]
-async fn status_lists_the_reactions_that_wait_and_only_the_ones_the_settings_still_write() {
-    let h = watching(vec![
-        run("free", quiet()),
-        Conditioned::new(DiskReaction::Clean, terms(When::Always, Some(HOUR))),
-    ]);
-    let waiting = |kind, since| ReactionRecord {
-        last_attempt_at: None,
-        waiting: Some(Waiting { kind, since }),
-    };
-    h.store
-        .plant_reaction_run(key("free"), waiting(SkipKind::Leases, at(5)));
-    h.store.plant_reaction_run(
-        ReactionKey::of(&alarm(GaugeKind::DiskFree), &DiskReaction::Clean),
-        waiting(SkipKind::TooSoon, at(6)),
-    );
-    // Rewritten or removed from the settings: its row stays and is not shown.
-    h.store
-        .plant_reaction_run(key("old"), waiting(SkipKind::Waiting, at(7)));
-    // A reaction of a resource that is not watched is not shown either.
-    h.store.plant_reaction_run(
-        ReactionKey::of(&alarm(GaugeKind::MemoryAvailable), &command("free")),
-        waiting(SkipKind::Cleaning, at(8)),
-    );
-    plant_disk_short_since(&h, at(5));
-
-    let status = h.status().await.unwrap();
-
-    let shown: Vec<(GaugeKind, Option<String>, SkipKind, Timestamp)> = status
-        .health
-        .waiting
-        .iter()
-        .map(|w| {
-            (
-                w.alarm.gauge.kind(),
-                w.what.command().map(|line| line.program().to_owned()),
-                w.why,
-                w.since,
-            )
-        })
-        .collect();
-    assert_eq!(
-        shown,
-        [
-            (
-                GaugeKind::DiskFree,
-                Some("free".to_owned()),
-                SkipKind::Leases,
-                at(5)
-            ),
-            (GaugeKind::DiskFree, None, SkipKind::TooSoon, at(6)),
-        ]
-    );
-    assert_eq!(h.store.reaction_runs().len(), 4, "status writes nothing");
-}
-
-/// The disk of [`disk`] has been short (and reported) since `since`.
-fn plant_disk_short_since(h: &Harness, since: Timestamp) {
-    h.store.plant_gauge_state(GaugeRecord {
-        subject: Subject::Disk {
-            slot: DiskSlot::Main,
-            path: "/data".into(),
-        },
-        ladder: LadderState::normal().with(
-            Level::Warning,
-            GaugeState::Alerting {
-                since,
-                notified_at: since,
-            },
-        ),
-        probe: ProbeState::Readable,
-        read_at: Some(since),
-    });
-}
-
-#[tokio::test]
-async fn status_lists_no_waiting_of_a_shortage_that_is_over_or_of_a_reaction_without_terms() {
-    let h = watching(vec![
-        run("free", quiet()),
-        run("notify", ReactionTerms::ALWAYS),
-    ]);
-    let waiting = |kind, since| ReactionRecord {
-        last_attempt_at: None,
-        waiting: Some(Waiting { kind, since }),
-    };
-    h.store
-        .plant_reaction_run(key("free"), waiting(SkipKind::Leases, at(5)));
-    // Left from when it had terms: it runs at every alert now.
-    h.store
-        .plant_reaction_run(key("notify"), waiting(SkipKind::Leases, at(30)));
-
-    // Nothing was read: no shortage, so nothing waits.
-    assert!(h.status().await.unwrap().health.waiting.is_empty());
-
-    // A new shortage began after the waiting was said: it is of the one before.
-    plant_disk_short_since(&h, at(20));
-    assert!(h.status().await.unwrap().health.waiting.is_empty());
-}
-
-#[tokio::test]
-async fn status_of_a_reaction_that_never_waited_lists_nothing() {
-    let h = watching(vec![run("free", quiet())]);
-    h.store.plant_reaction_run(
-        key("free"),
-        ReactionRecord {
-            last_attempt_at: Some(at(1)),
-            waiting: None,
-        },
-    );
-
-    let status = h.status().await.unwrap();
-
-    assert!(status.health.waiting.is_empty());
-}
-
 #[tokio::test]
 async fn a_finished_command_is_recorded_as_before() {
-    let h = watching(vec![run("free", quiet())]);
+    let h = watching(vec![run("free", None)]);
     h.runner.script_child(ChildScript::exits(900, secs(0), 3));
 
     daemon_rounds(&h, 1).await;

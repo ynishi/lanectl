@@ -14,8 +14,9 @@
 //!   an alert is read by the disk's entry type alone, and the entries of
 //!   memory, swap and a group read only `command`. Only memory's limits are
 //!   read as a size or a share (`values::amount`). A `do` that an entry does not know is refused naming its key.
-//!   Every entry may carry `when` (`always` or `quiet`), `min_interval` and
-//!   `timeout` (seconds); `[health.env]` is a table of names and values.
+//!   Every entry may carry `min_interval` and `timeout` (seconds); `[health.env]`
+//!   is a table of names and values. A `when`, of an entry or of a schedule,
+//!   was removed: it is read as anything at all and refused naming its key.
 //!   `[health.pressure]` has no limits, so its DTO has `hold`, `on_alert` and
 //!   `critical` only and a key such as `below` is refused as unknown.
 //!   `[[health.schedule]]` has its own DTO, and so do its `run` entries, which
@@ -54,7 +55,7 @@ use crate::app::settings::{
 use crate::domain::guard::ProcessPattern;
 use crate::domain::health::{
     Amount, Bytes, Cadence, Conditioned, DiskName, DiskReaction, DiskSlot, DoKind, DoPlace,
-    GaugeId, GroupName, Level, Limit, NotHere, ReactionTerms, ScheduledReaction, When, alert_here,
+    GaugeId, GroupName, Level, Limit, NotHere, ScheduledReaction, alert_here,
 };
 use crate::domain::ids::{EnvName, LaneName, RecipeName, ResourceClass};
 use crate::domain::job::{CommandLine, Priority};
@@ -210,7 +211,8 @@ struct CommandActionDto {
     #[serde(rename = "do")]
     action: String,
     argv: Option<Vec<String>>,
-    when: Option<String>,
+    /// Removed: read only to refuse it.
+    when: Option<IgnoredAny>,
     min_interval: Option<Seconds>,
     timeout: Option<Seconds>,
 }
@@ -222,28 +224,30 @@ struct DiskActionDto {
     #[serde(rename = "do")]
     action: String,
     argv: Option<Vec<String>>,
-    when: Option<String>,
+    /// Removed: read only to refuse it.
+    when: Option<IgnoredAny>,
     min_interval: Option<Seconds>,
     timeout: Option<Seconds>,
 }
 
 /// One entry of `[[health.schedule]]`. A field that is missing is refused
-/// naming its key (`when` is `always` unless written), and so is an entry that
-/// has both `every` and `at` or neither.
+/// naming its key, and so is an entry that has both `every` and `at` or
+/// neither, and one that still writes `when`.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ScheduleDto {
     name: Option<String>,
     every: Option<Seconds>,
     at: Option<String>,
-    when: Option<String>,
+    /// Removed: read only to refuse it.
+    when: Option<IgnoredAny>,
     timeout: Option<Seconds>,
     run: Option<Vec<RunActionDto>>,
 }
 
 /// One entry of the `run` list of a schedule. What a schedule does is a
 /// command or the cleaning of every volume, and the entry has no terms of its
-/// own: the condition is the schedule's.
+/// own: the time limit is the schedule's.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RunActionDto {
@@ -832,12 +836,12 @@ fn commands(
                                 &entry.action,
                             )
                         })?;
-                    let terms = terms(at, entry.when.as_deref(), entry.min_interval)?;
+                    let min_interval = cooldown(at, entry.when.is_some(), entry.min_interval)?;
                     let limit = limit(at, entry.timeout)?;
                     let line = pending.build(entry.argv).map_err(|error| {
                         values::invalid_do(&at.field(ReactionField::Argv), error)
                     })?;
-                    Ok(Conditioned::limited(line, terms, limit))
+                    Ok(Conditioned::limited(line, min_interval, limit))
                 })
                 .collect()
         })
@@ -868,33 +872,38 @@ fn reactions(
                                 &entry.action,
                             )
                         })?;
-                    let terms = terms(at, entry.when.as_deref(), entry.min_interval)?;
+                    let min_interval = cooldown(at, entry.when.is_some(), entry.min_interval)?;
                     let limit = limit(at, entry.timeout)?;
                     let what = pending.build(entry.argv).map_err(|error| {
                         values::invalid_do(&at.field(ReactionField::Argv), error)
                     })?;
-                    Ok(Conditioned::limited(what, terms, limit))
+                    Ok(Conditioned::limited(what, min_interval, limit))
                 })
                 .collect()
         })
         .transpose()
 }
 
-/// The terms of one `on_alert` entry: `when` is `always` unless written, and
-/// `min_interval` is none unless written. A zero is passed on, because refusing
-/// it is the layering's check.
-fn terms(
+/// What `when` was removed for: the words a file that still writes it is
+/// refused with.
+const WHEN_REMOVED: &str = "a reaction is no longer held for a quiet machine; the shortage is \
+    the trigger, and a reaction runs at every round its `min_interval` allows";
+
+/// The cooldown of one `on_alert` entry: `min_interval`, none unless written.
+/// A zero is passed on, because refusing it is the layering's check. An entry
+/// that writes `when` (`has_when`) is refused naming that key: it was removed.
+fn cooldown(
     entry: ReactionEntry<'_>,
-    when: Option<&str>,
+    has_when: bool,
     min_interval: Option<Seconds>,
-) -> Result<ReactionTerms, ValueError> {
-    Ok(ReactionTerms {
-        when: when
-            .map(|raw| values::when(entry.field(ReactionField::When), raw))
-            .transpose()?
-            .unwrap_or(When::Always),
-        min_interval: span(&entry.field(ReactionField::MinInterval), min_interval)?,
-    })
+) -> Result<Option<Span>, ValueError> {
+    if has_when {
+        return Err(values::removed(
+            entry.field(ReactionField::When),
+            WHEN_REMOVED.to_owned(),
+        ));
+    }
+    span(&entry.field(ReactionField::MinInterval), min_interval)
 }
 
 /// The time limit of one `on_alert` entry: none unless `timeout` is written.
@@ -946,12 +955,14 @@ fn schedule(index: usize, dto: ScheduleDto) -> Result<PartialSchedule, ValueErro
             "`timeout`, how long each reaction may run, in seconds",
         )
     })?;
-    let when = dto
-        .when
-        .as_deref()
-        .map(|raw| values::when(at(ScheduleField::When), raw))
-        .transpose()?
-        .unwrap_or(When::Always);
+    if dto.when.is_some() {
+        return Err(values::removed(
+            at(ScheduleField::When),
+            "a schedule is no longer held for a quiet machine; it runs at the first round it \
+             is due and the reaction loop is free"
+                .to_owned(),
+        ));
+    }
     let run = dto
         .run
         .ok_or_else(|| values::schedule_missing(at(ScheduleField::Run), "a `run` list"))?;
@@ -981,7 +992,6 @@ fn schedule(index: usize, dto: ScheduleDto) -> Result<PartialSchedule, ValueErro
     Ok(PartialSchedule {
         name: values::schedule_name(at(ScheduleField::Name), &name)?,
         cadence,
-        when,
         timeout,
         run,
     })

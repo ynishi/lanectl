@@ -351,7 +351,11 @@ async fn the_recovery_is_recorded_once_and_between_the_limits_nothing_changes() 
     h.app.health_tick().await.unwrap();
 
     h.probe.set_disk_free(11 * GIB);
-    assert!(tick_after(&h, 10).await.is_empty());
+    assert_eq!(
+        tick_after(&h, 10).await.len(),
+        1,
+        "the level alerts until it recovers, so it still orders"
+    );
     assert_eq!(
         h.store.watch_events().len(),
         1,
@@ -386,7 +390,7 @@ async fn the_recovery_is_recorded_once_and_between_the_limits_nothing_changes() 
 }
 
 #[tokio::test]
-async fn a_shortage_that_goes_on_is_reported_again_at_the_interval_with_the_order_again() {
+async fn a_shortage_that_goes_on_orders_at_every_round_and_is_reported_again_at_the_interval() {
     let h = watching(|health| {
         health.repeat_after = Some(secs(300));
         health.swap = Some(swap(0, vec![command("purge", &[])]));
@@ -394,7 +398,11 @@ async fn a_shortage_that_goes_on_is_reported_again_at_the_interval_with_the_orde
     h.probe.set_swap_used(9 * GIB);
 
     assert_eq!(h.app.health_tick().await.unwrap().len(), 1);
-    assert!(tick_after(&h, 299).await.is_empty());
+    assert_eq!(
+        tick_after(&h, 299).await.len(),
+        1,
+        "the shortage is the trigger: it orders though no alert is said"
+    );
     let again = tick_after(&h, 1).await;
 
     assert_eq!(again.len(), 1);
@@ -1024,28 +1032,33 @@ async fn the_commands_of_an_order_run_in_turn_and_a_failure_does_not_stop_the_ne
 }
 
 #[tokio::test]
-async fn an_alert_that_is_repeated_runs_the_command_again() {
+async fn a_shortage_that_goes_on_runs_a_command_without_a_cooldown_at_every_round() {
     let h = watching(|health| {
         health.repeat_after = Some(secs(30));
         health.disk = Some(disk(0, vec![command("notify", &[])]));
     });
     h.probe.set_disk_free(GIB);
-    h.runner.script_child(ChildScript::exits(900, secs(0), 0));
-    h.runner.script_child(ChildScript::exits(901, secs(0), 0));
+    for pid in 900..904 {
+        h.runner.script_child(ChildScript::exits(pid, secs(0), 0));
+    }
     let driver = async {
         until("the first command", || ran(&h) == 1).await;
         for n in 2..=4 {
             h.clock.advance(TICK);
             until_sleeps(&h, n).await;
+            until("the command of the round", || ran(&h) == n).await;
         }
-        until("the second command", || ran(&h) == 2).await;
         h.signals.push(Signal::Terminate);
     };
 
     let (end, ()) = tokio::join!(h.daemon(), driver);
 
     assert_eq!(end.unwrap(), DaemonEnd::Finished);
-    assert_eq!(h.runner.spawned().len(), 2);
+    assert_eq!(
+        h.runner.spawned().len(),
+        4,
+        "once a round, at 0, 10, 20 and 30 s"
+    );
     let repeats: Vec<bool> = h
         .store
         .watch_events()
@@ -1055,11 +1068,15 @@ async fn an_alert_that_is_repeated_runs_the_command_again() {
             _ => None,
         })
         .collect();
-    assert_eq!(repeats, [false, true]);
+    assert_eq!(
+        repeats,
+        [false, true],
+        "the alert is said again only at `repeat_after`"
+    );
 }
 
 #[tokio::test]
-async fn an_order_made_while_a_command_still_runs_waits_and_is_run_when_the_loop_is_free() {
+async fn an_order_made_while_a_command_still_runs_is_made_again_and_run_when_the_loop_is_free() {
     let h = watching(|health| {
         health.repeat_after = Some(secs(20));
         health.disk = Some(disk(0, vec![command("slow", &[])]));
@@ -1076,13 +1093,13 @@ async fn an_order_made_while_a_command_still_runs_waits_and_is_run_when_the_loop
         assert_eq!(
             skipped(&h, SkipReason::Busy),
             0,
-            "the repeat at 20 s waits for the loop, it is not dropped"
+            "an alert's order that finds the loop busy is not said"
         );
         assert_eq!(ran(&h), 0, "still running");
         h.clock.advance(TICK);
         until_sleeps(&h, 4).await;
         until("the command to end", || ran(&h) >= 1).await;
-        // The order that waited is sent in the round after the loop was
+        // The order is made again and sent in the round after the loop was
         // freed, or in the one that freed it.
         let mut n = 5;
         while ran(&h) < 2 && n <= 7 {
@@ -1095,7 +1112,7 @@ async fn an_order_made_while_a_command_still_runs_waits_and_is_run_when_the_loop
                 n += 1;
             }
         }
-        until("the waiting order", || ran(&h) == 2).await;
+        until("the order made again", || ran(&h) == 2).await;
         h.signals.push(Signal::Terminate);
     };
 
@@ -1105,16 +1122,22 @@ async fn an_order_made_while_a_command_still_runs_waits_and_is_run_when_the_loop
     assert_eq!(
         h.runner.spawned().len(),
         2,
-        "the order that waited was run when the loop was free"
+        "the order was made again and run when the loop was free"
     );
     assert_eq!(skipped(&h, SkipReason::Busy), 0);
 }
 
 #[tokio::test]
-async fn of_two_orders_made_in_one_round_the_second_waits_and_runs_in_the_next() {
+async fn of_two_orders_made_in_one_round_the_second_runs_in_the_next_when_the_first_cools_down() {
     let h = watching(|health| {
         health.disk = Some(disk(0, vec![command("disk", &[])]));
-        health.memory = Some(memory(0, vec![command("memory", &[])]));
+        health.memory = Some(PartialMemory {
+            on_alert: Some(vec![Conditioned::new(
+                command("memory", &[]),
+                Some(secs(3600)),
+            )]),
+            ..memory(0, Vec::new())
+        });
     });
     h.probe.set_disk_free(GIB);
     h.probe.set_memory_available(GIB);
@@ -1139,9 +1162,10 @@ async fn of_two_orders_made_in_one_round_the_second_waits_and_runs_in_the_next()
     assert_eq!(
         programs,
         ["memory", "disk"],
-        "of the two alerts of one tier the memory goes first, the disk waits"
+        "of the two alerts of one tier the memory goes first; in its cooldown it \
+         is not due, so the disk goes next"
     );
-    assert_eq!(skipped(&h, SkipReason::Busy), 0, "no order is dropped");
+    assert_eq!(skipped(&h, SkipReason::Busy), 0, "nothing is said busy");
 }
 
 #[tokio::test]

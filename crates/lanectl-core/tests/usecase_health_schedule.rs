@@ -37,9 +37,8 @@ use lanectl_core::app::settings::{
 use lanectl_core::app::{AcquireHolder, AcquireReport, DaemonEnd, ScheduleView, WaitMode};
 use lanectl_core::domain::guard::GuardMode;
 use lanectl_core::domain::health::{
-    Alarm, BusyWhy, Bytes, Cadence, Conditioned, DiskReaction, DiskSlot, GaugeId, Level, Limit,
-    ReactionKey, ReactionOwner, ReactionRecord, ReactionTerms, ReactionWhat, ScheduleName,
-    ScheduledReaction, SkipKind, SkipReason, Waiting, When,
+    Alarm, Bytes, Cadence, Conditioned, DiskReaction, DiskSlot, GaugeId, Level, Limit, ReactionKey,
+    ReactionOwner, ReactionRecord, ReactionWhat, ScheduleName, ScheduledReaction, SkipReason,
 };
 use lanectl_core::domain::job::{CommandLine, RunOutcome, Signal};
 use lanectl_core::domain::space::{Kind, Pressure};
@@ -82,26 +81,22 @@ fn runs(programs: &[&str]) -> Vec<ScheduledReaction> {
         .collect()
 }
 
-fn schedule(
-    text: &str,
-    every: u64,
-    when: When,
-    timeout: u64,
-    run: Vec<ScheduledReaction>,
-) -> PartialSchedule {
+fn schedule(text: &str, every: u64, timeout: u64, run: Vec<ScheduledReaction>) -> PartialSchedule {
     PartialSchedule {
         name: name(text),
         cadence: Cadence::Every(secs(every)),
-        when,
         timeout: secs(timeout),
         run,
     }
 }
 
-/// A schedule that runs `programs`, whenever (`always`), with a long limit.
+/// A schedule that runs `programs` with a long limit.
 fn plain(text: &str, every: u64, programs: &[&str]) -> PartialSchedule {
-    schedule(text, every, When::Always, 3600, runs(programs))
+    schedule(text, every, 3600, runs(programs))
 }
+
+/// A cooldown longer than any test: the reaction runs once.
+const ONCE: Option<Span> = Some(Span::from_secs(100_000));
 
 fn watching_every(tick: Span, edit: impl FnOnce(&mut PartialHealth)) -> Harness {
     let h = Harness::with_settings(settings(|args| {
@@ -276,7 +271,6 @@ async fn a_schedule_that_was_just_seen_waits_its_interval_and_then_runs_every_in
         record_of(&h, "free"),
         Some(ReactionRecord {
             last_attempt_at: Some(at(60)),
-            waiting: None
         }),
         "the last start is the origin of the next due"
     );
@@ -356,7 +350,6 @@ async fn a_start_that_a_restart_finds_less_than_an_interval_old_is_not_run_again
         ReactionKey::of_schedule(&name("free")),
         ReactionRecord {
             last_attempt_at: Some(at(0)),
-            waiting: None,
         },
     );
 
@@ -375,7 +368,6 @@ async fn a_clock_that_stepped_back_does_not_make_a_schedule_run_sooner() {
         ReactionKey::of_schedule(&name("free")),
         ReactionRecord {
             last_attempt_at: Some(at(1000)),
-            waiting: None,
         },
     );
     let mut after_round: Vec<usize> = Vec::new();
@@ -427,7 +419,6 @@ async fn a_schedule_with_a_cleaning_among_its_reactions_reclaims_space_at_the_wa
         args.health.schedules = Some(vec![schedule(
             "everything",
             1,
-            When::Always,
             600,
             vec![ScheduledReaction::CleanAll],
         )]);
@@ -591,40 +582,6 @@ async fn schedules_due_in_one_round_run_one_a_round_in_the_order_they_fell_due_a
     );
 }
 
-#[tokio::test]
-async fn a_schedule_is_not_offered_again_within_the_retry_time_when_it_could_not_run() {
-    // A lease is held, so a schedule that asks for a quiet machine is left out
-    // each time the loop is asked; the loop is asked once for every retry time.
-    let tick = secs(100);
-    let h = watching_every(tick, |health| {
-        health.schedules = Some(vec![schedule(
-            "free",
-            86_400,
-            When::Quiet,
-            600,
-            runs(&["free"]),
-        )]);
-    });
-    h.store.plant_schedule(name("free"), EARLIER);
-    hold_lease(&h, "holder", 300).await;
-    let mut lists: Vec<usize> = Vec::new();
-
-    rounds_every(&h, tick, 5, |_| lists.push(h.processes.list_calls())).await;
-
-    // Rounds at 0, 100, 200, 300 and 400 seconds: asked at 0 and again at 300
-    // (five minutes later), never in between.
-    let first = lists[0];
-    assert_eq!(lists[1], first);
-    assert_eq!(lists[2], first);
-    assert_eq!(lists[3], first + 1, "offered again after five minutes");
-    assert_eq!(lists[4], first + 1);
-    assert_eq!(
-        skips(&h),
-        [(owner("free"), SkipReason::NotQuiet(BusyWhy::Leases(1)))],
-        "said once, in all that time"
-    );
-}
-
 // ── how a schedule is asked and recorded ───────────────────────────────────
 
 /// A lease held by the process `pid`, which exists.
@@ -638,73 +595,7 @@ async fn hold_lease(h: &Harness, who: &str, pid: u32) {
 }
 
 #[tokio::test]
-async fn a_schedule_that_asks_for_a_quiet_machine_is_left_out_whole_and_stays_due() {
-    let h = watching(vec![schedule(
-        "free",
-        100,
-        When::Quiet,
-        600,
-        runs(&["one", "two"]),
-    )]);
-    h.store.plant_schedule(name("free"), EARLIER);
-    hold_lease(&h, "holder", 300).await;
-
-    daemon_rounds(&h, 3).await;
-
-    assert!(spawned(&h).is_empty(), "none of its reactions ran");
-    assert_eq!(
-        skips(&h),
-        [(owner("free"), SkipReason::NotQuiet(BusyWhy::Leases(1)))]
-    );
-    assert_eq!(
-        record_of(&h, "free"),
-        Some(ReactionRecord {
-            last_attempt_at: None,
-            waiting: Some(Waiting {
-                kind: SkipKind::Leases,
-                since: START
-            })
-        }),
-        "no start is recorded: it is due until it runs"
-    );
-}
-
-#[tokio::test]
-async fn a_schedule_that_waited_runs_when_the_machine_is_quiet_and_clears_its_waiting() {
-    let tick = secs(100);
-    let h = watching_every(tick, |health| {
-        health.schedules = Some(vec![schedule(
-            "free",
-            86_400,
-            When::Quiet,
-            600,
-            runs(&["free"]),
-        )]);
-    });
-    h.store.plant_schedule(name("free"), EARLIER);
-    hold_lease(&h, "holder", 300).await;
-    script_runs(&h, 1);
-
-    rounds_every(&h, tick, 5, |n| {
-        if n == 1 {
-            // The holder is gone; the retry time ends at the fourth round.
-            h.processes.set_absent(300);
-        }
-    })
-    .await;
-
-    assert_eq!(spawned(&h), ["free"]);
-    assert_eq!(
-        record_of(&h, "free"),
-        Some(ReactionRecord {
-            last_attempt_at: Some(at(300)),
-            waiting: None
-        })
-    );
-}
-
-#[tokio::test]
-async fn a_schedule_that_does_not_ask_for_quiet_runs_while_a_lease_is_held_and_is_still_asked() {
+async fn a_schedule_runs_while_a_lease_is_held_and_records_its_start() {
     let h = watching(vec![plain("free", 100, &["free"])]);
     h.store.plant_schedule(name("free"), EARLIER);
     hold_lease(&h, "holder", 300).await;
@@ -717,7 +608,7 @@ async fn a_schedule_that_does_not_ask_for_quiet_runs_while_a_lease_is_held_and_i
     assert_eq!(
         record_of(&h, "free").unwrap().last_attempt_at,
         Some(START),
-        "an `always` schedule is asked too, to move its record"
+        "a lease does not hold it back"
     );
 }
 
@@ -733,8 +624,8 @@ async fn a_schedule_whose_record_cannot_be_read_is_not_run_and_the_event_says_so
     };
     let h = watching(vec![plain("free", 100, &["free"])]);
     h.store.plant_schedule(name("free"), EARLIER);
-    // The first of the two reads of the question, the last two of the round.
-    h.store.fail_read(counts.0 - 1, Failure::Query);
+    // The read of its record, the last read of the round.
+    h.store.fail_read(counts.0, Failure::Query);
 
     daemon_rounds(&h, 1).await;
 
@@ -778,10 +669,10 @@ async fn a_command_of_an_alert_that_outlasts_its_limit_is_stopped_and_the_next_o
         health.disk = Some(disk(vec![
             Conditioned::limited(
                 DiskReaction::Command(command("slow")),
-                ReactionTerms::ALWAYS,
+                ONCE,
                 Limit::Within(secs(30)),
             ),
-            notify(),
+            Conditioned::new(DiskReaction::Command(command("notify")), ONCE),
         ]));
     });
     h.probe.set_disk_free(GIB);
@@ -833,13 +724,7 @@ async fn a_command_of_an_alert_that_outlasts_its_limit_is_stopped_and_the_next_o
 #[tokio::test]
 async fn a_command_that_ignores_the_signal_of_its_limit_is_killed_when_the_grace_period_is_over() {
     let h = watching_every(TICK, |health| {
-        health.schedules = Some(vec![schedule(
-            "free",
-            1000,
-            When::Always,
-            30,
-            runs(&["stubborn"]),
-        )]);
+        health.schedules = Some(vec![schedule("free", 1000, 30, runs(&["stubborn"]))]);
     });
     h.store.plant_schedule(name("free"), EARLIER);
     h.runner
@@ -885,13 +770,7 @@ async fn a_command_that_ignores_the_signal_of_its_limit_is_killed_when_the_grace
 #[tokio::test]
 async fn the_limit_of_a_schedule_is_given_to_each_of_its_commands_from_its_own_start() {
     let h = watching_every(TICK, |health| {
-        health.schedules = Some(vec![schedule(
-            "free",
-            1000,
-            When::Always,
-            30,
-            runs(&["one", "two"]),
-        )]);
+        health.schedules = Some(vec![schedule("free", 1000, 30, runs(&["one", "two"]))]);
     });
     h.store.plant_schedule(name("free"), EARLIER);
     h.runner.script_child(long_running(900));
@@ -927,7 +806,7 @@ async fn a_command_that_ends_before_its_limit_records_no_time_out() {
     let h = watching_every(TICK, |health| {
         health.disk = Some(disk(vec![Conditioned::limited(
             DiskReaction::Command(command("quick")),
-            ReactionTerms::ALWAYS,
+            None,
             Limit::Within(secs(30)),
         )]));
     });
@@ -944,7 +823,12 @@ async fn a_command_that_ends_before_its_limit_records_no_time_out() {
 async fn a_reaction_of_an_alert_without_a_limit_has_none_and_reads_no_fact() {
     let h = watching_every(TICK, |health| {
         health.repeat_after = Some(secs(10_000_000));
-        health.disk = Some(disk(vec![notify()]));
+        // A cooldown past the end of the test: the command, which ends after
+        // a long time, is not run again when it has.
+        health.disk = Some(disk(vec![Conditioned::new(
+            DiskReaction::Command(command("notify")),
+            Some(secs(10_000_000)),
+        )]));
     });
     h.probe.set_disk_free(GIB);
     h.runner.script_child(long_running(900));
@@ -977,7 +861,6 @@ async fn a_cleaning_whose_limit_comes_is_cancelled_and_waited_for_never_dropped(
         args.health.schedules = Some(vec![schedule(
             "everything",
             100_000,
-            When::Always,
             30,
             vec![ScheduledReaction::CleanAll],
         )]);
@@ -1039,7 +922,6 @@ async fn status_says_for_each_schedule_when_it_is_due_next_or_that_no_daemon_has
         ReactionKey::of_schedule(&name("started")),
         ReactionRecord {
             last_attempt_at: Some(at(0)),
-            waiting: None,
         },
     );
     // A schedule the settings no longer write is not shown.
@@ -1062,28 +944,23 @@ async fn status_says_for_each_schedule_when_it_is_due_next_or_that_no_daemon_has
         ]
     );
     assert!(
-        status.health.watched.is_empty() && status.health.waiting.is_empty(),
+        status.health.watched.is_empty(),
         "a schedule is no watched resource"
     );
 }
 
 #[tokio::test]
-async fn status_says_since_when_a_schedule_is_due_and_what_it_waits_for_and_writes_nothing() {
+async fn status_says_since_when_a_schedule_is_due_and_writes_nothing() {
     let h = watching(vec![
         plain("late", 100, &["a"]),
-        plain("waits", 100, &["b"]),
+        plain("never", 100, &["b"]),
     ]);
     h.store.plant_schedule(name("late"), EARLIER);
-    h.store.plant_schedule(name("waits"), EARLIER);
-    let waiting = Waiting {
-        kind: SkipKind::Leases,
-        since: at(5),
-    };
+    h.store.plant_schedule(name("never"), EARLIER);
     h.store.plant_reaction_run(
-        ReactionKey::of_schedule(&name("waits")),
+        ReactionKey::of_schedule(&name("never")),
         ReactionRecord {
             last_attempt_at: None,
-            waiting: Some(waiting),
         },
     );
     let writes = h.store.writes();
@@ -1095,14 +972,8 @@ async fn status_says_since_when_a_schedule_is_due_and_what_it_waits_for_and_writ
     assert_eq!(
         shown,
         [
-            ScheduleView::Overdue {
-                since: due_since,
-                waiting: None
-            },
-            ScheduleView::Overdue {
-                since: due_since,
-                waiting: Some(waiting)
-            },
+            ScheduleView::Overdue { since: due_since },
+            ScheduleView::Overdue { since: due_since },
         ]
     );
     assert_eq!(h.store.writes(), writes, "status writes nothing");
@@ -1110,33 +981,6 @@ async fn status_says_since_when_a_schedule_is_due_and_what_it_waits_for_and_writ
         h.store.schedules().len(),
         2,
         "and does not mark a schedule as seen"
-    );
-}
-
-#[tokio::test]
-async fn a_waiting_said_for_an_earlier_due_moment_is_not_shown_for_this_one() {
-    let h = watching(vec![plain("late", 100, &["a"])]);
-    h.store.plant_schedule(name("late"), EARLIER);
-    // Said at EARLIER, before the schedule fell due again at EARLIER + 100.
-    h.store.plant_reaction_run(
-        ReactionKey::of_schedule(&name("late")),
-        ReactionRecord {
-            last_attempt_at: None,
-            waiting: Some(Waiting {
-                kind: SkipKind::Leases,
-                since: EARLIER,
-            }),
-        },
-    );
-
-    let status = h.status().await.unwrap();
-
-    assert_eq!(
-        status.health.schedules[0].view,
-        ScheduleView::Overdue {
-            since: EARLIER.saturating_add(secs(100)),
-            waiting: None
-        }
     );
 }
 
@@ -1168,7 +1012,6 @@ async fn a_schedule_with_a_census_runs_the_census_when_it_is_due_and_removes_not
     let h = watching_with_census(vec![schedule(
         "survey",
         1,
-        When::Always,
         3600,
         vec![ScheduledReaction::Census],
     )]);
@@ -1202,7 +1045,6 @@ async fn a_schedule_with_a_census_that_is_not_due_does_not_walk_the_disk() {
     let h = watching_with_census(vec![schedule(
         "survey",
         3600,
-        When::Always,
         3600,
         vec![ScheduledReaction::Census],
     )]);

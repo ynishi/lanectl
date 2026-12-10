@@ -36,10 +36,10 @@
 //!   [`Standing`]).
 //! - `order`: the reactions a rule carries and the order one alert makes
 //!   ([`DiskReaction`], [`Reaction`], [`ReactionOrder`], [`SkipReason`]).
-//! - `terms`: the conditions a reaction runs under, how long it may run, and
-//!   the one function that decides whether it runs and whether a skip is said
-//!   ([`Conditioned`], [`ReactionTerms`], [`Limit`], [`Conditioned::admit`],
-//!   [`ReactionKey`], [`ReactionRecord`]).
+//! - `terms`: how often a reaction may run, how long it may run, and the one
+//!   function that decides whether its cooldown is over ([`Conditioned`],
+//!   [`Cooldown`], [`Limit`], [`Conditioned::cooldown`], [`ReactionKey`],
+//!   [`ReactionRecord`]).
 //! - `owner`: who a reaction answers, a level of a resource or a schedule
 //!   ([`ReactionOwner`]).
 //! - `schedule`: reactions that run every so often, when one is due and in
@@ -47,14 +47,10 @@
 //!   [`Schedule::order`], [`RoundOrders::of`], [`ScheduleRounds`]).
 //! - `rank`: which order goes first, and how pressing a cleaning of it is
 //!   ([`OrderRank`], [`Tier`]).
-//! - `pending`: the orders of alerts that wait for the reaction loop, and which
-//!   of them are still worth answering ([`PendingAlerts`], [`AlarmStatus`]).
 //! - `preempt`: whether a waiting order cuts the running one short, and how an
 //!   order is stopped ([`Preemption::decide`], [`OrderCut`], [`OrderSeq`]).
 //! - `time_of_day`: a time of day with its offset from UTC, for a schedule that
 //!   runs once a day ([`TimeOfDay`], [`Cadence`]).
-//! - `quiet`: whether the machine is quiet, and if not why
-//!   ([`Quietness::of`], [`BusyWhy`]).
 //! - `state`: where one level stands, and the one function that moves it
 //!   ([`GaugeState::assess`], [`GaugeState::covered`]).
 //! - `ladder`: where the levels of one thing stand, and the one function that
@@ -71,8 +67,12 @@
 //!   time and the rule come in as arguments.
 //! - A shortage is reported only after it has lasted the holding time, once,
 //!   and again at the repeat interval while it lasts; its end is reported once,
-//!   when the reading is past the leaving limit. Between the limits nothing
-//!   changes.
+//!   when the reading is past the leaving limit. Between the limits the level
+//!   does not change.
+//! - Monitoring is only a trigger: every reading that leaves a level alerting
+//!   makes its order again, whether or not the alert is said again. Whether a
+//!   reaction of the order runs is its cooldown's alone
+//!   ([`Conditioned::cooldown`]).
 //! - A reading that could not be taken changes no gauge state, and a resource
 //!   no reading was ever taken of is not "ok": it is not read.
 //! - A state is kept only for the rule it was judged for ([`Subject`], and
@@ -95,11 +95,11 @@
 //!   memory pressure as [`StageSpec`]s, which carry no stage: the stage of each
 //!   level is fixed by [`Watched::pressure`]); the limits, the levels and the
 //!   ladder cannot be made outside this module.
-//! - Whether a reaction of an order runs now is decided by
-//!   [`Conditioned::admit`], whether the machine is quiet by
-//!   [`Quietness::of`], and what a reaction is called by [`ReactionKey::of`]
-//!   (a schedule's record by [`ReactionKey::of_schedule`]); a caller takes
-//!   their answers and does not decide again.
+//! - Whether a reaction of an order may run now is decided by
+//!   [`Conditioned::cooldown`] (for a whole order, [`ReactionOrder::due`]), and
+//!   what a reaction is called by [`ReactionKey::of`] (a schedule's record by
+//!   [`ReactionKey::of_schedule`]); a caller takes their answers and does not
+//!   decide again.
 //! - An order is made in one of two places: [`GaugeState::assess`] for an
 //!   alert and [`Schedule::order`] for a schedule that is due. Which questions
 //!   an order asks is [`ReactionOrder::plan`]'s, when a schedule is due
@@ -109,10 +109,10 @@
 //!   read for it. What goes first, what cuts another short
 //!   ([`Preemption::decide`]) and what a cleaning is asked at
 //!   ([`OrderRank::urgency`]) go by the rank.
-//! - An order of an alert is not dropped because the reaction loop was busy: it
-//!   waits in [`PendingAlerts`] until it is taken or its alarm is found cleared.
-//!   Only an order of a schedule is dropped when the loop is busy
-//!   ([`SkipReason::Busy`]).
+//! - Nothing waits for the reaction loop: an order that is not handed on in a
+//!   round is made again at the next round while its level still alerts or its
+//!   schedule is still due. A schedule that was not handed on is said
+//!   ([`SkipReason::Busy`]) once per due moment.
 
 mod amount;
 mod bytes;
@@ -121,12 +121,10 @@ mod kind;
 mod ladder;
 mod order;
 mod owner;
-mod pending;
 mod preempt;
 mod pressure;
 mod probe_state;
 mod process_group;
-mod quiet;
 mod rank;
 mod reading;
 mod record;
@@ -153,12 +151,10 @@ pub use order::{
 };
 pub(crate) use order::{DoPlace, NotHere, ProjectWithoutWorktrees, alert_here};
 pub use owner::{InvalidOwnerFields, OwnerFields, ReactionOwner};
-pub use pending::{AlarmStatus, PendingAlerts};
 pub use preempt::{OrderCut, OrderSeq, Preempt, Preemption};
 pub use pressure::PressureLevel;
 pub use probe_state::ProbeState;
 pub use process_group::{InvalidSelection, ProcessGroup, Selection, SelectionMark};
-pub use quiet::{BusyWhy, Quietness};
 pub use rank::{OrderRank, Tier};
 pub use reading::{Probe, Reading, ReadingNote, VolumeName};
 pub use record::{Checked, GaugeRecord};
@@ -168,14 +164,11 @@ pub use rule::{
 };
 pub(crate) use schedule::RefusedStep;
 pub use schedule::{
-    Cadence, Due, Handed, InvalidSchedule, InvalidScheduleName, Offer, RoundOrders, Schedule,
+    Cadence, Due, Handed, InvalidSchedule, InvalidScheduleName, RoundOrders, Schedule,
     ScheduleName, ScheduleRecord, ScheduleRounds, ScheduledOrder, ScheduledReaction,
 };
 pub use state::{Assessed, GaugeState};
 pub use subject::{InvalidSubject, Subject};
-pub use terms::{
-    Admission, Admitted, Conditioned, Doing, Episode, Limit, Notice, ReactionKey, ReactionRecord,
-    ReactionTerms, SkipKind, Waiting, When,
-};
+pub use terms::{Conditioned, Cooldown, Doing, Limit, ReactionKey, ReactionRecord};
 pub use time_of_day::{InvalidTimeOfDay, TimeOfDay};
 pub use view::{GaugeView, ProbeView};

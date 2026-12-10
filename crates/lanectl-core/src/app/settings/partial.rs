@@ -23,7 +23,7 @@ use crate::domain::cleanup::CleanMode;
 use crate::domain::guard::{GuardMode, ProcessPattern, StopScope};
 use crate::domain::health::{
     Amount, Bytes, Cadence, Conditioned, DiskName, DiskReaction, GroupName, ScheduleName,
-    ScheduledReaction, When,
+    ScheduledReaction,
 };
 use crate::domain::ids::{EnvName, LaneName, RecipeName, ResourceClass};
 use crate::domain::job::{CommandLine, Priority};
@@ -244,8 +244,6 @@ pub struct PartialSchedule {
     pub name: ScheduleName,
     /// How often it runs: the `every` or the `at` that was written.
     pub cadence: Cadence,
-    /// When it may run; `always` unless written.
-    pub when: When,
     /// How long each of its reactions may run.
     pub timeout: Span,
     /// What it does, in order.

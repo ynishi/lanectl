@@ -7,8 +7,9 @@
 //!     ▲                         │ not short                              │  GaugeAlert (repeat: false) + order
 //!     │                         ▼                                        │
 //!     └───────────────── Normal (nothing recorded)                       │ still short, or between the limits:
-//!     ▲                                                                  │   every `repeat_after` since notified_at
-//!     │         past the leaving limit                                   │   notified_at = now, GaugeAlert (repeat: true) + order
+//!     ▲                                                                  │   the order, at every reading
+//!     │                                                                  │   every `repeat_after` since notified_at:
+//!     │         past the leaving limit                                   │   notified_at = now, GaugeAlert (repeat: true)
 //!     └──────────────────────────────────────────────────────────────────┘
 //!                          GaugeRecovered
 //! ```
@@ -17,7 +18,7 @@
 //! |---|---|---|---|
 //! | `Normal` | `Pending{since: now}` | unchanged | unchanged |
 //! | `Pending{since}` | alert once `now - since >= hold`, else unchanged | `Normal` | `Normal` |
-//! | `Alerting{..}` | repeat once `now - notified_at >= repeat_after`, else unchanged | the same as short | `Normal` and `GaugeRecovered` |
+//! | `Alerting{..}` | the order; and the alert again once `now - notified_at >= repeat_after` | the same as short | `Normal` and `GaugeRecovered` |
 //!
 //! In the first row, a `hold` of zero alerts at once: `Normal` takes the
 //! reading as `Pending{since: now}` and judges that, so `now - since` is zero,
@@ -37,9 +38,16 @@
 //!
 //! - [`GaugeState::assess`] and [`GaugeState::covered`] are the only functions
 //!   that change a state. `assess` returns the event to record and the order
-//!   to run together with it. An order is returned exactly when an alert is,
-//!   and only when the level has something to do. Nothing else builds an
-//!   order.
+//!   to run. A level that is short is the trigger of its reactions: an order
+//!   is returned at every reading that leaves the level `Alerting` (the first
+//!   alert, and every reading after it until the level recovers), and only
+//!   when the level has something to do. Whether a reaction of it runs then is
+//!   its cooldown's question ([`Conditioned::cooldown`](super::Conditioned::cooldown)),
+//!   not the state's. Nothing else builds an order.
+//! - `repeat_after` says only how often an alert that goes on is recorded
+//!   again ([`WatchEvent::GaugeAlert`] with `repeat: true`, which a push rule
+//!   may pass on); it never holds an order back. `notified_at` is the time of
+//!   the last of those records and nothing else.
 //! - A shortage that ends before its holding time records nothing: `Pending`
 //!   goes back to `Normal` without an event.
 //! - Between the two limits nothing changes. `Pending` counts as not short
@@ -72,11 +80,11 @@ pub enum GaugeState {
         /// When the shortage began.
         since: Timestamp,
     },
-    /// Short for the holding time, and reported.
+    /// Short for the holding time, and reported: its reactions are due.
     Alerting {
         /// When the shortage began.
         since: Timestamp,
-        /// When it was last reported.
+        /// When the alert was last recorded.
         notified_at: Timestamp,
     },
 }
@@ -88,8 +96,9 @@ pub struct Assessed {
     pub next: GaugeState,
     /// The alert or the recovery to record, if the reading made one.
     pub event: Option<WatchEvent>,
-    /// What an alert asks to be done; `None` when the rule says nothing, and
-    /// always `None` without an alert.
+    /// What a level that is alerting after the reading asks to be done;
+    /// `None` when the rule says nothing, and always `None` when the level is
+    /// not alerting.
     pub order: Option<ReactionOrder>,
 }
 
@@ -132,7 +141,11 @@ impl GaugeState {
                 if now.since(notified_at) >= rule.repeat_after() {
                     Self::alert(since, true, reading, now, rule)
                 } else {
-                    Assessed::quiet(self)
+                    Assessed {
+                        next: self,
+                        event: None,
+                        order: rule.order_for(reading, since),
+                    }
                 }
             }
         }
@@ -383,9 +396,28 @@ mod tests {
         }
     }
 
+    /// What a reading that leaves `alerting()` as it is gives: no event, and
+    /// the order again.
+    fn ordered_again() -> Assessed {
+        Assessed {
+            next: alerting(),
+            event: None,
+            order: Some(order()),
+        }
+    }
+
     #[test]
-    fn a_shortage_that_goes_on_is_not_reported_again_before_the_interval() {
-        let done = alerting().assess(&free(9), at(160 + 899), &disk());
+    fn a_shortage_that_goes_on_orders_at_every_reading_without_a_new_alert() {
+        for now in [161, 200, 160 + 899] {
+            let done = alerting().assess(&free(9), at(now), &disk());
+            assert_eq!(done, ordered_again(), "at {now}");
+        }
+    }
+
+    #[test]
+    fn a_level_with_nothing_to_do_orders_nothing_while_it_goes_on() {
+        let rule = disk_with(60, vec![]);
+        let done = alerting().assess(&free(9), at(200), &rule);
         assert_eq!(done, Assessed::quiet(alerting()));
     }
 
@@ -406,11 +438,11 @@ mod tests {
     }
 
     #[test]
-    fn between_the_limits_an_alerting_resource_stays_alerting_and_is_still_repeated() {
-        let quiet = alerting().assess(&free(11), at(200), &disk());
-        assert_eq!(quiet, Assessed::quiet(alerting()));
+    fn between_the_limits_an_alerting_resource_stays_alerting_and_is_still_ordered_and_repeated() {
+        let between = alerting().assess(&free(11), at(200), &disk());
+        assert_eq!(between, ordered_again());
         let at_the_leaving_limit = alerting().assess(&free(12), at(200), &disk());
-        assert_eq!(at_the_leaving_limit, Assessed::quiet(alerting()));
+        assert_eq!(at_the_leaving_limit, ordered_again());
         let repeated = alerting().assess(&free(11), at(160 + 900), &disk());
         assert_eq!(repeated.event, Some(alert(1060, free(11), true)));
         assert_eq!(repeated.order, Some(order()));
@@ -448,7 +480,7 @@ mod tests {
     #[test]
     fn a_clock_that_stepped_back_does_not_report_again_or_end_a_hold() {
         let done = alerting().assess(&free(9), at(100), &disk());
-        assert_eq!(done, Assessed::quiet(alerting()));
+        assert_eq!(done, ordered_again(), "still short, so still ordered");
         let pending = GaugeState::Pending { since: at(100) };
         let done = pending.assess(&free(9), at(50), &disk());
         assert_eq!(done, Assessed::quiet(pending));
@@ -533,7 +565,12 @@ mod tests {
             })
         );
         let between = alerted.next.assess(&used(7), at(70), &swap());
-        assert_eq!(between, Assessed::quiet(alerted.next));
+        assert_eq!(between.next, alerted.next);
+        assert_eq!(between.event, None);
+        assert_eq!(
+            between.order, alerted.order,
+            "still ordered between the limits"
+        );
         let recovered = alerted.next.assess(&used(5), at(80), &swap());
         assert_eq!(recovered.next, GaugeState::Normal);
         assert!(matches!(

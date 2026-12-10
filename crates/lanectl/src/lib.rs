@@ -351,8 +351,8 @@
 //!   stored then is left over from before;
 //! - `health`: each watched resource with its gauge (`NotRead`, `Ok`, or
 //!   `Short` with its level and since when) and whether it can be read, each
-//!   reaction of an alert that waits and why, each schedule the settings write
-//!   (`NotSeen`, `Next`, or `Overdue` and what it waits for), and the census.
+//!   schedule the settings write (`NotSeen`, `Next`, or `Overdue` and since
+//!   when), and the census.
 //!
 //! It writes nothing. A daemon reads its settings once, when it starts, and
 //! builds the report with them, so an edit to the settings file shows only
@@ -429,8 +429,8 @@
 //! also lists `light` commands, which write build output but need no lease:
 //! `cargo check` and `cargo clippy` by default. The guard does not judge a light
 //! command, so it is never recorded or stopped (not even below a language
-//! server, which no longer matters for it), and it is not counted below a lease;
-//! `when = "quiet"` still counts it as a build. A recipe's lists are replaced in a layer of the settings by writing
+//! server, which no longer matters for it), and it is not counted below a lease.
+//! A recipe's lists are replaced in a layer of the settings by writing
 //! `heavy` or `light`, and added to by `heavy_add` and `light_add`, which go after
 //! the list as it stands (the built-in one or what an earlier layer made); a
 //! later layer that writes `heavy` drops what an earlier layer added. `value_flags`
@@ -507,7 +507,8 @@
 //! hold and no command when `[health.pressure]` is not written. A rule gives two limits and a holding time:
 //! a resource that is past the first limit for the whole of `hold` is recorded
 //! as an alert, the alert is recorded again every `health.repeat_after` while
-//! the shortage lasts, and a reading past the second limit records the
+//! the shortage lasts (the record only: the alert's `on_alert` is due at every
+//! round while it lasts), and a reading past the second limit records the
 //! recovery once. A reading between the two limits changes nothing, so a
 //! resource that hovers near the line does not alert and recover over and over.
 //! A rule may have a second level, `[health.disk.critical]` (and the same for
@@ -544,17 +545,17 @@
 //! (a removal that hangs) is given up: the daemon ends with exit 0 and a note
 //! on stderr, and the hold it took ends by itself.
 //!
-//! An `on_alert` entry may carry terms. `when = "quiet"` runs it only when no
-//! lease is active, no job waits, no hold is on a workspace and no build
-//! runs anywhere on the machine; a machine on which that cannot be told is not
-//! quiet. `min_interval = <seconds>` keeps it from being started again within
-//! that time of the last time it was started or tried to be, even when its
-//! program could not start. An entry that is left out for either reason is
-//! recorded once (`reaction_skipped`, with the reason) for as long as the reason
-//! stays of one kind, and again when the kind changes, when the entry runs,
-//! when a new shortage begins or when the daemon starts; `status` lists the
-//! entries that wait. An entry without terms runs at every alert, reads nothing
-//! to decide and writes no record, as it always did. `[health.env]` adds
+//! Monitoring is only a trigger: while a level alerts, its `on_alert` is due at
+//! every round of the daemon. An entry runs when no order is running and its
+//! cooldown has passed: `min_interval = <seconds>` keeps it from being started
+//! again within that time of the last time it was started or tried to be, even
+//! when its program could not start. An entry in its cooldown is simply not
+//! due, and nothing is recorded for it. Nothing else holds an entry back: not a
+//! lease, not a build, not a restart of the daemon or a change of the settings
+//! (the first round that finds the level short orders it). An entry without
+//! `min_interval` runs at every round its level alerts and the loop is free,
+//! reads nothing to decide and writes no record. A `when` (the old `always` or
+//! `quiet`) is refused naming its key. `[health.env]` adds
 //! variables to the environment of every command of an alert, over the
 //! daemon's own; a `PATH` written there is also where the command's program is
 //! looked up. An entry may also carry `timeout = <seconds>`:
@@ -564,8 +565,7 @@
 //!
 //! The same loop runs `[[health.schedule]]`: reactions that run every so many
 //! seconds or once a day, with or without a rule. A schedule has a `name`,
-//! an `every` or an `at` (one of the two, not both), a
-//! `when` (`always` or `quiet`, asked once for the whole schedule), a required
+//! an `every` or an `at` (one of the two, not both), a required
 //! `timeout` for each of its reactions, and a `run` list of commands,
 //! `{ do = "clean" }`, which reclaims space at the pressure `warning`, `{ do = "worktrees" }`, which
 //! removes the unused worktrees of every project (as `lanectl worktrees` does),
@@ -1232,15 +1232,14 @@
 //! - A command of `on_alert` has no time limit unless its entry has a
 //!   `timeout` (a schedule's reactions always have one): without it only the
 //!   stop of the daemon ends one that does not end. A command that hangs holds
-//!   the loop that runs the reactions, so every alert that comes meanwhile
-//!   waits for it, whatever its terms (`when = "quiet"` and `min_interval` are
-//!   asked when the order runs, not before); only an order of a critical alert
-//!   stops it, and only when it is a schedule's or a warning's. With a
-//!   `timeout` it holds the loop for at most that long and `timing.signal_grace`.
-//!   A schedule that runs also holds it, and a critical alert's order stops
-//!   it, so a schedule's `timeout` does not decide how late a critical alert
-//!   is. A waiting order is kept in memory only: a stop of the daemon records
-//!   each as skipped (`shutting_down`).
+//!   the loop that runs the reactions, so no other order runs meanwhile (each
+//!   is made again at every round while its level alerts); only an order of a
+//!   critical alert stops it, and only when it is a schedule's or a warning's.
+//!   With a `timeout` it holds the loop for at most that long and
+//!   `timing.signal_grace`. A schedule that runs also holds it, and a critical
+//!   alert's order stops it, so a schedule's `timeout` does not decide how
+//!   late a critical alert is. No order waits in memory: one that is not
+//!   handed on in a round is made again at the next.
 //! - A time limit does not end a reclaim that is in the middle of a removal:
 //!   the limit cancels the reclaim, which stops before its next removal, but a
 //!   removal that has started runs until it
@@ -1249,9 +1248,7 @@
 //!   passed the start of its last run plus `every` again (or the next `at`
 //!   after it); a large step back stops it for as long.
 //! - `[health.env]` reaches the commands of `on_alert` and of the schedules and
-//!   nothing else: not the recipes' commands. Whether a build runs anywhere
-//!   is read from the process table of the user the daemon runs as, so a build
-//!   of another user is not seen by `when = "quiet"`.
+//!   nothing else: not the recipes' commands.
 //! - The guard stops no process unless `guard.mode` is `enforce`, which is not
 //!   the default. It sees only the processes of the user it runs as, and a process whose
 //!   command or start time the platform does not give is not judged. A heavy
@@ -1269,14 +1266,12 @@
 //!   guard errs on the side of not stopping. A command that would have been
 //!   heavy is read again with the words of the `lead` of the recipe's patterns
 //!   accepted in any position, and one that fits is light: the guard does not
-//!   judge it, and `when = "quiet"` still counts it, as it counts a
-//!   build. A value that happens to be the word of a heavy command (`cargo
+//!   judge it. A value that happens to be the word of a heavy command (`cargo
 //!   --foo build check`) can still be taken for the subcommand and be heavy
 //!   when it is not; `value_flags` is how that is kept small. A cargo command
 //!   that was heavy before the subcommand decided (it had one of the words
-//!   anywhere, as `cargo fmt -p test` has `test`) is heavy or light now, so what
-//!   `when = "quiet"` sees does not shrink; a command that was not heavy before is as it
-//!   was. Cargo's own aliases `b`, `t`, `r` and `c` are in the lists; an alias
+//!   anywhere, as `cargo fmt -p test` has `test`) is heavy or light now; a
+//!   command that was not heavy before is as it was. Cargo's own aliases `b`, `t`, `r` and `c` are in the lists; an alias
 //!   the user defines is a word of its own and is found when a pattern names it.
 //!   A `script` is not read again this way: a script that was not found is not
 //!   judged, which is what it was before.

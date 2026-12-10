@@ -292,7 +292,7 @@ async fn what_the_file_reader_refuses_names_its_key() {
 async fn a_schedule_runs_the_worktrees_of_every_project_or_of_one() {
     let text = format!(
         "{WEBAPP}[[health.schedule]]\nname = \"trees\"\nevery = 300\ntimeout = 120\n\
-         when = \"quiet\"\nrun = [{{ do = \"worktrees\" }}, {{ do = \"worktrees\", project = \"webapp\" }}]\n"
+         run =[{{ do = \"worktrees\" }}, {{ do = \"worktrees\", project = \"webapp\" }}]\n"
     );
     let sourced = settings_of(&text).await.unwrap();
     let schedules = sourced.settings().health().schedules();

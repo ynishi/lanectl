@@ -15,8 +15,8 @@
 //!
 //! - Only a critical order cuts another short, and only one of a tier below
 //!   critical. Two orders of one tier never cut each other, and a warning cuts
-//!   nothing: its reactions are mostly asked to run when the machine is quiet,
-//!   and a cut would often stop work for nothing. The tiers are compared in
+//!   nothing: a warning is not pressing enough to stop work that has started,
+//!   and its order is made again at the next round anyway. The tiers are compared in
 //!   [`Preemption::decide`] and nowhere else.
 //! - A cut names the order it is meant for ([`OrderSeq`]). The one that applies
 //!   it checks the number against the order that is running, so a cut that

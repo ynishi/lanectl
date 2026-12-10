@@ -392,6 +392,22 @@ and this project adheres to
 
 ### Changed
 
+- Monitoring is only a trigger. While a level stays short, its `on_alert` is
+  due at every round of the daemon, not only when the alert is recorded: an
+  entry runs when no order is running and its `min_interval` (now its
+  cooldown, counted from its last start) has passed. `health.repeat_after`
+  still sets how often a lasting alert is recorded and pushed again, and holds
+  back no reaction. Nothing else holds a reaction back: a held lease, a build,
+  a restart of the daemon or a change of the settings does not, and the first
+  round that finds the level short orders it. Orders still run one at a time,
+  each under its `timeout`, critical alerts before warnings before schedules,
+  and a critical alert still stops a lower order. An order that finds another
+  running is made again at the next round instead of waiting in memory.
+- A schedule that finds the reaction loop busy is tried again at the next
+  round (it was held back for 300 s); it is recorded as `busy` once for each
+  due moment.
+- `space_reclaimed` also says how long the reclaim took (`took`); a record
+  written by an earlier version has none.
 - A burst is judged by the OS memory pressure only. The memory available and
   the swap in use are capacity: a machine can have little of either free and
   still be under no pressure, so they no longer close or open the gate of a
@@ -607,6 +623,20 @@ and this project adheres to
   command that reads the `detail` gets the new text. Whether a sweep runs is
   decided as before. A record written by an earlier version is read as before and
   says only that it could not be told.
+
+### Removed
+
+- `when` (`always` or `quiet`) of an `on_alert` entry and of a
+  `[[health.schedule]]`. A settings file that still writes it is refused
+  naming its key (`health.disk.on_alert[0].when`, `health.schedule[0].when`):
+  remove it. A reaction is no longer held for a quiet machine.
+- The reasons `too_soon` and `not_quiet` of `reaction_skipped`: an entry in its
+  cooldown is simply not due and records nothing. Such events written by an
+  earlier version are read back as retired `reaction_skipped` records.
+- The list of reactions that wait in `status` (`health.waiting`) and what an
+  overdue schedule waits for (`Overdue.waiting`): nothing waits any more. The
+  record of a reaction keeps only its last start; a record an earlier version
+  wrote with what it waited for still loads.
 
 ### Fixed
 

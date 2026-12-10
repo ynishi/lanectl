@@ -234,11 +234,13 @@ async fn a_share_of_the_total_is_short_strictly_below_the_entering_share_and_rec
     assert_eq!(h.store.watch_events(), [alert_of(149, 10)]);
 
     // Exactly at the entering share and above it, up to the leaving share,
-    // nothing changes: the shortage stays and is not recovered.
+    // nothing changes: the shortage stays, orders at each reading and is not
+    // recovered.
     for (available, when) in [(150, 20), (151, 30), (199, 40), (200, 50)] {
         h.probe.set_memory(available, 1000);
-        assert!(
-            tick_after(&h, 10).await.is_empty(),
+        assert_eq!(
+            owners(&tick_after(&h, 10).await),
+            ["memory"],
             "{available} of 1000 at {when}"
         );
         assert_eq!(
@@ -274,7 +276,7 @@ async fn a_share_follows_the_total_of_each_reading() {
     assert_eq!(owners(&h.app.health_tick().await.unwrap()), ["memory"]);
     // 300 of 2000 is exactly 15%, and 401 of 2000 is above 20%.
     h.probe.set_memory(300, 2000);
-    assert!(tick_after(&h, 10).await.is_empty());
+    assert_eq!(owners(&tick_after(&h, 10).await), ["memory"]);
     assert_eq!(first_level(&h, "memory"), alerting(0));
     h.probe.set_memory(401, 2000);
     tick_after(&h, 10).await;
@@ -383,9 +385,10 @@ async fn a_group_alerts_when_the_sum_of_its_processes_passes_the_limit_and_recov
         }]
     );
 
-    // Between the limits it stays alerting; below the leaving limit it recovers.
+    // Between the limits it stays alerting and orders; below the leaving limit
+    // it recovers.
     h.processes.set_usage(usage(4, 4));
-    assert!(tick_after(&h, 10).await.is_empty());
+    assert_eq!(owners(&tick_after(&h, 10).await), ["processes:java"]);
     assert_eq!(first_level(&h, "processes:java"), alerting(10));
     h.processes.set_usage(usage(3, 4));
     assert!(tick_after(&h, 10).await.is_empty());

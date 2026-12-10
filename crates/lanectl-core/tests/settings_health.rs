@@ -749,7 +749,8 @@ async fn an_unknown_do_is_refused_with_the_full_text_of_the_place() {
 async fn an_entry_wrong_in_more_than_one_way_names_the_key_of_the_part_checked_first() {
     // (the file, the key it is refused by)
     let cases = [
-        // A removal of worktrees on the disk is `do`'s, even when `when` is wrong too.
+        // A removal of worktrees on the disk is `do`'s, even when the removed
+        // `when` is written too.
         (
             "[health.disk]\non_alert = [{ do = \"worktrees\", when = \"sometimes\" }]",
             "health.disk.on_alert[0].do",
@@ -758,20 +759,20 @@ async fn an_entry_wrong_in_more_than_one_way_names_the_key_of_the_part_checked_f
             "[health.disk]\non_alert = [{ do = \"worktrees\", timeout = -1 }]",
             "health.disk.on_alert[0].do",
         ),
-        // The words and the terms: the terms come first.
+        // The words and the removed `when`: the `when` comes first.
         (
             "[health.disk]\non_alert = [{ do = \"command\", argv = [], when = \"sometimes\" }]",
             "health.disk.on_alert[0].when",
         ),
         (
-            "[health.memory]\non_alert = [{ do = \"command\", argv = [], when = \"sometimes\" }]",
+            "[health.memory]\non_alert = [{ do = \"command\", argv = [], when = \"quiet\" }]",
             "health.memory.on_alert[0].when",
         ),
         (
             "[health.swap]\non_alert = [{ do = \"command\", timeout = -1 }]",
             "health.swap.on_alert[0].timeout",
         ),
-        // A cleaning on memory is `do`'s, even when `when` is wrong too.
+        // A cleaning on memory is `do`'s, even when `when` is written too.
         (
             "[health.memory]\non_alert = [{ do = \"clean\", when = \"sometimes\" }]",
             "health.memory.on_alert[0].do",

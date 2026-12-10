@@ -4,7 +4,7 @@
 //! ```text
 //!   StepRef of a Watched::Disk   (Reactions::Disk(&[Conditioned<DiskReaction>]))   ─┐
 //!   StepRef of a Watched::Memory (Reactions::Commands(&[Conditioned<CommandLine>])) ─┼─ GaugeState::assess ──> ReactionOrder
-//!   StepRef of a Watched::Swap   (Reactions::Commands(&[Conditioned<CommandLine>])) ─┘     (one per alert, first or repeated)
+//!   StepRef of a Watched::Swap   (Reactions::Commands(&[Conditioned<CommandLine>])) ─┘     (one per round while the level is short)
 //!   Schedule { run: Vec<ScheduledReaction> } ── Schedule::order ──> ReactionOrder::Scheduled(ScheduledOrder)
 //!
 //!   ReactionOrder::Disk      { alarm, volume, since, reactions }   the volume comes from the reading that alerted
@@ -13,9 +13,11 @@
 //!   (an `alarm` is the gauge and the level whose alert it is)
 //!
 //!   ReactionOrder::owner()     ──> ReactionOwner::Gauge(alarm) | Schedule(name)
+//!   ReactionOrder::due(last_ran, now) ──> the order with only the reactions whose cooldown is over; None: none is
 //!   ReactionOrder::reactions() ──> Conditioned<Reaction::Command(line) | Reaction::Clean(CleanScope)>
 //!                                  (an alert's cleaning: the volume that ran short; a schedule's: all)
-//!   ReactionOrder::plan()      ──> Plan { whole: question for the whole order, steps: [Step { what, limit, asks }] }
+//!   ReactionOrder::plan()      ──> Plan { whole: the record a schedule's start is written to,
+//!                                         steps: [Step { what, limit, asks: the cooldown and its record }] }
 //! ```
 //!
 //! # Invariants
@@ -38,19 +40,21 @@
 //!   an order of a schedule by [`Schedule::order`](super::Schedule::order) and by nothing else (the
 //!   second is held by the type, the first by this text). Whoever runs an
 //!   order does not build one.
-//! - Which questions an order asks is decided by [`ReactionOrder::plan`] and
-//!   by nothing else: an alert asks of each step that has terms, under the
-//!   record of that step; a schedule asks once for all of its steps, under
-//!   the record of the schedule, and its steps ask nothing. Whoever runs the
-//!   order asks what the plan lists and does not look at the kind of the order.
+//! - Which records an order reads and writes is decided by
+//!   [`ReactionOrder::plan`] and by nothing else: an alert's step that has a
+//!   cooldown asks it of its own record and writes its start there; a schedule
+//!   writes its start once, to the record of the schedule, and its steps ask
+//!   nothing. Whoever runs the order follows the plan and does not look at the
+//!   kind of the order.
 //! - An order lists what to do, in order; the one who runs it takes each in
-//!   turn and does not reorder or merge them. Each step carries the terms it
-//!   runs under ([`Conditioned`]); whether it runs now is decided by
-//!   [`Conditioned::admit`] and by nothing else.
+//!   turn and does not reorder or merge them. Each step carries its cooldown
+//!   ([`Conditioned`]); whether that is over is decided by
+//!   [`Conditioned::cooldown`] and by nothing else. [`ReactionOrder::due`]
+//!   leaves out of an alert's order the steps whose cooldown is not over, and
+//!   gives no order when none is left, so an order that would do nothing does
+//!   not take the place of one that would.
 //! - An order knows when the shortage it answers began, which only the state
-//!   machine knows, so the saying of a skipped step can start again with a new
-//!   shortage ([`Episode`](super::Episode)). Whoever runs the order does not
-//!   put a time into it.
+//!   machine knows. Whoever runs the order does not put a time into it.
 //! - Cleaning on a shortage is limited to the volume that ran short, and only
 //!   a disk order can say so: [`ReactionOrder::reactions`] builds the
 //!   [`CleanScope`] of a [`Reaction::Clean`] from the order's own volume, and
@@ -58,10 +62,9 @@
 
 use super::gauge_id::Alarm;
 use super::owner::ReactionOwner;
-use super::quiet::BusyWhy;
 use super::reading::VolumeName;
 use super::schedule::{ScheduledOrder, ScheduledReaction};
-use super::terms::{Conditioned, Limit, ReactionKey, SkipKind};
+use super::terms::{Conditioned, Cooldown, Doing, Limit, ReactionKey};
 use crate::domain::cleanup::CleanScope;
 use crate::domain::job::CommandLine;
 use crate::domain::names::named;
@@ -290,15 +293,17 @@ impl From<ScheduledOrder> for ReactionOrder {
     }
 }
 
-/// What a loop that runs an order asks, and in what order: the whole order
-/// once (a schedule is one unit), and each step with the question it asks of
-/// itself, if it asks any. Made by [`ReactionOrder::plan`]; whoever runs the
-/// order follows it and does not decide which of the questions apply.
+/// What a loop that runs an order reads and writes, and in what order: the
+/// start of the whole order once (a schedule is one unit), and each step with
+/// the cooldown it asks of itself, if it has one. Made by
+/// [`ReactionOrder::plan`]; whoever runs the order follows it and does not
+/// decide which of the records apply.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan<'a> {
-    /// A question asked once before any step; `Skip` leaves every step. The
-    /// record it is asked of is named by the key it carries.
-    pub whole: Option<Conditioned<ReactionKey>>,
+    /// The record the start of the whole order is written to before any step:
+    /// a schedule's, which says when it last started and so when it is due
+    /// again. A start that cannot be written leaves every step.
+    pub whole: Option<ReactionKey>,
     /// The steps, in order.
     pub steps: Vec<Step<'a>>,
 }
@@ -310,8 +315,8 @@ pub struct Step<'a> {
     pub what: Reaction<'a>,
     /// How long it may run.
     pub limit: Limit,
-    /// The question the step asks of itself, with the name of its record;
-    /// `None` for a step that runs without reading any fact.
+    /// The cooldown the step asks of itself, with the name of the record of
+    /// its last run; `None` for a step that runs without reading any record.
     pub asks: Option<Conditioned<ReactionKey>>,
 }
 
@@ -489,10 +494,54 @@ impl ReactionOrder {
         }
     }
 
-    /// How an order is run: what is asked once, and for each step what is
-    /// asked and what limit it has. An alert asks nothing of the whole, and a
-    /// step asks only when it has terms; a schedule asks once, of its own
-    /// record, and its steps ask nothing.
+    /// The order with only the reactions whose cooldown is over at `now`,
+    /// each asked of [`Conditioned::cooldown`] with the start of its last run
+    /// as `last_ran` gives it (a reaction without a cooldown reads nothing and
+    /// is always due); `None` when no reaction of the order is due. A
+    /// schedule's order is due as a whole by [`Schedule::due`](super::Schedule::due)
+    /// and comes back as it is.
+    #[must_use]
+    pub fn due(
+        self,
+        last_ran: impl Fn(&ReactionKey) -> Option<Timestamp>,
+        now: Timestamp,
+    ) -> Option<Self> {
+        match self {
+            Self::Scheduled(_) => Some(self),
+            Self::Disk {
+                alarm,
+                volume,
+                since,
+                reactions,
+            } => {
+                let reactions = due_only(&alarm, reactions, &last_ran, now);
+                (!reactions.is_empty()).then_some(Self::Disk {
+                    alarm,
+                    volume,
+                    since,
+                    reactions,
+                })
+            }
+            Self::Other {
+                alarm,
+                since,
+                commands,
+            } => {
+                let commands = due_only(&alarm, commands, &last_ran, now);
+                (!commands.is_empty()).then_some(Self::Other {
+                    alarm,
+                    since,
+                    commands,
+                })
+            }
+        }
+    }
+
+    /// How an order is run: the record its start is written to once, and for
+    /// each step the cooldown it asks and the limit it has. An alert writes
+    /// nothing for the whole, and a step asks only when it has a cooldown; a
+    /// schedule writes its start once, to its own record, and its steps ask
+    /// nothing.
     pub fn plan(&self) -> Plan<'_> {
         let owner = self.owner();
         let steps = self
@@ -500,9 +549,9 @@ impl ReactionOrder {
             .into_iter()
             .map(|step| {
                 let asks = match owner.alarm() {
-                    Some(alarm) if !step.terms.is_unconditional() => Some(Conditioned::new(
+                    Some(alarm) if step.has_cooldown() => Some(Conditioned::new(
                         ReactionKey::of(alarm, &step.what),
-                        step.terms,
+                        step.min_interval,
                     )),
                     Some(_) | None => None,
                 };
@@ -546,15 +595,34 @@ impl ReactionOrder {
     }
 }
 
-/// Why an order, or one step of it, was not run.
+/// The reactions of an alert of `alarm` whose cooldown is over at `now`, in
+/// their order.
+fn due_only<D: Doing>(
+    alarm: &Alarm,
+    reactions: Vec<Conditioned<D>>,
+    last_ran: &impl Fn(&ReactionKey) -> Option<Timestamp>,
+    now: Timestamp,
+) -> Vec<Conditioned<D>> {
+    reactions
+        .into_iter()
+        .filter(|reaction| {
+            !reaction.has_cooldown()
+                || reaction.cooldown(last_ran(&ReactionKey::of(alarm, &reaction.what)), now)
+                    == Cooldown::Over
+        })
+        .collect()
+}
+
+/// Why an order, or one step of it, was not run. A step whose cooldown is not
+/// over is not a skip: it is not due, and nothing is recorded for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
 pub enum SkipReason {
     /// The previous order was still running, or the place that holds the next
-    /// one was full. Only a schedule's order is left out for it
+    /// one was full. Only a schedule's order is said to be left out for it
     /// ([`WatchEvent::schedule_busy`](crate::domain::watch::WatchEvent::schedule_busy));
-    /// an alert's order is kept until it can be run
-    /// ([`PendingAlerts`](super::PendingAlerts)).
+    /// an alert's order is made again at the next round while its level is
+    /// short.
     Busy,
     /// The daemon was stopping.
     ShuttingDown,
@@ -562,16 +630,8 @@ pub enum SkipReason {
     /// ([`Preemption::decide`](super::Preemption::decide)): the steps of it
     /// that were not run are left out for this, once.
     Preempted,
-    /// The step is not run before `again_at`: its `min_interval` since the last
-    /// time it was started is not over.
-    TooSoon {
-        /// When the interval is over.
-        again_at: Timestamp,
-    },
-    /// The step asks for a quiet machine, and the machine is not.
-    NotQuiet(BusyWhy),
-    /// What its terms ask could not be checked (a read or a write of the
-    /// store failed), so the step was not run.
+    /// Its record could not be read or written (the store failed), so the
+    /// step, or a schedule's whole order, was not run.
     Unchecked,
 }
 
@@ -587,10 +647,6 @@ named! {
         ShuttingDown => "shutting_down",
         /// [`SkipReason::Preempted`].
         Preempted => "preempted",
-        /// [`SkipReason::TooSoon`].
-        TooSoon => "too_soon",
-        /// [`SkipReason::NotQuiet`].
-        NotQuiet => "not_quiet",
         /// [`SkipReason::Unchecked`].
         Unchecked => "unchecked",
     }
@@ -603,19 +659,7 @@ impl SkipReason {
             Self::Busy => SkipLabel::Busy,
             Self::ShuttingDown => SkipLabel::ShuttingDown,
             Self::Preempted => SkipLabel::Preempted,
-            Self::TooSoon { .. } => SkipLabel::TooSoon,
-            Self::NotQuiet(_) => SkipLabel::NotQuiet,
             Self::Unchecked => SkipLabel::Unchecked,
-        }
-    }
-
-    /// What sort of reason this is, for the reasons a step can wait for:
-    /// `None` for the reasons of a whole order.
-    pub const fn kind(&self) -> Option<SkipKind> {
-        match self {
-            Self::Busy | Self::ShuttingDown | Self::Preempted | Self::Unchecked => None,
-            Self::TooSoon { .. } => Some(SkipKind::TooSoon),
-            Self::NotQuiet(why) => Some(why.kind()),
         }
     }
 }
@@ -623,10 +667,9 @@ impl SkipReason {
 #[cfg(test)]
 mod tests {
     use super::super::gauge_id::{DiskSlot, GaugeId, Level};
-    use super::super::quiet::BusyWhy;
-    use super::super::terms::{ReactionTerms, When};
     use super::*;
     use crate::domain::testkit::{at, secs};
+    use crate::domain::time::Span;
 
     fn line(program: &str) -> CommandLine {
         CommandLine::new(program, vec!["--now".into()])
@@ -703,42 +746,96 @@ mod tests {
     }
 
     #[test]
-    fn each_step_keeps_the_terms_it_was_written_with() {
-        let quiet_hourly = ReactionTerms {
-            when: When::Quiet,
-            min_interval: Some(secs(3600)),
-        };
+    fn each_step_keeps_the_cooldown_it_was_written_with() {
+        let hourly = Some(secs(3600));
         let order = ReactionOrder::Disk {
             alarm: disk_alarm(Level::Warning),
             volume: VolumeName::new("/").unwrap(),
             since: at(0),
             reactions: vec![
                 Conditioned::always(DiskReaction::Command(line("notify"))),
-                Conditioned::new(DiskReaction::Clean, quiet_hourly),
+                Conditioned::new(DiskReaction::Clean, hourly),
             ],
         };
-        let terms: Vec<ReactionTerms> = order.reactions().iter().map(|step| step.terms).collect();
-        assert_eq!(terms, [ReactionTerms::ALWAYS, quiet_hourly]);
+        let cooldowns: Vec<Option<Span>> = order
+            .reactions()
+            .iter()
+            .map(|step| step.min_interval)
+            .collect();
+        assert_eq!(cooldowns, [None, hourly]);
         let other = ReactionOrder::Other {
             alarm: Alarm {
                 gauge: GaugeId::Memory,
                 level: Level::Warning,
             },
             since: at(0),
-            commands: vec![Conditioned::new(line("free"), quiet_hourly)],
+            commands: vec![Conditioned::new(line("free"), hourly)],
         };
         assert_eq!(
-            other.reactions().first().map(|step| step.terms),
-            Some(quiet_hourly)
+            other.reactions().first().map(|step| step.min_interval),
+            Some(hourly)
         );
     }
 
-    fn scheduled(when: When) -> ReactionOrder {
+    /// A disk order of a clean every hour and a notification with no
+    /// cooldown.
+    fn clean_and_notify() -> ReactionOrder {
+        ReactionOrder::Disk {
+            alarm: disk_alarm(Level::Warning),
+            volume: VolumeName::new("/").unwrap(),
+            since: at(0),
+            reactions: vec![
+                Conditioned::new(DiskReaction::Clean, Some(secs(3600))),
+                Conditioned::always(DiskReaction::Command(line("notify"))),
+            ],
+        }
+    }
+
+    #[test]
+    fn a_due_order_keeps_the_reactions_whose_cooldown_is_over_and_those_without_one() {
+        let clean_key = ReactionKey::of(&disk_alarm(Level::Warning), &DiskReaction::Clean);
+        let ran_at = |at_secs: i64| {
+            let clean_key = clean_key.clone();
+            move |key: &ReactionKey| (*key == clean_key).then_some(at(at_secs))
+        };
+        // The clean ran at 1000: within the hour only the notification is due.
+        let soon = clean_and_notify().due(ran_at(1000), at(2000)).unwrap();
+        assert_eq!(soon.commands(), [&line("notify")]);
+        assert_eq!(soon.reactions().len(), 1);
+        // An hour after it ran, both are due again, in their order.
+        let later = clean_and_notify().due(ran_at(1000), at(4600)).unwrap();
+        assert_eq!(later, clean_and_notify());
+        // Never ran: due.
+        assert_eq!(
+            clean_and_notify().due(|_| None, at(0)),
+            Some(clean_and_notify())
+        );
+    }
+
+    #[test]
+    fn an_order_with_no_reaction_due_is_no_order_and_a_schedule_is_due_as_it_is() {
+        let only_clean = ReactionOrder::Other {
+            alarm: swap_alarm(),
+            since: at(0),
+            commands: vec![Conditioned::new(line("free"), Some(secs(60)))],
+        };
+        assert_eq!(only_clean.clone().due(|_| Some(at(100)), at(130)), None);
+        assert_eq!(
+            only_clean.clone().due(|_| Some(at(100)), at(160)),
+            Some(only_clean)
+        );
+        let schedule = scheduled();
+        assert_eq!(
+            schedule.clone().due(|_| Some(at(100)), at(101)),
+            Some(schedule)
+        );
+    }
+
+    fn scheduled() -> ReactionOrder {
         use super::super::schedule::{Cadence, Schedule, ScheduleName, ScheduledReaction};
         Schedule::new(
             ScheduleName::new("free").unwrap(),
             Cadence::Every(secs(3600)),
-            when,
             secs(60),
             vec![
                 ScheduledReaction::Command(line("first")),
@@ -752,7 +849,7 @@ mod tests {
 
     #[test]
     fn a_scheduled_order_is_owned_by_its_schedule_and_cleans_every_volume() {
-        let order = scheduled(When::Always);
+        let order = scheduled();
         assert_eq!(order.owner().name(), "schedule:free");
         assert_eq!(order.since(), at(5));
         assert_eq!(order.commands(), [&line("first")]);
@@ -764,11 +861,8 @@ mod tests {
     }
 
     #[test]
-    fn the_plan_of_an_alert_asks_of_each_step_that_has_terms_and_not_of_the_whole() {
-        let hourly = ReactionTerms {
-            when: When::Quiet,
-            min_interval: Some(secs(3600)),
-        };
+    fn the_plan_of_an_alert_asks_of_each_step_that_has_a_cooldown_and_not_of_the_whole() {
+        let hourly = Some(secs(3600));
         let order = ReactionOrder::Disk {
             alarm: disk_alarm(Level::Warning),
             volume: VolumeName::new("/").unwrap(),
@@ -795,10 +889,7 @@ mod tests {
 
     #[test]
     fn the_plan_of_a_critical_alert_asks_under_the_key_of_its_own_level() {
-        let hourly = ReactionTerms {
-            when: When::Quiet,
-            min_interval: Some(secs(3600)),
-        };
+        let hourly = Some(secs(3600));
         let order = ReactionOrder::Disk {
             alarm: disk_alarm(Level::Critical),
             volume: VolumeName::new("/").unwrap(),
@@ -820,7 +911,7 @@ mod tests {
             since: at(0),
             commands: vec![Conditioned::limited(
                 line("free"),
-                ReactionTerms::ALWAYS,
+                None,
                 Limit::Within(secs(5)),
             )],
         };
@@ -830,23 +921,19 @@ mod tests {
     }
 
     #[test]
-    fn the_plan_of_a_schedule_asks_once_for_the_whole_and_its_steps_ask_nothing() {
-        for when in When::ALL {
-            let order = scheduled(when);
-            let plan = order.plan();
-            let Some(whole) = plan.whole else {
-                panic!("a schedule asks once");
-            };
-            assert_eq!(whole.what, ReactionKey::from_stored("schedule:free".into()));
-            assert_eq!(whole.terms.when, when);
-            assert_eq!(whole.terms.min_interval, None);
-            assert!(plan.steps.iter().all(|step| step.asks.is_none()));
-            assert!(
-                plan.steps
-                    .iter()
-                    .all(|step| step.limit == Limit::Within(secs(60)))
-            );
-        }
+    fn the_plan_of_a_schedule_writes_its_start_once_for_the_whole_and_its_steps_ask_nothing() {
+        let order = scheduled();
+        let plan = order.plan();
+        assert_eq!(
+            plan.whole,
+            Some(ReactionKey::from_stored("schedule:free".into()))
+        );
+        assert!(plan.steps.iter().all(|step| step.asks.is_none()));
+        assert!(
+            plan.steps
+                .iter()
+                .all(|step| step.limit == Limit::Within(secs(60)))
+        );
     }
 
     #[test]
@@ -1069,28 +1156,12 @@ mod tests {
             (SkipReason::Busy, "busy"),
             (SkipReason::ShuttingDown, "shutting_down"),
             (SkipReason::Preempted, "preempted"),
-            (SkipReason::TooSoon { again_at: at(1) }, "too_soon"),
-            (SkipReason::NotQuiet(BusyWhy::BuildsUnknown), "not_quiet"),
             (SkipReason::Unchecked, "unchecked"),
         ];
         for (reason, name) in reasons {
             assert_eq!(reason.label().name(), name);
         }
-    }
-
-    #[test]
-    fn a_reason_a_step_waits_for_has_a_kind_and_a_reason_of_a_whole_order_has_none() {
-        assert_eq!(SkipReason::Unchecked.kind(), None);
-        assert_eq!(SkipReason::Busy.kind(), None);
-        assert_eq!(SkipReason::ShuttingDown.kind(), None);
-        assert_eq!(SkipReason::Preempted.kind(), None);
-        assert_eq!(
-            SkipReason::TooSoon { again_at: at(5) }.kind(),
-            Some(SkipKind::TooSoon)
-        );
-        assert_eq!(
-            SkipReason::NotQuiet(BusyWhy::Leases(3)).kind(),
-            Some(SkipKind::Leases)
-        );
+        assert_eq!(SkipLabel::from_name("not_quiet"), None, "removed");
+        assert_eq!(SkipLabel::from_name("too_soon"), None, "removed");
     }
 }

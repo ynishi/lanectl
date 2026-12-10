@@ -15,16 +15,16 @@
 //!                            │  an earlier run left unreported, so their hold counts again):
 //!                            │    loop { reclaim round ─> keep_round (the idle keeps whose place went
 //!                            │             unused are removed, each with a WorkspaceUnkept)
-//!                            │             ─> orders given back by the reaction loop (cut short) ─> PendingAlerts
-//!                            │             ─> health_check ─> PendingAlerts: offer(each alert's order),
-//!                            │                 settle(whether each alarm still alerts)
-//!                            │             ─> schedule_round ─> RoundOrders::of(pending, due) ─> the order
+//!                            │             ─> health_tick: an order for each level that alerts
+//!                            │             ─> the reaction records ─> ReactionOrder::due (only the reactions
+//!                            │                 out of their cooldown; an order with none left is dropped)
+//!                            │             ─> schedule_round ─> RoundOrders::of(alerts, due) ─> the order
 //!                            │                 of the highest rank (an alert, or else one schedule):
 //!                            │               an alert:    "running" is None and the channel is empty ──> sent
 //!                            │                            "running" is a lower tier and the alert is critical
 //!                            │                              ──> Preemption::decide ──> the running order is cut
-//!                            │                                  short, the alert goes on a later round
-//!                            │                            otherwise it waits (it is never dropped for being busy)
+//!                            │                                  short, the alert is made again next round
+//!                            │                            otherwise it is dropped; the next round makes it again
 //!                            │               a schedule:  "running" is set, or try_send on the mpsc (capacity 1) is full
 //!                            │                              ──> ReactionSkipped(Busy)  (once per due moment)
 //!                            │           select! { biased;
@@ -41,7 +41,7 @@
 //!                            │       number, the handle that cuts it short), at once
 //!                            │    ─> run its commands in turn through the Runner (a stop passes SIGTERM
 //!                            │       on, and kills after timing.signal_grace; a cut short order is waited for)
-//!                            │    ─> a cut short alert's order is given back ─> "running" := None
+//!                            │    ─> "running" := None
 //!                            │    ends when the channel is closed and empty
 //!                            └─ the push loop: see the `push` module
 //!                                 loop { round: the events after the push cursor, the commands of the rules
@@ -52,7 +52,7 @@
 //!
 //!   round   reclaimed() ─> write: reclaim (empty scope) + put_daemon_beat(beat.round(now))
 //!                │ a failure ──> tracing::warn!, the beat stays as it was, the loop goes on
-//!   health  health_check (health_tick's orders, and the state of each alarm): see the `health` module
+//!   health  health_tick (the orders of the levels that alert): see the `health` module
 //!                (each read is given up after timing.probe_timeout)
 //!                │ a failure ──> tracing::warn!, no order is made, the loop goes on
 //!   keeps   keep_round: see the `keep_round` module
@@ -106,32 +106,29 @@
 //! - At most one order runs at a time. The slow loop sends one only when
 //!   nothing runs and the channel is empty, so there is never more than one in
 //!   the reaction loop. The slow loop only passes on the orders that
-//!   `health_check` returned (the alerts) and the ones of the schedules that are
+//!   `health_tick` returned (the alerts), with only the reactions out of their
+//!   cooldown ([`ReactionOrder::due`]), and the ones of the schedules that are
 //!   due; it makes none, and which goes next is [`RoundOrders::of`]'s: the one
-//!   of the highest rank, an alert's before any schedule's, and of the
-//!   schedules the one due longest; the others wait for the next round,
-//!   unsaid.
-//! - An alert's order is not dropped because the loop is busy: it waits in the
-//!   [`PendingAlerts`] (the newest for each alarm) until it is sent, and goes
-//!   in the order of the ranks, every critical alert before every warning. It
-//!   leaves them only when its alarm is found cleared (a shortage that is over
-//!   is not answered; a round that could not read the resource says nothing,
-//!   so the order stays), or when the daemon stops (recorded as skipped for the
-//!   shutdown). Only a schedule is skipped for finding the loop busy: it
-//!   stays due and is said to be blocked once for that due moment; one that was
-//!   passed on is offered again no sooner than [`ScheduleRounds::RETRY_AFTER`].
-//!   What the slow loop remembers of all that is a local of the loop and is
-//!   lost when the daemon ends.
-//! - A critical alert's order that waits while a schedule's or a warning's
+//!   of the highest rank, every critical alert before every warning, an
+//!   alert's before any schedule's, and of the schedules the one due longest;
+//!   the others are made again at the next round.
+//! - Monitoring is only a trigger, and nothing waits: an order that is not
+//!   handed on in a round is dropped, and the next round makes it again while
+//!   its level alerts or its schedule is due. So a shortage that is over is not
+//!   answered, and a restart or a change of the settings holds nothing back: the
+//!   first round that finds the level alerting orders. An alert's order that
+//!   finds the loop busy is not said; a schedule's is said to be blocked once
+//!   for its due moment ([`ScheduleRounds`], a local of the loop that is lost
+//!   when the daemon ends), and is a candidate again at the next round.
+//! - A critical alert's order that comes while a schedule's or a warning's
 //!   order runs cuts the running one short ([`Preemption::decide`]); the cut
 //!   names the number of the order it was decided for, and the running order's
 //!   own handle checks it, so a cut that arrives after the order ended stops
 //!   nothing. The order that was cut is waited for to its end, so every hold it
-//!   has is let go of, and is given back: an alert's order goes back to the
-//!   waiting ones (unless a newer one of the alarm is there), a schedule's
-//!   waits for its next period. The critical order is sent in a later round,
-//!   when the loop is free (the cut is asked once per round, and asking again
-//!   is harmless).
+//!   has is let go of. Nothing is given back: an alert's order is made again
+//!   while its level alerts, a schedule's waits for its next period. The
+//!   critical order is sent in a later round, when the loop is free (the cut is
+//!   asked once per round, and asking again is harmless).
 //! - The daemon ends only after the reaction loop has: a running command has
 //!   been given the grace period and then killed, and an order that was still
 //!   in the channel at the stop is recorded as skipped for the shutdown and
@@ -176,7 +173,6 @@ use tokio::sync::{mpsc, watch};
 
 use super::context::App;
 use super::error::DaemonError;
-use super::health::HealthRound;
 use super::order_stop::RunningOrder;
 use super::own::Own;
 use super::ports::{
@@ -187,8 +183,8 @@ use super::push::start_push_cursor;
 use super::reclaim::Scope;
 use super::space::{GitFacts, Remove, SpaceIds, Walker};
 use crate::domain::health::{
-    Handed, Notice, OrderRank, PendingAlerts, Preempt, Preemption, ReactionOrder, ReactionOwner,
-    RoundOrders, ScheduleRounds, ScheduledOrder, SkipReason,
+    Handed, OrderRank, Preempt, Preemption, ReactionKey, ReactionOrder, ReactionOwner, RoundOrders,
+    ScheduleRounds, ScheduledOrder, SkipReason,
 };
 use crate::domain::ids::OwnerName;
 use crate::domain::inbox::PushExe;
@@ -218,19 +214,14 @@ pub struct Started {
 }
 
 /// What the slow loop holds of the road to the reaction loop: the channel the
-/// orders go through, what it knows of the order that runs, the way an order
-/// that was cut short comes back, and the orders that wait and the schedules it
-/// has handed on.
+/// orders go through, what it knows of the order that runs, and what it said
+/// of the schedules.
 struct Road {
     /// The orders the reaction loop takes, one at a time.
     orders: mpsc::Sender<ReactionOrder>,
     /// The order the reaction loop runs, with the handle that cuts it short;
     /// `None` between two orders.
     running: watch::Receiver<Option<RunningOrder>>,
-    /// The alerts' orders that a preemption cut short, given back.
-    returned: mpsc::UnboundedReceiver<ReactionOrder>,
-    /// The orders of alerts that no reaction loop has taken yet.
-    pending: PendingAlerts,
     /// What is remembered of the schedules the loop handed on or could not.
     schedules: ScheduleRounds,
 }
@@ -343,24 +334,19 @@ where
         // Orders go from the slow loop to the reaction loop through a channel
         // that holds one; the reaction loop says through `running` which order
         // it has taken and not yet finished, with the handle that cuts it
-        // short, and gives an alert's order that was cut short back through
-        // `returned`.
+        // short.
         let (orders, taken) = mpsc::channel(1);
         let (running_tx, running) = watch::channel(None);
-        let (returned_tx, returned) = mpsc::unbounded_channel();
-        let started_at = beat.started_at();
         let road = Road {
             orders,
             running,
-            returned,
-            pending: PendingAlerts::new(),
             schedules: ScheduleRounds::new(),
         };
         let loops = async {
             let (beat, (), end, ()) = tokio::join!(
                 self.slow_loop(beat, stopped.clone(), road),
                 self.guard_loop(stopped.clone()),
-                self.reaction_loop(taken, running_tx, returned_tx, stopped.clone(), started_at),
+                self.reaction_loop(taken, running_tx, stopped.clone()),
                 self.push_loop(stopped.clone(), exe)
             );
             (beat, end)
@@ -405,9 +391,8 @@ where
     /// A round reclaims, removes the idle keeps that lapsed, then checks the
     /// resources and hands the orders the check made to the reaction loop. The
     /// sleep is the only thing the flag cuts short; a round is awaited whole.
-    /// The orders of alerts that were still waiting at the stop are recorded as
-    /// skipped for the shutdown. The sender of `orders` is dropped when the
-    /// loop ends, which tells the reaction loop that no order will come.
+    /// The sender of `orders` is dropped when the loop ends, which tells the
+    /// reaction loop that no order will come.
     async fn slow_loop(
         &self,
         mut beat: DaemonBeat,
@@ -431,40 +416,25 @@ where
                 () = self.ports.clock.sleep(tick) => {}
             }
         }
-        // An order that was cut short and given back since the last round
-        // waits as well: it is recorded as skipped for the shutdown too.
-        while let Ok(order) = road.returned.try_recv() {
-            road.pending.return_preempted(order);
-        }
-        self.skip_waiting_for_shutdown(&mut road.pending).await;
         beat
     }
 
-    /// One round of the health check, and what becomes of its orders. The
-    /// orders of the alerts are kept in `road.pending` (the newest of an alarm,
-    /// none for an alarm that is over); the one of the highest rank, of those
-    /// and of the schedules that are due, is handed on in the order
-    /// [`RoundOrders::of`] says. A failure is a warning.
+    /// One round of the health check, and what becomes of its orders: the
+    /// orders of the alerts, with only the reactions out of their cooldown,
+    /// and the ones of the schedules that are due; the one of the highest
+    /// rank is handed on, as [`RoundOrders::of`] says, and the rest are made
+    /// again at the next round. A failure is a warning.
     async fn health_round(&self, road: &mut Road) {
-        // What was cut short comes back first, so that what this round found
-        // is the newer and replaces it, and what is over is dropped below.
-        while let Ok(order) = road.returned.try_recv() {
-            road.pending.return_preempted(order);
-        }
-        let checked = match self.health_check().await {
-            Ok(checked) => checked,
+        let orders = match self.health_tick().await {
+            Ok(orders) => orders,
             Err(error) => {
                 // The schedules do not depend on the rules: they are still
-                // looked at. Nothing is known of the alarms, so no order
-                // that waits is dropped.
+                // looked at.
                 tracing::warn!(?error, "a round of the health check failed; it goes on");
-                HealthRound::default()
+                Vec::new()
             }
         };
-        for order in checked.orders {
-            road.pending.offer(order);
-        }
-        road.pending.settle(&checked.statuses);
+        let alerts = self.due_alerts(orders).await;
         let due = match self.schedule_round(&mut road.schedules).await {
             Ok(due) => due,
             Err(error) => {
@@ -472,58 +442,86 @@ where
                 Vec::new()
             }
         };
-        let round = RoundOrders::of(&road.pending, due);
+        let round = RoundOrders::of(alerts, due);
         if !round.held.is_empty() {
             tracing::debug!(held = ?round.held, "schedules wait for the next round: a more pressing order goes first");
         }
         match round.next {
             Handed::Nothing => {}
-            Handed::Alert(rank) => self.hand_alert(road, &rank).await,
+            Handed::Alert(order) => self.hand_alert(road, order).await,
             Handed::Schedule(order) => self.hand_schedule(order, road).await,
         }
     }
 
-    /// Hands the waiting alert of the highest rank to the reaction loop when it
-    /// is free (nothing runs and the channel is empty), and otherwise keeps it:
-    /// an alert's order is not dropped for finding the loop busy. When a
-    /// critical alert waits and the order that runs is of a lower tier, the
-    /// running order is cut short ([`Preemption::decide`]); it comes back and
-    /// the alert is handed on in a later round, when the loop is free.
-    async fn hand_alert(&self, road: &mut Road, rank: &OrderRank) {
+    /// The orders of the alerts with only the reactions that are out of their
+    /// cooldown, as [`ReactionOrder::due`] says from the records of the
+    /// reactions; an order with none left is dropped, so that it does not
+    /// stand before a schedule or another alert that has something to do.
+    /// When the records cannot be read the orders go on as they are: the
+    /// reaction loop asks each reaction again and says what it could not read.
+    async fn due_alerts(&self, orders: Vec<ReactionOrder>) -> Vec<ReactionOrder> {
+        if orders.is_empty() {
+            return orders;
+        }
+        let runs = match self.ports.store.read(|tx| tx.reaction_runs()).await {
+            Ok(runs) => runs,
+            Err(error) => {
+                tracing::warn!(
+                    ?error,
+                    "the records of the reactions could not be read; the orders go on unfiltered"
+                );
+                return orders;
+            }
+        };
+        let now = self.ports.clock.now();
+        let last_ran = |key: &ReactionKey| {
+            runs.iter()
+                .find(|(known, _)| known == key)
+                .and_then(|(_, record)| record.last_attempt_at)
+        };
+        orders
+            .into_iter()
+            .filter_map(|order| order.due(last_ran, now))
+            .collect()
+    }
+
+    /// Hands an alert's order to the reaction loop when it is free (nothing
+    /// runs and the channel is empty), and otherwise drops it: the next round
+    /// makes it again while its level alerts. When the alert is critical and
+    /// the order that runs is of a lower tier, the running order is cut short
+    /// ([`Preemption::decide`]), and the alert is handed on in a later round,
+    /// when the loop is free.
+    async fn hand_alert(&self, road: &Road, order: ReactionOrder) {
         let running = road.running.borrow().clone();
         if let Some(running) = running {
+            let rank = OrderRank::of(&order.owner());
             let running_rank = OrderRank::of(&running.owner);
-            let decided = Preemption::decide((running.seq, &running_rank), rank);
+            let decided = Preemption::decide((running.seq, &running_rank), &rank);
             if let (Preempt::Cut { seq }, Some(by)) = (decided, rank.alarm()) {
                 running.stop.preempt(seq, by.clone());
             }
             return;
         }
-        match road.orders.try_reserve() {
-            Ok(permit) => {
-                if let Some(order) = road.pending.take_next() {
-                    permit.send(order);
-                }
-            }
-            // The order that was handed on has not been taken yet: next round.
-            Err(TrySendError::Full(())) => {}
-            Err(TrySendError::Closed(())) => {
-                if let Some(order) = road.pending.take_next() {
-                    self.record_watch(WatchEvent::ReactionSkipped {
-                        at: self.ports.clock.now(),
-                        owner: order.owner(),
-                        reason: SkipReason::ShuttingDown,
-                    })
-                    .await;
-                }
+        match road.orders.try_send(order) {
+            // The order that was handed on has not been taken yet: this one
+            // is made again next round.
+            Ok(()) | Err(TrySendError::Full(_)) => {}
+            Err(TrySendError::Closed(order)) => {
+                self.record_watch(WatchEvent::ReactionSkipped {
+                    at: self.ports.clock.now(),
+                    owner: order.owner(),
+                    reason: SkipReason::ShuttingDown,
+                })
+                .await;
             }
         }
     }
 
     /// Hands a schedule's order to the reaction loop, or records why it did
-    /// not take it. A schedule that was handed on is remembered by
-    /// `road.schedules`; one that could not be because the loop is busy is said
-    /// so once for its due moment and stays due.
+    /// not take it. One that could not be handed on because the loop is busy
+    /// is said so once for its due moment, stays due and is a candidate again
+    /// at the next round; one that was handed on is not said busy for finding
+    /// its own order in the loop.
     async fn hand_schedule(&self, order: ScheduledOrder, road: &mut Road) {
         let name = order.name().clone();
         let since = order.since();
@@ -538,14 +536,14 @@ where
         };
         let at = self.ports.clock.now();
         let Some(reason) = refused else {
-            road.schedules.sent(&name, since, at);
+            road.schedules.sent(&name, since);
             return;
         };
         let said = match reason {
-            SkipReason::Busy => match road.schedules.busy(&name, since) {
-                Notice::Say(_) => Some(WatchEvent::schedule_busy(at, name)),
-                Notice::Silent => None,
-            },
+            SkipReason::Busy => road
+                .schedules
+                .busy(&name, since)
+                .then(|| WatchEvent::schedule_busy(at, name)),
             reason => Some(WatchEvent::ReactionSkipped {
                 at,
                 owner: ReactionOwner::Schedule(name),
@@ -554,19 +552,6 @@ where
         };
         if let Some(event) = said {
             self.record_watch(event).await;
-        }
-    }
-
-    /// Records that the orders of alerts that were still waiting when the
-    /// daemon was told to stop were not run, and drops them.
-    async fn skip_waiting_for_shutdown(&self, pending: &mut PendingAlerts) {
-        while let Some(order) = pending.take_next() {
-            self.record_watch(WatchEvent::ReactionSkipped {
-                at: self.ports.clock.now(),
-                owner: order.owner(),
-                reason: SkipReason::ShuttingDown,
-            })
-            .await;
         }
     }
 

@@ -249,7 +249,6 @@ min_growth = "1GiB"           # a directory reported before is reported again wh
 [[health.schedule]]
 name = "census"
 every = 21600
-when = "quiet"
 timeout = 900
 run = [{ do = "census" }]
 ```
@@ -290,7 +289,6 @@ pushed = true             # every commit is on a remote
 name = "worktrees"
 every = 300
 # or: at = "03:00+09:00"   # daily at that time (offset required) instead of every
-when = "quiet"
 timeout = 120
 run = [{ do = "worktrees" }]
 ```
@@ -413,9 +411,9 @@ on_alert = [
 above = "8GiB"
 recover_below = "6GiB"
 on_alert = [
-  # Only on a quiet machine, at most once an hour.
-  { do = "command", argv = ["/opt/tools/bin/restart-build-daemons", "swap"], when = "quiet", min_interval = 3600, timeout = 300 },
-  { do = "command", argv = ["/opt/tools/bin/restart-database"], when = "quiet", min_interval = 3600, timeout = 120 },
+  # At most once an hour while the swap stays high.
+  { do = "command", argv = ["/opt/tools/bin/restart-build-daemons", "swap"], min_interval = 3600, timeout = 300 },
+  { do = "command", argv = ["/opt/tools/bin/restart-database"], min_interval = 3600, timeout = 120 },
 ]
 
 [health.processes.java]           # the resident memory of all java processes, summed
@@ -423,18 +421,22 @@ match = [{ program = ["java"] }]
 above = "16GiB"
 recover_below = "14GiB"
 on_alert = [
-  { do = "command", argv = ["/opt/tools/bin/restart-build-daemons", "java"], when = "quiet", min_interval = 3600, timeout = 300 },
+  { do = "command", argv = ["/opt/tools/bin/restart-build-daemons", "java"], min_interval = 3600, timeout = 300 },
 ]
 ```
 
-An entry runs at the alert, and again at each `health.repeat_after` while the
-shortage lasts, if its terms allow it. `when = "quiet"` means that no lease is
-held, no job waits, no hold is on a workspace and no build runs anywhere on
-the machine. An idle build daemon is not a build, so it does not stop a quiet
-entry. `min_interval` is the least number of seconds between two starts of the
-entry. Each entry keeps its own record, named by its rule, its level and its
-`argv`. So the memory entry and the swap entry above can run a few minutes
-apart: the script must be safe to run twice in a row.
+The alert is only a trigger. While a level stays short its entries are due at
+every round of the daemon (`timing.daemon_tick`), not only when the alert is
+recorded; `health.repeat_after` says only how often the alert is recorded
+again. An entry runs when no other order is running and its `min_interval` (the
+least number of seconds between two starts of the entry, its cooldown) has
+passed. Nothing else holds it back: a held lease, a running build or a restart
+of the daemon does not. An entry without `min_interval` runs at every round its
+level is short and the loop is free. Each entry with a `min_interval` keeps its
+own record, named by its rule, its level and its `argv`. So the memory entry
+and the swap entry above can run a few minutes apart: the script must be safe
+to run twice in a row. The `when` key of earlier versions (`always` or
+`quiet`) is refused: remove it.
 
 lanectl gives the script only the words of `argv`. The argument (`memory`,
 `swap`, `java`) is how the script knows why it runs. It runs as the user the
@@ -454,14 +456,14 @@ The script must do these things itself:
   recorded as failed.
 - Finish within its `timeout`. A command that is still running then is sent
   SIGTERM and killed after `timing.signal_grace`. The reactions run one order
-  at a time. An alert that comes while another order runs waits and is run
-  when the loop is free, unless its condition cleared meanwhile. An alert at a
-  `critical` level does not wait: it stops the running order of a schedule or
-  of a lower level (the same SIGTERM, then SIGKILL after the grace), the steps
-  of that order that were left out are recorded once as `preempted`, and the
-  critical order runs in the next round. The order of a lower level that was
-  stopped comes back and runs after it; a schedule's waits for its next
-  period. A `{ do = "clean" }` of a critical alert of the disk reclaims at the
+  at a time, critical alerts before warnings before schedules. An alert whose
+  order finds another running is ordered again at the next round, unless its
+  condition cleared meanwhile. An alert at a `critical` level does not wait: it
+  stops the running order of a schedule or of a lower level (the same SIGTERM,
+  then SIGKILL after the grace), the steps of that order that were left out are
+  recorded once as `preempted`, and the critical order runs in the next round.
+  The order of a lower level that was stopped is ordered again while its level
+  is short; a schedule's waits for its next period. A `{ do = "clean" }` of a critical alert of the disk reclaims at the
   pressure `critical` and may reach every band (see
   [Take disk space back](#take-disk-space-back)). Keep the `timeout` of an
   entry short all the same.
@@ -471,10 +473,12 @@ lanectl records each run in its log (`lanectl log --kind <kind>`):
 command and how it ended (`exited 0`, `killed by signal 9`, or `could not
 start` and why); `reaction_timed_out` when its
 `timeout` came; `reaction_preempted` with the critical alert that stopped an
-order; and `reaction_skipped` with the reason when an entry was left
-out (for example too soon, the machine was not quiet, or `preempted`). A skip is recorded once for as
-long as its reason stays of one kind, and `lanectl status` lists the entries
-that wait. The script's own output goes where the daemon's output goes.
+order; `space_reclaimed` when a `clean` ends, with what it picked, what the
+disk freed and how long it took; and `reaction_skipped` with the reason when an
+order was left out (`busy` for a schedule, `preempted`, `shutting_down`, or
+`unchecked` when its record could not be read or written). An entry in its
+cooldown is not a skip and records nothing. The script's own output goes
+where the daemon's output goes.
 
 ### Telling an agent to use it
 

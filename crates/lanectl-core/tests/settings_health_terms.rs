@@ -1,6 +1,6 @@
-//! The terms an `on_alert` entry may carry (`when`, `min_interval`), the
-//! variables of `[health.env]`, what is refused naming its key, and how both
-//! show in `config show`.
+//! The cooldown an `on_alert` entry may carry (`min_interval`), the `when`
+//! that was removed and is refused, the variables of `[health.env]`, what is
+//! refused naming its key, and how both show in `config show`.
 
 #![allow(
     clippy::unwrap_used,
@@ -14,9 +14,7 @@ use std::error::Error;
 
 use lanectl_core::app::settings::{ConfigValue, Layer, PartialSettings, SettingsError};
 use lanectl_core::app::{Settings, SourcedSettings, config_show};
-use lanectl_core::domain::health::{
-    Conditioned, DiskReaction, Level, ReactionTerms, Reactions, StepRef, Watched, When,
-};
+use lanectl_core::domain::health::{Conditioned, DiskReaction, Level, Reactions, StepRef, Watched};
 use lanectl_core::domain::ids::EnvName;
 use lanectl_core::domain::job::CommandLine;
 use lanectl_core::domain::time::Span;
@@ -68,16 +66,16 @@ fn secs(n: u64) -> Span {
 
 const DISK: &str = "[health.disk]\npath = \"/\"\nbelow = \"1GiB\"\nrecover_above = \"2GiB\"\n";
 
-// ── when and min_interval ──────────────────────────────────────────────────
+// ── min_interval, and the removed when ─────────────────────────────────────
 
 #[tokio::test]
-async fn an_entry_without_terms_has_none_and_one_with_terms_has_them() {
+async fn an_entry_without_a_cooldown_has_none_and_one_with_a_cooldown_has_it() {
     let sourced = settings_of(&format!(
         "{DISK}on_alert = [\n\
          {{ do = \"command\", argv = [\"notify\"] }},\n\
-         {{ do = \"command\", argv = [\"free\", \"--now\"], when = \"quiet\", min_interval = 3600 }},\n\
-         {{ do = \"clean\", when = \"quiet\" }},\n\
-         {{ do = \"command\", argv = [\"later\"], when = \"always\", min_interval = 0.5 }},\n\
+         {{ do = \"command\", argv = [\"free\", \"--now\"], min_interval = 3600 }},\n\
+         {{ do = \"clean\" }},\n\
+         {{ do = \"command\", argv = [\"later\"], min_interval = 0.5 }},\n\
          ]\n"
     ))
     .await
@@ -93,34 +91,22 @@ async fn an_entry_without_terms_has_none_and_one_with_terms_has_them() {
             Conditioned::always(DiskReaction::Command(command("notify", &[]))),
             Conditioned::new(
                 DiskReaction::Command(command("free", &["--now"])),
-                ReactionTerms {
-                    when: When::Quiet,
-                    min_interval: Some(secs(3600)),
-                }
+                Some(secs(3600)),
             ),
-            Conditioned::new(
-                DiskReaction::Clean,
-                ReactionTerms {
-                    when: When::Quiet,
-                    min_interval: None,
-                }
-            ),
+            Conditioned::always(DiskReaction::Clean),
             Conditioned::new(
                 DiskReaction::Command(command("later", &[])),
-                ReactionTerms {
-                    when: When::Always,
-                    min_interval: Some(Span::from_micros(500_000)),
-                }
+                Some(Span::from_micros(500_000)),
             ),
         ]
     );
 }
 
 #[tokio::test]
-async fn the_entries_of_memory_and_swap_take_the_same_terms() {
+async fn the_entries_of_memory_and_swap_take_the_same_cooldown() {
     let sourced = settings_of(
         "[health.memory]\nbelow = \"1GiB\"\nrecover_above = \"2GiB\"\n\
-         on_alert = [{ do = \"command\", argv = [\"vm_stat\"], when = \"quiet\" }]\n\
+         on_alert = [{ do = \"command\", argv = [\"vm_stat\"] }]\n\
          [health.swap]\nabove = \"8GiB\"\nrecover_below = \"6GiB\"\n\
          on_alert = [{ do = \"command\", argv = [\"purge\"], min_interval = 60 }]\n",
     )
@@ -132,24 +118,27 @@ async fn the_entries_of_memory_and_swap_take_the_same_terms() {
     else {
         panic!("a memory rule was expected");
     };
-    assert_eq!(commands[0].terms.when, When::Quiet);
+    assert_eq!(commands[0].min_interval, None);
     let Reactions::Commands(commands) = first_level(sourced.settings().health().swap()).reactions()
     else {
         panic!("a swap rule was expected");
     };
-    assert_eq!(commands[0].terms.min_interval, Some(secs(60)));
+    assert_eq!(commands[0].min_interval, Some(secs(60)));
 }
 
 #[tokio::test]
-async fn a_condition_that_is_not_one_is_refused_naming_the_entry() {
-    let cause = read_file(&format!(
-        "{DISK}on_alert = [{{ do = \"command\", argv = [\"a\"] }}, {{ do = \"command\", argv = [\"b\"], when = \"never\" }}]"
-    ))
-    .await
-    .unwrap_err();
+async fn a_when_is_refused_naming_the_entry_and_saying_it_was_removed_whatever_its_value() {
+    for value in ["\"quiet\"", "\"always\"", "\"never\""] {
+        let cause = read_file(&format!(
+            "{DISK}on_alert = [{{ do = \"command\", argv = [\"a\"] }}, {{ do = \"command\", argv = [\"b\"], when = {value} }}]"
+        ))
+        .await
+        .unwrap_err();
 
-    assert!(cause.contains("health.disk.on_alert[1].when"), "{cause}");
-    assert!(cause.contains("\"always\" and \"quiet\""), "{cause}");
+        assert!(cause.contains("health.disk.on_alert[1].when"), "{cause}");
+        assert!(cause.contains("was removed"), "{cause}");
+        assert!(cause.contains("quiet machine"), "{cause}");
+    }
 }
 
 #[tokio::test]
@@ -191,21 +180,21 @@ async fn a_negative_interval_is_refused_naming_the_entry() {
 // ── the same thing twice ───────────────────────────────────────────────────
 
 #[tokio::test]
-async fn two_entries_with_terms_that_do_the_same_are_refused_naming_the_second() {
+async fn two_entries_with_a_cooldown_that_do_the_same_are_refused_naming_the_second() {
     let cases = [
         (
             format!(
-                "{DISK}on_alert = [{{ do = \"command\", argv = [\"a\", \"x\"], when = \"quiet\" }}, {{ do = \"clean\" }}, {{ do = \"command\", argv = [\"a\", \"x\"], min_interval = 9 }}]"
+                "{DISK}on_alert = [{{ do = \"command\", argv = [\"a\", \"x\"], min_interval = 3 }}, {{ do = \"clean\" }}, {{ do = \"command\", argv = [\"a\", \"x\"], min_interval = 9 }}]"
             ),
             "health.disk.on_alert[2]",
         ),
         (
-            format!("{DISK}on_alert = [{{ do = \"clean\", when = \"quiet\" }}, {{ do = \"clean\", min_interval = 5 }}]"),
+            format!("{DISK}on_alert = [{{ do = \"clean\", min_interval = 7 }}, {{ do = \"clean\", min_interval = 5 }}]"),
             "health.disk.on_alert[1]",
         ),
         (
             "[health.memory]\nbelow = \"1GiB\"\nrecover_above = \"2GiB\"\n\
-             on_alert = [{ do = \"command\", argv = [\"a\"], when = \"quiet\" }, { do = \"command\", argv = [\"a\"], when = \"quiet\" }]"
+             on_alert = [{ do = \"command\", argv = [\"a\"], min_interval = 60 }, { do = \"command\", argv = [\"a\"], min_interval = 60 }]"
                 .to_owned(),
             "health.memory.on_alert[1]",
         ),
@@ -228,7 +217,7 @@ async fn two_entries_with_terms_that_do_the_same_are_refused_naming_the_second()
 }
 
 #[tokio::test]
-async fn entries_without_terms_may_repeat_as_they_always_could() {
+async fn entries_without_a_cooldown_may_repeat_as_they_always_could() {
     let sourced = settings_of(&format!(
         "{DISK}on_alert = [{{ do = \"command\", argv = [\"notify\"] }}, {{ do = \"command\", argv = [\"notify\"] }}, {{ do = \"clean\" }}, {{ do = \"clean\" }}]"
     ))
@@ -239,10 +228,10 @@ async fn entries_without_terms_may_repeat_as_they_always_could() {
         panic!("a disk rule was expected");
     };
     assert_eq!(reactions.len(), 4);
-    // One with terms beside the same one without is not a clash either: only
-    // the one with terms has a record.
+    // One with a cooldown beside the same one without is not a clash either:
+    // only the one with a cooldown has a record.
     let mixed = settings_of(&format!(
-        "{DISK}on_alert = [{{ do = \"clean\" }}, {{ do = \"clean\", when = \"quiet\" }}]"
+        "{DISK}on_alert = [{{ do = \"clean\" }}, {{ do = \"clean\", min_interval = 60 }}]"
     ))
     .await;
     assert!(mixed.is_ok());
@@ -351,9 +340,9 @@ async fn a_variable_is_picked_by_name_across_the_layers() {
 // ── config show ────────────────────────────────────────────────────────────
 
 #[tokio::test]
-async fn config_show_lists_the_terms_of_each_entry_and_the_variables() {
+async fn config_show_lists_the_cooldown_of_each_entry_and_the_variables() {
     let sourced = settings_of(&format!(
-        "[health.env]\nLANG = \"C\"\n{DISK}on_alert = [{{ do = \"command\", argv = [\"free\"], when = \"quiet\", min_interval = 60 }}]"
+        "[health.env]\nLANG = \"C\"\n{DISK}on_alert = [{{ do = \"command\", argv = [\"free\"], min_interval = 60 }}]"
     ))
     .await
     .unwrap();
@@ -365,10 +354,7 @@ async fn config_show_lists_the_terms_of_each_entry_and_the_variables() {
         find("health.disk.on_alert").value,
         ConfigValue::Reactions(vec![Conditioned::new(
             DiskReaction::Command(command("free", &[])),
-            ReactionTerms {
-                when: When::Quiet,
-                min_interval: Some(secs(60)),
-            }
+            Some(secs(60)),
         )])
     );
     assert_eq!(find("health.env.LANG").value, ConfigValue::Text("C".into()));
@@ -386,8 +372,8 @@ async fn an_unknown_key_of_an_entry_is_still_refused() {
 }
 
 #[test]
-fn a_rule_without_terms_in_its_entries_is_the_rule_the_defaults_made_before() {
-    // A layer written in code, as the tests before terms wrote it.
+fn a_rule_without_a_cooldown_in_its_entries_is_the_rule_the_defaults_made_before() {
+    // A layer written in code, as the tests before cooldowns wrote it.
     let mut file = PartialSettings::default();
     file.health.disk = Some(lanectl_core::app::settings::PartialDisk {
         path: Some("/".into()),
@@ -403,5 +389,5 @@ fn a_rule_without_terms_in_its_entries_is_the_rule_the_defaults_made_before() {
     else {
         panic!("a disk rule was expected");
     };
-    assert!(reactions[0].terms.is_unconditional());
+    assert!(!reactions[0].has_cooldown());
 }

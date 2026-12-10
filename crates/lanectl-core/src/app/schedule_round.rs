@@ -6,9 +6,10 @@
 //!   1. Store::read    schedules (first seen) + the reaction record of each schedule (last started)
 //!   2. Store::write   put_schedule(name, now) for each schedule no daemon has seen  (only when there is one)
 //!   3. per schedule   Schedule::due(record, now)
-//!                       Now { since } ──> ScheduleRounds::candidate ──> Candidate ──> Schedule::order(since)
+//!                       Now { since } ──> Schedule::order(since)
 //!                       At(_)         ──> nothing
-//!   the orders that came of it are the candidates RoundOrders::of ranks below every alert's
+//!   the orders that came of it are the candidates RoundOrders::of ranks below every alert's;
+//!   one that is not handed on is a candidate again at the next round
 //! ```
 //!
 //! # Invariants
@@ -26,10 +27,10 @@
 //!   installed. If the row cannot be written, the round offers nothing and says
 //!   so in a warning: a time that was not kept would start the interval again
 //!   at every round.
-//! - What is due is [`Schedule::due`]'s decision and what is offered
-//!   [`ScheduleRounds::candidate`]'s; this function takes their answers. A
-//!   schedule that is no longer due is forgotten by the round's memory
-//!   ([`ScheduleRounds::keep_due`]).
+//! - What is due is [`Schedule::due`]'s decision; this function takes its
+//!   answer, and every schedule that is due is a candidate at every round
+//!   until it is started. A schedule that is no longer due is forgotten by the
+//!   round's memory of what was said ([`ScheduleRounds::keep_due`]).
 //! - Time comes from the clock once for the round, so the due moment and the
 //!   first sighting use the same `now`.
 //!
@@ -41,11 +42,12 @@
 use super::context::App;
 use super::error::HealthError;
 use super::ports::{Clock, Store};
-use crate::domain::health::{Offer, ScheduleName, ScheduleRecord, ScheduleRounds, ScheduledOrder};
+use crate::domain::health::{Due, ScheduleName, ScheduleRecord, ScheduleRounds, ScheduledOrder};
 
 impl<S: Store, C: Clock, I, P, R, G, W, H, L, K, T> App<S, C, I, P, R, G, W, H, L, K, T> {
-    /// Finds the schedules that are due and not held back by `rounds`, and
-    /// returns their orders in the order the settings list them.
+    /// Finds the schedules that are due, and returns their orders in the order
+    /// the settings list them. `rounds` forgets what it said of a schedule that
+    /// is no longer due.
     ///
     /// # Errors
     ///
@@ -101,7 +103,7 @@ impl<S: Store, C: Clock, I, P, R, G, W, H, L, K, T> App<S, C, I, P, R, G, W, H, 
                 last_started_at: run.and_then(|record| record.last_attempt_at),
             };
             let schedule_due = schedule.due(&record, now);
-            if let Offer::Candidate { since } = rounds.candidate(schedule, &schedule_due, now) {
+            if let Due::Now { since } = schedule_due {
                 orders.push(schedule.order(since));
             }
             dues.push((schedule.name(), schedule_due));

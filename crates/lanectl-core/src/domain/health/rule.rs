@@ -69,7 +69,8 @@
 //!   warning limit, and one that recovered from warning has recovered from
 //!   critical.
 //! - `repeat_after` is one value of the rule, not of a level, so no level can
-//!   repeat at another interval than the other.
+//!   repeat at another interval than the other. It says how often a lasting
+//!   alert is said again; it holds back no order.
 //! - A [`Watched`] is made by the constructor of its kind, which takes the
 //!   direction of the limits from [`GaugeId::kind`] and checks them. A watch
 //!   whose name and limits disagree about the direction cannot be made, and
@@ -94,12 +95,12 @@ use super::amount::{Amount, Measured};
 use super::bytes::Bytes;
 use super::gauge_id::{Alarm, DiskSlot, GaugeId, Level};
 use super::kind::Direction;
-use super::order::{DiskReaction, ReactionOrder, ReactionWhat};
+use super::order::{DiskReaction, ReactionOrder};
 use super::pressure::PressureLevel;
 use super::process_group::ProcessGroup;
 use super::reading::Reading;
 use super::subject::Subject;
-use super::terms::{Conditioned, Doing, ReactionKey};
+use super::terms::Conditioned;
 use crate::domain::job::CommandLine;
 use crate::domain::time::{Span, Timestamp};
 
@@ -677,28 +678,6 @@ impl<'a> StepRef<'a> {
         self.bounds.judge(&self.alarm.gauge, reading)
     }
 
-    /// Every reaction of the level that has terms, in order, with its name and
-    /// what it does. A reaction without terms is left out: it keeps no record.
-    fn named_reactions(&self) -> Vec<(Alarm, ReactionKey, ReactionWhat)> {
-        match self.reactions {
-            Reactions::Disk(list) => self.named(list),
-            Reactions::Commands(list) => self.named(list),
-        }
-    }
-
-    fn named<D: Doing>(&self, list: &[Conditioned<D>]) -> Vec<(Alarm, ReactionKey, ReactionWhat)> {
-        list.iter()
-            .filter(|step| !step.terms.is_unconditional())
-            .map(|step| {
-                (
-                    self.alarm.clone(),
-                    ReactionKey::of(&self.alarm, &step.what),
-                    step.what.doing(),
-                )
-            })
-            .collect()
-    }
-
     /// The order an alert about `reading` turns into, for a shortage that
     /// began at `since`: `None` when the level says to do nothing, or when
     /// `reading` is not of the level's kind.
@@ -948,19 +927,6 @@ impl Watched {
             | Self::Processes { ladder, .. }
             | Self::Pressure { ladder } => ladder.repeat_after(),
         }
-    }
-
-    /// Every reaction the rule carries that has terms, level by level and in
-    /// order, with its alarm, its name and what it does. This is how a record
-    /// found in the store is matched to what is written now. A reaction
-    /// without terms is left out: it keeps no record, so a row left from when
-    /// it had terms is not about it any more.
-    pub fn named_reactions(&self) -> Vec<(Alarm, ReactionKey, ReactionWhat)> {
-        Level::ALL
-            .into_iter()
-            .filter_map(|level| self.step(level))
-            .flat_map(|step| step.named_reactions())
-            .collect()
     }
 }
 
@@ -1724,42 +1690,6 @@ mod tests {
             available: gib(available_gib),
             total: gib(total_gib),
         }
-    }
-
-    #[test]
-    fn the_reactions_with_terms_are_named_level_by_level() {
-        use crate::domain::health::terms::{ReactionTerms, When};
-        let quiet = ReactionTerms {
-            when: When::Quiet,
-            min_interval: None,
-        };
-        let clean = |terms| vec![Conditioned::new(DiskReaction::Clean, terms)];
-        let watched = Watched::disk(
-            DiskSlot::Main,
-            "/",
-            StepSpec {
-                reactions: clean(quiet),
-                ..spec(30, 32)
-            },
-            Some(StepSpec {
-                reactions: [clean(quiet), clean(ReactionTerms::ALWAYS)].concat(),
-                ..spec(10, 12)
-            }),
-            Span::from_secs(1),
-        )
-        .unwrap();
-        let keys: Vec<(String, String)> = watched
-            .named_reactions()
-            .into_iter()
-            .map(|(alarm, key, _)| (alarm.name(), key.as_str().to_owned()))
-            .collect();
-        assert_eq!(
-            keys,
-            [
-                ("disk".to_owned(), "disk/clean".to_owned()),
-                ("disk critical".to_owned(), "disk/critical/clean".to_owned()),
-            ]
-        );
     }
 
     fn disk_reading(n: u64) -> Reading {

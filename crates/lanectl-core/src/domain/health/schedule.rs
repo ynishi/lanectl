@@ -1,22 +1,20 @@
-//! Reactions that run on a schedule: when one is due, what it orders, in which
-//! order a round hands orders on, and when a schedule is offered again (rules
-//! R-S1 to R-S5, R-S7 and R-S8).
+//! Reactions that run on a schedule: when one is due, what it orders, and in
+//! which order a round hands orders on (rules R-S1 to R-S5, R-S7 and R-S8).
 //!
 //! ```text
-//!   Schedule { name, cadence, when, timeout, run: [ScheduledReaction] }
+//!   Schedule { name, cadence, timeout, run: [ScheduledReaction] }
 //!        │ due(record, now)                       record = first seen, and last started if ever
 //!        ▼                                       next = origin + every, or the first time of day after origin
 //!   Due::Now { since }   next is not after now   (origin = last started, else first seen)
 //!   Due::At(time)        next is after now
-//!        │ ScheduleRounds::candidate(schedule, due, now) ──> Offer::Candidate { since } | Offer::Hold
-//!        │ Schedule::order(since)                         ──> ScheduledOrder   (a ReactionOrder::Scheduled)
+//!        │ Schedule::order(since)  ──> ScheduledOrder   (a ReactionOrder::Scheduled)
 //!        ▼
-//!   RoundOrders::of(&pending, candidates) ──> next: the waiting alert of the highest rank, or else the
-//!                                                   one schedule due longest;  held: the schedules left out
+//!   RoundOrders::of(alerts, schedules) ──> next: the alert's order of the highest rank, or else the
+//!                                              one schedule due longest;  held: the schedules left out
 //!        │ the round hands `next` on
-//!        ├─ an alert     it waits for the reaction loop and is never dropped (PendingAlerts)
-//!        └─ a schedule   taken      ScheduleRounds::sent(name, since, now)       the offer is counted from now
-//!                        not taken  ScheduleRounds::busy(name, since) ──> Notice  said once for the same due
+//!        ├─ an alert     taken, or cut the running order short, or left: the next round makes it again
+//!        └─ a schedule   taken, or not:  ScheduleRounds::busy(name, since) ──> said once for the same due;
+//!                                        it stays due and is offered again at the next round
 //! ```
 //!
 //! # Invariants
@@ -27,8 +25,9 @@
 //! - A [`Schedule`] has a [`Cadence`]: an interval longer than zero, or a
 //!   [`TimeOfDay`] once a day. Its time limit is longer than zero and it has at
 //!   least one reaction: a schedule that could never run, or never end, is not
-//!   a value. Its reactions carry no terms of their own: the condition is one
-//!   for the whole schedule.
+//!   a value. It has no condition besides its cadence: it is a timer, and what
+//!   it runs when it is due is the settings' choice. Its reactions carry no
+//!   cooldown of their own: the cadence is the schedule's.
 //! - [`Schedule::due`] is the one place that says when a schedule is due. Its
 //!   origin is the time it was last started, or else the time it was first
 //!   seen, so a restart of the daemon does not move it. An interval schedule
@@ -43,26 +42,23 @@
 //!   put one together. (The orders of an alert are still made by
 //!   [`GaugeState::assess`](super::GaugeState::assess) and kept so by the docs.)
 //! - [`RoundOrders::of`] is the one place that says in which order a round
-//!   hands orders on: the order of the highest [`OrderRank`] of those that wait
-//!   and those that are due. An alert outranks every schedule, so a schedule goes
-//!   only in a round with no waiting alert, and then the one that fell due
-//!   longest ago (ties by name). The channel to the reaction loop holds one
-//!   order, so the schedules that are due together go one a round; a schedule
-//!   that was left out is not counted as offered, is not said to be busy, stays
-//!   due and is asked again in the next round.
+//!   hands orders on: the order of the highest [`OrderRank`] of the alerts'
+//!   orders of the round and the schedules that are due. An alert outranks
+//!   every schedule, so a schedule goes only in a round with no alert's order,
+//!   and then the one that fell due longest ago (ties by name). The channel to
+//!   the reaction loop holds one order, so the schedules that are due together
+//!   go one a round; a schedule that was left out is not said to be busy, stays
+//!   due and is offered again in the next round.
 //! - Only a schedule is ever said to be busy ([`ScheduleRounds::busy`]): an
-//!   alert's order waits in the [`PendingAlerts`] for the reaction loop and is
-//!   not dropped for having found it busy. A schedule that a more pressing
-//!   order cut short while it ran is not run again at once: it waits for its
-//!   next period, since its origin was written before it started.
-//! - [`ScheduleRounds`] remembers only what the round decided, and remembers it
-//!   only from a result: [`ScheduleRounds::candidate`] reads, [`ScheduleRounds::sent`]
-//!   and [`ScheduleRounds::busy`] write. A schedule is offered again no sooner
-//!   than [`ScheduleRounds::RETRY_AFTER`] (or its period, when that is
-//!   shorter) after it was handed on, so one that cannot run now (the machine
-//!   is not quiet) does not make the loop read the queue and the process table
-//!   at every round. It forgets a schedule that is no longer due, and all of
-//!   them when the daemon restarts.
+//!   alert's order that finds the loop busy is made again at the next round
+//!   while its level is short, so there is nothing to say. A schedule that
+//!   could not be handed on stays due and is offered again at the next round.
+//!   A schedule that a more pressing order cut short while it ran is not run
+//!   again at once: it waits for its next period, since its start was written
+//!   before its first step.
+//! - [`ScheduleRounds`] remembers only which schedule was said to be busy for
+//!   which due moment, so that is said once. It forgets a schedule that is no
+//!   longer due, and all of them when the daemon restarts.
 //! - Nothing here reads a clock or a store: the record and the time come in as
 //!   values.
 
@@ -71,12 +67,11 @@ use std::collections::BTreeMap;
 use thiserror::Error;
 
 use super::order::{
-    DoKind, InvalidDo, NotHere, ProjectWithoutWorktrees, Reaction, SkipReason,
+    DoKind, InvalidDo, NotHere, ProjectWithoutWorktrees, Reaction, ReactionOrder,
     census_takes_no_words, clean_takes_no_words, command_of, project_of, worktrees_take_no_words,
 };
-use super::pending::PendingAlerts;
 use super::rank::OrderRank;
-use super::terms::{Conditioned, Limit, Notice, ReactionKey, ReactionTerms, When};
+use super::terms::{Conditioned, Limit, ReactionKey};
 use super::time_of_day::TimeOfDay;
 use crate::domain::cleanup::CleanScope;
 use crate::domain::job::CommandLine;
@@ -292,7 +287,6 @@ const SECS_PER_DAY: u64 = 86_400;
 pub struct Schedule {
     name: ScheduleName,
     cadence: Cadence,
-    when: When,
     timeout: Span,
     run: Vec<ScheduledReaction>,
 }
@@ -321,8 +315,8 @@ pub enum Due {
 }
 
 impl Schedule {
-    /// A schedule that runs `run` as `cadence` says, when `when` allows, each
-    /// reaction for at most `timeout`.
+    /// A schedule that runs `run` as `cadence` says, each reaction for at most
+    /// `timeout`.
     ///
     /// # Errors
     ///
@@ -331,7 +325,6 @@ impl Schedule {
     pub fn new(
         name: ScheduleName,
         cadence: Cadence,
-        when: When,
         timeout: Span,
         run: Vec<ScheduledReaction>,
     ) -> Result<Self, InvalidSchedule> {
@@ -347,7 +340,6 @@ impl Schedule {
         Ok(Self {
             name,
             cadence,
-            when,
             timeout,
             run,
         })
@@ -361,11 +353,6 @@ impl Schedule {
     /// How often it runs.
     pub const fn cadence(&self) -> Cadence {
         self.cadence
-    }
-
-    /// When it may run.
-    pub const fn when(&self) -> When {
-        self.when
     }
 
     /// How long each of its reactions may run.
@@ -404,7 +391,6 @@ impl Schedule {
             name: self.name.clone(),
             since,
             timeout: self.timeout,
-            when: self.when,
             run: self.run.clone(),
         }
     }
@@ -417,7 +403,6 @@ pub struct ScheduledOrder {
     name: ScheduleName,
     since: Timestamp,
     timeout: Span,
-    when: When,
     run: Vec<ScheduledReaction>,
 }
 
@@ -445,7 +430,7 @@ impl ScheduledOrder {
             .collect()
     }
 
-    /// What the order asks to be done, in order. No step has terms of its
+    /// What the order asks to be done, in order. No step has a cooldown of its
     /// own, and each has the schedule's time limit.
     pub fn reactions(&self) -> Vec<Conditioned<Reaction<'_>>> {
         self.run
@@ -457,34 +442,26 @@ impl ScheduledOrder {
                     ScheduledReaction::Worktrees(project) => Reaction::Worktrees(project.as_ref()),
                     ScheduledReaction::Census => Reaction::Census,
                 };
-                Conditioned::limited(what, ReactionTerms::ALWAYS, Limit::Within(self.timeout))
+                Conditioned::limited(what, None, Limit::Within(self.timeout))
             })
             .collect()
     }
 
-    /// The question asked once for the whole schedule, under its condition:
-    /// the record it is asked of is the schedule's own.
-    pub fn whole(&self) -> Conditioned<ReactionKey> {
-        Conditioned::new(
-            ReactionKey::of_schedule(&self.name),
-            ReactionTerms {
-                when: self.when,
-                min_interval: None,
-            },
-        )
+    /// The record the start of the whole schedule is written to: the
+    /// schedule's own.
+    pub fn whole(&self) -> ReactionKey {
+        ReactionKey::of_schedule(&self.name)
     }
 }
 
 /// The one order a round hands on, if any.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Handed {
-    /// The order of the highest rank of those that wait in the
-    /// [`PendingAlerts`]; this is its rank, and the caller takes the order out
-    /// of the waiting ones when the reaction loop can have it.
-    Alert(OrderRank),
+    /// The alert's order of the highest rank of the round.
+    Alert(ReactionOrder),
     /// The order of the schedule that fell due longest ago.
     Schedule(ScheduledOrder),
-    /// No alert waits and no schedule is due.
+    /// No alert ordered anything and no schedule is due.
     Nothing,
 }
 
@@ -501,22 +478,25 @@ pub struct RoundOrders {
 }
 
 impl RoundOrders {
-    /// What a round hands on: of the orders that wait and the schedules that
-    /// are due, the one of the highest [`OrderRank`]. Every alert outranks
-    /// every schedule, so a schedule goes only when no alert waits, and then the
-    /// one that fell due longest ago (the earliest `since`; the first name when
-    /// they fell due together). The other schedules are held, and all of them
-    /// when an alert goes. The channel to the reaction loop holds one order, so
+    /// What a round hands on: of the alerts' orders of the round and the
+    /// schedules that are due, the one of the highest [`OrderRank`]. Every
+    /// alert outranks every schedule, so a schedule goes only when no alert
+    /// ordered anything, and then the one that fell due longest ago (the
+    /// earliest `since`; the first name when they fell due together). The other
+    /// schedules are held, and all of them when an alert goes. The alerts that
+    /// do not go are left: the next round makes their orders again while their
+    /// levels are short. The channel to the reaction loop holds one order, so
     /// handing on more would only make the rest look busy.
-    pub fn of(pending: &PendingAlerts, mut candidates: Vec<ScheduledOrder>) -> Self {
+    pub fn of(alerts: Vec<ReactionOrder>, mut candidates: Vec<ScheduledOrder>) -> Self {
         candidates.sort_by(|a, b| (a.since(), a.name()).cmp(&(b.since(), b.name())));
         let mut ordered = candidates.into_iter();
-        let (next, left_out) = match (pending.best(), ordered.next()) {
-            (Some(best), schedule) if schedule.is_none() || *best > OrderRank::Schedule => {
-                (Handed::Alert(best.clone()), schedule)
-            }
-            (_, Some(order)) => (Handed::Schedule(order), None),
-            (_, None) => (Handed::Nothing, None),
+        let best = alerts
+            .into_iter()
+            .max_by_key(|order| OrderRank::of(&order.owner()));
+        let (next, left_out) = match (best, ordered.next()) {
+            (Some(alert), schedule) => (Handed::Alert(alert), schedule),
+            (None, Some(order)) => (Handed::Schedule(order), None),
+            (None, None) => (Handed::Nothing, None),
         };
         Self {
             next,
@@ -529,96 +509,44 @@ impl RoundOrders {
     }
 }
 
-/// Whether a schedule that may be due is handed on in this round.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Offer {
-    /// Make its order and offer it; it fell due at `since`.
-    Candidate {
-        /// When it fell due.
-        since: Timestamp,
-    },
-    /// Not now.
-    Hold,
-}
-
-/// What the round remembers of one schedule it handed on or could not.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Offered {
-    /// The order due since `since` was handed on at `at`.
-    Sent {
-        /// The due moment of the order.
-        since: Timestamp,
-        /// When it was handed on.
-        at: Timestamp,
-    },
-    /// The order due since `since` could not be handed on, and that was said.
-    Busy {
-        /// The due moment of the order.
-        since: Timestamp,
-    },
-}
-
 /// What the round of the health check remembers about its schedules, between
-/// rounds. It lives in the slow loop and is lost when the daemon ends.
+/// rounds: for which due moment each was handed on or said to be busy. It
+/// holds nothing back (a schedule that is due is a candidate at every round);
+/// it only keeps a line from being said twice. It lives in the slow loop and
+/// is lost when the daemon ends.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScheduleRounds {
-    offered: BTreeMap<ScheduleName, Offered>,
+    said_busy: BTreeMap<ScheduleName, Timestamp>,
 }
 
 impl ScheduleRounds {
-    /// How long after it was handed on a schedule is offered again.
-    pub const RETRY_AFTER: Span = Span::from_secs(300);
-
     /// Nothing is remembered.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Whether `schedule`, due as `due`, is offered in the round at `now`. It
-    /// only reads. A schedule that is not due is [`Offer::Hold`]; one that was
-    /// handed on for this due moment less than the retry time ago is too; so
-    /// is nothing else.
-    pub fn candidate(&self, schedule: &Schedule, due: &Due, now: Timestamp) -> Offer {
-        let Due::Now { since } = *due else {
-            return Offer::Hold;
-        };
-        let wait = Self::RETRY_AFTER.min(schedule.cadence().period());
-        match self.offered.get(schedule.name()) {
-            Some(Offered::Sent { since: offered, at })
-                if *offered == since && *at <= now && now.since(*at) < wait =>
-            {
-                Offer::Hold
-            }
-            Some(Offered::Sent { .. } | Offered::Busy { .. }) | None => Offer::Candidate { since },
-        }
-    }
-
-    /// Remembers that the order of `name`, due since `since`, was handed on at
-    /// `now`.
-    pub fn sent(&mut self, name: &ScheduleName, since: Timestamp, now: Timestamp) {
-        self.offered
-            .insert(name.clone(), Offered::Sent { since, at: now });
+    /// Remembers that the order of `name`, due since `since`, was handed on.
+    /// Until it starts, the schedule stays due and finds the loop busy with
+    /// its own order: that is not worth a line.
+    pub fn sent(&mut self, name: &ScheduleName, since: Timestamp) {
+        self.said_busy.insert(name.clone(), since);
     }
 
     /// Remembers that the order of `name`, due since `since`, could not be
-    /// handed on, and whether that is worth a line: it is, once for the same
-    /// due moment. The retry time does not start; the schedule is a candidate
-    /// again in the next round.
-    pub fn busy(&mut self, name: &ScheduleName, since: Timestamp) -> Notice {
-        match self.offered.get(name) {
-            Some(Offered::Busy { since: said }) if *said == since => Notice::Silent,
-            Some(Offered::Busy { .. } | Offered::Sent { .. }) | None => {
-                self.offered.insert(name.clone(), Offered::Busy { since });
-                Notice::Say(SkipReason::Busy)
-            }
-        }
+    /// handed on, and answers whether that is worth a line: it is, once for
+    /// the same due moment. The schedule stays due and is offered again at the
+    /// next round.
+    pub fn busy(&mut self, name: &ScheduleName, since: Timestamp) -> bool {
+        let said = self.said_busy.get(name) == Some(&since);
+        self.said_busy.insert(name.clone(), since);
+        !said
     }
 
     /// Forgets every schedule that is not [`Due::Now`] in `dues`, which lists
     /// each schedule of the settings with its due: one that ran is not due any
     /// more, and one the settings no longer have is not listed.
     pub fn keep_due(&mut self, dues: &[(&ScheduleName, Due)]) {
-        self.offered.retain(|name, _| {
+        self.said_busy.retain(|name, _| {
             dues.iter()
                 .any(|(listed, due)| *listed == name && matches!(due, Due::Now { .. }))
         });
@@ -644,7 +572,6 @@ mod tests {
         Schedule::new(
             name(text),
             Cadence::Every(secs(every)),
-            When::Always,
             secs(60),
             vec![command("free")],
         )
@@ -656,7 +583,6 @@ mod tests {
         Schedule::new(
             name(text),
             Cadence::Daily(TimeOfDay::new(hour, 0, offset_minutes).unwrap()),
-            When::Always,
             secs(60),
             vec![command("free")],
         )
@@ -682,13 +608,9 @@ mod tests {
         }
     }
 
-    /// The orders of these alarms, waiting.
-    fn waiting(alarms: Vec<super::super::Alarm>) -> PendingAlerts {
-        let mut pending = PendingAlerts::new();
-        for alarm in alarms {
-            pending.offer(alert_at(alarm));
-        }
-        pending
+    /// The orders the alerts of these alarms made in a round.
+    fn ordered(alarms: Vec<super::super::Alarm>) -> Vec<ReactionOrder> {
+        alarms.into_iter().map(alert_at).collect()
     }
 
     fn words(w: &[&str]) -> Option<Vec<String>> {
@@ -815,13 +737,7 @@ mod tests {
     #[test]
     fn a_schedule_needs_an_interval_a_limit_and_something_to_run() {
         let make = |every, timeout, run| {
-            Schedule::new(
-                name("s"),
-                Cadence::Every(secs(every)),
-                When::Quiet,
-                secs(timeout),
-                run,
-            )
+            Schedule::new(name("s"), Cadence::Every(secs(every)), secs(timeout), run)
         };
         assert!(make(1, 1, vec![ScheduledReaction::CleanAll]).is_ok());
         assert_eq!(
@@ -953,28 +869,10 @@ mod tests {
     }
 
     #[test]
-    fn a_daily_schedule_is_offered_again_after_the_retry_time_not_after_a_day() {
-        let s = daily("s", 3, 0);
-        let due = Due::Now { since: at(100) };
-        let mut rounds = ScheduleRounds::new();
-        rounds.sent(s.name(), at(100), at(1000));
-        let retry = i64::try_from(ScheduleRounds::RETRY_AFTER.as_secs()).unwrap();
-        assert_eq!(
-            rounds.candidate(&s, &due, at(1000 + retry - 1)),
-            Offer::Hold
-        );
-        assert_eq!(
-            rounds.candidate(&s, &due, at(1000 + retry)),
-            Offer::Candidate { since: at(100) }
-        );
-    }
-
-    #[test]
     fn the_order_of_a_schedule_carries_its_name_and_due_moment_and_a_limit_on_every_step() {
         let s = Schedule::new(
             name("free-disk"),
             Cadence::Every(secs(HOUR)),
-            When::Quiet,
             secs(1800),
             vec![command("free"), ScheduledReaction::CleanAll],
         )
@@ -989,14 +887,11 @@ mod tests {
         let steps = order.reactions();
         assert_eq!(steps.len(), 2);
         for step in &steps {
-            assert!(step.terms.is_unconditional(), "no terms of its own");
+            assert!(!step.has_cooldown(), "no cooldown of its own");
             assert_eq!(step.limit, Limit::Within(secs(1800)));
         }
         assert!(matches!(steps[1].what, Reaction::Clean(CleanScope::All)));
-        let whole = order.whole();
-        assert_eq!(whole.what, s.key());
-        assert_eq!(whole.terms.when, When::Quiet);
-        assert_eq!(whole.terms.min_interval, None);
+        assert_eq!(order.whole(), s.key());
     }
 
     #[test]
@@ -1009,8 +904,8 @@ mod tests {
         let a_too = schedule("a", 10).order(at(6));
         let warning = alarm(GaugeId::Swap, Level::Warning);
         let critical = alarm(disk, Level::Critical);
-        let alert_of = |alarm: &super::super::Alarm| Handed::Alert(OrderRank::of_alarm(alarm));
-        // (alerts waiting, schedules due, what goes, the schedules held)
+        let alert_of = |alarm: &super::super::Alarm| Handed::Alert(alert_at(alarm.clone()));
+        // (alerts of the round, schedules due, what goes, the schedules held)
         let cases = [
             (vec![], vec![], Handed::Nothing, vec![]),
             (vec![], vec![a.clone()], Handed::Schedule(a.clone()), vec![]),
@@ -1048,7 +943,7 @@ mod tests {
                 alert_of(&critical),
                 vec!["c", "a"],
             ),
-            // Of two alerts the more pressing goes; the other stays waiting.
+            // Of two alerts the more pressing goes; the other is made again next round.
             (
                 vec![warning.clone(), critical.clone()],
                 vec![],
@@ -1057,7 +952,7 @@ mod tests {
             ),
         ];
         for (alerts, candidates, next, held) in cases {
-            let round = RoundOrders::of(&waiting(alerts), candidates);
+            let round = RoundOrders::of(ordered(alerts), candidates);
             assert_eq!(round.next, next);
             let held_names: Vec<&str> = round.held.iter().map(ScheduleName::as_str).collect();
             assert_eq!(held_names, held);
@@ -1065,109 +960,45 @@ mod tests {
     }
 
     #[test]
-    fn a_schedule_that_is_not_due_is_not_offered() {
-        let s = schedule("s", 100);
-        let rounds = ScheduleRounds::new();
-        assert_eq!(
-            rounds.candidate(&s, &Due::At(at(500)), at(400)),
-            Offer::Hold
-        );
-        assert_eq!(
-            rounds.candidate(&s, &Due::Now { since: at(300) }, at(400)),
-            Offer::Candidate { since: at(300) }
-        );
-    }
-
-    #[test]
-    fn a_schedule_that_was_handed_on_is_offered_again_after_the_retry_time() {
+    fn a_schedule_that_was_not_handed_on_is_said_busy_once_per_due_moment() {
         let s = schedule("s", HOUR);
-        let due = Due::Now { since: at(100) };
         let mut rounds = ScheduleRounds::new();
-        rounds.sent(s.name(), at(100), at(1000));
-        let retry = i64::try_from(ScheduleRounds::RETRY_AFTER.as_secs()).unwrap();
-        assert_eq!(rounds.candidate(&s, &due, at(1000)), Offer::Hold);
-        assert_eq!(
-            rounds.candidate(&s, &due, at(1000 + retry - 1)),
-            Offer::Hold
-        );
-        assert_eq!(
-            rounds.candidate(&s, &due, at(1000 + retry)),
-            Offer::Candidate { since: at(100) }
-        );
-        // Another due moment is another order.
-        assert_eq!(
-            rounds.candidate(&s, &Due::Now { since: at(2000) }, at(1001)),
-            Offer::Candidate { since: at(2000) }
-        );
-        // A clock that stepped back before the hand-on forgets it.
-        assert_eq!(
-            rounds.candidate(&s, &due, at(500)),
-            Offer::Candidate { since: at(100) }
-        );
-    }
-
-    #[test]
-    fn the_retry_time_is_the_interval_when_that_is_shorter() {
-        let s = schedule("s", 30);
-        let due = Due::Now { since: at(100) };
-        let mut rounds = ScheduleRounds::new();
-        rounds.sent(s.name(), at(100), at(1000));
-        assert_eq!(rounds.candidate(&s, &due, at(1029)), Offer::Hold);
-        assert_eq!(
-            rounds.candidate(&s, &due, at(1030)),
-            Offer::Candidate { since: at(100) }
-        );
-    }
-
-    #[test]
-    fn a_candidate_that_was_not_handed_on_stays_a_candidate_and_is_said_busy_once_per_due_moment() {
-        let s = schedule("s", HOUR);
-        let due = Due::Now { since: at(100) };
-        let mut rounds = ScheduleRounds::new();
-        assert_eq!(
-            rounds.busy(s.name(), at(100)),
-            Notice::Say(SkipReason::Busy)
-        );
-        assert_eq!(
-            rounds.candidate(&s, &due, at(101)),
-            Offer::Candidate { since: at(100) },
-            "no retry time starts"
-        );
-        assert_eq!(rounds.busy(s.name(), at(100)), Notice::Silent);
-        assert_eq!(rounds.busy(s.name(), at(100)), Notice::Silent);
-        assert_eq!(
+        assert!(rounds.busy(s.name(), at(100)), "the first time is said");
+        assert!(!rounds.busy(s.name(), at(100)));
+        assert!(!rounds.busy(s.name(), at(100)));
+        assert!(
             rounds.busy(s.name(), at(9000)),
-            Notice::Say(SkipReason::Busy),
             "another due moment is said anew"
         );
     }
 
     #[test]
-    fn a_schedule_that_was_handed_on_after_being_busy_is_said_busy_again_next_time() {
+    fn a_schedule_that_was_handed_on_is_not_said_busy_for_the_same_due_moment() {
         let s = schedule("s", HOUR);
         let mut rounds = ScheduleRounds::new();
-        assert!(matches!(rounds.busy(s.name(), at(100)), Notice::Say(_)));
-        rounds.sent(s.name(), at(100), at(110));
-        assert!(matches!(rounds.busy(s.name(), at(100)), Notice::Say(_)));
+        rounds.sent(s.name(), at(100));
+        assert!(!rounds.busy(s.name(), at(100)), "busy with its own order");
+        assert!(
+            rounds.busy(s.name(), at(9000)),
+            "another due moment is said"
+        );
     }
 
     #[test]
     fn what_is_no_longer_due_is_forgotten() {
         let (a, b) = (name("a"), name("b"));
         let mut rounds = ScheduleRounds::new();
-        rounds.sent(&a, at(1), at(2));
-        assert!(matches!(rounds.busy(&b, at(1)), Notice::Say(_)));
+        assert!(rounds.busy(&a, at(1)));
+        assert!(rounds.busy(&b, at(1)));
         let now = Due::Now { since: at(1) };
         // a is listed but not due any more; b is due.
         rounds.keep_due(&[(&a, Due::At(at(9))), (&b, now)]);
-        let sa = schedule("a", HOUR);
-        assert_eq!(
-            rounds.candidate(&sa, &Due::Now { since: at(1) }, at(3)),
-            Offer::Candidate { since: at(1) },
-            "a was forgotten"
+        assert!(
+            rounds.busy(&a, at(1)),
+            "a was forgotten, so it is said again"
         );
-        assert_eq!(rounds.busy(&b, at(1)), Notice::Silent, "b was kept");
-        // c is due but was never remembered; b is not listed any more.
+        assert!(!rounds.busy(&b, at(1)), "b was kept");
+        // c is due but was never remembered; a and b are not listed any more.
         let c = name("c");
         rounds.keep_due(&[(&c, now)]);
         assert_eq!(rounds, ScheduleRounds::new());

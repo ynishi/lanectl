@@ -337,7 +337,7 @@ where
             return Ok(report(CleanOutcome::Planned(plan_view(&plan, free))));
         }
         let done = ports.reclaim(space, need, &request.cancel).await?;
-        let (view, cancelled) = self.record(&done, free).await;
+        let (view, cancelled) = self.record(&done, free, at).await;
         Ok(CleanReport {
             at,
             end: if cancelled {
@@ -351,8 +351,14 @@ where
 
     /// Records what a reclaim did, in one write: a `SpaceRemoved` for each
     /// removal, the `SpaceReclaimed`, and a `NeedUnmet` when less is free than
-    /// it was to leave. The view of it, and whether it was cancelled.
-    async fn record(&self, done: &SpaceReport, free: Bytes) -> (ReclaimView, bool) {
+    /// it was to leave. `started` is when the clean began, for how long it
+    /// took. The view of it, and whether it was cancelled.
+    async fn record(
+        &self,
+        done: &SpaceReport,
+        free: Bytes,
+        started: Timestamp,
+    ) -> (ReclaimView, bool) {
         let now = self.ports.clock.now();
         let need = done.need;
         let removed: Vec<RemovedItem> = done
@@ -394,6 +400,7 @@ where
             picked: u32::try_from(done.selection.picked().len()).unwrap_or(u32::MAX),
             total: done.selection.total(),
             freed: done.freed,
+            took: Some(now.since(started)),
         }));
         if let Some(short) = short {
             events.push(Recorded::nobody(WatchEvent::NeedUnmet {

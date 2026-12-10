@@ -8,17 +8,18 @@
 //!                                               before any await, so the slow loop sees it
 //!        an OrderStop is made for the order: the daemon's stop flag and a preemption, as the
 //!        strongest OrderCut that has come (the step's time limit is not part of it)
-//!        whole? (a schedule: once, under the schedule's `when`, for all its reactions)
-//!            ask like a step below, of the record of the schedule; Skip ──> leave the whole order
+//!        whole? (a schedule: once, for all its reactions)
+//!            write the start to the record of the schedule; it fails ──> ReactionSkipped(Unchecked),
+//!            leave the whole order
 //!        for each reaction of the order, in turn:
 //!            OrderStop cut? Shutdown ──> record ReactionSkipped(ShuttingDown), leave the rest
 //!                           Preempted ──> record ReactionPreempted { by }, and ReactionSkipped(Preempted)
-//!                                         once for the steps left, leave the rest, give the order back
-//!            asks? (an alert's reaction with terms; none ──> no fact is read, go on)
-//!                read   the queue (Reclaim::preview, nothing written) and the record the question names
-//!                       builds_now(no recipe, no holder) ──> Quietness::of ──> Conditioned::admit
-//!                write  the next record, and ReactionSkipped when the notice says to
-//!                Skip ──> next reaction          Run ──> go on
+//!                                         once for the steps left, leave the rest
+//!            asks? (an alert's reaction with a min_interval; none ──> no record is read, go on)
+//!                read   the record the question names ──> Conditioned::cooldown
+//!                Until ──> next reaction, silently (it is not due)
+//!                Over  ──> write the start, then go on; a read or write that fails
+//!                          ──> ReactionSkipped(Unchecked), next reaction
 //!            deadline := the reaction's Limit from now (none ──> never)
 //!            Command: Runner::spawn (env = the daemon's + [health.env])
 //!                                     ──┬─ Err ──> ReactionRan { NotStarted }
@@ -37,8 +38,7 @@
 //!                                  removal) and wait for it, as for the deadline
 //!                               shutdown ──> raise the cancel, then timing.signal_grace passed
 //!                                  ──> drop the clean, record ReactionAbandoned, leave the rest }
-//!        a preempted alert's order ──> the channel back to the slow loop (PendingAlerts::return_preempted)
-//!        running := None
+//!        running := None    (a preempted alert's order is made again by the next round that finds it short)
 //!   the channel is closed and empty ──> the loop ends: Finished, or Abandoned if a clean was given up
 //! ```
 //!
@@ -49,12 +49,11 @@
 //!   round of the guard and no check.
 //! - The running order is set the moment an order is taken, with no await
 //!   between taking it and setting it, and cleared only after the order is
-//!   over (and after a preempted alert's order has been given back). The slow
-//!   loop sends the next order only when it is `None`. An order of an alert
-//!   that comes while one runs is not skipped: it waits in the slow loop
-//!   ([`PendingAlerts`](crate::domain::health::PendingAlerts)) until this loop
-//!   is free, or until its alarm is found cleared, so a shortage that is over by
-//!   then is not answered. Only a schedule's order is skipped for being busy.
+//!   over. The slow loop sends the next order only when it is `None`. Nothing
+//!   waits for this loop: an alert's order that finds it busy is dropped and
+//!   made again by the next round while its level still alerts, so a shortage
+//!   that is over by then is not answered. Only a schedule's order is said to be
+//!   skipped for being busy.
 //! - The one input that stops an order is its [`OrderStop`]: the daemon's stop
 //!   flag as [`OrderCut::Shutdown`] and a cut by a critical alert's order as
 //!   [`OrderCut::Preempted`], the strongest that came. A step's time limit is
@@ -66,20 +65,16 @@
 //! - A preempted order records [`ReactionPreempted`](WatchEvent::ReactionPreempted)
 //!   once, when it is found cut short, and the steps it did not start as one
 //!   [`ReactionSkipped`](WatchEvent::ReactionSkipped) with
-//!   [`SkipReason::Preempted`] (none when there is no step left). It is given
-//!   back to the slow loop, which keeps an alert's order and lets a
-//!   schedule's go (it waits for its next period). An order that is over when
-//!   a cut that was decided for it arrives is not cut: the handle checks the
-//!   number of the order, so the next order is never stopped by it.
+//!   [`SkipReason::Preempted`] (none when there is no step left). Nothing is
+//!   given back: an alert's order is made again by the next round while its
+//!   level alerts, and a schedule's waits for its next period. An order that
+//!   is over when a cut that was decided for it arrives is not cut: the handle
+//!   checks the number of the order, so the next order is never stopped by it.
 //! - A cut counts for the last step of an order only if that step was told to
 //!   stop by it (a command was sent SIGTERM by the cut, a cleaning was
 //!   cancelled by it: [`OrderStop::acted`]). A last step that ended on its own
-//!   before the cut was acted on leaves the order whole, so it is neither
-//!   recorded as cut nor given back, and an alert's order is not run twice. The
-//!   one place this is not exact: a cleaning that the cut cancelled and that
-//!   had already done all its work counts as cut, so an alert's order may be
-//!   given back and its cleaning run once more (`min_interval` of the entry
-//!   keeps that one from being a burst).
+//!   before the cut was acted on leaves the order whole, so it is not recorded
+//!   as cut.
 //! - A command of the daemon, whether a reaction's or a push rule's (the `push`
 //!   module), is started by `run_command` and waited for by `await_reaction`,
 //!   which take the environment added to the command, the [`OrderStop`] and
@@ -109,26 +104,26 @@
 //!   never from a repository. The variables do not reach what a `clean`
 //!   reaction runs: the tools of a cleaning are the cleanup settings' and start
 //!   in the environment of the daemon.
-//! - A reaction without terms is run without reading any fact, as it always
-//!   was, and so is one that has only a time limit. One that asks is asked of
-//!   [`Conditioned::admit`] and nothing else: this loop reads the facts it
-//!   needs (the queue as `status` sees it, whether a build runs anywhere
-//!   through the one function a sweep uses, the record the question names),
-//!   writes what `admit` returns and does what it says. It decides nothing
-//!   about quietness, the interval or what is worth saying, and which questions
-//!   an order asks is [`ReactionOrder::plan`]'s: this loop follows the plan and
+//! - A reaction without a `min_interval` is run without reading any record. One
+//!   with it is asked of [`Conditioned::cooldown`] and nothing else, just
+//!   before it runs: the slow loop asked the same function before it handed
+//!   the order on ([`ReactionOrder::due`]), and this loop asks again because a
+//!   record may have moved since. Nothing else holds a reaction back: not a
+//!   lease, not a build, not the time the shortage began. Which questions an
+//!   order asks is [`ReactionOrder::plan`]'s: this loop follows the plan and
 //!   does not look at what kind of order it is.
-//! - A schedule is asked once, for all its reactions, and asked even when its
-//!   condition is `always`, because the answer moves its record (the time it
-//!   was last started). If it runs, every reaction in its list runs in turn,
-//!   each with the schedule's time limit, whether the one before succeeded or
-//!   not; if it does not, none does and the record stays, so it is due again
-//!   at the next round it is handed on in.
+//! - A schedule's start is written once, for all its reactions, because it
+//!   moves its record (the time it was last started). Then every reaction in
+//!   its list runs in turn, each with the schedule's time limit, whether the
+//!   one before succeeded or not. If the start cannot be written, none runs and
+//!   the record stays, so it is due again at the next round.
 //! - The records of reactions are written by this loop and by nothing else:
-//!   the round of the health check reads the records of the schedules (to know
-//!   when one is due) and never writes one, so no row has two writers. The time
-//!   of a start is written before the program is started, so a program that
-//!   cannot start still keeps to its interval.
+//!   the round of the health check reads them (to know when a schedule is due
+//!   and which reactions are out of their cooldown) and never writes one, so no
+//!   row has two writers. Only the time of the last start is stored, and it is
+//!   written before the program is started, so a program that cannot start
+//!   still keeps to its interval. A reaction in its cooldown writes nothing and
+//!   records no event.
 //! - A time limit stops a command the way a stop does (SIGTERM, then a kill
 //!   after `timing.signal_grace`), so a command blocks the loop for at most the
 //!   limit and the grace period. It is recorded as
@@ -138,12 +133,14 @@
 //!   for, never dropped: the cancel takes effect between two directories and
 //!   in the budget of a tool, so a removal that has started runs until it
 //!   returns, and no limit works while it does. Only a stop gives a cleaning up.
-//! - A fact that cannot be read, or a record that cannot be written, leaves the
-//!   reaction unrun: not knowing is not "quiet", and a reaction that cannot keep
-//!   its interval is not run. A warning says which of the two it was, and a
-//!   `ReactionSkipped` with [`SkipReason::Unchecked`] is recorded each time (it
-//!   is not held to "said once", since the record that would remember it may be
-//!   the thing that failed). If that write fails too, only the warning is left.
+//! - A record that cannot be read or written leaves the reaction unrun: a
+//!   reaction that cannot keep its interval is not run. A warning says which of
+//!   the two it was, and a `ReactionSkipped` with [`SkipReason::Unchecked`] is
+//!   recorded each time. If that write fails too, only the warning is left.
+//! - A cleaning records what it did as the reclaim of space does
+//!   ([`SpaceReclaimed`](WatchEvent::SpaceReclaimed): what it picked, what the
+//!   disk freed and how long it took), and a command how it ended
+//!   ([`ReactionRan`](WatchEvent::ReactionRan)).
 //! - A command whose end cannot be learned is killed and not recorded as run:
 //!   a [`RunOutcome`] says how a command ended, and here nothing is known.
 //! - A cleaning is run as `lanectl clean` is: the reclaim of space for the need
@@ -173,20 +170,19 @@ use super::daemon::DaemonEnd;
 use super::order_stop::{OrderStop, RunningOrder};
 use super::ports::{
     Clock, DiskLedgerProbe, Probe, ProcessTable, Runner, RunnerError, RunningChild, Store,
-    StoreError, WorkspaceInspector, WorkspaceLocation, Worktrees,
+    WorkspaceInspector, WorkspaceLocation, Worktrees,
 };
 use super::space::{CleanOutcome, CleanRequest, CleanRun, GitFacts, Remove, SpaceIds, Walker};
 use super::stop_child::Grace;
 use super::worktrees::WorktreeRequest;
 use crate::domain::cleanup::CleanScope;
 use crate::domain::health::{
-    Admission, Conditioned, Episode, Notice, OrderCut, OrderRank, OrderSeq, Quietness, Reaction,
-    ReactionKey, ReactionOrder, ReactionOwner, ReactionWhat, SkipReason, When,
+    Conditioned, Cooldown, OrderCut, OrderRank, OrderSeq, Reaction, ReactionKey, ReactionOrder,
+    ReactionOwner, ReactionRecord, ReactionWhat, SkipReason,
 };
 use crate::domain::ids::EnvName;
 use crate::domain::job::{ChildExit, CommandLine, RunOutcome, Signal, SpawnFailure};
 use crate::domain::queue::Deadline;
-use crate::domain::time::Timestamp;
 use crate::domain::watch::WatchEvent;
 use crate::domain::worktree::ProjectName;
 
@@ -213,41 +209,6 @@ pub(super) enum Cut {
     /// The order was stopped: the daemon was told to stop, or a critical alert
     /// cut the order short.
     Stop,
-}
-
-/// How [`run_order`](App::run_order) ended an order.
-struct Ran {
-    /// `Abandoned` when a cleaning was given up.
-    end: DaemonEnd,
-    /// Whether a preemption cut the order short, so that an alert's order is
-    /// to be given back.
-    preempted: bool,
-}
-
-impl Ran {
-    /// The order was run to its end, or left for a reason that is recorded.
-    const fn finished() -> Self {
-        Self {
-            end: DaemonEnd::Finished,
-            preempted: false,
-        }
-    }
-
-    /// A cleaning was given up at the daemon's stop.
-    const fn abandoned() -> Self {
-        Self {
-            end: DaemonEnd::Abandoned,
-            preempted: false,
-        }
-    }
-
-    /// A preemption cut the order short.
-    const fn preempted() -> Self {
-        Self {
-            end: DaemonEnd::Finished,
-            preempted: true,
-        }
-    }
 }
 
 /// How a child ended, and what cut its run short.
@@ -308,17 +269,13 @@ where
     /// Takes the orders as they come and runs each to its end, until the
     /// channel is closed and empty. `running` holds the order that is taken or
     /// runs, with the handle that cuts it short, and is `None` between two
-    /// orders; `stopped` turns true when the daemon is told to stop. An alert's
-    /// order that a preemption cut short is sent back through `returned`
-    /// before `running` is cleared. It says whether a cleaning was given up on
-    /// the way.
+    /// orders; `stopped` turns true when the daemon is told to stop. It says
+    /// whether a cleaning was given up on the way.
     pub(super) async fn reaction_loop(
         &self,
         mut orders: mpsc::Receiver<ReactionOrder>,
         running: watch::Sender<Option<RunningOrder>>,
-        returned: mpsc::UnboundedSender<ReactionOrder>,
         stopped: watch::Receiver<bool>,
-        daemon_started_at: Timestamp,
     ) -> DaemonEnd {
         let mut end = DaemonEnd::Finished;
         let mut seq = OrderSeq::first();
@@ -329,12 +286,8 @@ where
                 owner: order.owner(),
                 stop: handle,
             }));
-            let ran = self.run_order(&order, daemon_started_at, &mut stop).await;
-            if ran.end == DaemonEnd::Abandoned {
+            if self.run_order(&order, &mut stop).await == DaemonEnd::Abandoned {
                 end = DaemonEnd::Abandoned;
-            }
-            if ran.preempted && returned.send(order).is_err() {
-                tracing::debug!("a preempted order was not given back: the daemon is ending");
             }
             running.send_replace(None);
             seq = seq.next();
@@ -344,45 +297,32 @@ where
 
     /// Runs the reactions of one order in turn, recording how each ended.
     /// `Abandoned` when a cleaning was given up, and then the rest of the order
-    /// is not run; `preempted` when a critical alert's order cut it short.
-    async fn run_order(
-        &self,
-        order: &ReactionOrder,
-        daemon_started_at: Timestamp,
-        stop: &mut OrderStop,
-    ) -> Ran {
+    /// is not run.
+    async fn run_order(&self, order: &ReactionOrder, stop: &mut OrderStop) -> DaemonEnd {
         let owner = order.owner();
         let plan = order.plan();
-        let episode = Episode {
-            short_since: order.since(),
-            daemon_started_at,
-        };
         let location = WorkspaceLocation::new(PathBuf::from("."));
-        if let Some(whole) = &plan.whole {
-            if let Some(ran) = self.halted(&owner, stop, true).await {
-                return ran;
+        if let Some(whole) = plan.whole {
+            if let Some(end) = self.halted(&owner, stop, true).await {
+                return end;
             }
-            if !self.admitted(&owner, whole, &episode).await {
-                return Ran::finished();
-            }
-            if let Some(ran) = self.halted(&owner, stop, true).await {
-                return ran;
+            if !self.admitted(&owner, &Conditioned::always(whole)).await {
+                return DaemonEnd::Finished;
             }
         }
         for step in plan.steps {
             stop.begin_step();
-            if let Some(ran) = self.halted(&owner, stop, true).await {
-                return ran;
+            if let Some(end) = self.halted(&owner, stop, true).await {
+                return end;
             }
             if let Some(asks) = &step.asks {
-                if !self.admitted(&owner, asks, &episode).await {
+                if !self.admitted(&owner, asks).await {
                     continue;
                 }
-                // The look at the facts can take time (a process table that
-                // cannot be told is looked at again): a cut that came
-                // meanwhile is not answered by starting the reaction.
-                if let Some(ran) = self.halted(&owner, stop, true).await {
-                    return ran;
+                // The store can take time: a cut that came meanwhile is not
+                // answered by starting the reaction.
+                if let Some(end) = self.halted(&owner, stop, true).await {
+                    return end;
                 }
             }
             let deadline = step.limit.deadline(self.ports.clock.now());
@@ -419,7 +359,7 @@ where
                     if self.run_clean(&owner, what, scope, stop, deadline).await
                         == DaemonEnd::Abandoned
                     {
-                        return Ran::abandoned();
+                        return DaemonEnd::Abandoned;
                     }
                 }
                 Reaction::Worktrees(project) => {
@@ -429,27 +369,25 @@ where
                         .await
                         == DaemonEnd::Abandoned
                     {
-                        return Ran::abandoned();
+                        return DaemonEnd::Abandoned;
                     }
                 }
                 Reaction::Census => {
                     if self.run_census(&owner, what, stop, deadline).await == DaemonEnd::Abandoned {
-                        return Ran::abandoned();
+                        return DaemonEnd::Abandoned;
                     }
                 }
             }
         }
         // A cut that stopped the last step: that step was told to stop (a
         // command sent SIGTERM, a cleaning cancelled), so the order is not
-        // whole, and an alert's is given back. A cut that came when the last
-        // step had ended on its own is not that: the order is whole and is not
-        // run a second time. A shutdown at this point leaves nothing to say,
-        // as it never did.
+        // whole and is recorded as cut. A cut that came when the last step had
+        // ended on its own is not that. A shutdown at this point leaves
+        // nothing to say, as it never did.
         if stop.current() == Some(OrderCut::Preempted) && stop.acted() {
             self.record_preempted(&owner, stop, false).await;
-            return Ran::preempted();
         }
-        Ran::finished()
+        DaemonEnd::Finished
     }
 
     /// Whether the order is to end before its next question or step, because
@@ -461,17 +399,12 @@ where
         owner: &ReactionOwner,
         stop: &OrderStop,
         steps_left: bool,
-    ) -> Option<Ran> {
+    ) -> Option<DaemonEnd> {
         match stop.current()? {
-            OrderCut::Shutdown => {
-                self.record_shutting_down(owner).await;
-                Some(Ran::finished())
-            }
-            OrderCut::Preempted => {
-                self.record_preempted(owner, stop, steps_left).await;
-                Some(Ran::preempted())
-            }
+            OrderCut::Shutdown => self.record_shutting_down(owner).await,
+            OrderCut::Preempted => self.record_preempted(owner, stop, steps_left).await,
         }
+        Some(DaemonEnd::Finished)
     }
 
     /// Records that an order was left because the daemon is stopping.
@@ -506,88 +439,64 @@ where
         }
     }
 
-    /// Whether a reaction that asks runs now. Reads what
-    /// [`Conditioned::admit`] needs: the queue as `status` sees it (reaped in
-    /// memory, nothing written), whether a build runs anywhere (every recipe
-    /// counts, and no holder is the asker's own, because the reactions of an
-    /// order run one at a time and none of ours is running), and the record
-    /// that `asks` names. Then writes the record `admit` returns, and the event
-    /// when it says to say one, in one transaction. A fact that cannot be read
-    /// or a record that cannot be written means "no": a warning is logged.
-    async fn admitted(
-        &self,
-        owner: &ReactionOwner,
-        asks: &Conditioned<ReactionKey>,
-        episode: &Episode,
-    ) -> bool {
+    /// Whether a reaction that asks, or a schedule's whole order, runs now:
+    /// reads the record `asks` names and asks [`Conditioned::cooldown`]. When
+    /// the cooldown is over, the start is written before anything runs. One in
+    /// its cooldown is left silently: it is not due, and nothing is written. A
+    /// record that cannot be read or written means "no": a warning is logged
+    /// and [`SkipReason::Unchecked`] recorded.
+    async fn admitted(&self, owner: &ReactionOwner, asks: &Conditioned<ReactionKey>) -> bool {
         let key = asks.what.clone();
         let read_key = key.clone();
-        let facts = async {
-            let (reclaim, stored) = self
-                .reclaimed_reading(move |tx| tx.reaction_run(&read_key))
-                .await?;
-            let queue = self
-                .ports
-                .store
-                .read(move |tx| reclaim.preview(tx).map(|(queue, _)| queue))
-                .await?;
-            Ok::<_, StoreError>((queue, stored.unwrap_or_default()))
-        };
-        let (queue, record) = match facts.await {
-            Ok(facts) => facts,
+        let stored = self
+            .ports
+            .store
+            .read(move |tx| tx.reaction_run(&read_key))
+            .await;
+        let record = match stored {
+            Ok(stored) => stored.unwrap_or_default(),
             Err(error) => {
                 tracing::warn!(
                     ?error,
-                    "the facts for a reaction's terms could not be read; it is not run"
+                    "the record of a reaction could not be read; it is not run"
                 );
                 self.record_unchecked(owner).await;
                 return false;
             }
-        };
-        // Only a reaction that asks for a quiet machine looks at the process
-        // table: `admit` does not ask an `always` one about quietness, and the
-        // look may be made again and waited for when it cannot be told.
-        let quietness = match asks.terms.when {
-            When::Quiet => Quietness::of(&queue, self.builds_now(&[], &[]).await),
-            When::Always => Quietness::Quiet,
         };
         let now = self.ports.clock.now();
-        let admitted = asks.admit(&record, episode, now, &quietness);
-        let notice = admitted.notice;
-        let next = admitted.record;
-        if next != record || matches!(notice, Notice::Say(_)) {
-            let said_for = owner.clone();
-            let written = self
-                .ports
-                .store
-                .write(move |tx| {
-                    tx.put_reaction_run(&key, &next)?;
-                    if let Notice::Say(reason) = notice {
-                        tx.append_watch_event(&WatchEvent::ReactionSkipped {
-                            at: now,
-                            owner: said_for,
-                            reason,
-                        })?;
-                    }
-                    Ok(())
-                })
-                .await;
-            if let Err(error) = written {
-                tracing::warn!(
-                    ?error,
-                    "the record of a reaction could not be written; it is not run"
-                );
-                self.record_unchecked(owner).await;
-                return false;
-            }
+        if let Cooldown::Until(until) = asks.cooldown(record.last_attempt_at, now) {
+            tracing::debug!(
+                reaction = key.as_str(),
+                until = until.as_micros(),
+                "a reaction is in its cooldown; it is not due"
+            );
+            return false;
         }
-        admitted.admission == Admission::Run
+        let next = ReactionRecord {
+            last_attempt_at: Some(now),
+        };
+        let written = self
+            .ports
+            .store
+            .write(move |tx| tx.put_reaction_run(&key, &next))
+            .await;
+        if let Err(error) = written {
+            tracing::warn!(
+                ?error,
+                "the record of a reaction could not be written; it is not run"
+            );
+            self.record_unchecked(owner).await;
+            return false;
+        }
+        true
     }
 
-    /// Records that a reaction was not run because its terms could not be
-    /// checked ([`SkipReason::Unchecked`]). It is recorded at every time it
-    /// happens: when the record cannot be written there is nowhere to remember
-    /// that it was said. If this write fails too, it is a warning and no more.
+    /// Records that a reaction was not run because its record could not be
+    /// read or written ([`SkipReason::Unchecked`]). It is recorded at every
+    /// time it happens: when the record cannot be written there is nowhere to
+    /// remember that it was said. If this write fails too, it is a warning and
+    /// no more.
     async fn record_unchecked(&self, owner: &ReactionOwner) {
         self.record_watch(WatchEvent::ReactionSkipped {
             at: self.ports.clock.now(),

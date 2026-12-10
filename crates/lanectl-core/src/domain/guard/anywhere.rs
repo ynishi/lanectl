@@ -81,9 +81,7 @@
 //! This is the one entry for the question, and a use case does not rebuild it
 //! from the classes. The sweep asks it (see
 //! [`Sweep::decide`](crate::domain::cleanup::Sweep::decide), which takes the
-//! answer as a value), and so do the reactions of an alert that run only when
-//! the machine is quiet (see [`Quietness::of`](crate::domain::health::Quietness::of)),
-//! with every recipe and no holder of their own.
+//! answer as a value), with every recipe and no holder of its own.
 
 use std::collections::BTreeMap;
 

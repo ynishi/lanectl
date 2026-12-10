@@ -13,8 +13,7 @@
 //!
 //! - [`OrderRank::of_alarm`] is the one place that reads the [`Level`] of an
 //!   alarm to say how pressing its order is. What goes first
-//!   ([`PendingAlerts::take_next`](super::PendingAlerts::take_next),
-//!   [`RoundOrders::of`](super::RoundOrders::of)), what may cut another short
+//!   ([`RoundOrders::of`](super::RoundOrders::of)), what may cut another short
 //!   ([`Preemption::decide`](super::Preemption::decide)) and what a cleaning is
 //!   asked at ([`OrderRank::urgency`]) go by the rank, and nothing else
 //!   looks at the level again.
@@ -69,13 +68,6 @@ impl OrderRank {
             Level::Warning => Self::Warning(alarm.clone()),
             Level::Critical => Self::Critical(alarm.clone()),
         }
-    }
-
-    /// The rank of the order of `owner` when it is an alert's, `None` for a
-    /// schedule's: what is kept for an alert and not for a schedule is asked
-    /// with this.
-    pub fn of_alert(owner: &ReactionOwner) -> Option<Self> {
-        owner.alarm().map(Self::of_alarm)
     }
 
     /// The alarm of an alert's rank; `None` for a schedule's.
@@ -150,16 +142,6 @@ mod tests {
             );
         }
         assert_eq!(OrderRank::of(&schedule()), OrderRank::Schedule);
-    }
-
-    #[test]
-    fn only_the_order_of_an_alert_has_a_rank_as_an_alert() {
-        assert_eq!(OrderRank::of_alert(&schedule()), None);
-        let alarm = alarm(disk(), Level::Critical);
-        assert_eq!(
-            OrderRank::of_alert(&ReactionOwner::Gauge(alarm.clone())),
-            Some(OrderRank::Critical(alarm))
-        );
     }
 
     #[test]
