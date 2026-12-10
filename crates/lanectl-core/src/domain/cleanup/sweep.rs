@@ -1445,8 +1445,9 @@ mod tests {
         let (scope, discovery) = (CleanScope::All, Discovery::default());
         for mode in [CleanMode::DryRun, CleanMode::On] {
             for urgency in [Urgency::Routine, Urgency::Critical] {
-                let facts =
+                let mut facts =
                     SweepFacts::at_start(mode, &scope, &discovery, Holder::Unreadable, urgency);
+                facts.keep = Fact::Known(KeepAnswer::NotCovered);
                 assert_eq!(
                     sweep(&[]).decide(&facts),
                     SweepStep::Skip(SweepSkip::OwnProcessUnreadable),
