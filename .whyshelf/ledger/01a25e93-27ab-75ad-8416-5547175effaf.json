@@ -1,0 +1,67 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "8d2b6ebf69ffcd616829364f9a0939f816f13d74",
+      "hash": "sha256:ab32d7c40b1fecd6591f004c1fcd3edbbc725108d983481888f6dc295acce074",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/infra/store_files/tests.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "fb5d348ec63da10c858dfc33c6613ab174bf2972",
+      "hash": "sha256:198b17bb1eaab297b3ca5d385ac95f7e2940eb166e7913f2894eb0c46513738e",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/architecture.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "7a2aec7d3387663b9ffdfff3976788f7a01367c2",
+      "hash": "sha256:1ed0b872914fd09e6d4153c7aee7862f12c9ba9885f63762147c01ed35854696",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_run.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "29f60333140124082781c37dbedf79afb4dc0e34",
+      "hash": "sha256:4a6c5cda64d6c752a54a150807a03cb333452dd5296d491c4a6381da70847e62",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796883031648,
+  "expires": null,
+  "frame": [
+    {
+      "address": "9ca116d0e99bb984b01fe5eaee622b8bd07e3374",
+      "hash": "sha256:388207f4060e64ab0e60baa8780cfacdad5a5ae036beac8875a33095fc93f5b3",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "6"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a21b0c-8372-7614-bb2c-d623eeabb38b"
+    }
+  ],
+  "id": "01a25e93-27ab-75ad-8416-5547175effaf",
+  "kind": "decision",
+  "reason": "a sweep stops at a keep (DEC-12), the old state file is upgraded, cleaning keeps to the roots and out of protected places; the code, tests, help and docs these pin were changed to say so, and cargo test (2988 passed) and the macos gate passed on main",
+  "revision": "be6b75844935b3313fef51726652b1bc5ee9f9dc",
+  "seen": "sha256:849cdf4c096f743ff6dbe60a4988cc4ae3ad05c24d151d24b952bb34ba0fbcb3",
+  "seen_address": "a56deac5e5e2fc47bc38f32e0ad4eee1a9952998",
+  "subject": "01a21b0c-da5f-7205-bd9e-251690bc6445",
+  "v": 1,
+  "verb": "approve"
+}

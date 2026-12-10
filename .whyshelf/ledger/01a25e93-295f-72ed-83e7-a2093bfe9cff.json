@@ -1,0 +1,99 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "340dfc57216091ffae1d22a0e98dab336866a361",
+      "hash": "sha256:535ab46ce254dcc2c6cb18603acc41d63a82ca5d55eec3a8b35b74887ac374a0",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/holding/holder.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "98c979b48a8f09b25d747ffdfe31b2e5046c7a42",
+      "hash": "sha256:749ded9d32865d6eb2e9161c848803a6ea44172d462a43fbd9e0b804de5b92a6",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/holding/ledger.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "7cd3ef76c708682381814c3a2342cc63f2d3e5a0",
+      "hash": "sha256:22b2ad6f25a0f046b1b4afc1b0f542e52e2ffdae208c93038518e81e476788f6",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/holding/remove.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "b7be7cb64169fb58a5262f944df7c78c95dfedcb",
+      "hash": "sha256:630902e3127a30576319e8ac7c0eed6262717cd79bff21c9253e2ff4fb3626fc",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/queue/cleaning.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "a0a8b82e8dee4be872185dc9917d8ee74a1032ef",
+      "hash": "sha256:9c74d8c1044861c1bed42db9a85462f848a7381857c324fa04e2427e39f41f2c",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/infra/cleaner_fs.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "a30318a9bb8f436065a7750df0ab6a86be7c926c",
+      "hash": "sha256:5975cc5bc232417a8969da2a7cb1c42c7b1f79976084e15c24495c8839b6343d",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/disk_ledger_fs.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "028b4a0c514341c9abc9fdcf882103f311531276",
+      "hash": "sha256:8ebc22737441e9c9356a82a31e5013991913be2c3c35a39652c1a6361afe58e7",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/hold_receipt_calls.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "12bdce9b44ed101a96dd84394e47c833c204475e",
+      "hash": "sha256:2edc15977ee5e11a9e28af2e76a0195df3ede20c09e5b10109e5a1ed18aa57c9",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_clean_work_copy.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796883031648,
+  "expires": null,
+  "frame": [
+    {
+      "address": "8847a5bfc10a8bfcf5873f787f0a782c3c975394",
+      "hash": "sha256:4085849f849ca21c9ac7da9637dce553ee423a917aefc3821980fc32a68a82f5",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "33"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a250ce-ded0-7779-9c66-c5574a30b701"
+    }
+  ],
+  "id": "01a25e93-295f-72ed-83e7-a2093bfe9cff",
+  "kind": "decision",
+  "reason": "a sweep stops at a keep (DEC-12), the old state file is upgraded, cleaning keeps to the roots and out of protected places; the code, tests, help and docs these pin were changed to say so, and cargo test (2988 passed) and the macos gate passed on main",
+  "revision": "be6b75844935b3313fef51726652b1bc5ee9f9dc",
+  "seen": "sha256:15e00e8b0d3c076cf9b49a0ae5ba849d2833684abc122f92795af1946f50e988",
+  "seen_address": "4c2302a37779951b52b726827d6882ccf1701ce3",
+  "subject": "01a2538b-9d2c-7491-8056-c698e1b37476",
+  "v": 1,
+  "verb": "approve"
+}

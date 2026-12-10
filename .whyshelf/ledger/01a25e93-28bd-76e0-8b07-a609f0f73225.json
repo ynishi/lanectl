@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "51fecd8ba59ba6c1b84ceeba0b2c42f719e68745",
+      "hash": "sha256:26a4e1cb2daf5191229dd1dc5250ca59838cb670abe9f6a1c17c1b7c9db1a01c",
+      "link": "tests",
+      "name": "README.md",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "97767b1f2fab9b392ce2e782ea850584554c2777",
+      "hash": "sha256:9a1b178fce131a3c1b55857425ef65539ac63c75edc62fe50d53ad8be11a405c",
+      "link": "tests",
+      "name": "crates/lanectl/src/cli/help.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796883031648,
+  "expires": null,
+  "frame": [
+    {
+      "address": "dc3d09296395b81fbe132e707bdb8207fe9328b1",
+      "hash": "sha256:6bb7b4e26b650340448c874e462883197f5971d770de432b9f390b5ada62e436",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "32"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a23a81-0640-7680-a4fb-94a82b266d32"
+    }
+  ],
+  "id": "01a25e93-28bd-76e0-8b07-a609f0f73225",
+  "kind": "decision",
+  "reason": "a sweep stops at a keep (DEC-12), the old state file is upgraded, cleaning keeps to the roots and out of protected places; the code, tests, help and docs these pin were changed to say so, and cargo test (2988 passed) and the macos gate passed on main",
+  "revision": "be6b75844935b3313fef51726652b1bc5ee9f9dc",
+  "seen": "sha256:280526d08811ef6118de055b566b07e25064514742e0ca85061638f0f6a60951",
+  "seen_address": "167e9c1b2b9cbc27ff875e19d26723359b6fbee1",
+  "subject": "01a23a81-0714-7590-adbd-78f4acc76c9c",
+  "v": 1,
+  "verb": "approve"
+}

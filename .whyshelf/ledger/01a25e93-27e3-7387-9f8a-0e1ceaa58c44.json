@@ -1,0 +1,33 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796883031648,
+  "expires": null,
+  "frame": [
+    {
+      "address": "a700072f54d625b94c5db131056bea2fa87ff3a0",
+      "hash": "sha256:8d441d2c76b66cbde5ce72e39ea2cac343b11aed1c391484aba2fe860d39aa6f",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "11"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2233e-25bc-726d-b623-29192255d6c7"
+    }
+  ],
+  "id": "01a25e93-27e3-7387-9f8a-0e1ceaa58c44",
+  "kind": "decision",
+  "reason": "a sweep stops at a keep (DEC-12), the old state file is upgraded, cleaning keeps to the roots and out of protected places; the code, tests, help and docs these pin were changed to say so, and cargo test (2988 passed) and the macos gate passed on main",
+  "revision": "be6b75844935b3313fef51726652b1bc5ee9f9dc",
+  "seen": "sha256:5a6ed2ecdbf5eb147df464a88ea2e16343c7ee6cb3c6adb1c23730f43668f159",
+  "seen_address": "a7371d68ebe8112cfeb43643341585a6938e76a5",
+  "subject": "01a2233e-25bc-726d-b623-291af8341d2a",
+  "v": 1,
+  "verb": "approve"
+}

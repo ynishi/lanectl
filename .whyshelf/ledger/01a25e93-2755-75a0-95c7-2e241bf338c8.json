@@ -1,0 +1,59 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "84ff697ed38abe0952decde0c8e010160cc16524",
+      "hash": "sha256:f77c0766e8c1ebbf6779813c2e695920d8bc6ad528e14c7d4fea3a7c3d8848c5",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/job/stage.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "c52e7c8750ea6aa017341f69511ad65833069cc0",
+      "hash": "sha256:0204288d21fb9f15f4f8a484517671c258e79e48a96c08ca78db84f8bfc18de3",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/queue/ending.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "8d2b6ebf69ffcd616829364f9a0939f816f13d74",
+      "hash": "sha256:ab32d7c40b1fecd6591f004c1fcd3edbbc725108d983481888f6dc295acce074",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/infra/store_files/tests.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796883031648,
+  "expires": null,
+  "frame": [
+    {
+      "address": "5034bb4ced26e01434a440ebca4c516ff110b14b",
+      "hash": "sha256:88e2082f6767e4136a0ca30ae83107e3f048f1010e26f55e8a395f3153c8432c",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "4"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a21b0c-82da-770c-9dd6-23c889f3fd6b"
+    }
+  ],
+  "id": "01a25e93-2755-75a0-95c7-2e241bf338c8",
+  "kind": "decision",
+  "reason": "a sweep stops at a keep (DEC-12), the old state file is upgraded, cleaning keeps to the roots and out of protected places; the code, tests, help and docs these pin were changed to say so, and cargo test (2988 passed) and the macos gate passed on main",
+  "revision": "be6b75844935b3313fef51726652b1bc5ee9f9dc",
+  "seen": "sha256:a25403b8c3c06ecb7d5127fb256756fe3b29a172ca9e61ba9c354a961ec84c49",
+  "seen_address": "26b6d7416e4f8c79745dd75d3e48d69c4cda6d4b",
+  "subject": "01a21b0c-d9e8-77bb-8318-1838e004bd0a",
+  "v": 1,
+  "verb": "approve"
+}

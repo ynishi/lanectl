@@ -1,0 +1,75 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "4d073117014fe07ab06f89d8904decc15cc3ee7e",
+      "hash": "sha256:4ba7de4c5043bfa3fddf0fa9f48f18d8805acee83c31a85ee128aeaf7ea4f21c",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/cleanup/sweep.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "98c979b48a8f09b25d747ffdfe31b2e5046c7a42",
+      "hash": "sha256:749ded9d32865d6eb2e9161c848803a6ea44172d462a43fbd9e0b804de5b92a6",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/holding/ledger.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "b87157acc656ffe573a014df03deec2d10acf620",
+      "hash": "sha256:ec6c1a10fa6ab3feaa145074080d1426f7482101e295b04e0542ec5f9b0eb30a",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/container_engine_cli.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "0939b812826059b3291c9be4a46a5acb39a8c1ad",
+      "hash": "sha256:f51c86e05c2085ecca46ddf835fc7a1ff12423e7cfdc8418991040c91728d67c",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/settings_holdings.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "c9b5eb06e9bde9d32a3d5cbb4ff793190ab40948",
+      "hash": "sha256:888aa1d0e809714df6c58be176de8e424d42c119034938b1923a132adfab055c",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_clean_holdings.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796883031648,
+  "expires": null,
+  "frame": [
+    {
+      "address": "467c8dc6dbea30f85e8e7907ab85ea86e20ea9de",
+      "hash": "sha256:d3671efba1def438db65b253dbbace9a10d5912c5cbbe6fd074eafc51d58cada",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "34"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a250ce-df78-762e-93ac-98981f6d1e50"
+    }
+  ],
+  "id": "01a25e93-292b-7445-ba80-114ecdfe5a92",
+  "kind": "decision",
+  "reason": "a sweep stops at a keep (DEC-12), the old state file is upgraded, cleaning keeps to the roots and out of protected places; the code, tests, help and docs these pin were changed to say so, and cargo test (2988 passed) and the macos gate passed on main",
+  "revision": "be6b75844935b3313fef51726652b1bc5ee9f9dc",
+  "seen": "sha256:355d0855b4993290bbc0a8b15ea3e9ddd7135f5c516c260a864624d7c1d5869d",
+  "seen_address": "29651ec110f048f5d955a15a547d62b0a0e4a80d",
+  "subject": "01a25124-00ab-7186-b7e8-a36943e6e4e5",
+  "v": 1,
+  "verb": "approve"
+}
