@@ -826,10 +826,13 @@
 //! a light command below one is counted as a light command, by its recipe), and a
 //! process whose command could not be read (which is not known not to be a
 //! build) stop it. A build daemon does not, because a daemon stays idle for hours
-//! and would keep a sweep from ever running, and a keep does not either, because
-//! a sweep touches no workspace; a sweep that stops daemons is the one the user
-//! wrote. Under a disk alert only the sweeps whose `frees` is on the volume that ran
-//! short run, and one whose volume could not be told does not. The report has a
+//! and would keep a sweep from ever running; a sweep that stops daemons is the one
+//! the user wrote. A keep stops a sweep when it is `frees` or holds it, when it lies
+//! inside `frees`, or when how it stands to `frees` could not be told, also under a
+//! critical disk alert: a sweep acts on `frees` whole and cannot go around a keep.
+//! A keep of a workspace elsewhere does not stop it. Under a disk alert only
+//! the sweeps whose `frees` is on the volume that ran short run, and one whose
+//! volume could not be told does not. The report has a
 //! line for each sweep (`sweep caches  /opt/tools/bin/free-caches --all: ended with
 //! status 0`, or `would run`, or `not run: a build runs on the machine`), and the
 //! record keeps how each ended and every reason it did not run but a mode that is

@@ -390,7 +390,8 @@ The settings file:
   only when no build runs anywhere on the machine (a build daemon does not
   count, and what you name in `blocked_by` narrows it to the recipes you list)
   and every workspace lanectl knows could be held: while it runs, a job for any
-  of them waits, for at most `cleanup.sweep_budget`. A keep does not stop it.
+  of them waits, for at most `cleanup.sweep_budget`. A keep on `frees`, above
+  it or inside it stops it.
   It is not a tool of a workspace: it is given no directory (`{{workspace}}` and
   `{{place}}` are refused), its program is an absolute path, `frees` is the
   absolute directory of the volume it frees space on (a disk alert runs only the

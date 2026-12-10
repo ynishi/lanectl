@@ -11,7 +11,9 @@
 //!        loop { Sweep::decide(facts) ──>
 //!             Ask(Volume(v))  Probe::same_volume(the directory it frees space on, v)      ─> facts.volume
 //!             Ask(Place)      DiskLedgerProbe::root_place(the directory it frees space on, others, run.known)
-//!                             (a sweep that removes only)                                  ─> facts.place
+//!                             (a sweep that removes only, asked before the keeps)          ─> facts.place
+//!             Ask(Keeps)      keep_of_root(the directory it frees space on): the keeps in force,
+//!                             DiskLedgerProbe::keep_relation, KeepAnswer::of               ─> facts.keep
 //!             Ask(Hold(p, s)) take_all_hold: one transaction: reclaim, KnownSet::of(the uses read there,
 //!                             the run's discovery), Queue::hold_all (HoldScope::All) or Queue::hold_idle
 //!                             (HoldScope::Idle, a critical run), put_cleaning         (mode On: AllTaken::Stored(receipt))
@@ -126,6 +128,10 @@ where
                 SweepStep::Ask(SweepAsk::Volume(volume)) => {
                     let answer = self.ports.probe.same_volume(&frees, &volume).await;
                     facts.volume = Fact::Known(answer);
+                }
+                SweepStep::Ask(SweepAsk::Keeps) => {
+                    let root = HoldingRoot::new(sweep.frees().as_str())?;
+                    facts.keep = Fact::Known(self.keep_of_root(&root).await?);
                 }
                 SweepStep::Ask(SweepAsk::Place) => {
                     let root = HoldingRoot::new(sweep.frees().as_str())?;

@@ -215,7 +215,8 @@
 //!   used meanwhile is in it), and the builds are looked at after the hold, once
 //!   more while the answer is unknown, with the same function that repeats a
 //!   workspace's look. What runs below the process lanectl runs as is not a build
-//!   the sweep waits for. A keep does not stop a sweep.
+//!   the sweep waits for. A keep on, above or inside the directory a sweep frees
+//!   space on stops it, before anything is held.
 //! - A request of [`Urgency::Critical`] (the reaction to a critical shortage of
 //!   disk, which says so in [`CleanRequest::urgency`]) is carried to every sweep
 //!   of the run unread: it is [`Sweep::decide`] that holds only the workspaces

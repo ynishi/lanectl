@@ -49,7 +49,7 @@
 use super::holder::{HolderDoubt, HolderEnd};
 use super::ledger::Removable;
 use super::place::{OverlapWith, PlaceProblem, RootPlace};
-use crate::domain::cleanup::{KeepAnswer, KeepRef, VolumeAnswer, VolumeFinding};
+use crate::domain::cleanup::{KeepAnswer, KeepRef, KeptWhole, VolumeAnswer, VolumeFinding};
 use crate::domain::guard::{Inside, InsideDoubt};
 use crate::domain::health::Bytes;
 use crate::domain::ids::{HoldingName, WorkspaceKey};
@@ -159,6 +159,17 @@ impl From<PlaceProblem> for StayWhy {
     }
 }
 
+impl From<KeptWhole> for StayWhy {
+    /// What [`KeepAnswer::whole`] decided, as the reason a work copy stays.
+    fn from(kept: KeptWhole) -> Self {
+        match kept {
+            KeptWhole::Covers(keep) => Self::Kept(keep),
+            KeptWhole::Unknown(keep) => Self::KeepUnknown(keep),
+            KeptWhole::Inside(keeps) => Self::KeepInside(keeps.into()),
+        }
+    }
+}
+
 /// A work copy that [`plan_remove`] found removable: not yet allowed to be
 /// removed. It keeps what the walk found (the size) for the confirmation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -258,13 +269,9 @@ fn standing(facts: &RecheckFacts) -> Result<&WorkspaceKey, StayWhy> {
         Read::Got(key) => key,
         Read::Failed => return Err(StayWhy::KeyUnread),
     };
-    match &facts.keep {
-        KeepAnswer::NotCovered => Ok(key),
-        KeepAnswer::Covers(keep) => Err(StayWhy::Kept(keep.clone())),
-        KeepAnswer::Unknown(keep) => Err(StayWhy::KeepUnknown(keep.clone())),
-        KeepAnswer::Inside(keeps) => Err(StayWhy::KeepInside(
-            keeps.iter().map(|keep| keep.reference()).collect(),
-        )),
+    match facts.keep.whole() {
+        None => Ok(key),
+        Some(why) => Err(why.into()),
     }
 }
 

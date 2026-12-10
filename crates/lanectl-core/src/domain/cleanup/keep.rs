@@ -323,6 +323,89 @@ impl KeepAnswer {
             None => Self::Inside(inside),
         }
     }
+
+    /// What the keeps say of a directory that is acted on whole, as a sweep is:
+    /// there is no going around a keep inside it, so a keep inside stops it as
+    /// a keep that covers it does, and so does one whose relation could not be
+    /// told. `None` when no keep stands in its way. This is the one place that
+    /// decides it.
+    pub fn whole(&self) -> Option<KeptWhole> {
+        match self {
+            Self::Covers(reference) => Some(KeptWhole::Covers(reference.clone())),
+            Self::Unknown(reference) => Some(KeptWhole::Unknown(reference.clone())),
+            Self::Inside(keeps) => keeps.split_first().map(|(first, rest)| {
+                KeptWhole::Inside(KeepRefs::new(
+                    first.reference(),
+                    rest.iter().map(Keep::reference).collect(),
+                ))
+            }),
+            Self::NotCovered => None,
+        }
+    }
+}
+
+/// Keeps named, at least one: the first and the others after it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "infra",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(into = "Vec<KeepRef>", try_from = "Vec<KeepRef>")
+)]
+pub struct KeepRefs {
+    first: KeepRef,
+    rest: Vec<KeepRef>,
+}
+
+impl KeepRefs {
+    /// These keeps, the first and the others.
+    pub fn new(first: KeepRef, rest: Vec<KeepRef>) -> Self {
+        Self { first, rest }
+    }
+
+    /// Just this keep.
+    pub fn one(first: KeepRef) -> Self {
+        Self::new(first, Vec::new())
+    }
+
+    /// The keeps, in order.
+    pub fn iter(&self) -> impl Iterator<Item = &KeepRef> {
+        std::iter::once(&self.first).chain(self.rest.iter())
+    }
+}
+
+impl From<KeepRefs> for Vec<KeepRef> {
+    fn from(refs: KeepRefs) -> Self {
+        let mut all = Vec::with_capacity(1 + refs.rest.len());
+        all.push(refs.first);
+        all.extend(refs.rest);
+        all
+    }
+}
+
+impl TryFrom<Vec<KeepRef>> for KeepRefs {
+    type Error = &'static str;
+
+    /// The keeps of a list; an empty list names none, so it is not these.
+    fn try_from(list: Vec<KeepRef>) -> Result<Self, Self::Error> {
+        let mut list = list.into_iter();
+        match list.next() {
+            Some(first) => Ok(Self::new(first, list.collect())),
+            None => Err("no keep is named"),
+        }
+    }
+}
+
+/// Why the keeps stop a directory that is acted on whole: see
+/// [`KeepAnswer::whole`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
+pub enum KeptWhole {
+    /// This keep is the directory or contains it.
+    Covers(KeepRef),
+    /// Whether this keep covers it could not be told.
+    Unknown(KeepRef),
+    /// These keeps lie inside it.
+    Inside(KeepRefs),
 }
 
 /// The keeps of one moment: the declarations in the store and the lines of
@@ -969,6 +1052,43 @@ mod tests {
             pair(second, KeepRelation::Unknown),
         ]);
         assert_eq!(answer, KeepAnswer::Unknown(KeepRef::Declared(id(1))));
+    }
+
+    #[test]
+    fn what_stops_a_directory_acted_on_whole_is_a_keep_that_covers_lies_inside_or_is_unknown() {
+        let settings_ref = |raw: &str| KeepRef::Settings(path(raw));
+        assert_eq!(
+            KeepAnswer::Covers(settings_ref("/w")).whole(),
+            Some(KeptWhole::Covers(settings_ref("/w")))
+        );
+        assert_eq!(
+            KeepAnswer::Unknown(settings_ref("/w")).whole(),
+            Some(KeptWhole::Unknown(settings_ref("/w")))
+        );
+        assert_eq!(
+            KeepAnswer::Inside(vec![settings("/w/a"), settings("/w/b")]).whole(),
+            Some(KeptWhole::Inside(KeepRefs::new(
+                settings_ref("/w/a"),
+                vec![settings_ref("/w/b")]
+            )))
+        );
+        assert_eq!(KeepAnswer::Inside(Vec::new()).whole(), None);
+        assert_eq!(KeepAnswer::NotCovered.whole(), None);
+    }
+
+    #[test]
+    fn the_keeps_named_are_never_none_and_make_a_plain_list() {
+        let refs = KeepRefs::new(
+            KeepRef::Settings(path("/w/a")),
+            vec![KeepRef::Declared(id(1))],
+        );
+        let list: Vec<KeepRef> = refs.clone().into();
+        assert_eq!(
+            list,
+            [KeepRef::Settings(path("/w/a")), KeepRef::Declared(id(1))]
+        );
+        assert_eq!(KeepRefs::try_from(list), Ok(refs));
+        assert!(KeepRefs::try_from(Vec::new()).is_err());
     }
 
     #[test]
