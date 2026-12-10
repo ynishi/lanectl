@@ -1,7 +1,7 @@
 //! The settings of the cleanup that stay beside `[space]`: `cleanup.max_hold`
 //! (and the time of the work under a hold it gives), and the refusal of the
-//! keys that were removed, each naming the `[space]` key that replaced it.
-//! `cleanup.keep` has its own tests (`settings_keep.rs`).
+//! keys that were removed, each naming the `[space]` key that replaced it, or
+//! saying that nothing did (`cleanup.keep`).
 
 #![allow(
     clippy::unwrap_used,
@@ -113,16 +113,12 @@ fn a_zero_hold_that_a_later_layer_overrides_is_not_an_error() {
 }
 
 #[test]
-fn config_show_lists_the_hold_and_the_keeps_and_no_removed_key() {
+fn config_show_lists_the_hold_and_no_removed_key() {
     let lines = config_show(&defaults(), true);
     let find = |key: &str| lines.iter().find(|line| line.key == key);
     assert_eq!(
         find("cleanup.max_hold").unwrap().value,
         ConfigValue::Span(Span::from_secs(1800))
-    );
-    assert_eq!(
-        find("cleanup.keep").unwrap().value,
-        ConfigValue::Paths(Vec::new())
     );
     for removed in RemovedKey::ALL {
         assert!(find(removed.key()).is_none(), "{}", removed.key());
@@ -179,15 +175,9 @@ async fn read_env(pairs: &[(&str, &str)]) -> Result<PartialSettings, ConfigReadE
 }
 
 #[tokio::test]
-async fn the_file_writes_the_hold_and_the_keeps_in_the_cleanup_table() {
-    let layer = read_file("[cleanup]\nmax_hold = 2.5\nkeep = [\"/work/main\"]\n")
-        .await
-        .unwrap();
+async fn the_file_writes_the_hold_in_the_cleanup_table() {
+    let layer = read_file("[cleanup]\nmax_hold = 2.5\n").await.unwrap();
     assert_eq!(layer.cleanup.max_hold, Some(Span::from_micros(2_500_000)));
-    assert_eq!(
-        layer.cleanup.keep,
-        Some(vec![std::path::PathBuf::from("/work/main")])
-    );
 }
 
 #[tokio::test]
@@ -266,6 +256,11 @@ async fn each_removed_key_is_refused_naming_it_and_what_replaced_it() {
             "recipes.gradle.output_clock",
             "space.ages",
         ),
+        (
+            "[cleanup]\nkeep = [\"/work/main\"]\n",
+            "cleanup.keep",
+            "nothing replaced it",
+        ),
     ];
     for (text, key, hint) in cases {
         let error = read_file(text).await.unwrap_err();
@@ -302,6 +297,7 @@ async fn a_variable_of_a_removed_key_is_refused_naming_the_variable_and_what_rep
     for (name, hint) in [
         ("LANECTL_CLEANUP_MODE", "[space]"),
         ("LANECTL_CLEANUP_IDLE_AFTER", "space.ages"),
+        ("LANECTL_CLEANUP_KEEP", "nothing replaced it"),
     ] {
         let error = read_env(&[(name, "1")]).await.unwrap_err();
         let said = said(&error);

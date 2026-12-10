@@ -29,7 +29,7 @@ pub(super) struct Found {
     pub(super) now: Timestamp,
 }
 
-impl<S: Store, C: Clock, I, P, R, G, W, H, L, K, T> App<S, C, I, P, R, G, W, H, L, K, T> {
+impl<S: Store, C: Clock, I, P, R, G, W, H, L, K> App<S, C, I, P, R, G, W, H, L, K> {
     /// Reads the jobs with `read` in one read, and the time it was made at.
     pub(super) async fn found(
         &self,

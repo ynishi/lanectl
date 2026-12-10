@@ -10,7 +10,6 @@
 //!   Remove       remove(Deletable)        ──> RemovalOutcome                 by file descriptor; never a link, never another device
 //!   DiskFree     free(place)              ──> Bytes                          the free space of the volume (statfs)
 //!   ClaimSource  claims()                 ──> [Claim]                        the claims of lanes' runs in force
-//!   KeepSource   keeps(now)               ──> [KeepMark]                     the keeps in force
 //!   RunHold      hold(claim) / release(held)                                 the queue hold of the run a claim names
 //!   SpaceIds     selection_id / removal_id / claim_id
 //! ```
@@ -50,11 +49,9 @@ use thiserror::Error;
 use crate::app::ports::SourceError;
 use crate::domain::health::Bytes;
 use crate::domain::space::{
-    Claim, ClaimId, Deletable, KeepMark, Kind, Location, RemovalId, RemovalOutcome, Scope,
-    SelectionId,
+    Claim, ClaimId, Deletable, Kind, Location, Read, RemovalId, RemovalOutcome, Scope, SelectionId,
 };
 use crate::domain::time::Timestamp;
-use crate::domain::worktree::Read;
 
 /// One resource the walk found in what the scope allows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -170,11 +167,11 @@ pub trait DiskFree: Send + Sync {
     fn free(&self, at: &Location) -> impl Future<Output = Result<Bytes, DiskFreeError>> + Send;
 }
 
-/// Why the claims or the keeps could not be read.
+/// Why the claims could not be read.
 #[derive(Debug, Error)]
 #[error("the {what} could not be read")]
 pub struct MarksError {
-    /// What: the claims or the keeps.
+    /// What: the claims.
     pub what: &'static str,
     /// Why.
     #[source]
@@ -200,19 +197,6 @@ impl ClaimSource for NoClaims {
     async fn claims(&self) -> Result<Vec<Claim>, MarksError> {
         Ok(Vec::new())
     }
-}
-
-/// The keeps in force.
-pub trait KeepSource: Send + Sync {
-    /// The places of the keeps in force at `now`.
-    ///
-    /// # Errors
-    ///
-    /// [`MarksError`] when they could not be read.
-    fn keeps(
-        &self,
-        now: Timestamp,
-    ) -> impl Future<Output = Result<Vec<KeepMark>, MarksError>> + Send;
 }
 
 /// Holds the run a claim names while what it claims is removed.

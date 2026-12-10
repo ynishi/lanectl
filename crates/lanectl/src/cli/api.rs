@@ -20,19 +20,14 @@
 //!   POST /release    ReleaseRequest    -> RenderedDto (what `release` shows)
 //!   POST /heartbeat  HeartbeatRequest  -> RenderedDto (what `heartbeat` shows)
 //!   POST /wait       WaitRequest       -> events WaitEvent: notes, then what `wait` shows
-//!   POST /unread     UnreadRequest     -> UnreadDto
 //!   POST /history    HistoryRequestWire   -> RenderedDto (what `history` shows)
 //!   POST /log        LogRequestWire       -> RenderedDto (what `log` shows)
 //!   POST /log/event  LogEventRequest      -> RenderedDto (what `log --watch-seq` shows)
-//!   POST /inbox      InboxRequestWire     -> RenderedDto (what `inbox` shows)
-//!   POST /keep       KeepRequestWire      -> RenderedDto (what `keep` shows)
-//!   POST /unkeep     UnkeepRequestWire    -> RenderedDto (what `unkeep` shows)
 //!   POST /clean      CleanRequestWire     -> events RemovalEvent: what `clean` shows (the daemon reclaims
 //!                                            space while the stream is open; POST /stop cancels it)
-//!   POST /worktrees  WorktreesRequestWire -> events RemovalEvent: what `worktrees` shows (likewise)
 //!   POST /config     ConfigRequest        -> RenderedDto (what `config show --daemon` shows)
 //!   a body that is not of the request's type: axum's own 4xx; a value the domain refuses, or a
-//!   request the use case refuses (a keep already over): 422 ErrorDto "invalid"
+//!   request the use case refuses (a place that cannot be read): 422 ErrorDto "invalid"
 //! ```
 //!
 //! # Invariants
@@ -79,33 +74,22 @@ pub(super) enum Endpoint {
     Heartbeat,
     /// `POST /wait`: `lanectl wait`.
     Wait,
-    /// `POST /unread`: how many notes an owner has not read.
-    Unread,
     /// `POST /history`: `lanectl history`.
     History,
     /// `POST /log`: `lanectl log`.
     Log,
     /// `POST /log/event`: `lanectl log --watch-seq`.
     LogEvent,
-    /// `POST /inbox`: `lanectl inbox`.
-    Inbox,
-    /// `POST /keep`: `lanectl keep`.
-    Keep,
-    /// `POST /unkeep`: `lanectl unkeep`.
-    Unkeep,
     /// `POST /clean`: `lanectl clean`, run by the daemon while the stream is
     /// open.
     Clean,
-    /// `POST /worktrees`: `lanectl worktrees`, run by the daemon while the
-    /// stream is open.
-    Worktrees,
     /// `POST /config`: `lanectl config show --daemon`.
     Config,
 }
 
 impl Endpoint {
     /// Every endpoint, in the order `GET /schema` lists them.
-    pub(super) const ALL: [Self; 21] = [
+    pub(super) const ALL: [Self; 16] = [
         Self::Status,
         Self::Schema,
         Self::Line,
@@ -117,15 +101,10 @@ impl Endpoint {
         Self::Release,
         Self::Heartbeat,
         Self::Wait,
-        Self::Unread,
         Self::History,
         Self::Log,
         Self::LogEvent,
-        Self::Inbox,
-        Self::Keep,
-        Self::Unkeep,
         Self::Clean,
-        Self::Worktrees,
         Self::Config,
     ];
 
@@ -142,15 +121,10 @@ impl Endpoint {
             | Self::Release
             | Self::Heartbeat
             | Self::Wait
-            | Self::Unread
             | Self::History
             | Self::Log
             | Self::LogEvent
-            | Self::Inbox
-            | Self::Keep
-            | Self::Unkeep
             | Self::Clean
-            | Self::Worktrees
             | Self::Config => "POST",
         }
     }
@@ -169,15 +143,10 @@ impl Endpoint {
             Self::Release => "/release",
             Self::Heartbeat => "/heartbeat",
             Self::Wait => "/wait",
-            Self::Unread => "/unread",
             Self::History => "/history",
             Self::Log => "/log",
             Self::LogEvent => "/log/event",
-            Self::Inbox => "/inbox",
-            Self::Keep => "/keep",
-            Self::Unkeep => "/unkeep",
             Self::Clean => "/clean",
-            Self::Worktrees => "/worktrees",
             Self::Config => "/config",
         }
     }
@@ -185,10 +154,7 @@ impl Endpoint {
     /// Whether the answer is a stream of server-sent events, each the JSON of
     /// the answer's type.
     const fn streams(self) -> bool {
-        matches!(
-            self,
-            Self::Line | Self::RunBack | Self::Wait | Self::Clean | Self::Worktrees
-        )
+        matches!(self, Self::Line | Self::RunBack | Self::Wait | Self::Clean)
     }
 
     /// The method, the path and the schemas of the request and the answers of
@@ -243,11 +209,6 @@ impl Endpoint {
                 schemars::schema_for!(wire::WaitEvent).to_value(),
                 error,
             ),
-            Self::Unread => (
-                Some(schemars::schema_for!(wire::UnreadRequest).to_value()),
-                schemars::schema_for!(wire::UnreadDto).to_value(),
-                error,
-            ),
             Self::History => (
                 Some(schemars::schema_for!(wire::HistoryRequestWire).to_value()),
                 rendered(),
@@ -263,28 +224,8 @@ impl Endpoint {
                 rendered(),
                 error,
             ),
-            Self::Inbox => (
-                Some(schemars::schema_for!(wire::InboxRequestWire).to_value()),
-                rendered(),
-                error,
-            ),
-            Self::Keep => (
-                Some(schemars::schema_for!(wire::KeepRequestWire).to_value()),
-                rendered(),
-                error,
-            ),
-            Self::Unkeep => (
-                Some(schemars::schema_for!(wire::UnkeepRequestWire).to_value()),
-                rendered(),
-                error,
-            ),
             Self::Clean => (
                 Some(schemars::schema_for!(wire::CleanRequestWire).to_value()),
-                schemars::schema_for!(wire::RemovalEvent).to_value(),
-                error,
-            ),
-            Self::Worktrees => (
-                Some(schemars::schema_for!(wire::WorktreesRequestWire).to_value()),
                 schemars::schema_for!(wire::RemovalEvent).to_value(),
                 error,
             ),
@@ -318,7 +259,7 @@ pub(crate) enum ErrorKindDto {
     Store,
     /// The request was read, and a value in it is not valid (a name the
     /// domain refuses, an id that is not a UUID), or the use case refused it
-    /// (a keep whose end is already over, a place that cannot be read).
+    /// (a place that cannot be read).
     Invalid,
 }
 

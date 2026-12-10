@@ -38,13 +38,10 @@
 
 use thiserror::Error;
 
-use crate::app::settings::key::{StepEntry, StepField};
-use crate::domain::cleanup::CleanMode;
 use crate::domain::guard::{GuardMode, InvalidPattern, ProcessPattern, StopScope};
 use crate::domain::health::{
     Amount, Bytes, DiskName, DoKind, DoPlace, GroupName, InvalidDiskName, InvalidDo,
-    InvalidGroupName, InvalidScheduleName, InvalidTimeOfDay, Percent, ProjectWithoutWorktrees,
-    RefusedStep, ScheduleName, TimeOfDay,
+    InvalidGroupName, InvalidScheduleName, InvalidTimeOfDay, Percent, ScheduleName, TimeOfDay,
 };
 use crate::domain::history::LogKind;
 use crate::domain::ids::{InvalidName, PushName};
@@ -53,7 +50,6 @@ use crate::domain::listen::{ListenAddr, ListenAddrError};
 use crate::domain::names::listed;
 use crate::domain::queue::HoldLimit;
 use crate::domain::time::Span;
-use crate::domain::worktree::{BranchName, InvalidBranchName, InvalidProjectName, ProjectName};
 
 /// Why one value has the wrong shape. Names the key, as `config show` does.
 #[derive(Debug, Error)]
@@ -98,8 +94,6 @@ pub(super) enum Problem {
     EmptyArgv,
     #[error("the command is missing its argv")]
     NoArgv,
-    #[error("{text:?} is not a cleanup mode; the modes are {modes}")]
-    CleanMode { text: String, modes: String },
     #[error("was removed: {0}")]
     Removed(String),
     #[error("not a valid schedule name")]
@@ -125,16 +119,8 @@ pub(super) enum Problem {
     TimeOfDayShape(String),
     #[error("not a valid time of day")]
     TimeOfDay(#[source] InvalidTimeOfDay),
-    #[error("not a valid project name")]
-    ProjectName(#[source] InvalidProjectName),
-    #[error("not a valid ref name for a branch")]
-    BranchName(#[source] InvalidBranchName),
-    #[error("a removal of worktrees takes no argv: write `{{ do = \"worktrees\" }}`")]
-    WorktreesWithArgv,
     #[error("a census takes no argv: write `{{ do = \"census\" }}`")]
     CensusWithArgv,
-    #[error(transparent)]
-    ProjectWithoutWorktrees(ProjectWithoutWorktrees),
     #[error("a push rule needs {0}")]
     PushMissing(&'static str),
     #[error("{0:?} is not a kind of event")]
@@ -292,24 +278,9 @@ pub(super) fn invalid_do(key: &str, error: InvalidDo) -> ValueError {
         InvalidDo::CommandWithoutArgv => Problem::NoArgv,
         InvalidDo::CommandWithEmptyArgv => Problem::EmptyArgv,
         InvalidDo::CleanWithArgv => Problem::CleanWithArgv,
-        InvalidDo::WorktreesWithArgv => Problem::WorktreesWithArgv,
         InvalidDo::CensusWithArgv => Problem::CensusWithArgv,
     };
     problem.at(key)
-}
-
-/// The error for a step of a schedule that the domain refused: each part of
-/// the entry is told at its own key.
-pub(super) fn refused_step(at: StepEntry, error: RefusedStep) -> ValueError {
-    match error {
-        RefusedStep::Project(error) => {
-            Problem::ProjectWithoutWorktrees(error).at(at.field(StepField::Project))
-        }
-        RefusedStep::Words(error) => invalid_do(&at.field(StepField::Argv), error),
-        RefusedStep::ProjectName(error) => {
-            Problem::ProjectName(error).at(at.field(StepField::Project))
-        }
-    }
 }
 
 /// The error for an entry whose `do` is not something `place` does; `key` is
@@ -337,17 +308,6 @@ fn not_here_what(place: &DoPlace) -> String {
         "the ones are"
     };
     format!("{phrase}; {lead} {}", listed(&names))
-}
-
-/// The cleanup mode a setting names.
-pub(super) fn clean_mode(key: impl Into<String>, raw: &str) -> Result<CleanMode, ValueError> {
-    CleanMode::from_name(raw).ok_or_else(|| {
-        Problem::CleanMode {
-            text: raw.to_owned(),
-            modes: listed(&CleanMode::NAMES),
-        }
-        .at(key)
-    })
 }
 
 /// The error for a key that was removed: `key` is the key as written, and
@@ -482,16 +442,6 @@ pub(super) fn space_missing(key: impl Into<String>) -> ValueError {
 /// Which hosts are accepted is [`ListenAddr::parse`]'s rule.
 pub(super) fn listen_addr(key: impl Into<String>, raw: &str) -> Result<ListenAddr, ValueError> {
     ListenAddr::parse(raw).map_err(|error| Problem::Listen(error).at(key))
-}
-
-/// A checked project name, or the error naming `key`.
-pub(super) fn project_name(key: impl Into<String>, raw: &str) -> Result<ProjectName, ValueError> {
-    ProjectName::new(raw).map_err(|error| Problem::ProjectName(error).at(key))
-}
-
-/// A checked branch name, or the error naming `key`.
-pub(super) fn branch_name(key: impl Into<String>, raw: &str) -> Result<BranchName, ValueError> {
-    BranchName::new(raw).map_err(|error| Problem::BranchName(error).at(key))
 }
 
 /// A lane kind by its name.

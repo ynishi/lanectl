@@ -21,30 +21,28 @@
 //!
 //! # The rule: what is carried, what is dropped
 //!
-//! Only what the daemon cannot observe again is carried:
+//! Only what the daemon cannot observe again, and this version still has, is
+//! carried:
 //!
-//! - the keeps: a person declared them, nothing else holds them, and without
-//!   them the worktree or the output they protect can be removed;
 //! - the jobs that have not ended and the leases that are active: a run that
 //!   reconnects within the grace of a restart keeps its slot;
 //! - the schedules, with the time each was first seen, and when each reaction
 //!   and schedule was last started (not what it waited for): without them
 //!   every schedule would be due at once;
-//! - the last use of each workspace: without it the idle rule could take the
-//!   output of a workspace in use for idle and clean it;
+//! - the last use of each workspace by a job: the workspaces lanectl knows;
 //! - the last watch seq (the greater of `state.json`'s and the watch
-//!   history's, which version 1 wrote first), the next note number and the
-//!   push cursor: a seq or a note number is never given twice, and the push
-//!   goes on where it stopped.
+//!   history's, which version 1 wrote first) and the push cursor: a seq is
+//!   never given twice, and the push goes on where it stopped.
 //!
 //! A `state.json` that says version 1 and holds the part `small` was written
 //! in the format of today by a build that still numbered it 1; it is not
 //! upgraded, and `load` reads it.
 //!
 //! Everything else of version 1 (the gauges, the sightings, what a reaction
-//! waits for, the census, the loads of the leases, the notes of the inbox) is
-//! dropped: the daemon observes it again on its next rounds, and a note is
-//! about a watch event of the history, which is not converted. The history is
+//! waits for, the census, the loads of the leases) is dropped: the daemon
+//! observes it again on its next rounds. The keeps, the notes of the inbox
+//! and the last use of a workspace by a lease are dropped too, unread: this
+//! version has none of them. The history is
 //! set aside, not converted: what ended before the upgrade is no longer in
 //! `history` and `log`, and the files stay beside for a person to read.
 //!
@@ -87,10 +85,9 @@ use super::disk::{open_failed, replace_synced, set_history_aside, state_bytes};
 use super::memory::{Data, Uses, lease_id};
 use crate::app::ports::StoreError;
 use crate::domain::RestoreError;
-use crate::domain::cleanup::{DeclaredKeep, KeepEnd, KeepPath};
 use crate::domain::health::{InvalidScheduleName, ReactionKey, ReactionRecord, ScheduleName};
 use crate::domain::ids::{
-    InvalidName, JobId, KeepId, LaneName, LeaseId, OwnerName, ResourceClass, WorkspaceKey,
+    InvalidName, JobId, LaneName, LeaseId, OwnerName, ResourceClass, WorkspaceKey,
 };
 use crate::domain::job::{CommandLine, Job, JobSpec, JobState, Priority, Work, WorkKind};
 use crate::domain::lease::Lease;
@@ -144,7 +141,7 @@ pub(super) fn upgrade(dir: &Path) -> Result<(), StoreError> {
     replace_synced(&path, &state)?;
     tracing::info!(
         path = %path.display(),
-        "upgraded the store of version 1: kept the keeps, the live jobs and leases, the schedules and the uses; the old files are beside, named *{SET_ASIDE}"
+        "upgraded the store of version 1: kept the live jobs and leases, the schedules and the uses; the old files are beside, named *{SET_ASIDE}"
     );
     Ok(())
 }
@@ -221,16 +218,14 @@ struct Version {
 
 /// The parts of a `state.json` of version 1 that are carried, each record
 /// left as JSON until it is read, so that a failure can name its part. The
-/// other parts of the file are not read.
+/// other parts of the file (the keeps and the notes among them) are not read.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct StateV1 {
     last_seq: i64,
-    next_note: i64,
     push_cursor: Option<i64>,
     jobs: Vec<serde_json::Value>,
     leases: Vec<serde_json::Value>,
-    keeps: Vec<serde_json::Value>,
     schedules: Vec<serde_json::Value>,
     reaction_runs: Vec<serde_json::Value>,
     uses: Vec<serde_json::Value>,
@@ -247,8 +242,6 @@ fn carried(path: &Path, bytes: &[u8]) -> Result<Data, StoreError> {
     let jobs = read_part(state.jobs, JobRow::into_job).map_err(|error| corrupt("jobs", &error))?;
     let leases =
         read_part(state.leases, LeaseRow::into_lease).map_err(|error| corrupt("leases", &error))?;
-    let keeps =
-        read_part(state.keeps, KeepRow::into_keep).map_err(|error| corrupt("keeps", &error))?;
     let schedules = read_part(state.schedules, ScheduleRow::into_seen)
         .map_err(|error| corrupt("schedules", &error))?;
     let reaction_runs = read_part(state.reaction_runs, ReactionRow::into_run)
@@ -265,13 +258,9 @@ fn carried(path: &Path, bytes: &[u8]) -> Result<Data, StoreError> {
         data.leases.insert(lease_id(&lease), lease);
     }
     let small = &mut data.small;
-    for keep in keeps {
-        small.keeps.insert(keep.id, keep);
-    }
     small.schedules.extend(schedules);
     small.reaction_runs.extend(reaction_runs);
     small.uses.extend(uses);
-    small.next_note = state.next_note;
     small.push_cursor = state.push_cursor.map(Seq::new);
     Ok(data)
 }
@@ -543,52 +532,6 @@ impl LeaseRow {
     }
 }
 
-/// A keep, as version 1 wrote it: how it ends is `until` for a fixed end,
-/// `idle` (microseconds) for one that lapses unused, neither for one that
-/// does not end.
-#[derive(Debug, Deserialize)]
-struct KeepRow {
-    id: String,
-    path: String,
-    owner: String,
-    declared_at: i64,
-    #[serde(default)]
-    until: Option<i64>,
-    #[serde(default)]
-    idle: Option<i64>,
-}
-
-impl KeepRow {
-    fn into_keep(self) -> Result<DeclaredKeep, RowError> {
-        let path = name(self.path, "path", KeepPath::new)?;
-        // The use case stores an absolute path and nothing else.
-        if !Path::new(path.as_str()).is_absolute() {
-            return Err(RowError::Value {
-                field: "path",
-                value: path.as_str().to_owned(),
-            });
-        }
-        let end = match (self.until, self.idle) {
-            (None, None) => KeepEnd::Never,
-            (Some(until), None) => KeepEnd::At(timestamp(until)),
-            (None, Some(idle)) => KeepEnd::Idle(span(idle, "idle")?),
-            (Some(_), Some(_)) => {
-                return Err(RowError::Value {
-                    field: "idle",
-                    value: "both an end and an idle span".to_owned(),
-                });
-            }
-        };
-        Ok(DeclaredKeep {
-            id: KeepId::new(uuid(&self.id, "id")?),
-            path,
-            owner: name(self.owner, "owner", OwnerName::restore)?,
-            at: timestamp(self.declared_at),
-            end,
-        })
-    }
-}
-
 /// When the daemon first saw a schedule, as version 1 wrote it.
 #[derive(Debug, Deserialize)]
 struct ScheduleRow {
@@ -628,14 +571,13 @@ impl ReactionRow {
     }
 }
 
-/// When one workspace was last used, as version 1 wrote it.
+/// When one workspace was last used by a job, as version 1 wrote it (the use
+/// by a lease beside it is not read).
 #[derive(Debug, Deserialize)]
 struct UseRow {
     workspace: String,
     #[serde(default)]
     job: Option<i64>,
-    #[serde(default)]
-    lease: Option<i64>,
 }
 
 impl UseRow {
@@ -644,7 +586,6 @@ impl UseRow {
             name(self.workspace, "workspace", WorkspaceKey::new)?,
             Uses {
                 job: self.job.map(timestamp),
-                lease: self.lease.map(timestamp),
             },
         ))
     }

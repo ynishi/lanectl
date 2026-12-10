@@ -28,13 +28,8 @@
 //!                      │ the census, for what it found
 //!                      ├──> DiskUnaccounted (a large directory, new or grown)
 //!                      │ an older history
-//!                      ├──> Retired (an event of a kind this version no longer has: its kind and time)
-//!                      │ `lanectl keep` and `lanectl unkeep`, and the keep round of the slow loop
-//!                      │ `lanectl worktrees`, and a schedule's `{ do = "worktrees" }`
-//!                      ├──> WorktreeRemoved (a git worktree that was removed; never a dry run, a
-//!                      │    refusal of git or a worktree that was kept: those are in the report)
-//!                      ├──> WorkspaceKept (a place declared, and how it ends)
-//!                      │    | WorkspaceUnkept (a declaration taken back, or lapsed after its idle span)
+//!                      ├──> Retired (an event of a kind this version no longer has: its kind and time;
+//!                      │    the keeps and the removal of worktrees among them)
 //!                      │ the push loop, for each command of a push rule that did not deliver
 //!                      └──> PushFailed (the event's Seq, the rule, and PushFailure: not started, failed,
 //!                           timed out or end unknown; WatchKind::push_standing keeps it from being pushed)
@@ -72,7 +67,6 @@
 use std::fmt;
 
 use super::census::DirPath;
-use super::cleanup::{KeepEnd, KeepPath};
 use super::guard::{Origin, Place, SightingEnd, StopKind};
 use super::health::{
     Alarm, Bytes, GaugeId, ReactionOwner, ReactionWhat, ReadingNote, ScheduleName, SkipReason,
@@ -83,7 +77,6 @@ use super::names::named;
 use super::owner::{Evidence, Owner, ProcessIdentity};
 use super::space::{Band, Kind, Pressure, RemovalOutcome};
 use super::time::{Span, Timestamp};
-use super::worktree::{BranchName, ProjectName};
 
 /// One thing the daemon did or saw, with its time.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -264,48 +257,6 @@ pub enum WatchEvent {
         owner: ReactionOwner,
         /// What was stopped.
         what: ReactionWhat,
-    },
-    /// Someone asked that the build output of a place stay (`lanectl keep`).
-    /// A place declared again by the same owner is another event, with the new
-    /// end.
-    WorkspaceKept {
-        /// When it was declared.
-        at: Timestamp,
-        /// The place.
-        path: KeepPath,
-        /// Who asked.
-        by: OwnerName,
-        /// How it ends.
-        end: KeepEnd,
-    },
-    /// A declaration that the build output of a place stays was removed:
-    /// its owner took it back (`lanectl unkeep`), or the daemon found that
-    /// its place had gone unused for its idle span. Only a declaration that
-    /// was there is an event.
-    WorkspaceUnkept {
-        /// When it was removed.
-        at: Timestamp,
-        /// The place.
-        path: KeepPath,
-        /// Whose declaration was removed.
-        by: OwnerName,
-        /// `None` when its owner took it back; the idle span of the keep when
-        /// the daemon removed it because its place went unused for that long.
-        lapsed: Option<Span>,
-    },
-    /// A git worktree was removed. Only a removal that happened is an event:
-    /// what a dry run would remove, what was kept and what git refused are in
-    /// the report of the run, not here.
-    WorktreeRemoved {
-        /// When git had removed it.
-        at: Timestamp,
-        /// The project it belonged to.
-        project: ProjectName,
-        /// Where it was, as git showed it.
-        path: String,
-        /// The branch it had checked out, when it had one (the branch is not
-        /// removed).
-        branch: Option<BranchName>,
     },
     /// A push rule's command could not be run for an event, or did not end
     /// well. The event is not delivered again.
@@ -497,12 +448,6 @@ named! {
         ReactionAbandoned => "reaction_abandoned",
         /// [`WatchEvent::ReactionTimedOut`].
         ReactionTimedOut => "reaction_timed_out",
-        /// [`WatchEvent::WorkspaceKept`].
-        WorkspaceKept => "workspace_kept",
-        /// [`WatchEvent::WorkspaceUnkept`].
-        WorkspaceUnkept => "workspace_unkept",
-        /// [`WatchEvent::WorktreeRemoved`].
-        WorktreeRemoved => "worktree_removed",
         /// [`WatchEvent::PushFailed`].
         PushFailed => "push_failed",
         /// [`WatchEvent::DiskUnaccounted`].
@@ -543,9 +488,6 @@ impl WatchKind {
             | Self::ReactionPreempted
             | Self::ReactionAbandoned
             | Self::ReactionTimedOut
-            | Self::WorkspaceKept
-            | Self::WorkspaceUnkept
-            | Self::WorktreeRemoved
             | Self::DiskUnaccounted
             | Self::SpaceRemoved
             | Self::SpaceReclaimed
@@ -587,9 +529,6 @@ impl WatchEvent {
             Self::ReactionPreempted { .. } => WatchKind::ReactionPreempted,
             Self::ReactionAbandoned { .. } => WatchKind::ReactionAbandoned,
             Self::ReactionTimedOut { .. } => WatchKind::ReactionTimedOut,
-            Self::WorkspaceKept { .. } => WatchKind::WorkspaceKept,
-            Self::WorkspaceUnkept { .. } => WatchKind::WorkspaceUnkept,
-            Self::WorktreeRemoved { .. } => WatchKind::WorktreeRemoved,
             Self::PushFailed { .. } => WatchKind::PushFailed,
             Self::DiskUnaccounted { .. } => WatchKind::DiskUnaccounted,
             Self::SpaceRemoved { .. } => WatchKind::SpaceRemoved,
@@ -644,9 +583,6 @@ impl WatchEvent {
             | Self::ReactionPreempted { at, .. }
             | Self::ReactionAbandoned { at, .. }
             | Self::ReactionTimedOut { at, .. }
-            | Self::WorkspaceKept { at, .. }
-            | Self::WorkspaceUnkept { at, .. }
-            | Self::WorktreeRemoved { at, .. }
             | Self::PushFailed { at, .. }
             | Self::DiskUnaccounted { at, .. }
             | Self::SpaceRemoved { at, .. }
@@ -906,48 +842,30 @@ mod tests {
         }
         let started = WatchEvent::DaemonStarted { at: at(1) };
         let stopped = WatchEvent::DaemonStopped { at: at(2) };
-        let kept = WatchEvent::WorkspaceKept {
-            at: at(15),
-            path: KeepPath::new("/work/ws").unwrap(),
-            by: name("user"),
-            end: KeepEnd::Never,
-        };
-        let unkept = WatchEvent::WorkspaceUnkept {
-            at: at(16),
-            path: KeepPath::new("/work/ws").unwrap(),
-            by: name("user"),
-            lapsed: None,
-        };
         let timed_out = WatchEvent::ReactionTimedOut {
-            at: at(17),
+            at: at(15),
             owner: disk_owner(),
             what: ReactionWhat::Clean,
         };
-        let removed = WatchEvent::WorktreeRemoved {
-            at: at(18),
-            project: ProjectName::new("webapp").unwrap(),
-            path: "/work/trees/a".to_owned(),
-            branch: None,
-        };
         let push_failed = WatchEvent::PushFailed {
-            at: at(19),
+            at: at(16),
             seq: Seq::new(7),
             rule: PushName::new("tell-agents").unwrap(),
             why: PushFailure::EndUnknown,
         };
         let unaccounted = WatchEvent::DiskUnaccounted {
-            at: at(20),
+            at: at(17),
             dir: DirPath::new("/home/me/.cache").unwrap(),
             residual: Bytes::new(3 << 30),
             reported_before: None,
         };
         let preempted = WatchEvent::ReactionPreempted {
-            at: at(21),
+            at: at(18),
             owner: disk_owner(),
             by: warning(GaugeId::Swap),
         };
         let space_removed = WatchEvent::SpaceRemoved {
-            at: at(22),
+            at: at(19),
             location: "/work/ws/target".to_owned(),
             kind: Kind::CargoTarget,
             band: Band::Stale,
@@ -955,7 +873,7 @@ mod tests {
             outcome: RemovalOutcome::Removed,
         };
         let reclaimed = WatchEvent::SpaceReclaimed {
-            at: at(23),
+            at: at(20),
             pressure: Pressure::Warning,
             need: Bytes::new(4 << 30),
             picked: 1,
@@ -963,13 +881,13 @@ mod tests {
             took: Some(Span::from_secs(12)),
         };
         let unmet = WatchEvent::NeedUnmet {
-            at: at(24),
+            at: at(21),
             pressure: Pressure::Warning,
             need: Bytes::new(4 << 30),
             short: Bytes::new(2 << 30),
         };
         let retired = WatchEvent::Retired {
-            at: at(25),
+            at: at(22),
             kind: "sweep_ran".to_owned(),
         };
         let mut every: Vec<&WatchEvent> = events
@@ -979,10 +897,7 @@ mod tests {
                 &stopped,
                 &seen,
                 &cleared,
-                &kept,
-                &unkept,
                 &timed_out,
-                &removed,
                 &push_failed,
                 &unaccounted,
                 &preempted,
@@ -994,8 +909,8 @@ mod tests {
             .collect();
         every.sort_by_key(|event| event.at());
         let times: Vec<Timestamp> = every.iter().map(|event| event.at()).collect();
-        let expected: Vec<Timestamp> = (1..=25).map(at).collect();
-        assert_eq!(times, expected, "one event for each time 1 to 25");
+        let expected: Vec<Timestamp> = (1..=22).map(at).collect();
+        assert_eq!(times, expected, "one event for each time 1 to 22");
         let kinds: Vec<WatchKind> = every.into_iter().map(WatchEvent::kind).collect();
         let mut sorted = kinds;
         sorted.sort_unstable();
@@ -1007,9 +922,10 @@ mod tests {
     /// The names the store keeps and `log --kind` takes, in the order of
     /// [`WatchKind::ALL`]. They are written out here on purpose: this list is
     /// what fixes the stored names, so a change to `WatchKind::name` has to
-    /// change it too. The kinds of the old cleaning are gone; the store reads
-    /// an event of one as [`WatchEvent::Retired`].
-    const STORED_NAMES: [&str; 25] = [
+    /// change it too. The kinds of the old cleaning, of the keeps and of the
+    /// removal of worktrees are gone; the store reads an event of one as
+    /// [`WatchEvent::Retired`].
+    const STORED_NAMES: [&str; 22] = [
         "daemon_started",
         "daemon_stopped",
         "stray_seen",
@@ -1025,9 +941,6 @@ mod tests {
         "reaction_skipped",
         "reaction_abandoned",
         "reaction_timed_out",
-        "workspace_kept",
-        "workspace_unkept",
-        "worktree_removed",
         "push_failed",
         "disk_unaccounted",
         "reaction_preempted",

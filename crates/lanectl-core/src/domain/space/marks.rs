@@ -1,27 +1,26 @@
-//! What lowers the priority of an occupant: a lane's claim and a keep.
+//! What lowers the priority of an occupant: a lane's claim.
 //!
 //! ```text
 //!   Claim::begin(id, owner, run, resource, locations, at) ──> (Claim, SpaceEvent::Claimed)
 //!   Claim::release(at)                                   ──> SpaceEvent::Released
 //!   Claim::of_run(id, owner, run, resources, since)       ──> Claim   a live lease's: its workspace and
 //!                                                                     the fixed places of its resources
-//!   KeepMark { location }                                   a keep in force, as a place
 //!
-//!   Standing { claims, keeps }
+//!   Standing { claims }
 //!        claim_on(location) ──> the first claim whose places overlap it
-//!        kept(location)     ──> whether a keep's place overlaps it
 //! ```
 //!
 //! # Invariants
 //!
-//! - A claim and a keep put an occupant later in the order; they never make it
-//!   impossible to take (see the bands).
+//! - A claim puts an occupant later in the order; it never makes it
+//!   impossible to take (see the bands). A claim of a live lease is the only
+//!   thing that holds a resource back.
 //! - A claim names the workspace of the run that made it ([`Claim::run`]):
 //!   before what it claims is removed, that run is held, so no job starts in it
 //!   while the removal goes on; when it cannot be held, nothing it claims is
 //!   removed.
-//! - A place is claimed or kept when it and the claim's or the keep's place
-//!   overlap: one contains the other.
+//! - A place is claimed when it and one of the claim's places overlap: one
+//!   contains the other.
 
 use super::event::SpaceEvent;
 use super::ids::ClaimId;
@@ -145,24 +144,16 @@ impl Claim {
     }
 }
 
-/// A keep in force, as the place it names.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct KeepMark {
-    /// The place.
-    pub location: Location,
-}
-
-/// The claims and keeps that count now.
+/// The claims that count now.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Standing {
     claims: Vec<Claim>,
-    keeps: Vec<KeepMark>,
 }
 
 impl Standing {
-    /// The claims and the keeps in force.
-    pub const fn new(claims: Vec<Claim>, keeps: Vec<KeepMark>) -> Self {
-        Self { claims, keeps }
+    /// The claims in force.
+    pub const fn new(claims: Vec<Claim>) -> Self {
+        Self { claims }
     }
 
     /// The claims.
@@ -178,13 +169,6 @@ impl Standing {
     /// The claim of this id.
     pub fn claim(&self, id: ClaimId) -> Option<&Claim> {
         self.claims.iter().find(|claim| claim.id == id)
-    }
-
-    /// Whether a keep in force touches `location`.
-    pub fn kept(&self, location: &Location) -> bool {
-        self.keeps
-            .iter()
-            .any(|keep| keep.location.overlaps(location))
     }
 }
 
@@ -211,7 +195,7 @@ mod tests {
         assert!(claim.covers(&at("/w/p/target")));
         assert!(claim.covers(&at("/w/p")));
         assert!(!claim.covers(&at("/w/q/target")));
-        let standing = Standing::new(vec![claim.clone()], Vec::new());
+        let standing = Standing::new(vec![claim.clone()]);
         assert_eq!(standing.claim_on(&at("/w/p/target/debug")), Some(&claim));
         assert!(matches!(
             claim.release(Timestamp::from_micros(9)),
@@ -243,17 +227,5 @@ mod tests {
         assert_eq!(claim.resource(), Some(shared.name()));
         assert!(claim.covers(&at("/w/p/target")));
         assert!(!claim.covers(&at("/w/q/target")));
-    }
-
-    #[test]
-    fn a_keep_touches_what_overlaps_its_place() {
-        let standing = Standing::new(
-            Vec::new(),
-            vec![KeepMark {
-                location: at("/w/p"),
-            }],
-        );
-        assert!(standing.kept(&at("/w/p/target")));
-        assert!(!standing.kept(&at("/w/q")));
     }
 }

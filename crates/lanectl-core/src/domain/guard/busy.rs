@@ -138,8 +138,7 @@ impl Seat {
 /// the start time is not alive: when the id is used again, the process that was
 /// asked about has still ended, and the new one is absent from the listing as
 /// a process that started after the listing is. A process that ended writes
-/// nothing. The removal of a worktree treats it so already
-/// (`Absence::Ended` in `domain::worktree::protect`).
+/// nothing.
 pub fn busy(
     classified: &Classified,
     locations: &HashMap<ProcessIdentity, Location>,

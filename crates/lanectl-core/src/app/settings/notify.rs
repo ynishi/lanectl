@@ -1,22 +1,20 @@
-//! The settings of telling the owners who worked in a place that something
-//! happened there: how far back their use counts, and the commands the daemon
-//! pushes events to.
+//! The settings of telling others what the daemon did: the commands it pushes
+//! its events to.
 //!
 //! ```text
 //!   [notify]
-//!   lookback = 604800                    seconds; an owner whose last use of a removed place is no longer ago is told (7 days)
 //!   every    = 5                         seconds the push loop of the daemon sleeps between two rounds
 //!   [[notify.push]]
 //!   name    = "tell-agents"              the rule's name, used once
-//!   kinds   = ["worktree_removed"]       the kinds of event of the daemon it runs for; one or more
+//!   kinds   = ["space_reclaimed"]        the kinds of event of the daemon it runs for; one or more
 //!   argv    = ["/abs/path/to/notify"]    the program (an absolute path) and its arguments
 //!   timeout = 30                         seconds the command may run, longer than zero (30 unless written)
 //! ```
 //!
 //! # Invariants
 //!
-//! - `lookback` and `every` are longer than zero. They are listed by `config
-//!   show` whether or not a layer wrote them; `notify.push` is listed only when
+//! - `every` is longer than zero. It is listed by `config show` whether or
+//!   not a layer wrote it; `notify.push` is listed only when
 //!   some layer wrote it, so a file without it reads as it did.
 //! - A list written by a layer replaces the list of the layers below it, as
 //!   `[[health.schedule]]` does.
@@ -27,6 +25,8 @@
 //!   not a kind of any event is refused by the file reader, naming `kinds`.
 //!   What a kind may be is [`PushedKind::new`], which asks
 //!   [`WatchKind::push_standing`](crate::domain::watch::WatchKind::push_standing).
+//! - `notify.lookback` is gone with the inbox it was for: a settings file that
+//!   writes it is refused ([`RemovedKey`](super::key::RemovedKey)).
 //!
 //! # Errors
 //!
@@ -34,17 +34,14 @@
 
 use std::path::Path;
 
-use super::key::{NOTIFY_EVERY, NOTIFY_LOOKBACK, NOTIFY_PUSH, PushField, notify_push_field};
+use super::key::{NOTIFY_EVERY, NOTIFY_PUSH, PushField, notify_push_field};
 use super::layered::{Stack, add, invalid};
 use super::{ConfigValue, LONGER_THAN_ZERO, SettingEntry, SettingsError};
 use crate::domain::history::LogKind;
 use crate::domain::ids::PushName;
-use crate::domain::inbox::{InvalidPushRule, PushRule, PushRules, PushedKind};
 use crate::domain::job::CommandLine;
+use crate::domain::push::{InvalidPushRule, PushRule, PushRules, PushedKind};
 use crate::domain::time::Span;
-
-/// How far back an owner's use of a place counts, when no layer says.
-pub const DEFAULT_LOOKBACK: Span = Span::from_secs(7 * 24 * 60 * 60);
 
 /// How long the push loop sleeps between two rounds, when no layer says.
 const DEFAULT_EVERY_SECS: u64 = 5;
@@ -52,21 +49,14 @@ const DEFAULT_EVERY_SECS: u64 = 5;
 /// How long a push command may run, when no layer says.
 pub const DEFAULT_PUSH_TIMEOUT: Span = Span::from_secs(30);
 
-/// What telling owners runs with.
+/// What pushing events runs with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotifySettings {
-    lookback: Span,
     every: Span,
     push: PushRules,
 }
 
 impl NotifySettings {
-    /// How far back the last use of a place by an owner may be for the owner to
-    /// be told that the place was removed.
-    pub const fn lookback(&self) -> Span {
-        self.lookback
-    }
-
     /// How long the push loop sleeps between two rounds.
     pub const fn every(&self) -> Span {
         self.every
@@ -93,11 +83,9 @@ pub struct PartialPush {
     pub timeout: Option<Span>,
 }
 
-/// What one layer wrote about telling owners.
+/// What one layer wrote about pushing events.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PartialNotify {
-    /// How far back a use counts.
-    pub lookback: Option<Span>,
     /// How long the push loop sleeps between two rounds.
     pub every: Option<Span>,
     /// The push rules, as written. Replaced as a whole like the other lists.
@@ -116,8 +104,6 @@ pub(super) fn merge_notify(
     stack: &Stack<'_>,
     entries: &mut Vec<SettingEntry>,
 ) -> Result<NotifySettings, SettingsError> {
-    let lookback = stack.pick(DEFAULT_LOOKBACK, |p| p.notify.lookback);
-    longer_than_zero(NOTIFY_LOOKBACK, lookback.value)?;
     let every = stack.pick(Span::from_secs(DEFAULT_EVERY_SECS), |p| p.notify.every);
     longer_than_zero(NOTIFY_EVERY, every.value)?;
     let written = stack.pick(Vec::new(), |p| p.notify.push.clone());
@@ -167,12 +153,6 @@ pub(super) fn merge_notify(
     }
     add(
         entries,
-        NOTIFY_LOOKBACK.into(),
-        ConfigValue::Span(lookback.value),
-        lookback.layer,
-    );
-    add(
-        entries,
         NOTIFY_EVERY.into(),
         ConfigValue::Span(every.value),
         every.layer,
@@ -187,7 +167,6 @@ pub(super) fn merge_notify(
         );
     }
     Ok(NotifySettings {
-        lookback: lookback.value,
         every: every.value,
         push: PushRules::new(rules),
     })

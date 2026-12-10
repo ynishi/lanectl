@@ -20,11 +20,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use lanectl_core::app::space::GitFacts as _;
-use lanectl_core::domain::space::{Irreplaceable, Location, Recoverable};
+use lanectl_core::domain::space::{Irreplaceable, Location, Read, Recoverable};
 use lanectl_core::domain::time::Span;
-use lanectl_core::domain::worktree::Read;
 use lanectl_core::infra::space_git::SpaceGit;
-use lanectl_core::infra::worktrees_git::GitWorktrees;
 
 const GIT: &str = "/usr/bin/git";
 
@@ -84,7 +82,7 @@ impl Fixture {
     }
 
     fn adapter(&self) -> SpaceGit {
-        SpaceGit::new(GitWorktrees::new(self.wrapper.clone(), Span::from_secs(10)))
+        SpaceGit::new(self.wrapper.clone(), Span::from_secs(10))
     }
 }
 

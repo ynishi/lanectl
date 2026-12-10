@@ -27,10 +27,6 @@
 //! - A place a live lease works in is claimed: the reclaim of space takes it
 //!   last, and only while the run of the lease is held, which a live lease
 //!   refuses (space, queue).
-//! - A git worktree is removed only when its project's terms are met and none of
-//!   the conditions that keep it holds (a change, an unpushed commit, a lease,
-//!   another work tree inside it, anything that could not be read, and so on);
-//!   the main checkout is never removed (worktree).
 //! - A lane that sends work off the machine is used only after the user turns
 //!   it on (lane). The settings now refuse a lane of any kind but local, so a
 //!   user does not reach this form.
@@ -47,8 +43,6 @@
 //! - What may be done about a shortage depends on the resource, and the types
 //!   say so: only the disk rule can carry a reaction beyond running a command
 //!   (health).
-//! - A keep only puts a place later in the order of the reclaim of space; a
-//!   keep that has expired is as if it were not there (cleanup, space).
 //! - The census of the disk only reads (census).
 //! - A workspace held in the queue gets no slot for a job, nor does one that
 //!   overlaps it, and the hold ends when its holder is gone or at its time
@@ -57,9 +51,8 @@
 //!   only, 127.0.0.1 or ::1 (listen).
 //! - Space is taken back only inside the Allow rules of a scope, never in a
 //!   denied or protected place; whatever can be had again may be taken, in the
-//!   order Stale < Idle < Recent < Kept < Claimed (a keep and a claim only put
-//!   it later), until the need is met; what cannot be had again is never
-//!   taken (space).
+//!   order Stale < Idle < Recent < Claimed (a claim only puts it later), until
+//!   the need is met; what cannot be had again is never taken (space).
 //!
 //! # Where each decision lives
 //!
@@ -84,10 +77,7 @@
 //!           lease_loads / LeaseLoad::observe
 //!           Sighting::step ─────────────> Step { next, stop, event }
 //!           Sighting::stop_answered ────> Answered { next, event }
-//!   cleanup Keeps::in_force ────────────> the keeps that count now
-//!           KeepAnswer::of ─────────────> KeepAnswer        (from the adapter's KeepRelation of each keep)
-//!           Keeps::declare / unkeep ────> Declaration / Unkept
-//!           CleanMode::effective ───────> CleanMode
+//!   cleanup CleanMode::effective ───────> CleanMode
 //!           Urgency::pressure ──────────> Pressure
 //!   health  GaugeRecord::assess ────────> Checked           (GaugeState::assess, ProbeState::assess;
 //!                                                            the events and the ReactionOrder of an alert)
@@ -96,13 +86,11 @@
 //!           Reminder::due ──────────────> Option<Span>      (whether a wait that goes on says so)
 //!           Reaped::settle ─────────────> the jobs as the reap leaves them
 //!   history Log::merge ─────────────────> Vec<LogLine>      (the events of jobs and of the daemon as one list)
-//!   inbox   Addressees::of ─────────────> BTreeSet<OwnerName> (whom a note about an event of a group is written for)
-//!           PushRules::for_event ───────> the rules to run for an event of the daemon
+//!   push    PushRules::for_event ───────> the rules to run for an event of the daemon
 //!           WatchKind::push_standing ───> PushStanding      (whether a rule may name a kind)
 //!   census  classify ───────────────────> CensusFindings    (what the largest directories hold; paths are compared by the adapter)
 //!           CensusFindings::to_report ──> CensusReportStep  (what is recorded, and the Reported that stays)
 //!   protected entrance ─────────────────> Entrance          (whether any walk of the disk may enter a directory)
-//!   worktree plan ──────────────────────> WorktreePlan      (Candidate, or Keep with why; protection_of, Shield::of_inner, WorktreeGroup::of)
 //!   watched Watched::begin ─────────────> Begun             (whether there is anything to follow)
 //!           WatchSet::step ─────────────> WatchStep         (whether what is followed has ended)
 //!   listen  ListenAddr::parse ──────────> ListenAddr        (127.0.0.1 or ::1 and a port; any other host refused)
@@ -131,7 +119,6 @@ pub mod guard;
 pub mod health;
 pub mod history;
 pub mod ids;
-pub mod inbox;
 pub mod job;
 pub mod lane;
 pub mod lease;
@@ -139,6 +126,7 @@ pub mod listen;
 pub(crate) mod names;
 pub mod owner;
 pub mod protected;
+pub mod push;
 pub mod queue;
 pub mod recipe;
 pub(crate) mod restore;
@@ -146,7 +134,6 @@ pub mod space;
 pub mod time;
 pub mod watch;
 pub mod watched;
-pub mod worktree;
 
 pub use restore::RestoreError;
 

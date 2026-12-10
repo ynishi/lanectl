@@ -60,7 +60,7 @@ pub(in crate::domain) enum NameFault {
     BadChar(char),
 }
 
-/// The one check of the name of a disk, a group or a worktree project: not
+/// The one check of the name of a disk or a group: not
 /// empty, and ASCII letters, digits, `-` and `_` only.
 pub(in crate::domain) fn check_name(raw: &str) -> Result<(), NameFault> {
     if raw.is_empty() {

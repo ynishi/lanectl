@@ -12,21 +12,21 @@
 //! - The answers are those of the old database: the same order, the same ties
 //!   (see each method of [`StoreTx`]).
 //! - The watch events are in the order of their seq, which only grows.
-//! - A note whose watch event is no longer kept is not read: it is about
-//!   nothing the inbox can show.
+//! - What an earlier version kept beside the rest and this one no longer has
+//!   (the keeps, the notes of the inbox and their counter, the last use of a
+//!   workspace by a lease) is not a field of [`Small`]: a `state.json` that
+//!   holds it is read, and what it held is dropped at the next write.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::app::ports::{CensusState, StoreError, StoreTx, Which};
+use crate::app::ports::{CensusState, StoreError, StoreTx};
 use crate::domain::census::{Reported, Snapshot};
-use crate::domain::cleanup::{DeclaredKeep, WorkspaceUse};
 use crate::domain::event::Event;
 use crate::domain::guard::{LeaseLoad, Sighting, Standing};
 use crate::domain::health::{GaugeId, GaugeRecord, ReactionKey, ReactionRecord, ScheduleName};
 use crate::domain::history::{JobFilter, LogFilter, RecordLimit};
-use crate::domain::ids::{JobId, KeepId, LeaseId, OwnerName, OwnerQuery, WorkspaceKey};
-use crate::domain::inbox::{Letter, LetterId, Read, Used};
+use crate::domain::ids::{JobId, LeaseId, OwnerQuery, WorkspaceKey};
 use crate::domain::job::{Job, JobState};
 use crate::domain::lane::Slot;
 use crate::domain::lease::Lease;
@@ -35,23 +35,10 @@ use crate::domain::queue::Cleaning;
 use crate::domain::time::Timestamp;
 use crate::domain::watch::{DaemonBeat, DaemonRun, Seq, WatchEvent};
 
-/// One note of the inbox, as it is kept: the watch event it is about by its
-/// seq.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(super) struct Note {
-    pub(super) id: LetterId,
-    pub(super) to: OwnerName,
-    pub(super) seq: Seq,
-    pub(super) at: Timestamp,
-    pub(super) read: Read,
-}
-
-/// When a workspace was last used: by a job (queued, seen, started or ended)
-/// and by a lease (granted, beat or ended).
+/// When a workspace was last used by a job (queued, seen, started or ended).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Uses {
     pub(super) job: Option<Timestamp>,
-    pub(super) lease: Option<Timestamp>,
 }
 
 /// The later of a time that may be missing and one that is there.
@@ -79,10 +66,6 @@ pub(super) struct Small {
     pub(super) schedules: BTreeMap<ScheduleName, Timestamp>,
     #[serde(skip)]
     pub(super) cleanings: BTreeMap<WorkspaceKey, Cleaning>,
-    #[serde(with = "pairs")]
-    pub(super) keeps: BTreeMap<KeepId, DeclaredKeep>,
-    pub(super) notes: Vec<Note>,
-    pub(super) next_note: i64,
     pub(super) push_cursor: Option<Seq>,
     pub(super) census: CensusState,
     #[serde(with = "pairs")]
@@ -152,49 +135,15 @@ impl Data {
             .map(|(_, event)| event)
     }
 
-    /// The notes of `owner`, each with the watch event it is about, in the
-    /// order they were written; a note about an event no longer kept is left
-    /// out.
-    fn notes_of(&self, owner: &OwnerQuery) -> Vec<Letter> {
-        self.small
-            .notes
-            .iter()
-            .filter(|note| owner.matches(&note.to))
-            .filter_map(|note| {
-                self.watch_at(note.seq).map(|event| Letter {
-                    id: note.id,
-                    to: note.to.clone(),
-                    about: (note.seq, event.clone()),
-                    at: note.at,
-                    read: note.read,
-                })
-            })
-            .collect()
-    }
-
     /// Records the use of the workspace of `job`.
     fn use_job(&mut self, job: &Job) {
         let uses = self.small.uses.entry(job.workspace().clone()).or_default();
         uses.job = later(uses.job, job.last_activity());
     }
 
-    /// Records the use of the workspace of the job of `lease`, when that job is
-    /// kept.
-    fn use_lease(&mut self, lease: &Lease) {
-        let (job, last) = match lease {
-            Lease::Active(active) => (active.job(), active.heartbeat_at()),
-            Lease::Ended(ended) => (ended.job(), ended.ended_at()),
-        };
-        let Some(workspace) = self.jobs.get(&job).map(|job| job.workspace().clone()) else {
-            return;
-        };
-        let uses = self.small.uses.entry(workspace).or_default();
-        uses.lease = later(uses.lease, last);
-    }
-
     /// Drops the oldest records of each stream of the history beyond `limit`,
-    /// once there are a quarter more than it: the events, the watch events
-    /// (and the notes about them), and the jobs and the leases that ended.
+    /// once there are a quarter more than it: the events, the watch events,
+    /// and the jobs and the leases that ended.
     pub(super) fn trim(&mut self, limit: usize) {
         let over = |len: usize| len > limit.saturating_add(limit / 4);
         if over(self.events.len()) {
@@ -204,10 +153,6 @@ impl Data {
         if over(self.watch.len()) {
             let surplus = self.watch.len().saturating_sub(limit);
             self.watch.drain(..surplus);
-            if let Some((first, _)) = self.watch.first() {
-                let first = *first;
-                self.small.notes.retain(|note| note.seq >= first);
-            }
         }
         let mut ended: Vec<(Timestamp, JobId)> = self
             .jobs
@@ -497,99 +442,6 @@ impl StoreTx for Tx<'_> {
         Ok(Seq::new(self.data.last_seq))
     }
 
-    fn addressees_of(
-        &self,
-        seqs: &[Seq],
-    ) -> Result<BTreeMap<Seq, BTreeSet<OwnerName>>, StoreError> {
-        let mut found: BTreeMap<Seq, BTreeSet<OwnerName>> = BTreeMap::new();
-        for note in &self.data.small.notes {
-            if seqs.contains(&note.seq) {
-                found.entry(note.seq).or_default().insert(note.to.clone());
-            }
-        }
-        Ok(found)
-    }
-
-    fn owners_who_used(&self, keys: &[WorkspaceKey]) -> Result<Vec<Used>, StoreError> {
-        let mut newest: BTreeMap<OwnerName, Timestamp> = BTreeMap::new();
-        for job in self.data.jobs.values() {
-            if keys.contains(job.workspace()) {
-                let last = newest
-                    .entry(job.owner().name().clone())
-                    .or_insert_with(|| job.last_activity());
-                *last = (*last).max(job.last_activity());
-            }
-        }
-        Ok(newest
-            .into_iter()
-            .map(|(owner, last)| Used { owner, last })
-            .collect())
-    }
-
-    fn put_letters(
-        &mut self,
-        seq: Seq,
-        owners: &BTreeSet<OwnerName>,
-        at: Timestamp,
-    ) -> Result<(), StoreError> {
-        if self.data.watch_at(seq).is_none() {
-            return Err(StoreError::Query("a note about no event".into()));
-        }
-        if self
-            .data
-            .small
-            .notes
-            .iter()
-            .any(|note| note.seq == seq && owners.contains(&note.to))
-        {
-            return Err(StoreError::Query(
-                "a second note to one owner about one event".into(),
-            ));
-        }
-        for owner in owners {
-            self.data.small.next_note = self.data.small.next_note.saturating_add(1);
-            self.data.small.notes.push(Note {
-                id: LetterId::new(self.data.small.next_note),
-                to: owner.clone(),
-                seq,
-                at,
-                read: Read::Unread,
-            });
-        }
-        Ok(())
-    }
-
-    fn letters(&self, owner: &OwnerQuery, which: Which) -> Result<Vec<Letter>, StoreError> {
-        let mut mine = self.data.notes_of(owner);
-        match which {
-            Which::Unread => mine.retain(|letter| letter.read == Read::Unread),
-            Which::Newest(count) => {
-                let surplus = mine.len().saturating_sub(count);
-                mine.drain(..surplus);
-            }
-        }
-        Ok(mine)
-    }
-
-    fn mark_read(&mut self, ids: &[LetterId], at: Timestamp) -> Result<(), StoreError> {
-        for note in &mut self.data.small.notes {
-            if ids.contains(&note.id) && note.read == Read::Unread {
-                note.read = Read::ReadAt(at);
-            }
-        }
-        Ok(())
-    }
-
-    fn unread(&self, owner: &OwnerQuery) -> Result<u64, StoreError> {
-        let unread = self
-            .data
-            .notes_of(owner)
-            .iter()
-            .filter(|letter| letter.read == Read::Unread)
-            .count();
-        Ok(u64::try_from(unread).unwrap_or(u64::MAX))
-    }
-
     fn push_cursor(&self) -> Result<Option<Seq>, StoreError> {
         Ok(self.data.small.push_cursor)
     }
@@ -621,7 +473,6 @@ impl StoreTx for Tx<'_> {
             let was = self.data.leases.get(&id).cloned();
             self.undo.leases.insert(id, was);
         }
-        self.data.use_lease(lease);
         self.data.leases.insert(id, lease.clone());
         Ok(())
     }
@@ -664,36 +515,6 @@ impl StoreTx for Tx<'_> {
             .iter()
             .filter(|(_, uses)| uses.job.is_some())
             .map(|(workspace, _)| workspace.clone())
-            .collect())
-    }
-
-    fn workspace_uses(&self) -> Result<Vec<WorkspaceUse>, StoreError> {
-        Ok(self
-            .data
-            .small
-            .uses
-            .iter()
-            .filter_map(|(workspace, uses)| {
-                uses.job.map(|last_used| WorkspaceUse {
-                    workspace: workspace.clone(),
-                    last_used,
-                })
-            })
-            .collect())
-    }
-
-    fn lease_uses(&self) -> Result<Vec<WorkspaceUse>, StoreError> {
-        Ok(self
-            .data
-            .small
-            .uses
-            .iter()
-            .filter_map(|(workspace, uses)| {
-                uses.lease.map(|last_used| WorkspaceUse {
-                    workspace: workspace.clone(),
-                    last_used,
-                })
-            })
             .collect())
     }
 
@@ -896,24 +717,6 @@ impl StoreTx for Tx<'_> {
             .schedules
             .entry(name.clone())
             .or_insert(first_seen_at);
-        Ok(())
-    }
-
-    fn keeps(&self) -> Result<Vec<DeclaredKeep>, StoreError> {
-        let mut keeps: Vec<DeclaredKeep> = self.data.small.keeps.values().cloned().collect();
-        keeps.sort_by(|a, b| (&a.path, &a.owner).cmp(&(&b.path, &b.owner)));
-        Ok(keeps)
-    }
-
-    fn put_keep(&mut self, keep: &DeclaredKeep) -> Result<(), StoreError> {
-        let keeps = &mut self.data.small.keeps;
-        keeps.retain(|_, kept| (&kept.path, &kept.owner) != (&keep.path, &keep.owner));
-        keeps.insert(keep.id, keep.clone());
-        Ok(())
-    }
-
-    fn delete_keep(&mut self, id: KeepId) -> Result<(), StoreError> {
-        self.data.small.keeps.remove(&id);
         Ok(())
     }
 

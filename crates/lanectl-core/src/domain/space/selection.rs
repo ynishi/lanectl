@@ -19,7 +19,7 @@
 //! - Only a [`Deletable`] is ever in a selection: a [`Candidate`] holds one,
 //!   and there is no other way in. An irreplaceable occupant cannot be
 //!   selected at any pressure.
-//! - The order is the bands' (Stale < Idle < Recent < Kept < Claimed), then
+//! - The order is the bands' (Stale < Idle < Recent < Claimed), then
 //!   the oldest first, then the place; [`select`] is the one place it is
 //!   applied.
 //! - Nothing is in the order twice: an occupant inside another in the order
@@ -214,14 +214,13 @@ mod tests {
     }
 
     #[test]
-    fn a_warning_does_not_reach_recent_kept_or_claimed() {
+    fn a_warning_does_not_reach_recent_or_claimed() {
         let selection = select(
             id(),
             need(100, Pressure::Warning),
             vec![
                 candidate("/stale", 0, Band::Stale),
                 candidate("/recent", 0, Band::Recent),
-                candidate("/kept", 0, Band::Kept),
                 candidate("/claimed", 0, Band::Claimed),
             ],
         );
@@ -229,16 +228,16 @@ mod tests {
     }
 
     #[test]
-    fn a_critical_reaches_kept_and_claimed_last() {
+    fn a_critical_reaches_recent_and_claimed_last() {
         let selection = select(
             id(),
             need(70, Pressure::Critical),
             vec![
                 candidate("/claimed", 0, Band::Claimed),
-                candidate("/kept", 0, Band::Kept),
+                candidate("/recent", 0, Band::Recent),
             ],
         );
-        assert_eq!(paths(&selection), ["/kept", "/claimed"]);
+        assert_eq!(paths(&selection), ["/recent", "/claimed"]);
     }
 
     #[test]

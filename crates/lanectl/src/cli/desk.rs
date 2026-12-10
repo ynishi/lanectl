@@ -1,6 +1,6 @@
 //! What the daemon's server asks the daemon's `App`: one method for each use
 //! case an endpoint calls, so the server holds the `App` as a trait object and
-//! does not carry its eleven type parameters.
+//! does not carry its ten type parameters.
 //!
 //! ```text
 //!   server handler ──> Desk::<method> ──> App::<use case>   (the daemon's App, on its FileStore)
@@ -10,8 +10,7 @@
 //!
 //! - A method calls one use case and returns its answer; nothing is decided
 //!   here.
-//! - The signal that stops a wait, a cleaning or a removal of worktrees of a
-//!   client is the client's, carried by a [`CallStop`]: `POST /stop` sets it,
+//! - The signal that stops a wait or a cleaning of a client is the client's, carried by a [`CallStop`]: `POST /stop` sets it,
 //!   and a connection that closes sets it to a hang-up.
 
 use std::future::Future;
@@ -19,20 +18,17 @@ use std::pin::Pin;
 
 use lanectl::app::ports::{
     Clock, DiskLedgerProbe, IdSource, LineAnswer, LineAsk, Probe, ProcessTable, Runner, Signals,
-    Store, StoreError, WaitNotices, WorkspaceInspector, Worktrees,
+    Store, StoreError, WaitNotices, WorkspaceInspector,
 };
 use lanectl::app::space::{FoundCache, GitFacts, Remove, SpaceIds, Walker};
 use lanectl::app::{
     App, CleanCancel, CleanError, CleanReport, CleanRequest, CleanRun, HeartbeatError,
-    HistoryError, HistoryReport, HistoryRequest, InboxError, InboxReport, InboxRequest, KeepError,
-    KeepRequest, KeptRun, LogError, LogReport, LogRequest, ReleaseError, UnkeepError, UnkeepReport,
-    UnkeepRequest, Untracked, WatchError, WatchReport, WatchRequest, WorktreeError, WorktreeReport,
-    WorktreeRequest,
+    HistoryError, HistoryReport, HistoryRequest, KeptRun, LogError, LogReport, LogRequest,
+    ReleaseError, Untracked, WatchError, WatchReport, WatchRequest,
 };
-use lanectl::domain::cleanup::Declaration;
 use lanectl::domain::guard::Nesting;
 use lanectl::domain::history::WatchLine;
-use lanectl::domain::ids::{LeaseId, OwnerQuery, ResourceClass};
+use lanectl::domain::ids::{LeaseId, ResourceClass};
 use lanectl::domain::job::{RunOutcome, Signal};
 use lanectl::domain::owner::ProcessIdentity;
 use lanectl::domain::queue::{HeartbeatDecision, HoldLimit, ReleaseDecision};
@@ -132,9 +128,6 @@ pub(super) trait Desk: Send + Sync {
         stop: &'a CallStop,
     ) -> Reply<'a, Result<WatchReport, WatchError>>;
 
-    /// How many notes `owner` has not read.
-    fn unread<'a>(&'a self, owner: &'a OwnerQuery) -> Reply<'a, Result<u64, InboxError>>;
-
     /// The jobs `history` shows.
     fn history(&self, request: HistoryRequest) -> Reply<'_, Result<HistoryReport, HistoryError>>;
 
@@ -143,15 +136,6 @@ pub(super) trait Desk: Send + Sync {
 
     /// The one event of the daemon at `seq`.
     fn log_event(&self, seq: Seq) -> Reply<'_, Result<Option<WatchLine>, LogError>>;
-
-    /// The notes of an owner.
-    fn inbox(&self, request: InboxRequest) -> Reply<'_, Result<InboxReport, InboxError>>;
-
-    /// A keep declared.
-    fn keep(&self, request: KeepRequest) -> Reply<'_, Result<Declaration, KeepError>>;
-
-    /// A keep taken back.
-    fn unkeep(&self, request: UnkeepRequest) -> Reply<'_, Result<UnkeepReport, UnkeepError>>;
 
     /// A reclaim of space (or its dry run, or a survey) at `pressure`,
     /// cancelled when `cancel` is raised.
@@ -162,17 +146,11 @@ pub(super) trait Desk: Send + Sync {
         cancel: CleanCancel,
     ) -> Reply<'_, Result<CleanReport, CleanError>>;
 
-    /// The removal of the worktrees no longer used.
-    fn worktrees(
-        &self,
-        request: WorktreeRequest,
-    ) -> Reply<'_, Result<WorktreeReport, WorktreeError>>;
-
     /// How often a connected run's lease is renewed.
     fn heartbeat_interval(&self) -> Span;
 }
 
-impl<S, C, I, P, R, G, W, H, L, K, T> Desk for App<S, C, I, P, R, G, W, H, L, K, T>
+impl<S, C, I, P, R, G, W, H, L, K> Desk for App<S, C, I, P, R, G, W, H, L, K>
 where
     S: Store,
     C: Clock,
@@ -183,7 +161,6 @@ where
     W: WorkspaceInspector,
     H: Probe + DiskLedgerProbe,
     L: Walker + FoundCache + GitFacts + Remove,
-    T: Worktrees,
     Self: Send + Sync,
 {
     fn nesting<'a>(
@@ -253,10 +230,6 @@ where
         Box::pin(self.wait_until(request, notices, stop))
     }
 
-    fn unread<'a>(&'a self, owner: &'a OwnerQuery) -> Reply<'a, Result<u64, InboxError>> {
-        Box::pin(App::unread(self, owner))
-    }
-
     fn history(&self, request: HistoryRequest) -> Reply<'_, Result<HistoryReport, HistoryError>> {
         Box::pin(App::history(self, request))
     }
@@ -267,18 +240,6 @@ where
 
     fn log_event(&self, seq: Seq) -> Reply<'_, Result<Option<WatchLine>, LogError>> {
         Box::pin(self.log_watch_event(seq))
-    }
-
-    fn inbox(&self, request: InboxRequest) -> Reply<'_, Result<InboxReport, InboxError>> {
-        Box::pin(App::inbox(self, request))
-    }
-
-    fn keep(&self, request: KeepRequest) -> Reply<'_, Result<Declaration, KeepError>> {
-        Box::pin(App::keep(self, request))
-    }
-
-    fn unkeep(&self, request: UnkeepRequest) -> Reply<'_, Result<UnkeepReport, UnkeepError>> {
-        Box::pin(App::unkeep(self, request))
     }
 
     fn clean(
@@ -295,13 +256,6 @@ where
                 cancel,
             },
         ))
-    }
-
-    fn worktrees(
-        &self,
-        request: WorktreeRequest,
-    ) -> Reply<'_, Result<WorktreeReport, WorktreeError>> {
-        Box::pin(self.remove_worktrees(request))
     }
 
     fn heartbeat_interval(&self) -> Span {

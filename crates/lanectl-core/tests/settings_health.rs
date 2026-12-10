@@ -749,8 +749,9 @@ async fn an_unknown_do_is_refused_with_the_full_text_of_the_place() {
 async fn an_entry_wrong_in_more_than_one_way_names_the_key_of_the_part_checked_first() {
     // (the file, the key it is refused by)
     let cases = [
-        // A removal of worktrees on the disk is `do`'s, even when the removed
-        // `when` is written too.
+        // A `do` the disk does not have (the removal of worktrees never was
+        // one, and is gone) is `do`'s, even when the removed `when` is written
+        // too.
         (
             "[health.disk]\non_alert = [{ do = \"worktrees\", when = \"sometimes\" }]",
             "health.disk.on_alert[0].do",

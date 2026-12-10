@@ -44,7 +44,7 @@ use super::error::HealthError;
 use super::ports::{Clock, Store};
 use crate::domain::health::{Due, ScheduleName, ScheduleRecord, ScheduleRounds, ScheduledOrder};
 
-impl<S: Store, C: Clock, I, P, R, G, W, H, L, K, T> App<S, C, I, P, R, G, W, H, L, K, T> {
+impl<S: Store, C: Clock, I, P, R, G, W, H, L, K> App<S, C, I, P, R, G, W, H, L, K> {
     /// Finds the schedules that are due, and returns their orders in the order
     /// the settings list them. `rounds` forgets what it said of a schedule that
     /// is no longer due.

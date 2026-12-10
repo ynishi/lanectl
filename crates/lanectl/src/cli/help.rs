@@ -8,11 +8,8 @@
 //! derive writes a doc comment: a paragraph is one line of words, paragraphs are
 //! apart by an empty line, and a short text has no full stop at its end.
 
-use lanectl::app::settings::{
-    DEFAULT_CONFIRM_AFTER, DEFAULT_GIT, DEFAULT_GRACE, DEFAULT_LISTEN, DEFAULT_LOOKBACK,
-    DEFAULT_PUSH_TIMEOUT, Timing,
-};
-use lanectl::app::{ALL_LIMIT, ROUND_EVENTS};
+use lanectl::app::ROUND_EVENTS;
+use lanectl::app::settings::{DEFAULT_CONFIRM_AFTER, DEFAULT_LISTEN, DEFAULT_PUSH_TIMEOUT, Timing};
 use lanectl::domain::history::{DEFAULT_BACK, RecordLimit};
 use lanectl::domain::job::Priority;
 use lanectl::domain::time::Span;
@@ -117,34 +114,15 @@ For a coding agent:
   `lanectl: ` and one JSON value: a note while it waits, a warning, or the
   error with its causes.
 
-  When a git worktree you worked in is removed, you are told. Name yourself
-  with `--owner NAME` on `run` (or `acquire`, or `keep`), the same name every
-  time; a command that names an owner ends with a line on stderr when that
-  owner has notes it did not read:
-
-      lanectl: {{\"unread\":{{\"count\":1,\"owner\":\"agent-a\"}}}}
-
-  `lanectl inbox --owner NAME` prints the notes, oldest first, and marks them
-  read (`--peek` does not mark them, `--all` lists the newest {all_limit} whether read or
-  not). The name lanectl gives a `run` with no `--owner` is never told.
-
   Builds started without `lanectl run` are recorded by the daemon and shown by
   `lanectl status`, which also shows a disk, memory, swap or memory pressure that the daemon
   watches (or a group of processes) and finds short. If a build ended with 143, see whether the guard
   stopped it: `lanectl log --kind stop_asked --since 10m`.
 
-  Keep a workspace whose build output must stay, so that `lanectl clean` takes
-  it last (only when the disk runs critically short), and take the word back
-  when it need not:
-
-      lanectl keep /work/main --until 2026-12-01T09:00:00Z
-      lanectl unkeep /work/main
-
-  A keep touches the directory it names, what is inside it and what contains
-  it. While your run holds a lease, its workspace is claimed and is not
-  removed at all unless your run can be held. Two agents that keep one
-  directory do not undo each other: name yourself with `--owner NAME` on both
-  commands (the default owner is `user`).
+  `lanectl clean` and the daemon remove only build output, dependencies and
+  caches, never a worktree, a clone or source. While your run holds a lease,
+  its workspace is claimed: a reclaim takes it last, and only while your run
+  can be held. There is no other way to hold a place back.
 
   Every command above but `config` asks the daemon, which keeps the line and
   the record; with no daemon running they exit {lanectl} and say so. The daemon is not started by them. A person runs it once to
@@ -159,7 +137,6 @@ Settings:
   from. `lanectl config show --help` says where the settings file is and how to
   write it.",
         wait_timeout = Timing::default().wait_timeout().as_secs(),
-        all_limit = ALL_LIMIT,
         ok = EXIT_OK,
         refused = EXIT_REFUSED,
         nothing_to_watch = EXIT_NOTHING_TO_WATCH,
@@ -300,9 +277,8 @@ The settings file:
       [space.claims]                      # the resources a live lease of each class claims, besides its own workspace
       rust = [\"rust-targets\"]
 
-      [cleanup]                           # the holds and keeps of a reclaim
+      [cleanup]                           # the holds of a reclaim
       max_hold = 1800                     # seconds the run of a claimed place is held while it is removed, at most
-      keep = [\"/work/main\"]               # absolute paths a reclaim puts last (band `kept`)
 
       [census]                            # without it the census does not run
       scan = [\"/home/me\"]                 # absolute directories to walk (not in a protected place, see below)
@@ -310,13 +286,12 @@ The settings file:
       min_size = \"2GiB\"                   # a directory below this is not reported
       min_growth = \"1GiB\"                 # a reported directory is reported again when it grew this much
 
-      [notify]                            # telling owners that a worktree they worked in was removed
-      lookback = {lookback_secs:<25}# seconds; an owner whose last job in it is no longer ago than this is told ({lookback})
+      [notify]                            # pushing the events of the daemon to commands of yours
       every = 5                           # seconds the daemon waits between two rounds of pushing events
 
       [[notify.push]]                     # a command the daemon runs for each event of these kinds (none by default)
       name = \"tell-agents\"                # used once
-      kinds = [\"worktree_removed\"]        # one or more kinds of event of the daemon (`lanectl log --help` lists them)
+      kinds = [\"space_removed\"]           # one or more kinds of event of the daemon (`lanectl log --help` lists them)
       argv = [\"/abs/path/to/notify\"]      # an absolute program and its arguments
       timeout = 30                        # seconds the command may run, longer than zero ({push_timeout} unless written)
 
@@ -325,7 +300,7 @@ The settings file:
 
   This example does not list every key. A key that is not here is in the output of
   `config show` and in the crate documentation; so are the tables `[defaults]`,
-  `[[health.schedule]]`, `[worktrees.projects.NAME]` and `[[notify.push]]`.
+  `[[health.schedule]]` and `[[notify.push]]`.
   A disk alert's `on_alert` and a `[[health.schedule]]` run also take
   `{{ do = \"census\" }}`.
 
@@ -336,14 +311,14 @@ The settings file:
   tools (`~/.cargo/registry`, `~/.cargo/git`, `~/.gradle/caches`,
   `~/.npm/_cacache`, `~/.nuget/packages`, `~/.cache/*`, `~/Library/Caches/*`).
   It never removes a worktree, a clone, source files or any other directory or
-  file: removing worktrees is `lanectl worktrees`. A rule of `allow` and `deny`
+  file. A rule of `allow` and `deny`
   is a path (that place and what is below it), `name:NAME` (a directory of
   that name anywhere in the scope) or `glob:PATTERN`; `deny` wins. The rules
   say where to look, the kinds what may be removed: an `allow` that names any
   other directory makes nothing in it removable but the resources inside. Each
   resource is put in a band by when it was last touched and what marks it, and
-  the bands are taken in this order: `stale`, `idle`, `recent`, `kept` (a keep
-  touches it), `claimed` (a live lease claims it). A disk alert at its first
+  the bands are taken in this order: `stale`, `idle`, `recent`, `claimed` (a
+  live lease claims it; nothing else holds a place back). A disk alert at its first
   level and a schedule take only `stale` and `idle`; a `critical` level may take
   every band. A resource that git tracks files in (a committed `dist`, a
   vendored directory) is never taken, nor one that holds a denied place, nor
@@ -353,7 +328,10 @@ The settings file:
   `cleanup.work_budget`, `cleanup.sweep_budget`, `[[cleanup.targets]]`,
   `[[cleanup.sweeps]]`, `[[holdings]]` and a recipe's `artifacts`, `clean` and
   `output_clock` were removed: a file that writes one is refused, naming the
-  `[space]` key that replaces it.
+  `[space]` key that replaces it. So were `cleanup.keep`, the table
+  `[worktrees]` (and a schedule's `{{ do = \"worktrees\" }}` and `project`) and
+  `notify.lookback`: lanectl no longer keeps places or removes git worktrees,
+  and a file that writes one is refused, saying that nothing replaced it.
   On macOS the census never opens the places the system protects in the home
   (`Documents`, `Desktop`, `Downloads`, `Pictures`, `Movies`, `Music`, `Public`,
   and in `Library` `Mobile Documents`, `CloudStorage`, `Mail`, `Messages`,
@@ -389,8 +367,7 @@ The settings file:
   ended; what the command restarts or stops is its own. The
   disk's `on_alert` also takes `{{ do = \"clean\" }}`, which runs a reclaim of
   space for the need `[space]` gives (see `lanectl clean --help`); memory, swap
-  and the memory pressure refuse it. `cleanup.keep` is set in this file;
-  `lanectl keep` declares the same kind of keep from the command line.
+  and the memory pressure refuse it.
 
   A push rule (`[[notify.push]]`) has the daemon run a command for each event of
   the kinds the rule names, in the order the events were recorded, one command
@@ -402,7 +379,7 @@ The settings file:
   daemon, so the command does not depend on a `PATH` that may hold another one;
   it is not given when the daemon could not name its own program file by an
   absolute path).
-  It reads the event, and the owners that have a note about it, from lanectl:
+  It reads the event from lanectl:
 
       #!/bin/sh
       # /abs/path/to/notify: keep one line of JSON for each event
@@ -433,8 +410,6 @@ The environment:
 {environment}",
         environment = environment_list(),
         confirm_after = DEFAULT_CONFIRM_AFTER.as_secs(),
-        lookback_secs = DEFAULT_LOOKBACK.as_secs(),
-        lookback = length(DEFAULT_LOOKBACK),
         push_timeout = DEFAULT_PUSH_TIMEOUT.as_secs(),
         round_events = ROUND_EVENTS,
         listen = format!("\"{DEFAULT_LISTEN}\""),
@@ -538,8 +513,7 @@ of the record, whenever it happened: it is the way a command that the \
 daemon runs for a `[[notify.push]]` rule reads the event it was run for \
 (`\"$LANECTL_PUSH_EXE\" log --watch-seq \"$LANECTL_PUSH_SEQ\"`). It \
 cannot be given with `--since`, `--kind`, `--job` or `--limit`. \
-Every event of the daemon carries its place (`seq`) and the \
-owners whose inbox holds a note about it (`to`, empty when none does).
+Every event of the daemon carries its place (`seq`).
 
 Exit codes: {ok} it listed (also nothing); {refused} `--watch-seq` names a place \
 where there is no event; {lanectl} lanectl itself failed.",
@@ -547,93 +521,6 @@ where there is no event; {lanectl} lanectl itself failed.",
         back = length(DEFAULT_BACK),
         ok = EXIT_OK,
         refused = EXIT_REFUSED,
-        lanectl = EXIT_LANECTL,
-    )
-}
-
-/// The long help of `inbox`, with the number of notes `--all` lists taken from
-/// [`ALL_LIMIT`].
-pub fn inbox() -> String {
-    format!(
-        "\
-Read the notes about places you worked in that were removed.
-
-When a git worktree is removed (`lanectl worktrees`, by hand or from a schedule), \
-every owner that had a job in it within `notify.lookback` ({lookback} by default) \
-gets a note in its inbox, written in the same transaction as the \
-`worktree_removed` event. `--owner NAME` is the name you gave `run --owner`, \
-`acquire --owner` or `keep --owner`; the name lanectl gives a `run` that names \
-no owner (`run-<pid>`) is never told.
-
-It prints the unread notes (`letters`), oldest first, each with the event \
-it is about, and marks them read in the same transaction, so two \
-commands that run at once do not both read a note. `--peek` prints them \
-and marks nothing. `--all` prints the newest {ALL_LIMIT} notes, read or not, \
-and marks nothing.
-
-A command that names an owner (`run --owner`, `acquire`, `wait --owner`, \
-`keep --owner`, `unkeep --owner`) ends with a note on stderr that says how \
-many notes that owner has not read; it marks none.
-
-Exits {ok} (also when there is no note), and {lanectl} when lanectl itself failed.",
-        lookback = length(DEFAULT_LOOKBACK),
-        ok = EXIT_OK,
-        lanectl = EXIT_LANECTL,
-    )
-}
-
-/// The long help of `worktrees`.
-pub fn worktrees() -> String {
-    format!(
-        "\
-Remove the git worktrees of the projects in the settings that are no \
-longer used.
-
-A project is written in the settings file as \
-`[worktrees.projects.<name>]` with the `repo` whose worktrees it looks \
-at, a `mode` (`off`, `dry_run`, `on`; `dry_run` unless written), and \
-the terms a worktree must meet: made at least `grace` seconds ago ({grace} \
-unless written), `pushed` (every commit is on a remote; true unless \
-written), `merged` (HEAD is in `main_branch`, or in the branch of the \
-main checkout; false unless written) and `idle` (not touched for that \
-many seconds; not looked at unless written). A project that asks for \
-none of `pushed`, `merged` and `idle` is refused. `[worktrees] git` is \
-the git program (`{git}` unless written; on macOS that is a stub \
-that offers to install the developer tools when they are not \
-installed).
-
-Nothing is removed unless a project is written with `mode = \"on\"`, and \
-`--dry-run` only narrows that to `dry_run`. Whatever the terms say, a \
-worktree is never removed when it is the main checkout, locked or \
-prunable, holds another work tree (a directory with a `.git`, however \
-deep, in an ignored directory too), has a change, a file git does not \
-track, a merge, rebase, cherry-pick, revert or bisect in progress, a \
-submodule or a commit that no branch, tag or remote reaches, is covered \
-by a keep (`lanectl keep`), has a process whose working directory is \
-inside it, has a lease, a waiting job or a cleaning hold, or when \
-anything that decides this could not be read. A worktree is removed \
-with `git worktree remove`, without force; git's refusal is in the \
-output, and the branch is never removed. Of the files git ignores, only \
-build output and caches go with the worktree; any other ignored file (a \
-`.env`, local settings, data) keeps it.
-
-It prints each project with each of its worktrees and why it was or was \
-not removed. `--project` looks at one project. The command runs once and by hand; \
-nothing runs by itself unless a schedule is written with `{{ do = \
-\"worktrees\" }}` (or `{{ do = \"worktrees\", project = \"NAME\" }}`). The first \
-SIGINT, SIGTERM or SIGHUP cancels the run: it finishes the worktree it is \
-removing, releases every hold, starts no other and exits {signal} plus the \
-signal number.
-
-The daemon runs it, with the daemon's settings: an edit to the settings \
-file applies once `lanectl service install` has started the daemon again.
-
-Exits {ok} when it ran, also when nothing was removed or git refused a \
-worktree, and {lanectl} when lanectl itself failed.",
-        grace = DEFAULT_GRACE.as_secs(),
-        git = DEFAULT_GIT,
-        signal = EXIT_SIGNAL_BASE,
-        ok = EXIT_OK,
         lanectl = EXIT_LANECTL,
     )
 }
@@ -796,7 +683,7 @@ any other takes only what is stale or idle. They come only \
 from your own settings file, never from a repository.
 
 It runs the `[[health.schedule]]` entries of the settings, each every \
-`every` seconds or daily at its `at`: commands, `{{ do = \"clean\" }}`, `{{ do = \"worktrees\" }}` and `{{ do = \"census\" }}` \
+`every` seconds or daily at its `at`: commands, `{{ do = \"clean\" }}` and `{{ do = \"census\" }}` \
 (the census walks the disk and only records its largest directories). \
 It also runs, for each event of the daemon that a `[[notify.push]]` rule \
 names, that rule's command (every `notify.every` seconds, one at a time; \
@@ -842,7 +729,7 @@ any other directory or file are never removed: the walk only goes through \
 them to find the resources inside. A resource is told by its name and the \
 marker file beside it in the same listing; the walk starts at the fixed \
 place of each allow rule, does not enter a resource it found, and leaves \
-links and other disks alone. Removing worktrees is `lanectl worktrees`.
+links and other disks alone.
 
 Nothing is removed unless the settings file has a `[space]` table: without \
 it the command says so and does nothing. The scope is `space.root` (the \
@@ -851,9 +738,9 @@ does not, is looked into. The rules say where to look; the kinds say what \
 may be removed. Each resource found is put in a band, and the bands are \
 taken in this order: `stale` and `idle` (untouched for the `stale_after` or \
 `idle_after` of its kind in `[space.ages]`, or a copy of a resource beyond \
-its `copies`), `recent`, `kept` (a keep touches it: `cleanup.keep` or \
-`lanectl keep`), `claimed` (the workspace of a live lease, or a fixed place \
-of a resource `[space.claims]` names for the lease's class). Within a band \
+its `copies`), `recent`, `claimed` (the workspace of a live lease, or a \
+fixed place of a resource `[space.claims]` names for the lease's class). A \
+claim is the only thing that holds a place back. Within a band \
 the oldest goes first (its age is read from a few marker files, not from \
 every file in it). A resource that git tracks files in (a committed \
 `dist`, a vendored directory), one that holds a denied place, and build \
@@ -899,59 +786,6 @@ and {lanectl} when lanectl itself failed.",
     )
 }
 
-/// The long help of `keep`.
-pub fn keep() -> String {
-    format!(
-        "\
-Keep the build output of a workspace: `clean` takes it as late as it can.
-
-Say it for a workspace whose build output should stay (a checkout you are \
-about to build in, a target directory you reuse). A place a keep touches \
-(the directory it names, one inside it or one that contains it) is put in \
-the band `kept` of `clean`, which only a critical reclaim reaches, after \
-every place that is stale, idle or recent; `lanectl worktrees` leaves a \
-worktree a keep covers alone. The directory need not exist yet. A keep lasts until you take it back with `lanectl unkeep`, \
-until `--until`, or, with `--idle SECS`, until the directory has gone \
-that many seconds without work of lanectl in it (a job or a lease in a \
-workspace the keep covers): the daemon then removes it. `--until` and \
-`--idle` cannot be given together.
-
-`DIR` is made absolute against the current directory. A keep is one \
-word of one owner about one directory: the same owner keeping the same \
-directory again replaces its own keep (a new `--until` or `--idle`, and \
-for an idle keep a new start of its count), and another owner's keep of \
-it stands beside it. `--owner` names the owner and is \
-`user` when left out, the same name `unkeep` uses, so `lanectl unkeep \
-DIR` takes back what `lanectl keep DIR` said. The keeps in force are \
-listed by `lanectl status`; `cleanup.keep` in the settings file names \
-directories that are always kept.
-
-Exits {ok} when the keep was declared, and {lanectl} when lanectl itself failed \
-(also for an `--until` that is already past).",
-        ok = EXIT_OK,
-        lanectl = EXIT_LANECTL,
-    )
-}
-
-/// The long help of `unkeep`.
-pub fn unkeep() -> String {
-    format!(
-        "\
-Take back a keep: `clean` may remove the build output again.
-
-Removes only the keep of the owner (`--owner`, `user` when left out) on \
-the directory, which is the one `lanectl keep` made. It says which \
-other keeps still name the directory (another owner's, or a line of \
-`cleanup.keep`), because those still stand. Taking back a keep that \
-does not exist is a success, and it says so.
-
-Exits {ok} when it ran, also when there was no keep to remove, and {lanectl} when \
-lanectl itself failed.",
-        ok = EXIT_OK,
-        lanectl = EXIT_LANECTL,
-    )
-}
-
 /// The long help of `service`.
 pub fn service() -> String {
     format!(
@@ -992,12 +826,6 @@ status and message are printed).",
         ok = EXIT_OK,
         lanectl = EXIT_LANECTL,
     )
-}
-
-/// The help of `inbox --all`: how many notes it lists comes from [`ALL_LIMIT`],
-/// so the number is written once.
-pub fn all() -> String {
-    format!("Print the newest {ALL_LIMIT} notes, read or not, and mark none read")
 }
 
 /// The help of `history --since`.

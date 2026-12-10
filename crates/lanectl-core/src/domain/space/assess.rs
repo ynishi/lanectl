@@ -6,13 +6,13 @@
 //!        surplus(resources, occupants, claimed)           the copies beyond their counts
 //!        each occupant ──classify──> Guarded                       ──> guarded
 //!                                └─> Deletable ──Band::of(touched, now, ages of its kind,
-//!                                                 Marks { claimed, kept, surplus })──> Candidate
+//!                                                 Marks { claimed, surplus })──> Candidate
 //! ```
 //!
 //! # Invariants
 //!
 //! - [`Assessment::of`] is the one place the band of an occupant, the claim on
-//!   it, the keeps and the resources meet. It decides nothing of its own: each
+//!   it and the resources meet. It decides nothing of its own: each
 //!   rule is its owner's ([`Occupant::classify`], [`surplus`], [`Band::of`],
 //!   [`Standing`]).
 //! - Whatever lies inside a resource is part of it: a denied place or a work
@@ -36,7 +36,7 @@ pub struct Assessment {
 }
 
 impl Assessment {
-    /// The assessment of `occupants` at `now`, with the claims and keeps of
+    /// The assessment of `occupants` at `now`, with the claims of
     /// `standing`, the copies of `resources` and the ages of `staleness`.
     pub fn of(
         occupants: Vec<Occupant>,
@@ -54,7 +54,6 @@ impl Assessment {
             let claim = standing.claim_on(&place).map(super::marks::Claim::id);
             let marks = Marks {
                 claimed: claim.is_some(),
-                kept: standing.kept(&place),
                 surplus: beyond.contains(&place),
             };
             let ages = staleness.ages_of(occupant.kind());
@@ -92,7 +91,7 @@ mod tests {
     use crate::domain::space::ids::ClaimId;
     use crate::domain::space::kind::Kind;
     use crate::domain::space::location::Location;
-    use crate::domain::space::marks::{Claim, KeepMark};
+    use crate::domain::space::marks::Claim;
     use crate::domain::space::occupant::{Irreplaceable, Recoverable};
     use crate::domain::space::resource::ResourceName;
     use crate::domain::space::scope::Pattern;
@@ -130,12 +129,7 @@ mod tests {
             vec![Location::new("/w/c/target").unwrap()],
             NOW,
         );
-        let standing = Standing::new(
-            vec![claim],
-            vec![KeepMark {
-                location: Location::new("/w/k").unwrap(),
-            }],
-        );
+        let standing = Standing::new(vec![claim]);
         let resources = [Resource::new(
             ResourceName::new("targets").unwrap(),
             Kind::CargoTarget,
@@ -145,7 +139,6 @@ mod tests {
         let assessment = Assessment::of(
             vec![
                 occupant("/w/c/target", Kind::CargoTarget, Recoverable::Regenerable),
-                occupant("/w/k/target", Kind::CargoTarget, Recoverable::Regenerable),
                 occupant("/w/s/target", Kind::CargoTarget, Recoverable::Regenerable),
                 occupant(
                     "/w/vendored/node_modules",
@@ -159,10 +152,9 @@ mod tests {
             NOW,
         );
         assert_eq!(band_of(&assessment, "/w/c/target"), Band::Claimed);
-        assert_eq!(band_of(&assessment, "/w/k/target"), Band::Kept);
         // One copy stays (the claimed one); the rest without a claim are stale.
         assert_eq!(band_of(&assessment, "/w/s/target"), Band::Stale);
         assert_eq!(assessment.guarded().len(), 1);
-        assert_eq!(assessment.candidates().len(), 3);
+        assert_eq!(assessment.candidates().len(), 2);
     }
 }

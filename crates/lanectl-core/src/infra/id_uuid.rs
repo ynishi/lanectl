@@ -1,7 +1,7 @@
 //! The id port over UUID version 7.
 //!
 //! ```text
-//!   job_id() / lease_id() / keep_id() ──> Uuid::now_v7() ──> JobId / LeaseId / KeepId
+//!   job_id() / lease_id() ──> Uuid::now_v7() ──> JobId / LeaseId
 //!   selection_id() / removal_id() / claim_id() ──> Uuid::now_v7() ──> SelectionId / RemovalId / ClaimId
 //! ```
 //!
@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use crate::app::ports::IdSource;
 use crate::app::space::SpaceIds;
-use crate::domain::ids::{JobId, KeepId, LeaseId};
+use crate::domain::ids::{JobId, LeaseId};
 use crate::domain::space::{ClaimId, RemovalId, SelectionId};
 
 /// Fresh ids from the clock and the system's random source.
@@ -30,10 +30,6 @@ impl IdSource for UuidIds {
 
     fn lease_id(&self) -> LeaseId {
         LeaseId::new(Uuid::now_v7())
-    }
-
-    fn keep_id(&self) -> KeepId {
-        KeepId::new(Uuid::now_v7())
     }
 }
 
@@ -58,13 +54,7 @@ mod tests {
     #[test]
     fn ids_are_version_7_distinct_and_increasing() {
         let ids: Vec<Uuid> = (0..100)
-            .flat_map(|_| {
-                [
-                    UuidIds.job_id().as_uuid(),
-                    UuidIds.lease_id().as_uuid(),
-                    UuidIds.keep_id().as_uuid(),
-                ]
-            })
+            .flat_map(|_| [UuidIds.job_id().as_uuid(), UuidIds.lease_id().as_uuid()])
             .collect();
         assert!(ids.iter().all(|id| id.get_version_num() == 7));
         assert!(ids.windows(2).all(|pair| pair[0] < pair[1]));

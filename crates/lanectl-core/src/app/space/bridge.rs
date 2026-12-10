@@ -1,10 +1,9 @@
 //! The ports of the reclaim of space answered by what the application already
-//! has: the probe for the free space, the store for the keeps, and the queue
+//! has: the probe for the free space, the store for the claims, and the queue
 //! for the hold of a claimed run.
 //!
 //! ```text
 //!   ProbeDisk(&probe)              DiskFree  ── Probe::disk_free (one statfs) ──> Reading::DiskFree { free }
-//!   StoreKeeps { store, settings } KeepSource ── Store::read(keeps) + cleanup.keep ── Keeps::in_force(now) ──> [KeepMark]
 //!   QueueHold { app, holder, process }
 //!                                  RunHold   ── App::hold_group(On, WorkspaceGroup::alone(claim.run)) ──> Cleaning
 //!                                            ── App::release_and_record([cleaning])
@@ -16,11 +15,8 @@
 //!
 //! # Invariants
 //!
-//! - Each bridge only carries a value from one port to the other; what a keep
-//!   in force is, and whether a group may be held, stay the decisions of
-//!   [`Keeps::in_force`] and of the queue.
-//! - A keep whose path is not a location (not absolute, or with a `.` or `..`
-//!   part) cannot be placed and is left out, with a warning.
+//! - Each bridge only carries a value from one port to the other; whether a
+//!   group may be held stays the decision of the queue.
 //! - A claim is not stored: it is made again from the live leases each time it
 //!   is asked for, so it begins with a lease's grant and ends with its end,
 //!   whatever ends it (a release, a failure, a cancel, an expiry), and there is
@@ -31,23 +27,22 @@
 use thiserror::Error;
 
 use super::ports::{
-    ClaimSource, Discovery, DiskFree, DiskFreeError, FoundCache, GitFacts, KeepSource, MarksError,
-    Remove, RunHold, SpaceIds, Walked, Walker,
+    ClaimSource, Discovery, DiskFree, DiskFreeError, FoundCache, GitFacts, MarksError, Remove,
+    RunHold, SpaceIds, Walked, Walker,
 };
 use crate::app::context::App;
 use crate::app::ports::{Clock, Probe, ProcessTable, Store};
 use crate::app::settings::SpaceSettings;
-use crate::domain::cleanup::{CleanMode, KeepPath, Keeps, WorkspaceGroup};
+use crate::domain::cleanup::{CleanMode, WorkspaceGroup};
 use crate::domain::health::{Bytes, Reading};
 use crate::domain::ids::OwnerName;
 use crate::domain::lease::Lease;
 use crate::domain::owner::ProcessIdentity;
 use crate::domain::queue::{Cleaning, HoldDecision};
 use crate::domain::space::{
-    Claim, ClaimId, Deletable, KeepMark, Location, RemovalId, RemovalOutcome, Scope, SelectionId,
+    Claim, ClaimId, Deletable, Location, Read, RemovalId, RemovalOutcome, Scope, SelectionId,
 };
 use crate::domain::time::{Span, Timestamp};
-use crate::domain::worktree::Read;
 
 /// A port of the [`App`], lent to the reclaim of space for one call.
 #[derive(Debug)]
@@ -198,65 +193,21 @@ impl<P: Probe> DiskFree for ProbeDisk<'_, P> {
     }
 }
 
-/// The keeps in force: the ones declared in the store and the ones of the
-/// settings.
-#[derive(Debug)]
-pub struct StoreKeeps<'a, S> {
-    store: &'a S,
-    from_settings: Vec<KeepPath>,
-}
-
-impl<'a, S> StoreKeeps<'a, S> {
-    /// The keeps of `store` and the lines of `cleanup.keep`.
-    pub fn new(store: &'a S, from_settings: Vec<KeepPath>) -> Self {
-        Self {
-            store,
-            from_settings,
-        }
-    }
-}
-
-impl<S: Store> KeepSource for StoreKeeps<'_, S> {
-    async fn keeps(&self, now: Timestamp) -> Result<Vec<KeepMark>, MarksError> {
-        let declared = self
-            .store
-            .read(|tx| tx.keeps())
-            .await
-            .map_err(|error| MarksError {
-                what: "keeps",
-                source: Box::new(error),
-            })?;
-        let keeps = Keeps::new(declared, self.from_settings.clone()).in_force(now);
-        let mut marks = Vec::new();
-        for keep in keeps.all() {
-            match Location::new(keep.path().as_str()) {
-                Ok(location) => marks.push(KeepMark { location }),
-                Err(error) => {
-                    tracing::warn!(%error, "a keep cannot be placed and does not count for space");
-                }
-            }
-        }
-        Ok(marks)
-    }
-}
-
 /// The hold of a claimed run in the queue, taken in the name of `holder` by
 /// the process lanectl runs as.
-pub struct QueueHold<'a, S, C, I, P, R, G, W, H, L, K, T> {
-    app: &'a App<S, C, I, P, R, G, W, H, L, K, T>,
+pub struct QueueHold<'a, S, C, I, P, R, G, W, H, L, K> {
+    app: &'a App<S, C, I, P, R, G, W, H, L, K>,
     holder: OwnerName,
     /// The process lanectl runs as; none when it could not be read, and then
     /// no hold is taken.
     process: Option<ProcessIdentity>,
 }
 
-impl<'a, S, C, I, P: ProcessTable, R, G, W, H, L, K, T>
-    QueueHold<'a, S, C, I, P, R, G, W, H, L, K, T>
-{
+impl<'a, S, C, I, P: ProcessTable, R, G, W, H, L, K> QueueHold<'a, S, C, I, P, R, G, W, H, L, K> {
     /// The hold of `app`'s queue in the name of `holder`. When the process
     /// lanectl runs as cannot be read, no hold can be taken in its name, and
     /// every hold is refused.
-    pub async fn of(app: &'a App<S, C, I, P, R, G, W, H, L, K, T>, holder: OwnerName) -> Self {
+    pub async fn of(app: &'a App<S, C, I, P, R, G, W, H, L, K>, holder: OwnerName) -> Self {
         let process = app.own_process().await.identity();
         if process.is_none() {
             tracing::warn!("the own process could not be read: no claimed run can be held");
@@ -269,8 +220,8 @@ impl<'a, S, C, I, P: ProcessTable, R, G, W, H, L, K, T>
     }
 }
 
-impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T> RunHold
-    for QueueHold<'_, S, C, I, P, R, G, W, H, L, K, T>
+impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K> RunHold
+    for QueueHold<'_, S, C, I, P, R, G, W, H, L, K>
 {
     type Held = Cleaning;
 

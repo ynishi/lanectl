@@ -14,7 +14,6 @@
 //!
 //!   the same read: daemon_beat, daemon_run ──> DaemonStatus { beat, record }
 //!                  burst_grants(the jobs of the leases that survive) ──> LaneStatus::burst_leases
-//!                  keeps ─ Keeps::in_force(now) ──> the keeps that count now (declared and from the settings)
 //!                  recent_sightings(RECENTLY_CLEARED), lease_loads ──> GuardStatus
 //!                  (the findings, flagged or being stopped, the last ended ones, and the counts of the leases that survive)
 //!                  gauge_states ──> HealthStatus (the resources with a rule, and where each stands)
@@ -75,7 +74,6 @@ use super::context::App;
 use super::error::StatusError;
 use super::health_status::{CensusView, HealthStatus, ScheduleFacts};
 use super::ports::{Clock, ProcessTable, ProgramFiles, Store, StoreError, StoreTx};
-use crate::domain::cleanup::{Keep, Keeps};
 use crate::domain::guard::{GuardMode, LeaseLoad, Sighting, Standing};
 use crate::domain::health::Bytes;
 use crate::domain::history::{LogFilter, LogKind, RecordLimit};
@@ -281,9 +279,6 @@ pub struct StatusReport {
     /// The workspaces held for a cleaning, as they stand after the reaping:
     /// a hold whose holder is gone or whose time is up is not listed.
     pub cleanings: Vec<Cleaning>,
-    /// The keeps in force now: the declarations that have not ended, and the
-    /// lines of the settings.
-    pub keeps: Vec<Keep>,
     /// The daemon that answers.
     pub daemon: DaemonStatus,
     /// What the guard has seen.
@@ -341,16 +336,11 @@ impl GuardStatus {
 }
 
 impl StatusReport {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "one value per part of the report, all read in the one transaction of `status`"
-    )]
     fn from_reaped(
         queue: &Queue,
         reaped: Reaped,
         now: Timestamp,
         burst_jobs: &BTreeSet<JobId>,
-        keeps: Vec<Keep>,
         daemon: DaemonStatus,
         guard: GuardStatus,
         health: HealthStatus,
@@ -397,7 +387,6 @@ impl StatusReport {
             expiring,
             waiting,
             cleanings: queue.cleanings().to_vec(),
-            keeps,
             daemon,
             guard,
             health,
@@ -406,9 +395,7 @@ impl StatusReport {
     }
 }
 
-impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
-    App<S, C, I, P, R, G, W, H, L, K, T>
-{
+impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K> App<S, C, I, P, R, G, W, H, L, K> {
     /// Reports what each lane holds, what the next command will reclaim, who
     /// waits for what and the daemon that answers. `files` says what the
     /// daemon's program looks like now. Writes nothing.
@@ -433,7 +420,6 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
         // the same settings; with no `[census]` there is nothing to show, and
         // the store is not asked.
         let census = settings.census().map(|census| *census.terms());
-        let lines = settings.cleanup().keep().to_vec();
         let report = self
             .ports
             .store
@@ -447,7 +433,6 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
                 let records = tx.gauge_states()?;
                 let runs = tx.reaction_runs()?;
                 let seen = tx.schedules()?;
-                let keeps = Keeps::new(tx.keeps()?, lines).in_force(now).all().to_vec();
                 let guard = GuardStatus::of(mode, &queue, sightings, counted);
                 let facts = ScheduleFacts {
                     seen: &seen,
@@ -465,7 +450,6 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
                     reaped,
                     now,
                     &burst_jobs,
-                    keeps,
                     daemon,
                     guard,
                     health,

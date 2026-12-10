@@ -10,10 +10,9 @@
 //!
 //!   log     ─ back ──(Clock)──> since
 //!           ─ one read:  job_events_since / watch_events_since (the newest `limit` of each)
-//!                        addressees_of (the owners whose inbox holds a note about each event of the daemon)
 //!           ─ Log::merge ──> the newest `limit` of both, oldest first ──> LogReport
 //!
-//!   log_watch_event(seq) ─ one read: watch_event(seq) (no window, no limit) + addressees_of ──> Option<WatchLine>
+//!   log_watch_event(seq) ─ one read: watch_event(seq) (no window, no limit) ──> Option<WatchLine>
 //! ```
 //!
 //! # Invariants
@@ -36,30 +35,19 @@ use std::path::{Path, PathBuf};
 
 use super::context::App;
 use super::error::{HistoryError, LogError};
-use super::ports::{Clock, ProcessTable, Store, StoreError, StoreTx, WorkspaceInspector};
+use super::ports::{Clock, ProcessTable, Store, WorkspaceInspector};
 use crate::domain::history::{JobFilter, Log, LogFilter, LogLine, RecordLimit, WatchLine};
 use crate::domain::ids::{OwnerQuery, WorkspaceKey};
 use crate::domain::job::{Job, JobCourse};
 use crate::domain::time::{Span, Timestamp};
 use crate::domain::watch::{Seq, WatchEvent};
 
-/// The events of the daemon as the log lists them: each with its place and the
-/// owners whose inbox holds a note about it, read in the transaction that read
-/// the events.
-fn watch_lines(
-    tx: &dyn StoreTx,
-    events: Vec<(Seq, WatchEvent)>,
-) -> Result<Vec<WatchLine>, StoreError> {
-    let seqs: Vec<Seq> = events.iter().map(|(seq, _)| *seq).collect();
-    let mut to = tx.addressees_of(&seqs)?;
-    Ok(events
+/// The events of the daemon as the log lists them: each with its place.
+fn watch_lines(events: Vec<(Seq, WatchEvent)>) -> Vec<WatchLine> {
+    events
         .into_iter()
-        .map(|(seq, event)| WatchLine {
-            to: to.remove(&seq).unwrap_or_default(),
-            seq,
-            event,
-        })
-        .collect())
+        .map(|(seq, event)| WatchLine::new(seq, event))
+        .collect()
 }
 
 /// What `history` is asked for.
@@ -117,8 +105,8 @@ pub struct LogReport {
     pub lines: Vec<LogLine>,
 }
 
-impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W: WorkspaceInspector, H, L, K, T>
-    App<S, C, I, P, R, G, W, H, L, K, T>
+impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W: WorkspaceInspector, H, L, K>
+    App<S, C, I, P, R, G, W, H, L, K>
 {
     /// The jobs that have not ended, and the newest `limit` that ended within
     /// `back` of now, each with how long it waited and ran. Writes nothing.
@@ -184,7 +172,7 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W: WorkspaceInspector, H, L, 
             .read(move |tx| {
                 let jobs = tx.job_events_since(since, &filter, limit)?;
                 let watch = tx.watch_events_since(since, &filter, limit)?;
-                Ok((jobs, watch_lines(tx, watch)?))
+                Ok((jobs, watch_lines(watch)))
             })
             .await?;
         Ok(LogReport {
@@ -207,7 +195,7 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W: WorkspaceInspector, H, L, 
                 let Some(found) = tx.watch_event(seq)? else {
                     return Ok(None);
                 };
-                Ok(watch_lines(tx, vec![found])?.pop())
+                Ok(watch_lines(vec![found]).pop())
             })
             .await?;
         Ok(line)

@@ -25,7 +25,7 @@
 //!   [`StoreError::Corrupt`]. A program that cannot be named does not fail
 //!   `status`: the report says that it is not known whether the file is the
 //!   one the daemon started as.
-//! - [`HistoryError`], [`LogError`], [`InboxError`] and [`WatchError`] carry the
+//! - [`HistoryError`], [`LogError`] and [`WatchError`] carry the
 //!   store's failure as well. [`HistoryError`] also says that the workspace asked for could not
 //!   be read or is no valid key. A [`WatchError::Store`] is also what a lease
 //!   whose job is not in the store is: [`StoreError::Corrupt`].
@@ -38,36 +38,19 @@
 //! - [`GuardError`] and [`HealthError`] carry the store's failure of one round.
 //!   A resource that cannot be read is no error of a health round: it is
 //!   recorded as a state of its own.
-//! - [`CleanError::Space`] means the claims or the keeps could not be read, so
+//! - [`CleanError::Space`] means the claims could not be read, so
 //!   nothing was removed; [`CleanError::Store`] the store failing before the
 //!   reclaim began. A place that could not be read, a removal that failed, a
 //!   free space that could not be read and a record that could not be written
 //!   are in the report or warnings, not errors.
 //!   [`CleanError::Name`] is the domain refusing a name written into the code.
-//! - [`WorktreeError::Store`] and [`WorktreeError::Name`] are the same two for
-//!   the removal of worktrees; [`WorktreeError::UnknownProject`] is a project
-//!   the request names that the settings do not have. A listing that failed,
-//!   a git that refused, a process table that could not be listed and a store
-//!   that could not be read for one worktree are in the report (the worktree
-//!   is kept), not errors.
-//! - [`KeepError::Path`] and [`UnkeepError::Path`] mean the path is not an
-//!   absolute path of valid UTF-8; [`KeepError::Resolve`] and
-//!   [`UnkeepError::Resolve`] mean the place could not be read (a place that
-//!   does not exist is not that); [`KeepError::Over`] means the end of the keep
-//!   is not later than now, and [`KeepError::NoIdle`] that its idle span is
-//!   zero. Nothing was written for any of them. The store failing is
-//!   [`KeepError::Store`] and [`UnkeepError::Store`].
-//! - [`KeepRoundError`] carries the store's failure of one keep round of the
-//!   daemon; nothing was removed, and the next round tries again.
 
 use thiserror::Error;
 
-use super::keep::KeepPathError;
 use super::ports::{IdentifyError, LanesError, RunnerError, StoreError, WorkspaceError};
 use super::space::SpaceError;
 use crate::domain::ids::InvalidName;
 use crate::domain::recipe::ResolveError;
-use crate::domain::worktree::ProjectName;
 
 /// Why `run` failed.
 #[derive(Debug, Error)]
@@ -159,14 +142,6 @@ pub enum LogError {
     Store(#[from] StoreError),
 }
 
-/// Why `inbox`, or counting the unread notes of an owner, failed.
-#[derive(Debug, Error)]
-pub enum InboxError {
-    /// The store failed.
-    #[error("the store failed")]
-    Store(#[from] StoreError),
-}
-
 /// Why `wait` failed.
 #[derive(Debug, Error)]
 pub enum WatchError {
@@ -203,69 +178,9 @@ pub enum CleanError {
     /// domain.
     #[error("the name of the hold was refused")]
     Name(#[from] InvalidName),
-    /// The claims or the keeps could not be read; nothing was removed.
+    /// The claims could not be read; nothing was removed.
     #[error(transparent)]
     Space(#[from] SpaceError),
-}
-
-/// Why `remove_worktrees` failed.
-#[derive(Debug, Error)]
-pub enum WorktreeError {
-    /// The store failed before the run began. Nothing was held.
-    #[error("the store failed")]
-    Store(#[from] StoreError),
-    /// The name a removal holds a worktree under was refused by the domain.
-    #[error("the name of the hold was refused")]
-    Name(#[from] InvalidName),
-    /// The project the request names is not in the settings.
-    #[error("no project named {0} in [worktrees.projects]")]
-    UnknownProject(ProjectName),
-}
-
-/// Why `keep` failed.
-#[derive(Debug, Error)]
-pub enum KeepError {
-    /// The path cannot be a keep. Nothing was written.
-    #[error("the path cannot be kept")]
-    Path(#[from] KeepPathError),
-    /// The place could not be read, for a reason other than that it does not
-    /// exist. Nothing was written.
-    #[error("the place could not be read")]
-    Resolve(#[source] WorkspaceError),
-    /// The keep would end before it began (`until` is not later than now), so
-    /// it would never count. Nothing was written.
-    #[error("the keep would already be over: its end is not later than now")]
-    Over,
-    /// The idle span is zero, so the keep would lapse as soon as it was
-    /// declared. Nothing was written.
-    #[error("the keep would lapse at once: its idle span is zero")]
-    NoIdle,
-    /// The store failed.
-    #[error("the store failed")]
-    Store(#[from] StoreError),
-}
-
-/// Why the keep round of the daemon failed.
-#[derive(Debug, Error)]
-pub enum KeepRoundError {
-    /// The store failed: nothing was removed this round.
-    #[error("the store failed")]
-    Store(#[from] StoreError),
-}
-
-/// Why `unkeep` failed.
-#[derive(Debug, Error)]
-pub enum UnkeepError {
-    /// The path cannot be a keep. Nothing was written.
-    #[error("the path cannot be kept")]
-    Path(#[from] KeepPathError),
-    /// The place could not be read, for a reason other than that it does not
-    /// exist. Nothing was written.
-    #[error("the place could not be read")]
-    Resolve(#[source] WorkspaceError),
-    /// The store failed.
-    #[error("the store failed")]
-    Store(#[from] StoreError),
 }
 
 /// Why `daemon` failed.

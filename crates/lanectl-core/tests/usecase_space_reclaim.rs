@@ -25,19 +25,18 @@ use lanectl_core::app::CleanCancel;
 use lanectl_core::app::ports::Clock;
 use lanectl_core::app::settings::SpaceSettings;
 use lanectl_core::app::space::{
-    ClaimSource, Discovery, DiskFree, DiskFreeError, Found, FoundCache, GitFacts, KeepSource,
-    MarksError, Remove, RunHold, SpaceIds, SpacePorts, SpaceReport, Walked, Walker,
+    ClaimSource, Discovery, DiskFree, DiskFreeError, Found, FoundCache, GitFacts, MarksError,
+    Remove, RunHold, SpaceIds, SpacePorts, SpaceReport, Walked, Walker,
 };
 use lanectl_core::domain::health::Bytes;
 use lanectl_core::domain::ids::{OwnerName, WorkspaceKey};
 use lanectl_core::domain::protected::Protection;
 use lanectl_core::domain::space::{
-    Band, Claim, ClaimId, Deletable, Irreplaceable, KeepMark, Kind, Location, Need, Pattern,
-    Pressure, RemovalId, RemovalOutcome, Resource, ResourceName, Rule, Scope, SelectionId, Skip,
-    SpaceEvent, Staleness,
+    Band, Claim, ClaimId, Deletable, Irreplaceable, Kind, Location, Need, Pattern, Pressure, Read,
+    RemovalId, RemovalOutcome, Resource, ResourceName, Rule, Scope, SelectionId, Skip, SpaceEvent,
+    Staleness,
 };
 use lanectl_core::domain::time::{Span, Timestamp};
-use lanectl_core::domain::worktree::Read;
 use uuid::Uuid;
 
 const DAY_MICROS: i64 = 86_400_000_000;
@@ -234,17 +233,6 @@ impl ClaimSource for FakeClaims {
     }
 }
 
-struct FakeKeeps(Vec<KeepMark>);
-
-impl KeepSource for FakeKeeps {
-    fn keeps(
-        &self,
-        _now: Timestamp,
-    ) -> impl Future<Output = Result<Vec<KeepMark>, MarksError>> + Send {
-        ready(Ok(self.0.clone()))
-    }
-}
-
 struct FakeHold {
     journal: Journal,
     grant: bool,
@@ -312,7 +300,6 @@ type Ports = SpacePorts<
     FakeRemove,
     FakeDisk,
     FakeClaims,
-    FakeKeeps,
     FakeHold,
     FakeIds,
     StillClock,
@@ -323,7 +310,6 @@ type Ports = SpacePorts<
 #[derive(Default)]
 struct Setup {
     claims: Vec<Claim>,
-    keeps: Vec<KeepMark>,
     tracked: Tracked,
     work_trees: BTreeMap<Location, Read<bool>>,
     refuse_holds: bool,
@@ -357,7 +343,6 @@ fn ports(found: Vec<Found>, setup: Setup) -> (Ports, Journal) {
             reads: AtomicUsize::new(0),
         },
         claims: FakeClaims(setup.claims),
-        keeps: FakeKeeps(setup.keeps),
         holds: FakeHold {
             journal: Arc::clone(&journal),
             grant: !setup.refuse_holds,
@@ -381,8 +366,9 @@ fn claim_on(path: &str) -> Claim {
     .0
 }
 
-/// A stale free target, a stale kept one, a stale claimed one and a vendored
-/// `node_modules` that git tracks three files in.
+/// Two stale free targets (`k` the place a keep of an earlier version named),
+/// a stale claimed one and a vendored `node_modules` that git tracks three
+/// files in.
 fn marked_disk(refuse_holds: bool) -> (Ports, Journal) {
     let mut tracked = Tracked::new();
     tracked.insert(at("/r/v/node_modules"), Read::Got(3));
@@ -395,9 +381,6 @@ fn marked_disk(refuse_holds: bool) -> (Ports, Journal) {
         ],
         Setup {
             claims: vec![claim_on("/r/c/target")],
-            keeps: vec![KeepMark {
-                location: at("/r/k/target"),
-            }],
             tracked,
             refuse_holds,
             ..Setup::default()
@@ -457,7 +440,7 @@ async fn a_need_of_nothing_walks_nothing_and_removes_nothing() {
 }
 
 #[tokio::test]
-async fn a_warning_leaves_the_kept_and_the_claimed_and_says_the_need_is_unmet() {
+async fn a_warning_leaves_the_claimed_and_says_the_need_is_unmet() {
     let (ports, journal_of) = marked_disk(false);
     let report = reclaim(
         &ports,
@@ -466,17 +449,20 @@ async fn a_warning_leaves_the_kept_and_the_claimed_and_says_the_need_is_unmet() 
     )
     .await;
 
-    assert_eq!(journal(&journal_of), ["remove /r/a/target"]);
-    assert_eq!(report.short, Some(Bytes::new(900)));
+    assert_eq!(
+        journal(&journal_of),
+        ["remove /r/a/target", "remove /r/k/target"]
+    );
+    assert_eq!(report.short, Some(Bytes::new(800)));
     assert!(report.events.iter().any(|event| matches!(
         event,
-        SpaceEvent::NeedUnmet { short, .. } if *short == Bytes::new(900)
+        SpaceEvent::NeedUnmet { short, .. } if *short == Bytes::new(800)
     )));
     assert_eq!(report.removals[0].freed(), Some(Bytes::new(100)));
 }
 
 #[tokio::test]
-async fn a_critical_pressure_takes_the_kept_and_the_claimed_holding_the_claim() {
+async fn a_critical_pressure_takes_the_claimed_last_holding_the_claim() {
     let (ports, journal_of) = marked_disk(false);
     let report = reclaim(
         &ports,
@@ -488,7 +474,7 @@ async fn a_critical_pressure_takes_the_kept_and_the_claimed_holding_the_claim() 
     assert_eq!(
         removed(&report),
         ["/r/a/target", "/r/k/target", "/r/c/target"],
-        "stale, then kept, then claimed"
+        "the stale, then the claimed"
     );
     let done = journal(&journal_of);
     let claimed: Vec<&String> = done
@@ -502,6 +488,44 @@ async fn a_critical_pressure_takes_the_kept_and_the_claimed_holding_the_claim() 
             "remove /r/c/target",
             "release /r/c/target"
         ]
+    );
+}
+
+#[tokio::test]
+async fn a_place_a_keep_once_named_is_ordered_by_its_age_alone() {
+    // An earlier version let a place be kept; nothing reads such a keep now,
+    // and a claim is the only hold: the place is recent or stale by its age.
+    let (ports, journal_of) = ports(
+        vec![
+            found("/r/k/target", Kind::CargoTarget, hours_ago(1)),
+            found("/r/a/target", Kind::CargoTarget, long_ago()),
+        ],
+        Setup::default(),
+    );
+    let survey = ports.survey(&settings(Vec::new()), false).await.unwrap();
+    let bands: BTreeMap<String, Band> = survey
+        .assessment
+        .candidates()
+        .iter()
+        .map(|candidate| (candidate.location().to_string(), candidate.band()))
+        .collect();
+    assert_eq!(bands["/r/k/target"], Band::Recent);
+    assert_eq!(bands["/r/a/target"], Band::Stale);
+    assert_eq!(
+        Band::ALL,
+        [Band::Stale, Band::Idle, Band::Recent, Band::Claimed]
+    );
+
+    reclaim(
+        &ports,
+        &settings(Vec::new()),
+        need(&ports, 1000, Pressure::Critical),
+    )
+    .await;
+    assert_eq!(
+        journal(&journal_of),
+        ["remove /r/a/target", "remove /r/k/target"],
+        "the oldest first"
     );
 }
 

@@ -324,8 +324,8 @@ impl From<LineFailure> for AcquireError {
     }
 }
 
-impl<S: Store, C: Clock, I, P: ProcessTable, R, G: Signals, W, H, L, K, T>
-    App<S, C, I, P, R, G, W, H, L, K, T>
+impl<S: Store, C: Clock, I, P: ProcessTable, R, G: Signals, W, H, L, K>
+    App<S, C, I, P, R, G, W, H, L, K>
 {
     /// Enters the line with `ask` and waits there when it waits: through the
     /// daemon when this `App` is its client, else on this store, stopped by
@@ -348,9 +348,7 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G: Signals, W, H, L, K, T>
     }
 }
 
-impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
-    App<S, C, I, P, R, G, W, H, L, K, T>
-{
+impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K> App<S, C, I, P, R, G, W, H, L, K> {
     /// Enters the line with `ask` on this store and, when the call waits,
     /// waits there until it has a slot, its limit is over, `stop` gives a
     /// signal or its place is removed. The deadline of the wait is made here,

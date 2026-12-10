@@ -13,8 +13,7 @@
 //!   run     select! ┬─ signal watcher: Signals::next() ──> stop flag (tokio::sync::watch) ──> never completes
 //!                   └─ join! ┬─ the slow loop (first drop the shortages and probe failings
 //!                            │  an earlier run left unreported, so their hold counts again):
-//!                            │    loop { reclaim round ─> keep_round (the idle keeps whose place went
-//!                            │             unused are removed, each with a WorkspaceUnkept)
+//!                            │    loop { reclaim round
 //!                            │             ─> health_tick: an order for each level that alerts
 //!                            │             ─> the reaction records ─> ReactionOrder::due (only the reactions
 //!                            │                 out of their cooldown; an order with none left is dropped)
@@ -55,8 +54,6 @@
 //!   health  health_tick (the orders of the levels that alert): see the `health` module
 //!                (each read is given up after timing.probe_timeout)
 //!                │ a failure ──> tracing::warn!, no order is made, the loop goes on
-//!   keeps   keep_round: see the `keep_round` module
-//!                │ a failure ──> tracing::warn!, nothing is removed, the loop goes on
 //!   guard   guard_tick: see the `guard` module
 //!                │ a failure ──> tracing::warn!, the loop goes on
 //!
@@ -177,7 +174,7 @@ use super::order_stop::RunningOrder;
 use super::own::Own;
 use super::ports::{
     Clock, DiskLedgerProbe, Probe, ProcessStopper, ProcessTable, Runner, Signals, Store,
-    StoreError, WorkspaceInspector, Worktrees,
+    StoreError, WorkspaceInspector,
 };
 use super::push::start_push_cursor;
 use super::reclaim::Scope;
@@ -187,7 +184,7 @@ use crate::domain::health::{
     ScheduleRounds, ScheduledOrder, SkipReason,
 };
 use crate::domain::ids::OwnerName;
-use crate::domain::inbox::PushExe;
+use crate::domain::push::PushExe;
 use crate::domain::watch::{DaemonBeat, DaemonRun, ProgramSeen, WatchEvent};
 
 /// The name the daemon records itself under.
@@ -242,7 +239,7 @@ pub enum DaemonEnd {
     Abandoned,
 }
 
-impl<S, C, I, P, R, G, W, H, L, K, T> App<S, C, I, P, R, G, W, H, L, K, T>
+impl<S, C, I, P, R, G, W, H, L, K> App<S, C, I, P, R, G, W, H, L, K>
 where
     S: Store,
     C: Clock,
@@ -254,7 +251,6 @@ where
     H: Probe + DiskLedgerProbe,
     L: Walker + FoundCache + GitFacts + Remove,
     K: ProcessStopper,
-    T: Worktrees,
 {
     /// Runs the daemon until the first signal: [`App::daemon_start`], then
     /// [`App::daemon_until_stopped`].
@@ -388,7 +384,7 @@ where
     }
 
     /// Runs a round at once, then at every tick, until the stop flag is set.
-    /// A round reclaims, removes the idle keeps that lapsed, then checks the
+    /// A round reclaims, then checks the
     /// resources and hands the orders the check made to the reaction loop. The
     /// sleep is the only thing the flag cuts short; a round is awaited whole.
     /// The sender of `orders` is dropped when the loop ends, which tells the
@@ -408,7 +404,6 @@ where
         }
         loop {
             beat = self.round(beat).await;
-            self.lapse_keeps().await;
             self.health_round(&mut road).await;
             tokio::select! {
                 biased;
@@ -552,20 +547,6 @@ where
         };
         if let Some(event) = said {
             self.record_watch(event).await;
-        }
-    }
-
-    /// One keep round: removes the idle keeps whose place went unused for
-    /// their span. A failure is a warning, and the keeps stay until the next
-    /// round.
-    async fn lapse_keeps(&self) {
-        match self.keep_round().await {
-            Ok(removed) => {
-                if !removed.is_empty() {
-                    tracing::debug!(count = removed.len(), "idle keeps lapsed and were removed");
-                }
-            }
-            Err(error) => tracing::warn!(?error, "the keep round failed; it goes on"),
         }
     }
 

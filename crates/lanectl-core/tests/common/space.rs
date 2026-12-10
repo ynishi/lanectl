@@ -11,9 +11,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use lanectl_core::app::space::{Discovery, Found, FoundCache, GitFacts, Remove, Walked, Walker};
 use lanectl_core::domain::health::Bytes;
-use lanectl_core::domain::space::{Deletable, Kind, Location, RemovalOutcome, Scope};
+use lanectl_core::domain::space::{Deletable, Kind, Location, Read, RemovalOutcome, Scope};
 use lanectl_core::domain::time::Timestamp;
-use lanectl_core::domain::worktree::Read;
 
 use super::process::Gate;
 

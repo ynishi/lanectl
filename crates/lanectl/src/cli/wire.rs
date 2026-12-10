@@ -22,11 +22,7 @@
 use std::path::PathBuf;
 
 use lanectl::app::ports::{LineAnswer, LineAsk, LineWait};
-use lanectl::app::{
-    CleanRun, HistoryRequest, InboxMode, InboxRequest, KeepRequest, LogRequest, UnkeepRequest,
-    Untracked, WaitEnd, WaiterGone,
-};
-use lanectl::domain::cleanup::KeepEnd;
+use lanectl::app::{CleanRun, HistoryRequest, LogRequest, Untracked, WaitEnd, WaiterGone};
 use lanectl::domain::guard::{Nesting, NestingUnknown};
 use lanectl::domain::history::{LogFilter, LogKind, RecordLimit};
 use lanectl::domain::ids::{
@@ -42,7 +38,6 @@ use lanectl::domain::queue::{HoldLimit, LinePosition, Overrun, Voice, WaitLimit,
 use lanectl::domain::space::Pressure;
 use lanectl::domain::time::{Span, Timestamp};
 use lanectl::domain::watched::Watched;
-use lanectl::domain::worktree::ProjectName;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -1000,18 +995,6 @@ pub(super) enum WaitEvent {
     Failed { error: Vec<String> },
 }
 
-/// `POST /unread`: how many notes an owner has not read.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub(super) struct UnreadRequest {
-    pub(super) owner: String,
-}
-
-/// The answer of `POST /unread`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub(super) struct UnreadDto {
-    pub(super) count: u64,
-}
-
 fn limit_of(count: usize) -> Result<RecordLimit, Invalid> {
     RecordLimit::new(count).map_err(|error| Invalid(error.to_string()))
 }
@@ -1110,142 +1093,6 @@ pub(super) struct LogEventRequest {
     pub(super) seq: i64,
 }
 
-/// What `inbox` does with the notes it lists.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum InboxModeWire {
-    Take,
-    Peek,
-    All,
-}
-
-/// `POST /inbox`: the notes of an owner.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub(super) struct InboxRequestWire {
-    owner: String,
-    mode: InboxModeWire,
-}
-
-impl From<&InboxRequest> for InboxRequestWire {
-    fn from(request: &InboxRequest) -> Self {
-        Self {
-            owner: request.owner.as_str().to_owned(),
-            mode: match request.mode {
-                InboxMode::Take => InboxModeWire::Take,
-                InboxMode::Peek => InboxModeWire::Peek,
-                InboxMode::All => InboxModeWire::All,
-            },
-        }
-    }
-}
-
-impl TryFrom<InboxRequestWire> for InboxRequest {
-    type Error = Invalid;
-
-    fn try_from(wire: InboxRequestWire) -> Result<Self, Invalid> {
-        Ok(Self {
-            owner: OwnerQuery::new(wire.owner)?,
-            mode: match wire.mode {
-                InboxModeWire::Take => InboxMode::Take,
-                InboxModeWire::Peek => InboxMode::Peek,
-                InboxModeWire::All => InboxMode::All,
-            },
-        })
-    }
-}
-
-/// How a declared keep ends.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub(super) enum KeepEndWire {
-    Never,
-    At { at_micros: i64 },
-    Idle { idle_micros: u64 },
-}
-
-impl From<KeepEnd> for KeepEndWire {
-    fn from(end: KeepEnd) -> Self {
-        match end {
-            KeepEnd::Never => Self::Never,
-            KeepEnd::At(at) => Self::At {
-                at_micros: at.as_micros(),
-            },
-            KeepEnd::Idle(idle) => Self::Idle {
-                idle_micros: idle.as_micros(),
-            },
-        }
-    }
-}
-
-impl From<KeepEndWire> for KeepEnd {
-    fn from(wire: KeepEndWire) -> Self {
-        match wire {
-            KeepEndWire::Never => Self::Never,
-            KeepEndWire::At { at_micros } => Self::At(Timestamp::from_micros(at_micros)),
-            KeepEndWire::Idle { idle_micros } => Self::Idle(Span::from_micros(idle_micros)),
-        }
-    }
-}
-
-/// `POST /keep`: a keep declared.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub(super) struct KeepRequestWire {
-    /// An absolute path: the command made it so against its working directory.
-    path: PathBuf,
-    owner: String,
-    end: KeepEndWire,
-}
-
-impl From<&KeepRequest> for KeepRequestWire {
-    fn from(request: &KeepRequest) -> Self {
-        Self {
-            path: request.path.clone(),
-            owner: request.owner.as_str().to_owned(),
-            end: request.end.into(),
-        }
-    }
-}
-
-impl TryFrom<KeepRequestWire> for KeepRequest {
-    type Error = Invalid;
-
-    fn try_from(wire: KeepRequestWire) -> Result<Self, Invalid> {
-        Ok(Self {
-            path: wire.path,
-            owner: OwnerName::new(wire.owner)?,
-            end: wire.end.into(),
-        })
-    }
-}
-
-/// `POST /unkeep`: a keep taken back.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub(super) struct UnkeepRequestWire {
-    /// An absolute path: the command made it so against its working directory.
-    path: PathBuf,
-    owner: String,
-}
-
-impl From<&UnkeepRequest> for UnkeepRequestWire {
-    fn from(request: &UnkeepRequest) -> Self {
-        Self {
-            path: request.path.clone(),
-            owner: request.owner.as_str().to_owned(),
-        }
-    }
-}
-
-impl TryFrom<UnkeepRequestWire> for UnkeepRequest {
-    type Error = Invalid;
-
-    fn try_from(wire: UnkeepRequestWire) -> Result<Self, Invalid> {
-        Ok(Self {
-            path: wire.path,
-            owner: OwnerQuery::new(wire.owner)?,
-        })
-    }
-}
-
 /// `POST /clean`: a reclaim of space, run by the daemon.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub(super) struct CleanRequestWire {
@@ -1288,36 +1135,7 @@ impl CleanRequestWire {
     }
 }
 
-/// `POST /worktrees`: a removal of the worktrees no longer used, run by the
-/// daemon.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub(super) struct WorktreesRequestWire {
-    pub(super) call: String,
-    /// Only this project; every project when left out.
-    pub(super) project: Option<String>,
-    pub(super) dry_run: bool,
-}
-
-impl WorktreesRequestWire {
-    /// The request of `call` for `project`.
-    pub(super) fn of(call: String, project: Option<&ProjectName>, dry_run: bool) -> Self {
-        Self {
-            call,
-            project: project.map(|name| name.as_str().to_owned()),
-            dry_run,
-        }
-    }
-
-    /// The project asked for.
-    pub(super) fn project(&self) -> Result<Option<ProjectName>, Invalid> {
-        self.project
-            .as_ref()
-            .map(|name| ProjectName::new(name.as_str()).map_err(|error| Invalid(error.to_string())))
-            .transpose()
-    }
-}
-
-/// One event of `POST /clean` and `POST /worktrees`: the end.
+/// One event of `POST /clean`: the end.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub(super) enum RemovalEvent {

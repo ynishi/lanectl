@@ -9,9 +9,9 @@
 //!   SpacePorts::plan(settings, need)            ──> Plan { selection, standing, guarded, unreadable }
 //!   SpacePorts::survey(settings, sizes)         ──> Survey { assessment, standing, unreadable, sizes }
 //!
-//!   ports (ports.rs)    Walker, FoundCache, GitFacts, Remove, DiskFree, ClaimSource, KeepSource,
-//!                       RunHold, SpaceIds
-//!   bridges (bridge.rs) ProbeDisk (DiskFree over the Probe), StoreKeeps (KeepSource over the Store),
+//!   ports (ports.rs)    Walker, FoundCache, GitFacts, Remove, DiskFree, ClaimSource, RunHold,
+//!                       SpaceIds
+//!   bridges (bridge.rs) ProbeDisk (DiskFree over the Probe),
 //!                       LeaseClaims (ClaimSource over the live leases),
 //!                       QueueHold (RunHold over the queue's hold of a workspace),
 //!                       Borrowed (a port of the App, lent)
@@ -24,20 +24,21 @@
 //! - A lane's run claims a resource through [`ClaimSource`]: [`LeaseClaims`]
 //!   makes the claims from the live leases each time they are asked for, so a
 //!   claim begins with a lease's grant and ends with its end, and there is no
-//!   second store of them.
+//!   second store of them. A claim is the only hold: nothing else puts a
+//!   resource later in the order or out of it.
 
 mod bridge;
 mod clean;
 mod ports;
 mod reclaim;
 
-pub use bridge::{Borrowed, LeaseClaims, ProbeDisk, QueueHold, StoreKeeps};
+pub use bridge::{Borrowed, LeaseClaims, ProbeDisk, QueueHold};
 pub use clean::{
     CleanOutcome, CleanReport, CleanRequest, CleanRun, GuardedItem, HOLDER, PlanView, ReclaimView,
     RemovedItem, SkippedItem, SpaceItem, SurveyView,
 };
 pub use ports::{
-    ClaimSource, Discovery, DiskFree, DiskFreeError, Found, FoundCache, GitFacts, KeepSource,
-    MarksError, NoClaims, Remove, RunHold, SpaceIds, Walked, Walker,
+    ClaimSource, Discovery, DiskFree, DiskFreeError, Found, FoundCache, GitFacts, MarksError,
+    NoClaims, Remove, RunHold, SpaceIds, Walked, Walker,
 };
 pub use reclaim::{Plan, SpaceError, SpacePorts, SpaceReport, Survey};

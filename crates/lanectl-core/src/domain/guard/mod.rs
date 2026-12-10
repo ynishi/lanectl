@@ -45,8 +45,6 @@
 //!   (R-C5), for the cleanup ([`busy`]).
 //! - `anywhere`: whether a build runs anywhere on the machine, whatever the
 //!   place (R-U10), for the sweep ([`builds_anywhere`]).
-//! - `inside`: how many processes work inside one directory, for the removal of
-//!   a worktree and of a work copy ([`Inside::of`]).
 //! - `sighting`: following a stray from first sight to the end, and deciding
 //!   when to ask it to stop (R-G6 to R-G9) ([`Sighting::step`]).
 //! - `stop`: how a process is asked to stop and what came of it ([`StopKind`],
@@ -90,7 +88,6 @@ mod anywhere;
 mod busy;
 mod classify;
 mod descent;
-mod inside;
 mod judge;
 mod load;
 mod nesting;
@@ -107,7 +104,6 @@ pub use anywhere::{BuildsAnywhere, SHOWN, Unsure, Unsures, builds_anywhere};
 pub use busy::{Busy, Doubt, Unread, Writer, busy};
 pub use classify::{Class, Classified, ExemptStanding, Exemption, MAX_DEPTH, classify_all};
 pub use descent::{BelowTarget, Descent, Entry, Prior, Reason, StopScope};
-pub use inside::{Inside, InsideDoubt};
 pub use judge::{Above, Coverage, Covers, Location, NotJudged, Verdict, Why, judge};
 pub use load::{LeaseLoad, lease_loads};
 pub use nesting::{Nesting, NestingUnknown};

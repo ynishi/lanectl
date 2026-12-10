@@ -21,12 +21,12 @@
 //!   `recipes.<recipe>.value_flags`, `recipes.<recipe>.daemons`,
 //!   `recipes.<recipe>.env.<VARIABLE>`, `guard.mode`, `guard.confirm_after`,
 //!   `guard.stop_grace`, `guard.exempt_ancestors`, `cleanup.max_hold`,
-//!   `cleanup.keep`, and, only when the settings file wrote `[census]`,
+//!   and, only when the settings file wrote `[census]`,
 //!   `census.scan` (a [`ConfigValue::Paths`]), `census.top` (a
 //!   [`ConfigValue::Count`]), `census.min_size` and `census.min_growth` (each a
 //!   [`ConfigValue::Size`]), and, only when it wrote `[space]`, `space.root`,
 //!   `space.allow`, `space.deny`, `space.recover_above` (when there is one),
-//!   `space.resources`, `space.ages` and `space.claims`, `notify.lookback`,
+//!   `space.resources`, `space.ages` and `space.claims`,
 //!   `notify.every`, `notify.push`,
 //!   `daemon.listen` (a [`ConfigValue::Text`], `127.0.0.1:PORT` or `[::1]:PORT`),
 //!   `max_hold.<class>` (a [`ConfigValue::HoldLimit`], for `build`, `rust` and
@@ -42,13 +42,12 @@
 use std::path::PathBuf;
 
 use super::Layer;
-use crate::domain::cleanup::CleanMode;
 use crate::domain::guard::{GuardMode, ProcessPattern, StopScope};
 use crate::domain::health::{Amount, Bytes, Conditioned, DiskReaction, Schedule};
 use crate::domain::ids::ResourceClass;
-use crate::domain::inbox::PushRule;
 use crate::domain::job::{CommandLine, Priority};
 use crate::domain::lane::{Capacity, LaneKind};
+use crate::domain::push::PushRule;
 use crate::domain::queue::HoldLimit;
 use crate::domain::time::Span;
 
@@ -94,13 +93,8 @@ pub enum ConfigValue {
     Schedules(Vec<Schedule>),
     /// The push rules, in the order written.
     Pushes(Vec<PushRule>),
-    /// How far a removal may go, such as the `mode` of a project of
-    /// worktrees.
-    CleanMode(CleanMode),
     /// A whole number, such as how many directories the census lists.
     Count(u16),
-    /// A switch, such as the `pushed` of a project of worktrees.
-    Bool(bool),
     /// How long a run of a class may hold its slot.
     HoldLimit(HoldLimit),
 }

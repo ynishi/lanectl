@@ -1,31 +1,14 @@
-//! Telling the owners who worked in a place that something happened there:
-//! the notes in an inbox, who they are for, and the push rules that run a
-//! command for an event of the daemon.
+//! The push rules: a command of the user's that the daemon runs for an event
+//! of the daemon, and where the push loop starts.
 //!
 //! ```text
-//!   an event a use case records ──> Recorded { event, about }
-//!        about = About::Nobody ──────────────> nothing more is written
-//!        about = About::Group(group) ─────────> the owners who used the group (Used)
-//!                                                 ──Addressees::of(used, now, lookback)──> BTreeSet<OwnerName>
-//!                                                 ──> one Letter for each, unread
-//!
 //!   an event of the daemon ──PushRules::for_event──> the rules whose kinds name it, in the order written
 //!   one command of one rule ──> PushOutcome { Delivered | Failed(PushFailure) | Interrupted }
+//!   a daemon that starts ──CursorAtStart::of──> Remove | PutAt(seq) | Keep
 //! ```
 //!
 //! # Invariants
 //!
-//! - Whether an event has addressees is said by the use case that makes it
-//!   ([`About`]); who they are is [`Addressees::of`] and nothing else. A name
-//!   lanectl gave a `run` that named no owner
-//!   ([`OwnerStanding::Unnamed`](super::ids::OwnerStanding)) is never an
-//!   addressee: nobody reads the inbox of that name. An owner counts when its
-//!   last use of the place is no longer ago than the look-back (and a use that
-//!   is later than now counts), and the same owner is one addressee, however
-//!   many workspaces of the group it used.
-//! - A [`Letter`] holds no words. What a note says is made from the event when
-//!   it is read, so the event and its note cannot differ. A letter is unread
-//!   or read at a time, never both.
 //! - A [`PushedKind`] is a kind of an event of the daemon that
 //!   [`WatchKind::push_standing`](super::watch::WatchKind::push_standing) says is
 //!   [`Pushable`](PushStanding::Pushable):
@@ -33,128 +16,21 @@
 //!   failed. [`PushRules::for_event`] asks the same function, and matches a
 //!   kind as `log --kind` does ([`LogFilter::admits_watch_event`]).
 //! - A rule has at least one kind and a time limit longer than zero.
+//! - [`CursorAtStart::of`] is the one place that decides what a starting
+//!   daemon does to the push cursor.
 //!
 //! # Errors
 //!
 //! [`NotPushable`] says why a kind cannot be pushed; [`InvalidPushRule`] says
 //! what a rule lacks.
 
-use std::collections::BTreeSet;
-
 use thiserror::Error;
 
-use super::cleanup::WorkspaceGroup;
 use super::history::{LogFilter, LogKind};
-use super::ids::{OwnerName, OwnerStanding, PushName};
+use super::ids::PushName;
 use super::job::CommandLine;
-use super::time::{Span, Timestamp};
+use super::time::Span;
 use super::watch::{ProgramSeen, PushFailure, PushStanding, Seq, WatchEvent};
-
-/// Whom an event is about, which is whom it is written down for.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum About {
-    /// Nobody: the event is only recorded.
-    Nobody,
-    /// The owners who used a workspace of this group.
-    Group(WorkspaceGroup),
-}
-
-/// An event to record, with whom it is about.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Recorded {
-    /// The event.
-    pub event: WatchEvent,
-    /// Whom it is about.
-    pub about: About,
-}
-
-impl Recorded {
-    /// An event that is about nobody.
-    pub fn nobody(event: WatchEvent) -> Self {
-        Self {
-            event,
-            about: About::Nobody,
-        }
-    }
-
-    /// An event that is about the owners who used `group`.
-    pub fn about_group(event: WatchEvent, group: WorkspaceGroup) -> Self {
-        Self {
-            event,
-            about: About::Group(group),
-        }
-    }
-}
-
-/// An owner that had a job in a workspace of a group, and the last time it did
-/// anything there.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Used {
-    /// Who.
-    pub owner: OwnerName,
-    /// The newest time any job of the owner in the group recorded.
-    pub last: Timestamp,
-}
-
-/// The one decision of whom a note is written for.
-#[derive(Debug, Clone, Copy)]
-pub struct Addressees;
-
-impl Addressees {
-    /// The owners among `used` who are to be told: those that claimed their
-    /// name, and used the group no longer ago than `lookback` before `now`.
-    pub fn of(used: &[Used], now: Timestamp, lookback: Span) -> BTreeSet<OwnerName> {
-        used.iter()
-            .filter(|used| used.owner.standing() == OwnerStanding::Named)
-            .filter(|used| now.since(used.last) <= lookback)
-            .map(|used| used.owner.clone())
-            .collect()
-    }
-}
-
-/// Which note of an inbox, as the store numbers them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
-pub struct LetterId(i64);
-
-impl LetterId {
-    /// The note numbered `number`.
-    pub const fn new(number: i64) -> Self {
-        Self(number)
-    }
-
-    /// The number.
-    pub const fn get(self) -> i64 {
-        self.0
-    }
-}
-
-/// Whether a letter was read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "infra", derive(serde::Serialize, serde::Deserialize))]
-pub enum Read {
-    /// Nobody read it.
-    Unread,
-    /// It was read at this time.
-    ReadAt(Timestamp),
-}
-
-/// A note in the inbox of an owner: that something happened, which is an event
-/// of the daemon.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "infra", derive(serde::Serialize))]
-pub struct Letter {
-    /// Which note.
-    pub id: LetterId,
-    /// Whose inbox.
-    pub to: OwnerName,
-    /// The event it is about, with its place in the record.
-    pub about: (Seq, WatchEvent),
-    /// When the note was written.
-    pub at: Timestamp,
-    /// Whether it was read.
-    pub read: Read,
-}
 
 /// A kind of event of the daemon that a push rule may name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -301,10 +177,10 @@ impl PushRules {
 }
 
 /// What a starting daemon does to the push cursor: the one decision.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 ///
 /// The rule it keeps: a cursor is stored only when the daemon that started last
 /// had rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CursorAtStart {
     /// The cursor is removed (nothing happens when there is none).
     Remove,
@@ -369,102 +245,9 @@ pub enum PushOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::cleanup::WorkspaceGroup;
-    use crate::domain::ids::WorkspaceKey;
-    use crate::domain::testkit::{at, name, secs};
+    use crate::domain::health::ScheduleName;
+    use crate::domain::testkit::{at, secs};
     use crate::domain::watch::{Mark, WatchKind};
-    use crate::domain::worktree::ProjectName;
-
-    fn used(owner: OwnerName, last: i64) -> Used {
-        Used {
-            owner,
-            last: at(last),
-        }
-    }
-
-    const WEEK: u64 = 7 * 24 * 60 * 60;
-
-    fn lookback() -> Span {
-        secs(WEEK)
-    }
-
-    #[test]
-    fn an_owner_that_used_the_place_inside_the_look_back_is_an_addressee() {
-        let now = at(10_000_000);
-        let inside = used(name("agent-a"), 10_000_000 - 100);
-        assert_eq!(
-            Addressees::of(&[inside], now, lookback()),
-            BTreeSet::from([name("agent-a")])
-        );
-    }
-
-    #[test]
-    fn an_owner_that_used_the_place_before_the_look_back_is_not() {
-        let now = at(10_000_000);
-        let outside = used(name("agent-a"), 10_000_000 - WEEK as i64 - 1);
-        assert!(Addressees::of(&[outside], now, lookback()).is_empty());
-    }
-
-    #[test]
-    fn the_look_back_includes_its_boundary() {
-        let now = at(10_000_000);
-        let on_the_line = used(name("agent-a"), 10_000_000 - WEEK as i64);
-        assert_eq!(
-            Addressees::of(&[on_the_line], now, lookback()).len(),
-            1,
-            "a use exactly the look-back ago counts"
-        );
-    }
-
-    #[test]
-    fn a_use_later_than_now_counts() {
-        let now = at(100);
-        let ahead = used(name("agent-a"), 200);
-        assert_eq!(Addressees::of(&[ahead], now, lookback()).len(), 1);
-    }
-
-    #[test]
-    fn an_owner_that_used_two_workspaces_is_one_addressee() {
-        let now = at(10_000_000);
-        let twice = [
-            used(name("agent-a"), 10_000_000 - 5),
-            used(name("agent-a"), 10_000_000 - 50),
-        ];
-        assert_eq!(Addressees::of(&twice, now, lookback()).len(), 1);
-    }
-
-    #[test]
-    fn the_name_lanectl_gives_a_run_is_not_an_addressee() {
-        let now = at(10_000_000);
-        let unnamed = Used {
-            owner: OwnerName::unnamed_run(4242),
-            last: at(10_000_000 - 5),
-        };
-        let named = used(name("agent-a"), 10_000_000 - 5);
-        assert_eq!(
-            Addressees::of(&[unnamed, named], now, lookback()),
-            BTreeSet::from([name("agent-a")])
-        );
-    }
-
-    #[test]
-    fn nobody_having_used_the_place_means_no_addressee() {
-        assert!(Addressees::of(&[], at(100), lookback()).is_empty());
-    }
-
-    #[test]
-    fn two_owners_are_two_addressees_in_name_order() {
-        let now = at(10_000_000);
-        let both = [
-            used(name("agent-b"), 10_000_000 - 1),
-            used(name("agent-a"), 10_000_000 - 1),
-        ];
-        let names: Vec<String> = Addressees::of(&both, now, lookback())
-            .iter()
-            .map(ToString::to_string)
-            .collect();
-        assert_eq!(names, ["agent-a", "agent-b"]);
-    }
 
     fn kind(text: &str) -> LogKind {
         LogKind::parse(text).unwrap()
@@ -483,13 +266,8 @@ mod tests {
         .unwrap()
     }
 
-    fn removed() -> WatchEvent {
-        WatchEvent::WorktreeRemoved {
-            at: at(1),
-            project: ProjectName::new("webapp").unwrap(),
-            path: "/abs/path/trees/a".to_owned(),
-            branch: None,
-        }
+    fn skipped() -> WatchEvent {
+        WatchEvent::schedule_busy(at(1), ScheduleName::new("free").unwrap())
     }
 
     #[test]
@@ -536,7 +314,7 @@ mod tests {
             PushRule::new(named(), Vec::new(), argv.clone(), secs(1)),
             Err(InvalidPushRule::NoKinds)
         );
-        let one = vec![PushedKind::new(kind("worktree_removed")).unwrap()];
+        let one = vec![PushedKind::new(kind("reaction_skipped")).unwrap()];
         assert_eq!(
             PushRule::new(named(), one, argv, Span::from_micros(0)),
             Err(InvalidPushRule::NoTimeout)
@@ -546,11 +324,11 @@ mod tests {
     #[test]
     fn every_rule_that_names_the_kind_is_returned_in_the_order_written() {
         let rules = PushRules::new(vec![
-            rule("first", &["worktree_removed"]),
-            rule("other", &["workspace_kept"]),
-            rule("third", &["workspace_kept", "worktree_removed"]),
+            rule("first", &["reaction_skipped"]),
+            rule("other", &["space_removed"]),
+            rule("third", &["space_removed", "reaction_skipped"]),
         ]);
-        let event = removed();
+        let event = skipped();
         let names: Vec<&str> = rules
             .for_event(&event)
             .map(|rule| rule.name().as_str())
@@ -560,7 +338,7 @@ mod tests {
 
     #[test]
     fn no_rule_is_returned_for_an_event_that_cannot_be_pushed() {
-        let rules = PushRules::new(vec![rule("first", &["worktree_removed"])]);
+        let rules = PushRules::new(vec![rule("first", &["reaction_skipped"])]);
         for event in [
             WatchEvent::DaemonStarted { at: at(1) },
             WatchEvent::DaemonStopped { at: at(1) },
@@ -608,14 +386,5 @@ mod tests {
         assert_eq!(PushExe::of(&seen("lanectl")), PushExe::Unnamed);
         assert_eq!(PushExe::of(&seen("./lanectl")), PushExe::Unnamed);
         assert_eq!(PushExe::of(&seen("")), PushExe::Unnamed);
-    }
-
-    #[test]
-    fn a_group_and_an_event_make_a_recorded_thing_about_them() {
-        let key = WorkspaceKey::new("/abs/path/trees/a").unwrap();
-        let group = WorkspaceGroup::alone(key);
-        let recorded = Recorded::about_group(removed(), group.clone());
-        assert_eq!(recorded.about, About::Group(group));
-        assert_eq!(Recorded::nobody(removed()).about, About::Nobody);
     }
 }

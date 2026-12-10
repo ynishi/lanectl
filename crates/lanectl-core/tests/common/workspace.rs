@@ -6,13 +6,10 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use lanectl_core::app::CleanCancel;
 use lanectl_core::app::ports::{Located, WorkspaceError, WorkspaceInspector, WorkspaceLocation};
-use lanectl_core::domain::cleanup::{Keep, KeepPath, KeepRelation, WorkspaceGroup};
+use lanectl_core::domain::cleanup::WorkspaceGroup;
 use lanectl_core::domain::ids::{RecipeName, WorkspaceKey};
 use lanectl_core::domain::recipe::Recipes;
-use lanectl_core::domain::time::Span;
-use lanectl_core::domain::worktree::Inner;
 
 #[derive(Default)]
 struct State {
@@ -20,18 +17,9 @@ struct State {
     asked: Vec<Option<PathBuf>>,
     overlaps: BTreeMap<WorkspaceKey, Vec<WorkspaceKey>>,
     overlap_questions: Vec<(WorkspaceKey, Vec<WorkspaceKey>)>,
-    relations: BTreeMap<(WorkspaceKey, KeepPath), KeepRelation>,
-    keep_questions: Vec<(WorkspaceKey, Vec<KeepPath>)>,
-    keep_hooks: Vec<(usize, Box<dyn FnOnce() + Send>)>,
     links: Vec<(PathBuf, PathBuf)>,
     unreadable: Vec<PathBuf>,
     resolve_questions: Vec<PathBuf>,
-    inner_answers: BTreeMap<WorkspaceKey, Vec<Inner>>,
-    inner_questions: Vec<WorkspaceKey>,
-    inner_limits: Vec<Span>,
-    inner_hooks: Vec<(usize, Box<dyn FnOnce() + Send>)>,
-    inside_script: BTreeMap<WorkspaceKey, Vec<Vec<WorkspaceKey>>>,
-    inside_asked: BTreeMap<WorkspaceKey, usize>,
 }
 
 /// The workspace inspector the use cases run on in a test.
@@ -58,35 +46,6 @@ impl ScriptedWorkspaces {
         self.0.lock().unwrap().overlap_questions.clone()
     }
 
-    /// How the keep at `keep` stands to `workspace`, as the adapter would read
-    /// the paths. A keep nothing is planted for is `Apart`.
-    pub fn plant_keep_relation(&self, workspace: &str, keep: &str, relation: KeepRelation) {
-        self.0.lock().unwrap().relations.insert(
-            (
-                WorkspaceKey::new(workspace).unwrap(),
-                KeepPath::new(keep).unwrap(),
-            ),
-            relation,
-        );
-    }
-
-    /// Runs `hook` right after the `nth` call of `keep_relation` (counting
-    /// from 1) has answered: what happens between the first look at the keeps
-    /// and the next.
-    pub fn after_keep_question(&self, nth: usize, hook: impl FnOnce() + Send + 'static) {
-        self.0
-            .lock()
-            .unwrap()
-            .keep_hooks
-            .push((nth, Box::new(hook)));
-    }
-
-    /// What each call of `keep_relation` was asked: the workspace and the
-    /// paths of the keeps it was given, in order.
-    pub fn keep_questions(&self) -> Vec<(WorkspaceKey, Vec<KeepPath>)> {
-        self.0.lock().unwrap().keep_questions.clone()
-    }
-
     /// A link: a place written under `from` is the same place written under
     /// `to`, as `resolve_dir` of the adapter finds it. The first link planted
     /// whose `from` is a prefix of the place is the one used.
@@ -107,56 +66,6 @@ impl ScriptedWorkspaces {
     /// The places `resolve_dir` was asked for, in order.
     pub fn resolve_questions(&self) -> Vec<PathBuf> {
         self.0.lock().unwrap().resolve_questions.clone()
-    }
-
-    /// What `holds_work_tree` answers for `root`, one answer for each call in
-    /// order, the last one for every call after them. A root nothing is
-    /// planted for has no other work tree inside.
-    pub fn plant_inner(&self, root: &str, answers: &[Inner]) {
-        self.0
-            .lock()
-            .unwrap()
-            .inner_answers
-            .insert(WorkspaceKey::new(root).unwrap(), answers.to_vec());
-    }
-
-    /// The roots `holds_work_tree` was asked about, in order.
-    pub fn inner_questions(&self) -> Vec<WorkspaceKey> {
-        self.0.lock().unwrap().inner_questions.clone()
-    }
-
-    /// What `inside` answers for `outer`, one answer for each call in order,
-    /// the last for every call after them (a workspace first used inside it
-    /// between two reads).
-    pub fn plant_inside(&self, outer: &str, answers: &[&[&str]]) {
-        let script = answers
-            .iter()
-            .map(|keys| {
-                keys.iter()
-                    .map(|raw| WorkspaceKey::new(*raw).unwrap())
-                    .collect()
-            })
-            .collect();
-        self.0
-            .lock()
-            .unwrap()
-            .inside_script
-            .insert(WorkspaceKey::new(outer).unwrap(), script);
-    }
-
-    /// The time limits `holds_work_tree` was given, in order.
-    pub fn inner_limits(&self) -> Vec<Span> {
-        self.0.lock().unwrap().inner_limits.clone()
-    }
-
-    /// Runs `hook` during the `nth` call of `holds_work_tree` (counting from 1,
-    /// over every root): what a walk that takes long does to the world.
-    pub fn during_walk(&self, nth: usize, hook: impl FnOnce() + Send + 'static) {
-        self.0
-            .lock()
-            .unwrap()
-            .inner_hooks
-            .push((nth, Box::new(hook)));
     }
 
     /// The workspaces that overlap `target`, as the adapter would find them
@@ -206,102 +115,6 @@ impl WorkspaceInspector for ScriptedWorkspaces {
         let overlapping = state.overlaps.get(target).cloned().unwrap_or_default();
         drop(state);
         std::future::ready(WorkspaceGroup::new(target.clone(), overlapping))
-    }
-
-    fn keep_relation(
-        &self,
-        workspace: &WorkspaceKey,
-        keeps: &[Keep],
-    ) -> impl Future<Output = Vec<KeepRelation>> + Send {
-        let mut state = self.0.lock().unwrap();
-        state.keep_questions.push((
-            workspace.clone(),
-            keeps.iter().map(|k| k.path().clone()).collect(),
-        ));
-        let relations = keeps
-            .iter()
-            .map(|keep| {
-                state
-                    .relations
-                    .get(&(workspace.clone(), keep.path().clone()))
-                    .copied()
-                    .unwrap_or(KeepRelation::Apart)
-            })
-            .collect();
-        let asked = state.keep_questions.len();
-        let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut state.keep_hooks)
-            .into_iter()
-            .partition(|(nth, _)| *nth == asked);
-        state.keep_hooks = later;
-        drop(state);
-        for (_, hook) in due {
-            hook();
-        }
-        std::future::ready(relations)
-    }
-
-    /// The keys among `candidates` strictly inside `outer`, by path
-    /// components, as the adapter answers it.
-    fn inside(
-        &self,
-        outer: &WorkspaceKey,
-        candidates: &[WorkspaceKey],
-    ) -> impl Future<Output = Vec<WorkspaceKey>> + Send {
-        let mut state = self.0.lock().unwrap();
-        // A script planted for `outer` answers instead, one answer for each
-        // call, the last for every call after them.
-        let asked = state.inside_asked.entry(outer.clone()).or_insert(0);
-        *asked += 1;
-        let nth = *asked;
-        if let Some(script) = state.inside_script.get(outer) {
-            let planted = script.get(nth - 1).or_else(|| script.last()).cloned();
-            if let Some(planted) = planted {
-                return std::future::ready(planted);
-            }
-        }
-        let at = Path::new(outer.as_str());
-        let found = candidates
-            .iter()
-            .filter(|key| {
-                let other = Path::new(key.as_str());
-                other != at && other.starts_with(at)
-            })
-            .cloned()
-            .collect();
-        std::future::ready(found)
-    }
-
-    fn holds_work_tree(
-        &self,
-        root: &WorkspaceKey,
-        limit: Span,
-        _cancel: &CleanCancel,
-    ) -> impl Future<Output = Inner> + Send {
-        let mut state = self.0.lock().unwrap();
-        state.inner_limits.push(limit);
-        state.inner_questions.push(root.clone());
-        let nth = state.inner_questions.len();
-        let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut state.inner_hooks)
-            .into_iter()
-            .partition(|(at, _)| *at == nth);
-        state.inner_hooks = later;
-        let asked = state
-            .inner_questions
-            .iter()
-            .filter(|asked| *asked == root)
-            .count();
-        let answer = state
-            .inner_answers
-            .get(root)
-            .and_then(|answers| answers.get(asked - 1).or_else(|| answers.last()))
-            .copied()
-            .unwrap_or(Inner::None);
-        drop(state);
-        // What the walk costs: the hook runs while it goes on.
-        for (_, hook) in due {
-            hook();
-        }
-        std::future::ready(answer)
     }
 
     /// A place is as written, except under a link planted by the test, which

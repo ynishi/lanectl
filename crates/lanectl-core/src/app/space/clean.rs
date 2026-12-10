@@ -14,7 +14,7 @@
 //!                       no recover_above ────────────> NoMark
 //!             DryRun:  SpacePorts::plan(space, need) ─> Planned   (the order it would go through, with each band)
 //!             Reclaim: SpacePorts::reclaim(space, need, cancel), with
-//!                        LeaseClaims (the claims of the live leases), StoreKeeps, QueueHold,
+//!                        LeaseClaims (the claims of the live leases), QueueHold,
 //!                        and the places the last walk found (the FoundCache of the App's space port)
 //!                      ──> Reclaimed; recorded in one write (release_and_record):
 //!                        SpaceRemoved for each removal, SpaceReclaimed, and NeedUnmet when
@@ -37,11 +37,10 @@
 //!
 //! # Errors
 //!
-//! [`CleanError::Space`] when the claims or the keeps could not be read
-//! (nothing is removed then), [`CleanError::Name`] when the name of the hold is
-//! refused.
+//! [`CleanError::Space`] when the claims could not be read (nothing is removed
+//! then), [`CleanError::Name`] when the name of the hold is refused.
 
-use super::bridge::{Borrowed, LeaseClaims, ProbeDisk, QueueHold, StoreKeeps};
+use super::bridge::{Borrowed, LeaseClaims, ProbeDisk, QueueHold};
 use super::ports::{DiskFree, FoundCache, GitFacts, Remove, SpaceIds, Walker};
 use super::reclaim::{Plan, SpacePorts, SpaceReport, Survey};
 use crate::app::clean_cancel::{CleanCancel, CleanEnd};
@@ -50,14 +49,12 @@ use crate::app::error::CleanError;
 use crate::app::ports::{Clock, Probe, ProcessTable, Store};
 use crate::domain::health::Bytes;
 use crate::domain::ids::OwnerName;
-use crate::domain::inbox::Recorded;
 use crate::domain::space::{
-    Band, Candidate, Guarded, Irreplaceable, Kind, Location, Pressure, RemovalOutcome, Skip,
+    Band, Candidate, Guarded, Irreplaceable, Kind, Location, Pressure, Read, RemovalOutcome, Skip,
     Standing,
 };
 use crate::domain::time::Timestamp;
 use crate::domain::watch::WatchEvent;
-use crate::domain::worktree::Read;
 
 /// The name a reclaim of space holds the run of a claim under.
 pub const HOLDER: &str = "lanectl-clean";
@@ -295,7 +292,7 @@ fn places(unreadable: &[Location]) -> Vec<String> {
     unreadable.iter().map(ToString::to_string).collect()
 }
 
-impl<S, C, I, P, R, G, W, H, L, K, T> App<S, C, I, P, R, G, W, H, L, K, T>
+impl<S, C, I, P, R, G, W, H, L, K> App<S, C, I, P, R, G, W, H, L, K>
 where
     S: Store,
     C: Clock,
@@ -309,7 +306,7 @@ where
     ///
     /// # Errors
     ///
-    /// [`CleanError`] when the claims or the keeps could not be read, or the
+    /// [`CleanError`] when the claims could not be read, or the
     /// name of the hold is refused; nothing is removed then.
     pub async fn clean(&self, request: CleanRequest) -> Result<CleanReport, CleanError> {
         let at = self.ports.clock.now();
@@ -328,7 +325,6 @@ where
             remove: Borrowed(&self.ports.space),
             disk: ProbeDisk(&self.ports.probe),
             claims: LeaseClaims::new(&self.ports.store, space),
-            keeps: StoreKeeps::new(&self.ports.store, self.settings().cleanup().keep().to_vec()),
             holds: QueueHold::of(self, holder).await,
             ids: Borrowed(&self.ports.ids),
             clock: Borrowed(&self.ports.clock),
@@ -388,34 +384,32 @@ where
                 outcome: removal.outcome(),
             })
             .collect();
-        let mut events: Vec<Recorded> = removed
+        let mut events: Vec<WatchEvent> = removed
             .iter()
-            .map(|item| {
-                Recorded::nobody(WatchEvent::SpaceRemoved {
-                    at: now,
-                    location: item.location.clone(),
-                    kind: item.kind,
-                    band: item.band,
-                    freed: item.freed,
-                    outcome: item.outcome,
-                })
+            .map(|item| WatchEvent::SpaceRemoved {
+                at: now,
+                location: item.location.clone(),
+                kind: item.kind,
+                band: item.band,
+                freed: item.freed,
+                outcome: item.outcome,
             })
             .collect();
-        events.push(Recorded::nobody(WatchEvent::SpaceReclaimed {
+        events.push(WatchEvent::SpaceReclaimed {
             at: now,
             pressure: need.pressure(),
             need: need.amount(),
             picked: u32::try_from(done.removals.len()).unwrap_or(u32::MAX),
             freed: done.freed,
             took: Some(now.since(started)),
-        }));
+        });
         if let Some(short) = done.short {
-            events.push(Recorded::nobody(WatchEvent::NeedUnmet {
+            events.push(WatchEvent::NeedUnmet {
                 at: now,
                 pressure: need.pressure(),
                 need: need.amount(),
                 short,
-            }));
+            });
         }
         self.release_and_record(Vec::new(), events, &"a reclaim of space")
             .await;

@@ -748,6 +748,21 @@ fn every_removed_key_is_refused_naming_it_and_the_key_of_space_that_replaced_it(
             "recipes.cargo.output_clock",
             "space.ages",
         ),
+        (
+            "[cleanup]\nkeep = [\"/work/main\"]\n",
+            "cleanup.keep",
+            "nothing replaced it",
+        ),
+        (
+            "[worktrees]\ngit = \"/usr/bin/git\"\n",
+            "worktrees",
+            "nothing replaced it",
+        ),
+        (
+            "[notify]\nlookback = 3600\n",
+            "notify.lookback",
+            "nothing replaced it",
+        ),
     ];
     for (text, key, hint) in cases {
         let error = parsed(text).unwrap_err();
@@ -775,6 +790,8 @@ fn a_removed_key_is_refused_whatever_its_value_and_beside_keys_that_stay() {
         "[cleanup]\nmax_hold = 600\nkeep = [\"/work/main\"]\nmode = \"enforce\"\n",
         "[cleanup]\nidle_after = \"soon\"\n",
         "holdings = 3\n",
+        "[cleanup]\nmax_hold = 600\nkeep = \"anything\"\n",
+        "worktrees = 3\n",
     ] {
         let error = parsed(text).unwrap_err();
         assert!(
@@ -783,9 +800,48 @@ fn a_removed_key_is_refused_whatever_its_value_and_beside_keys_that_stay() {
             said(&error)
         );
     }
-    let kept = parsed("[cleanup]\nmax_hold = 600\nkeep = [\"/work/main\"]\n").unwrap();
+    let kept = parsed("[cleanup]\nmax_hold = 600\n").unwrap();
     assert_eq!(kept.cleanup.max_hold, Some(Span::from_secs(600)));
-    assert_eq!(kept.cleanup.keep, Some(vec![PathBuf::from("/work/main")]));
+}
+
+#[test]
+fn a_project_of_worktrees_is_refused_as_removed_naming_its_table() {
+    let text = "[worktrees.projects.x]\nrepo = \"/work/x\"\nmode = \"on\"\n";
+    let said = said(&parsed(text).unwrap_err());
+    assert!(said.contains("worktrees: was removed"), "{said}");
+    assert!(said.contains("no longer removes git worktrees"), "{said}");
+}
+
+#[test]
+fn a_step_that_removes_worktrees_is_refused_as_removed_naming_its_key() {
+    let schedule = "[[health.schedule]]\nname = \"trees\"\nevery = 60\ntimeout = 10\n";
+    let cases = [
+        (
+            format!("{schedule}run = [{{ do = \"worktrees\" }}]\n"),
+            "health.schedule[0].run[0].do",
+        ),
+        (
+            format!(
+                "{schedule}run = [{{ do = \"clean\" }}, {{ do = \"worktrees\", project = \"web\" }}]\n"
+            ),
+            "health.schedule[0].run[1].do",
+        ),
+        (
+            format!("{schedule}run = [{{ do = \"clean\", project = \"web\" }}]\n"),
+            "health.schedule[0].run[0].project",
+        ),
+    ];
+    for (text, key) in cases {
+        let said = said(&parsed(&text).unwrap_err());
+        assert!(
+            said.contains(&format!("{key}: was removed")),
+            "{text:?}: {said}"
+        );
+        assert!(
+            said.contains("no longer removes git worktrees"),
+            "{text:?}: {said}"
+        );
+    }
 }
 
 #[test]

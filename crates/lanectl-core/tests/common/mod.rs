@@ -19,13 +19,11 @@
 //!   ScriptedRunner      children that end as scripted; records signals and kills
 //!   ScriptedSignals     signals delivered now or at a time on the clock
 //!   ScriptedWorkspaces  one fixed workspace, or the directory asked for, the overlaps and the
-//!                         keep relations a test plants
+//!                         links a test plants
 //!   ScriptedSpace       the places a reclaim of space finds (planted by the test), clean git work
 //!                         trees, and the removals, recorded and answered as planted
 //!   ScriptedStopper     records whom it was asked to stop and how, and answers as the test
 //!                         says; it signals nothing
-//!   ScriptedWorktrees   the listing of a repository, the facts of each worktree (one answer for
-//!                         each look), what git refuses to remove, and a hook while one is removed
 //!   ScriptedService     records what the service manager was asked and answers as the test
 //!                         says; it writes and runs nothing. The service use cases take a
 //!                         service manager and nothing else, so it is used on its own and is
@@ -50,7 +48,6 @@ pub mod stopper;
 pub mod store;
 pub mod view;
 pub mod workspace;
-pub mod worktrees;
 
 pub use clock::ManualClock;
 pub use harness::{

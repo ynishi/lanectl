@@ -1,11 +1,10 @@
 //! The order of deletion: which occupants go first.
 //!
 //! ```text
-//!   Band  Stale < Idle < Recent < Kept < Claimed        the earlier band goes first
+//!   Band  Stale < Idle < Recent < Claimed        the earlier band goes first
 //!
 //!   Band::of(touched, now, ages, marks)
 //!        claimed by a lane's run                 ──> Claimed
-//!        a keep in force touches it              ──> Kept
 //!        a copy of a resource beyond its count   ──> Stale
 //!        otherwise by age:  >= stale_after ──> Stale,  >= idle_after ──> Idle,  else Recent
 //!
@@ -14,9 +13,10 @@
 //!
 //! # Invariants
 //!
-//! - A keep and a claim only put an occupant later in the order ("keep it as
-//!   long as possible"); they never make it impossible to take. Whether a
-//!   pressure may reach a band is the need's ([`Pressure::reaches`]).
+//! - A claim only puts an occupant later in the order; it never makes it
+//!   impossible to take. Whether a pressure may reach a band is the need's
+//!   ([`Pressure::reaches`]). Nothing but a claim moves an occupant out of the
+//!   order its age gives: there is no band for a place someone asked to keep.
 //! - [`Band::of`] is the one place a band is given.
 //! - `idle_after` is longer than zero and `stale_after` is not shorter than
 //!   it.
@@ -40,21 +40,13 @@ pub enum Band {
     Idle,
     /// Touched lately.
     Recent,
-    /// A keep in force touches it.
-    Kept,
     /// A lane's run claims it.
     Claimed,
 }
 
 impl Band {
     /// Every band, first to go first.
-    pub const ALL: [Self; 5] = [
-        Self::Stale,
-        Self::Idle,
-        Self::Recent,
-        Self::Kept,
-        Self::Claimed,
-    ];
+    pub const ALL: [Self; 4] = [Self::Stale, Self::Idle, Self::Recent, Self::Claimed];
 
     /// The name of the band, as the output writes it.
     pub const fn name(self) -> &'static str {
@@ -62,7 +54,6 @@ impl Band {
             Self::Stale => "stale",
             Self::Idle => "idle",
             Self::Recent => "recent",
-            Self::Kept => "kept",
             Self::Claimed => "claimed",
         }
     }
@@ -72,9 +63,6 @@ impl Band {
     pub fn of(touched: Timestamp, now: Timestamp, ages: &Ages, marks: Marks) -> Self {
         if marks.claimed {
             return Self::Claimed;
-        }
-        if marks.kept {
-            return Self::Kept;
         }
         if marks.surplus {
             return Self::Stale;
@@ -101,8 +89,6 @@ impl core::fmt::Display for Band {
 pub struct Marks {
     /// A lane's run claims it.
     pub claimed: bool,
-    /// A keep in force touches it.
-    pub kept: bool,
     /// It is a copy of a resource beyond the resource's count.
     pub surplus: bool,
 }
@@ -212,8 +198,11 @@ mod tests {
     fn the_bands_go_in_their_order() {
         assert!(Band::Stale < Band::Idle);
         assert!(Band::Idle < Band::Recent);
-        assert!(Band::Recent < Band::Kept);
-        assert!(Band::Kept < Band::Claimed);
+        assert!(Band::Recent < Band::Claimed);
+        assert_eq!(
+            Band::ALL.map(Band::name),
+            ["stale", "idle", "recent", "claimed"]
+        );
     }
 
     #[test]
@@ -227,19 +216,13 @@ mod tests {
     }
 
     #[test]
-    fn a_claim_over_a_keep_over_a_surplus_over_age() {
+    fn a_claim_over_a_surplus_over_age() {
         let ages = Ages::DEFAULT;
         let all = Marks {
             claimed: true,
-            kept: true,
             surplus: true,
         };
         assert_eq!(Band::of(ago(90), NOW, &ages, all), Band::Claimed);
-        let kept = Marks {
-            claimed: false,
-            ..all
-        };
-        assert_eq!(Band::of(ago(90), NOW, &ages, kept), Band::Kept);
         let surplus = Marks {
             surplus: true,
             ..Marks::default()

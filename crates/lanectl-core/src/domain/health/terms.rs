@@ -190,7 +190,6 @@ impl Doing for ScheduledReaction {
         match self {
             Self::Command(line) => ReactionWhat::Command(line.clone()),
             Self::CleanAll => ReactionWhat::Clean,
-            Self::Worktrees(project) => ReactionWhat::Worktrees(project.clone()),
             Self::Census => ReactionWhat::Census,
         }
     }

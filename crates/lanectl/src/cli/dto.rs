@@ -32,7 +32,6 @@ pub fn to_json(outcome: &CliOutcome) -> Result<Option<String>, serde_json::Error
         CliOutcome::History(report) => serde_json::to_string(report),
         CliOutcome::Log(report) => serde_json::to_string(report),
         CliOutcome::NoSuchWatchEvent(seq) => serde_json::to_string(seq),
-        CliOutcome::Inbox(report) => serde_json::to_string(report),
         CliOutcome::Wait { watched, report } => {
             serde_json::to_string(&serde_json::json!({ "watched": watched, "report": report }))
         }
@@ -40,11 +39,6 @@ pub fn to_json(outcome: &CliOutcome) -> Result<Option<String>, serde_json::Error
         CliOutcome::Clean(report) | CliOutcome::CleanCancelled { report, .. } => {
             serde_json::to_string(report)
         }
-        CliOutcome::Worktrees(report) | CliOutcome::WorktreesCancelled { report, .. } => {
-            serde_json::to_string(report)
-        }
-        CliOutcome::Keep(declaration) => serde_json::to_string(declaration),
-        CliOutcome::Unkeep(report) => serde_json::to_string(report),
         CliOutcome::ServiceInstall(report) => serde_json::to_string(report),
         CliOutcome::ServiceUninstall(report) => serde_json::to_string(report),
         CliOutcome::ServiceStatus(state) => serde_json::to_string(state),

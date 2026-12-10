@@ -1,5 +1,5 @@
 //! A zombie (a child that has ended and is not waited for) is left out of the
-//! process listing, which the guard and the removal of worktrees share: the
+//! process listing, which the guard reads: the
 //! operating system is asked, because the library has no status for it.
 
 #![allow(

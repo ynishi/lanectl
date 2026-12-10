@@ -1,10 +1,9 @@
-//! The cleanup settings that stay beside `[space]`: the keeps, and how long the
-//! hold of a removal lasts.
+//! The cleanup setting that stays beside `[space]`: how long the hold of a
+//! removal lasts.
 //!
 //! ```text
 //!   [cleanup]
 //!   max_hold = 1800          seconds a hold for a removal lasts at most (at least 1)
-//!   keep     = ["/abs/path"] places a reclaim takes last (absolute paths)
 //! ```
 //!
 //! What a reclaim may take, and in which order, is `[space]` (see the space
@@ -12,19 +11,12 @@
 //! `cleanup.idle_after`, `cleanup.roots`, `cleanup.work_budget`,
 //! `cleanup.targets`, `cleanup.sweep_budget`, `cleanup.sweeps`) are gone: the
 //! settings file that writes one is refused, naming the `[space]` key that
-//! replaced it ([`RemovedKey`](super::key::RemovedKey)).
+//! replaced it ([`RemovedKey`](super::key::RemovedKey)). So is `cleanup.keep`:
+//! a reclaim takes only what a build makes again, and the claim of a lane's
+//! run is the only hold.
 //!
 //! # Invariants
 //!
-//! - `keep` is a list of absolute paths and nothing is kept by default. A path
-//!   that is not absolute, or is not UTF-8 text, is refused naming
-//!   `cleanup.keep`. Each path is written the same way as the one `lanectl
-//!   keep` is given (no trailing separator, no `.` inside), so two spellings of
-//!   one place are one keep. The layer that writes the list replaces the whole
-//!   list of the layers below it, and it is written in the settings file. A
-//!   keep lowers the priority of what it covers in a reclaim (it is taken
-//!   last); it never makes it impossible to take. A path that does not exist
-//!   is not an error here.
 //! - `max_hold` is longer than zero, because a hold that ends as it is taken
 //!   protects nothing, and longer than `timing.signal_grace`, because work
 //!   under a hold that is asked to stop is killed `timing.signal_grace` later
@@ -35,24 +27,19 @@
 //!   what is left of it after the grace period), so that it plus
 //!   `timing.signal_grace` is always shorter than `max_hold`.
 
-use std::path::PathBuf;
-
 use super::key::{CleanupKey, TimingKey};
 use super::layered::{Stack, add, invalid};
 use super::{ConfigValue, LONGER_THAN_ZERO, SettingEntry, SettingsError, Timing};
-use crate::app::keep::keep_path;
-use crate::domain::cleanup::KeepPath;
 use crate::domain::time::Span;
 
 /// How long a hold for a removal lasts at most, when no layer says.
 const DEFAULT_MAX_HOLD_SECS: u64 = 1800;
 
-/// The keeps, and how long the hold of a removal lasts.
+/// How long the hold of a removal lasts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CleanupSettings {
     max_hold: Span,
     work_budget: Span,
-    keep: Vec<KeepPath>,
 }
 
 impl CleanupSettings {
@@ -68,14 +55,6 @@ impl CleanupSettings {
     /// always shorter than the hold. It is not a key: no layer writes it.
     pub fn work_budget(&self) -> Span {
         self.work_budget
-    }
-
-    /// The places a reclaim takes last, each once, in the order written. They
-    /// are the lines of the settings, which
-    /// [`Keeps::new`](crate::domain::cleanup::Keeps::new) puts beside the keeps
-    /// that were declared.
-    pub fn keep(&self) -> &[KeepPath] {
-        &self.keep
     }
 }
 
@@ -112,22 +91,9 @@ pub(super) fn merge_cleanup(
         ConfigValue::Span(hold.value),
         hold.layer,
     );
-    let written = stack.pick(Vec::new(), |p| p.cleanup.keep.clone());
-    let keep = keeps(&written.value)?;
-    let shown = keep
-        .iter()
-        .map(|path| PathBuf::from(path.as_str()))
-        .collect();
-    add(
-        entries,
-        CleanupKey::Keep.key().into(),
-        ConfigValue::Paths(shown),
-        written.layer,
-    );
     Ok(CleanupSettings {
         max_hold: hold.value,
         work_budget: budget(hold.value, grace),
-        keep,
     })
 }
 
@@ -153,21 +119,4 @@ fn seconds(span: Span) -> String {
     } else {
         format!("{whole}.{part:06}s")
     }
-}
-
-/// The paths of `cleanup.keep` as keep paths, each once.
-fn keeps(written: &[PathBuf]) -> Result<Vec<KeepPath>, SettingsError> {
-    let mut paths: Vec<KeepPath> = Vec::new();
-    for path in written {
-        let one = keep_path(path).map_err(|error| {
-            invalid(
-                CleanupKey::Keep.key().into(),
-                format!("{}: {error}", path.display()),
-            )
-        })?;
-        if !paths.contains(&one) {
-            paths.push(one);
-        }
-    }
-    Ok(paths)
 }

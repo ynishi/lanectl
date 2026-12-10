@@ -74,9 +74,10 @@ struct WatchLine<E> {
 }
 
 /// The kinds of watch event earlier versions wrote that this one no longer
-/// has: the cleaning of workspaces, the sweeps, the holdings and the work
-/// copies. A line of one is read as [`WatchEvent::Retired`].
-const RETIRED_KINDS: [&str; 8] = [
+/// has: the cleaning of workspaces, the sweeps, the holdings, the work
+/// copies, the keeps and the removal of worktrees. A line of one is read as
+/// [`WatchEvent::Retired`].
+const RETIRED_KINDS: [&str; 11] = [
     "artifacts_purged",
     "artifact_kept",
     "clean_tool_ran",
@@ -85,6 +86,9 @@ const RETIRED_KINDS: [&str; 8] = [
     "sweep_removed",
     "holding_warned",
     "work_copy_removed",
+    "workspace_kept",
+    "workspace_unkept",
+    "worktree_removed",
 ];
 
 /// The reasons for a skipped reaction that earlier versions wrote and this one
@@ -549,7 +553,7 @@ impl Disk {
     /// of the history first, then the state. A crash between the two leaves
     /// the lines without the state of their write, which [`load`] reads as
     /// that write's jobs ended and its events kept; the rest of that write
-    /// (a keep, a letter, the cursor) is lost. A failure between the two
+    /// (a sighting, a schedule, the cursor) is lost. A failure between the two
     /// marks the files ahead of the memory ([`Disk::catch_up`]).
     pub(super) fn persist(&mut self, data: &Data, undo: &Undo) -> Result<(), StoreError> {
         let mut jobs = Vec::new();

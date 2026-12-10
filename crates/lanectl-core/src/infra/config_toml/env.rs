@@ -283,7 +283,6 @@ fn cleanup_reader(key: CleanupKey) -> Option<Reader> {
     let name = key.key();
     match key {
         CleanupKey::MaxHold => seconds(name, |layer| &mut layer.cleanup.max_hold),
-        CleanupKey::Keep => None,
     }
 }
 
@@ -404,9 +403,7 @@ mod tests {
         }
         assert!(is_known(locations::CONFIG_VAR));
         assert!(is_known(locations::STATE_VAR));
-        for key in [GuardKey::ExemptAncestors.key(), CleanupKey::Keep.key()] {
-            assert!(!is_known(&variable(key)), "{key}");
-        }
+        assert!(!is_known(&variable(GuardKey::ExemptAncestors.key())));
         assert!(!is_known("LANECTL_NOTHING"));
         for removed in RemovedKey::ALL {
             assert!(is_known(&variable(removed.key())), "{}", removed.key());
@@ -420,6 +417,9 @@ mod tests {
             ("LANECTL_CLEANUP_IDLE_AFTER", "90"),
             ("LANECTL_CLEANUP_WORK_BUDGET", "100"),
             ("LANECTL_CLEANUP_SWEEP_BUDGET", "100"),
+            ("LANECTL_CLEANUP_KEEP", "/w"),
+            ("LANECTL_WORKTREES", "x"),
+            ("LANECTL_NOTIFY_LOOKBACK", "60"),
         ] {
             let error = layer(&Environment::from_pairs([(name, value)])).unwrap_err();
             let ConfigReadError::Parse { origin, source } = error else {

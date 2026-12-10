@@ -23,11 +23,10 @@ use lanectl_core::app::space::{Found, Remove as _, Walker as _};
 use lanectl_core::domain::health::Bytes;
 use lanectl_core::domain::protected::Protection;
 use lanectl_core::domain::space::{
-    Assessment, Classified, Kind, Location, Need, Occupant, Pattern, Pressure, Recoverable,
+    Assessment, Classified, Kind, Location, Need, Occupant, Pattern, Pressure, Read, Recoverable,
     RemovalOutcome, Rule, Scope, SelectionId, Staleness, Standing, select,
 };
 use lanectl_core::domain::time::Timestamp;
-use lanectl_core::domain::worktree::Read;
 use lanectl_core::infra::space_fs::SpaceFs;
 use uuid::Uuid;
 

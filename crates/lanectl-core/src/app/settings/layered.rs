@@ -28,7 +28,6 @@ use super::hold::merge_max_hold;
 use super::key::{self, DefaultsKey, GuardKey, TimingKey};
 use super::notify::merge_notify;
 use super::space::merge_space;
-use super::worktrees::merge_worktrees;
 use super::{
     ConfigValue, GuardSettings, LONGER_THAN_ZERO, Layer, PartialSettings, SettingEntry, Settings,
     SettingsError, Sourced, SourcedSettings, Timing,
@@ -173,9 +172,8 @@ impl Settings {
         let lanes = merge_lanes(&stack, &mut entries)?;
         let recipes = merge_recipes(&stack, &mut entries)?;
         let guard = merge_guard(&stack, &mut entries, &timing)?;
-        let worktrees = merge_worktrees(&stack, &mut entries)?;
         let has_burst = lanes.iter().any(|lane| !lane.bursts().is_empty());
-        let health = merge_health(&stack, &mut entries, &worktrees.names(), has_burst)?;
+        let health = merge_health(&stack, &mut entries, has_burst)?;
         let cleanup = merge_cleanup(&stack, &mut entries, &timing)?;
         let census = merge_census(&stack, &mut entries, &protection)?;
         let space = merge_space(&stack, &mut entries, &protection, &health)?;
@@ -193,7 +191,6 @@ impl Settings {
                 guard,
                 health,
                 cleanup,
-                trees: worktrees,
                 notify,
                 daemon,
                 census,

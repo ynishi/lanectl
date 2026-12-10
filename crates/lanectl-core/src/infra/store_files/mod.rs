@@ -4,12 +4,13 @@
 //! ```text
 //!   <state dir>/
 //!     state.json                     what must outlive a restart: the live jobs and the active
-//!                                    leases, the keeps, the schedules and the runs of the reactions,
+//!                                    leases, the schedules and the runs of the reactions,
 //!                                    the gauges, the sightings, the load of each lease, the census,
-//!                                    the inbox and the push cursor, the last use of each workspace,
-//!                                    the last watch seq and the next note number
+//!                                    the push cursor, the last use of each workspace and the
+//!                                    last watch seq
 //!                                    (written to state.json.tmp, synced, renamed over);
-//!                                    of version 2
+//!                                    of version 2 (the keeps and the inbox an earlier
+//!                                    version 2 wrote are read past and dropped)
 //!     state.json.v1                  the state.json of version 1 an upgrade found, kept as it was
 //!     history/
 //!       jobs.000001.jsonl            a job or a lease as it ended: {"job": ..} or {"lease": ..}
@@ -41,7 +42,7 @@
 //! - The history lines of a write are appended before `state.json` is
 //!   replaced, so a crash between the two leaves a job ended in the history and
 //!   live in `state.json`, which the next open reads as ended. The limit: the
-//!   rest of that one write (a keep, a letter, the cursor) is lost.
+//!   rest of that one write (a sighting, a schedule, the cursor) is lost.
 //! - `state.json` is never half written: it is written beside, synced and
 //!   renamed over.
 //! - A history file holds at most [`SEGMENT_RECORDS`] lines; when one is full
@@ -60,6 +61,9 @@
 //!   a change of the format of `state.json` or of the history raises the
 //!   version and upgrades what an older version wrote; it never reads it as
 //!   corrupt. A `state.json` of a version newer than this program's is refused.
+//!   A part this version dropped (the keeps, the notes of the inbox) needs no
+//!   new version: the state is read past it, and a history line of a kind
+//!   this version dropped is read as a retired event.
 //!
 //! # Errors
 //!

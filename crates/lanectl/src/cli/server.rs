@@ -27,13 +27,13 @@
 //!            POST /run/back  the lease is a run's and active ──> held, and as above; else gone
 //!            POST /stop      the call's stop is set to the signal
 //!            POST /wait      Desk::wait (notes as events, the call's stop) ── what `wait` shows
-//!            POST /clean, /worktrees   Desk::clean / Desk::worktrees, run here while the stream is open;
+//!            POST /clean     Desk::clean, run here while the stream is open;
 //!                            the call's stop, a closed connection (a hang-up) or the daemon's stop
 //!                            raises the cancel, and the removal closes by itself ── what the command
 //!                            shows; when the daemon stopped, a failure that says so
-//!            POST /history, /log, /log/event, /inbox, /keep, /unkeep: the use case ── what the command shows
+//!            POST /history, /log, /log/event: the use case ── what the command shows
 //!            POST /config    ConfigSource(origin) ── what `config show --daemon` shows
-//!            POST /nesting, /child, /finish, /release, /heartbeat, /unread: one JSON answer
+//!            POST /nesting, /child, /finish, /release, /heartbeat: one JSON answer
 //!            any other path ──> 404, another method ──> 405 (axum's own answers)
 //! ```
 //!
@@ -52,8 +52,7 @@
 //!   [`RETURN_GRACE`] to come back before it grants anything new.
 //! - The server runs beside the loops of the daemon and does not change how
 //!   they end: the stop of the daemon is its signal, as before.
-//! - A cleaning or a removal of worktrees that a client asked for is the
-//!   daemon's own work, with the daemon's settings: it is cancelled, never
+//! - A cleaning that a client asked for is the daemon's own work, with the daemon's settings: it is cancelled, never
 //!   dropped half way, so the directory being removed is finished and its hold
 //!   is given back before the server stops.
 //!
@@ -85,12 +84,11 @@ use axum::routing::{get, post};
 use futures_util::stream::Stream;
 use lanectl::app::ports::{LineAnswer, Signals as _, StoreError, WaitNote, WaitNotices};
 use lanectl::app::{
-    CancelSwitch, CleanCancel, CleanEnd, HistoryError, HistoryRequest, InboxError, InboxRequest,
-    KeepError, KeepRequest, KeptRun, LogError, LogReport, LogRequest, StatusError, StatusReport,
-    UnkeepError, UnkeepRequest, WatchRequest, WorktreeRequest,
+    CancelSwitch, CleanCancel, CleanEnd, HistoryError, HistoryRequest, KeptRun, LogError,
+    LogReport, LogRequest, StatusError, StatusReport, WatchRequest,
 };
 use lanectl::domain::history::LogLine;
-use lanectl::domain::ids::{LeaseId, OwnerQuery, ResourceClass};
+use lanectl::domain::ids::{LeaseId, ResourceClass};
 use lanectl::domain::job::Signal;
 use lanectl::domain::listen::ListenAddr;
 use lanectl::domain::queue::HoldLimit;
@@ -109,11 +107,10 @@ use super::exit::{CliOutcome, DaemonConfig, StatusShown};
 use super::notices::note_text;
 use super::wire::{
     ChildRequest, ChildWire, CleanRequestWire, ConfigRequest, DoneDto, FinishRequest,
-    HeartbeatRequest, HistoryRequestWire, InboxRequestWire, Invalid, KeepRequestWire, KeptEvent,
-    LineEvent, LineRequest, LogEventRequest, LogRequestWire, NestingRequest, NestingWire,
-    ReleaseRequest, RemovalEvent, RenderedDto, RunBackEvent, RunBackRequest, StopRequest,
-    UnkeepRequestWire, UnreadDto, UnreadRequest, VoiceWire, WaitEvent, WaitRequest,
-    WorktreesRequestWire, lease_of,
+    HeartbeatRequest, HistoryRequestWire, Invalid, KeptEvent, LineEvent, LineRequest,
+    LogEventRequest, LogRequestWire, NestingRequest, NestingWire, ReleaseRequest, RemovalEvent,
+    RenderedDto, RunBackEvent, RunBackRequest, StopRequest, VoiceWire, WaitEvent, WaitRequest,
+    lease_of,
 };
 
 /// How long a daemon that has just started grants nothing new: the runs whose
@@ -439,15 +436,10 @@ pub(super) fn router(served: Served) -> Router {
             Endpoint::Release => router.route(path, post(release)),
             Endpoint::Heartbeat => router.route(path, post(heartbeat)),
             Endpoint::Wait => router.route(path, post(wait)),
-            Endpoint::Unread => router.route(path, post(unread)),
             Endpoint::History => router.route(path, post(history)),
             Endpoint::Log => router.route(path, post(log)),
             Endpoint::LogEvent => router.route(path, post(log_event)),
-            Endpoint::Inbox => router.route(path, post(inbox)),
-            Endpoint::Keep => router.route(path, post(keep)),
-            Endpoint::Unkeep => router.route(path, post(unkeep)),
             Endpoint::Clean => router.route(path, post(clean)),
-            Endpoint::Worktrees => router.route(path, post(worktrees)),
             Endpoint::Config => router.route(path, post(config)),
         };
     }
@@ -965,22 +957,6 @@ async fn wait(
     Ok(events(receiver, ping))
 }
 
-async fn unread(
-    State(served): State<Served>,
-    Json(request): Json<UnreadRequest>,
-) -> Result<Json<UnreadDto>, ApiError> {
-    let owner =
-        OwnerQuery::new(request.owner).map_err(|error| ApiError::invalid(&Invalid::from(error)))?;
-    let count = served
-        .desk
-        .unread(&owner)
-        .await
-        .map_err(|error| match &error {
-            lanectl::app::InboxError::Store(_) => ApiError::of(&error),
-        })?;
-    Ok(Json(UnreadDto { count }))
-}
-
 /// What the command shows of `outcome`, as the answer.
 fn rendered(outcome: CliOutcome) -> Result<Json<RenderedDto>, ApiError> {
     RenderedDto::of(outcome)
@@ -1037,53 +1013,6 @@ async fn log_event(
         }),
         None => CliOutcome::NoSuchWatchEvent(seq),
     })
-}
-
-async fn inbox(
-    State(served): State<Served>,
-    Json(request): Json<InboxRequestWire>,
-) -> Result<Json<RenderedDto>, ApiError> {
-    let request = InboxRequest::try_from(request).map_err(|error| ApiError::invalid(&error))?;
-    let report = served
-        .desk
-        .inbox(request)
-        .await
-        .map_err(|error| match &error {
-            InboxError::Store(_) => ApiError::of(&error),
-        })?;
-    rendered(CliOutcome::Inbox(report))
-}
-
-async fn keep(
-    State(served): State<Served>,
-    Json(request): Json<KeepRequestWire>,
-) -> Result<Json<RenderedDto>, ApiError> {
-    let request = KeepRequest::try_from(request).map_err(|error| ApiError::invalid(&error))?;
-    let declared = served
-        .desk
-        .keep(request)
-        .await
-        .map_err(|error| match &error {
-            KeepError::Store(store) => ApiError::failed(&error, Some(store)),
-            _ => ApiError::failed(&error, None),
-        })?;
-    rendered(CliOutcome::Keep(declared))
-}
-
-async fn unkeep(
-    State(served): State<Served>,
-    Json(request): Json<UnkeepRequestWire>,
-) -> Result<Json<RenderedDto>, ApiError> {
-    let request = UnkeepRequest::try_from(request).map_err(|error| ApiError::invalid(&error))?;
-    let report = served
-        .desk
-        .unkeep(request)
-        .await
-        .map_err(|error| match &error {
-            UnkeepError::Store(store) => ApiError::failed(&error, Some(store)),
-            _ => ApiError::failed(&error, None),
-        })?;
-    rendered(CliOutcome::Unkeep(report))
 }
 
 async fn config(
@@ -1188,39 +1117,4 @@ async fn clean(State(served): State<Served>, Json(request): Json<CleanRequestWir
         let _ = send(&sender, &removal_event(outcome, finished, &stopped)).await;
     });
     events(receiver, ping)
-}
-
-async fn worktrees(
-    State(served): State<Served>,
-    Json(request): Json<WorktreesRequestWire>,
-) -> Result<Response, ApiError> {
-    let project = request
-        .project()
-        .map_err(|error| ApiError::invalid(&error))?;
-    let WorktreesRequestWire { call, dry_run, .. } = request;
-    let (sender, receiver) = mpsc::channel(EVENTS);
-    let stop = served.open_call(&call);
-    let ping = served.life().ping;
-    let running = served.removal_running();
-    tokio::spawn(async move {
-        let _running = running;
-        let (switch, cancel) = CleanCancel::new();
-        let work = served.desk.worktrees(WorktreeRequest {
-            project,
-            dry_run,
-            cancel,
-        });
-        let (done, stopped) =
-            closed_when_stopped(&served, &call, &sender, &stop, &switch, work).await;
-        served.close_call(&call);
-        let finished = matches!(&done, Ok(report) if matches!(report.end, CleanEnd::Finished));
-        let outcome = done.map(|report| match (report.end, stopped.signal) {
-            (CleanEnd::Cancelled, Some(signal)) => {
-                CliOutcome::WorktreesCancelled { report, signal }
-            }
-            (CleanEnd::Cancelled | CleanEnd::Finished, _) => CliOutcome::Worktrees(report),
-        });
-        let _ = send(&sender, &removal_event(outcome, finished, &stopped)).await;
-    });
-    Ok(events(receiver, ping))
 }

@@ -18,13 +18,9 @@
 //!   lanectl history [--since LENGTH] [--owner NAME] [--workspace DIR] [--limit N]
 //!   lanectl log [--since LENGTH] [--kind KIND]... [--job ID] [--limit N]
 //!   lanectl log --watch-seq SEQ
-//!   lanectl inbox --owner NAME [--peek] [--all]
 //!   lanectl wait (--job ID | --lease ID | --owner NAME) [--wait-timeout SECS|none]
 //!   lanectl daemon
-//!   lanectl clean [--dry-run]
-//!   lanectl worktrees [--project NAME] [--dry-run]
-//!   lanectl keep <DIR> [--until TIME | --idle SECS] [--owner NAME]
-//!   lanectl unkeep <DIR> [--owner NAME]
+//!   lanectl clean [--dry-run | --survey [--sizes]] [--critical]
 //!   lanectl service install [--print]
 //!   lanectl service uninstall [--print]
 //!   lanectl service status
@@ -48,20 +44,14 @@
 //! - `--since` is a length (`90s`, `15m`, `2h`, `3d`), not a time: the use case
 //!   turns it into a time with its own clock.
 //! - `--owner` is read in one of two ways. Where it says who asks (`run`,
-//!   `acquire`, `keep`) it is an [`OwnerName`], which refuses the form
-//!   `run-<number>`. Where it names an owner to look for (`history`, `wait`,
-//!   `unkeep`, `inbox`) it is an [`OwnerQuery`], which accepts any name.
-//!   Whether a command named its owner, for the last line about unread notes, is
-//!   decided from the `Option` of the argument alone (see [`trailer`](super::trailer)).
+//!   `acquire`) it is an [`OwnerName`], which refuses the form `run-<number>`.
+//!   Where it names an owner to look for (`history`, `wait`) it is an
+//!   [`OwnerQuery`], which accepts any name.
 //! - `log --watch-seq` is not a filter: it names the one event at a place of the
 //!   record, so clap refuses it together with `--since`, `--kind`, `--job` and
 //!   `--limit`.
-//! - `keep --until` is an RFC 3339 time (see [`until`]), checked as the
-//!   argument is read. `keep --idle` is a number of seconds, at least one, and
-//!   clap refuses it together with `--until`: a keep ends in one way at most.
-//!   `keep` and `unkeep` name their owner `user` unless
-//!   `--owner` says otherwise: a name without the process id, so that
-//!   `unkeep` can take back what `keep` declared.
+//! - `keep`, `unkeep`, `inbox` and `worktrees` were removed: clap refuses them
+//!   as commands it does not know.
 //!
 //! # Errors
 //!
@@ -74,24 +64,20 @@ use clap::error::ErrorKind;
 use clap::{Args, Parser, Subcommand};
 use lanectl::app::settings::{PartialSettings, PartialTiming};
 use lanectl::app::{
-    AcquireHolder, AcquireRequest, HistoryRequest, InboxMode, InboxRequest, KeepRequest,
-    LogRequest, RunRequest, UnkeepRequest, WaitMode, WatchRequest,
+    AcquireHolder, AcquireRequest, HistoryRequest, LogRequest, RunRequest, WaitMode, WatchRequest,
 };
-use lanectl::domain::cleanup::KeepEnd;
 use lanectl::domain::history::{DEFAULT_BACK, LogFilter, LogKind, RecordLimit};
 use lanectl::domain::ids::{
     InvalidName, JobId, LeaseId, OwnerName, OwnerQuery, RecipeName, ResourceClass,
 };
 use lanectl::domain::job::{CommandLine, Priority};
 use lanectl::domain::queue::{HoldLimit, WaitLimit};
-use lanectl::domain::time::{Span, Timestamp};
+use lanectl::domain::time::Span;
 use lanectl::domain::watch::Seq;
 use lanectl::domain::watched::Watched;
-use lanectl::domain::worktree::ProjectName;
 
 use super::error::CliError;
 use super::help;
-use super::until;
 
 /// The longest length of time an argument may give, in seconds (one year).
 const MAX_SECS: u64 = 31_536_000;
@@ -141,9 +127,6 @@ pub enum Command {
     /// List what happened, oldest first: the events of jobs and of the daemon.
     #[command(long_about = help::log())]
     Log(LogArgs),
-    /// Read the notes about places you worked in that were removed.
-    #[command(long_about = help::inbox())]
-    Inbox(InboxArgs),
     /// Wait until other jobs have ended; takes no slot and writes nothing.
     #[command(long_about = help::wait())]
     Wait(WaitArgs),
@@ -154,16 +137,6 @@ pub enum Command {
     /// dependencies, caches); never a worktree, a clone or source.
     #[command(long_about = help::clean())]
     Clean(CleanArgs),
-    /// Remove the git worktrees of the projects in the settings that are no
-    /// longer used.
-    #[command(long_about = help::worktrees())]
-    Worktrees(WorktreesArgs),
-    /// Keep the build output of a workspace: `clean` never removes it.
-    #[command(long_about = help::keep())]
-    Keep(KeepArgs),
-    /// Take back a keep: `clean` may remove the build output again.
-    #[command(long_about = help::unkeep())]
-    Unkeep(UnkeepArgs),
     /// Keep the daemon running: register it with launchd (macOS) or systemd
     /// (Linux).
     #[command(long_about = help::service())]
@@ -358,61 +331,6 @@ pub struct CleanArgs {
     pub critical: bool,
 }
 
-/// The arguments of `worktrees`.
-#[derive(Debug, Args)]
-pub struct WorktreesArgs {
-    /// Only this project of `[worktrees.projects]`; every project when left
-    /// out.
-    #[arg(long, value_name = "NAME", value_parser = project_name)]
-    pub project: Option<ProjectName>,
-    /// Only show what would be removed, even when the mode of a project is
-    /// `on`.
-    #[arg(long)]
-    pub dry_run: bool,
-}
-
-/// The owner `keep` and `unkeep` use when `--owner` is left out. It is one
-/// name and not one that holds the process id (as the default owner of `run`
-/// does), so that `unkeep` finds what `keep` declared.
-pub const DEFAULT_KEEP_OWNER: &str = "user";
-
-/// The arguments of `keep`.
-#[derive(Debug, Args)]
-pub struct KeepArgs {
-    /// The directory whose build output stays. Relative to the current
-    /// directory when not absolute; it need not exist.
-    #[arg(value_name = "DIR")]
-    pub dir: PathBuf,
-    /// Keep it until this time, as `2026-12-01T09:30:00Z` (RFC 3339, the form
-    /// `status` prints; a UTC offset such as `+09:00` is accepted). The keep
-    /// has no end when neither this nor `--idle` is given.
-    #[arg(long, value_name = "TIME", value_parser = until::parse)]
-    pub until: Option<Timestamp>,
-    /// Keep it until the directory has gone this many seconds without work
-    /// of lanectl in it (a job or a lease in a workspace the keep covers);
-    /// the daemon then removes the keep. Keeping it again starts the count
-    /// again. Not with `--until`.
-    #[arg(long, value_name = "SECS", value_parser = seconds(), conflicts_with = "until")]
-    pub idle: Option<Span>,
-    /// Who asks. The default is `user`; `unkeep` needs the same name. A name
-    /// of the form `run-<number>` is refused: it is the one lanectl gives.
-    #[arg(long, value_name = "NAME", value_parser = name::<OwnerName>)]
-    pub owner: Option<OwnerName>,
-}
-
-/// The arguments of `unkeep`.
-#[derive(Debug, Args)]
-pub struct UnkeepArgs {
-    /// The directory `keep` was given, or any other way of naming the same
-    /// place (a link to it, for instance).
-    #[arg(value_name = "DIR")]
-    pub dir: PathBuf,
-    /// Whose keep to take back. The default is `user`, as for `keep`; to take
-    /// back a keep another owner declared, name that owner.
-    #[arg(long, value_name = "NAME", value_parser = name::<OwnerQuery>)]
-    pub owner: Option<OwnerQuery>,
-}
-
 /// The arguments of `heartbeat`.
 #[derive(Debug, Args)]
 pub struct HeartbeatArgs {
@@ -464,21 +382,6 @@ pub struct LogArgs {
     pub watch_seq: Option<Seq>,
 }
 
-/// The arguments of `inbox`.
-#[derive(Debug, Args)]
-pub struct InboxArgs {
-    /// Whose inbox: the name given to `run --owner`, `acquire --owner` or
-    /// `keep --owner`.
-    #[arg(long, value_name = "NAME", value_parser = name::<OwnerQuery>)]
-    pub owner: OwnerQuery,
-    /// Print the unread notes and mark none read.
-    #[arg(long)]
-    pub peek: bool,
-    /// Print the newest notes, read or not, and mark none read.
-    #[arg(long, help = help::all())]
-    pub all: bool,
-}
-
 /// What `wait` follows: exactly one of the three.
 #[derive(Debug, Args)]
 #[group(required = true, multiple = false)]
@@ -512,11 +415,6 @@ where
     T: for<'a> TryFrom<&'a str, Error = InvalidName>,
 {
     T::try_from(raw)
-}
-
-/// A project name, checked by the domain's own constructor.
-fn project_name(raw: &str) -> Result<ProjectName, lanectl::domain::worktree::InvalidProjectName> {
-    ProjectName::new(raw)
 }
 
 fn lease_id(raw: &str) -> Result<LeaseId, String> {
@@ -699,7 +597,7 @@ impl RunArgs {
 
 impl HistoryArgs {
     /// The request for the use case. `absolute` makes the workspace absolute
-    /// against the working directory; the entry passes it, as `keep` does.
+    /// against the working directory; the entry passes it.
     ///
     /// # Errors
     ///
@@ -714,21 +612,6 @@ impl HistoryArgs {
             owner: self.owner,
             workspace: self.workspace.map(absolute).map(utf8_path).transpose()?,
         })
-    }
-}
-
-impl InboxArgs {
-    /// The request for the use case.
-    pub fn into_request(self) -> InboxRequest {
-        let mode = match (self.all, self.peek) {
-            (true, _) => InboxMode::All,
-            (false, true) => InboxMode::Peek,
-            (false, false) => InboxMode::Take,
-        };
-        InboxRequest {
-            owner: self.owner,
-            mode,
-        }
     }
 }
 
@@ -768,58 +651,6 @@ impl WaitArgs {
         Ok(WatchRequest {
             watched,
             wait_timeout: self.wait_timeout,
-        })
-    }
-}
-
-/// The owner a keep is declared and taken back under: the one named, or
-/// [`DEFAULT_KEEP_OWNER`].
-fn keep_owner(named: Option<OwnerName>) -> Result<OwnerName, CliError> {
-    match named {
-        Some(owner) => Ok(owner),
-        None => Ok(OwnerName::new(DEFAULT_KEEP_OWNER)?),
-    }
-}
-
-impl KeepArgs {
-    /// The request for the use case. `absolute` makes the directory absolute
-    /// against the working directory; the entry passes it, as `service` does
-    /// for its paths.
-    ///
-    /// # Errors
-    ///
-    /// [`CliError::Name`] when the default owner name is refused;
-    /// [`CliError::Usage`] when the directory is not a UTF-8 path.
-    pub fn into_request(self, absolute: fn(PathBuf) -> PathBuf) -> Result<KeepRequest, CliError> {
-        // Clap refuses `--until` with `--idle`, so at most one is given.
-        let end = match (self.until, self.idle) {
-            (Some(until), _) => KeepEnd::At(until),
-            (None, Some(idle)) => KeepEnd::Idle(idle),
-            (None, None) => KeepEnd::Never,
-        };
-        Ok(KeepRequest {
-            path: utf8_path(absolute(self.dir))?,
-            owner: keep_owner(self.owner)?,
-            end,
-        })
-    }
-}
-
-impl UnkeepArgs {
-    /// The request for the use case; see [`KeepArgs::into_request`].
-    ///
-    /// # Errors
-    ///
-    /// [`CliError::Name`] when the default owner name is refused;
-    /// [`CliError::Usage`] when the directory is not a UTF-8 path.
-    pub fn into_request(self, absolute: fn(PathBuf) -> PathBuf) -> Result<UnkeepRequest, CliError> {
-        let owner = match self.owner {
-            Some(owner) => owner,
-            None => OwnerQuery::new(DEFAULT_KEEP_OWNER)?,
-        };
-        Ok(UnkeepRequest {
-            path: utf8_path(absolute(self.dir))?,
-            owner,
         })
     }
 }
@@ -1094,7 +925,6 @@ mod tests {
             "stale",
             "idle",
             "recent",
-            "kept",
             "claimed",
             "--dry-run",
             "--survey",
@@ -1118,126 +948,6 @@ mod tests {
         ] {
             assert!(settings.contains(part), "{part} missing:\n{settings}");
         }
-    }
-
-    #[test]
-    fn keep_takes_a_directory_an_until_and_an_owner() {
-        let Command::Keep(args) = parse(&["keep", "/work/a"]).unwrap().command else {
-            panic!("not keep");
-        };
-        let request = args.into_request(std::convert::identity).unwrap();
-        assert_eq!(request.path, PathBuf::from("/work/a"));
-        assert_eq!(request.owner.as_str(), "user");
-        assert_eq!(request.end, KeepEnd::Never);
-        let named = [
-            "keep",
-            "work",
-            "--until",
-            "2023-11-14T22:13:20Z",
-            "--owner",
-            "agent-1",
-        ];
-        let Command::Keep(args) = parse(&named).unwrap().command else {
-            panic!("not keep");
-        };
-        let request = args
-            .into_request(|dir| PathBuf::from("/cwd").join(dir))
-            .unwrap();
-        assert_eq!(request.path, PathBuf::from("/cwd/work"));
-        assert_eq!(request.owner.as_str(), "agent-1");
-        assert_eq!(
-            request.end,
-            KeepEnd::At(Timestamp::from_micros(1_700_000_000_000_000))
-        );
-        assert!(parse(&["keep"]).is_err());
-        assert!(parse(&["keep", "a", "b"]).is_err());
-        assert!(parse(&["keep", "a", "--until", "tomorrow"]).is_err());
-        assert!(parse(&["keep", "a", "--owner", "has space"]).is_err());
-    }
-
-    #[test]
-    fn keep_takes_an_idle_span_in_seconds_and_not_together_with_an_until() {
-        let Command::Keep(args) = parse(&["keep", "/work/a", "--idle", "3600"])
-            .unwrap()
-            .command
-        else {
-            panic!("not keep");
-        };
-        let request = args.into_request(std::convert::identity).unwrap();
-        assert_eq!(request.end, KeepEnd::Idle(Span::from_secs(3600)));
-        for refused in [
-            &["keep", "a", "--idle", "0"][..],
-            &["keep", "a", "--idle", "-5"],
-            &["keep", "a", "--idle", "an hour"],
-            &["keep", "a", "--idle"],
-        ] {
-            assert!(parse(refused).is_err(), "{refused:?}");
-        }
-        let both = parse(&[
-            "keep",
-            "a",
-            "--idle",
-            "60",
-            "--until",
-            "2023-11-14T22:13:20Z",
-        ]);
-        let Err(error) = both else {
-            panic!("--idle and --until together are a usage error");
-        };
-        assert_eq!(error.kind(), ErrorKind::ArgumentConflict);
-        assert!(parse(&["unkeep", "a", "--idle", "60"]).is_err());
-    }
-
-    #[test]
-    fn unkeep_takes_a_directory_and_an_owner_and_the_same_default_owner_as_keep() {
-        let Command::Unkeep(args) = parse(&["unkeep", "/work/a"]).unwrap().command else {
-            panic!("not unkeep");
-        };
-        let request = args.into_request(std::convert::identity).unwrap();
-        assert_eq!(request.path, PathBuf::from("/work/a"));
-        assert_eq!(request.owner.as_str(), DEFAULT_KEEP_OWNER);
-        let named = parse(&["unkeep", "/work/a", "--owner", "beta"]).unwrap();
-        let Command::Unkeep(args) = named.command else {
-            panic!("not unkeep");
-        };
-        assert_eq!(
-            args.into_request(std::convert::identity)
-                .unwrap()
-                .owner
-                .as_str(),
-            "beta"
-        );
-        assert!(parse(&["unkeep"]).is_err());
-        assert!(parse(&["unkeep", "a", "--until", "2023-11-14T22:13:20Z"]).is_err());
-    }
-
-    #[test]
-    fn the_help_of_keep_and_unkeep_and_of_the_agent_say_how_a_keep_works() {
-        let keep = long_help(&["keep"]);
-        for part in [
-            "--until",
-            "--idle",
-            "RFC 3339",
-            "--owner",
-            "one inside it",
-            "band `kept`",
-            "only a critical reclaim",
-            "lanectl unkeep",
-            "cleanup.keep",
-            "125",
-        ] {
-            assert!(keep.contains(part), "{part} missing:\n{keep}");
-        }
-        let unkeep = long_help(&["unkeep"]);
-        for part in ["--owner", "still name", "does not exist is a success"] {
-            assert!(unkeep.contains(part), "{part} missing:\n{unkeep}");
-        }
-        let agent = long_help(&[]);
-        for part in ["lanectl keep ", "lanectl unkeep ", "build output must stay"] {
-            assert!(agent.contains(part), "{part} missing:\n{agent}");
-        }
-        let settings = long_help(&["config", "show"]);
-        assert!(settings.contains("keep = ["), "{settings}");
     }
 
     #[test]
@@ -1428,7 +1138,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn keep_unkeep_and_history_refuse_a_path_that_is_not_utf8_before_asking() {
+    fn history_refuses_a_path_that_is_not_utf8_before_asking() {
         use std::ffi::OsStr;
         use std::os::unix::ffi::OsStrExt as _;
 
@@ -1448,14 +1158,6 @@ mod tests {
             assert!(message.contains("/work/a\u{fffd}"), "{message}");
             assert!(message.contains("lanectl takes UTF-8 paths"), "{message}");
         };
-        let Command::Keep(keep) = cli("keep", None) else {
-            panic!("not keep");
-        };
-        refused(keep.into_request(|path| path).map(drop));
-        let Command::Unkeep(unkeep) = cli("unkeep", None) else {
-            panic!("not unkeep");
-        };
-        refused(unkeep.into_request(|path| path).map(drop));
         let Command::History(history) = cli("history", Some("--workspace")) else {
             panic!("not history");
         };
@@ -1489,7 +1191,7 @@ mod tests {
     fn the_help_of_log_lists_the_kinds_and_the_help_of_the_agent_names_the_pattern_of_the_background()
      {
         let help = long_help(&["log"]);
-        for kind in ["job_queued", "stray_seen", "workspace_unkept"] {
+        for kind in ["job_queued", "stray_seen", "space_removed"] {
             assert!(help.contains(kind), "{kind} missing:\n{help}");
         }
         let agent = long_help(&[]);
@@ -1522,7 +1224,6 @@ mod tests {
         for argv in [
             &["run", "--owner", "run-123", "--", "true"][..],
             &["acquire", "--owner", "run-123", "--pid", "5", "w"][..],
-            &["keep", "/work/a", "--owner", "run-123"][..],
         ] {
             let err = parse(argv).unwrap_err().to_string();
             assert!(
@@ -1531,15 +1232,28 @@ mod tests {
             );
         }
         assert!(parse(&["run", "--owner", "run-x", "--", "true"]).is_ok());
-        // `unkeep` names a declaration that is there, so it takes the form.
-        let Command::Unkeep(args) = parse(&["unkeep", "/work/a", "--owner", "run-123"])
-            .unwrap()
-            .command
-        else {
-            panic!("not unkeep");
-        };
-        let request = args.into_request(std::convert::identity).unwrap();
-        assert_eq!(request.owner.as_str(), "run-123");
+    }
+
+    #[test]
+    fn the_removed_commands_are_commands_clap_does_not_know() {
+        for argv in [
+            &["keep", "/work/a"][..],
+            &["unkeep", "/work/a"],
+            &["inbox", "--owner", "agent-a"],
+            &["worktrees", "--dry-run"],
+        ] {
+            let error = parse(argv).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::InvalidSubcommand, "{argv:?}");
+        }
+        let top = long_help(&[]);
+        for gone in [
+            "lanectl keep ",
+            "lanectl unkeep ",
+            "lanectl inbox ",
+            "lanectl worktrees ",
+        ] {
+            assert!(!top.contains(gone), "{gone} still in:\n{top}");
+        }
     }
 
     #[test]
@@ -1556,34 +1270,6 @@ mod tests {
     }
 
     #[test]
-    fn inbox_needs_an_owner_and_reads_and_marks_unless_asked_not_to() {
-        assert!(parse(&["inbox"]).is_err());
-        let mode = |argv: &[&str]| {
-            let Command::Inbox(args) = parse(argv).unwrap().command else {
-                panic!("not inbox");
-            };
-            args.into_request().mode
-        };
-        assert_eq!(mode(&["inbox", "--owner", "agent-a"]), InboxMode::Take);
-        assert_eq!(
-            mode(&["inbox", "--owner", "agent-a", "--peek"]),
-            InboxMode::Peek
-        );
-        assert_eq!(
-            mode(&["inbox", "--owner", "agent-a", "--all"]),
-            InboxMode::All
-        );
-        assert_eq!(
-            mode(&["inbox", "--owner", "agent-a", "--all", "--peek"]),
-            InboxMode::All,
-            "--all marks nothing either"
-        );
-        // The owner is one to look for: the default form of a run is accepted.
-        assert!(parse(&["inbox", "--owner", "run-4242"]).is_ok());
-        assert!(parse(&["inbox", "--owner", "has space"]).is_err());
-    }
-
-    #[test]
     fn log_watch_seq_is_a_place_from_one_and_goes_with_no_filter() {
         let Command::Log(args) = parse(&["log", "--watch-seq", "7"]).unwrap().command else {
             panic!("not log");
@@ -1591,7 +1277,7 @@ mod tests {
         assert_eq!(args.watch_seq, Some(Seq::new(7)));
         for refused in [
             &["log", "--watch-seq", "7", "--since", "1h"][..],
-            &["log", "--watch-seq", "7", "--kind", "worktree_removed"],
+            &["log", "--watch-seq", "7", "--kind", "space_removed"],
             &[
                 "log",
                 "--watch-seq",
@@ -1609,17 +1295,10 @@ mod tests {
     }
 
     #[test]
-    fn the_help_says_how_an_owner_reads_its_notes_and_how_a_push_command_reads_an_event() {
+    fn the_help_says_how_a_push_command_reads_an_event() {
         let log = long_help(&["log"]);
         assert!(log.contains("--watch-seq"), "{log}");
         assert!(log.contains("LANECTL_PUSH_EXE"), "{log}");
-        let inbox = long_help(&["inbox"]);
-        assert!(
-            inbox.contains("--peek") && inbox.contains("marks nothing"),
-            "{inbox}"
-        );
-        let top = long_help(&[]);
-        assert!(top.contains("lanectl inbox --owner"), "{top}");
         let settings = long_help(&["config", "show"]);
         for part in [
             "[[notify.push]]",

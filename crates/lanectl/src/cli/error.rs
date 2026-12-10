@@ -46,11 +46,11 @@
 //!   error or no answer; the command does not read the store in its place (see
 //!   the `client` module).
 //! - [`CliError::NoDaemon`]: `run`, `acquire`, `release`, `heartbeat`, `wait`,
-//!   `status`, `clean`, `worktrees`, `history`, `log`, `inbox`, `keep` and
-//!   `unkeep` ask the daemon, and none answers for the state directory (no address file, or
-//!   nothing takes a connection at it). The message says to start it with
-//!   `lanectl service install`. A `clean` or `worktrees` whose daemon stopped
-//!   before the removal was done is a [`CliError::Client`] that says so.
+//!   `status`, `clean`, `history` and `log` ask the daemon, and none answers
+//!   for the state directory (no address file, or nothing takes a connection
+//!   at it). The message says to start it with `lanectl service install`. A
+//!   `clean` whose daemon stopped before the removal was done is a
+//!   [`CliError::Client`] that says so.
 //! - [`CliError::Name`]: a name made by the command was refused by the domain.
 //! - [`CliError::Runtime`]: the async runtime could not be started.
 //! - [`CliError::Output`]: the result could not be written to stdout.

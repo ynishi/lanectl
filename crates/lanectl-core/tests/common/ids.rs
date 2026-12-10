@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use lanectl_core::app::ports::IdSource;
 use lanectl_core::app::space::SpaceIds;
-use lanectl_core::domain::ids::{JobId, KeepId, LeaseId};
+use lanectl_core::domain::ids::{JobId, LeaseId};
 use lanectl_core::domain::space::{ClaimId, RemovalId, SelectionId};
 use uuid::Uuid;
 
@@ -26,10 +26,6 @@ impl IdSource for FixedIds {
 
     fn lease_id(&self) -> LeaseId {
         LeaseId::new(self.next())
-    }
-
-    fn keep_id(&self) -> KeepId {
-        KeepId::new(self.next())
     }
 }
 

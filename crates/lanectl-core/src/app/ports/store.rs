@@ -31,16 +31,10 @@
 //! more, of when a daemon first saw it. What a cleaning holds is kept there too,
 //! for the life of the daemon: one hold per workspace held for a cleaning, which
 //! every use case that loads the queue reads back, so a hold stops a job
-//! whichever command places it. What
-//! `lanectl keep` declared is kept there too: one per (path, owner), which
-//! a cleaning reads before it looks at a workspace; the keeps of the settings
-//! are not stored. The workspaces lanectl knows, and when each was last used,
-//! are kept from the jobs (and, for the lapse of an idle keep, from the
-//! leases held there too), and outlive the history of the jobs they come
-//! from. What is written down for the owners who worked in a
-//! place that was removed is kept there too: one note for each owner and event
-//! (an inbox), written in the same write as the event, and one row that says
-//! how far the push loop of the daemon has got in the record of the daemon.
+//! whichever command places it. The workspaces lanectl knows are kept from
+//! the jobs, and outlive the history of the jobs they come from. One row
+//! says how far the push loop of the daemon has got in the record of the
+//! daemon.
 //! The record is read back for `history`, `log` and
 //! `wait`: the jobs that ended since a time, the events of jobs and of the
 //! daemon since a time, and the last job of an owner. Which of them to ask for,
@@ -67,34 +61,23 @@
 
 use std::future::Future;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use thiserror::Error;
 
 use super::SourceError;
 use crate::domain::census::{Reported, Snapshot};
-use crate::domain::cleanup::{DeclaredKeep, WorkspaceUse};
 use crate::domain::event::Event;
 use crate::domain::guard::{LeaseLoad, Sighting};
 use crate::domain::health::{GaugeId, GaugeRecord, ReactionKey, ReactionRecord, ScheduleName};
 use crate::domain::history::{JobFilter, LogFilter, RecordLimit};
-use crate::domain::ids::{JobId, KeepId, LeaseId, OwnerName, OwnerQuery, WorkspaceKey};
-use crate::domain::inbox::{Letter, LetterId, Used};
+use crate::domain::ids::{JobId, LeaseId, OwnerQuery, WorkspaceKey};
 use crate::domain::job::Job;
 use crate::domain::lease::Lease;
 use crate::domain::owner::ProcessIdentity;
 use crate::domain::queue::Cleaning;
 use crate::domain::time::Timestamp;
 use crate::domain::watch::{DaemonBeat, DaemonRun, Seq, WatchEvent};
-
-/// Which notes of an inbox to read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Which {
-    /// Every note that was not read.
-    Unread,
-    /// The newest `n` notes, read or not.
-    Newest(usize),
-}
 
 /// Why a store operation failed.
 #[derive(Debug, Error)]
@@ -267,63 +250,6 @@ pub trait StoreTx {
     /// A [`StoreError`] when the read fails.
     fn newest_watch_seq(&self) -> Result<Seq, StoreError>;
 
-    /// The owners whose inbox holds a note about each of the events at `seqs`.
-    /// An event no note was written for is not in the answer.
-    ///
-    /// # Errors
-    ///
-    /// A [`StoreError`] when the read fails, or [`StoreError::Corrupt`] when a
-    /// stored name is not an owner name.
-    fn addressees_of(&self, seqs: &[Seq])
-    -> Result<BTreeMap<Seq, BTreeSet<OwnerName>>, StoreError>;
-
-    /// The owners that had a job in any of the workspaces `keys`, each with
-    /// the newest time any such job recorded: the one definition of the last
-    /// use of a workspace that [`workspace_uses`](Self::workspace_uses) has.
-    /// Not limited by any period. In owner order.
-    ///
-    /// # Errors
-    ///
-    /// A [`StoreError`] when the read fails, or [`StoreError::Corrupt`] when a
-    /// stored name is not an owner name.
-    fn owners_who_used(&self, keys: &[WorkspaceKey]) -> Result<Vec<Used>, StoreError>;
-
-    /// Writes a note, unread and made at `at`, for each of `owners` about the
-    /// event at `seq`.
-    ///
-    /// # Errors
-    ///
-    /// A [`StoreError`] when the write fails.
-    fn put_letters(
-        &mut self,
-        seq: Seq,
-        owners: &BTreeSet<OwnerName>,
-        at: Timestamp,
-    ) -> Result<(), StoreError>;
-
-    /// The notes in the inbox of `owner`, the oldest first.
-    ///
-    /// # Errors
-    ///
-    /// A [`StoreError`] when the read fails, or [`StoreError::Corrupt`] when a
-    /// row is not a note.
-    fn letters(&self, owner: &OwnerQuery, which: Which) -> Result<Vec<Letter>, StoreError>;
-
-    /// Marks the notes `ids` read at `at`. A note that was read keeps the time
-    /// it was read at.
-    ///
-    /// # Errors
-    ///
-    /// A [`StoreError`] when the write fails.
-    fn mark_read(&mut self, ids: &[LetterId], at: Timestamp) -> Result<(), StoreError>;
-
-    /// How many unread notes the inbox of `owner` holds.
-    ///
-    /// # Errors
-    ///
-    /// A [`StoreError`] when the read fails.
-    fn unread(&self, owner: &OwnerQuery) -> Result<u64, StoreError>;
-
     /// The place of the last event the push loop has dealt with, or `None`
     /// when no push loop ever ran.
     ///
@@ -416,24 +342,6 @@ pub trait StoreTx {
     ///
     /// A [`StoreError`] when the read fails.
     fn known_workspaces(&self) -> Result<Vec<WorkspaceKey>, StoreError>;
-
-    /// Each workspace of any job ever recorded, with the newest time any job
-    /// in it was queued, seen waiting, started or ended, in workspace order.
-    ///
-    /// # Errors
-    ///
-    /// A [`StoreError`] when the read fails.
-    fn workspace_uses(&self) -> Result<Vec<WorkspaceUse>, StoreError>;
-
-    /// Each workspace a lease was ever held in (the workspace of the lease's
-    /// job), with the newest time any lease there was granted, beat or ended,
-    /// in workspace order. A lease whose job is not stored is not counted.
-    ///
-    /// # Errors
-    ///
-    /// A [`StoreError`] when the read fails, or [`StoreError::Corrupt`] when a
-    /// stored workspace is not a workspace key.
-    fn lease_uses(&self) -> Result<Vec<WorkspaceUse>, StoreError>;
 
     /// The holds for a cleaning that are stored, in order of their target.
     ///
@@ -625,31 +533,6 @@ pub trait StoreTx {
         name: &ScheduleName,
         first_seen_at: Timestamp,
     ) -> Result<(), StoreError>;
-
-    /// The keeps that were declared, expired ones included, in order of their
-    /// path and then of their owner. Which of them count now is
-    /// [`Keeps::in_force`](crate::domain::cleanup::Keeps::in_force)'s.
-    ///
-    /// # Errors
-    ///
-    /// A [`StoreError`] when the read fails, or [`StoreError::Corrupt`] when a
-    /// row is not a keep that could have been declared.
-    fn keeps(&self) -> Result<Vec<DeclaredKeep>, StoreError>;
-
-    /// Stores `keep`, replacing the one of the same id, and the one of the
-    /// same path and owner: a path has one declaration for each owner.
-    ///
-    /// # Errors
-    ///
-    /// A [`StoreError`] when the write fails.
-    fn put_keep(&mut self, keep: &DeclaredKeep) -> Result<(), StoreError>;
-
-    /// Removes the keep with this id; nothing happens when there is none.
-    ///
-    /// # Errors
-    ///
-    /// A [`StoreError`] when the write fails.
-    fn delete_keep(&mut self, id: KeepId) -> Result<(), StoreError>;
 
     /// What the census keeps between runs: the last snapshot and the
     /// directories already reported. Both empty before the first census.

@@ -1,6 +1,7 @@
 //! The file store: what a write keeps across a reopen, what a failed write
-//! leaves, the rotation of the history, a damaged history, and the upgrade of
-//! a store of version 1.
+//! leaves, the rotation of the history, a damaged history, what an earlier
+//! version kept that this one dropped, and the upgrade of a store of
+//! version 1.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -8,15 +9,13 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use super::{FileStore, HISTORY_DIR, STATE_FILE};
-use crate::app::ports::{Store, StoreError, Which};
+use crate::app::ports::{Store, StoreError};
 use crate::domain::census::DirPath;
-use crate::domain::cleanup::{KeepEnd, WorkspaceUse};
 use crate::domain::health::{Bytes, ReactionKey, ReactionRecord, ScheduleName};
-use crate::domain::ids::{OwnerName, OwnerQuery, WorkspaceKey};
-use crate::domain::inbox::Read;
+use crate::domain::ids::WorkspaceKey;
 use crate::domain::job::JobState;
 use crate::domain::lease::Lease;
-use crate::domain::time::{Span, Timestamp};
+use crate::domain::time::Timestamp;
 use crate::domain::watch::{Seq, WatchEvent};
 
 fn at(micros: i64) -> Timestamp {
@@ -25,14 +24,6 @@ fn at(micros: i64) -> Timestamp {
 
 fn started(micros: i64) -> WatchEvent {
     WatchEvent::DaemonStarted { at: at(micros) }
-}
-
-fn owner() -> OwnerName {
-    OwnerName::new("agent-a").unwrap()
-}
-
-fn query() -> OwnerQuery {
-    OwnerQuery::new("agent-a").unwrap()
 }
 
 /// Appends one watch event in a write of its own.
@@ -67,10 +58,7 @@ async fn what_a_write_kept_is_there_after_a_reopen() {
     let first = append(&store, 10).await;
     let second = append(&store, 20).await;
     store
-        .write(move |tx| {
-            tx.put_letters(second, &BTreeSet::from([owner()]), at(21))?;
-            tx.put_push_cursor(first)
-        })
+        .write(move |tx| tx.put_push_cursor(first))
         .await
         .unwrap();
     drop(store);
@@ -80,19 +68,10 @@ async fn what_a_write_kept_is_there_after_a_reopen() {
         watch(&store).await,
         [(first, started(10)), (second, started(20))]
     );
-    let (letters, cursor, newest) = store
-        .read(|tx| {
-            Ok((
-                tx.letters(&query(), Which::Unread)?,
-                tx.push_cursor()?,
-                tx.newest_watch_seq()?,
-            ))
-        })
+    let (cursor, newest) = store
+        .read(|tx| Ok((tx.push_cursor()?, tx.newest_watch_seq()?)))
         .await
         .unwrap();
-    assert_eq!(letters.len(), 1);
-    assert_eq!(letters[0].about, (second, started(20)));
-    assert_eq!(letters[0].read, Read::Unread);
     assert_eq!(cursor, Some(first));
     assert_eq!(newest, second);
     let third = append(&store, 30).await;
@@ -193,23 +172,107 @@ async fn a_write_that_fails_after_its_lines_reached_the_files_is_read_back_and_n
 }
 
 #[tokio::test]
-async fn a_second_note_to_one_owner_about_one_event_is_refused_and_the_first_stays() {
+async fn a_state_file_with_the_keeps_and_the_inbox_of_an_earlier_version_loads_and_drops_them() {
+    let dir = tempfile::tempdir().unwrap();
+    // What a daemon that still had keeps and an inbox wrote: a keep that
+    // lapses after a day unused, a note about an event, the counter of the
+    // notes, and the last use of a workspace by a lease.
+    let state = json!({
+        "version": 2,
+        "last_seq": 4,
+        "jobs": [],
+        "leases": [],
+        "small": {
+            "keeps": [[
+                "01890000-0000-7000-8000-000000000003",
+                {
+                    "id": "01890000-0000-7000-8000-000000000003",
+                    "path": "/work/proj",
+                    "owner": "agent-a",
+                    "at": 1_500,
+                    "end": {"Idle": 86_400_000_000_i64},
+                },
+            ]],
+            "notes": [{"id": 1, "to": "agent-a", "seq": 3, "at": 100, "read": "Unread"}],
+            "next_note": 1,
+            "push_cursor": 2,
+            "uses": [["/work/proj", {"job": 3_000, "lease": 4_000}]],
+        },
+    });
+    tokio::fs::write(
+        dir.path().join(STATE_FILE),
+        serde_json::to_vec(&state).unwrap(),
+    )
+    .await
+    .unwrap();
+
+    let store = FileStore::open(dir.path()).unwrap();
+    let (known, cursor, newest) = store
+        .read(|tx| {
+            Ok((
+                tx.known_workspaces()?,
+                tx.push_cursor()?,
+                tx.newest_watch_seq()?,
+            ))
+        })
+        .await
+        .unwrap();
+    assert_eq!(known, [WorkspaceKey::new("/work/proj").unwrap()]);
+    assert_eq!(cursor, Some(Seq::new(2)));
+    assert_eq!(newest, Seq::new(4));
+    assert_eq!(append(&store, 10).await, Seq::new(5));
+    drop(store);
+
+    let written: Value =
+        serde_json::from_slice(&tokio::fs::read(dir.path().join(STATE_FILE)).await.unwrap())
+            .unwrap();
+    for dropped in ["keeps", "notes", "next_note"] {
+        assert!(
+            written["small"].get(dropped).is_none(),
+            "{dropped} is written no more: {written}"
+        );
+    }
+    assert_eq!(
+        written["small"]["uses"],
+        json!([["/work/proj", {"job": 3_000}]])
+    );
+}
+
+#[tokio::test]
+async fn a_history_line_of_a_keep_or_a_removed_worktree_is_read_as_a_retired_event() {
     let dir = tempfile::tempdir().unwrap();
     let store = FileStore::open(dir.path()).unwrap();
-    let seq = append(&store, 10).await;
-    store
-        .write(move |tx| tx.put_letters(seq, &BTreeSet::from([owner()]), at(11)))
-        .await
-        .unwrap();
-    let again = store
-        .write(move |tx| tx.put_letters(seq, &BTreeSet::from([owner()]), at(12)))
-        .await;
-    assert!(matches!(again, Err(StoreError::Query(_))), "{again:?}");
-    let letters = store
-        .read(|tx| tx.letters(&query(), Which::Newest(5)))
-        .await
-        .unwrap();
-    assert_eq!(letters.len(), 1);
+    append(&store, 10).await;
+    drop(store);
+    let file = dir.path().join(HISTORY_DIR).join("watch.000001.jsonl");
+    let mut text = tokio::fs::read_to_string(&file).await.unwrap();
+    let first: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+    let old = [
+        json!({"type": "workspace_kept", "path": "/work/proj", "by": "agent-a", "end": "Never"}),
+        json!({"type": "workspace_unkept", "path": "/work/proj", "by": "agent-a", "lapsed": null}),
+        json!({"type": "worktree_removed", "project": "web", "path": "/work/a", "branch": null}),
+    ];
+    for (n, mut event) in old.into_iter().enumerate() {
+        event["at"] = first["event"]["at"].clone();
+        let line = json!({"seq": n + 2, "event": event});
+        text.push_str(&format!("{line}\n"));
+    }
+    tokio::fs::write(&file, text).await.unwrap();
+
+    let store = FileStore::open(dir.path()).unwrap();
+    let retired = |kind: &str| WatchEvent::Retired {
+        at: at(10),
+        kind: kind.to_owned(),
+    };
+    assert_eq!(
+        watch(&store).await,
+        vec![
+            (Seq::new(1), started(10)),
+            (Seq::new(2), retired("workspace_kept")),
+            (Seq::new(3), retired("workspace_unkept")),
+            (Seq::new(4), retired("worktree_removed")),
+        ]
+    );
 }
 
 #[tokio::test]
@@ -371,7 +434,8 @@ const V1_LEASE: &str = "01890000-0000-7000-8000-000000000002";
 const V1_KEEP: &str = "01890000-0000-7000-8000-000000000003";
 const V1_HISTORY: &str = "jobs.000001.jsonl";
 
-/// A keep as version 1 wrote it: it lapses after a day unused.
+/// A keep as version 1 wrote it: it lapses after a day unused. This version
+/// has no keeps, so the upgrade does not read it.
 fn v1_keep() -> Value {
     json!({
         "id": V1_KEEP,
@@ -462,35 +526,20 @@ async fn a_store_of_version_1_is_upgraded_keeping_what_cannot_be_observed_again(
     let old = write_v1(dir.path(), &v1_state(v1_keep())).await;
 
     let store = FileStore::open(dir.path()).unwrap();
-    let (keeps, jobs, leases, schedules) = store
-        .read(|tx| {
-            Ok((
-                tx.keeps()?,
-                tx.live_jobs()?,
-                tx.active_leases()?,
-                tx.schedules()?,
-            ))
-        })
+    let (jobs, leases, schedules) = store
+        .read(|tx| Ok((tx.live_jobs()?, tx.active_leases()?, tx.schedules()?)))
         .await
         .unwrap();
-    let (uses, lease_uses, cursor, newest) = store
+    let (known, cursor, newest) = store
         .read(|tx| {
             Ok((
-                tx.workspace_uses()?,
-                tx.lease_uses()?,
+                tx.known_workspaces()?,
                 tx.push_cursor()?,
                 tx.newest_watch_seq()?,
             ))
         })
         .await
         .unwrap();
-    assert_eq!(keeps.len(), 1);
-    assert_eq!(keeps[0].id.as_uuid().to_string(), V1_KEEP);
-    assert_eq!(keeps[0].path.as_str(), "/work/proj");
-    assert_eq!(
-        keeps[0].end,
-        KeepEnd::Idle(Span::from_micros(86_400_000_000))
-    );
     assert_eq!(jobs.len(), 1);
     assert_eq!(jobs[0].id().as_uuid().to_string(), V1_JOB);
     assert!(
@@ -510,21 +559,7 @@ async fn a_store_of_version_1_is_upgraded_keeping_what_cannot_be_observed_again(
         schedules,
         [(ScheduleName::new("disk-free").unwrap(), at(500))]
     );
-    let workspace = WorkspaceKey::new("/work/proj").unwrap();
-    assert_eq!(
-        uses,
-        [WorkspaceUse {
-            workspace: workspace.clone(),
-            last_used: at(3_000)
-        }]
-    );
-    assert_eq!(
-        lease_uses,
-        [WorkspaceUse {
-            workspace,
-            last_used: at(4_000)
-        }]
-    );
+    assert_eq!(known, [WorkspaceKey::new("/work/proj").unwrap()]);
     assert_eq!(cursor, Some(Seq::new(5)));
     assert_eq!(newest, Seq::new(7));
     let runs = store.read(|tx| tx.reaction_runs()).await.unwrap();
@@ -542,6 +577,10 @@ async fn a_store_of_version_1_is_upgraded_keeping_what_cannot_be_observed_again(
         serde_json::from_slice(&tokio::fs::read(dir.path().join(STATE_FILE)).await.unwrap())
             .unwrap();
     assert_eq!(state["version"], 2);
+    assert!(
+        state["small"].get("keeps").is_none(),
+        "the keeps are not carried: {state}"
+    );
     assert_eq!(
         append(&store, 10).await,
         Seq::new(8),
@@ -551,7 +590,7 @@ async fn a_store_of_version_1_is_upgraded_keeping_what_cannot_be_observed_again(
 
     let before = tokio::fs::read(dir.path().join(STATE_FILE)).await.unwrap();
     let store = FileStore::open(dir.path()).unwrap();
-    assert_eq!(store.read(|tx| tx.keeps()).await.unwrap().len(), 1);
+    assert_eq!(store.read(|tx| tx.live_jobs()).await.unwrap().len(), 1);
     assert_eq!(watch(&store).await.len(), 1);
     assert_eq!(
         tokio::fs::read(dir.path().join(STATE_FILE)).await.unwrap(),
@@ -647,29 +686,45 @@ async fn a_state_file_of_version_1_that_has_the_small_part_is_loaded_as_it_is() 
     .unwrap();
 
     let store = FileStore::open(dir.path()).unwrap();
-    assert!(store.read(|tx| tx.keeps()).await.unwrap().is_empty());
+    assert!(store.read(|tx| tx.live_jobs()).await.unwrap().is_empty());
     assert!(
         !v1_copy(dir.path()).exists(),
         "no copy is made of a file that is not upgraded"
     );
 }
 
-#[tokio::test]
-async fn a_store_of_version_1_with_a_keep_that_cannot_be_read_fails_and_is_left_as_it_was() {
-    let dir = tempfile::tempdir().unwrap();
-    let broken = json!({
+/// A keep of version 1 that could not be read as one.
+fn v1_broken_keep() -> Value {
+    json!({
         "id": "not a uuid",
         "path": "/work/proj",
         "owner": "agent-a",
         "declared_at": 1_500,
-    });
-    let old = write_v1(dir.path(), &v1_state(broken)).await;
+    })
+}
+
+#[tokio::test]
+async fn a_store_of_version_1_with_a_keep_that_cannot_be_read_is_upgraded_without_it() {
+    let dir = tempfile::tempdir().unwrap();
+    write_v1(dir.path(), &v1_state(v1_broken_keep())).await;
+
+    let store = FileStore::open(dir.path()).unwrap();
+    assert_eq!(store.read(|tx| tx.live_jobs()).await.unwrap().len(), 1);
+    assert!(v1_copy(dir.path()).exists());
+}
+
+#[tokio::test]
+async fn a_store_of_version_1_with_a_lease_that_cannot_be_read_fails_and_is_left_as_it_was() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = v1_state(v1_keep());
+    state["leases"][0]["id"] = json!("not a uuid");
+    let old = write_v1(dir.path(), &state).await;
 
     match FileStore::open(dir.path()) {
         Err(StoreError::Corrupt(error)) => {
             let text = error.to_string();
             assert!(text.contains(STATE_FILE), "{text}");
-            assert!(text.contains("keeps"), "{text}");
+            assert!(text.contains("leases"), "{text}");
         }
         other => panic!("{other:?}"),
     }

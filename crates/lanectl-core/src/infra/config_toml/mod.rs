@@ -130,7 +130,6 @@
 //!
 //! [cleanup]
 //! max_hold = 1800          # seconds a hold for a removal lasts at most (longer than zero and than timing.signal_grace)
-//! keep = ["/work/main"]    # absolute paths a reclaim takes last (none by default)
 //!
 //! # Where a reclaim of space looks for regenerable resources (build output, dependencies,
 //! # caches: never a worktree, a clone or source), and how much it wants. Nothing is reclaimed
@@ -226,32 +225,14 @@
 //! recover_below = "14GiB"
 //! on_alert = [{ do = "command", argv = ["notify-send", "java is large"] }]
 //!
-//! # The git worktrees of a repository that are no longer used, removed by `lanectl worktrees`
-//! # (or by a schedule's `{ do = "worktrees" }`). Nothing is removed unless a project is written
-//! # with `mode = "on"`.
-//! [worktrees]
-//! git = "/usr/bin/git"     # an absolute path; this is the default. On macOS it is a stub that
-//!                          # offers to install the developer tools when they are not installed.
-//!
-//! [worktrees.projects.webapp]   # the name follows the rule of a disk's
-//! repo = "/abs/path/to/repo"   # required, absolute: the repository whose worktrees it looks at
-//! mode = "dry_run"             # off | dry_run | on; the default is dry_run
-//! grace = 900                  # seconds, longer than zero: left alone this long after it was made
-//! pushed = true                # every commit reachable from HEAD is on a remote (the default)
-//! merged = false               # HEAD is in main_branch (the default is not to look)
-//! # idle = 86400               # seconds, longer than zero: not touched for this long (not looked at unless written)
-//! # main_branch = "main"       # what `merged` compares with; the branch of the main checkout unless written
-//!
-//! # Telling the owners who worked in a place that was removed, and the commands the daemon
-//! # runs for events of its record. Nothing is pushed unless a rule is written.
+//! # The commands the daemon runs for events of its record. Nothing is pushed unless a rule is
+//! # written.
 //! [notify]
-//! lookback = 604800            # seconds, longer than zero: an owner whose last job in a removed place
-//!                              # is no longer ago than this gets a note (7 days)
 //! every = 5                    # seconds, longer than zero: how long the push loop sleeps between rounds
 //!
 //! [[notify.push]]
 //! name = "tell-agents"                    # used once; the record says which rule failed by it
-//! kinds = ["worktree_removed"]            # one or more kinds of event of the daemon (`log --help`)
+//! kinds = ["space_reclaimed"]             # one or more kinds of event of the daemon (`log --help`)
 //! argv = ["/abs/path/to/notify-agent"]    # an absolute program, and its arguments
 //! timeout = 30                            # seconds, longer than zero; 30 unless written
 //!
@@ -338,24 +319,11 @@
 //! `clean` in it, whose time can pass `timeout` by the time a removal that
 //! has started takes to return.
 //!
-//! `{ do = "worktrees" }` in a `run` removes the unused worktrees of every project, as
-//! `lanectl worktrees` does, each in its own mode; `{ do = "worktrees", project = "webapp" }`
-//! only those of that project, which must be in `[worktrees.projects]` (a `project` that is not
-//! is refused naming its key). It takes no `argv`, and an `on_alert` list refuses it (the
-//! disk's too, naming its key): only a schedule runs it. A time limit cancels the run, which
-//! finishes the worktree it is removing and starts no other.
-//!
-//! `[worktrees]` and `[worktrees.projects.<name>]` are written in the settings file, and merged by
-//! project name and by field. `git` and every `repo` must be absolute, and two projects may not
-//! name the same `repo` text (two spellings that reach one repository are found when it runs:
-//! the later project is not run). `grace` and `idle` are longer than zero, and a project that
-//! asks for none of `pushed`, `merged` and `idle` is refused naming the project's table. A worktree
-//! is never removed, whatever the terms say, when it is the main checkout, locked or prunable,
-//! holds another work tree, has a change or an untracked file, a git operation in progress, a
-//! submodule or a commit no branch, tag or remote reaches, is covered by a keep, has a process
-//! working inside it, is in use by a lease, a waiting job or a hold, or when anything of that
-//! could not be read. Only ignored build output and caches go with the worktree; any other
-//! ignored file keeps it. The branch stays.
+//! The removal of git worktrees was removed: lanectl reclaims only what a
+//! build makes again. A `run` entry whose `do` is `worktrees`, or that writes
+//! `project`, is refused as removed naming its key, and so is a settings file
+//! that writes a `[worktrees]` table (any key of it, `[worktrees.projects.*]`
+//! among them).
 //!
 //! `[notify]` and `[[notify.push]]` are written in the settings file, and
 //! `notify.push` is replaced as a whole by the layer that writes it. A rule that lacks a `name`,
@@ -395,22 +363,18 @@
 //! resource of `[[space.resources]]` is checked when the layers are put
 //! together, each refusal naming its key (`space.claims.rust[0]`).
 //!
-//! `cleanup.keep` lists places a reclaim takes last. A path must be absolute (a
-//! relative one is refused, naming `cleanup.keep`) and valid UTF-8. A path that
-//! does not exist is not an error. The list is written in the settings file;
-//! the layer that writes it replaces the whole list below it. `lanectl keep`
-//! and `lanectl unkeep` declare and take back keeps that are stored, beside
-//! these.
-//!
 //! The keys of the cleaning of workspaces, the sweeps and the holdings were
 //! removed: `cleanup.mode`, `cleanup.idle_after`, `cleanup.roots`,
 //! `cleanup.work_budget`, `cleanup.targets`, `cleanup.sweep_budget`,
 //! `cleanup.sweeps`, `[[holdings]]` (work copies among them), and a recipe's
-//! `artifacts`, `clean` and `output_clock`. A settings file that writes one,
-//! whatever its value, is refused naming the key and the `[space]` key that
-//! replaced it (for `cleanup.sweeps`, the error says it was removed and that
-//! what may be reclaimed is written in `[space]`), and so is a `LANECTL_*` variable of one of the keys of
-//! `[cleanup]`; nothing is read as nothing.
+//! `artifacts`, `clean` and `output_clock`; so were `cleanup.keep`,
+//! `[worktrees]` and `notify.lookback`, which nothing replaced (a reclaim takes
+//! only what a build makes again, and the claim of a lane's run is the only
+//! hold). A settings file that writes one, whatever its value, is refused
+//! naming the key and the `[space]` key that replaced it, or saying that
+//! nothing did (for `cleanup.sweeps`, the error says it was removed and that
+//! what may be reclaimed is written in `[space]`), and so is a `LANECTL_*`
+//! variable of one of them; nothing is read as nothing.
 //!
 //! `[census]` is read from the user's own settings file only: neither a
 //! `LANECTL_*` variable nor a repository can add one. The file reader checks
@@ -466,9 +430,9 @@
 //! `argv`, a command whose `argv` is empty, a `[[health.schedule]]` entry
 //! without its `name`, `timeout` or `run`, with neither `every` nor `at` or
 //! with both, with an `at` that is not a time of day with its offset, or
-//! whose `run` entry's `do` is not `command` or `clean`, a `mode` of a project
-//! of worktrees that is not `off`, `dry_run` or `on`, a key that was removed
-//! (named with the `[space]` key that replaced it), and a `daemon.listen` whose
+//! whose `run` entry's `do` is not `command`, `clean` or `census`, a key that
+//! was removed (named with the `[space]` key that replaced it, or with why
+//! nothing did), and a `daemon.listen` whose
 //! host is not 127.0.0.1 or ::1). [`LocationError`]: neither the
 //! `LANECTL_*` variable, the XDG variable nor `HOME` places a file; set one.
 

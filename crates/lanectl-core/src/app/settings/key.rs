@@ -24,6 +24,7 @@
 //!   space_ages_key(kind, field) ──> "space.ages.cargo_target.idle_after"
 //!   space_claim_key(class, index) ──> "space.claims.rust[0]"
 //!   RemovedKey ──key() / instead()──> "cleanup.sweeps", and the `[space]` key that replaced it
+//!                                     (or "worktrees", and why nothing did)
 //!   RemovedRecipeKey ──key(recipe) / instead()──> "recipes.cargo.artifacts", and the same
 //! ```
 //!
@@ -35,7 +36,8 @@
 //!   [`DaemonKey::key`], [`SpaceKey::key`] or a builder of this module.
 //! - [`TimingKey::ALL`] lists every field of [`Timing`] once, in field order.
 //! - A key that was removed is spelt once too, in [`RemovedKey`] or
-//!   [`RemovedRecipeKey`], with the words that name what replaced it: a
+//!   [`RemovedRecipeKey`], with the words that name what replaced it (or say
+//!   that nothing did): a
 //!   settings file that writes one is refused with them, never read as
 //!   nothing.
 
@@ -179,14 +181,11 @@ impl GuardKey {
 
 named! {
     lists(pub)
-    /// A key under `cleanup`: the keeps, and how long the hold of a removal
-    /// lasts.
+    /// A key under `cleanup`: how long the hold of a removal lasts.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum CleanupKey {
         /// How long a hold for a removal lasts at most.
         MaxHold => "cleanup.max_hold",
-        /// The places a reclaim takes last.
-        Keep => "cleanup.keep",
     }
 }
 
@@ -200,9 +199,12 @@ impl CleanupKey {
 named! {
     lists(pub)
     /// A key lanectl no longer reads: the cleaning of workspaces, the sweeps
-    /// and the holdings, which `[space]` replaced. A settings file (or a
-    /// `LANECTL_*` variable) that writes one is refused with the words of
-    /// [`instead`](Self::instead), never read as nothing.
+    /// and the holdings, which `[space]` replaced; the keeps, the removal of
+    /// worktrees and the lookback of the inbox, which nothing replaced (a
+    /// reclaim takes only what a build makes again, and the claim of a lane's
+    /// run is the only hold). A settings file (or a `LANECTL_*` variable) that
+    /// writes one is refused with the words of [`instead`](Self::instead),
+    /// never read as nothing.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum RemovedKey {
         /// The upper limit of what a cleaning did.
@@ -221,6 +223,13 @@ named! {
         CleanupSweeps => "cleanup.sweeps",
         /// What held disk space (`[[holdings]]`), work copies among them.
         Holdings => "holdings",
+        /// The places a reclaim took last.
+        CleanupKeep => "cleanup.keep",
+        /// The removal of the git worktrees of projects (`[worktrees]`).
+        Worktrees => "worktrees",
+        /// How far back an owner's use of a removed place made it told in its
+        /// inbox.
+        NotifyLookback => "notify.lookback",
     }
 }
 
@@ -231,7 +240,7 @@ impl RemovedKey {
     }
 
     /// What to write instead: the `[space]` key that replaced it, or why
-    /// nothing did.
+    /// nothing did (each that nothing replaced says `nothing replaced it`).
     pub fn instead(self) -> String {
         let (allow, resources, ages) = (
             SpaceKey::Allow.key(),
@@ -260,6 +269,17 @@ impl RemovedKey {
             Self::Holdings => format!(
                 "write what holds space in `{resources}`, and what may be reclaimed in `{allow}`"
             ),
+            Self::CleanupKeep => format!(
+                "nothing replaced it: a reclaim takes only what a build makes again (`{resources}`), and a lane's run holds what it uses (`{}`)",
+                SpaceKey::Claims.key()
+            ),
+            Self::Worktrees => format!(
+                "nothing replaced it: lanectl no longer removes git worktrees; a reclaim takes only what a build makes again (`{resources}`)"
+            ),
+            Self::NotifyLookback => {
+                "nothing replaced it: the inbox it was for was removed; the events are pushed by `[[notify.push]]`"
+                    .to_owned()
+            }
         }
     }
 }
@@ -373,7 +393,8 @@ pub(crate) enum StepField {
     Do,
     /// The command it runs.
     Argv,
-    /// The project whose worktrees it removes.
+    /// The project of a removal of worktrees, which was removed: read only to
+    /// be refused.
     Project,
 }
 
@@ -413,9 +434,6 @@ impl StepEntry {
         format!("{}.{}", self.key(), field.name())
     }
 }
-
-/// The key of how far back an owner's use of a place makes it an addressee.
-pub const NOTIFY_LOOKBACK: &str = "notify.lookback";
 
 /// The key of how long the push loop sleeps between two rounds.
 pub const NOTIFY_EVERY: &str = "notify.every";
@@ -717,57 +735,6 @@ pub fn health_rule(gauge: &GaugeId, level: Option<Level>, field: RuleField) -> S
     )
 }
 
-/// The key of the program of `worktrees.git`.
-pub const WORKTREES_GIT: &str = "worktrees.git";
-
-/// The key of the table that holds the projects, `worktrees.projects`.
-pub const WORKTREES_PROJECTS: &str = "worktrees.projects";
-
-/// The key of the table of a project by the name as it was written, such as
-/// `worktrees.projects.webapp`; also for a name that no project can have.
-pub fn worktrees_project(raw: impl Display) -> String {
-    format!("{WORKTREES_PROJECTS}.{raw}")
-}
-
-/// A field of `[worktrees.projects.<name>]`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProjectField {
-    /// The repository.
-    Repo,
-    /// How far a run goes.
-    Mode,
-    /// How long a worktree is left alone after it was made.
-    Grace,
-    /// Whether every commit must be on a remote.
-    Pushed,
-    /// Whether HEAD must be in the main branch.
-    Merged,
-    /// How long a worktree must have gone untouched.
-    Idle,
-    /// The branch `merged` compares with.
-    MainBranch,
-}
-
-impl ProjectField {
-    /// The field's name in the file.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Repo => "repo",
-            Self::Mode => "mode",
-            Self::Grace => "grace",
-            Self::Pushed => "pushed",
-            Self::Merged => "merged",
-            Self::Idle => "idle",
-            Self::MainBranch => "main_branch",
-        }
-    }
-}
-
-/// The key of one field of a project, such as `worktrees.projects.webapp.repo`.
-pub fn worktrees_project_field(raw: impl Display, field: ProjectField) -> String {
-    format!("{}.{}", worktrees_project(raw), field.name())
-}
-
 named! {
     lists(pub)
     /// A key under `defaults`: what a job gets when nothing else says.
@@ -858,7 +825,9 @@ mod tests {
         for removed in RemovedKey::ALL {
             let instead = removed.instead();
             assert!(
-                instead.contains("space") || instead.contains("time limit of the reaction"),
+                instead.contains("space")
+                    || instead.contains("time limit of the reaction")
+                    || instead.starts_with("nothing replaced it: "),
                 "{}: {instead}",
                 removed.key()
             );
@@ -871,7 +840,10 @@ mod tests {
             "recipes.cargo.output_clock"
         );
         assert_eq!(RemovedKey::Holdings.key(), "holdings");
-        assert_eq!(CleanupKey::ALL, [CleanupKey::MaxHold, CleanupKey::Keep]);
+        assert_eq!(CleanupKey::ALL, [CleanupKey::MaxHold]);
+        assert_eq!(RemovedKey::CleanupKeep.key(), "cleanup.keep");
+        assert_eq!(RemovedKey::Worktrees.key(), "worktrees");
+        assert_eq!(RemovedKey::NotifyLookback.key(), "notify.lookback");
         for removed in RemovedKey::ALL {
             assert_eq!(CleanupKey::from_name(removed.key()), None);
         }
@@ -1074,9 +1046,10 @@ mod tests {
         );
         assert_eq!(GuardKey::StopScope.name(), "guard.stop_scope");
         assert_eq!(
-            CleanupKey::from_name("cleanup.keep"),
-            Some(CleanupKey::Keep)
+            CleanupKey::from_name("cleanup.max_hold"),
+            Some(CleanupKey::MaxHold)
         );
+        assert_eq!(CleanupKey::from_name("cleanup.keep"), None);
         assert_eq!(HealthKey::from_name("repeat_after"), None);
         assert_eq!(DaemonKey::ALL, [DaemonKey::Listen]);
         assert_eq!(DaemonKey::Listen.key(), "daemon.listen");

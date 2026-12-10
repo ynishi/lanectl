@@ -16,7 +16,6 @@ expression: redact(&pretty)
     "schedules": [],
     "watched": []
   },
-  "keeps": [],
   "lanes": [
     {
       "burst_leases": [],

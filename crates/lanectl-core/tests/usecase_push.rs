@@ -32,9 +32,9 @@ use lanectl_core::domain::guard::GuardMode;
 use lanectl_core::domain::history::LogKind;
 use lanectl_core::domain::ids::PushName;
 use lanectl_core::domain::job::{ChildExit, Signal, SpawnFailure};
+use lanectl_core::domain::space::{Band, Kind, RemovalOutcome};
 use lanectl_core::domain::time::Span;
 use lanectl_core::domain::watch::{PushFailure, Seq, WatchEvent};
-use lanectl_core::domain::worktree::ProjectName;
 
 /// How long the push loop sleeps in these tests: a length no other loop of the
 /// daemon sleeps.
@@ -73,11 +73,13 @@ fn pushing_settings(rules: Vec<PartialPush>) -> lanectl_core::app::SourcedSettin
 }
 
 fn removed(path: &str) -> WatchEvent {
-    WatchEvent::WorktreeRemoved {
+    WatchEvent::SpaceRemoved {
         at: START,
-        project: ProjectName::new("webapp").unwrap(),
-        path: path.to_owned(),
-        branch: None,
+        location: path.to_owned(),
+        kind: Kind::CargoTarget,
+        band: Band::Stale,
+        freed: None,
+        outcome: RemovalOutcome::Removed,
     }
 }
 
@@ -136,7 +138,7 @@ fn failures(h: &Harness) -> Vec<(Seq, String, PushFailure)> {
 
 #[tokio::test]
 async fn only_the_events_after_the_start_are_pushed_with_their_place_their_kind_and_the_program() {
-    let h = pushing(vec![rule("tell", &["worktree_removed"], 30)]);
+    let h = pushing(vec![rule("tell", &["space_removed"], 30)]);
     // Recorded before any daemon ran: the past is not pushed.
     record(&h, removed("/abs/path/trees/old")).await;
     h.runner.script_child(exits_at_once(5001));
@@ -162,7 +164,7 @@ async fn only_the_events_after_the_start_are_pushed_with_their_place_their_kind_
     assert_eq!(spawned[0].command.args(), ["--tell"]);
     let env = env_of(&h, 0);
     assert_eq!(env["LANECTL_PUSH_SEQ"], new.get().to_string());
-    assert_eq!(env["LANECTL_PUSH_KIND"], "worktree_removed");
+    assert_eq!(env["LANECTL_PUSH_KIND"], "space_removed");
     assert_eq!(env["LANECTL_PUSH_EXE"], "/abs/path/bin/lanectl");
     assert_eq!(env.len(), 3, "{env:?}");
     assert!(failures(&h).is_empty());
@@ -170,7 +172,7 @@ async fn only_the_events_after_the_start_are_pushed_with_their_place_their_kind_
 
 #[tokio::test]
 async fn a_cursor_that_is_there_is_continued_from_and_the_events_after_it_are_pushed() {
-    let h = pushing(vec![rule("tell", &["worktree_removed"], 30)]);
+    let h = pushing(vec![rule("tell", &["space_removed"], 30)]);
     let missed = record(&h, removed("/abs/path/trees/missed")).await;
     h.store
         .write(|tx| tx.put_push_cursor(Seq::ZERO))
@@ -195,7 +197,7 @@ async fn a_cursor_that_is_there_is_continued_from_and_the_events_after_it_are_pu
 
 #[tokio::test]
 async fn a_round_takes_a_hundred_events_and_the_next_round_the_rest() {
-    let h = pushing(vec![rule("tell", &["worktree_removed"], 30)]);
+    let h = pushing(vec![rule("tell", &["space_removed"], 30)]);
     for pid in 0..101 {
         h.runner.script_child(exits_at_once(6000 + pid));
     }
@@ -228,7 +230,7 @@ async fn a_round_takes_a_hundred_events_and_the_next_round_the_rest() {
 
 #[tokio::test]
 async fn a_round_that_read_exactly_the_limit_is_followed_by_another_without_a_sleep() {
-    let h = pushing(vec![rule("tell", &["worktree_removed"], 30)]);
+    let h = pushing(vec![rule("tell", &["space_removed"], 30)]);
     for pid in 0..200 {
         h.runner.script_child(exits_at_once(7000 + pid));
     }
@@ -260,7 +262,7 @@ async fn a_round_that_read_exactly_the_limit_is_followed_by_another_without_a_sl
 
 #[tokio::test]
 async fn what_was_recorded_while_a_daemon_ran_with_no_rule_is_not_pushed_when_rules_come_back() {
-    let rules = || vec![rule("tell", &["worktree_removed"], 30)];
+    let rules = || vec![rule("tell", &["space_removed"], 30)];
     // A daemon with rules runs, and a cursor is stored.
     let first = pushing(rules());
     let driver = async {
@@ -300,7 +302,7 @@ async fn what_was_recorded_while_a_daemon_ran_with_no_rule_is_not_pushed_when_ru
 
 #[tokio::test]
 async fn an_event_recorded_while_no_daemon_ran_is_pushed_by_the_next_one_with_rules() {
-    let rules = || vec![rule("tell", &["worktree_removed"], 30)];
+    let rules = || vec![rule("tell", &["space_removed"], 30)];
     let first = pushing(rules());
     let driver = async {
         until_slept(&first, 1).await;
@@ -333,7 +335,7 @@ async fn an_event_recorded_while_no_daemon_ran_is_pushed_by_the_next_one_with_ru
 async fn a_daemon_that_cannot_name_its_program_gives_no_program_to_its_commands() {
     use lanectl_core::app::Boot;
     use lanectl_core::domain::watch::{Mark, ProgramSeen};
-    let h = pushing(vec![rule("tell", &["worktree_removed"], 30)]);
+    let h = pushing(vec![rule("tell", &["space_removed"], 30)]);
     h.runner.script_child(exits_at_once(5001));
     let boot = Boot {
         program: ProgramSeen {
@@ -365,9 +367,9 @@ async fn a_daemon_that_cannot_name_its_program_gives_no_program_to_its_commands(
 #[tokio::test]
 async fn every_rule_that_names_the_kind_runs_in_the_order_written_and_no_other_does() {
     let h = pushing(vec![
-        rule("first", &["worktree_removed"], 30),
-        rule("other", &["workspace_kept"], 30),
-        rule("third", &["workspace_kept", "worktree_removed"], 30),
+        rule("first", &["space_removed"], 30),
+        rule("other", &["space_reclaimed"], 30),
+        rule("third", &["space_reclaimed", "space_removed"], 30),
     ]);
     h.runner.script_child(exits_at_once(5001));
     h.runner.script_child(exits_at_once(5002));
@@ -399,7 +401,7 @@ async fn every_rule_that_names_the_kind_runs_in_the_order_written_and_no_other_d
 async fn an_event_that_cannot_be_pushed_has_no_command_run_for_it() {
     // A rule cannot name these, and the daemon's own start and stop and a failed
     // push are recorded all the time: none of them runs anything.
-    let h = pushing(vec![rule("tell", &["worktree_removed"], 30)]);
+    let h = pushing(vec![rule("tell", &["space_removed"], 30)]);
     let driver = async {
         until_slept(&h, 1).await;
         let last = record(&h, stopped_event()).await;
@@ -417,9 +419,9 @@ async fn an_event_that_cannot_be_pushed_has_no_command_run_for_it() {
 #[tokio::test]
 async fn a_command_that_fails_is_recorded_once_and_not_run_again_and_the_cursor_goes_on() {
     let h = pushing(vec![
-        rule("bad-exit", &["worktree_removed"], 30),
-        rule("missing", &["worktree_removed"], 30),
-        rule("slow", &["worktree_removed"], 5),
+        rule("bad-exit", &["space_removed"], 30),
+        rule("missing", &["space_removed"], 30),
+        rule("slow", &["space_removed"], 5),
     ]);
     h.runner.script_child(ChildScript::exits(5001, secs(0), 3));
     h.runner.script_failure(StartFailure::NotFound);
@@ -477,8 +479,8 @@ async fn a_command_that_fails_is_recorded_once_and_not_run_again_and_the_cursor_
 #[tokio::test]
 async fn a_stop_while_a_command_runs_is_no_failure_and_the_next_daemon_pushes_the_event_again() {
     let h = pushing(vec![
-        rule("first", &["worktree_removed"], 600),
-        rule("second", &["worktree_removed"], 600),
+        rule("first", &["space_removed"], 600),
+        rule("second", &["space_removed"], 600),
     ]);
     h.runner
         .script_child(ChildScript::exits(5001, secs(1_000), 0).dies_on_signal(signaled(15)));
@@ -548,7 +550,7 @@ async fn a_stop_while_a_command_runs_is_no_failure_and_the_next_daemon_pushes_th
 
 #[tokio::test]
 async fn a_command_that_runs_for_its_whole_limit_delays_no_round_of_the_slow_loop() {
-    let h = pushing(vec![rule("tell", &["worktree_removed"], 600)]);
+    let h = pushing(vec![rule("tell", &["space_removed"], 600)]);
     h.runner
         .script_child(ChildScript::exits(5001, secs(1_000), 0).dies_on_signal(signaled(15)));
     let beat_at = || async {

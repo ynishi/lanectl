@@ -17,14 +17,9 @@
 //!              | 128+n a signal n stopped it
 //!   log --watch-seq   1 no event of the daemon is at that place (stderr says so), the code `wait --job` has for
 //!                     a job that is not there; 0 otherwise
-//!   inbox      0 it listed (also when there is no note)
 //!   status, history, log, config show, --help, --version    0
 //!   clean      0 it ran, whatever it removed or kept (also nothing, and also a tool that failed)
 //!              | 128+n a signal n cancelled it: it closed by itself first (see `lanectl::app::CleanCancel`)
-//!   worktrees  0 it ran, whatever it removed or kept (also nothing, and also a worktree git refused)
-//!              | 128+n a signal n cancelled it: the worktree being removed was finished first
-//!   keep       0 the keep was declared (also one that replaced the owner's own)
-//!   unkeep     0 the owner's keep was removed, or there was none to remove (it says which)
 //!   daemon     0 it ended on a signal (also when it gave up a cleaning)
 //!              | 0 another daemon already runs for the state directory
 //!   service install    0 installed and started, or, with --print, the plan was printed
@@ -83,10 +78,8 @@ use lanectl::app::StatusReport;
 use lanectl::app::ports::ServiceState;
 use lanectl::app::{AcquireReport, DaemonEnd, RunReport, WaitEnd, signal_number};
 use lanectl::app::{
-    CleanReport, ConfigLine, HistoryReport, InboxReport, InstallReport, LogReport, UninstallReport,
-    UnkeepReport, WatchReport, WorktreeReport,
+    CleanReport, ConfigLine, HistoryReport, InstallReport, LogReport, UninstallReport, WatchReport,
 };
-use lanectl::domain::cleanup::Declaration;
 use lanectl::domain::job::{ChildExit, Signal, SpawnFailure};
 use lanectl::domain::queue::HoldLimit;
 use lanectl::domain::queue::{HeartbeatDecision, ReleaseDecision};
@@ -154,8 +147,6 @@ pub enum CliOutcome {
     Log(LogReport),
     /// `log --watch-seq` found no event of the daemon at that place.
     NoSuchWatchEvent(Seq),
-    /// The notes `inbox` listed.
-    Inbox(InboxReport),
     /// How `wait` ended, and what it followed.
     Wait {
         /// What was named.
@@ -175,20 +166,6 @@ pub enum CliOutcome {
         /// The signal that cancelled it.
         signal: Signal,
     },
-    /// What `worktrees` removed and kept.
-    Worktrees(WorktreeReport),
-    /// What `worktrees` removed and kept before a signal cancelled it: the
-    /// worktree being removed was finished and no hold is left.
-    WorktreesCancelled {
-        /// What it did before it closed.
-        report: WorktreeReport,
-        /// The signal that cancelled it.
-        signal: Signal,
-    },
-    /// The keep `keep` declared, and the one of the same owner it replaced.
-    Keep(Declaration),
-    /// What `unkeep` removed, and which keeps still name the path.
-    Unkeep(UnkeepReport),
     /// What `service install` did, or would do with `--print`.
     ServiceInstall(InstallReport),
     /// What `service uninstall` did, or would do with `--print`.
@@ -250,20 +227,13 @@ pub fn exit_code(result: &Result<CliOutcome, CliError>) -> u8 {
         Ok(CliOutcome::CleanCancelled { signal, .. }) => {
             EXIT_SIGNAL_BASE.saturating_add(signal_number(*signal))
         }
-        Ok(CliOutcome::WorktreesCancelled { signal, .. }) => {
-            EXIT_SIGNAL_BASE.saturating_add(signal_number(*signal))
-        }
         Ok(
             CliOutcome::Help(_)
             | CliOutcome::Status(_)
             | CliOutcome::History(_)
             | CliOutcome::Log(_)
-            | CliOutcome::Inbox(_)
             | CliOutcome::Daemon(_)
             | CliOutcome::Clean(_)
-            | CliOutcome::Worktrees(_)
-            | CliOutcome::Keep(_)
-            | CliOutcome::Unkeep(_)
             | CliOutcome::ServiceInstall(_)
             | CliOutcome::ServiceUninstall(_)
             | CliOutcome::ServiceStatus(_)
@@ -510,35 +480,7 @@ mod tests {
     }
 
     #[test]
-    fn keep_and_unkeep_give_0_also_when_there_was_nothing_to_remove() {
-        use lanectl::domain::cleanup::{DeclaredKeep, KeepEnd, KeepPath};
-        use lanectl::domain::ids::{KeepId, OwnerName};
-        let keep = DeclaredKeep {
-            id: KeepId::new(uuid::Uuid::from_u128(1)),
-            path: KeepPath::new("/w/a").unwrap(),
-            owner: OwnerName::new("alpha").unwrap(),
-            at: testkit::at(1),
-            end: KeepEnd::Never,
-        };
-        let declared = Declaration {
-            keep: keep.clone(),
-            replaced: Some(keep.clone()),
-        };
-        assert_eq!(exit_code(&Ok(CliOutcome::Keep(declared))), 0);
-        for removed in [Some(keep), None] {
-            let report = UnkeepReport {
-                path: KeepPath::new("/w/a").unwrap(),
-                owner: lanectl::domain::ids::OwnerQuery::new("alpha").unwrap(),
-                removed,
-                standing: Vec::new(),
-            };
-            assert_eq!(exit_code(&Ok(CliOutcome::Unkeep(report))), 0);
-        }
-    }
-
-    #[test]
-    fn a_place_with_no_event_is_the_code_wait_has_for_a_job_that_is_not_there_and_an_inbox_is_0() {
-        use lanectl::app::InboxReport;
+    fn a_place_with_no_event_is_the_code_wait_has_for_a_job_that_is_not_there() {
         use lanectl::domain::watch::Seq;
         let none = exit_code(&Ok(CliOutcome::NoSuchWatchEvent(Seq::new(7))));
         let unknown = exit_code(&Ok(CliOutcome::Wait {
@@ -547,11 +489,6 @@ mod tests {
         }));
         assert_eq!(none, unknown);
         assert_eq!(none, 1);
-        let inbox = CliOutcome::Inbox(InboxReport {
-            owner: lanectl::domain::ids::OwnerQuery::new("beta").unwrap(),
-            letters: Vec::new(),
-        });
-        assert_eq!(exit_code(&Ok(inbox)), 0);
     }
 
     #[test]

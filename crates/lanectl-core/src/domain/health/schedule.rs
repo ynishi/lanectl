@@ -67,8 +67,8 @@ use std::collections::BTreeMap;
 use thiserror::Error;
 
 use super::order::{
-    DoKind, InvalidDo, NotHere, ProjectWithoutWorktrees, Reaction, ReactionOrder,
-    census_takes_no_words, clean_takes_no_words, command_of, project_of, worktrees_take_no_words,
+    DoKind, InvalidDo, NotHere, Reaction, ReactionOrder, census_takes_no_words,
+    clean_takes_no_words, command_of,
 };
 use super::rank::OrderRank;
 use super::terms::{Conditioned, Limit, ReactionKey};
@@ -76,7 +76,6 @@ use super::time_of_day::TimeOfDay;
 use crate::domain::cleanup::CleanScope;
 use crate::domain::job::CommandLine;
 use crate::domain::time::{Span, Timestamp};
-use crate::domain::worktree::{InvalidProjectName, ProjectName};
 
 /// Why a text is not the name of a schedule.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -145,10 +144,6 @@ pub enum ScheduledReaction {
     /// Clean the workspaces on every volume, as `lanectl clean` does, in the
     /// mode the settings give (`cleanup.mode`).
     CleanAll,
-    /// Remove the unused worktrees of this project, or of every project, as
-    /// `lanectl worktrees` does, in each project's own mode. A project that
-    /// the settings do not have is refused when the settings are read.
-    Worktrees(Option<ProjectName>),
     /// Take a census of the disk: what no holding of the ledger accounts for is
     /// recorded, and the transcripts and logs that are over their caps are
     /// warned about. It only reads.
@@ -159,29 +154,15 @@ impl ScheduledReaction {
     /// What a step of a schedule may do: the one place this is decided.
     pub(crate) fn here(kind: DoKind) -> Result<PendingStep, NotHere> {
         match kind {
-            DoKind::Command => Ok(PendingStep::new(|argv, project| {
-                project_of(DoKind::Command, project).map_err(RefusedStep::Project)?;
-                let line = command_of(argv).map_err(RefusedStep::Words)?;
-                Ok(Self::Command(line))
+            DoKind::Command => Ok(PendingStep::new(|argv| {
+                Ok(Self::Command(command_of(argv)?))
             })),
-            DoKind::Clean => Ok(PendingStep::new(|argv, project| {
-                project_of(DoKind::Clean, project).map_err(RefusedStep::Project)?;
-                clean_takes_no_words(argv).map_err(RefusedStep::Words)?;
+            DoKind::Clean => Ok(PendingStep::new(|argv| {
+                clean_takes_no_words(argv)?;
                 Ok(Self::CleanAll)
             })),
-            DoKind::Worktrees => Ok(PendingStep::new(|argv, project| {
-                let project =
-                    project_of(DoKind::Worktrees, project).map_err(RefusedStep::Project)?;
-                worktrees_take_no_words(argv).map_err(RefusedStep::Words)?;
-                let project = project
-                    .map(ProjectName::new)
-                    .transpose()
-                    .map_err(RefusedStep::ProjectName)?;
-                Ok(Self::Worktrees(project))
-            })),
-            DoKind::Census => Ok(PendingStep::new(|argv, project| {
-                project_of(DoKind::Census, project).map_err(RefusedStep::Project)?;
-                census_takes_no_words(argv).map_err(RefusedStep::Words)?;
+            DoKind::Census => Ok(PendingStep::new(|argv| {
+                census_takes_no_words(argv)?;
                 Ok(Self::Census)
             })),
         }
@@ -192,22 +173,20 @@ impl ScheduledReaction {
         match self {
             Self::Command(_) => DoKind::Command,
             Self::CleanAll => DoKind::Clean,
-            Self::Worktrees(_) => DoKind::Worktrees,
             Self::Census => DoKind::Census,
         }
     }
 }
 
 /// The way to build the step of a kind a schedule allows, from the words of an
-/// `argv` and the text of a `project`. Only [`ScheduledReaction::here`] makes
-/// one.
+/// `argv`. Only [`ScheduledReaction::here`] makes one.
 #[derive(Debug)]
 pub(crate) struct PendingStep {
     build: BuildStep,
 }
 
-/// What builds a step from the words of an `argv` and the text of a `project`.
-type BuildStep = fn(Option<Vec<String>>, Option<String>) -> Result<ScheduledReaction, RefusedStep>;
+/// What builds a step from the words of an `argv`.
+type BuildStep = fn(Option<Vec<String>>) -> Result<ScheduledReaction, InvalidDo>;
 
 impl PendingStep {
     /// Carries `build`; private, so only this module makes one.
@@ -215,31 +194,14 @@ impl PendingStep {
         Self { build }
     }
 
-    /// The step an entry makes. It is checked in this order: the project goes
-    /// only with a removal of worktrees, then the words of the `argv`, then the
-    /// name of the project.
+    /// The step the words of an `argv` make.
     ///
     /// # Errors
     ///
-    /// [`RefusedStep`] saying which part of the entry is wrong.
-    pub(crate) fn build(
-        self,
-        argv: Option<Vec<String>>,
-        project: Option<String>,
-    ) -> Result<ScheduledReaction, RefusedStep> {
-        (self.build)(argv, project)
+    /// [`InvalidDo`] when the words do not fit the kind.
+    pub(crate) fn build(self, argv: Option<Vec<String>>) -> Result<ScheduledReaction, InvalidDo> {
+        (self.build)(argv)
     }
-}
-
-/// Which part of a step of a schedule is wrong.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum RefusedStep {
-    /// A project beside a kind that does not remove worktrees.
-    Project(ProjectWithoutWorktrees),
-    /// The words of the `argv` do not fit the kind.
-    Words(InvalidDo),
-    /// The project is not a name.
-    ProjectName(InvalidProjectName),
 }
 
 /// Why a schedule cannot be made.
@@ -423,9 +385,7 @@ impl ScheduledOrder {
             .iter()
             .filter_map(|step| match step {
                 ScheduledReaction::Command(line) => Some(line),
-                ScheduledReaction::CleanAll
-                | ScheduledReaction::Worktrees(_)
-                | ScheduledReaction::Census => None,
+                ScheduledReaction::CleanAll | ScheduledReaction::Census => None,
             })
             .collect()
     }
@@ -439,7 +399,6 @@ impl ScheduledOrder {
                 let what = match step {
                     ScheduledReaction::Command(line) => Reaction::Command(line),
                     ScheduledReaction::CleanAll => Reaction::Clean(CleanScope::All),
-                    ScheduledReaction::Worktrees(project) => Reaction::Worktrees(project.as_ref()),
                     ScheduledReaction::Census => Reaction::Census,
                 };
                 Conditioned::limited(what, None, Limit::Within(self.timeout))
@@ -623,31 +582,20 @@ mod tests {
 
     #[test]
     fn the_second_step_of_a_schedule_makes_the_step_of_its_kind() {
-        let project = || Some("web".to_owned());
         let made = [
             (
                 DoKind::Command,
-                step(DoKind::Command).build(words(&["free", "--now"]), None),
+                step(DoKind::Command).build(words(&["free", "--now"])),
                 ScheduledReaction::Command(CommandLine::new("free", vec!["--now".into()])),
             ),
             (
                 DoKind::Clean,
-                step(DoKind::Clean).build(None, None),
+                step(DoKind::Clean).build(None),
                 ScheduledReaction::CleanAll,
             ),
             (
-                DoKind::Worktrees,
-                step(DoKind::Worktrees).build(None, None),
-                ScheduledReaction::Worktrees(None),
-            ),
-            (
-                DoKind::Worktrees,
-                step(DoKind::Worktrees).build(None, project()),
-                ScheduledReaction::Worktrees(Some(ProjectName::new("web").unwrap())),
-            ),
-            (
                 DoKind::Census,
-                step(DoKind::Census).build(None, None),
+                step(DoKind::Census).build(None),
                 ScheduledReaction::Census,
             ),
         ];
@@ -659,64 +607,24 @@ mod tests {
     }
 
     #[test]
-    fn a_step_that_is_refused_says_which_part_of_the_entry_is_wrong() {
-        let refused =
-            |kind, argv, project: Option<&str>| step(kind).build(argv, project.map(str::to_owned));
+    fn a_step_that_is_refused_says_how_its_words_do_not_fit() {
+        let refused = |kind, argv| step(kind).build(argv);
         assert_eq!(
-            refused(DoKind::Command, None, None),
-            Err(RefusedStep::Words(InvalidDo::CommandWithoutArgv))
+            refused(DoKind::Command, None),
+            Err(InvalidDo::CommandWithoutArgv)
         );
         assert_eq!(
-            refused(DoKind::Command, words(&[]), None),
-            Err(RefusedStep::Words(InvalidDo::CommandWithEmptyArgv))
+            refused(DoKind::Command, words(&[])),
+            Err(InvalidDo::CommandWithEmptyArgv)
         );
         assert_eq!(
-            refused(DoKind::Clean, words(&["x"]), None),
-            Err(RefusedStep::Words(InvalidDo::CleanWithArgv))
+            refused(DoKind::Clean, words(&["x"])),
+            Err(InvalidDo::CleanWithArgv)
         );
         assert_eq!(
-            refused(DoKind::Worktrees, words(&["x"]), None),
-            Err(RefusedStep::Words(InvalidDo::WorktreesWithArgv))
+            refused(DoKind::Census, words(&["x"])),
+            Err(InvalidDo::CensusWithArgv)
         );
-        assert_eq!(
-            refused(DoKind::Census, words(&["x"]), None),
-            Err(RefusedStep::Words(InvalidDo::CensusWithArgv))
-        );
-        assert_eq!(
-            refused(DoKind::Census, None, Some("web")),
-            Err(RefusedStep::Project(ProjectWithoutWorktrees))
-        );
-        assert_eq!(
-            refused(DoKind::Command, words(&["x"]), Some("web")),
-            Err(RefusedStep::Project(ProjectWithoutWorktrees))
-        );
-    }
-
-    #[test]
-    fn a_step_is_checked_for_its_project_then_its_words_then_the_name_of_its_project() {
-        let refused = |kind, argv, project: &str| {
-            step(kind)
-                .build(argv, Some(project.to_owned()))
-                .unwrap_err()
-        };
-        assert_eq!(
-            refused(DoKind::Clean, None, "web"),
-            RefusedStep::Project(ProjectWithoutWorktrees)
-        );
-        assert_eq!(
-            refused(DoKind::Clean, words(&["x"]), "not a name"),
-            RefusedStep::Project(ProjectWithoutWorktrees),
-            "the project first, though the words are wrong too"
-        );
-        assert_eq!(
-            refused(DoKind::Worktrees, words(&["x"]), "not a name"),
-            RefusedStep::Words(InvalidDo::WorktreesWithArgv),
-            "the words before the name"
-        );
-        assert!(matches!(
-            refused(DoKind::Worktrees, None, "not a name"),
-            RefusedStep::ProjectName(_)
-        ));
     }
 
     #[test]

@@ -24,7 +24,6 @@ use super::space::ScriptedSpace;
 use super::stopper::ScriptedStopper;
 use super::store::MemoryStore;
 use super::workspace::ScriptedWorkspaces;
-use super::worktrees::ScriptedWorktrees;
 
 /// The app a test runs, over the fakes.
 pub type TestApp = App<
@@ -38,7 +37,6 @@ pub type TestApp = App<
     ScriptedProbe,
     ScriptedSpace,
     ScriptedStopper,
-    ScriptedWorktrees,
 >;
 
 /// When the fake clock starts.
@@ -135,8 +133,6 @@ pub struct Harness {
     pub ledger: ScriptedLedger,
     /// The stopper of this process.
     pub stopper: ScriptedStopper,
-    /// The worktrees port, shared with every process of the test.
-    pub trees: ScriptedWorktrees,
     /// The program files `status` asks about, shared with every process of the
     /// test; the program that asks is the one at [`HERE`].
     pub programs: ScriptedPrograms,
@@ -157,7 +153,6 @@ impl Harness {
             FixedIds::default(),
             ScriptedWorkspaces::default(),
             ScriptedSpace::default(),
-            ScriptedWorktrees::default(),
             100,
             settings,
         )
@@ -179,23 +174,17 @@ impl Harness {
             self.ids.clone(),
             self.workspaces.clone(),
             self.space.clone(),
-            self.trees.clone(),
             pid,
             settings,
         )
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "one fake of each port that is shared between processes, and the process itself"
-    )]
     fn build(
         store: MemoryStore,
         clock: ManualClock,
         ids: FixedIds,
         workspaces: ScriptedWorkspaces,
         space: ScriptedSpace,
-        worktrees: ScriptedWorktrees,
         pid: u32,
         settings: SourcedSettings,
     ) -> Self {
@@ -218,7 +207,6 @@ impl Harness {
             probe: probe.clone(),
             space: space.clone(),
             stopper: stopper.clone(),
-            trees: worktrees.clone(),
         };
         Self {
             app: App::new(ports, settings.clone()),
@@ -233,7 +221,6 @@ impl Harness {
             probe,
             space,
             stopper,
-            trees: worktrees,
             programs: ScriptedPrograms::default(),
             settings,
         }

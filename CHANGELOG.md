@@ -651,6 +651,25 @@ and this project adheres to
   overdue schedule waits for (`Overdue.waiting`): nothing waits any more. The
   record of a reaction keeps only its last start; a record an earlier version
   wrote with what it waited for still loads.
+- The removal of git worktrees: `lanectl worktrees`, the table `[worktrees]`
+  (`git` and `[worktrees.projects.<name>]`), a schedule's `{ do = "worktrees" }`
+  and its `project`, and the event `worktree_removed`. lanectl removes only
+  regenerable resources (build output, dependencies, caches); a worktree no
+  longer used is for its owner to remove.
+- Keeps: `lanectl keep`, `lanectl unkeep`, `cleanup.keep`, the band `kept`,
+  `keeps` in `status`, and the events `workspace_kept` and `workspace_unkept`.
+  The bands are `stale`, `idle`, `recent` and `claimed`: a live lease's claim
+  is the only thing that holds a place back.
+- The inbox: `lanectl inbox`, the notes for owners, the line about unread notes
+  at the end of a command that names its owner, `notify.lookback`, and `to` in
+  an event of `log`.
+- A settings file that still writes `cleanup.keep`, a `[worktrees]` table,
+  `notify.lookback`, `LANECTL_CLEANUP_KEEP`, or a schedule step `do =
+  "worktrees"` or with a `project` is refused naming the key; nothing replaced
+  them. `keep`, `unkeep`, `inbox` and `worktrees` are commands clap does not
+  know (exit 125). A `state.json` with keeps, notes or the record of a removed
+  worktree still loads: they are dropped, and their old events are read as
+  retired.
 
 ### Fixed
 

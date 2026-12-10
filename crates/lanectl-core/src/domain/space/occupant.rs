@@ -47,8 +47,8 @@
 
 use super::kind::{Family, Kind};
 use super::location::Location;
+use super::read::Read;
 use crate::domain::time::Timestamp;
-use crate::domain::worktree::Read;
 
 /// Why an occupant is never taken.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

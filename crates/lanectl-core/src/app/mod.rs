@@ -45,15 +45,11 @@
 //!   release    give back a manual lease                                  ──> ReleaseDecision
 //!   heartbeat  say that the holder of a lease is alive                   ──> HeartbeatDecision
 //!   status     lanes, leases about to be reclaimed, the line, the daemon
-//!              that answers (and the program it started as), the keeps in
-//!              force                                                      ──> StatusReport
+//!              that answers (and the program it started as)              ──> StatusReport
 //!   history    the jobs that have not ended and the newest that did, with how
 //!              long each waited and ran                                   ──> HistoryReport
 //!   log        the newest events of jobs and of the daemon, as one list    ──> LogReport
 //!   log_watch_event  the one event of the daemon at a `seq`, whatever its time ──> Option<WatchLine>
-//!   inbox      the notes written for an owner about places it worked in
-//!              that were removed (and mark them read, unless asked not to) ──> InboxReport
-//!   unread     how many notes an owner has not read                         ──> u64
 //!   wait       follow other jobs (one, a lease's, an owner's) until they
 //!              end, taking no slot and writing nothing                     ──> WatchReport
 //!   daemon     run until a signal; free the slots of holders that are gone,
@@ -71,16 +67,6 @@
 //!   census     walk the disk, record the largest directories, and warn
 //!              about the transcripts and logs over their caps;
 //!              it reads and removes nothing                               ──> CensusReport
-//!   remove_worktrees  remove the git worktrees of the projects in the settings
-//!              that are no longer used, holding each while it is removed (or
-//!              say what would be removed); a worktree that holds another work
-//!              tree, has a change, a process, a keep or a lease is left alone ──> WorktreeReport
-//!   keep       say that the build output of a place stays, until a time,
-//!              until it goes unused for a span, or until it is taken back   ──> Declaration
-//!   keep_round remove the idle keeps whose place went unused for their
-//!              span (part of the slow loop)                               ──> [DeclaredKeep]
-//!   unkeep     take back the owner's own word, and say which keeps still
-//!              name the place                                               ──> UnkeepReport
 //!   config_show  the effective settings and their layers                 ──> [ConfigLine]
 //!   service_install    (manager, request, mode) register the daemon with the user's
 //!                      service manager and start it (or say what it would do) ──> InstallReport
@@ -113,7 +99,7 @@
 //!
 //! One enum per use case ([`RunError`], [`AcquireError`], [`ReleaseError`],
 //! [`HeartbeatError`], [`StatusError`], [`DaemonError`], [`GuardError`],
-//! [`HealthError`], [`CleanError`], [`CensusError`], [`KeepError`], [`UnkeepError`], [`KeepRoundError`], [`InboxError`]), keeping the failure of the port or the
+//! [`HealthError`], [`CleanError`], [`CensusError`]), keeping the failure of the port or the
 //! domain value that caused it as its source. The service use cases have nothing
 //! to fail with but the port, so they return its [`ports::ServiceError`]. A
 //! warning that a store failure did not stop a command is logged through
@@ -132,11 +118,7 @@ mod health_status;
 mod heartbeat;
 mod history;
 mod hold;
-mod inbox;
-mod inside;
 mod jobs_read;
-mod keep;
-mod keep_round;
 mod nested;
 mod order_stop;
 mod own;
@@ -160,7 +142,6 @@ mod status;
 mod stop_child;
 mod waiting;
 mod watch;
-mod worktrees;
 
 pub use acquire::{AcquireHolder, AcquireRequest, WaitMode};
 pub use census::{CensusError, CensusReport};
@@ -170,14 +151,11 @@ pub use context::{App, Ports};
 pub use daemon::{Boot, DaemonEnd, Started};
 pub use error::{
     AcquireError, CleanError, DaemonError, GuardError, HealthError, HeartbeatError, HistoryError,
-    InboxError, KeepError, KeepRoundError, LogError, ReleaseError, RunError, StatusError,
-    UnkeepError, WatchError, WorktreeError,
+    LogError, ReleaseError, RunError, StatusError, WatchError,
 };
 pub use guard::KEPT_CLEARED_SIGHTINGS;
 pub use health_status::{CensusView, HealthStatus, ScheduleStatus, ScheduleView, WatchedStatus};
 pub use history::{HistoryReport, HistoryRequest, HistoryRow, LogReport, LogRequest};
-pub use inbox::{ALL_LIMIT, InboxMode, InboxReport, InboxRequest};
-pub use keep::{KeepPathError, KeepRequest, UnkeepReport, UnkeepRequest};
 pub use push::ROUND_EVENTS;
 pub use report::{AcquireReport, RunReport, Untracked, WaitEnd, WaiterGone};
 pub use run::RunRequest;
@@ -195,6 +173,3 @@ pub use status::{
     RECENTLY_CLEARED, Record, StatusReport, WaitingEntry,
 };
 pub use watch::{WatchReport, WatchRequest};
-pub use worktrees::{
-    ProjectOutcome, ProjectReport, WorktreeEntry, WorktreeReport, WorktreeRequest, WorktreeVerdict,
-};

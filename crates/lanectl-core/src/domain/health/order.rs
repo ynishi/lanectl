@@ -69,7 +69,6 @@ use crate::domain::cleanup::CleanScope;
 use crate::domain::job::CommandLine;
 use crate::domain::names::named;
 use crate::domain::time::Timestamp;
-use crate::domain::worktree::ProjectName;
 
 /// One thing to do when the disk runs short.
 ///
@@ -104,7 +103,6 @@ impl DiskReaction {
                 census_takes_no_words(argv)?;
                 Ok(Self::Census)
             })),
-            DoKind::Worktrees => Err(NotHere),
         }
     }
 
@@ -123,7 +121,7 @@ impl DiskReaction {
 pub(crate) fn alert_here(kind: DoKind) -> Result<Pending<CommandLine>, NotHere> {
     match kind {
         DoKind::Command => Ok(Pending::new(command_of)),
-        DoKind::Clean | DoKind::Worktrees | DoKind::Census => Err(NotHere),
+        DoKind::Clean | DoKind::Census => Err(NotHere),
     }
 }
 
@@ -157,11 +155,6 @@ impl DoPlace {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("the place does not do this")]
 pub(crate) struct NotHere;
-
-/// A project is written beside a kind that does not remove worktrees.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("only a removal of worktrees names a project")]
-pub(crate) struct ProjectWithoutWorktrees;
 
 /// The way to build the value of a kind a place allows, from the words of an
 /// `argv`. Only the first step of the place ([`alert_here`] and
@@ -208,17 +201,6 @@ pub(crate) fn clean_takes_no_words(argv: Option<Vec<String>>) -> Result<(), Inva
     argv.map_or(Ok(()), |_| Err(InvalidDo::CleanWithArgv))
 }
 
-/// That a removal of worktrees has no `argv`. The one place this rule is
-/// written.
-///
-/// # Errors
-///
-/// [`InvalidDo::WorktreesWithArgv`] when there is an `argv`, even an empty
-/// one.
-pub(crate) fn worktrees_take_no_words(argv: Option<Vec<String>>) -> Result<(), InvalidDo> {
-    argv.map_or(Ok(()), |_| Err(InvalidDo::WorktreesWithArgv))
-}
-
 /// That a census has no `argv`. The one place this rule is written.
 ///
 /// # Errors
@@ -228,24 +210,6 @@ pub(crate) fn census_takes_no_words(argv: Option<Vec<String>>) -> Result<(), Inv
     argv.map_or(Ok(()), |_| Err(InvalidDo::CensusWithArgv))
 }
 
-/// The project of a `kind`: only a removal of worktrees has one. The one place
-/// this rule is written; it takes the project as the caller has it, whether
-/// still the text of the file or already a name.
-///
-/// # Errors
-///
-/// [`ProjectWithoutWorktrees`] when a project is given to another kind.
-pub(crate) fn project_of<P>(
-    kind: DoKind,
-    project: Option<P>,
-) -> Result<Option<P>, ProjectWithoutWorktrees> {
-    match (kind, project) {
-        (DoKind::Worktrees, project) => Ok(project),
-        (DoKind::Command | DoKind::Clean | DoKind::Census, None) => Ok(None),
-        (DoKind::Command | DoKind::Clean | DoKind::Census, Some(_)) => Err(ProjectWithoutWorktrees),
-    }
-}
-
 /// One step of an order, ready to be run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reaction<'a> {
@@ -253,8 +217,6 @@ pub enum Reaction<'a> {
     Command(&'a CommandLine),
     /// Clean the workspaces within this scope.
     Clean(CleanScope),
-    /// Remove the unused worktrees of this project, or of every project.
-    Worktrees(Option<&'a ProjectName>),
     /// Take a census of the disk: it reads, and removes nothing.
     Census,
 }
@@ -331,9 +293,6 @@ named! {
         Command => "command",
         /// Clean workspaces.
         Clean => "clean",
-        /// Remove the unused worktrees of a project (a schedule's only; an
-        /// alert of a resource cannot do it).
-        Worktrees => "worktrees",
         /// Take a census of the disk: what no holding of the ledger accounts
         /// for (a schedule's, or a disk alert's).
         Census => "census",
@@ -349,8 +308,6 @@ pub enum ReactionWhat {
     Command(CommandLine),
     /// A cleaning.
     Clean,
-    /// The removal of unused worktrees: of this project, or of every one.
-    Worktrees(Option<ProjectName>),
     /// A census of the disk.
     Census,
 }
@@ -362,7 +319,6 @@ impl ReactionWhat {
         match reaction {
             Reaction::Command(line) => Self::Command((*line).clone()),
             Reaction::Clean(_) => Self::Clean,
-            Reaction::Worktrees(project) => Self::Worktrees((*project).cloned()),
             Reaction::Census => Self::Census,
         }
     }
@@ -372,16 +328,7 @@ impl ReactionWhat {
         match self {
             Self::Command(_) => DoKind::Command,
             Self::Clean => DoKind::Clean,
-            Self::Worktrees(_) => DoKind::Worktrees,
             Self::Census => DoKind::Census,
-        }
-    }
-
-    /// The project a removal of worktrees was for, when one was named.
-    pub const fn project(&self) -> Option<&ProjectName> {
-        match self {
-            Self::Worktrees(Some(project)) => Some(project),
-            Self::Command(_) | Self::Clean | Self::Worktrees(None) | Self::Census => None,
         }
     }
 
@@ -394,30 +341,16 @@ impl ReactionWhat {
     pub const fn command(&self) -> Option<&CommandLine> {
         match self {
             Self::Command(line) => Some(line),
-            Self::Clean | Self::Worktrees(_) | Self::Census => None,
+            Self::Clean | Self::Census => None,
         }
     }
 
     /// What a stored name and command line say: a command needs its line and
-    /// a cleaning has none. `None` for any other name or any other pairing.
+    /// a cleaning has none. `None` for any other name (a kind this version
+    /// dropped, such as `worktrees`) or any other pairing.
     pub fn from_stored(name: &str, command: Option<CommandLine>) -> Option<Self> {
-        Self::from_stored_with(name, command, None)
-    }
-
-    /// Like [`from_stored`](Self::from_stored), with the project a stored
-    /// removal of worktrees names. A project goes only with `worktrees`.
-    pub fn from_stored_with(
-        name: &str,
-        command: Option<CommandLine>,
-        project: Option<ProjectName>,
-    ) -> Option<Self> {
         let kind = DoKind::from_name(name)?;
-        let project = project_of(kind, project).ok()?;
-        let what = Self::from_parts(kind, command.as_ref().map(CommandLine::words)).ok()?;
-        Some(match what {
-            Self::Worktrees(_) => Self::Worktrees(project),
-            other => other,
-        })
+        Self::from_parts(kind, command.as_ref().map(CommandLine::words)).ok()
     }
 
     /// What a kind and the words of an `argv` say: a command needs words, the
@@ -431,7 +364,6 @@ impl ReactionWhat {
         match kind {
             DoKind::Command => command_of(argv).map(Self::Command),
             DoKind::Clean => clean_takes_no_words(argv).map(|()| Self::Clean),
-            DoKind::Worktrees => worktrees_take_no_words(argv).map(|()| Self::Worktrees(None)),
             DoKind::Census => census_takes_no_words(argv).map(|()| Self::Census),
         }
     }
@@ -449,9 +381,6 @@ pub enum InvalidDo {
     /// A cleaning with an `argv`.
     #[error("a cleaning takes no argv")]
     CleanWithArgv,
-    /// A removal of worktrees with an `argv`.
-    #[error("a removal of worktrees takes no argv")]
-    WorktreesWithArgv,
     /// A census with an `argv`.
     #[error("a census takes no argv")]
     CensusWithArgv,
@@ -975,7 +904,6 @@ mod tests {
         let table = [
             (DoKind::Command, true, true, true),
             (DoKind::Clean, false, true, true),
-            (DoKind::Worktrees, false, false, true),
             (DoKind::Census, false, true, true),
         ];
         for (kind, resource, disk, step) in table {
@@ -993,10 +921,11 @@ mod tests {
         }
         assert!(matches!(alert_here(DoKind::Clean), Err(NotHere)));
         assert!(matches!(alert_here(DoKind::Census), Err(NotHere)));
-        assert!(matches!(
-            DiskReaction::here(DoKind::Worktrees),
-            Err(NotHere)
-        ));
+        assert_eq!(
+            DoKind::from_name("worktrees"),
+            None,
+            "a kind this version dropped"
+        );
     }
 
     #[test]
@@ -1018,10 +947,6 @@ mod tests {
         );
         assert_eq!(ReactionWhat::Census.name(), "census");
         assert_eq!(ReactionWhat::of(&Reaction::Census), ReactionWhat::Census);
-        assert_eq!(
-            project_of(DoKind::Census, Some("a".to_owned())),
-            Err(ProjectWithoutWorktrees)
-        );
     }
 
     #[test]
@@ -1083,7 +1008,6 @@ mod tests {
     #[test]
     fn a_kind_that_takes_no_words_refuses_any_argv() {
         assert_eq!(clean_takes_no_words(None), Ok(()));
-        assert_eq!(worktrees_take_no_words(None), Ok(()));
         assert_eq!(
             clean_takes_no_words(words(&["x"])),
             Err(InvalidDo::CleanWithArgv)
@@ -1092,35 +1016,6 @@ mod tests {
             clean_takes_no_words(words(&[])),
             Err(InvalidDo::CleanWithArgv)
         );
-        assert_eq!(
-            worktrees_take_no_words(words(&[])),
-            Err(InvalidDo::WorktreesWithArgv)
-        );
-    }
-
-    #[test]
-    fn only_a_removal_of_worktrees_has_a_project_whether_it_is_text_or_a_name() {
-        assert_eq!(
-            project_of(DoKind::Worktrees, Some("a".to_owned())),
-            Ok(Some("a".to_owned()))
-        );
-        assert_eq!(project_of::<String>(DoKind::Worktrees, None), Ok(None));
-        assert_eq!(project_of::<String>(DoKind::Clean, None), Ok(None));
-        let name = ProjectName::new("a").unwrap();
-        assert_eq!(
-            project_of(DoKind::Worktrees, Some(name.clone())),
-            Ok(Some(name.clone()))
-        );
-        for kind in [DoKind::Command, DoKind::Clean] {
-            assert_eq!(
-                project_of(kind, Some(name.clone())),
-                Err(ProjectWithoutWorktrees)
-            );
-            assert_eq!(
-                project_of(kind, Some("a".to_owned())),
-                Err(ProjectWithoutWorktrees)
-            );
-        }
     }
 
     #[test]

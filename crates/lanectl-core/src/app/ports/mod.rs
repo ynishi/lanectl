@@ -20,7 +20,6 @@
 //!            ──> WorkspaceInspector   where a command runs, which recipes fit, which workspaces overlap
 //!            ──> Walker, GitFacts, Remove   the reclaim of space: walk the scope for resources, which files in one
 //!                                     git tracks, remove a resource (declared in crate::app::space, one field of the Ports)
-//!            ──> Worktrees            the git worktrees of a project: list, facts, remove (never forced)
 //!            ──> ServiceManager       registers the daemon with launchd or systemd, as a plan that can be printed
 //!            ──> Lanes                the daemon, which a command that is its client asks for a slot
 //!                                     (a value the `App` is given, not one of the `Ports`)
@@ -64,7 +63,6 @@ mod signals;
 mod stopper;
 mod store;
 mod workspace;
-mod worktrees;
 
 pub use clock::Clock;
 pub use holding::DiskLedgerProbe;
@@ -85,9 +83,8 @@ pub use service::{
 };
 pub use signals::Signals;
 pub use stopper::{ProcessStopper, StopError};
-pub use store::{CensusState, Store, StoreError, StoreTx, Which};
+pub use store::{CensusState, Store, StoreError, StoreTx};
 pub use workspace::{Located, WorkspaceError, WorkspaceInspector, WorkspaceLocation};
-pub use worktrees::{Listing, RemoveError, Worktrees, WorktreesError};
 
 /// The cause an adapter keeps inside a port's error.
 ///

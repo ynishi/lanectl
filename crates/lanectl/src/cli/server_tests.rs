@@ -12,15 +12,12 @@ use std::time::Duration;
 use lanectl::app::ports::{LineAnswer, LineAsk, StoreError, WaitNotices};
 use lanectl::app::{
     CleanCancel, CleanError, CleanReport, HeartbeatError, HistoryError, HistoryReport,
-    HistoryRequest, InboxError, InboxReport, InboxRequest, KeepError, KeepRequest, KeptRun,
-    LogError, LogReport, LogRequest, ReleaseError, StatusError, StatusReport, UnkeepError,
-    UnkeepReport, UnkeepRequest, Untracked, WatchError, WatchReport, WatchRequest, WorktreeError,
-    WorktreeReport, WorktreeRequest,
+    HistoryRequest, KeptRun, LogError, LogReport, LogRequest, ReleaseError, StatusError,
+    StatusReport, Untracked, WatchError, WatchReport, WatchRequest,
 };
-use lanectl::domain::cleanup::Declaration;
 use lanectl::domain::guard::Nesting;
 use lanectl::domain::history::WatchLine;
-use lanectl::domain::ids::{LeaseId, OwnerQuery, ResourceClass};
+use lanectl::domain::ids::{LeaseId, ResourceClass};
 use lanectl::domain::job::RunOutcome;
 use lanectl::domain::listen::ListenAddr;
 use lanectl::domain::owner::ProcessIdentity;
@@ -41,7 +38,7 @@ use super::server::{
 use super::testkit;
 use super::wire::RenderedDto;
 
-/// A desk whose use cases fail as a closed store does; `unread` counts 3.
+/// A desk whose use cases fail as a closed store does.
 struct Closed;
 
 impl Desk for Closed {
@@ -112,10 +109,6 @@ impl Desk for Closed {
         Box::pin(async { Err(WatchError::Store(StoreError::Closed)) })
     }
 
-    fn unread<'a>(&'a self, _owner: &'a OwnerQuery) -> Reply<'a, Result<u64, InboxError>> {
-        Box::pin(async { Ok(3) })
-    }
-
     fn history(&self, _request: HistoryRequest) -> Reply<'_, Result<HistoryReport, HistoryError>> {
         Box::pin(async { Err(HistoryError::Store(StoreError::Closed)) })
     }
@@ -128,18 +121,6 @@ impl Desk for Closed {
         Box::pin(async { Err(LogError::Store(StoreError::Closed)) })
     }
 
-    fn inbox(&self, _request: InboxRequest) -> Reply<'_, Result<InboxReport, InboxError>> {
-        Box::pin(async { Err(InboxError::Store(StoreError::Closed)) })
-    }
-
-    fn keep(&self, _request: KeepRequest) -> Reply<'_, Result<Declaration, KeepError>> {
-        Box::pin(async { Err(KeepError::Store(StoreError::Closed)) })
-    }
-
-    fn unkeep(&self, _request: UnkeepRequest) -> Reply<'_, Result<UnkeepReport, UnkeepError>> {
-        Box::pin(async { Err(UnkeepError::Store(StoreError::Closed)) })
-    }
-
     fn clean(
         &self,
         _run: lanectl::app::CleanRun,
@@ -147,13 +128,6 @@ impl Desk for Closed {
         _cancel: CleanCancel,
     ) -> Reply<'_, Result<CleanReport, CleanError>> {
         Box::pin(async { Err(CleanError::Store(StoreError::Closed)) })
-    }
-
-    fn worktrees(
-        &self,
-        _request: WorktreeRequest,
-    ) -> Reply<'_, Result<WorktreeReport, WorktreeError>> {
-        Box::pin(async { Err(WorktreeError::Store(StoreError::Closed)) })
     }
 
     fn heartbeat_interval(&self) -> Span {
@@ -337,15 +311,10 @@ async fn schema_lists_every_endpoint_with_the_schemas_of_its_request_and_answers
             ("POST", "/release", false),
             ("POST", "/heartbeat", false),
             ("POST", "/wait", true),
-            ("POST", "/unread", false),
             ("POST", "/history", false),
             ("POST", "/log", false),
             ("POST", "/log/event", false),
-            ("POST", "/inbox", false),
-            ("POST", "/keep", false),
-            ("POST", "/unkeep", false),
             ("POST", "/clean", true),
-            ("POST", "/worktrees", true),
             ("POST", "/config", false),
         ]
     );
@@ -392,7 +361,8 @@ async fn a_body_that_is_not_of_the_request_type_is_refused_and_a_value_the_domai
     let (code, body) = post_json(addr, "/release", &json!({"lease": "not-a-uuid"})).await;
     assert_eq!(code, 422);
     assert_eq!(body["kind"], "invalid");
-    let (code, body) = post_json(addr, "/unread", &json!({"owner": ""})).await;
+    let history = json!({"back_micros": 1_000_000, "limit": 5, "owner": "", "workspace": null});
+    let (code, body) = post_json(addr, "/history", &history).await;
     assert_eq!(code, 422);
     assert_eq!(body["kind"], "invalid");
 }
@@ -410,11 +380,8 @@ async fn a_use_case_that_fails_is_answered_with_the_error_of_its_store() {
 }
 
 #[tokio::test]
-async fn unread_answers_the_count_and_a_stop_of_a_call_that_is_over_is_done() {
+async fn a_stop_of_a_call_that_is_over_is_done() {
     let (addr, _stop) = serving(answering(holding)).await;
-    let (code, body) = post_json(addr, "/unread", &json!({"owner": "agent-a"})).await;
-    assert_eq!(code, 200);
-    assert_eq!(body, json!({"count": 3}));
     let (code, body) = post_json(
         addr,
         "/stop",

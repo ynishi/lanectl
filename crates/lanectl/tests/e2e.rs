@@ -200,13 +200,9 @@ fn a_command_that_asks_the_daemon_stops_with_125_and_says_how_to_start_one_when_
         ],
         &["wait", "--owner", "a"],
         &["clean", "--dry-run"],
-        &["worktrees", "--dry-run"],
         &["status"],
         &["history"],
         &["log"],
-        &["inbox", "--owner", "a"],
-        &["keep", ".", "--owner", "a"],
-        &["unkeep", ".", "--owner", "a"],
     ] {
         let ran = sandbox.lanectl(argv);
         assert_eq!(ran.code, 125, "{argv:?}: {ran:?}");

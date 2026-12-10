@@ -19,7 +19,7 @@
 //!   [[health.schedule]] name every timeout run                  ──> Schedule (HealthSettings::schedules)
 //!
 //!   an on_alert entry: { do, argv?, min_interval? = seconds, timeout? = seconds }                               ──> Conditioned<..>
-//!   a run entry:       { do, argv?, project? }                                                                  ──> ScheduledReaction
+//!   a run entry:       { do, argv? }                                                                            ──> ScheduledReaction
 //!
 //!   a table exists only when some layer wrote it; no table, no rule, nothing is read
 //! ```
@@ -97,8 +97,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::LONGER_THAN_ZERO;
 use super::key::{
-    HEALTH_SCHEDULES, HealthKey, ReactionField, ReactionList, RuleField, ScheduleField, StepEntry,
-    StepField, WORKTREES_PROJECTS, health_env, health_rule, health_schedule_field,
+    HEALTH_SCHEDULES, HealthKey, ReactionField, ReactionList, RuleField, ScheduleField, health_env,
+    health_rule, health_schedule_field,
 };
 use super::layered::{Stack, add, invalid};
 use super::partial::{PartialDisk, PartialLevel, PartialProcesses};
@@ -106,12 +106,11 @@ use super::{ConfigValue, Layer, PartialHealth, SettingEntry, SettingsError, Sour
 use crate::domain::health::{
     Alarm, Amount, Bytes, Conditioned, DiskName, DiskReaction, DiskSlot, Doing, GaugeId, GroupName,
     InvalidLadder, InvalidSchedule, Level, Limit, LimitSide, ProcessGroup, ReactionKey, Schedule,
-    ScheduledReaction, Selection, StageSpec, StepSpec, Watched,
+    Selection, StageSpec, StepSpec, Watched,
 };
 use crate::domain::ids::EnvName;
 use crate::domain::job::CommandLine;
 use crate::domain::time::Span;
-use crate::domain::worktree::ProjectName;
 
 /// How long a shortage is reported again after it was reported, when no layer
 /// says.
@@ -709,27 +708,11 @@ fn merge_pressure(
 fn merge_schedules(
     stack: &Stack<'_>,
     entries: &mut Vec<SettingEntry>,
-    projects: &BTreeSet<ProjectName>,
 ) -> Result<Vec<Schedule>, SettingsError> {
     let written = stack.pick(Vec::new(), |p| p.health.schedules.clone());
     let mut schedules: Vec<Schedule> = Vec::new();
     for (index, entry) in written.value.iter().enumerate() {
         let at = |field| health_schedule_field(index, field);
-        // A step that names a project needs the project to be in the settings.
-        for (step, reaction) in entry.run.iter().enumerate() {
-            if let ScheduledReaction::Worktrees(Some(name)) = reaction
-                && !projects.contains(name)
-            {
-                return Err(invalid(
-                    StepEntry {
-                        schedule: index,
-                        step,
-                    }
-                    .field(StepField::Project),
-                    format!("{name}: no such project in [{WORKTREES_PROJECTS}]"),
-                ));
-            }
-        }
         if schedules.iter().any(|known| *known.name() == entry.name) {
             return Err(invalid(
                 at(ScheduleField::Name),
@@ -869,7 +852,6 @@ fn merge_processes(
 pub(super) fn merge_health(
     stack: &Stack<'_>,
     entries: &mut Vec<SettingEntry>,
-    projects: &BTreeSet<ProjectName>,
     has_burst: bool,
 ) -> Result<HealthSettings, SettingsError> {
     let repeat = stack.pick(Span::from_secs(DEFAULT_REPEAT_AFTER_SECS), |p| {
@@ -886,7 +868,7 @@ pub(super) fn merge_health(
         repeat.layer,
     );
     let env = merge_env(stack, entries);
-    let schedules = merge_schedules(stack, entries, projects)?;
+    let schedules = merge_schedules(stack, entries)?;
     let mut watched = Vec::new();
     // The path of each disk, with the key it was written at: two rules about
     // one place are refused.

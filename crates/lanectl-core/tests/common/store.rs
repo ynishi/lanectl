@@ -14,17 +14,15 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use lanectl_core::app::ports::{CensusState, Store, StoreError, StoreTx, Which};
+use lanectl_core::app::ports::{CensusState, Store, StoreError, StoreTx};
 use lanectl_core::domain::census::{Reported, Snapshot};
-use lanectl_core::domain::cleanup::{DeclaredKeep, WorkspaceUse};
 use lanectl_core::domain::event::Event;
 use lanectl_core::domain::guard::{LeaseLoad, Sighting, Standing};
 use lanectl_core::domain::health::{
     GaugeId, GaugeRecord, ReactionKey, ReactionRecord, ScheduleName,
 };
 use lanectl_core::domain::history::{JobFilter, LogFilter, RecordLimit};
-use lanectl_core::domain::ids::{JobId, KeepId, LeaseId, OwnerName, OwnerQuery, WorkspaceKey};
-use lanectl_core::domain::inbox::{Letter, LetterId, Read, Used};
+use lanectl_core::domain::ids::{JobId, LeaseId, OwnerQuery, WorkspaceKey};
 use lanectl_core::domain::job::{Job, JobState};
 use lanectl_core::domain::lane::{Lane, Slot};
 use lanectl_core::domain::lease::Lease;
@@ -47,8 +45,6 @@ struct Data {
     reaction_runs: BTreeMap<ReactionKey, ReactionRecord>,
     schedules: BTreeMap<ScheduleName, Timestamp>,
     cleanings: BTreeMap<WorkspaceKey, Cleaning>,
-    keeps: BTreeMap<KeepId, DeclaredKeep>,
-    letters: Vec<Letter>,
     push_cursor: Option<Seq>,
     census: CensusState,
 }
@@ -62,23 +58,6 @@ fn seq_of(index: usize) -> Seq {
 /// The index in the list of the watch event at `seq`, if there can be one.
 fn index_of(seq: Seq) -> Option<usize> {
     usize::try_from(seq.get()).ok()?.checked_sub(1)
-}
-
-impl Data {
-    /// The keeps in the order the real store reads them: by path, then owner.
-    fn keeps_in_order(&self) -> Vec<DeclaredKeep> {
-        let mut keeps: Vec<DeclaredKeep> = self.keeps.values().cloned().collect();
-        keeps.sort_by(|a, b| (&a.path, &a.owner).cmp(&(&b.path, &b.owner)));
-        keeps
-    }
-
-    /// Stores a keep as the real store does: one row for each path and owner,
-    /// and one for each id.
-    fn put_keep(&mut self, keep: &DeclaredKeep) {
-        self.keeps
-            .retain(|_, kept| (&kept.path, &kept.owner) != (&keep.path, &keep.owner));
-        self.keeps.insert(keep.id, keep.clone());
-    }
 }
 
 /// How a planted failure looks to the caller.
@@ -301,97 +280,6 @@ impl StoreTx for Tx {
         ))
     }
 
-    fn addressees_of(
-        &self,
-        seqs: &[Seq],
-    ) -> Result<BTreeMap<Seq, BTreeSet<OwnerName>>, StoreError> {
-        let mut found: BTreeMap<Seq, BTreeSet<OwnerName>> = BTreeMap::new();
-        for letter in &self.data.letters {
-            if seqs.contains(&letter.about.0) {
-                found
-                    .entry(letter.about.0)
-                    .or_default()
-                    .insert(letter.to.clone());
-            }
-        }
-        Ok(found)
-    }
-
-    fn owners_who_used(&self, keys: &[WorkspaceKey]) -> Result<Vec<Used>, StoreError> {
-        let mut newest: BTreeMap<OwnerName, Timestamp> = BTreeMap::new();
-        for job in self.data.jobs.values() {
-            if keys.contains(job.workspace()) {
-                let last = newest
-                    .entry(job.owner().name().clone())
-                    .or_insert_with(|| job.last_activity());
-                *last = (*last).max(job.last_activity());
-            }
-        }
-        Ok(newest
-            .into_iter()
-            .map(|(owner, last)| Used { owner, last })
-            .collect())
-    }
-
-    fn put_letters(
-        &mut self,
-        seq: Seq,
-        owners: &BTreeSet<OwnerName>,
-        at: Timestamp,
-    ) -> Result<(), StoreError> {
-        let event = index_of(seq)
-            .and_then(|index| self.data.watch_events.get(index))
-            .cloned()
-            .ok_or_else(|| StoreError::Query("a note about no event".into()))?;
-        for owner in owners {
-            let id = LetterId::new(i64::try_from(self.data.letters.len() + 1).unwrap_or(i64::MAX));
-            self.data.letters.push(Letter {
-                id,
-                to: owner.clone(),
-                about: (seq, event.clone()),
-                at,
-                read: Read::Unread,
-            });
-        }
-        Ok(())
-    }
-
-    fn letters(&self, owner: &OwnerQuery, which: Which) -> Result<Vec<Letter>, StoreError> {
-        let mut mine: Vec<Letter> = self
-            .data
-            .letters
-            .iter()
-            .filter(|letter| owner.matches(&letter.to))
-            .cloned()
-            .collect();
-        match which {
-            Which::Unread => mine.retain(|letter| letter.read == Read::Unread),
-            Which::Newest(count) => {
-                let surplus = mine.len().saturating_sub(count);
-                mine.drain(..surplus);
-            }
-        }
-        Ok(mine)
-    }
-
-    fn mark_read(&mut self, ids: &[LetterId], at: Timestamp) -> Result<(), StoreError> {
-        for letter in &mut self.data.letters {
-            if ids.contains(&letter.id) && letter.read == Read::Unread {
-                letter.read = Read::ReadAt(at);
-            }
-        }
-        Ok(())
-    }
-
-    fn unread(&self, owner: &OwnerQuery) -> Result<u64, StoreError> {
-        Ok(self
-            .data
-            .letters
-            .iter()
-            .filter(|letter| owner.matches(&letter.to) && letter.read == Read::Unread)
-            .count() as u64)
-    }
-
     fn push_cursor(&self) -> Result<Option<Seq>, StoreError> {
         Ok(self.data.push_cursor)
     }
@@ -456,45 +344,6 @@ impl StoreTx for Tx {
             .map(|job| job.workspace().clone())
             .collect();
         Ok(known.into_iter().collect())
-    }
-
-    fn workspace_uses(&self) -> Result<Vec<WorkspaceUse>, StoreError> {
-        let mut newest: BTreeMap<WorkspaceKey, Timestamp> = BTreeMap::new();
-        for job in self.data.jobs.values() {
-            let last = newest
-                .entry(job.workspace().clone())
-                .or_insert_with(|| job.last_activity());
-            *last = (*last).max(job.last_activity());
-        }
-        Ok(newest
-            .into_iter()
-            .map(|(workspace, last_used)| WorkspaceUse {
-                workspace,
-                last_used,
-            })
-            .collect())
-    }
-
-    fn lease_uses(&self) -> Result<Vec<WorkspaceUse>, StoreError> {
-        let mut newest: BTreeMap<WorkspaceKey, Timestamp> = BTreeMap::new();
-        for lease in self.data.leases.values() {
-            let (job, last) = match lease {
-                Lease::Active(active) => (active.job(), active.heartbeat_at()),
-                Lease::Ended(ended) => (ended.job(), ended.ended_at()),
-            };
-            let Some(job) = self.data.jobs.get(&job) else {
-                continue;
-            };
-            let entry = newest.entry(job.workspace().clone()).or_insert(last);
-            *entry = (*entry).max(last);
-        }
-        Ok(newest
-            .into_iter()
-            .map(|(workspace, last_used)| WorkspaceUse {
-                workspace,
-                last_used,
-            })
-            .collect())
     }
 
     fn cleanings(&self) -> Result<Vec<Cleaning>, StoreError> {
@@ -689,20 +538,6 @@ impl StoreTx for Tx {
         Ok(())
     }
 
-    fn keeps(&self) -> Result<Vec<DeclaredKeep>, StoreError> {
-        Ok(self.data.keeps_in_order())
-    }
-
-    fn put_keep(&mut self, keep: &DeclaredKeep) -> Result<(), StoreError> {
-        self.data.put_keep(keep);
-        Ok(())
-    }
-
-    fn delete_keep(&mut self, id: KeepId) -> Result<(), StoreError> {
-        self.data.keeps.remove(&id);
-        Ok(())
-    }
-
     fn census_state(&self) -> Result<CensusState, StoreError> {
         Ok(self.data.census.clone())
     }
@@ -779,11 +614,6 @@ impl MemoryStore {
         self.state().data.push_cursor
     }
 
-    /// Every note of every inbox, oldest first.
-    pub fn letters(&self) -> Vec<Letter> {
-        self.state().data.letters.clone()
-    }
-
     /// What is kept of each watched resource, in the order of the names.
     pub fn gauge_states(&self) -> Vec<GaugeRecord> {
         self.state().data.gauges.values().cloned().collect()
@@ -844,11 +674,6 @@ impl MemoryStore {
         self.state().data.cleanings.values().cloned().collect()
     }
 
-    /// The keeps that were declared, in order of their path and owner.
-    pub fn keeps(&self) -> Vec<DeclaredKeep> {
-        self.state().data.keeps_in_order()
-    }
-
     /// What the census keeps between runs: the last snapshot, the directories
     /// reported and the holdings warned about.
     pub fn census(&self) -> CensusState {
@@ -858,16 +683,6 @@ impl MemoryStore {
     /// Plants what the census keeps, as an earlier census would have left it.
     pub fn plant_census(&self, census: CensusState) {
         self.state().data.census = census;
-    }
-
-    /// Plants a keep, as another lanectl process would have declared it.
-    pub fn plant_keep(&self, keep: &DeclaredKeep) {
-        self.state().data.put_keep(keep);
-    }
-
-    /// Takes a keep back, as another lanectl process would have.
-    pub fn forget_keep(&self, id: KeepId) {
-        self.state().data.keeps.remove(&id);
     }
 
     /// Plants a hold for a cleaning, as another lanectl process would have

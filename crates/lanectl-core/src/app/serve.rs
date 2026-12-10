@@ -48,7 +48,7 @@ pub enum KeptRun {
     Gone,
 }
 
-impl<S, C, I, P, R, G, W, H, L, K, T> App<S, C, I, P, R, G, W, H, L, K, T>
+impl<S, C, I, P, R, G, W, H, L, K> App<S, C, I, P, R, G, W, H, L, K>
 where
     S: Store,
     C: Clock,
@@ -72,7 +72,7 @@ where
     }
 }
 
-impl<S: Store, C: Clock, I, P, R, G, W, H, L, K, T> App<S, C, I, P, R, G, W, H, L, K, T> {
+impl<S: Store, C: Clock, I, P, R, G, W, H, L, K> App<S, C, I, P, R, G, W, H, L, K> {
     /// Adds the child of a run to the holder of its lease. `None` when it was
     /// added; otherwise why the child cannot be recorded.
     pub async fn attach_for(&self, lease: LeaseId, child: ProcessIdentity) -> Option<Untracked> {

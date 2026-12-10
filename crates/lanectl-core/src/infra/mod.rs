@@ -9,7 +9,8 @@
 //! memory, kept in JSON files of the state directory), the process table and the resource probes
 //! of each platform, the service manager that keeps the daemon running
 //! (launchd, systemd), the local runner of commands (the only kind of lane),
-//! the git program that lists and removes worktrees, and the file system.
+//! the git program that says which files of a resource it tracks, and the
+//! file system.
 //!
 //! ```text
 //!   command ── Environment::from_process()
@@ -37,7 +38,6 @@
 //!   ProcessStopper       stopper_nix             StopKind -> SIGTERM/SIGKILL for one process; start time checked first
 //!   WorkspaceInspector   workspace_fs            directory -> WorkspaceKey, detected recipes, overlapping workspaces
 //!   DiskLedgerProbe      disk_ledger_fs          the census walk -> Snapshot
-//!   Worktrees            worktrees_git           the `git` of the settings, a few of its files -> Listed, WorktreeFacts; `worktree remove` without force
 //!   Walker / Remove      space_fs                a Scope -> the resources of the disk it allows, from its starts (Found: kind by name
 //!                                                and a marker of the same listing, age by a few looks; nothing measured);
 //!                                                a look again, a work tree below, the blocks for a survey that asks;
@@ -45,7 +45,7 @@
 //!   FoundCache           space_cache_fs          what the last walk found <-> <state dir>/space-found.json (written by rename)
 //!                        remove_at               a name below a directory -> removed by file descriptor, no link followed,
 //!                                                no other device crossed (ItemOutcome); space_fs calls it
-//!   GitFacts             space_git               a resource directory -> how many files in it git tracks (ls-files) with worktrees_git
+//!   GitFacts             space_git               a resource directory -> how many files in it git tracks (ls-files), with /usr/bin/git
 //!   SpaceIds             id_uuid                 UUID v7 -> SelectionId, RemovalId, ClaimId
 //!   ProgramFiles         program_fs              an executable's size and time -> Mark (Read | Missing | Unread); the running program -> ProgramSeen
 //!   (the state places)   placement               owner, user and mode -> Placement (Private | Loose | NotOwner); tightening the loose ones for a daemon
@@ -106,7 +106,6 @@ pub mod store_files;
 pub mod store_none;
 mod tree_names;
 pub mod workspace_fs;
-pub mod worktrees_git;
 
 pub use assemble::{
     AssembleError, Assembled, ClientPorts, DaemonPorts, LocalPorts, LocalService, StoreDir,

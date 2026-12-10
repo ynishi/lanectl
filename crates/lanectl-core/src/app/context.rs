@@ -5,11 +5,11 @@
 //! runner), because it is defined in an `impl` block that bounds just those.
 //!
 //! ```text
-//!   Ports { store, clock, ids, processes, runner, signals, workspaces, probe, space, stopper, trees }
+//!   Ports { store, clock, ids, processes, runner, signals, workspaces, probe, space, stopper }
 //!        │
 //!        ▼
 //!   App::new(ports, settings) ──> run  acquire  release  heartbeat
-//!                                 status  daemon  guard_tick  health_tick  clean  remove_worktrees
+//!                                 status  daemon  guard_tick  health_tick  clean
 //!                                 (config_show and the service use cases take what they
 //!                                  need alone: settings, or the service manager)
 //! ```
@@ -32,7 +32,7 @@ use super::settings::{Settings, SourcedSettings};
 
 /// One value of each port a use case may need.
 #[derive(Debug)]
-pub struct Ports<S, C, I, P, R, G, W, H, L, K, T> {
+pub struct Ports<S, C, I, P, R, G, W, H, L, K> {
     /// The durable record.
     pub store: S,
     /// Time and sleeping.
@@ -56,25 +56,23 @@ pub struct Ports<S, C, I, P, R, G, W, H, L, K, T> {
     pub space: L,
     /// Asks a process to stop.
     pub stopper: K,
-    /// Lists, reads and removes the git worktrees of a project.
-    pub trees: T,
 }
 
 /// The use cases, over a set of ports and the settings they run with.
 #[derive(Debug)]
-pub struct App<S, C, I, P, R, G, W, H, L, K, T> {
-    pub(super) ports: Ports<S, C, I, P, R, G, W, H, L, K, T>,
+pub struct App<S, C, I, P, R, G, W, H, L, K> {
+    pub(super) ports: Ports<S, C, I, P, R, G, W, H, L, K>,
     pub(super) settings: SourcedSettings,
     /// The daemon, for a command that is its client: the slots are asked of
     /// it. `None` for the daemon itself, which decides on its own store.
     pub(super) lanes: Option<Arc<dyn Lanes>>,
 }
 
-impl<S, C, I, P, R, G, W, H, L, K, T> App<S, C, I, P, R, G, W, H, L, K, T> {
+impl<S, C, I, P, R, G, W, H, L, K> App<S, C, I, P, R, G, W, H, L, K> {
     /// An `App` that runs on `ports` with `settings`. The settings are held with
     /// the layers they came from, so that the one value is what the use cases
     /// run with and what `status` compares a daemon's settings with.
-    pub fn new(ports: Ports<S, C, I, P, R, G, W, H, L, K, T>, settings: SourcedSettings) -> Self {
+    pub fn new(ports: Ports<S, C, I, P, R, G, W, H, L, K>, settings: SourcedSettings) -> Self {
         Self {
             ports,
             settings,
@@ -93,7 +91,7 @@ impl<S, C, I, P, R, G, W, H, L, K, T> App<S, C, I, P, R, G, W, H, L, K, T> {
     }
 
     /// The ports.
-    pub fn ports(&self) -> &Ports<S, C, I, P, R, G, W, H, L, K, T> {
+    pub fn ports(&self) -> &Ports<S, C, I, P, R, G, W, H, L, K> {
         &self.ports
     }
 

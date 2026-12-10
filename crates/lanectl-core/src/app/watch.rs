@@ -128,8 +128,8 @@ fn job_of(lease: &Lease) -> JobId {
     }
 }
 
-impl<S: Store, C: Clock, I, P: ProcessTable, R, G: Signals, W, H, L, K, T>
-    App<S, C, I, P, R, G, W, H, L, K, T>
+impl<S: Store, C: Clock, I, P: ProcessTable, R, G: Signals, W, H, L, K>
+    App<S, C, I, P, R, G, W, H, L, K>
 {
     /// Follows what `request` names until it has ended, saying to `notices`
     /// that it does and, now and then, that it still does. Writes nothing.
@@ -146,9 +146,7 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G: Signals, W, H, L, K, T>
     }
 }
 
-impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
-    App<S, C, I, P, R, G, W, H, L, K, T>
-{
+impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K> App<S, C, I, P, R, G, W, H, L, K> {
     /// [`wait`](Self::wait), stopped by the signals of `stop` instead of this
     /// process's own: the daemon follows the jobs for a command that asks it,
     /// and the command's signal stops the wait.

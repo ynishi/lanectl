@@ -13,8 +13,8 @@ lanectl service install
 ```
 
 Every command but `config` and `service` asks the daemon; with no daemon
-running they stop with exit 125 and say how to start one. `clean` and
-`worktrees` run in the daemon with its settings: after an edit to
+running they stop with exit 125 and say how to start one. `clean` runs in
+the daemon with its settings: after an edit to
 `config.toml`, run `lanectl service install` to start it again.
 
 Put `lanectl run --` in front of a heavy build or test command. It waits for a
@@ -118,12 +118,9 @@ The commands, one line each (`lanectl <command> --help` has the details):
 | `status` | show who holds a slot, who waits and why, and the daemon |
 | `history` | list the jobs, with how long each waited and ran |
 | `log` | list the events of jobs and of the daemon |
-| `inbox` | read the notes about worktrees you worked in that were removed |
 | `wait` | wait until jobs that another session runs have ended |
 | `daemon` | run the daemon in the foreground |
 | `clean` | take disk space back by removing build output, dependencies and caches, where `[space]` in your settings file allows (never a worktree, a clone or source) |
-| `worktrees` | remove the git worktrees of your projects that nothing uses |
-| `keep`, `unkeep` | say that `clean` should take a directory last, or take it back |
 | `service` | register the daemon as a service of your user (`install`, `uninstall`, `status`) |
 | `config show` | print the settings in effect and where each came from |
 
@@ -141,8 +138,8 @@ regenerable resources only. That is build output (Cargo `target`, Gradle
 (`~/.cargo/registry`, `~/.cargo/git`, `~/.gradle/caches`, `~/.npm/_cacache`,
 `~/.nuget/packages`, `~/.cache/*`, `~/Library/Caches/*`). It never removes a
 worktree, a clone, source files or any other directory or file: it only walks
-through them to find the resources inside. Removing worktrees is
-`lanectl worktrees`, which is unchanged. `clean` does nothing until you write
+through them to find the resources inside. A worktree that is no longer
+used is yours to remove; lanectl does not. `clean` does nothing until you write
 `[space]` in your settings file (it is read from nowhere else):
 
 ```toml
@@ -188,12 +185,12 @@ found is put in a band, and the bands are taken in order:
 | `stale` | untouched for `stale_after`, or a copy of a resource beyond its `copies` |
 | `idle` | untouched for `idle_after` |
 | `recent` | touched lately |
-| `kept` | a keep touches it |
 | `claimed` | a live lease claims it: its own workspace, or a resource `[space.claims]` names for its class |
 
 Within a band the oldest goes first. Nothing is measured: resources are removed
 one at a time, the free space of the disk is read again after each, and the
-reclaim stops as soon as the need is met. The pressure `warning` (the default, a disk alert's first level, a
+reclaim stops as soon as the need is met. A live lease's claim is the only
+thing that holds a place back. The pressure `warning` (the default, a disk alert's first level, a
 schedule) reaches only `stale` and `idle`; `critical` (`--critical`, a disk
 alert's `critical` level) reaches every band. A claimed place is removed only
 while the run that claims it is held in the queue (as `lanectl-clean`), and is
@@ -219,28 +216,10 @@ The cleaning of earlier versions is gone: `cleanup.mode`, `cleanup.idle_after`,
 `cleanup.roots`, `cleanup.work_budget`, `cleanup.sweep_budget`,
 `[[cleanup.targets]]`, `[[cleanup.sweeps]]`, `[[holdings]]`, and a recipe's
 `artifacts`, `clean` and `output_clock` are refused with an error that names
-the `[space]` key to use instead. `[cleanup]` keeps `max_hold` and `keep`.
-
-### Keep a directory
-
-To say that `clean` should take a directory last, keep it, and take the word
-back when it need not:
-
-```sh
-lanectl keep /work/main --until 2026-12-01T09:00:00Z   # --until is optional
-lanectl unkeep /work/main
-```
-
-A place a keep touches is in the band `kept`: only a `critical` reclaim reaches
-it, after everything that is not kept. A keep orders; it does not forbid.
-`lanectl status` lists the keeps in force, and `cleanup.keep` in the settings
-file names directories that are always kept.
-
-A keep you might forget to take back can end by itself instead:
-`lanectl keep /work/main --idle 3600` lapses once no job or lease of lanectl
-has used the directory for an hour, and the daemon then removes it. Keeping the
-directory again starts the hour again. `--idle` and `--until` cannot be given
-together.
+the `[space]` key to use instead. `[cleanup]` keeps `max_hold`.
+`cleanup.keep`, the table `[worktrees]`, a schedule's `{ do = "worktrees" }`
+and `notify.lookback` were removed with `lanectl keep`, `unkeep`, `worktrees`
+and `inbox`, and are refused naming the key: nothing replaced them.
 
 ### Know what holds the disk
 
@@ -277,68 +256,10 @@ either, whatever `[space]` allows. When the home directory is not known, no
 scan root is walked, `status` says so, and `clean` takes nothing. Linux has no
 such places.
 
-### Remove git worktrees nobody uses
+### Tell of an event
 
-`lanectl worktrees` removes the git worktrees of the projects you name in your
-settings file when nothing uses them any more. It removes nothing unless a
-project is written with `mode = "on"` (the default, `dry_run`, only says what it
-would remove), and it runs only by hand or from a schedule you write:
-
-```toml
-[worktrees.projects.webapp]
-repo = "/work/webapp"      # the repository whose worktrees it looks at
-mode = "on"
-grace = 900               # left alone this long after it was made
-pushed = true             # every commit is on a remote
-# merged = true           # HEAD is in main_branch (for a repository with no remote)
-# idle = 86400            # not touched for this long
-
-[[health.schedule]]       # optional: have the daemon run it every five minutes
-name = "worktrees"
-every = 300
-# or: at = "03:00+09:00"   # daily at that time (offset required) instead of every
-timeout = 120
-run = [{ do = "worktrees" }]
-```
-
-A worktree is never removed when it is the main checkout, locked or prunable,
-holds another work tree (anywhere below it, in an ignored directory too), has a
-change or an untracked file, has a file git ignores that is not build output or
-a cache (only `target/` next to a `Cargo.toml`, `build/` next to a Gradle
-script, `.gradle/`, `node_modules/` next to a `package.json`, `.venv/`,
-`__pycache__/` and `.DS_Store` may go), a merge, rebase, cherry-pick, revert or bisect in
-progress, a submodule or a commit no branch, tag or remote reaches, is covered
-by a `lanectl keep`, has a process working inside it, has a lease, a waiting job
-or a hold for a removal, or when any of that could not be read. It is removed with
-`git worktree remove`, never forced: git's refusal is in the output, only those
-caches go with the worktree, and the branch stays. `lanectl worktrees --dry-run`
-says what would be removed and why each other worktree is kept.
-
-### Tell agents that their worktree was removed
-
-An agent that worked in a worktree that is then removed does not notice by
-itself. Name the agent with `--owner` on its commands (`run --owner agent-a`,
-`acquire --owner agent-a`), the same name every time, and lanectl writes a note
-for it when a worktree it had a job in is removed:
-
-```sh
-lanectl run --owner agent-a -- cargo test --workspace
-# ... later, `lanectl worktrees` removes the worktree ...
-lanectl run --owner agent-a -- cargo test --workspace
-# lanectl: {"unread":{"count":1,"owner":"agent-a"}}
-lanectl inbox --owner agent-a
-# {"owner":"agent-a","letters":[...]}   (each note with the worktree_removed event it is about)
-```
-
-The line on stderr ends every command that names its owner (`run`, `acquire`,
-`wait --owner`, `keep`, `unkeep`) and changes neither its output nor its exit
-code. `inbox` marks the notes read (`--peek` does not, `--all` lists the read ones
-too). An owner is told when its last job in the removed worktree is no longer
-ago than `notify.lookback` (7 days); the name lanectl gives a `run` that names no
-owner is never told.
-
-The daemon can also run a command of yours for each event, to tell an agent by
-other means. The command reads the event from lanectl, through the program the
+The daemon can run a command of yours for each event of a kind you name, to
+tell an agent or yourself. The command reads the event from lanectl, through the program the
 daemon was started as, so it does not depend on the `PATH` the daemon has
 (`LANECTL_PUSH_EXE` is not given when the daemon could not name its own program
 file by an absolute path):
@@ -346,15 +267,14 @@ file by an absolute path):
 ```toml
 [[notify.push]]
 name = "tell-agents"
-kinds = ["worktree_removed"]
+kinds = ["space_removed", "need_unmet"]
 argv = ["/abs/path/to/notify-agent"]
 timeout = 30
 ```
 
 ```sh
 #!/bin/sh
-# /abs/path/to/notify-agent: keep one line of JSON for each event; `to` lists the
-# owners that have a note about it
+# /abs/path/to/notify-agent: keep one line of JSON for each event
 "$LANECTL_PUSH_EXE" log --watch-seq "$LANECTL_PUSH_SEQ" >> /abs/path/to/pushed.jsonl
 ```
 
@@ -364,8 +284,7 @@ push_failed`) and not run again for that event.
 ### Run it always
 
 `lanectl daemon` keeps the line for the slots: `run`, `acquire`, `release`,
-`heartbeat` and `wait` ask it, and `clean` and `worktrees` take their holds
-from it. It also frees the slots of holders that died, records builds that run
+`heartbeat` and `wait` ask it, and `clean` takes its holds from it. It also frees the slots of holders that died, records builds that run
 outside a lease and watches the disk, memory and swap. To have it run whenever
 you are logged in, register it once as a service of your own user (launchd on
 macOS, `systemd --user` on Linux; no root):

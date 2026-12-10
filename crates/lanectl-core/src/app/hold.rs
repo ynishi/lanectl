@@ -1,5 +1,5 @@
-//! Taking a hold, releasing it, and looking again: what the reclaim of space
-//! (for the run of a claim) and the removal of a worktree do the same way.
+//! Taking a hold and releasing it: what the reclaim of space does for the run
+//! of a claim.
 //!
 //! ```text
 //!   take_hold(mode, ask)       reclaim ─ mode removes ─> write transaction: reaped queue ─ ask ─ put_cleaning
@@ -7,18 +7,14 @@
 //!   hold_group(mode, group, name, process)
 //!                              take_hold with Queue::hold_for_cleaning as its question
 //!   release_and_record(held, events, what)
-//!                              one write transaction: Queue::release_held for each, delete_cleaning, append each
-//!                              Recorded event; for one About::Group, the owners who used the group
-//!                              (owners_who_used) ─ Addressees::of ─> put_letters, in the same transaction
-//!   settle(first, unknown, look_again)
-//!                              look again, a few times, with a short wait, while the answer could not be told
+//!                              one write transaction: Queue::release_held for each, delete_cleaning, append each event
 //! ```
 //!
 //! # Invariants
 //!
 //! - The holds live where the queue lives: in the daemon. A reclaim of space
-//!   and a removal of a worktree run in the daemon and take their holds on its
-//!   store; no command takes a hold of its own.
+//!   runs in the daemon and takes its holds on its store; no command takes a
+//!   hold of its own.
 //! - There is one way a hold is taken and one way it ends, whatever holds. A
 //!   dry run asks the same question of the same reaped queue and stores
 //!   nothing, so every reason it gives is the one the mode `on` would give.
@@ -27,83 +23,28 @@
 //!   that ended at its time limit and was taken by another process is not
 //!   this run's to end. A failure to release is a warning: the hold then ends
 //!   at its time limit.
-//! - Whether an event has addressees is the [`About`] its use case gave it; who
-//!   they are is [`Addressees::of`], asked in the transaction that appends the
-//!   event, so a failure to read them fails the whole write like any other
-//!   failure of it: the event is not recorded and the hold is not released
-//!   (a warning, and the hold ends at its time limit). A reclaim of space
-//!   gives [`About::Nobody`]: only the removal of a worktree is about the
-//!   owners who worked there. With no addressee no note is written.
-//! - [`App::settle`] makes a look again up to [`UNKNOWN_LOOKS_AGAIN`] more
-//!   times with [`UNKNOWN_LOOK_WAIT`] between them, waited on the
-//!   [`Clock`] port, and gives the last answer.
+//! - The events are appended in the transaction that releases the holds, so
+//!   a failure fails the whole write: the events are not recorded and the
+//!   hold is not released (a warning, and the hold ends at its time limit).
 //!
 //! # Errors
 //!
 //! [`StoreError`] from [`App::take_hold`] when the store cannot be read or
-//! written; nothing is held then. [`App::release_and_record`] and
-//! [`App::settle`] fail with nothing.
-
-use std::future::Future;
+//! written; nothing is held then. [`App::release_and_record`] fails with
+//! nothing.
 
 use super::context::App;
 use super::ports::{Clock, ProcessTable, Store, StoreError, StoreTx};
 use super::reclaim::{Scope, load_queue};
 use crate::domain::cleanup::{CleanMode, WorkspaceGroup};
 use crate::domain::ids::OwnerName;
-use crate::domain::inbox::{About, Addressees, Recorded};
 use crate::domain::owner::ProcessIdentity;
 use crate::domain::queue::{Cleaning, HoldDecision, Queue};
-use crate::domain::time::{Span, Timestamp};
+use crate::domain::time::Timestamp;
+use crate::domain::watch::WatchEvent;
 
-/// How many more times a look at the process table is made when it answered
-/// that whether a build runs in the workspace could not be told.
-///
-/// On a real process table a process caught between `fork` and `exec` has a
-/// command that cannot be read, and one that exits between the listing and the
-/// reading of its working directory has no place; each makes the answer
-/// "not known" for a moment, and a workspace that is kept for it is kept
-/// because of a process that is already gone. A process whose command or place
-/// stays unreadable is still there at every look, so the workspace is kept
-/// after the last one.
-pub(super) const UNKNOWN_LOOKS_AGAIN: u32 = 2;
-
-/// How long to wait before each look that [`UNKNOWN_LOOKS_AGAIN`] allows: long
-/// enough for a process between `fork` and `exec` to have become what it will
-/// be, short enough that a workspace that stays unknown costs a fraction of a
-/// second. Waited on the [`Clock`] port, as every wait of the use cases is.
-pub(super) const UNKNOWN_LOOK_WAIT: Span = Span::from_micros(250_000);
-
-impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
-    App<S, C, I, P, R, G, W, H, L, K, T>
-{
-    /// The one place a look that could not tell is made again: up to
-    /// [`UNKNOWN_LOOKS_AGAIN`] times, with [`UNKNOWN_LOOK_WAIT`] between the
-    /// looks, while `unknown` says the answer is one that could not be told.
-    /// The last answer. A workspace's look, a sweep's and a worktree's all go
-    /// through here.
-    pub(super) async fn settle<A, F>(
-        &self,
-        first: A,
-        unknown: fn(&A) -> bool,
-        mut look_again: impl FnMut() -> F,
-    ) -> A
-    where
-        F: Future<Output = A>,
-    {
-        let mut answer = first;
-        for _ in 0..UNKNOWN_LOOKS_AGAIN {
-            if !unknown(&answer) {
-                break;
-            }
-            self.ports.clock.sleep(UNKNOWN_LOOK_WAIT).await;
-            answer = look_again().await;
-        }
-        answer
-    }
-
-    /// The one way a hold is taken, for a workspace, for a sweep and for a
-    /// worktree: the processes are observed and the queue is reaped
+impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K> App<S, C, I, P, R, G, W, H, L, K> {
+    /// The one way a hold is taken: the processes are observed and the queue is reaped
     /// ([`Reclaim`](super::reclaim::Reclaim)), then `ask` puts its question to
     /// that queue, and the holds it answers with are stored. `ask` is given
     /// the transaction (to read what its question needs in the same one), the
@@ -157,9 +98,7 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
     }
 
     /// The hold of one group for a cleaning ([`Queue::hold_for_cleaning`]):
-    /// what the queue answered, and the moment it was taken. A cleaning of a
-    /// workspace, the removal of a work copy and of a worktree all hold a
-    /// group this way.
+    /// what the queue answered, and the moment it was taken.
     pub(super) async fn hold_group(
         &self,
         mode: CleanMode,
@@ -178,26 +117,23 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
         .await
     }
 
-    /// The one way a hold ends, for a workspace, for a sweep and for a
-    /// worktree: in one write transaction every hold of `held` that is still
-    /// the hold of its target is ended and forgotten
+    /// The one way a hold ends: in one write transaction every hold of `held`
+    /// that is still the hold of its target is ended and forgotten
     /// ([`Queue::release_held`]: one that ended at its time limit and was
     /// taken by another process is left alone), and `events` are appended.
     /// Nothing is written when there is neither. A failure is a warning, and a
     /// hold that is not released ends at its time limit. `what` names the
-    /// workspace, the sweep or the worktree for that warning.
+    /// work for that warning.
     pub(super) async fn release_and_record(
         &self,
         held: Vec<Cleaning>,
-        events: Vec<Recorded>,
+        events: Vec<WatchEvent>,
         what: &(impl std::fmt::Display + Sync),
     ) {
         if held.is_empty() && events.is_empty() {
             return;
         }
         let lanes = self.settings.lanes().to_vec();
-        let lookback = self.settings.notify().lookback();
-        let now = self.ports.clock.now();
         let written = self
             .ports
             .store
@@ -210,19 +146,8 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
                         }
                     }
                 }
-                for recorded in &events {
-                    let seq = tx.append_watch_event(&recorded.event)?;
-                    if let About::Group(group) = &recorded.about {
-                        // The owners are asked for in this write, so the event
-                        // and the notes are of one moment: a job that came in
-                        // between would not be missed.
-                        let keys: Vec<_> = group.members().cloned().collect();
-                        let used = tx.owners_who_used(&keys)?;
-                        let addressees = Addressees::of(&used, now, lookback);
-                        if !addressees.is_empty() {
-                            tx.put_letters(seq, &addressees, now)?;
-                        }
-                    }
+                for event in &events {
+                    tx.append_watch_event(event)?;
                 }
                 Ok(())
             })

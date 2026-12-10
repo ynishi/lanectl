@@ -20,12 +20,15 @@
 //!   `[health.pressure]` has no limits, so its DTO has `hold`, `on_alert` and
 //!   `critical` only and a key such as `below` is refused as unknown.
 //!   `[[health.schedule]]` has its own DTO, and so do its `run` entries, which
-//!   read `do` (`command` or `clean`) and `argv` only.
+//!   read `do` (`command`, `clean` or `census`) and `argv` only. A `run` entry
+//!   whose `do` is `worktrees`, or that writes `project`, is refused as removed
+//!   naming its key.
 //! - The format is the one in [`config_toml`](super)'s module doc; only the
 //!   shape is read here.
 //! - A key that was removed ([`RemovedKey`], [`RemovedRecipeKey`]) is read as
 //!   anything at all, so that whatever it holds, the file is refused naming
-//!   it and what replaced it, before anything else of the file is read.
+//!   it and what replaced it (or that nothing did), before anything else of
+//!   the file is read. The whole `[worktrees]` table is one such key.
 //!
 //! # Errors
 //!
@@ -41,16 +44,15 @@ use serde::de::IgnoredAny;
 use super::values::{self, ValueError};
 use super::{ConfigOrigin, ConfigReadError};
 use crate::app::settings::key::{
-    self, CensusKey, CleanupKey, DaemonKey, DefaultsKey, GuardKey, HealthKey, ProjectField,
-    PushField, ReactionEntry, ReactionField, ReactionList, RemovedKey, RemovedRecipeKey, RuleField,
+    self, CensusKey, CleanupKey, DaemonKey, DefaultsKey, GuardKey, HealthKey, PushField,
+    ReactionEntry, ReactionField, ReactionList, RemovedKey, RemovedRecipeKey, RuleField,
     ScheduleField, SpaceKey, StepEntry, StepField, TimingKey, health_rule,
 };
 use crate::app::settings::{
     PartialAges, PartialCensus, PartialCleanup, PartialDaemon, PartialDisk, PartialGuard,
     PartialHealth, PartialLane, PartialLevel, PartialMemory, PartialNotify, PartialPressure,
-    PartialProcesses, PartialProject, PartialPush, PartialRecipe, PartialResource, PartialSchedule,
-    PartialSettings, PartialSpace, PartialStage, PartialSwap, PartialTiming, PartialWorktrees,
-    max_hold_key,
+    PartialProcesses, PartialPush, PartialRecipe, PartialResource, PartialSchedule,
+    PartialSettings, PartialSpace, PartialStage, PartialSwap, PartialTiming, max_hold_key,
 };
 use crate::domain::guard::ProcessPattern;
 use crate::domain::health::{
@@ -80,9 +82,9 @@ struct FileDto {
     health: HealthDto,
     #[serde(default)]
     cleanup: CleanupDto,
-    #[serde(default)]
-    #[serde(rename = "worktrees")]
-    trees: WorktreesDto,
+    /// Removed ([`RemovedKey::Worktrees`]): the whole table, read as anything,
+    /// to be refused.
+    worktrees: Option<IgnoredAny>,
     #[serde(default)]
     notify: NotifyDto,
     #[serde(default)]
@@ -148,12 +150,13 @@ struct CensusDto {
     min_growth: Option<SizeDto>,
 }
 
-/// `[notify]`: how far back a use counts, how often the push loop runs, and
-/// the push rules.
+/// `[notify]`: how often the push loop runs, and the push rules. `lookback`
+/// was removed ([`RemovedKey::NotifyLookback`]): read as anything, to be
+/// refused.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NotifyDto {
-    lookback: Option<Seconds>,
+    lookback: Option<IgnoredAny>,
     every: Option<Seconds>,
     push: Option<Vec<PushDto>>,
 }
@@ -177,14 +180,13 @@ struct PushDto {
     timeout: Option<Seconds>,
 }
 
-/// `[cleanup]`: `max_hold` and `keep`. The other fields are the keys that were
-/// removed ([`RemovedKey`]), read as anything so that the file is refused
-/// naming them.
+/// `[cleanup]`: `max_hold`. The other fields are the keys that were removed
+/// ([`RemovedKey`]), read as anything so that the file is refused naming them.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CleanupDto {
     max_hold: Option<Seconds>,
-    keep: Option<Vec<String>>,
+    keep: Option<IgnoredAny>,
     mode: Option<IgnoredAny>,
     idle_after: Option<IgnoredAny>,
     roots: Option<IgnoredAny>,
@@ -246,39 +248,21 @@ struct ScheduleDto {
 }
 
 /// One entry of the `run` list of a schedule. What a schedule does is a
-/// command or the cleaning of every volume, and the entry has no terms of its
-/// own: the time limit is the schedule's.
+/// command, the cleaning of every volume or a census, and the entry has no
+/// terms of its own: the time limit is the schedule's.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RunActionDto {
     #[serde(rename = "do")]
     action: String,
     argv: Option<Vec<String>>,
-    /// The project a `worktrees` entry is for; every project when left out.
-    project: Option<String>,
+    /// Removed with the removal of worktrees it named: read only to refuse it.
+    project: Option<IgnoredAny>,
 }
 
-/// `[worktrees]`: the git to run, and the projects by name.
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WorktreesDto {
-    git: Option<String>,
-    #[serde(default)]
-    projects: BTreeMap<String, ProjectDto>,
-}
-
-/// `[worktrees.projects.<name>]`.
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ProjectDto {
-    repo: Option<String>,
-    mode: Option<String>,
-    grace: Option<Seconds>,
-    pushed: Option<bool>,
-    merged: Option<bool>,
-    idle: Option<Seconds>,
-    main_branch: Option<String>,
-}
+/// The `do` of a step that removed worktrees, which was removed: no
+/// [`DoKind`] has the name, so it is refused as removed, not as unknown.
+const WORKTREES_DO: &str = "worktrees";
 
 /// The table of a disk: `[health.disk]`, and each `[health.disks.<name>]`. The
 /// name of `critical` is the name of the level ([`Level::name`]); a test holds
@@ -524,8 +508,9 @@ pub(super) fn parse(text: &str, path: &Path) -> Result<PartialSettings, ConfigRe
 }
 
 /// Refuses the first key of the file that was removed, naming it and what
-/// replaced it: the keys of `[cleanup]` and `[[holdings]]` in the order of
-/// [`RemovedKey::ALL`], then the recipes in name order.
+/// replaced it: the keys of `[cleanup]`, `[[holdings]]`, `[worktrees]` and
+/// `notify.lookback` in the order of [`RemovedKey::ALL`], then the recipes in
+/// name order.
 fn refuse_removed(dto: &FileDto) -> Result<(), ValueError> {
     let cleanup = &dto.cleanup;
     let written = |removed: RemovedKey| match removed {
@@ -537,6 +522,9 @@ fn refuse_removed(dto: &FileDto) -> Result<(), ValueError> {
         RemovedKey::CleanupSweepBudget => cleanup.sweep_budget.is_some(),
         RemovedKey::CleanupSweeps => cleanup.sweeps.is_some(),
         RemovedKey::Holdings => dto.holdings.is_some(),
+        RemovedKey::CleanupKeep => cleanup.keep.is_some(),
+        RemovedKey::Worktrees => dto.worktrees.is_some(),
+        RemovedKey::NotifyLookback => dto.notify.lookback.is_some(),
     };
     if let Some(removed) = RemovedKey::ALL
         .into_iter()
@@ -576,7 +564,6 @@ fn layer(dto: FileDto) -> Result<PartialSettings, ValueError> {
         guard: guard(dto.guard)?,
         health: health(dto.health)?,
         cleanup: cleanup(dto.cleanup)?,
-        trees: worktrees(dto.trees)?,
         notify: notify(dto.notify)?,
         daemon: daemon(dto.daemon)?,
         census: dto.census.map(census).transpose()?,
@@ -705,7 +692,6 @@ fn notify(dto: NotifyDto) -> Result<PartialNotify, ValueError> {
         })
         .transpose()?;
     Ok(PartialNotify {
-        lookback: span(key::NOTIFY_LOOKBACK, dto.lookback)?,
         every: span(key::NOTIFY_EVERY, dto.every)?,
         push,
     })
@@ -747,48 +733,11 @@ fn push_rule(index: usize, dto: PushDto) -> Result<PartialPush, ValueError> {
     })
 }
 
-/// The tables of `[worktrees.projects]`, by name. A name that no project can
-/// have is refused naming its table. Whether the repo is there and absolute,
-/// and whether the terms mean something, are the layering's checks.
-fn worktrees(dto: WorktreesDto) -> Result<PartialWorktrees, ValueError> {
-    let projects = dto
-        .projects
-        .into_iter()
-        .map(|(raw, project_dto)| {
-            let name = values::project_name(key::worktrees_project(&raw), &raw)?;
-            let at = |field| key::worktrees_project_field(&raw, field);
-            let project = PartialProject {
-                repo: project_dto.repo.map(PathBuf::from),
-                mode: project_dto
-                    .mode
-                    .map(|text| values::clean_mode(at(ProjectField::Mode), &text))
-                    .transpose()?,
-                grace: span(&at(ProjectField::Grace), project_dto.grace)?,
-                pushed: project_dto.pushed,
-                merged: project_dto.merged,
-                idle: span(&at(ProjectField::Idle), project_dto.idle)?,
-                main_branch: project_dto
-                    .main_branch
-                    .map(|text| values::branch_name(at(ProjectField::MainBranch), &text))
-                    .transpose()?,
-            };
-            Ok((name, project))
-        })
-        .collect::<Result<_, ValueError>>()?;
-    Ok(PartialWorktrees {
-        git: dto.git.map(PathBuf::from),
-        projects,
-    })
-}
-
-/// `[cleanup]`: `max_hold` and `keep` (the keys that were removed are refused
-/// before, by [`refuse_removed`]).
+/// `[cleanup]`: `max_hold` (the keys that were removed are refused before, by
+/// [`refuse_removed`]).
 fn cleanup(dto: CleanupDto) -> Result<PartialCleanup, ValueError> {
     Ok(PartialCleanup {
         max_hold: span(CleanupKey::MaxHold.key(), dto.max_hold)?,
-        keep: dto
-            .keep
-            .map(|paths| paths.into_iter().map(PathBuf::from).collect()),
     })
 }
 
@@ -974,6 +923,18 @@ fn schedule(index: usize, dto: ScheduleDto) -> Result<PartialSchedule, ValueErro
                 schedule: index,
                 step,
             };
+            if entry.action == WORKTREES_DO {
+                return Err(values::removed(
+                    at.field(StepField::Do),
+                    RemovedKey::Worktrees.instead(),
+                ));
+            }
+            if entry.project.is_some() {
+                return Err(values::removed(
+                    at.field(StepField::Project),
+                    RemovedKey::Worktrees.instead(),
+                ));
+            }
             let pending = DoKind::from_name(&entry.action)
                 .ok_or(NotHere)
                 .and_then(ScheduledReaction::here)
@@ -985,8 +946,8 @@ fn schedule(index: usize, dto: ScheduleDto) -> Result<PartialSchedule, ValueErro
                     )
                 })?;
             pending
-                .build(entry.argv, entry.project)
-                .map_err(|error| values::refused_step(at, error))
+                .build(entry.argv)
+                .map_err(|error| values::invalid_do(&at.field(StepField::Argv), error))
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(PartialSchedule {

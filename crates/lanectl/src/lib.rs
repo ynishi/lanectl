@@ -49,9 +49,6 @@
 //!   by what tells whether it is still alive.
 //! - **Workspace**: the directory a job runs in, usually a git worktree. lanectl
 //!   knows the ones a job was run in.
-//! - **Project**: a git repository named in `[worktrees.projects.NAME]` of the
-//!   settings, with the terms a worktree of it must meet before `lanectl
-//!   worktrees` removes it.
 //! - **Scope**: what `lanectl clean` may look at and take back, written in
 //!   `[space]` of the user's own settings file: a `root` (the home unless
 //!   written) and `allow` and `deny` rules over it. Nothing is allowed unless a
@@ -64,9 +61,9 @@
 //!   `[[space.resources]]` entry (a name, a kind, the locations of its copies,
 //!   and how many copies to have). The copies beyond that many are stale.
 //! - **Band**: where a place stands in the order of deletion: `stale`, `idle`,
-//!   `recent`, `kept`, `claimed`, the earlier first. Age gives the first three
-//!   (`[space.ages.<kind>]`); a keep puts a place in `kept`, and a live lease's
-//!   claim in `claimed`.
+//!   `recent`, `claimed`, the earlier first. Age gives the first three
+//!   (`[space.ages.<kind>]`), and a live lease's claim puts a place in
+//!   `claimed`. Nothing else holds a place back.
 //! - **Pressure**: how far a reclaim reaches. `warning` takes only `stale` and
 //!   `idle`; `critical` may take every band.
 //! - **Claim**: the word of a live lease that a place is in use: its own
@@ -82,23 +79,10 @@
 //!   lasts, no job for that workspace, or for one that contains it or lies
 //!   inside it, is given a slot; it ends when the process that took it is gone,
 //!   and at `cleanup.max_hold` whether or not that process is alive.
-//! - **Inbox**: the notes written for an owner, one for each event of the daemon
-//!   that is about a place the owner worked in. When a git worktree is removed,
-//!   each owner that had a job in it within `notify.lookback` (7 days by
-//!   default), and gave its own name (not the `run-<pid>` name lanectl gives a
-//!   `run` that names none), gets a note, written in the same transaction as the
-//!   event. `lanectl inbox --owner NAME` reads them and marks them read.
 //! - **Push rule**: a command the user names in `[[notify.push]]`, by an absolute
 //!   path in their own settings file, that the daemon runs for each event of the
 //!   kinds the rule names, with the place of the event in its environment, so
 //!   that the command can read the event and tell whoever it likes.
-//! - **Keep**: the word that a directory should stay as long as possible. It is
-//!   declared with `lanectl keep` (one for each directory and owner, with an
-//!   optional end: a time, or a span the directory may go unused before the
-//!   keep lapses) or written as a line of `cleanup.keep` in the settings. A
-//!   place a keep touches is in the band `kept`: it goes after every place that
-//!   is not kept or claimed, and only a `critical` reclaim reaches it. A keep
-//!   never forbids a removal.
 //! - **Guard**: the check, made by the daemon, that finds heavy builds outside
 //!   a lease: a build is outside a lease when it is neither a process of a
 //!   lease's holder nor below one, nor below the process that holds a
@@ -122,8 +106,8 @@
 //! - [`domain`]: the model above and its rules.
 //! - [`app`]: the use cases and the ports they need.
 //! - [`infra`]: the adapters — storage, the process table, resource probes,
-//!   the service manager, the local runner of commands, and git for the
-//!   worktrees of the projects.
+//!   the service manager, the local runner of commands, and git for the files
+//!   it tracks in a resource.
 //!
 //! # Layers
 //!
@@ -156,13 +140,9 @@
 //! lanectl history [--since LENGTH] [--owner NAME] [--workspace DIR] [--limit N]
 //! lanectl log [--since LENGTH] [--kind KIND]... [--job ID] [--limit N]
 //! lanectl log --watch-seq SEQ
-//! lanectl inbox --owner NAME [--peek] [--all]
 //! lanectl wait (--job ID | --lease ID | --owner NAME) [--wait-timeout SECS|none]
 //! lanectl daemon
-//! lanectl clean [--dry-run] [--survey] [--critical]
-//! lanectl worktrees [--project NAME] [--dry-run]
-//! lanectl keep <DIR> [--until TIME | --idle SECS] [--owner NAME]
-//! lanectl unkeep <DIR> [--owner NAME]
+//! lanectl clean [--dry-run] [--survey [--sizes]] [--critical]
 //! lanectl service install [--print]
 //! lanectl service uninstall [--print]
 //! lanectl service status
@@ -172,10 +152,11 @@
 //! `lanectl --help` and `lanectl <command> --help` describe every option; the
 //! definition of the arguments is the only list of them. Names (owner, class,
 //! recipe) are 1 to 64 characters of ASCII letters, digits, `-`, `_` and `.`.
-//! The `--owner` of `run`, `acquire` and `keep`, which says who asks, refuses
-//! the form `run-<number>`, the name lanectl gives a `run` that names no owner;
-//! the `--owner` of `history`, `wait`, `unkeep` and `inbox`, which names an owner
-//! to look for, accepts any name. A lease id is the UUID that `acquire` prints.
+//! The `--owner` of `run` and `acquire`, which says who asks, refuses the form
+//! `run-<number>`, the name lanectl gives a `run` that names no owner; the
+//! `--owner` of `history` and `wait`, which names an owner to look for, accepts
+//! any name. The commands `keep`, `unkeep`, `inbox` and `worktrees` were
+//! removed; clap refuses them as commands it does not know (exit 125). A lease id is the UUID that `acquire` prints.
 //!
 //! ## Commands
 //!
@@ -261,37 +242,13 @@
 //! event of a job (with the job's id) or of the daemon (which belongs to no
 //! job). `--kind` keeps the events of one kind (repeat it for several; `log
 //! --help` lists the names) and `--job ID` those of one job, and none of the
-//! daemon's. An event of the daemon has its place in the record (`seq`) and
-//! the owners whose inbox holds a note about it (`to`, empty when none does).
+//! daemon's. An event of the daemon has its place in the record (`seq`).
 //! `log --watch-seq SEQ`
 //! shows the one event of the daemon at that place, whenever it happened (it is
 //! not cut by `--since` or `--limit`, and cannot be given with `--since`,
 //! `--kind`, `--job` or `--limit`); it is how a command that the daemon runs for
 //! a push rule reads the event it was run for. A place with no event exits 1,
 //! as `wait` does for a job that is not there (the JSON is the place, `N`).
-//!
-//! **`inbox`** prints the notes of the owner `--owner NAME`: the unread ones,
-//! oldest first, and marks them read in the same transaction, so two commands
-//! that run at once do not both print a note. `--peek` prints them and marks
-//! nothing, and `--all` prints the newest 50 notes, read or not, and marks
-//! nothing. With no note it prints an empty list and exits 0. It prints the
-//! `owner` and its `letters`, each the event it is about and whether it was
-//! read. A note is written for an owner who had a job in the removed
-//! worktree, or in a workspace inside it, within `notify.lookback`; nothing is
-//! written for a dry run or for `clean`.
-//!
-//! A command that names its owner (`run --owner`, `acquire`, `wait --owner`,
-//! `keep --owner`, `unkeep --owner`) ends with one line on stderr when that
-//! owner has notes it did not read, after the result is written and without
-//! changing it (the exit code and stdout are the command's own):
-//!
-//! ```text
-//! lanectl: {"unread":{"count":2,"owner":"agent-a"}}
-//! ```
-//!
-//! It marks none read, and says nothing for a command that named no owner (a
-//! `run` with the name lanectl gives it, `run-<pid>`, is never told). A count
-//! that cannot be read says nothing and leaves a warning in the log.
 //!
 //! **`wait`** follows other jobs until they have ended: `--job ID`, the job of
 //! `--lease ID`, or the jobs asked for under `--owner NAME`. It takes no slot
@@ -332,9 +289,6 @@
 //!   job for a workspace that is held for a removal waits for that hold);
 //!   `cleanings`: the held workspaces, with their holder and the time the hold
 //!   ends at the latest;
-//! - `keeps`: the keeps in force, `Declared` (the directory, who asked and
-//!   until when: `Never`, `At` a time, or `Idle` for a time) or `Settings`
-//!   (`cleanup.keep`);
 //! - `space`: the last reclaim of space (`at`, `pressure`, `need`, `picked`
 //!   (how many places it tried), `freed`, and `short` when less was free after
 //!   it than wanted),
@@ -404,8 +358,8 @@
 //! of a recipe. A build is outside a lease when it is neither a process of the
 //! holder of a lease nor below one, and, for a lease whose holder has no
 //! process (`acquire --ttl`), does not run in the workspace of that lease. A
-//! build below the process that holds a workspace for a removal (a `clean`, or
-//! a removal of worktrees) is covered by that hold in the
+//! build below the process that holds a workspace for a removal (a `clean`) is
+//! covered by that hold in the
 //! same way, in every mode: it is not outside a lease, it is not recorded
 //! and not asked to stop while the hold lasts (one that was already followed
 //! as outside a lease before the hold began is recorded as cleared), and it is
@@ -568,10 +522,9 @@
 //! seconds or once a day, with or without a rule. A schedule has a `name`,
 //! an `every` or an `at` (one of the two, not both), a required
 //! `timeout` for each of its reactions, and a `run` list of commands,
-//! `{ do = "clean" }`, which reclaims space at the pressure `warning`, `{ do = "worktrees" }`, which
-//! removes the unused worktrees of every project (as `lanectl worktrees` does),
-//! and `{ do = "worktrees", project = "NAME" }`, which does so for one project.
-//! With `every` it is due that many seconds
+//! `{ do = "clean" }`, which reclaims space at the pressure `warning`. A step
+//! `{ do = "worktrees" }`, or one with a `project`, was removed with the removal
+//! of worktrees and is refused naming the key. With `every` it is due that many seconds
 //! after a daemon first saw it and then after it was last started. With `at`
 //! (`"03:00+09:00"`: `HH:MM`, then `Z`, `+HH:MM` or `-HH:MM`) it is due at the
 //! first such time of day after the time it was last started, or else first
@@ -633,7 +586,7 @@
 //! file says. It is resource management: it removes regenerable resources
 //! only (build output, dependencies a package manager installs, the caches of
 //! tools), and never a worktree, a clone, source files or any other directory
-//! or file; removing worktrees is `worktrees`. `[space]` is read from that
+//! or file. `[space]` is read from that
 //! file only, never from the environment or a repository, and with none
 //! written `clean` walks and removes nothing. The keys are described in
 //! [`infra::config_toml`]:
@@ -683,14 +636,14 @@
 //! `allow` rule that names one makes nothing in it removable but the resources
 //! inside.
 //!
-//! Each place is put in a band. A place a live lease claims is `claimed`; one
-//! a keep touches is `kept`; a copy of a resource beyond its `copies` (the
+//! Each place is put in a band. A place a live lease claims is `claimed`; a
+//! copy of a resource beyond its `copies` (the
 //! claimed copies count first, then the newest) is `stale`; any other is
 //! `stale`, `idle` or `recent` by how long it has gone untouched, against the
 //! ages of its kind. A lease claims its own workspace and the places of the
 //! resources that `[space.claims]` names for its class. Claims are not stored:
 //! they are made from the live leases each time, so a claim begins and ends
-//! with its lease.
+//! with its lease, and nothing else holds a place back.
 //!
 //! Some resources are never taken, at any pressure: one that git tracks files
 //! in (a committed `dist`, a vendored directory: source, not output), one
@@ -708,8 +661,8 @@
 //!
 //! The need is `recover_above` minus the free space of the volume of the root
 //! now; when that much is free already, a reclaim walks and removes nothing.
-//! A reclaim takes the bands in order, `stale`, `idle`, `recent`, `kept`,
-//! `claimed`, within a band the oldest first. Nothing is measured: it removes
+//! A reclaim takes the bands in order, `stale`, `idle`, `recent`, `claimed`,
+//! within a band the oldest first. Nothing is measured: it removes
 //! one place at a time, reads the free space of the disk again after each,
 //! and stops as soon as the need is met (or the free space cannot be read).
 //! What a walk found is kept in the state directory (`space-found.json`) for
@@ -747,9 +700,9 @@
 //! lanectl itself failed. A disk alert's and a schedule's `{ do = "clean" }`
 //! run the same reclaim.
 //!
-//! `[cleanup]` keeps two keys: `max_hold`, how long a hold for a removal lasts
-//! at most, and `keep`, absolute paths that are always kept (in the band
-//! `kept`). The keys of the cleaning that `[space]` replaced (`cleanup.mode`,
+//! `[cleanup]` keeps one key: `max_hold`, how long a hold for a removal lasts
+//! at most. `cleanup.keep` was removed and is refused naming the key; nothing
+//! replaced it. The keys of the cleaning that `[space]` replaced (`cleanup.mode`,
 //! `cleanup.idle_after`, `cleanup.roots`, `cleanup.work_budget`,
 //! `cleanup.sweep_budget`, `[[cleanup.targets]]`, `[[cleanup.sweeps]]`,
 //! `[[holdings]]`, and a recipe's `artifacts`, `clean` and `output_clock`) are
@@ -782,85 +735,6 @@
 //!
 //! ```text
 //! lanectl clean --dry-run
-//! ```
-//!
-//! **`worktrees`** removes the git worktrees of the projects written in the
-//! settings when nothing uses them any more. A project is a table
-//! `[worktrees.projects.NAME]` with the `repo` whose worktrees it looks at, a
-//! `mode` (`off`, `dry_run` or `on`; `dry_run` unless written) and the terms a
-//! worktree must meet: made at least `grace` seconds ago (900 unless written),
-//! `pushed` (every commit is on a remote; true unless written), `merged` (HEAD
-//! is in `main_branch`, or in the branch of the main checkout; false unless
-//! written) and `idle` (not touched for that many seconds; not looked at unless
-//! written). A project that asks for none of `pushed`, `merged` and `idle` is
-//! refused. `[worktrees] git` is the git program (`/usr/bin/git` unless
-//! written). Nothing is removed unless a project is written with `mode = "on"`;
-//! `--dry-run` narrows any mode to `dry_run`, and `--project NAME` looks at one
-//! project. Whatever the terms say, a worktree is never removed when it is the
-//! main checkout, locked or prunable, holds another work tree (a directory with
-//! a `.git`, however deep), has a change or a file git does not track, has a
-//! merge, rebase, cherry-pick, revert or bisect in progress, has a submodule or
-//! a commit that no branch, tag or remote reaches, is covered by a keep, has a
-//! process whose working directory is inside it, has a lease, a waiting job or
-//! a hold for a removal, or when anything that decides this could not be read. It is
-//! removed with `git worktree remove`, without force, so git's refusal is in the
-//! output; the branch is never removed, and of the files git ignores only
-//! build output and caches go with the worktree (any other ignored file keeps
-//! it). It prints each project with each of its worktrees and why it was
-//! or was not removed. The command runs by hand or from a `[[health.schedule]]` entry with
-//! `{ do = "worktrees" }`. When an owner had a job in a worktree that is
-//! removed, it gets a note (see `inbox`). The first SIGINT, SIGTERM or SIGHUP
-//! cancels the run: it finishes the worktree it is removing, releases every
-//! hold, starts no other and exits 128 plus the signal number. It exits 0 when
-//! it ran, also when nothing was removed or git refused a worktree, and 125 when
-//! lanectl itself failed.
-//!
-//! **`keep`** says that a directory should stay as long as possible, so that
-//! `clean` takes it last, and **`unkeep`** takes the word back. `DIR` is made
-//! absolute against the current directory and need not exist. A keep is the word
-//! of one owner about one directory: `--owner NAME` names the owner (`user` when
-//! left out, the same for both commands, so `unkeep DIR` takes back what `keep
-//! DIR` said), the same owner keeping the same directory again replaces its own
-//! keep (a new `--until` or `--idle`, and the same keep), and another owner's
-//! keep of it stands beside it. `--until TIME` ends the keep at an instant given
-//! as RFC 3339 (`2026-12-01T09:30:00Z`, the form `status` prints, or with an
-//! offset such as `+09:00`). `--idle SECS` makes the keep lapse once the
-//! directory has gone that many seconds unused: used means a job of lanectl
-//! queued, started or ended, or a lease held, in a workspace the keep covers,
-//! or the keep being declared again; the daemon removes a keep that lapsed in
-//! its next round, and records it as taken back after that many seconds unused.
-//! A keep whose directory could not be read never lapses, and neither does a
-//! line of `cleanup.keep`. The times of files and git are not looked at. The
-//! two cannot be given together (exit 125); a keep with neither lasts until
-//! `unkeep`. A keep whose end is not later than now is refused (exit 125),
-//! because it would never count. A
-//! place of `clean` is kept (in the band `kept`) when a keep names it, a
-//! directory that contains it, or a directory inside it. A keep orders and
-//! does not forbid: only a `critical` reclaim reaches the band `kept`, and it
-//! takes it after every band before it. Which of two spellings of one place is
-//! meant does not matter: the places are compared as the file system resolves
-//! them (a link is followed), and a keep on a directory that does not exist yet
-//! is compared as written after the part that exists. `keep` stores the place
-//! that way and `unkeep` looks it up that way, so `unkeep` takes back a keep
-//! given through a link when it is named by the place itself, and the other way
-//! round. A place that cannot be read (a loop of links, no permission) is an
-//! error (exit 125), not a guess. `unkeep` removes only the
-//! owner's own keep and says which other keeps still name the directory (another
-//! owner's, or a line of `cleanup.keep`), because those still stand; taking back
-//! a keep that is not there is a success and says so (exit 0). `status` lists
-//! the keeps in force, with who asked and until when (for an idle keep, its span
-//! and the time it lapses if the directory is not used), and marks the ones from
-//! the settings. The setting `cleanup.keep` is a list of absolute paths that are
-//! always kept, in the same sense; it is written in the settings file, and a path that is not
-//! absolute is refused naming the key. A keep is recorded when it is declared
-//! and when it is taken back.
-//!
-//! ```text
-//! lanectl keep /work/main --until 2026-12-01T09:00:00Z
-//! kept /work/main  by user, until 2026-12-01T09:00:00Z
-//! lanectl clean --survey     # the places under /work/main are in the band `kept`
-//! lanectl unkeep /work/main
-//! unkept /work/main  by user
 //! ```
 //!
 //! **`service`** keeps the daemon running by registering it with the service
@@ -950,7 +824,7 @@
 //! Every command prints one line of JSON on stdout: the serde of the value its
 //! use case returned, an externally tagged enum where the result has variants.
 //! The notes a command gives while it works (it waits, it runs below another
-//! run, the owner has unread notes) go to stderr, each line `lanectl: ` and
+//! run) go to stderr, each line `lanectl: ` and
 //! one JSON value. So do the warnings the library logs
 //! (`{"level":"WARN","message":...}` with their fields) and a failure of
 //! lanectl itself (`{"error":[...]}`: the error and each of its causes).
@@ -963,7 +837,7 @@
 //! ```
 //!
 //! `status` prints the report of its use case (`lanes`, `expiring`, `waiting`,
-//! `cleanings`, `keeps`, `space`, `daemon`, `guard`, `health`) and `max_holds`, the
+//! `cleanings`, `space`, `daemon`, `guard`, `health`) and `max_holds`, the
 //! limit of each run the daemon serves, by lease id. `GET /schema` of the
 //! daemon gives the JSON Schema of each answer of its server. Times are
 //! microseconds since the Unix epoch; lengths of time are microseconds too.
@@ -972,7 +846,7 @@
 //!
 //! | code | meaning |
 //! |---|---|
-//! | 0 | `run`: the command exited 0. `acquire`: a slot was granted. `release`: released or already released. `heartbeat`: renewed. `daemon`: it ended on a signal (also when it gave up a reclaim of space), or another daemon already runs for the state directory. `clean`: it ran, whatever it removed or kept (also nothing, and also with no `[space]`). `worktrees`: it ran, whatever it removed or kept (a worktree git refused included). `keep`: the keep was declared (also one that replaced the owner's own). `unkeep`: the owner's keep was removed, or there was none to remove. `service install`: installed and started, or the plan was printed. `service uninstall`: removed, nothing was installed, or the plan was printed. `service status`: it said whether the service is installed and running, whatever the answer. `status`, `history`, `log`, `inbox` (also with no note), `config show`, `--help`, `--version`. `wait`: it watched the jobs and every one has ended, whatever its own result |
+//! | 0 | `run`: the command exited 0. `acquire`: a slot was granted. `release`: released or already released. `heartbeat`: renewed. `daemon`: it ended on a signal (also when it gave up a reclaim of space), or another daemon already runs for the state directory. `clean`: it ran, whatever it removed or kept (also nothing, and also with no `[space]`). `service install`: installed and started, or the plan was printed. `service uninstall`: removed, nothing was installed, or the plan was printed. `service status`: it said whether the service is installed and running, whatever the answer. `status`, `history`, `log`, `config show`, `--help`, `--version`. `wait`: it watched the jobs and every one has ended, whatever its own result |
 //! | 1 | `release`: the lease had expired, is a command's lease, or does not exist. `heartbeat`: the lease is over or does not exist. `wait`: no job was ever asked for under that name, or there is no such id. `log --watch-seq`: no event of the daemon is at that place |
 //! | 2 | `acquire` without `--wait`: no slot is free now. `wait`: there was nothing to watch, because the job had ended already (its line is printed) |
 //! | 3 | `run`, and `acquire` with or without `--wait`: no slot can come by waiting, because no lane runs the class; nothing was run or held. A command run by `run` may also exit 3 itself, as with 124 and 125; stderr tells them apart |
@@ -980,7 +854,7 @@
 //! | 125 | lanectl itself failed (settings, store, the place for its files, a usage error, the service manager that is not there or whose command failed), the wait was removed from the line, or a child that could not be recorded was stopped |
 //! | 126 | `run`: the command was found but cannot be executed |
 //! | 127 | `run`: the command was not found |
-//! | 128+n | ended by signal n: the command, or lanectl while it waited; `clean` and `worktrees`, cancelled by the signal (the place or worktree being removed was finished first) |
+//! | 128+n | ended by signal n: the command, or lanectl while it waited; `clean`, cancelled by the signal (the place being removed was finished first) |
 //! | other | `run`: the exit code of the command |
 //!
 //! The values follow `timeout(1)` and the shell. A usage error is 125 and not
@@ -1049,11 +923,6 @@
 //! processes and directories. Only a local lane runs jobs, so no work leaves
 //! the machine.
 //!
-//! `lanectl worktrees` removes a git worktree only of a project the user wrote
-//! in the settings, and only with `git worktree remove`, without force: git
-//! refuses a worktree that has changes or is locked, and the branch is never deleted. The
-//! command runs when the user runs it or a schedule the user wrote asks for it.
-//!
 //! `service install` registers a job of the user who runs it, never of the
 //! system, and asks for no right the user does not have: the definition is a
 //! file in the user's own `$HOME/Library/LaunchAgents` or `$HOME/.config/systemd/user`,
@@ -1070,20 +939,22 @@
 //! directories of jobs). It answers only the reads above and changes nothing.
 //!
 //! The state directory holds what the daemon keeps: `state.json`, what must
-//! survive a restart (the jobs and leases that have not ended, the keeps, the
-//! notes of the inbox, the push cursor, and so on), written to a temporary file
+//! survive a restart (the jobs and leases that have not ended, the push
+//! cursor, and so on), written to a temporary file
 //! and renamed over the old one; and `history/`, one JSON Lines file per
 //! segment of each stream: `history/jobs.NNNNNN.jsonl` (the jobs and leases
 //! that ended), `history/events.NNNNNN.jsonl` (the events of jobs) and
 //! `history/watch.NNNNNN.jsonl` (the events of the daemon, each with its
 //! `seq`). A segment closes at 10,000 records, and the newest 4 segments of
 //! each stream are kept. A daemon that finds a `state.json` of version 1 (the
-//! format of an earlier lanectl) upgrades it once: it keeps the keeps, the jobs
-//! and leases that have not ended, the schedules and the last use of each
+//! format of an earlier lanectl) upgrades it once: it keeps the jobs and
+//! leases that have not ended, the schedules and the last use of each
 //! workspace, copies the old file to `state.json.v1`, renames each history
 //! file to its name with `.v1` after it, never read again, and starts a new
-//! history. What it drops (the gauges, the sightings, the census, the notes
-//! of the inbox) it observes again.
+//! history. What it drops (the gauges, the sightings, the census) it observes
+//! again. The keeps, the notes of the inbox and the records of removed
+//! worktrees that an earlier lanectl stored are read and dropped: the store
+//! still loads.
 //!
 //! The commands and directories of jobs are in these files, so they are for
 //! their owner alone. The state directory lanectl makes (and any parent of it
@@ -1130,10 +1001,7 @@
 //! link, without crossing to another volume, and only from a directory whose
 //! path has at least three parts. Whoever can write under an allowed place can
 //! make a directory there that `clean` may take, but only inside what the user
-//! allowed. A keep only puts a place later in the order: it comes from the
-//! user's own settings file (`cleanup.keep`) or from `lanectl keep`, which
-//! writes the user's own store. Resolving a keep's path reads the file system
-//! for the path named (and its parents), never a workspace's contents.
+//! allowed. Only a live lease's claim holds a place back.
 //!
 //! # Compatibility
 //!
@@ -1154,33 +1022,14 @@
 //!   `timing.daemon_tick` of the command that asks, so a daemon started with a
 //!   longer tick can leave its readings looking old, and then no such slot is
 //!   given.
-//! - lanectl never creates a worktree. `lanectl worktrees` removes the git
-//!   worktrees of the projects written in the settings, when they meet the
-//!   project's terms and none of the conditions that keep a worktree. `clean`
-//!   can also take a git work tree or clone that `[space]` allows, when git has
-//!   all of its work elsewhere; it uses no `git worktree remove`, so git's own
-//!   record of a linked worktree is left for `git worktree prune`.
-//! - A worktree that something else removes, or that an agent removes by
-//!   mistake, is outside lanectl's reach; an owner is told only of a removal
-//!   that `lanectl worktrees` made.
-//! - A note is written only for an owner that had a job (`run`, `acquire`) in the
-//!   removed place, under a name it gave itself, within `notify.lookback` of the
-//!   removal. An agent that only worked there without a job, a `run` that named
-//!   no owner, and an owner that last used the place longer ago than the
-//!   look-back are not told (the event and the push are there all the same). An
-//!   owner name is a word the agent writes: two agents that use one name share
-//!   one inbox, and the one that reads first marks the notes read. The person
-//!   who runs `worktrees` is not left out, as lanectl does not know who it is.
-//!   Notes and events are never removed.
+//! - lanectl never creates or removes a worktree, a clone or source files:
+//!   `clean` removes only regenerable resources. A worktree no longer used is
+//!   for its owner to remove.
 //! - A push is at least once. A command that failed is not run again (its event
-//!   is in `log`, and the note is in the inbox), and one that a stop of the
+//!   is in `log`), and one that a stop of the
 //!   daemon cut short is run again by the next daemon, as is a rule that had
 //!   delivered an event whose other rules had not finished. Nothing is pushed
 //!   while no daemon runs.
-//! - When the removal of a worktree is recorded, the owners to tell are read in
-//!   the same transaction. If that fails, the whole write fails: the event is
-//!   not recorded and the hold ends at its time limit, so no event is left
-//!   without the notes it was meant to have.
 //! - If the record of a failed push (`push_failed`) cannot be written, that is a
 //!   warning in the log and the push goes on: trying the event again would run
 //!   its command a second time.
@@ -1362,8 +1211,8 @@
 //! - A hold for a removal stops only what goes through lanectl: a process that
 //!   does not (a build started without `lanectl run`, an editor) can still
 //!   enter a held workspace. `clean` does not read the process table: what tells
-//!   it that a place is in use is its band (a live lease's claim, a keep, the
-//!   time it was last touched), so a place in use that none of these shows (a
+//!   it that a place is in use is its band (a live lease's claim, the time it
+//!   was last touched), so a place in use that none of these shows (a
 //!   cache that a build outside lanectl reads) can be taken at its band.
 //! - The time a place was last touched is the newest modification time of a
 //!   few marker files in it, not of every file: a write deep inside that does
@@ -1374,9 +1223,6 @@
 //!   is used up and more is still wanted).
 //! - Removal stops when the disk says enough is free; free space another
 //!   program takes or gives back meanwhile counts too.
-//! - The owner of `keep` and `unkeep` is a name the caller gives (`user` by
-//!   default), not proof of who the caller is, and any owner may take back
-//!   another's keep by naming it with `--owner`.
 //! - The walk of `clean` goes down to a fixed depth below the root, and does
 //!   not go into `.git` or a resource it found: a place deeper than that, or
 //!   inside a resource, is not found. A git work tree is gone into, so what is

@@ -7,7 +7,7 @@
 //!        otherwise ──> walk(scope): walker.walk ─ cache.save(Discovery { made: now, .. })
 //!
 //!   survey(settings, sizes)                 always a new walk (and the cache made again)
-//!        clock.now ─ claims ─ keeps(now) ─ walk ─ Recoverable::as_found ─> Occupant
+//!        clock.now ─ claims ─ walk ─ Recoverable::as_found ─> Occupant
 //!        sizes asked: walker.measure(every occupant)    the slow part, and only here
 //!        Assessment::of(occupants, Standing, resources, staleness, now) ──> Survey
 //!
@@ -16,7 +16,7 @@
 //!   reclaim(settings, need, cancel)
 //!        SpaceNeeded
 //!        need is nothing ──> Selected (nothing), and nothing is walked
-//!        disk.free(root) (before) ─ claims ─ keeps ─ discover
+//!        disk.free(root) (before) ─ claims ─ discover
 //!        round: Assessment::of(found, not tried yet) ─ select ──> Selected, the order
 //!             each in the order:
 //!                  cancel raised                  ──> Skipped(Cancelled)
@@ -58,7 +58,7 @@
 //!
 //! # Errors
 //!
-//! [`SpaceError`] when the claims or the keeps could not be read: without them
+//! [`SpaceError`] when the claims could not be read: without them
 //! it cannot be told what to put last, so nothing is removed.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -66,8 +66,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
 use super::ports::{
-    ClaimSource, Discovery, DiskFree, Found, FoundCache, GitFacts, KeepSource, MarksError, Remove,
-    RunHold, SpaceIds, Walker,
+    ClaimSource, Discovery, DiskFree, Found, FoundCache, GitFacts, MarksError, Remove, RunHold,
+    SpaceIds, Walker,
 };
 use crate::app::CleanCancel;
 use crate::app::ports::Clock;
@@ -75,24 +75,23 @@ use crate::app::settings::SpaceSettings;
 use crate::domain::cleanup::CancelState;
 use crate::domain::health::Bytes;
 use crate::domain::space::{
-    Assessment, Candidate, Effect, Guarded, Irreplaceable, Location, Need, Occupant, Recoverable,
-    Removal, RemovalOutcome, Scope, Selection, SelectionId, Skip, SpaceEvent, Standing,
-    found_fresh, select,
+    Assessment, Candidate, Effect, Guarded, Irreplaceable, Location, Need, Occupant, Read,
+    Recoverable, Removal, RemovalOutcome, Scope, Selection, SelectionId, Skip, SpaceEvent,
+    Standing, found_fresh, select,
 };
 use crate::domain::time::Timestamp;
-use crate::domain::worktree::Read;
 
 /// Why a reclaim of space did not run.
 #[derive(Debug, Error)]
 pub enum SpaceError {
-    /// The claims or the keeps could not be read.
+    /// The claims could not be read.
     #[error(transparent)]
     Marks(#[from] MarksError),
 }
 
 /// The ports a reclaim of space runs on.
 #[derive(Debug)]
-pub struct SpacePorts<W, G, R, D, C, K, H, I, T, F> {
+pub struct SpacePorts<W, G, R, D, C, H, I, T, F> {
     /// Walks what the scope allows, and looks at what it found.
     pub walker: W,
     /// Reads which files in a resource git tracks.
@@ -103,8 +102,6 @@ pub struct SpacePorts<W, G, R, D, C, K, H, I, T, F> {
     pub disk: D,
     /// The claims of lanes' runs.
     pub claims: C,
-    /// The keeps in force.
-    pub keeps: K,
     /// Holds the run of a claim.
     pub holds: H,
     /// Fresh ids.
@@ -120,7 +117,7 @@ pub struct SpacePorts<W, G, R, D, C, K, H, I, T, F> {
 pub struct Survey {
     /// What may be taken, each in its band, and what never is.
     pub assessment: Assessment,
-    /// The claims and keeps it was made with.
+    /// The claims it was made with.
     pub standing: Standing,
     /// The places that could not be read.
     pub unreadable: Vec<Location>,
@@ -136,7 +133,7 @@ pub struct Survey {
 pub struct Plan {
     /// What would be taken, in order, until the need is met.
     pub selection: Selection,
-    /// The claims and keeps it was made with.
+    /// The claims it was made with.
     pub standing: Standing,
     /// What is never taken, with why.
     pub guarded: Vec<Guarded>,
@@ -228,11 +225,10 @@ fn skipped(
     (location.clone(), why)
 }
 
-impl<W, G, R, D, C, K, H, I, T, F> SpacePorts<W, G, R, D, C, K, H, I, T, F>
+impl<W, G, R, D, C, H, I, T, F> SpacePorts<W, G, R, D, C, H, I, T, F>
 where
     W: Walker,
     C: ClaimSource,
-    K: KeepSource,
     T: Clock,
     F: FoundCache,
 {
@@ -243,14 +239,14 @@ where
     ///
     /// # Errors
     ///
-    /// [`SpaceError::Marks`] when the claims or the keeps could not be read.
+    /// [`SpaceError::Marks`] when the claims could not be read.
     pub async fn survey(
         &self,
         settings: &SpaceSettings,
         sizes: bool,
     ) -> Result<Survey, SpaceError> {
         let now = self.clock.now();
-        let standing = self.standing(now).await?;
+        let standing = self.standing().await?;
         let discovered = self.walk(settings.scope(), now).await;
         let occupants = occupants_of(&discovered.found);
         let sizes = if sizes {
@@ -285,7 +281,7 @@ where
     ///
     /// # Errors
     ///
-    /// [`SpaceError::Marks`] when the claims or the keeps could not be read.
+    /// [`SpaceError::Marks`] when the claims could not be read.
     pub async fn plan(&self, settings: &SpaceSettings, need: Need) -> Result<Plan, SpaceError>
     where
         I: SpaceIds,
@@ -300,7 +296,7 @@ where
             });
         }
         let now = self.clock.now();
-        let standing = self.standing(now).await?;
+        let standing = self.standing().await?;
         let discovered = self.discover(settings.scope(), now).await;
         let (candidates, guarded) = Assessment::of(
             occupants_of(&discovered.found),
@@ -318,11 +314,10 @@ where
         })
     }
 
-    /// The claims and the keeps in force at `now`.
-    async fn standing(&self, now: Timestamp) -> Result<Standing, SpaceError> {
+    /// The claims in force.
+    async fn standing(&self) -> Result<Standing, SpaceError> {
         let claims = self.claims.claims().await?;
-        let keeps = self.keeps.keeps(now).await?;
-        Ok(Standing::new(claims, keeps))
+        Ok(Standing::new(claims))
     }
 
     /// What there is to take in `scope` at `now`: what the last walk found,
@@ -387,14 +382,13 @@ where
     }
 }
 
-impl<W, G, R, D, C, K, H, I, T, F> SpacePorts<W, G, R, D, C, K, H, I, T, F>
+impl<W, G, R, D, C, H, I, T, F> SpacePorts<W, G, R, D, C, H, I, T, F>
 where
     W: Walker,
     G: GitFacts,
     R: Remove,
     D: DiskFree,
     C: ClaimSource,
-    K: KeepSource,
     H: RunHold,
     I: SpaceIds,
     T: Clock,
@@ -407,7 +401,7 @@ where
     ///
     /// # Errors
     ///
-    /// [`SpaceError::Marks`] when the claims or the keeps could not be read;
+    /// [`SpaceError::Marks`] when the claims could not be read;
     /// nothing is removed then.
     pub async fn reclaim(
         &self,
@@ -435,7 +429,7 @@ where
         let root = scope.root().clone();
         let before = self.free_at(&root).await;
         let now = self.clock.now();
-        let standing = self.standing(now).await?;
+        let standing = self.standing().await?;
         let mut discovered = self.discover(scope, now).await;
         let mut walked = !discovered.cached;
 

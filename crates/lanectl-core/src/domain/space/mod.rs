@@ -18,8 +18,8 @@
 //!        │                       Recoverable::as_found(kind, holds_denied, holds_work_tree)
 //!        │                       kept for the next reclaims while found_fresh(made, now)
 //!        ▼
-//!   Assessment::of(occupants, Standing { claims, keeps }, resources, staleness, now)
-//!        ├─> Candidate { Deletable, Band, claim }    Band: Stale < Idle < Recent < Kept < Claimed
+//!   Assessment::of(occupants, Standing { claims }, resources, staleness, now)
+//!        ├─> Candidate { Deletable, Band, claim }    Band: Stale < Idle < Recent < Claimed
 //!        └─> Guarded { occupant, Irreplaceable }      never selected
 //!        │
 //!   Need::of(recover_above, free, pressure) ──> amount
@@ -64,10 +64,12 @@
 //!   Times, ids and what was read come in as values.
 //! - Only a resource of a [`Kind`] is ever an occupant, so a worktree, a
 //!   clone, a source file or an arbitrary directory is never selected, at any
-//!   pressure. Removing worktrees is the separate `worktrees` schedule.
-//! - A keep and a claim lower the priority of an occupant; they never make it
-//!   impossible to take. Under a critical pressure a kept or a claimed
-//!   occupant may go, a claimed one only while the run that claims it is held.
+//!   pressure. Once its resources are gone, a worktree's source takes little
+//!   space, so nothing removes worktrees.
+//! - A claim lowers the priority of an occupant; it never makes it impossible
+//!   to take. Under a critical pressure a claimed occupant may go, only while
+//!   the run that claims it is held. A live lease's claim is the only way to
+//!   hold a resource back.
 //! - A resource that holds a denied place, and build output or dependencies
 //!   with a git work tree directly in them, are never selected, at any
 //!   pressure; one that git tracks files in (a committed `dist/`, a vendored
@@ -87,6 +89,7 @@ mod location;
 mod marks;
 mod need;
 mod occupant;
+mod read;
 mod removal;
 mod resource;
 mod scope;
@@ -99,9 +102,10 @@ pub use event::SpaceEvent;
 pub use ids::{ClaimId, RemovalId, SelectionId};
 pub use kind::{Family, Kind};
 pub use location::{InvalidLocation, Location};
-pub use marks::{Claim, KeepMark, Standing};
+pub use marks::{Claim, Standing};
 pub use need::{Need, Pressure};
 pub use occupant::{Classified, Deletable, Guarded, Irreplaceable, Occupant, Recoverable};
+pub use read::Read;
 pub use removal::{Removal, RemovalOutcome, Skip, Trouble};
 pub use resource::{Resource, ResourceName, surplus};
 pub use scope::{DenyWhy, Effect, Entry, Glob, InvalidRule, Pattern, Rule, Scope, Verdict};

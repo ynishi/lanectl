@@ -12,8 +12,8 @@
 //!                                                        └─ anything else ─────> ClientError::Request / Unreadable
 //!
 //!   reach(state dir)      the same address, and GET /schema ── no daemon ──> None (the command says how to start one)
-//!   Daemon::post          one JSON request, one JSON answer (nesting, child, finish, release, heartbeat, unread, stop,
-//!                         history, log, log/event, inbox, keep, unkeep, config)
+//!   Daemon::post          one JSON request, one JSON answer (nesting, child, finish, release, heartbeat, stop,
+//!                         history, log, log/event, config)
 //!   Daemon::open          one JSON request, an answer of server-sent events read one at a time (Events::next)
 //!   HttpLanes             the daemon as the Lanes port of `run` and `acquire`:
 //!       line     POST /line: notes to the notices; the command's signal ──> POST /stop; the end event
@@ -25,9 +25,9 @@
 //!       child, finish: nothing takes the connection (the daemon restarted) ──> the address file is
 //!                read again and the request is sent once more to the daemon it names
 //!   wait(daemon, request, signals)   POST /wait: notes to stderr; the signal ──> POST /stop; what `wait` shows
-//!   clean, worktrees(daemon, .., signals)   POST /clean, /worktrees: the daemon removes; the signal ──>
+//!   clean(daemon, .., signals)       POST /clean: the daemon removes; the signal ──>
 //!                                    POST /stop (the removal closes by itself); what the command shows
-//!   history, log, log_event, inbox, keep, unkeep, config   one POST each: what the command shows
+//!   history, log, log_event, config   one POST each: what the command shows
 //! ```
 //!
 //! `Asked::NoDaemon`, like `reach` finding none, stops the command and says
@@ -68,17 +68,13 @@ use std::time::Duration;
 use lanectl::app::ports::{
     Answer, Lanes, LanesError, LineAnswer, LineAsk, Signals, WaitNote, WaitNotices,
 };
-use lanectl::app::{
-    HistoryRequest, InboxMode, InboxRequest, KeepRequest, LogRequest, UnkeepRequest, Untracked,
-    WatchRequest,
-};
+use lanectl::app::{HistoryRequest, LogRequest, Untracked, WatchRequest};
 use lanectl::domain::guard::Nesting;
-use lanectl::domain::ids::{LeaseId, OwnerQuery, ResourceClass};
+use lanectl::domain::ids::{LeaseId, ResourceClass};
 use lanectl::domain::job::{RunOutcome, Signal};
 use lanectl::domain::owner::ProcessIdentity;
 use lanectl::domain::queue::{HoldLimit, LinePosition, Overrun};
 use lanectl::domain::watch::Seq;
-use lanectl::domain::worktree::ProjectName;
 use lanectl::infra::daemon_addr;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -90,10 +86,9 @@ use super::api::{Endpoint, ErrorDto};
 use super::args::CleanArgs;
 use super::wire::{
     ChildRequest, ChildWire, CleanRequestWire, ConfigRequest, FinishRequest, HeartbeatRequest,
-    HistoryRequestWire, InboxRequestWire, Invalid, KeepRequestWire, KeptEvent, LineEvent,
-    LineRequest, LogEventRequest, LogRequestWire, NestingRequest, NestingWire, ReleaseRequest,
-    RemovalEvent, RenderedDto, RunBackEvent, RunBackRequest, StopRequest, UnkeepRequestWire,
-    UnreadDto, UnreadRequest, WaitEvent, WaitRequest, WorktreesRequestWire, lease_of, lease_text,
+    HistoryRequestWire, Invalid, KeptEvent, LineEvent, LineRequest, LogEventRequest,
+    LogRequestWire, NestingRequest, NestingWire, ReleaseRequest, RemovalEvent, RenderedDto,
+    RunBackEvent, RunBackRequest, StopRequest, WaitEvent, WaitRequest, lease_of, lease_text,
 };
 
 /// How long a connection to the daemon may take; on this machine it is taken
@@ -315,24 +310,14 @@ impl Daemon {
         format!("http://{}{}", self.addr, endpoint.path())
     }
 
-    /// One request with a JSON body, and its JSON answer.
+    /// One request with a JSON body, and its JSON answer, within the quick
+    /// limit.
     async fn post<Q: Serialize, A: DeserializeOwned>(
         &self,
         endpoint: Endpoint,
         body: &Q,
     ) -> Result<A, ClientError> {
         self.post_with(&self.quick, endpoint, body).await
-    }
-
-    /// [`Self::post`] with no time limit on the answer, for a request whose
-    /// effect the daemon keeps once it has made it: the answer is waited for
-    /// however long the store takes, as a stream is.
-    async fn post_unhurried<Q: Serialize, A: DeserializeOwned>(
-        &self,
-        endpoint: Endpoint,
-        body: &Q,
-    ) -> Result<A, ClientError> {
-        self.post_with(&self.streams, endpoint, body).await
     }
 
     async fn post_with<Q: Serialize, A: DeserializeOwned>(
@@ -778,19 +763,6 @@ pub(super) async fn heartbeat(daemon: &Daemon, lease: LeaseId) -> Result<Rendere
     daemon.post(Endpoint::Heartbeat, &request).await
 }
 
-/// How many notes `owner` has not read, asked of the daemon.
-///
-/// # Errors
-///
-/// [`ClientError`] when the daemon fails or answers with an error.
-pub(super) async fn unread(daemon: &Daemon, owner: &OwnerQuery) -> Result<u64, ClientError> {
-    let request = UnreadRequest {
-        owner: owner.as_str().to_owned(),
-    };
-    let answer: UnreadDto = daemon.post(Endpoint::Unread, &request).await?;
-    Ok(answer.count)
-}
-
 /// `wait`, asked of the daemon: its notes said to `notices`, the first signal
 /// of `signals` passed to the daemon, and what the command shows.
 ///
@@ -863,56 +835,6 @@ pub(super) async fn log_event(daemon: &Daemon, seq: Seq) -> Result<RenderedDto, 
     daemon.post(Endpoint::LogEvent, &asked).await
 }
 
-/// `inbox`, asked of the daemon: what the command shows. A call that takes
-/// the notes waits for the answer with no time limit: the daemon marks them
-/// read when it takes them, so a call that gave up after that would lose them.
-///
-/// # Errors
-///
-/// [`ClientError`] when the daemon fails or answers with an error.
-pub(super) async fn inbox(
-    daemon: &Daemon,
-    request: &InboxRequest,
-) -> Result<RenderedDto, ClientError> {
-    let asked = InboxRequestWire::from(request);
-    if takes_notes(request) {
-        daemon.post_unhurried(Endpoint::Inbox, &asked).await
-    } else {
-        daemon.post(Endpoint::Inbox, &asked).await
-    }
-}
-
-/// Whether `request` marks the notes it lists read.
-fn takes_notes(request: &InboxRequest) -> bool {
-    matches!(request.mode, InboxMode::Take)
-}
-
-/// `keep`, asked of the daemon: what the command shows.
-///
-/// # Errors
-///
-/// [`ClientError`] when the daemon fails or answers with an error.
-pub(super) async fn keep(
-    daemon: &Daemon,
-    request: &KeepRequest,
-) -> Result<RenderedDto, ClientError> {
-    let asked = KeepRequestWire::from(request);
-    daemon.post(Endpoint::Keep, &asked).await
-}
-
-/// `unkeep`, asked of the daemon: what the command shows.
-///
-/// # Errors
-///
-/// [`ClientError`] when the daemon fails or answers with an error.
-pub(super) async fn unkeep(
-    daemon: &Daemon,
-    request: &UnkeepRequest,
-) -> Result<RenderedDto, ClientError> {
-    let asked = UnkeepRequestWire::from(request);
-    daemon.post(Endpoint::Unkeep, &asked).await
-}
-
 /// `config show --daemon`, asked of the daemon: what the command shows.
 ///
 /// # Errors
@@ -945,22 +867,6 @@ pub(super) async fn clean(
         critical: args.critical,
     };
     removal(daemon, Endpoint::Clean, &call, &asked, signals).await
-}
-
-/// `worktrees`, run by the daemon, as [`clean`] is.
-///
-/// # Errors
-///
-/// [`ClientError`] as for [`clean`].
-pub(super) async fn worktrees(
-    daemon: &Daemon,
-    project: Option<&ProjectName>,
-    dry_run: bool,
-    signals: &impl Signals,
-) -> Result<RenderedDto, ClientError> {
-    let call = new_call();
-    let asked = WorktreesRequestWire::of(call.clone(), project, dry_run);
-    removal(daemon, Endpoint::Worktrees, &call, &asked, signals).await
 }
 
 /// Reads the stream of a removal of `call` until its end; the first signal is
@@ -1041,48 +947,6 @@ mod tests {
         let sent = RenderedDto::of(CliOutcome::status(holding().unwrap())).unwrap();
         assert_eq!(answer, sent);
         assert!(reach(dir.path()).await.unwrap().is_some());
-    }
-
-    /// A daemon that answers every request with the same rendered answer, but
-    /// only after `after`.
-    async fn slow_daemon(after: Duration) -> SocketAddr {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let app = axum::Router::new().fallback(move || async move {
-            tokio::time::sleep(after).await;
-            axum::Json(serde_json::json!({
-                "json": "taken", "code": 0
-            }))
-        });
-        tokio::spawn(async move { axum::serve(listener, app).await });
-        addr
-    }
-
-    #[tokio::test]
-    async fn an_inbox_that_takes_its_notes_waits_for_the_answer_past_the_quick_limit() {
-        let addr = slow_daemon(Duration::from_millis(400)).await;
-        // The quick client gives up long before the daemon answers.
-        let daemon = Daemon {
-            state_dir: PathBuf::from("/nowhere"),
-            addr,
-            quick: http(addr, Some(Duration::from_millis(100))).unwrap(),
-            streams: http(addr, None).unwrap(),
-        };
-        let owner = OwnerQuery::new("a").unwrap();
-        let ask = |mode| InboxRequest {
-            owner: owner.clone(),
-            mode,
-        };
-
-        let taken = inbox(&daemon, &ask(InboxMode::Take)).await.unwrap();
-        assert_eq!(taken.json.as_deref(), Some("taken"));
-
-        // A peek marks nothing, so it keeps the quick limit.
-        let peeked = inbox(&daemon, &ask(InboxMode::Peek)).await;
-        assert!(
-            matches!(&peeked, Err(ClientError::Request { source, .. }) if source.is_timeout()),
-            "{peeked:?}"
-        );
     }
 
     #[tokio::test]

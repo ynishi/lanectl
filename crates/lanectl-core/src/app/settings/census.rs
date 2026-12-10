@@ -13,8 +13,8 @@
 //!   is read from the settings file only, never from the environment or from a
 //!   repository, and the layer that writes it replaces the whole table of the
 //!   layers below it.
-//! - `census.scan` names at least one absolute directory, written the way a keep
-//!   is, each once. A root that is, or lies in, a place the operating system
+//! - `census.scan` names at least one absolute directory, each once, written
+//!   one way (no trailing separator, no `.` inside). A root that is, or lies in, a place the operating system
 //!   protects (asked with the [`Protection`] the adapter gave) is refused, and
 //!   the refusal says which root and which place. With the home not known
 //!   nothing is refused for it: the census does not walk then, and says so in
@@ -32,11 +32,24 @@ use std::path::{Path, PathBuf};
 use super::key::CensusKey;
 use super::layered::{Stack, add, invalid, protected_root_reason};
 use super::{ConfigValue, PartialCensus, SettingEntry, SettingsError};
-use crate::app::keep::keep_path;
 use crate::domain::census::{CensusRoot, CensusTerms, InvalidCensusTerms, Protection};
 
 /// The most directories a census may list.
 const MOST_TOP: u16 = 1000;
+
+/// `path` in the one spelling a scan root is compared in: absolute, without a
+/// trailing separator or a `.` inside. Nothing is read from the file system,
+/// so `..` stays as it is.
+fn spelled(path: &Path) -> Result<String, &'static str> {
+    if !path.is_absolute() {
+        return Err("must be an absolute path");
+    }
+    let written: PathBuf = path.components().collect();
+    written
+        .to_str()
+        .map(str::to_owned)
+        .ok_or("must be valid UTF-8")
+}
 
 /// What the census walks and what it reports.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,16 +101,13 @@ fn census(
                 format!("{}: {reason}", path.display()),
             )
         };
-        let spelled = keep_path(path).map_err(|error| refused(error.to_string()))?;
-        if let Some(reason) = protected_root_reason(
-            protection,
-            Path::new(spelled.as_str()),
-            "the census",
-            "a scan root",
-        ) {
+        let text = spelled(path).map_err(|error| refused(error.to_owned()))?;
+        if let Some(reason) =
+            protected_root_reason(protection, Path::new(&text), "the census", "a scan root")
+        {
             return Err(refused(reason));
         }
-        let root = CensusRoot::new(spelled.as_str()).map_err(|error| refused(error.to_string()))?;
+        let root = CensusRoot::new(text).map_err(|error| refused(error.to_string()))?;
         if !scan.contains(&root) {
             scan.push(root);
         }

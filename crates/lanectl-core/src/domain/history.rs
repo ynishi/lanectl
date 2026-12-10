@@ -13,7 +13,7 @@
 //!   log:      LogFilter ──admits_job_event / admits_watch_event──> what is read
 //!             job events (newest first) ┐
 //!                                       ├─ Log::merge(limit) ──> Vec<LogLine>, oldest first
-//!             watch events (newest first; a WatchLine: the event, its Seq, and the owners a note was written for) ┘
+//!             watch events (newest first; a WatchLine: the event and its Seq) ┘
 //!                 same time: a job's event before the daemon's, then in the order they were appended
 //! ```
 //!
@@ -40,7 +40,7 @@ use std::collections::BTreeSet;
 use thiserror::Error;
 
 use super::event::{Event, EventKind};
-use super::ids::{JobId, OwnerName, OwnerQuery, WorkspaceKey};
+use super::ids::{JobId, OwnerQuery, WorkspaceKey};
 use super::job::Job;
 use super::names::disjoint;
 use super::time::{Span, Timestamp};
@@ -224,8 +224,8 @@ impl LogFilter {
     }
 }
 
-/// An event of the daemon as the log shows it: the event, its place in the
-/// record, and the owners a note about it was written for.
+/// An event of the daemon as the log shows it: the event and its place in the
+/// record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "infra", derive(serde::Serialize))]
 pub struct WatchLine {
@@ -233,19 +233,12 @@ pub struct WatchLine {
     pub seq: Seq,
     /// The event.
     pub event: WatchEvent,
-    /// The owners whose inbox holds a note about it; none for an event that
-    /// had no addressee.
-    pub to: BTreeSet<OwnerName>,
 }
 
 impl WatchLine {
-    /// An event with no note written for anybody.
+    /// The event at `seq`.
     pub fn new(seq: Seq, event: WatchEvent) -> Self {
-        Self {
-            seq,
-            event,
-            to: BTreeSet::new(),
-        }
+        Self { seq, event }
     }
 }
 
@@ -518,8 +511,8 @@ mod tests {
     #[test]
     fn a_log_kind_of_the_daemon_is_a_watch_kind_and_one_of_a_job_is_not() {
         assert_eq!(
-            LogKind::parse("worktree_removed").unwrap().watch(),
-            Some(WatchKind::WorktreeRemoved)
+            LogKind::parse("space_removed").unwrap().watch(),
+            Some(WatchKind::SpaceRemoved)
         );
         assert_eq!(LogKind::parse("job_queued").unwrap().watch(), None);
     }

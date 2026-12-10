@@ -7,9 +7,8 @@
 //!       TokioClock  UuidIds  SysinfoProcesses  LocalRunner  TokioSignals::install()  FsWorkspaces  NixStopper
 //!       MachineProbe    (SysinfoProbe and PressureProbe for Probe, DiskLedgerFs for DiskLedgerProbe: the census walk)
 //!       MachineSpace    (SpaceFs for Walker and Remove, SpaceCacheFile in the state dir for FoundCache,
-//!                        SpaceGit for GitFacts: the reclaim of space)
-//!       GitWorktrees (the `git` of worktrees.git, each read under timing.probe_timeout; the reclaim's
-//!                     SpaceGit reads with one of its own)
+//!                        SpaceGit for GitFacts: the reclaim of space; its git is /usr/bin/git, each
+//!                        read under timing.probe_timeout)
 //!       FsPrograms (the program files, for `status` and for the daemon's record of its program)
 //!       ──> Assembled { ports: LocalPorts, files: FsPrograms }
 //!
@@ -90,21 +89,19 @@ use super::service_unsupported::UnsupportedService;
 use super::signals_tokio::{SignalsError, TokioSignals};
 use super::space_cache_fs::SpaceCacheFile;
 use super::space_fs::SpaceFs;
-use super::space_git::SpaceGit;
+use super::space_git::{DEFAULT_GIT, SpaceGit};
 use super::stopper_nix::NixStopper;
 use super::store_files::{FileStore, HISTORY_DIR, STATE_FILE};
 use super::store_none::NoStore;
 use super::workspace_fs::FsWorkspaces;
-use super::worktrees_git::GitWorktrees;
 use crate::app::Ports;
 use crate::app::ports::{DiskLedgerProbe, Probe, ProbeError, StoreError};
 use crate::app::settings::Settings;
 use crate::app::space::{Discovery, FoundCache, GitFacts, Remove, Walked, Walker};
 use crate::domain::census::{CensusRoot, DirPath, Protection, Snapshot};
 use crate::domain::health::{Bytes, Reading};
-use crate::domain::space::{Deletable, Location, RemovalOutcome, Scope};
+use crate::domain::space::{Deletable, Location, Read, RemovalOutcome, Scope};
 use crate::domain::time::Timestamp;
-use crate::domain::worktree::Read;
 
 /// The service manager of this platform.
 #[cfg(lanectl_platform = "macos")]
@@ -136,7 +133,6 @@ pub type LocalPorts = Ports<
     MachineProbe,
     MachineSpace,
     NixStopper,
-    GitWorktrees,
 >;
 
 /// What reads the machine: the disk, memory and swap, the stage of the memory
@@ -206,11 +202,11 @@ pub struct MachineSpace {
 impl MachineSpace {
     /// The adapters of the reclaim, git read with `git`, what the last walk
     /// found kept in `state_dir`.
-    pub fn new(git: GitWorktrees, state_dir: &Path) -> Self {
+    pub fn new(git: SpaceGit, state_dir: &Path) -> Self {
         Self {
             files: SpaceFs,
             cache: SpaceCacheFile::in_dir(state_dir),
-            git: SpaceGit::new(git),
+            git,
         }
     }
 }
@@ -255,11 +251,11 @@ impl GitFacts for MachineSpace {
     }
 }
 
-/// The `git` the worktrees and the reclaim of space read with, from the
-/// settings.
-fn git_of(settings: &Settings) -> GitWorktrees {
-    GitWorktrees::new(
-        settings.trees().git().to_path_buf(),
+/// The `git` the reclaim of space reads with: [`DEFAULT_GIT`], each read
+/// under `timing.probe_timeout`.
+fn git_of(settings: &Settings) -> SpaceGit {
+    SpaceGit::new(
+        PathBuf::from(DEFAULT_GIT),
         settings.timing().probe_timeout(),
     )
 }
@@ -403,7 +399,6 @@ pub async fn assemble(
             probe: MachineProbe::default(),
             space,
             stopper: NixStopper,
-            trees: git_of(settings),
         },
     })
 }
@@ -421,7 +416,6 @@ pub type ClientPorts = Ports<
     MachineProbe,
     MachineSpace,
     NixStopper,
-    GitWorktrees,
 >;
 
 /// The ports of the daemon: its store ([`FileStore`]), everything else as a
@@ -437,7 +431,6 @@ pub type DaemonPorts = Ports<
     MachineProbe,
     MachineSpace,
     NixStopper,
-    GitWorktrees,
 >;
 
 /// Builds the ports of a command that is a client of the daemon: the signal
@@ -463,7 +456,6 @@ pub fn assemble_client(
         probe: MachineProbe::default(),
         space: MachineSpace::new(git_of(settings), &locations.state_dir),
         stopper: NixStopper,
-        trees: git_of(settings),
     })
 }
 
@@ -497,7 +489,6 @@ pub async fn into_daemon(ports: LocalPorts) -> Result<DaemonPorts, StoreError> {
         probe,
         space,
         stopper,
-        trees,
     } = ports;
     Ok(Ports {
         store: open_store(store.0).await?,
@@ -510,7 +501,6 @@ pub async fn into_daemon(ports: LocalPorts) -> Result<DaemonPorts, StoreError> {
         probe,
         space,
         stopper,
-        trees,
     })
 }
 

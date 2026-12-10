@@ -77,8 +77,7 @@
 //!   adds variables to the environment of the commands of every alert, picked
 //!   by name across the layers like a recipe's `env`.
 //! - `cleanup.max_hold` (30 minutes) is longer than zero and longer than
-//!   `timing.signal_grace`, and `cleanup.keep` is a list of absolute paths,
-//!   empty unless written (see the cleanup module). A recipe says nothing of
+//!   `timing.signal_grace` (see the cleanup module). A recipe says nothing of
 //!   what is removed: what may be reclaimed is `[space]`.
 //! - No census runs unless the settings file writes `[census]`, read from the
 //!   settings file only, never from the environment or from a repository.
@@ -89,15 +88,12 @@
 //!   every walk of the disk), `census.top` is from 1 to 1000, and
 //!   `census.min_size` and `census.min_growth` are more than zero. The table
 //!   is replaced as a whole by the layer that writes it.
-//! - Nothing is pushed unless a rule is written. `notify.lookback` (7 days) and
-//!   `notify.every` (5 seconds) are longer than zero; each `[[notify.push]]`
+//! - Nothing is pushed unless a rule is written. `notify.every` (5 seconds) is
+//!   longer than zero; each `[[notify.push]]`
 //!   entry has a name used once, kinds of events of the daemon that may be
 //!   pushed, an absolute program and a time limit longer than zero (30 s unless
 //!   written), or the settings are refused naming the key.
-//! - Nothing is removed in a git worktree unless a project is written under
-//!   `[worktrees.projects.<name>]` with `mode = "on"`, and nothing runs by
-//!   itself unless a schedule is written (see the worktrees module). Those
-//!   keys are merged by project name and by field.
+//! - Nothing runs by itself unless a schedule is written.
 //! - Nothing is reclaimed for space unless `[space]` is written (from the
 //!   settings file only, replaced as a whole). Its root is the home unless
 //!   written, its rules parse, its resources have names used once and at least
@@ -105,9 +101,10 @@
 //!   is one of its resources, and its `recover_above` is the leaving limit of
 //!   `[health.disk]` unless written (see the space module).
 //! - A key that was removed (the cleaning of workspaces, the sweeps, the
-//!   holdings, and a recipe's `artifacts`, `clean` and `output_clock`) is
-//!   spelt in [`key::RemovedKey`] and [`key::RemovedRecipeKey`]: a reader that
-//!   finds one refuses the layer, naming the `[space]` key that replaced it.
+//!   holdings, the keeps, the removal of worktrees, the lookback of the inbox,
+//!   and a recipe's `artifacts`, `clean` and `output_clock`) is spelt in
+//!   [`key::RemovedKey`] and [`key::RemovedRecipeKey`]: a reader that finds one
+//!   refuses the layer, saying what took its place, if anything.
 //! - `daemon.listen` is `127.0.0.1:0` unless written, and its host is
 //!   127.0.0.1 or ::1 and nothing else (see the daemon module).
 //!
@@ -129,7 +126,6 @@ mod notify;
 mod partial;
 mod space;
 mod timing;
-mod worktrees;
 
 pub use census::CensusSettings;
 pub use cleanup::CleanupSettings;
@@ -139,18 +135,14 @@ pub use error::SettingsError;
 pub use health::HealthSettings;
 pub use hold::{DEFAULT_MAX_HOLD, HoldLimits, max_hold_key};
 pub use layered::DEFAULT_CONFIRM_AFTER;
-pub use notify::{
-    DEFAULT_LOOKBACK, DEFAULT_PUSH_TIMEOUT, NotifySettings, PartialNotify, PartialPush,
-};
+pub use notify::{DEFAULT_PUSH_TIMEOUT, NotifySettings, PartialNotify, PartialPush};
 pub use partial::{
     PartialAges, PartialCensus, PartialCleanup, PartialDisk, PartialGuard, PartialHealth,
-    PartialLane, PartialLevel, PartialMemory, PartialPressure, PartialProcesses, PartialProject,
-    PartialRecipe, PartialResource, PartialSchedule, PartialSettings, PartialSpace, PartialStage,
-    PartialSwap, PartialWorktrees,
+    PartialLane, PartialLevel, PartialMemory, PartialPressure, PartialProcesses, PartialRecipe,
+    PartialResource, PartialSchedule, PartialSettings, PartialSpace, PartialStage, PartialSwap,
 };
 pub use space::SpaceSettings;
 pub use timing::{PartialTiming, Timing};
-pub use worktrees::{DEFAULT_GIT, DEFAULT_GRACE, WorktreesSettings};
 
 use crate::domain::guard::{GuardMode, GuardPolicy, ProcessPattern, StopScope};
 use crate::domain::ids::ResourceClass;
@@ -258,7 +250,6 @@ pub struct Settings {
     guard: GuardSettings,
     health: HealthSettings,
     cleanup: CleanupSettings,
-    trees: WorktreesSettings,
     notify: NotifySettings,
     daemon: DaemonSettings,
     census: Option<CensusSettings>,
@@ -315,18 +306,12 @@ impl Settings {
         &self.health
     }
 
-    /// The keeps, and how long the hold of a removal lasts.
+    /// How long the hold of a removal lasts.
     pub fn cleanup(&self) -> &CleanupSettings {
         &self.cleanup
     }
 
-    /// The projects whose worktrees may be removed, and the git to run.
-    pub fn trees(&self) -> &WorktreesSettings {
-        &self.trees
-    }
-
-    /// How far back a use of a place counts for telling its owners, and the
-    /// commands events are pushed to.
+    /// The commands events are pushed to.
     pub fn notify(&self) -> &NotifySettings {
         &self.notify
     }

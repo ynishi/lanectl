@@ -10,10 +10,7 @@
 //!   target key + known keys ──> overlapping(target, known) ──> WorkspaceGroup
 //!                                (the known workspaces that contain the target or lie inside it)
 //!
-//!   workspace key + keeps ──> keep_relation(workspace, keeps) ──> one KeepRelation per keep
-//!                              (Covers | Inside | Apart | Unknown, by the paths)
-//!
-//!   dir given to keep / unkeep ──> resolve_dir(dir) ──> the dir spelled as keys and keep_relation spell it
+//!   dir a history is asked for ──> resolve_dir(dir) ──> the dir spelled as keys spell it
 //! ```
 //!
 //! # Invariants
@@ -34,25 +31,10 @@
 //!   text, so `/a/bc` is not inside `/a/b`), in a
 //!   [`WorkspaceGroup`] with the target. It never fails: keys are canonical
 //!   paths already, and a key that is no path of the platform overlaps nothing.
-//! - How a keep stands to a workspace is a question about paths too, so the
-//!   adapter answers it, one [`KeepRelation`] for each keep and in the order of
-//!   the keeps. The workspace is the target itself, not its group. A keep that
-//!   is the workspace or contains it `Covers` it; one inside it is `Inside`;
-//!   one that does neither is `Apart`. A keep path that does not exist now is
-//!   not unreadable: it is compared as written after the part that exists, so
-//!   it covers no workspace that exists, and one written under the workspace
-//!   is `Inside`. One whose path could not be read is `Unknown`. The answer is a value and the adapter decides nothing more
-//!   with it: whether a keep counts at all is
-//!   [`Keeps::in_force`](crate::domain::cleanup::Keeps::in_force)'s, and what
-//!   the relations add up to is
-//!   [`KeepAnswer::of`](crate::domain::cleanup::KeepAnswer::of)'s.
-//! - A place a keep is declared or taken back for is spelled by
-//!   [`WorkspaceInspector::resolve_dir`] before it is stored or looked up, the
-//!   way keys and [`keep_relation`](WorkspaceInspector::keep_relation) read a
-//!   place, so two spellings of one place are one keep. A place that does not
-//!   exist now is not an error (a keep may be declared before its directory
-//!   is made); one that cannot be read is
-//!   [`WorkspaceError::Locate`], and nothing is stored under a guess.
+//! - A place a history is asked for is spelled by
+//!   [`WorkspaceInspector::resolve_dir`] the way keys read a place, so two
+//!   spellings of one place are one workspace. A place that does not exist now
+//!   is not an error; one that cannot be read is [`WorkspaceError::Locate`].
 //!
 //! # Errors
 //!
@@ -66,12 +48,9 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 use super::SourceError;
-use crate::app::CleanCancel;
-use crate::domain::cleanup::{Keep, KeepRelation, WorkspaceGroup};
+use crate::domain::cleanup::WorkspaceGroup;
 use crate::domain::ids::{InvalidName, RecipeName, WorkspaceKey};
 use crate::domain::recipe::Recipes;
-use crate::domain::time::Span;
-use crate::domain::worktree::Inner;
 
 /// Where a command runs: the directory the runner starts the child in.
 ///
@@ -131,50 +110,9 @@ pub trait WorkspaceInspector: Send + Sync {
         known: &[WorkspaceKey],
     ) -> impl Future<Output = WorkspaceGroup> + Send;
 
-    /// How each of `keeps` stands to `workspace`, one [`KeepRelation`] for each
-    /// keep and in its order: the keep is the workspace or contains it, is
-    /// inside it, is apart from it, or its path could not be read.
-    fn keep_relation(
-        &self,
-        workspace: &WorkspaceKey,
-        keeps: &[Keep],
-    ) -> impl Future<Output = Vec<KeepRelation>> + Send;
-
-    /// The keys among `candidates` that lie inside `outer`, by path
-    /// components (not by text: `/a/bc` is not inside `/a/b`). `outer` itself
-    /// is not in the answer. It never fails: a key that is no path of the
-    /// platform lies inside nothing.
-    fn inside(
-        &self,
-        outer: &WorkspaceKey,
-        candidates: &[WorkspaceKey],
-    ) -> impl Future<Output = Vec<WorkspaceKey>> + Send;
-
-    /// Whether another work tree lies inside `root`: a directory below it
-    /// that has an entry named `.git`. It walks to any depth, skips no
-    /// directory by its name (`node_modules` and ignored directories included),
-    /// does not enter a `.git` or a work tree it found, and does not follow a
-    /// link. A directory it could not look into, or that is on another device,
-    /// makes the answer [`Inner::Unknown`]; the `.git` of `root` itself is not
-    /// counted. This is a question of its own, apart from the finding of work
-    /// trees for a cleaning, which stops at a depth and skips build output.
-    ///
-    /// The walk has a `limit` of time and the caller's `cancel`: when the time
-    /// runs out the answer is [`Inner::TimedOut`], when the cancel is raised it
-    /// is [`Inner::Cancelled`], never "none".
-    fn holds_work_tree(
-        &self,
-        root: &WorkspaceKey,
-        limit: Span,
-        cancel: &CleanCancel,
-    ) -> impl Future<Output = Inner> + Send;
-
-    /// `dir` spelled the way a workspace key and [`keep_relation`] spell a
-    /// place: the part of it that exists made canonical, the rest as written.
-    /// A place that does not exist is not an error; one that cannot be read
-    /// is.
-    ///
-    /// [`keep_relation`]: Self::keep_relation
+    /// `dir` spelled the way a workspace key spells a place: the part of it
+    /// that exists made canonical, the rest as written. A place that does not
+    /// exist is not an error; one that cannot be read is.
     fn resolve_dir(
         &self,
         dir: &Path,

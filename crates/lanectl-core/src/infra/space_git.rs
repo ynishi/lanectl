@@ -1,5 +1,4 @@
-//! Which files git tracks in a resource directory, for the reclaim of space,
-//! read with the `git` of the settings.
+//! Which files git tracks in a resource directory, for the reclaim of space.
 //!
 //! ```text
 //!   tracked(at)
@@ -7,10 +6,25 @@
 //!     no entry named `.git` in `at` or any directory above it ──> Got(0)   no repository holds it
 //!     ls-files -z -- . (run in `at`)                     ──> Got(how many entries it printed)
 //!     the command could not be run, failed or was late   ──> Failed
+//!
+//!   every git call
+//!       <git> --no-pager --no-optional-locks -c core.fsmonitor=false ls-files -z -- .
+//!       the environment of this process without every variable that starts with GIT_,
+//!       plus GIT_OPTIONAL_LOCKS=0 and GIT_TERMINAL_PROMPT=0; its own process group; output captured
 //! ```
 //!
 //! # Invariants
 //!
+//! - **git is started the same way for every call**, with the program it was
+//!   given (an absolute path, [`DEFAULT_GIT`] for the daemon) and not one
+//!   found on `PATH`, and with no variable of this process that starts with
+//!   `GIT_` (a `GIT_DIR` or `GIT_WORK_TREE` that this process was started with
+//!   would aim git at another repository). `GIT_OPTIONAL_LOCKS=0` and
+//!   `--no-optional-locks` keep git from rewriting the index,
+//!   `core.fsmonitor=false` keeps it from starting a daemon, and
+//!   `GIT_TERMINAL_PROMPT=0` keeps it from asking for a password.
+//! - A command runs under its time limit (`timing.probe_timeout`) and is
+//!   killed when it is over or when its future is dropped.
 //! - A command that could not be run, failed or was late is [`Read::Failed`]:
 //!   the domain then keeps the resource.
 //! - The adapter only counts; whether the resource may go is
@@ -21,14 +35,21 @@
 //!   outside every work tree costs no process.
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::{Output, Stdio};
+use std::time::Duration;
+
+use tokio::process::Command;
 
 use super::tree_names::WORK_TREE_MARK;
 use super::workspace_fs::is_absent;
-use super::worktrees_git::GitWorktrees;
 use crate::app::space::GitFacts;
-use crate::domain::space::Location;
-use crate::domain::worktree::Read;
+use crate::domain::space::{Location, Read};
+use crate::domain::time::Span;
+
+/// The git program the daemon reads with: an absolute path, so the `PATH` the
+/// daemon was started with does not choose it.
+pub const DEFAULT_GIT: &str = "/usr/bin/git";
 
 /// The arguments that list every file git tracks at or below the directory
 /// git runs in, each ended by a NUL.
@@ -72,16 +93,75 @@ fn entries(listing: &str) -> u32 {
     u32::try_from(count).unwrap_or(u32::MAX)
 }
 
-/// Which files git tracks in a place, read with [`GitWorktrees`].
+/// Which files git tracks in a place, read with one `git` program.
 #[derive(Debug, Clone)]
 pub struct SpaceGit {
-    git: GitWorktrees,
+    git: PathBuf,
+    read_limit: Duration,
 }
 
 impl SpaceGit {
-    /// An adapter reading with `git`.
-    pub const fn new(git: GitWorktrees) -> Self {
-        Self { git }
+    /// An adapter that starts `git` (an absolute path) and gives each command
+    /// `read_limit` (`timing.probe_timeout`).
+    pub fn new(git: PathBuf, read_limit: Span) -> Self {
+        Self {
+            git,
+            read_limit: Duration::from_micros(read_limit.as_micros()),
+        }
+    }
+
+    /// The command for `args` in `dir`, started as the module doc says.
+    fn command(&self, dir: &Path, args: &[&str]) -> Command {
+        let mut command = Command::new(&self.git);
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("GIT_") {
+                command.env_remove(name);
+            }
+        }
+        command
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .args([
+                "--no-pager",
+                "--no-optional-locks",
+                "-c",
+                "core.fsmonitor=false",
+            ])
+            .args(args)
+            .current_dir(dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .kill_on_drop(true);
+        command
+    }
+
+    /// What a command that has to succeed printed; [`Read::Failed`] when it
+    /// could not be started, failed or was late.
+    async fn output_of(&self, dir: &Path, args: &[&str]) -> Read<String> {
+        let mut command = self.command(dir, args);
+        let output: Output = match tokio::time::timeout(self.read_limit, command.output()).await {
+            Ok(Ok(output)) => output,
+            Ok(Err(error)) => {
+                tracing::warn!(dir = %dir.display(), %error, "git could not be started");
+                return Read::Failed;
+            }
+            Err(_) => {
+                tracing::warn!(dir = %dir.display(), "git did not finish within its time limit");
+                return Read::Failed;
+            }
+        };
+        if !output.status.success() {
+            tracing::warn!(
+                dir = %dir.display(),
+                status = %output.status,
+                stderr = %String::from_utf8_lossy(&output.stderr).trim(),
+                "git ended badly"
+            );
+            return Read::Failed;
+        }
+        Read::Got(String::from_utf8_lossy(&output.stdout).into_owned())
     }
 }
 
@@ -101,7 +181,7 @@ impl GitFacts for SpaceGit {
         };
         match standing {
             Standing::Gone | Standing::Outside => Read::Got(0),
-            Standing::Inside => match self.git.output_of(at.as_path(), &TRACKED).await {
+            Standing::Inside => match self.output_of(at.as_path(), &TRACKED).await {
                 Read::Got(listing) => Read::Got(entries(&listing)),
                 Read::Failed => Read::Failed,
             },

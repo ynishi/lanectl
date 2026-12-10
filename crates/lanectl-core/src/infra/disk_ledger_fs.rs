@@ -15,7 +15,7 @@
 //!
 //! - It only reads, and follows no link: a link is counted as the link, and a
 //!   link to a directory is not entered. The one link that is followed is the
-//!   spelling of a scan root, which is made canonical the way a keep is, so
+//!   spelling of a scan root, which is made canonical as far as it exists, so
 //!   that two spellings of one place compare as one.
 //! - A size counts the blocks a file takes (`blocks * 512`), not its length, so
 //!   a sparse disk image counts what it takes. A file with several hard links

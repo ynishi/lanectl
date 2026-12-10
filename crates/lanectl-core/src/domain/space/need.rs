@@ -6,7 +6,7 @@
 //!        met_at(free now)                   free now >= recover_above: the reclaim stops
 //!        short_after(free after)            recover_above - free after, none when met
 //!   Pressure::Warning   reaches Stale and Idle
-//!   Pressure::Critical  reaches every band, Kept and Claimed included
+//!   Pressure::Critical  reaches every band, Recent and Claimed included
 //! ```
 //!
 //! # Invariants
@@ -151,7 +151,6 @@ mod tests {
         assert!(Pressure::Warning.reaches(Band::Stale));
         assert!(Pressure::Warning.reaches(Band::Idle));
         assert!(!Pressure::Warning.reaches(Band::Recent));
-        assert!(!Pressure::Warning.reaches(Band::Kept));
         assert!(!Pressure::Warning.reaches(Band::Claimed));
     }
 }

@@ -74,10 +74,9 @@ use super::workspace_fs::is_absent;
 use crate::app::space::{Found, Remove, Walked, Walker};
 use crate::domain::health::Bytes;
 use crate::domain::space::{
-    Deletable, Entry, Kind, Location, RemovalOutcome, Scope, Trouble, Verdict,
+    Deletable, Entry, Kind, Location, Read, RemovalOutcome, Scope, Trouble, Verdict,
 };
 use crate::domain::time::Timestamp;
-use crate::domain::worktree::Read;
 
 /// A time as microseconds since the epoch; a time before it is negative.
 fn timestamp(time: SystemTime) -> Timestamp {

@@ -4,13 +4,6 @@ expression: "serde_json::to_string_pretty(&origin).unwrap()"
 ---
 [
   {
-    "key": "cleanup.keep",
-    "layer": "Default",
-    "value": {
-      "Paths": []
-    }
-  },
-  {
     "key": "cleanup.max_hold",
     "layer": "Default",
     "value": {
@@ -135,13 +128,6 @@ expression: "serde_json::to_string_pretty(&origin).unwrap()"
     "layer": "Default",
     "value": {
       "Span": 5000000
-    }
-  },
-  {
-    "key": "notify.lookback",
-    "layer": "Default",
-    "value": {
-      "Span": 604800000000
     }
   },
   {

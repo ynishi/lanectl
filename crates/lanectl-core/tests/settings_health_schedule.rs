@@ -300,7 +300,7 @@ async fn an_unknown_do_of_a_step_is_refused_with_the_full_text_of_the_place() {
     let text =
         "[[health.schedule]]\nname = \"a\"\nevery = 1\ntimeout = 1\nrun = [{ do = \"x\" }]\n";
     let cause = read_file(text).await.unwrap_err();
-    let shown = "health.schedule[0].run[0].do: \"x\" is not something a schedule does; the ones are \"command\", \"clean\", \"worktrees\" and \"census\"";
+    let shown = "health.schedule[0].run[0].do: \"x\" is not something a schedule does; the ones are \"command\", \"clean\" and \"census\"";
     assert!(cause.contains(shown), "{cause}");
 }
 
@@ -310,7 +310,8 @@ async fn a_step_wrong_in_more_than_one_way_names_the_key_of_the_part_checked_fir
         format!("[[health.schedule]]\nname = \"a\"\nevery = 1\ntimeout = 1\nrun = [{entry}]\n")
     };
     let cases = [
-        // A project beside a cleaning, with a bad name: the project is not wanted at all.
+        // A project, which went with the removal of worktrees, is refused
+        // before the words.
         (
             run("{ do = \"clean\", project = \"web\" }"),
             "health.schedule[0].run[0].project",
@@ -319,14 +320,14 @@ async fn a_step_wrong_in_more_than_one_way_names_the_key_of_the_part_checked_fir
             run("{ do = \"clean\", argv = [\"x\"], project = \"not a name\" }"),
             "health.schedule[0].run[0].project",
         ),
-        // The words come before the name of the project.
+        // The removal of worktrees is `do`'s, before its project and words.
         (
             run("{ do = \"worktrees\", argv = [\"x\"], project = \"not a name\" }"),
-            "health.schedule[0].run[0].argv",
+            "health.schedule[0].run[0].do",
         ),
         (
-            run("{ do = \"worktrees\", project = \"not a name\" }"),
-            "health.schedule[0].run[0].project",
+            run("{ do = \"worktrees\", project = \"web\" }"),
+            "health.schedule[0].run[0].do",
         ),
         // A command with a project and no argv: the project is checked first.
         (

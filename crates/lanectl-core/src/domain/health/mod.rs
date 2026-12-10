@@ -142,14 +142,13 @@ pub use gauge_id::{
     Alarm, AlarmFields, DiskName, DiskSlot, GaugeId, GroupName, InvalidAlarmFields,
     InvalidDiskName, InvalidGaugeName, InvalidGroupName, Level,
 };
-pub(in crate::domain) use gauge_id::{NameFault, check_name};
 pub use kind::{Direction, GaugeKind};
 pub use ladder::{LadderAssessed, LadderState};
 pub use order::{
     DiskReaction, DoKind, InvalidDo, Plan, Reaction, ReactionOrder, ReactionWhat, SkipLabel,
     SkipReason, Step,
 };
-pub(crate) use order::{DoPlace, NotHere, ProjectWithoutWorktrees, alert_here};
+pub(crate) use order::{DoPlace, NotHere, alert_here};
 pub use owner::{InvalidOwnerFields, OwnerFields, ReactionOwner};
 pub use preempt::{OrderCut, OrderSeq, Preempt, Preemption};
 pub use pressure::PressureLevel;
@@ -162,7 +161,6 @@ pub use rule::{
     Bounds, InvalidLadder, InvalidLimits, Ladder, LimitSide, Limits, Reactions, StageSpec,
     Standing, StepRef, StepSpec, Watched,
 };
-pub(crate) use schedule::RefusedStep;
 pub use schedule::{
     Cadence, Due, Handed, InvalidSchedule, InvalidScheduleName, RoundOrders, Schedule,
     ScheduleName, ScheduleRecord, ScheduleRounds, ScheduledOrder, ScheduledReaction,

@@ -170,13 +170,12 @@ use super::daemon::DaemonEnd;
 use super::order_stop::{OrderStop, RunningOrder};
 use super::ports::{
     Clock, DiskLedgerProbe, Probe, ProcessTable, Runner, RunnerError, RunningChild, Store,
-    WorkspaceInspector, WorkspaceLocation, Worktrees,
+    WorkspaceInspector, WorkspaceLocation,
 };
 use super::space::{
     CleanOutcome, CleanRequest, CleanRun, FoundCache, GitFacts, Remove, SpaceIds, Walker,
 };
 use super::stop_child::Grace;
-use super::worktrees::WorktreeRequest;
 use crate::domain::cleanup::CleanScope;
 use crate::domain::health::{
     Conditioned, Cooldown, OrderCut, OrderRank, OrderSeq, Reaction, ReactionKey, ReactionOrder,
@@ -186,7 +185,6 @@ use crate::domain::ids::EnvName;
 use crate::domain::job::{ChildExit, CommandLine, RunOutcome, Signal, SpawnFailure};
 use crate::domain::queue::Deadline;
 use crate::domain::watch::WatchEvent;
-use crate::domain::worktree::ProjectName;
 
 /// How a reaction's command ended, and whether its time limit is what stopped
 /// it.
@@ -256,7 +254,7 @@ impl From<CommandEnd> for Ended {
     }
 }
 
-impl<S, C, I, P, R, G, W, H, L, K, T> App<S, C, I, P, R, G, W, H, L, K, T>
+impl<S, C, I, P, R, G, W, H, L, K> App<S, C, I, P, R, G, W, H, L, K>
 where
     S: Store,
     C: Clock,
@@ -266,7 +264,6 @@ where
     W: WorkspaceInspector,
     H: Probe + DiskLedgerProbe,
     L: Walker + FoundCache + GitFacts + Remove,
-    T: Worktrees,
 {
     /// Takes the orders as they come and runs each to its end, until the
     /// channel is closed and empty. `running` holds the order that is taken or
@@ -359,16 +356,6 @@ where
                 }
                 Reaction::Clean(scope) => {
                     if self.run_clean(&owner, what, scope, stop, deadline).await
-                        == DaemonEnd::Abandoned
-                    {
-                        return DaemonEnd::Abandoned;
-                    }
-                }
-                Reaction::Worktrees(project) => {
-                    let project = project.cloned();
-                    if self
-                        .run_worktrees(&owner, what, project, stop, deadline)
-                        .await
                         == DaemonEnd::Abandoned
                     {
                         return DaemonEnd::Abandoned;
@@ -565,48 +552,6 @@ where
         }
     }
 
-    /// Runs a removal of worktrees and waits for it, as [`run_clean`](Self::run_clean)
-    /// does a cleaning: a time limit cancels it and the wait goes on (the worktree
-    /// being removed is finished, and no other is started), and only a run that is
-    /// still going when the daemon's stop has been waited for is given up.
-    async fn run_worktrees(
-        &self,
-        owner: &ReactionOwner,
-        what: ReactionWhat,
-        project: Option<ProjectName>,
-        stop: &mut OrderStop,
-        deadline: Deadline,
-    ) -> DaemonEnd {
-        let finished = self
-            .run_until_done(owner, what, stop, deadline, |cancel| {
-                self.remove_worktrees(WorktreeRequest {
-                    project,
-                    dry_run: false,
-                    cancel,
-                })
-            })
-            .await;
-        match finished {
-            Some(Ok(report)) => {
-                tracing::debug!(
-                    projects = report.projects.len(),
-                    "a removal of worktrees of a reaction ended"
-                );
-                DaemonEnd::Finished
-            }
-            Some(Err(error)) => {
-                tracing::warn!(?error, "a removal of worktrees of a schedule failed");
-                DaemonEnd::Finished
-            }
-            None => {
-                tracing::warn!(
-                    "a removal of worktrees was still running when the daemon stopped; it was given up"
-                );
-                DaemonEnd::Abandoned
-            }
-        }
-    }
-
     /// Takes a census and waits for it, as [`run_clean`](Self::run_clean) does a
     /// cleaning. A census has nothing to cancel in the middle: its walk only
     /// reads, and what it found is written in one transaction at its end, so a
@@ -642,7 +587,7 @@ where
     }
 }
 
-impl<S, C, I, P, R, G, W, H, L, K, T> App<S, C, I, P, R, G, W, H, L, K, T>
+impl<S, C, I, P, R, G, W, H, L, K> App<S, C, I, P, R, G, W, H, L, K>
 where
     S: Store,
     C: Clock,
@@ -650,7 +595,6 @@ where
     R: Runner,
     W: WorkspaceInspector,
     H: Probe,
-    T: Worktrees,
 {
     /// Runs the work `start` begins, given the cancel it must watch, and waits
     /// for it: a `deadline` that comes raises the cancel and the wait goes on

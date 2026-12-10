@@ -10,11 +10,11 @@
 //!       ── service? ── local_service(env) ── one service function ──> CliOutcome   (no store)
 //!       ── status? ── client::status(state dir) ── the daemon answered ──> Shown   (no store)
 //!                                              └─ no daemon ──> CliError::NoDaemon (exit 125)
-//!       ── asks_daemon (run, acquire, release, heartbeat, wait, clean, worktrees, history, log, inbox,
-//!          keep, unkeep) ── client::reach(state dir) ── none ──> CliError::NoDaemon (exit 125)
+//!       ── asks_daemon (run, acquire, release, heartbeat, wait, clean, history, log)
+//!          ── client::reach(state dir) ── none ──> CliError::NoDaemon (exit 125)
 //!             assemble_client (no store) ── App::new(..).through(HttpLanes) ── one use case, or one
-//!             client function (release, heartbeat, wait, clean, worktrees, history, log, inbox, keep,
-//!             unkeep ──> Shown, what the daemon rendered)
+//!             client function (release, heartbeat, wait, clean, history, log ──> Shown, what the
+//!             daemon rendered)
 //!       ── daemon, the one command that opens the store:
 //!             assemble ── App::new (shared: Arc) ── the use case ──> CliOutcome
 //!
@@ -31,15 +31,11 @@
 //!   status:  inside the daemon for GET /status: App::status(the program files) ── RenderedDto of the report
 //!   config show --daemon, inside the daemon for POST /config: config_show(the daemon's own
 //!            settings, origin) ──> its settings as lines
-//!   clean, worktrees: the daemon runs App::clean (every workspace) / App::remove_worktrees with its
-//!            own settings; `--dry-run` only narrows the mode; the first signal of the command is
-//!            told to the daemon, which raises the cancel (the removal closes by itself), and the
-//!            command ends with the code of a signalled run
-//!   keep, unkeep, history --workspace: the directory made absolute against the working directory
-//!            (as `service` does for its paths), then asked of the daemon
-//!   trailer: `dispatch` runs the command, then, for a command that named its owner (`run`, `acquire`,
-//!            `wait --owner`, `keep`, `unkeep`: `owner_choice`), asks the daemon (POST /unread); the
-//!            answer is a Trailer, returned beside the CliOutcome and never inside it
+//!   clean:   the daemon runs the reclaim of space with its own settings; the first signal of the
+//!            command is told to the daemon, which raises the cancel (the removal closes by
+//!            itself), and the command ends with the code of a signalled run
+//!   history --workspace: the directory made absolute against the working directory (as `service`
+//!            does for its paths), then asked of the daemon
 //!   log --watch-seq: a place with no event is CliOutcome::NoSuchWatchEvent (exit 1, as `wait` has
 //!            for a job that is not there), rendered by the daemon
 //!   service: ServiceRequest { the running executable, the state directory, the variables the
@@ -50,10 +46,6 @@
 //!
 //! # Invariants
 //!
-//! - What a command says about the notes of its owner is a [`Trailer`] that
-//!   [`execute`] returns beside the outcome. It is asked of the daemon in
-//!   `dispatch`, and a count that cannot be read is no trailer and a warning.
-//!   The exit code and the JSON are made from the outcome alone.
 //! - Which adapter answers which port is `assemble`'s decision (and, for the
 //!   service manager, `local_service`'s); nothing here names an adapter.
 //! - What `service` reads from the process (the path of the running `lanectl`
@@ -82,8 +74,8 @@
 //! - `status` asks the daemon, before anything is assembled, and stops with
 //!   [`CliError::NoDaemon`] when none can be reached; it never reads the store
 //!   itself. The daemon reports with its own settings (it is the caller of the
-//!   use case), so the lanes, the waiting jobs, the keeps and the guard and
-//!   health blocks are the daemon's. How the settings of the caller differ from
+//!   use case), so the lanes, the waiting jobs and the guard and health blocks
+//!   are the daemon's. How the settings of the caller differ from
 //!   the daemon's is what `config show --daemon` beside `config show` shows.
 //! - `config show` without `--daemon` reads only the layers, so it neither
 //!   creates the state directory nor opens the store. With `--daemon` it asks
@@ -109,7 +101,7 @@ use std::sync::Arc;
 
 use lanectl::app::ports::{
     Clock, DiskLedgerProbe, IdSource, Lanes, Probe, ProcessStopper, ProcessTable, ProgramFiles,
-    Runner, Signals, Store, WorkspaceInspector, Worktrees,
+    Runner, Signals, Store, WorkspaceInspector,
 };
 use lanectl::app::settings::{PartialSettings, Settings, SettingsError, SourcedSettings};
 use lanectl::app::space::{FoundCache, GitFacts, Remove, SpaceIds, Walker};
@@ -118,7 +110,6 @@ use lanectl::app::{
     service_status, service_uninstall,
 };
 use lanectl::domain::census::Protection;
-use lanectl::domain::ids::OwnerQuery;
 use lanectl::domain::queue::WaitLimit;
 use lanectl::domain::watch::{Mark, ProgramSeen};
 use lanectl::infra::{
@@ -137,17 +128,16 @@ use super::notices::{StderrNotices, say_text};
 use super::server::{
     self, ConfigAnswer, ConfigSource, Life, ServeError, Served, StatusAnswer, StatusSource,
 };
-use super::trailer::{OwnerChoice, Trailer};
 
 /// The use cases, shared by a command and, for `daemon`, its server.
-type SharedApp<S, C, I, P, R, G, W, H, L, K, T> = Arc<App<S, C, I, P, R, G, W, H, L, K, T>>;
+type SharedApp<S, C, I, P, R, G, W, H, L, K> = Arc<App<S, C, I, P, R, G, W, H, L, K>>;
 
 /// Runs the command `cli` asks for.
 ///
 /// # Errors
 ///
 /// [`CliError`] when the settings, the adapters or the use case fail.
-pub async fn execute(cli: Cli, env: Environment) -> Result<(CliOutcome, Trailer), CliError> {
+pub async fn execute(cli: Cli, env: Environment) -> Result<CliOutcome, CliError> {
     let locations = Locations::resolve(&env)?;
     let input = read_input(&env, &locations).await?;
     let sourced = settings_from(&input, env.protection(), cli.settings_layer())?;
@@ -155,15 +145,13 @@ pub async fn execute(cli: Cli, env: Environment) -> Result<(CliOutcome, Trailer)
         action: ConfigCommand::Show { origin, daemon },
     } = &cli.command
     {
-        let shown = config_shown(&sourced, &locations.state_dir, *origin, *daemon).await?;
-        return Ok((shown, Trailer::Nothing));
+        return config_shown(&sourced, &locations.state_dir, *origin, *daemon).await;
     }
     if let Command::Service { action } = cli.command {
-        return Ok((service(&locations, &env, action).await?, Trailer::Nothing));
+        return service(&locations, &env, action).await;
     }
     if matches!(cli.command, Command::Status) {
-        let shown = status_asked(&locations.state_dir).await?;
-        return Ok((shown, Trailer::Nothing));
+        return status_asked(&locations.state_dir).await;
     }
     if asks_daemon(&cli.command) {
         // Everything this command needs is the daemon's: no store is opened.
@@ -179,7 +167,7 @@ pub async fn execute(cli: Cli, env: Environment) -> Result<(CliOutcome, Trailer)
             daemon: Some(&daemon),
             lock: None,
         };
-        return dispatch(&app, &called, cli.command).await;
+        return run_command(&app, &called, cli.command).await;
     }
     // Only `daemon` is left: the one command that opens the store. Its places
     // are made private before it records anything.
@@ -212,14 +200,11 @@ pub async fn execute(cli: Cli, env: Environment) -> Result<(CliOutcome, Trailer)
                 lock: Some(&held),
                 ..called
             };
-            dispatch(&app, &called, cli.command).await
+            run_command(&app, &called, cli.command).await
         }
-        Ok(None) => Ok((
-            CliOutcome::Daemon(DaemonOutcome::AlreadyRunning {
-                state_dir: state_dir.clone(),
-            }),
-            Trailer::Nothing,
-        )),
+        Ok(None) => Ok(CliOutcome::Daemon(DaemonOutcome::AlreadyRunning {
+            state_dir: state_dir.clone(),
+        })),
         Err(error) => Err(error),
     }
 }
@@ -237,12 +222,8 @@ fn asks_daemon(command: &Command) -> bool {
         | Command::Heartbeat(_)
         | Command::Wait(_)
         | Command::Clean(_)
-        | Command::Worktrees(_)
         | Command::History(_)
-        | Command::Log(_)
-        | Command::Inbox(_)
-        | Command::Keep(_)
-        | Command::Unkeep(_) => true,
+        | Command::Log(_) => true,
         Command::Status | Command::Daemon | Command::Service { .. } | Command::Config { .. } => {
             false
         }
@@ -355,8 +336,8 @@ async fn config_shown(
 /// What `POST /config` of the daemon's server calls: the settings the daemon
 /// runs with, as lines ([`config_show`]), the layer of each named when
 /// `origin` is asked for. They are the settings it read once when it started.
-fn config_source<S, C, I, P, R, G, W, H, L, K, T>(
-    app: &SharedApp<S, C, I, P, R, G, W, H, L, K, T>,
+fn config_source<S, C, I, P, R, G, W, H, L, K>(
+    app: &SharedApp<S, C, I, P, R, G, W, H, L, K>,
 ) -> ConfigSource
 where
     S: 'static,
@@ -369,8 +350,7 @@ where
     H: 'static,
     L: 'static,
     K: 'static,
-    T: 'static,
-    App<S, C, I, P, R, G, W, H, L, K, T>: Send + Sync,
+    App<S, C, I, P, R, G, W, H, L, K>: Send + Sync,
 {
     let app = Arc::clone(app);
     Arc::new(move |origin| -> ConfigAnswer {
@@ -381,8 +361,8 @@ where
 
 /// What `GET /status` of the daemon's server calls: the `status` use case, run
 /// by the daemon with its own settings.
-fn status_source<S, C, I, P, R, G, W, H, L, K, T, F>(
-    app: &SharedApp<S, C, I, P, R, G, W, H, L, K, T>,
+fn status_source<S, C, I, P, R, G, W, H, L, K, F>(
+    app: &SharedApp<S, C, I, P, R, G, W, H, L, K>,
     files: &F,
 ) -> StatusSource
 where
@@ -396,9 +376,8 @@ where
     H: 'static,
     L: 'static,
     K: 'static,
-    T: 'static,
     F: ProgramFiles + Clone + 'static,
-    App<S, C, I, P, R, G, W, H, L, K, T>: Send + Sync,
+    App<S, C, I, P, R, G, W, H, L, K>: Send + Sync,
 {
     let app = Arc::clone(app);
     let files = files.clone();
@@ -417,8 +396,8 @@ where
 /// failure, and the daemon is not started. The start is recorded
 /// ([`App::daemon_start`]) before the server serves; a start that fails
 /// removes the address again and is the failure of `daemon`.
-async fn run_daemon<S, C, I, P, R, G, W, H, L, K, T>(
-    app: &SharedApp<S, C, I, P, R, G, W, H, L, K, T>,
+async fn run_daemon<S, C, I, P, R, G, W, H, L, K>(
+    app: &SharedApp<S, C, I, P, R, G, W, H, L, K>,
     state_dir: &Path,
     held: Option<InstanceLock>,
     status: StatusSource,
@@ -436,8 +415,7 @@ where
     H: Probe + DiskLedgerProbe + 'static,
     L: Walker + FoundCache + GitFacts + Remove + 'static,
     K: ProcessStopper + 'static,
-    T: Worktrees + 'static,
-    App<S, C, I, P, R, G, W, H, L, K, T>: Send + Sync,
+    App<S, C, I, P, R, G, W, H, L, K>: Send + Sync,
 {
     let lock = match held {
         Some(lock) => lock,
@@ -629,69 +607,10 @@ impl<F> Called<'_, F> {
     }
 }
 
-/// Whether a command named its owner, which is what the last line about unread
-/// notes is for. The one place that says which commands have one: `run`,
-/// `acquire`, `wait --owner`, `keep` and `unkeep`. Each is read from the
-/// `Option` of its own `--owner` argument and not from the form of the name.
-fn owner_choice(command: &Command) -> OwnerChoice {
-    match command {
-        Command::Run(args) => OwnerChoice::of(args.owner.as_ref().map(OwnerQuery::from)),
-        Command::Acquire(args) => OwnerChoice::of(Some(OwnerQuery::from(&args.owner))),
-        Command::Wait(args) => OwnerChoice::of(args.watched.owner.clone()),
-        Command::Keep(args) => OwnerChoice::of(args.owner.as_ref().map(OwnerQuery::from)),
-        Command::Unkeep(args) => OwnerChoice::of(args.owner.clone()),
-        Command::Release(_)
-        | Command::Heartbeat(_)
-        | Command::Status
-        | Command::History(_)
-        | Command::Log(_)
-        | Command::Inbox(_)
-        | Command::Daemon
-        | Command::Clean(_)
-        | Command::Worktrees(_)
-        | Command::Service { .. }
-        | Command::Config { .. } => OwnerChoice::Default,
-    }
-}
-
-/// Runs the command, and asks the daemon how many notes its owner has not
-/// read. The count is a value of its own, never a part of the outcome: see
-/// [`Trailer`].
-async fn dispatch<S, C, I, P, R, G, W, H, L, K, T, F>(
-    app: &SharedApp<S, C, I, P, R, G, W, H, L, K, T>,
-    called: &Called<'_, F>,
-    command: Command,
-) -> Result<(CliOutcome, Trailer), CliError>
-where
-    F: ProgramFiles + Clone + 'static,
-    S: Store + 'static,
-    C: Clock + 'static,
-    I: IdSource + SpaceIds + 'static,
-    P: ProcessTable + 'static,
-    R: Runner + 'static,
-    G: Signals + 'static,
-    W: WorkspaceInspector + 'static,
-    H: Probe + DiskLedgerProbe + 'static,
-    L: Walker + FoundCache + GitFacts + Remove + 'static,
-    K: ProcessStopper + 'static,
-    T: Worktrees + 'static,
-    App<S, C, I, P, R, G, W, H, L, K, T>: Send + Sync,
-{
-    let choice = owner_choice(&command);
-    let outcome = run_command(app, called, command).await?;
-    // Only a client of the daemon names an owner (`owner_choice`): `status` and
-    // `daemon`, which open the store, name none.
-    let trailer = match called.daemon {
-        Some(daemon) => Trailer::asked(daemon, choice).await,
-        None => Trailer::Nothing,
-    };
-    Ok((outcome, trailer))
-}
-
-/// `app` is shared because `daemon` hands it to its server too; every other
+/// Runs the command. `app` is shared because `daemon` hands it to its server too; every other
 /// command uses it as it is.
-async fn run_command<S, C, I, P, R, G, W, H, L, K, T, F>(
-    app: &SharedApp<S, C, I, P, R, G, W, H, L, K, T>,
+async fn run_command<S, C, I, P, R, G, W, H, L, K, F>(
+    app: &SharedApp<S, C, I, P, R, G, W, H, L, K>,
     called: &Called<'_, F>,
     command: Command,
 ) -> Result<CliOutcome, CliError>
@@ -707,8 +626,7 @@ where
     H: Probe + DiskLedgerProbe + 'static,
     L: Walker + FoundCache + GitFacts + Remove + 'static,
     K: ProcessStopper + 'static,
-    T: Worktrees + 'static,
-    App<S, C, I, P, R, G, W, H, L, K, T>: Send + Sync,
+    App<S, C, I, P, R, G, W, H, L, K>: Send + Sync,
 {
     Ok(match command {
         Command::Run(args) => {
@@ -734,9 +652,6 @@ where
             Some(seq) => client::log_event(called.daemon()?, seq).await?,
             None => client::log(called.daemon()?, &args.into_request()).await?,
         }),
-        Command::Inbox(args) => {
-            CliOutcome::Shown(client::inbox(called.daemon()?, &args.into_request()).await?)
-        }
         Command::Wait(args) => {
             let mut request = args.into_request()?;
             // The limit is this command's, as `run` and `acquire` make theirs:
@@ -762,20 +677,6 @@ where
             let signals = &app.ports().signals;
             CliOutcome::Shown(client::clean(called.daemon()?, &args, signals).await?)
         }
-        Command::Worktrees(args) => {
-            let signals = &app.ports().signals;
-            let daemon = called.daemon()?;
-            let project = args.project.as_ref();
-            CliOutcome::Shown(client::worktrees(daemon, project, args.dry_run, signals).await?)
-        }
-        Command::Keep(args) => {
-            let request = args.into_request(made_absolute)?;
-            CliOutcome::Shown(client::keep(called.daemon()?, &request).await?)
-        }
-        Command::Unkeep(args) => {
-            let request = args.into_request(made_absolute)?;
-            CliOutcome::Shown(client::unkeep(called.daemon()?, &request).await?)
-        }
         Command::Service { action } => service(called.locations, called.env, action).await?,
         Command::Config {
             action: ConfigCommand::Show { origin, daemon },
@@ -784,67 +685,4 @@ where
             config_shown(called.sourced, state_dir, origin, daemon).await?
         }
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use clap::Parser as _;
-
-    use super::*;
-
-    fn choice(argv: &[&str]) -> OwnerChoice {
-        let cli =
-            Cli::try_parse_from(std::iter::once("lanectl").chain(argv.iter().copied())).unwrap();
-        owner_choice(&cli.command)
-    }
-
-    fn named(name: &str) -> OwnerChoice {
-        OwnerChoice::Named(OwnerQuery::new(name).unwrap())
-    }
-
-    #[test]
-    fn a_command_that_names_its_owner_is_named_whatever_the_form_of_the_name() {
-        assert_eq!(
-            choice(&["run", "--owner", "agent-a", "--", "true"]),
-            named("agent-a")
-        );
-        assert_eq!(
-            choice(&["acquire", "--owner", "agent-a", "--pid", "5", "work"]),
-            named("agent-a")
-        );
-        assert_eq!(choice(&["wait", "--owner", "agent-a"]), named("agent-a"));
-        assert_eq!(
-            choice(&["keep", "/abs/path", "--owner", "agent-a"]),
-            named("agent-a")
-        );
-        assert_eq!(
-            choice(&["unkeep", "/abs/path", "--owner", "agent-a"]),
-            named("agent-a")
-        );
-        // The form of the name is not looked at: this one was written.
-        assert_eq!(choice(&["wait", "--owner", "run-4242"]), named("run-4242"));
-        assert_eq!(
-            choice(&["unkeep", "/abs/path", "--owner", "run-4242"]),
-            named("run-4242")
-        );
-    }
-
-    #[test]
-    fn a_command_that_names_no_owner_is_the_default_and_so_is_every_other_command() {
-        for argv in [
-            &["run", "--", "true"][..],
-            &["keep", "/abs/path"],
-            &["unkeep", "/abs/path"],
-            &["wait", "--job", "00000000-0000-0000-0000-000000000001"],
-            &["release", "--lease", "00000000-0000-0000-0000-000000000001"],
-            &["status"],
-            &["history", "--owner", "agent-a"],
-            &["inbox", "--owner", "agent-a"],
-            &["log"],
-            &["clean"],
-            &["worktrees"],
-        ] {
-            assert_eq!(choice(argv), OwnerChoice::Default, "{argv:?}");
-        }
-    }
 }
