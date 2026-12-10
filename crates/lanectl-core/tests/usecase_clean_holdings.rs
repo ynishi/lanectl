@@ -504,7 +504,16 @@ async fn a_cleaning_never_looks_at_a_transcript_and_records_no_warning() {
 
     assert!(report.holdings.is_empty());
     assert!(h.ledger.measured().is_empty());
-    assert_eq!(h.ledger.calls(), 0);
+    // The only questions to the ledger are the keeps of the sweep's own place,
+    // asked before it runs; none is about the transcripts.
+    let keep_questions = h.ledger.keep_questions();
+    assert_eq!(h.ledger.calls(), keep_questions.len());
+    assert!(
+        keep_questions
+            .iter()
+            .all(|(root, _)| !root.starts_with(TRANSCRIPT_ROOT)),
+        "{keep_questions:?}"
+    );
     assert!(
         h.store
             .watch_events()
