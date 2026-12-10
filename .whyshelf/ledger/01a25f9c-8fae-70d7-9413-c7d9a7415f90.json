@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "732d7bfd0290376687a7b0274c1702c119abb743",
+      "hash": "sha256:12d33c7442dff0e92be36938fd66d49a777738f5ebe138f1d51d0328ca7cf0cd",
+      "link": "tests",
+      "name": "README.md",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "a6fecc8c75335e7715653a1dd203bd77e812fb94",
+      "hash": "sha256:7beab7ded199924d32fddcac61b4f8c327697f63a05fe2ad45f2c564ec748ea3",
+      "link": "tests",
+      "name": "crates/lanectl/src/cli/help.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796900423843,
+  "expires": null,
+  "frame": [
+    {
+      "address": "dc3d09296395b81fbe132e707bdb8207fe9328b1",
+      "hash": "sha256:6bb7b4e26b650340448c874e462883197f5971d770de432b9f390b5ada62e436",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "32"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a23a81-0640-7680-a4fb-94a82b266d32"
+    }
+  ],
+  "id": "01a25f9c-8fae-70d7-9413-c7d9a7415f90",
+  "kind": "decision",
+  "reason": "space model: only regenerable resources are reclaimed, by bands and a needed amount; worktrees with ignored non-cache files are kept; cargo test (2322 passed), clippy -D warnings and fmt passed on feat/space-model",
+  "revision": "57c5f79e824bbc8f3e6370ae1715bf3cbf6abeb2",
+  "seen": "sha256:280526d08811ef6118de055b566b07e25064514742e0ca85061638f0f6a60951",
+  "seen_address": "167e9c1b2b9cbc27ff875e19d26723359b6fbee1",
+  "subject": "01a23a81-0714-7590-adbd-78f4acc76c9c",
+  "v": 1,
+  "verb": "approve"
+}

@@ -1,0 +1,75 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "b527e063774a3484256f1d98c776a83a4bea85f9",
+      "hash": "sha256:34ccf32c1b9304e71e420e07679583c16a68ae37428920e0141dbe5079437787",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/guard/judge.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "ba84bb7a25979f8e493f67e3b0f359844a014a4c",
+      "hash": "sha256:b78160377fc39024e7607105a2e5f0e504df9e618c07cd3fbaf6a116158399f2",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/guard/place.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "59b6c1e3305d4a180844b6ebffaac04a3f19c537",
+      "hash": "sha256:f48bb342512fa5a813ee2ac82a021105e65afae11e9b6ceb9fb624bb2ce28dce",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/worktree/protect.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "b84cb62dbebff801c609460274b2cc1160c97b42",
+      "hash": "sha256:a6961f45f06eb42e2e0b315ee1776a15c5e99660c718e67995674195fcaf31ca",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/infra/process_sysinfo.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "aa1fc55b0435984d051b40e725ce433ec8a2abd4",
+      "hash": "sha256:5cf2f4adedaff2008353c144fa35a6db5397f4909778fdb3912fb02fc06f0399",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/process_listing.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796900423843,
+  "expires": null,
+  "frame": [
+    {
+      "address": "d75aaa36a6a40a820a6d2d44bb2f85e09431a76c",
+      "hash": "sha256:3f695727a0a9ed601f00008ce7f53532801b62e5e5a39e4f799a28be05508bce",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "23"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a22b6e-f8c4-70ed-8e00-43625816395b"
+    }
+  ],
+  "id": "01a25f9c-8df5-7624-b8c6-1e6833a78c6f",
+  "kind": "decision",
+  "reason": "space model: only regenerable resources are reclaimed, by bands and a needed amount; worktrees with ignored non-cache files are kept; cargo test (2322 passed), clippy -D warnings and fmt passed on feat/space-model",
+  "revision": "57c5f79e824bbc8f3e6370ae1715bf3cbf6abeb2",
+  "seen": "sha256:5ccdf72d4474c1ef55fe768f83ba315651b4ebec2b22cb4d06cbf0be57499625",
+  "seen_address": "10a0104d725ada5834d71bf5e7f95fd967a8a8d3",
+  "subject": "01a22b6e-f8c4-70ed-8e00-43630f333e34",
+  "v": 1,
+  "verb": "approve"
+}

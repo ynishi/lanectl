@@ -1,0 +1,14 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796900423461,
+  "id": "01a25f9c-8857-709b-b3ef-5105bde0281c",
+  "kind": "decision",
+  "reason": "the workspace cleaning, sweeps, holdings, work copies and clean tools these describe were removed with the space model (REQ-43, DEC-42)",
+  "seen": {
+    "hash": "sha256:20663054ccecbf34ec840e2403e5e192afa5ab8d128ca307eef71e5ac6234d23",
+    "state": "at"
+  },
+  "subject": "01a254cf-31d0-731e-9f20-1e953d887ec9",
+  "v": 1,
+  "verb": "retire"
+}

@@ -1,0 +1,67 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "63cdd093d67677da30d44e247f451b847962a3fb",
+      "hash": "sha256:64616cd8826378c8126c6f954de29e0d5649f23113a3384702b48393ef8f8af7",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/infra/store_files/tests.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "82a2b3841505e056ff12b400e9b63efe1cf67bf6",
+      "hash": "sha256:8d1af8f468b78abd202dbe2aacbedde4d773036c30a14da0fa2542eda96a16bf",
+      "link": "tests",
+      "name": "crates/lanectl/src/cli/server_tests.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "29f60333140124082781c37dbedf79afb4dc0e34",
+      "hash": "sha256:4a6c5cda64d6c752a54a150807a03cb333452dd5296d491c4a6381da70847e62",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "54f2903261efbfc222585482dc4059d94f4d364f",
+      "hash": "sha256:82619ebfcd6470ba3b04e62d8ad475371dafada92952686e9088e92de707ce64",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_daemon_server.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796900423843,
+  "expires": null,
+  "frame": [
+    {
+      "address": "1fe0f51e11e6696e3da6443ac5ac83ffacfc1bfd",
+      "hash": "sha256:e49a5e5a93bdfe0f72f31ce9b296032ced31d3675ad7cc9c3b78745f7e80fb97",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "39"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a259f2-1ca7-7386-bd0c-573262703407"
+    }
+  ],
+  "id": "01a25f9c-91b0-7647-abc5-519806471a09",
+  "kind": "decision",
+  "reason": "space model: only regenerable resources are reclaimed, by bands and a needed amount; worktrees with ignored non-cache files are kept; cargo test (2322 passed), clippy -D warnings and fmt passed on feat/space-model",
+  "revision": "57c5f79e824bbc8f3e6370ae1715bf3cbf6abeb2",
+  "seen": "sha256:7251fd8f06b1ae1b33120168d986cd524d1b2c4834ae91427647d30d8c6fd5a0",
+  "seen_address": "678d49f69436f53a276639440d2639b61964cd4c",
+  "subject": "01a259f2-4255-7769-bce0-1be366492c2f",
+  "v": 1,
+  "verb": "approve"
+}

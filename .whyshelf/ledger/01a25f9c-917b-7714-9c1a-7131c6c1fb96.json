@@ -1,0 +1,50 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796900423843,
+  "expires": null,
+  "frame": [
+    {
+      "address": "0e7e903fd523ba9e7923bad2234b7d5220d17f38",
+      "hash": "sha256:1493c113a24c6a18a9aafbf44f1a4dadba9fc817fd06e34bf17c1a913e8b007a",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "7"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2203f-20ff-7225-8574-e3098d4d9a5a"
+    },
+    {
+      "address": "ffad28f74a227cabf5904e4bc89bf914b5cdd338",
+      "hash": "sha256:d9643a7c00ea35fb6fbadbca45ae454a85ba9e2eb07370acc1e9f13a10684b68",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "9"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a2203f-20ff-7225-8574-e30b2c68f00e"
+    }
+  ],
+  "id": "01a25f9c-917b-7714-9c1a-7131c6c1fb96",
+  "kind": "decision",
+  "reason": "space model: only regenerable resources are reclaimed, by bands and a needed amount; worktrees with ignored non-cache files are kept; cargo test (2322 passed), clippy -D warnings and fmt passed on feat/space-model",
+  "revision": "57c5f79e824bbc8f3e6370ae1715bf3cbf6abeb2",
+  "seen": "sha256:e49a5e5a93bdfe0f72f31ce9b296032ced31d3675ad7cc9c3b78745f7e80fb97",
+  "seen_address": "1fe0f51e11e6696e3da6443ac5ac83ffacfc1bfd",
+  "subject": "01a259f2-1ca7-7386-bd0c-573262703407",
+  "v": 1,
+  "verb": "approve"
+}

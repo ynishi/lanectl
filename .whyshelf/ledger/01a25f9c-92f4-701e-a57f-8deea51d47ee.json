@@ -1,0 +1,67 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796900423843,
+  "expires": null,
+  "frame": [
+    {
+      "address": "49911cd63ddb161c9fe9d3cc75235bb568c226bd",
+      "hash": "sha256:ef8bc0d28a961f745550175b535d617f12868d78a8b1e437eb8e176955e3a5f8",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "1"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a21af6-73f1-77ca-ae49-fa93e32a19fe"
+    },
+    {
+      "address": "0f24199a252dd2559266587d466acb08fb6610fa",
+      "hash": "sha256:fc6f9b8eb9f95fbbfdd982b4db0b9c066f5ca65e3971171ad546819de5125e26",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "6"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a21b0b-f883-753d-b016-8c3fc5401da9"
+    },
+    {
+      "address": "049eed4a6a851b485d854027bc3da474f4e260c0",
+      "hash": "sha256:856bfebfab6bb9de184b489549f595581ea91c337edf462f97e1395759bee496",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "42"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a25b10-4a22-7c02-9d02-6e2f3a4b5c02"
+    }
+  ],
+  "id": "01a25f9c-92f4-701e-a57f-8deea51d47ee",
+  "kind": "decision",
+  "reason": "space model: only regenerable resources are reclaimed, by bands and a needed amount; worktrees with ignored non-cache files are kept; cargo test (2322 passed), clippy -D warnings and fmt passed on feat/space-model",
+  "revision": "57c5f79e824bbc8f3e6370ae1715bf3cbf6abeb2",
+  "seen": "sha256:ccbe81cdbee242778450e3ca95b2cc1afe773ae5c5b058a90eb402175ac034cb",
+  "seen_address": "225f5773161a1fc9feec75601c771cf05ce3a149",
+  "subject": "01a25b10-4a23-7c03-9d03-6e2f3a4b5c03",
+  "v": 1,
+  "verb": "approve"
+}

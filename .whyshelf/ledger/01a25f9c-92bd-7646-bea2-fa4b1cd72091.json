@@ -1,0 +1,15 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796900423843,
+  "expires": null,
+  "frame": [],
+  "id": "01a25f9c-92bd-7646-bea2-fa4b1cd72091",
+  "kind": "decision",
+  "reason": "space model: only regenerable resources are reclaimed, by bands and a needed amount; worktrees with ignored non-cache files are kept; cargo test (2322 passed), clippy -D warnings and fmt passed on feat/space-model",
+  "revision": "57c5f79e824bbc8f3e6370ae1715bf3cbf6abeb2",
+  "seen": "sha256:856bfebfab6bb9de184b489549f595581ea91c337edf462f97e1395759bee496",
+  "seen_address": "049eed4a6a851b485d854027bc3da474f4e260c0",
+  "subject": "01a25b10-4a22-7c02-9d02-6e2f3a4b5c02",
+  "v": 1,
+  "verb": "approve"
+}
