@@ -38,6 +38,7 @@ use lanectl_core::domain::cleanup::{
 use lanectl_core::domain::holding::{Busy, Volumes, WholeRemoval};
 use lanectl_core::domain::ids::{RecipeName, WorkspaceKey};
 use lanectl_core::domain::job::CommandLine;
+use lanectl_core::domain::protected::Protection;
 use lanectl_core::domain::worktree::Read;
 
 use super::clock::ManualClock;
@@ -458,6 +459,7 @@ impl Cleaner for ScriptedCleaner {
         workspace: &WorkspaceKey,
         recipes: &[PlaceRecipe],
         boundaries: &Boundaries,
+        _protection: &Protection,
     ) -> impl Future<Output = Places> + Send {
         let mut state = self.state();
         state.searched.push((workspace.clone(), boundaries.clone()));

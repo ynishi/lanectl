@@ -1145,6 +1145,7 @@ mod tests {
         Discovery {
             found: Vec::new(),
             unreadable: vec![ScanDir::new("/work/secret").unwrap()],
+            roots: super::super::WalkedRoots::NotWalked,
         }
     }
 

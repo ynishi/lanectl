@@ -93,6 +93,7 @@ use crate::domain::cleanup::{
     CancelState, Keep, KeepRelation, TargetMatch, TargetRule, WorkspaceGroup,
 };
 use crate::domain::ids::{RecipeName, WorkspaceKey};
+use crate::domain::protected::{Entrance, HomeDir, Protection, entrance};
 use crate::domain::recipe::Recipes;
 use crate::domain::time::Span;
 use crate::domain::worktree::Inner;
@@ -446,6 +447,37 @@ pub(super) fn resolved(path: &Path) -> io::Result<PathBuf> {
             Err(error) => return Err(error),
         }
     }
+}
+
+/// The protection with its home made canonical, the way the paths of a walk
+/// are, so that a home reached through a link compares with them. A home that
+/// cannot be made canonical cannot be compared with anything: it is not known.
+/// Every walk of the disk asks the domain's
+/// [`entrance`](crate::domain::protected::entrance) with this. Blocks.
+pub(super) fn canonical_protection(protection: &Protection) -> Protection {
+    let Protection::InHome(home) = protection else {
+        return protection.clone();
+    };
+    let real = resolved(Path::new(home.as_str()))
+        .ok()
+        .and_then(|real| real.to_str().and_then(|text| HomeDir::new(text).ok()));
+    real.map_or(Protection::HomeUnknown, Protection::InHome)
+}
+
+/// Whether a walk may enter `dir`: the domain's judgement
+/// ([`entrance`](crate::domain::protected::entrance)), asked with a
+/// protection whose home is canonical, with a line in the log for a protected
+/// place. A directory that is not open is not entered. No file is touched.
+pub(super) fn entrance_of(protection: &Protection, dir: &Path) -> Entrance {
+    let judged = entrance(&protection.standing_of(dir));
+    if let Entrance::Protected(place) = judged {
+        tracing::debug!(
+            dir = %dir.display(),
+            %place,
+            "not entering a place the operating system protects"
+        );
+    }
+    judged
 }
 
 /// The keys among `candidates` strictly inside `outer`, by path components; no

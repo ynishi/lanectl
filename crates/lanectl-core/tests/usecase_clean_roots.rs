@@ -46,6 +46,8 @@ const D: &str = "/work/d";
 const E: &str = "/work/e";
 const OUTER: &str = "/work/outer";
 const NESTED: &str = "/work/outer/trees/x";
+/// A workspace a job was run in that no root holds, as a home is.
+const HOME: &str = "/home/me";
 const IDLE: u64 = 1800;
 
 fn key(raw: &str) -> WorkspaceKey {
@@ -282,6 +284,102 @@ async fn no_root_set_means_the_walk_is_not_asked_and_only_the_workspaces_of_jobs
     assert!(h.workspaces.find_questions().is_empty());
     assert_eq!(report.workspaces.len(), 1, "{report:?}");
     assert!(!is_in(&report, D));
+}
+
+#[tokio::test]
+async fn a_workspace_a_job_ran_in_outside_every_root_is_not_looked_into_and_one_under_a_root_is() {
+    let h = harness(CleanMode::On);
+    ran_in(&h, HOME, 4001).await;
+    ran_in(&h, A, 4002).await;
+    rest(&h, 10_000);
+    for workspace in [HOME, A] {
+        h.cleaner.plant_places(workspace, &[("", "cargo")]);
+        h.cleaner.plant_output(workspace, "cargo", "target", 10);
+        h.cleaner
+            .script_output_times(workspace, &[OutputSeen::NoOutput]);
+    }
+
+    let report = h.app.clean(everywhere(false)).await.unwrap();
+
+    let home = report_of(&report, HOME);
+    assert_eq!(home.kept, [Kept::Workspace(KeepReason::OutsideRoots)]);
+    assert!(home.removed.is_empty());
+    assert_eq!(report_of(&report, A).removed, [removed_at("", 10)]);
+    let searched: Vec<WorkspaceKey> = h
+        .cleaner
+        .searched()
+        .into_iter()
+        .map(|(workspace, _)| workspace)
+        .collect();
+    assert!(!searched.contains(&key(HOME)), "{searched:?}");
+    assert!(searched.contains(&key(A)), "{searched:?}");
+    assert_eq!(h.cleaner.removed(), [(A.to_owned(), "target".to_owned())]);
+    let recorded = kept_events(&h);
+    assert!(
+        recorded
+            .iter()
+            .all(|(workspace, _)| *workspace != key(HOME)),
+        "a workspace outside the roots is reported, not recorded: {recorded:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_workspace_under_a_root_that_could_not_be_walked_is_kept_for_that_and_not_called_outside()
+{
+    // Two roots: `/work`, walked, and `/gone`, which the walk could not read.
+    const GONE: &str = "/gone";
+    const UNDER_GONE: &str = "/gone/app";
+    let h = Harness::with_settings(settings(|args| {
+        args.cleanup.mode = Some(CleanMode::On);
+        args.cleanup.idle_after = Some(secs(IDLE));
+        args.cleanup.roots = Some(vec![PathBuf::from(ROOT), PathBuf::from(GONE)]);
+    }));
+    h.workspaces.plant_discovery(&[], &[GONE]);
+    ran_in(&h, UNDER_GONE, 4001).await;
+    ran_in(&h, A, 4002).await;
+    ran_in(&h, HOME, 4003).await;
+    rest(&h, 10_000);
+    for workspace in [UNDER_GONE, A, HOME] {
+        h.cleaner.plant_places(workspace, &[("", "cargo")]);
+        h.cleaner.plant_output(workspace, "cargo", "target", 10);
+        h.cleaner
+            .script_output_times(workspace, &[OutputSeen::NoOutput]);
+    }
+
+    let report = h.app.clean(everywhere(false)).await.unwrap();
+
+    assert_eq!(
+        report_of(&report, UNDER_GONE).kept,
+        [Kept::Workspace(KeepReason::RootUnreadable)]
+    );
+    assert_eq!(
+        report_of(&report, HOME).kept,
+        [Kept::Workspace(KeepReason::OutsideRoots)]
+    );
+    assert_eq!(report_of(&report, A).removed, [removed_at("", 10)]);
+    let searched: Vec<WorkspaceKey> = h
+        .cleaner
+        .searched()
+        .into_iter()
+        .map(|(workspace, _)| workspace)
+        .collect();
+    assert!(!searched.contains(&key(UNDER_GONE)), "{searched:?}");
+    assert_eq!(h.cleaner.removed(), [(A.to_owned(), "target".to_owned())]);
+    assert_eq!(
+        report
+            .unreadable
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        [GONE]
+    );
+    let recorded = kept_events(&h);
+    assert!(
+        recorded
+            .iter()
+            .all(|(workspace, _)| *workspace != key(UNDER_GONE)),
+        "a workspace under a root that could not be walked is reported, not recorded: {recorded:?}"
+    );
 }
 
 #[tokio::test]

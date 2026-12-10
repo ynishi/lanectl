@@ -30,8 +30,10 @@ use crate::domain::lease::Lease;
 use crate::domain::watch::{Seq, WatchEvent};
 use crate::infra::placement::{DIR_MODE, FILE_MODE};
 
-/// The version of `state.json` this program writes and reads.
-const STATE_VERSION: u32 = 1;
+/// The version of `state.json` this program writes and reads. Version 1 is
+/// the format whose records were rows of their own; the module `v1` carries
+/// what it must out of it before [`load`] reads the store.
+pub(super) const STATE_VERSION: u32 = 2;
 
 /// How the history is cut into files and how much of it is kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,7 +89,7 @@ fn write_failed(path: &Path, error: &io::Error) -> StoreError {
 }
 
 /// A failure of the file system while reading.
-fn open_failed(path: &Path, error: &io::Error) -> StoreError {
+pub(super) fn open_failed(path: &Path, error: &io::Error) -> StoreError {
     StoreError::Open(format!("{}: {error}", path.display()).into())
 }
 
@@ -418,6 +420,27 @@ fn state_of(data: &Data) -> StateFile<&Job, &Lease, &Small> {
     }
 }
 
+/// The text of `state.json` for `data`.
+pub(super) fn state_bytes(data: &Data) -> Result<Vec<u8>, StoreError> {
+    serde_json::to_vec_pretty(&state_of(data)).map_err(|error| StoreError::Write(Box::new(error)))
+}
+
+/// Renames every file of the history in `dir` to its name with `suffix`
+/// after it: no longer `<stream>.<number>.jsonl`, it is never read again.
+pub(super) fn set_history_aside(dir: &Path, suffix: &str) -> Result<(), StoreError> {
+    let history = dir.join(HISTORY_DIR);
+    for stream in find_streams(&history)? {
+        for number in &stream.segments {
+            let path = stream.file(&history, *number);
+            let mut aside = path.as_os_str().to_os_string();
+            aside.push(suffix);
+            // arch-lint: allow(no-sync-io) reason="the store runs on the blocking pool"
+            fs::rename(&path, PathBuf::from(aside)).map_err(|error| write_failed(&path, &error))?;
+        }
+    }
+    Ok(())
+}
+
 /// A record as one line of JSON.
 fn line_of<T: Serialize>(record: &T) -> Result<String, StoreError> {
     serde_json::to_string(record).map_err(|error| StoreError::Write(Box::new(error)))
@@ -509,8 +532,7 @@ impl Disk {
                 }
             }
         }
-        let state = serde_json::to_vec_pretty(&state_of(data))
-            .map_err(|error| StoreError::Write(Box::new(error)))?;
+        let state = state_bytes(data)?;
         if self.last_state.as_deref() != Some(state.as_slice()) {
             replace_synced(&self.dir.join(STATE_FILE), &state)?;
             self.last_state = Some(state);
@@ -532,7 +554,7 @@ fn make_dir(path: &Path) -> Result<(), StoreError> {
 
 /// Replaces the file at `path` with `bytes`: written beside it (0600),
 /// synced, and renamed over it.
-fn replace_synced(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+pub(super) fn replace_synced(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
     let mut beside = path.as_os_str().to_os_string();
     beside.push(".tmp");
     let beside = PathBuf::from(beside);

@@ -1,5 +1,5 @@
-//! The places the census does not enter, and the one judgement that says which
-//! directory is one.
+//! The places a walk of the disk does not enter, and the one judgement that
+//! says which directory is one.
 //!
 //! ```text
 //!   the caller ──Protection::standing_of(path)──> Standing     by components, no file is touched
@@ -9,16 +9,20 @@
 //!        Below(names)         at or under the home: the names below it, in order (none: the home itself)
 //!
 //!   entrance(&Standing) ──> Entrance
-//!        Open                 the census may look in it
+//!        Open                 a walk may look in it
 //!        Protected(place)     a place the operating system keeps for the user's own files
-//!        HomeUnknown          it cannot be told: the census does not look in it
+//!        HomeUnknown          it cannot be told: a walk does not look in it
 //! ```
 //!
 //! # Invariants
 //!
 //! - [`entrance`] is the one place that says a directory is not to be entered.
-//!   The walk of the disk and the check of the settings ask it with a
-//!   [`Standing`] and keep no list of names of their own.
+//!   Every walk of the disk (the census, the search of a workspace for the
+//!   places of its recipes, the search of the roots for work trees) and the
+//!   check of the settings ask it with a [`Standing`] before they enter a
+//!   directory, the one they start at included, and keep no list of names of
+//!   their own. Entering one of these places makes the operating system ask
+//!   the user for access, which a background cleaning must never do.
 //! - A directory is protected when it is a protected place or lies inside one,
 //!   so a scan root inside `Documents` is protected as `Documents` is. A name
 //!   is compared without regard to the case of ASCII letters, because the
@@ -29,7 +33,8 @@
 //! - This module touches no file and reads no variable: the home is a value
 //!   the adapter gives ([`Protection`]), and whether the platform has such
 //!   places at all is the adapter's choice of that value
-//!   ([`Protection::NoPlaces`]).
+//!   ([`Protection::NoPlaces`]). The settings carry the value to each use case,
+//!   and a use case hands it to the port that walks.
 
 use core::fmt;
 use std::path::{Component, Path};
@@ -37,7 +42,7 @@ use std::path::{Component, Path};
 use crate::domain::ids::InvalidName;
 
 /// The home directory of the user, as the adapter learned it: absolute, and
-/// spelt the way the paths of the census are.
+/// spelt the way the paths of a walk are.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HomeDir(String);
 
@@ -69,10 +74,11 @@ impl fmt::Display for HomeDir {
     }
 }
 
-/// What the census must keep out of on this machine, as the adapter found it.
+/// What a walk of the disk must keep out of on this machine, as the adapter
+/// found it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Protection {
-    /// This platform has no place the census must keep out of.
+    /// This platform has no place a walk must keep out of.
     NoPlaces,
     /// The places are below this home directory.
     InHome(HomeDir),
@@ -229,7 +235,7 @@ fn place_of(names: &[String]) -> Option<ProtectedPlace> {
     })
 }
 
-/// Whether the census may enter a directory.
+/// Whether a walk of the disk may enter a directory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Entrance {
     /// It may.
@@ -241,7 +247,7 @@ pub enum Entrance {
 }
 
 /// Whether a directory standing as `standing` may be entered: the one judgement
-/// of the places the census keeps out of.
+/// of the places a walk of the disk keeps out of.
 pub fn entrance(standing: &Standing) -> Entrance {
     match standing {
         Standing::Unguarded | Standing::Apart => Entrance::Open,

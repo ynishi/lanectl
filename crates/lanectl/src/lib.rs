@@ -705,13 +705,28 @@
 //! report. A directory under a root that could not be read is listed in the
 //! report and is not searched for work trees (a workspace a job was run in is
 //! still judged on its own), and a workspace in which a directory could not be
-//! read is kept. An output directory whose `CACHEDIR.TAG` could not be read is
+//! read is kept. When `cleanup.roots` is set, a workspace a job was run in that
+//! lies at or under none of them is not looked into at all (no place is
+//! searched in it and nothing is removed from it) and the report keeps it as
+//! outside the roots (`OutsideRoots`); one under a root that could not be read
+//! is not looked into either, and the report says so (`RootUnreadable`), since
+//! whether it is outside the roots is not known. With no roots, every
+//! workspace a job was run in is looked into. A place the operating system
+//! protects (`Desktop` and `Documents` in the home, the mail and the photos
+//! under `Library` in the home, and the like) is never entered by any walk, the start of the
+//! walk included, and a `cleanup.roots` entry that is or lies in one is
+//! refused, as a `census.scan` root is. Such a place below a root or inside a
+//! workspace is left out by rule, not as a directory that could not be read,
+//! so it does not keep a workspace or stop the sweeps; a workspace that is
+//! itself in one is not searched and is kept. An output directory whose `CACHEDIR.TAG` could not be read is
 //! kept as one that could not be looked at (`kept target (cargo): it could not
 //! be looked at`), which is not the same as one with no valid tag (`kept
 //! target (cargo): it has no valid CACHEDIR.TAG`). What it removed, and what it kept except a
 //! workspace kept because cleaning is off, because it was used recently, because
 //! of a keep, because nothing says it is in use, because it is on another volume
-//! than the one that ran short, and a directory kept for a boundary, is
+//! than the one that ran short, because it is outside the roots or under a
+//! root that could not be read, and a
+//! directory kept for a boundary, is
 //! recorded; the report of the run lists every workspace that has something to
 //! say.
 //!
@@ -1278,11 +1293,13 @@
 //! that ended), `history/events.NNNNNN.jsonl` (the events of jobs) and
 //! `history/watch.NNNNNN.jsonl` (the events of the daemon, each with its
 //! `seq`). A segment closes at 10,000 records, and the newest 4 segments of
-//! each stream are kept. On its first start a daemon that finds a `lanectl.db`
-//! of an older lanectl and no `state.json` imports it once with the `sqlite3`
-//! program (the history, the live jobs and leases, the keeps, the notes of the
-//! inbox and the push cursor) and renames it `lanectl.db.imported`; without
-//! `sqlite3` it starts empty and says so in its log.
+//! each stream are kept. A daemon that finds a `state.json` of version 1 (the
+//! format of an earlier lanectl) upgrades it once: it keeps the keeps, the jobs
+//! and leases that have not ended, the schedules and the last use of each
+//! workspace, copies the old file to `state.json.v1`, renames each history
+//! file to its name with `.v1` after it, never read again, and starts a new
+//! history. What it drops (the gauges, the sightings, the census, the notes
+//! of the inbox) it observes again.
 //!
 //! The commands and directories of jobs are in these files, so they are for
 //! their owner alone. The state directory lanectl makes (and any parent of it
@@ -1401,9 +1418,11 @@
 //! # Compatibility
 //!
 //! Before 1.0, a minor version may change the command line, the configuration
-//! and the stored state. This version keeps its state in `state.json` and
-//! `history/` (see Security), not in the `lanectl.db` of an older lanectl,
-//! which it imports once: the two versions cannot share one state directory.
+//! and the stored state. This version keeps its state in `state.json` of
+//! version 2 and `history/` (see Security). It upgrades a `state.json` of
+//! version 1 once and refuses one of a newer version; an earlier lanectl
+//! cannot read what this one wrote, so two versions cannot share one state
+//! directory.
 //!
 //! # Limitations
 //!

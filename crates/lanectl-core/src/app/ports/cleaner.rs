@@ -2,8 +2,11 @@
 //! it and removing it.
 //!
 //! ```text
-//!   places(workspace, recipes, boundaries)        ──> Places { found, unreadable }          (never fails)
-//!        the directories of the workspace where a recipe's marker file stands
+//!   places(workspace, recipes, boundaries, protection) ──> Places { found, unreadable }     (never fails)
+//!        the directories of the workspace where a recipe's marker file stands; a directory
+//!        the protection keeps out of (entrance) is not entered: a protected place below the
+//!        workspace is passed over by rule; the workspace itself protected, or the home not
+//!        known, is unreadable
 //!   inspect(workspace, place, rules, boundaries)  ──> one ArtifactCandidate per rule      (never fails)
 //!   holds_boundary(workspace, place, boundaries, outputs)  ──> BoundaryAnswer  (what a tool is asked before it is given the place)
 //!   measure(workspace, place, dir)                ──> the bytes the directory holds       Result<u64, CleanerError>
@@ -93,6 +96,7 @@ use crate::domain::cleanup::{
 };
 use crate::domain::holding::WholeRemoval;
 use crate::domain::ids::{RecipeName, WorkspaceKey};
+use crate::domain::protected::Protection;
 
 /// Why a directory could not be measured or removed.
 #[derive(Debug, Error)]
@@ -120,12 +124,22 @@ pub trait Cleaner: Send + Sync {
     /// adapter limits, without following a link and without going into an
     /// output directory a recipe names, `.git`, `node_modules` or a boundary
     /// (a directory that is one, which includes a work tree of its own: a
-    /// directory that directly holds a `.git`).
+    /// directory that directly holds a `.git`). Before it enters a directory,
+    /// the workspace included, it asks
+    /// [`entrance`](crate::domain::protected::entrance) with `protection`: a
+    /// place the operating system protects is not entered. One below the
+    /// workspace is passed over by rule, as a boundary is, and is not in
+    /// [`Places::unreadable`]; a workspace that is itself protected, or a
+    /// directory whose standing cannot be told (the home not known), is not
+    /// searched and is in [`Places::unreadable`], so the activity of the
+    /// workspace is not told from what was not looked at. The other walks of
+    /// this port go only below a place this search found.
     fn places(
         &self,
         workspace: &WorkspaceKey,
         recipes: &[PlaceRecipe],
         boundaries: &Boundaries,
+        protection: &Protection,
     ) -> impl Future<Output = Places> + Send;
 
     /// What `<workspace>/<place>/<dir>` is for each rule, with the recipe that

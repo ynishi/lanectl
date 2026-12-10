@@ -1,7 +1,8 @@
 //! `clean`: removes the build output of the workspaces lanectl has run jobs in
 //! and of the work trees under the directories the user named, when nobody uses
 //! them, holding each workspace in the queue while it works (decisions DEC-11
-//! and DEC-12).
+//! and DEC-12). When the user named directories (`cleanup.roots`), only the
+//! workspaces at or under them are looked into.
 //!
 //! For each workspace, in seven steps, with no process looked at inside a
 //! transaction:
@@ -9,10 +10,14 @@
 //! ```text
 //!   once   Store::read         WorkspaceUse of every workspace with a job
 //!          WorkspaceFinder     the work trees under cleanup.roots ─> Discovery   (mode that inspects only)
+//!          Discovery::accounting_for(cleanup.roots)            a root the walk was silent about is unreadable
 //!          KnownSet::of(uses, discovery)                          the known workspaces and their job times
 //!          ProcessTable        list ─> classify_all (once) ─> locate        (the first look)
 //!
-//!   each   Store::read         the uses and the declared keeps again (one first used
+//!   each   Discovery::reach(workspace) ─ OutsideRoots | RootUnreadable ─> Kept::Workspace(that reason):
+//!                              reported, not recorded, and nothing below is asked of it (no store, process
+//!                              or port of a file)
+//!          Store::read         the uses and the declared keeps again (one first used
 //!                              meanwhile is in the group, a keep declared meanwhile counts)
 //!          KnownSet::of(uses, the discovery of this run) ─> WorkspaceInspector::overlapping ─> WorkspaceGroup;
 //!          Probe::same_volume (scope over a volume only)
@@ -87,7 +92,8 @@
 //!
 //! - Every decision is one function that the use case only matches on:
 //!   [`CleanMode::effective`] (the mode), [`KnownSet::of`] (which workspaces are
-//!   known), [`plan`] (the workspace, twice),
+//!   known), [`Discovery::reach`] (which of them are looked into), [`plan`]
+//!   (the workspace, twice),
 //!   [`Queue::hold_for_cleaning`](crate::domain::queue::Queue::hold_for_cleaning)
 //!   (whether the workspace may be held, in memory in a dry run, with the same
 //!   reaped queue), [`busy`] (whether a process may write), the keeps
@@ -198,7 +204,23 @@
 //!   ([`CleanReport::unreadable`]) and not an error. They are not searched for
 //!   work trees, so a work tree in or below one is not a workspace of the run;
 //!   a workspace a job was run in is known from its record and is judged on its
-//!   own, wherever it lies.
+//!   own when it lies under a root.
+//! - When roots were walked, a workspace a job was run in that lies at or
+//!   under none of them is not looked into
+//!   ([`KeepReason::OutsideRoots`], from [`Discovery::reach`]): a job run in
+//!   the home directory makes the home a known workspace, and the cleaning
+//!   must not walk the home for it. It is reported, not recorded, and stays
+//!   known: a sweep still holds it, and a process in it is still a build the
+//!   sweep waits for. With no root set, every known workspace is looked into.
+//!   A workspace under a root the walk could not go through is not looked
+//!   into either, and is reported as such ([`KeepReason::RootUnreadable`]),
+//!   never as outside the roots: whether it is outside them is not known. The
+//!   roots asked are made to account for every root of the settings
+//!   ([`Discovery::accounting_for`]), so a root the finder said nothing about
+//!   is one it could not go through.
+//!   A place the operating system protects is kept out of by the walks
+//!   themselves, whichever workspace is searched; it is excluded by rule and is
+//!   not an unreadable directory, so it does not stop a sweep.
 //! - A directory is removed once however many recipes name it at a place, and
 //!   one that fails to be measured or removed is kept ([`Kept::Failed`]) and
 //!   does not stop the others.
@@ -289,11 +311,11 @@ use super::ports::{
 };
 use crate::domain::cleanup::{
     Activity, ArtifactDir, ArtifactRule, Boundaries, CleanMode, CleanScope, CleanTarget, ClockRead,
-    DeclaredKeep, Discovery, Findings, Inspection, KeepAnswer, KeepRelation, Keeps, Kept, KnownSet,
-    KnownWorkspace, OutputClock, OutputSeen, Passage, PlaceDir, PlaceRecipe, Places, Plan, Removed,
-    ScanDir, Selection, Standing, Step, StopCause, SweepRun, ToolResult, ToolRun, ToolStep,
-    Urgency, VolumeFinding, WorkBudget, WorkspaceGroup, WorkspaceMeans, WorkspaceUse, means_for,
-    plan,
+    DeclaredKeep, Discovery, Findings, Inspection, KeepAnswer, KeepReason, KeepRelation, Keeps,
+    Kept, KnownSet, KnownWorkspace, OutputClock, OutputSeen, Passage, PlaceDir, PlaceRecipe,
+    Places, Plan, Reach, Removed, ScanDir, Selection, Standing, Step, StopCause, SweepRun,
+    ToolResult, ToolRun, ToolStep, Urgency, VolumeFinding, WorkBudget, WorkspaceGroup,
+    WorkspaceMeans, WorkspaceUse, means_for, plan,
 };
 use crate::domain::guard::{
     BuildsAnywhere, Busy, Classified, Location, ProcessSeen, builds_anywhere, busy,
@@ -690,7 +712,12 @@ where
                 skip.push(rule.dir().clone());
             }
         }
-        self.ports.workspaces.find(roots, &skip).await
+        let protection = self.settings.protection();
+        self.ports
+            .workspaces
+            .find(roots, &skip, protection)
+            .await
+            .accounting_for(roots)
     }
 
     /// Lists the process table and classifies it once: the first two steps of
@@ -733,6 +760,19 @@ where
         first: &FirstLook,
     ) -> Result<Option<WorkspaceReport>, CleanError> {
         let workspace = &entry.key;
+        // A workspace outside the roots that were walked, or under a root the
+        // walk could not go through, is not looked into at all: no process,
+        // keep, place or volume is asked about it.
+        let outside = match run.discovery.reach(workspace) {
+            Reach::Inside => None,
+            Reach::OutsideRoots => Some(KeepReason::OutsideRoots),
+            Reach::RootUnreadable => Some(KeepReason::RootUnreadable),
+        };
+        if let Some(reason) = outside {
+            let kept = Kept::Workspace(reason);
+            let keeps = Keeps::default();
+            return Ok(Some(self.record_kept(run, workspace, kept, keeps).await));
+        }
         // The uses of the workspaces, and the keeps declared, are read again
         // for each workspace: one that was first used while this run went on
         // is in the group of the next hold, and a keep declared meanwhile
@@ -854,10 +894,11 @@ where
         workspace: &WorkspaceKey,
         boundaries: &Boundaries,
     ) -> (Places, OutputSeen) {
+        let protection = self.settings.protection();
         let places = self
             .ports
             .cleaner
-            .places(workspace, &run.recipes, boundaries)
+            .places(workspace, &run.recipes, boundaries, protection)
             .await;
         let output = match OutputClock::for_recipes(&places) {
             ClockRead::Ask => {

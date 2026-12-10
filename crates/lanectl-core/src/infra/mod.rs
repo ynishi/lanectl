@@ -24,7 +24,7 @@
 //!
 //!   port                 adapter                 translates
 //!   Store / StoreTx      store_files (Isle)      the daemon's: the state in memory <-> state.json and the
-//!                                                JSON Lines of the history; an old lanectl.db imported once
+//!                                                JSON Lines of the history; a store of version 1 upgraded once
 //!                        store_none              a client of the daemon: no store
 //!   Clock                clock_tokio             SystemTime, tokio timer <-> Timestamp, Span
 //!   IdSource             id_uuid                 UUID v7 -> JobId, LeaseId

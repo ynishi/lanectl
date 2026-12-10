@@ -279,6 +279,8 @@ mod tests {
             Kept::Workspace(KeepReason::KeepUnknown(unreadable)),
             Kept::Workspace(KeepReason::NotTracked),
             Kept::Workspace(KeepReason::OtherVolume),
+            Kept::Workspace(KeepReason::OutsideRoots),
+            Kept::Workspace(KeepReason::RootUnreadable),
             held_by_a_boundary,
             Kept::ToolWouldReach {
                 place: PlaceDir::root(),

@@ -18,6 +18,7 @@
 //!   that a later layer overrides is not an error.
 
 use std::collections::BTreeSet;
+use std::path::Path;
 
 use super::cleanup::{clean_tool, merge_cleanup};
 use super::daemon::merge_daemon;
@@ -31,7 +32,7 @@ use super::{
     ConfigValue, GuardSettings, LONGER_THAN_ZERO, Layer, PartialSettings, PartialTool,
     SettingEntry, Settings, SettingsError, Sourced, SourcedSettings, Timing,
 };
-use crate::domain::census::Protection;
+use crate::domain::census::{Entrance, Protection, entrance};
 use crate::domain::cleanup::{ArtifactRule, CleanMeans, OutputClock};
 use crate::domain::guard::{GuardMode, ProcessPattern, StopScope, check_value_flags};
 use crate::domain::ids::{EnvName, LaneName, RecipeName, ResourceClass};
@@ -95,6 +96,25 @@ pub(super) fn invalid(key: String, reason: impl Into<String>) -> SettingsError {
     }
 }
 
+/// Why `path` may not be a root a walk of the disk starts from: it is, or lies
+/// in, a place `protection` keeps every walk out of. `walk` says who does not
+/// enter ("a cleaning") and `root` what may not be there ("a root"). `None`
+/// when the walk may start there (also when the home is not known).
+pub(super) fn protected_root_reason(
+    protection: &Protection,
+    path: &Path,
+    walk: &str,
+    root: &str,
+) -> Option<String> {
+    match entrance(&protection.standing_of(path)) {
+        Entrance::Protected(place) => Some(format!(
+            "is or lies in {place} of the home directory, a place the operating system \
+             protects: {walk} does not enter it, so {root} may not be or lie in it"
+        )),
+        Entrance::Open | Entrance::HomeUnknown => None,
+    }
+}
+
 /// The lane every settings stack has, with no layer's help.
 const BUILTIN_LANE: &str = "local";
 
@@ -125,16 +145,18 @@ impl Settings {
         Self::layered_with(Protection::NoPlaces, file, env, args)
     }
 
-    /// [`layered`](Self::layered) for a machine that has places the census must
-    /// not enter: `protection` is what the adapter learned of them (the home
-    /// directory, or that it could not be found), and a scan root that is or
-    /// lies in one is refused. It is not a setting: no layer writes it, and
+    /// [`layered`](Self::layered) for a machine that has places a walk of the
+    /// disk must not enter: `protection` is what the adapter learned of them
+    /// (the home directory, or that it could not be found), a scan root that is
+    /// or lies in one is refused, and the settings keep it for every walk
+    /// ([`Settings::protection`]). It is not a setting: no layer writes it, and
     /// `config show` does not list it.
     ///
     /// # Errors
     ///
     /// As [`layered`](Self::layered), and [`SettingsError::Invalid`] naming
-    /// `census.scan` for a scan root in a protected place.
+    /// `census.scan` for a scan root, or `cleanup.roots` for a root, in a
+    /// protected place.
     pub fn layered_with(
         protection: Protection,
         file: PartialSettings,
@@ -154,7 +176,8 @@ impl Settings {
         let guard = merge_guard(&stack, &mut entries, &timing)?;
         let worktrees = merge_worktrees(&stack, &mut entries)?;
         let health = merge_health(&stack, &mut entries, &worktrees.names())?;
-        let (cleanup, sweeps) = merge_cleanup(&stack, &mut entries, &timing, &recipes)?;
+        let (cleanup, sweeps) =
+            merge_cleanup(&stack, &mut entries, &timing, &recipes, &protection)?;
         let (ledger, census) = merge_holdings(&stack, &mut entries, sweeps, &protection)?;
         let notify = merge_notify(&stack, &mut entries)?;
         let daemon = merge_daemon(&stack, &mut entries);
@@ -176,6 +199,7 @@ impl Settings {
                 ledger,
                 census,
                 max_hold,
+                protection,
             },
             entries,
         })

@@ -62,12 +62,14 @@
 //! [`InvalidCensusTerms`] says which of `min_size` and `min_growth` is zero.
 
 mod classify;
-mod protected;
 mod report;
 mod snapshot;
 
 pub use classify::{CensusFindings, Mismatch, Unaccounted, classify};
-pub use protected::{Entrance, HomeDir, ProtectedPlace, Protection, Standing, entrance};
+// The places every walk of the disk keeps out of, the census's among them.
+pub use crate::domain::protected::{
+    Entrance, HomeDir, ProtectedPlace, Protection, Standing, entrance,
+};
 pub use report::{CensusReportStep, Reported};
 pub use snapshot::{
     CensusRoot, CensusTerms, DirPath, DirState, HeldSize, InvalidCensusTerms, Placement, Snapshot,

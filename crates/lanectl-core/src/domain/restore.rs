@@ -38,7 +38,7 @@ use super::ids::{JobId, LeaseId};
 use super::job::WorkKind;
 
 #[cfg(feature = "infra")]
-pub(crate) use stored::{StoredJob, StoredLease};
+pub(crate) use stored::{Stands, StoredJob, StoredLease};
 
 /// Why a stored record or a set of stored records was refused.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]

@@ -25,6 +25,11 @@
 //!   lanectl has run a job in. A path that is not absolute, or is not UTF-8
 //!   text, is refused naming `cleanup.roots`. Each path is written the same way
 //!   a keep path is (no trailing separator, no `.` inside) and is listed once.
+//!   A root that is, or lies in, a place the operating system protects
+//!   ([`entrance`], asked with the [`Protection`] the adapter gave, the same
+//!   judgement `census.scan` is refused by) is refused naming `cleanup.roots`,
+//!   the root and the place: no walk enters such a place, so a root there
+//!   would never be looked into. With the home not known nothing is refused.
 //!   The layer that writes the list replaces the whole list of the layers
 //!   below it, and it is written in the user's own settings file (settings are
 //!   never read from a repository).
@@ -118,7 +123,7 @@ use std::path::{Path, PathBuf};
 use super::key::{
     self, CleanupKey, SweepField, TargetField, TimingKey, ToolAt, ToolField, cleanup_target_field,
 };
-use super::layered::{Stack, add, invalid};
+use super::layered::{Stack, add, invalid, protected_root_reason};
 use super::{
     ConfigValue, LONGER_THAN_ZERO, Layer, PartialSettings, PartialSweep, PartialTarget,
     PartialTool, SettingEntry, SettingsError, Timing,
@@ -129,6 +134,7 @@ use crate::domain::cleanup::{
     SweepEntry, TargetDir, TargetRule, ToolProgram,
 };
 use crate::domain::ids::RecipeName;
+use crate::domain::protected::Protection;
 use crate::domain::recipe::Recipes;
 use crate::domain::time::Span;
 
@@ -213,6 +219,7 @@ pub(super) fn merge_cleanup(
     entries: &mut Vec<SettingEntry>,
     timing: &Timing,
     recipes: &Recipes,
+    protection: &Protection,
 ) -> Result<(CleanupSettings, Vec<ParsedSweep>), SettingsError> {
     let mode = stack.pick(CleanMode::DryRun, |p| p.cleanup.mode);
     add(
@@ -281,7 +288,7 @@ pub(super) fn merge_cleanup(
         written_targets.layer,
     );
     let written_roots = stack.pick(Vec::new(), |p| p.cleanup.roots.clone());
-    let roots = roots(&written_roots.value)?;
+    let roots = roots(&written_roots.value, protection)?;
     let shown = roots
         .iter()
         .map(|dir| PathBuf::from(dir.as_str()))
@@ -590,8 +597,10 @@ fn targets(written: &[PartialTarget]) -> Result<Vec<TargetRule>, SettingsError> 
     Ok(rules)
 }
 
-/// The paths of `cleanup.roots` as directories to look in, each once.
-fn roots(written: &[PathBuf]) -> Result<Vec<ScanDir>, SettingsError> {
+/// The paths of `cleanup.roots` as directories to look in, each once. A root
+/// that is, or lies in, a place `protection` keeps every walk out of is
+/// refused naming `cleanup.roots`, the root and the place.
+fn roots(written: &[PathBuf], protection: &Protection) -> Result<Vec<ScanDir>, SettingsError> {
     let mut dirs: Vec<ScanDir> = Vec::new();
     for path in written {
         let refused = |reason: String| {
@@ -601,6 +610,14 @@ fn roots(written: &[PathBuf]) -> Result<Vec<ScanDir>, SettingsError> {
             )
         };
         let spelled = keep_path(path).map_err(|error| refused(error.to_string()))?;
+        if let Some(reason) = protected_root_reason(
+            protection,
+            Path::new(spelled.as_str()),
+            "a cleaning",
+            "a root",
+        ) {
+            return Err(refused(reason));
+        }
         let dir = ScanDir::new(spelled.as_str()).map_err(|error| refused(error.to_string()))?;
         if !dirs.contains(&dir) {
             dirs.push(dir);

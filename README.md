@@ -142,7 +142,10 @@ together.
 By default `clean` looks only at workspaces lanectl has run a job in. Name the
 directories that hold your git work trees in `cleanup.roots` (for example
 `roots = ["/work"]` under `[cleanup]`) and it finds the work trees there too,
-including ones nested in another; a work tree no job was run in is cleaned only
+including ones nested in another. Once roots are named they also limit the
+cleaning: a workspace a job ran in that lies outside every root is skipped, and
+a root that cannot be read is reported (the workspaces under it are skipped
+too). A work tree no job was run in is cleaned only
 when the build system found in it has a trusted output time (`output_clock`, on
 by default for Cargo), because nothing else says it is not in use.
 
@@ -259,8 +262,11 @@ directory (`Documents`, `Desktop`, `Downloads`, `Pictures`, `Movies`, `Music`,
 not make macOS ask for permission. Such a directory is counted as the entry it
 is, and `status` lists it as "not looked at (protected place)", and the
 directories above it as "not all counted". A scan root that is, or lies in, one
-of them is refused in the settings. When the home directory is not known, no
-scan root is walked and `status` says so. Linux has no such places.
+of them is refused in the settings. The same places are kept out of by every
+walk of `clean` as well (finding work trees under `cleanup.roots` and cleaning
+them), and a `cleanup.roots` entry that is, or lies in, one of them is refused
+in the settings too. When the home directory is not known, no scan root is
+walked and `status` says so. Linux has no such places.
 
 ### Remove a work copy once its owner has ended
 

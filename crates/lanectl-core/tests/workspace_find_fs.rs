@@ -19,7 +19,9 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use lanectl_core::app::ports::WorkspaceFinder;
-use lanectl_core::domain::cleanup::{ArtifactDir, Discovery, ScanDir};
+use lanectl_core::domain::cleanup::{ArtifactDir, Discovery, RootWalk, ScanDir, WalkedRoots};
+use lanectl_core::domain::ids::WorkspaceKey;
+use lanectl_core::domain::protected::{HomeDir, Protection};
 use lanectl_core::infra::workspace_find::DISCOVERY_DEPTH;
 use lanectl_core::infra::workspace_fs::FsWorkspaces;
 
@@ -72,8 +74,17 @@ fn skipping(names: &[&str]) -> Vec<ArtifactDir> {
 }
 
 async fn find(roots: &[&Path], skip: &[&str]) -> Discovery {
+    find_within(roots, skip, &Protection::NoPlaces).await
+}
+
+async fn find_within(roots: &[&Path], skip: &[&str], protection: &Protection) -> Discovery {
     let roots: Vec<ScanDir> = roots.iter().map(|root| scan(root)).collect();
-    FsWorkspaces.find(&roots, &skipping(skip)).await
+    FsWorkspaces.find(&roots, &skipping(skip), protection).await
+}
+
+/// The places of a home at `home` (canonical) are protected.
+fn home_at(home: &Path) -> Protection {
+    Protection::InHome(HomeDir::new(home.to_str().unwrap()).unwrap())
 }
 
 fn found(discovery: &Discovery, area: &Area) -> Vec<String> {
@@ -342,8 +353,97 @@ async fn a_directory_that_cannot_be_listed_is_unreadable_and_what_is_beside_it_i
 
 #[tokio::test]
 async fn nothing_is_asked_of_the_file_system_for_no_roots() {
-    let discovery = FsWorkspaces.find(&[], &[]).await;
+    let discovery = FsWorkspaces.find(&[], &[], &Protection::NoPlaces).await;
     assert!(discovery.found.is_empty() && discovery.unreadable.is_empty());
+}
+
+/// The protected home of the tests below: `Desktop/proj/.git`,
+/// `Desktop/x/Cargo.toml` and, beside them, `projects/app/.git`.
+fn protected_home(area: &Area) -> PathBuf {
+    let home = area.dir("home");
+    area.repo("home/Desktop/proj");
+    area.dir("home/Desktop/x");
+    fs::write(home.join("Desktop/x/Cargo.toml"), "[package]\n").unwrap();
+    area.repo("home/projects/app");
+    home
+}
+
+#[tokio::test]
+async fn a_protected_place_under_a_root_is_passed_over_not_unreadable_and_a_work_tree_beside_it_is_found()
+ {
+    let area = Area::new();
+    let home = protected_home(&area);
+
+    let discovery = find_within(&[&home], &[], &home_at(&home)).await;
+
+    assert_eq!(found(&discovery, &area), ["home/projects/app"]);
+    assert!(
+        discovery.unreadable.is_empty(),
+        "a protected place is out by rule, not a failure: {:?}",
+        discovery.unreadable
+    );
+    assert_eq!(
+        discovery.roots,
+        WalkedRoots::Walked(vec![RootWalk::Walked {
+            written: scan(&home),
+            canonical: WorkspaceKey::new(home.to_str().unwrap()).unwrap(),
+        }])
+    );
+}
+
+#[tokio::test]
+async fn with_the_home_unknown_a_root_is_not_walked_and_is_unreadable() {
+    let area = Area::new();
+    let home = protected_home(&area);
+
+    let discovery = find_within(&[&home], &[], &Protection::HomeUnknown).await;
+
+    assert!(discovery.found.is_empty());
+    assert_eq!(unreadable(&discovery, &area), ["home"]);
+    assert_eq!(
+        discovery.roots,
+        WalkedRoots::Walked(vec![RootWalk::Unreadable {
+            written: scan(&home),
+            canonical: None,
+        }])
+    );
+}
+
+#[tokio::test]
+async fn a_root_in_a_protected_place_is_not_walked_and_is_unreadable() {
+    let area = Area::new();
+    let home = area.dir("home");
+    area.repo("home/Documents/proj");
+    let inside = home.join("Documents");
+
+    let discovery = find_within(&[&inside], &[], &home_at(&home)).await;
+
+    assert!(discovery.found.is_empty());
+    assert_eq!(unreadable(&discovery, &area), ["home/Documents"]);
+    assert_eq!(
+        discovery.roots,
+        WalkedRoots::Walked(vec![RootWalk::Unreadable {
+            written: scan(&inside),
+            canonical: None,
+        }])
+    );
+}
+
+#[tokio::test]
+async fn a_root_that_is_not_there_is_reported_as_not_walked() {
+    let area = Area::new();
+    let missing = area.base.join("missing");
+
+    let discovery = find(&[&missing], &[]).await;
+
+    assert_eq!(unreadable(&discovery, &area), ["missing"]);
+    assert_eq!(
+        discovery.roots,
+        WalkedRoots::Walked(vec![RootWalk::Unreadable {
+            written: scan(&missing),
+            canonical: None,
+        }])
+    );
 }
 
 /// How long the walk takes on a tree of a realistic size: it is printed, and

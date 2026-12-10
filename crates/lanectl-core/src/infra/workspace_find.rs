@@ -2,15 +2,21 @@
 //! the directories the user named (rule R-U1).
 //!
 //! ```text
-//!   find(roots, skip)    spawn_blocking, for each root:
-//!        canonicalize; it must be a directory      else the root is unreadable
+//!   find(roots, skip, protection)    spawn_blocking; the home of the protection made canonical; for each root:
+//!        entrance(protection.standing_of(root)), as written and canonical: not Open ──> the root is
+//!                                                  unreadable and not walked (RootWalk::Unreadable)
+//!        canonicalize; it must be a directory      else the root is unreadable (RootWalk::Unreadable)
+//!        else RootWalk::Walked { written, canonical }
 //!        a walk below it, DISCOVERY_DEPTH levels (the root is level 0):
 //!             list the directory                       cannot be listed, or only partly ──> that directory is
 //!                                                      unreadable: not a work tree found, not gone into
 //!             an entry named `.git` is directly in it  ──> the directory is a work tree root: a key
 //!             go into each subdirectory, unless it is a link, on another device than the root,
-//!             `.git`, `node_modules`, or (below a work tree only) a name in `skip`
-//!   Discovery { found: the keys, once each, in order; unreadable: the directories, once each }
+//!             `.git`, `node_modules`, (below a work tree only) a name in `skip`, or a place
+//!             entrance does not open: Protected ──> passed over, not unreadable (out by rule);
+//!             HomeUnknown ──> unreadable; nothing in it is looked at either way
+//!   Discovery { found: the keys, once each, in order; unreadable: the directories, once each;
+//!               roots: Walked(one RootWalk for each root asked, in order) }
 //! ```
 //!
 //! # What the adapter decides
@@ -37,6 +43,20 @@
 //!   work tree, and not at a level above every work tree, where `build` or
 //!   `bin` is an ordinary folder that a project may stand in
 //!   (`<root>/bin/tool/.git`, `<root>/build/project/.git`).
+//! - **Protected places**: a directory the domain's
+//!   [`entrance`](crate::domain::protected::entrance) does not open (`Desktop`,
+//!   `Documents` and the other places the operating system asks the user
+//!   about, or any directory when the home is not known) is not entered, the
+//!   root included, so the walk never makes the system ask for access. A
+//!   protected place below a root is excluded by rule, as `node_modules` is:
+//!   it is passed over and is not reported as unreadable, because unreadable
+//!   says to the cleaning that the discovery is incomplete and stops every
+//!   sweep, and a protected `Desktop` in a root would then stop them for good.
+//!   Only what could not be told counts as incomplete: a directory when the
+//!   home is not known is reported as unreadable. A root that is itself in a
+//!   protected place is refused by the settings; one that leads there all the
+//!   same (a link) is not walked and is reported as unreadable, with its
+//!   [`RootWalk::Unreadable`], since what was asked for was not looked at.
 //! - **Partly read**: a directory is not a work tree found, and is not gone
 //!   into, unless every entry of its listing could be read; it is reported as
 //!   unreadable, and so is a subdirectory whose name is not text (it cannot be
@@ -52,7 +72,12 @@
 //!   another) is found once.
 //! - The walk never leaves a root: it starts at the canonical path of the root,
 //!   follows no link, and every directory it lists is a child of one it
-//!   listed.
+//!   listed. Each root asked is in [`Discovery::roots`] once, in order: walked
+//!   (as written, and as that canonical path spelt as a key is) or not, so a
+//!   workspace under a root that could not be walked is never taken for one
+//!   outside the roots.
+//! - It asks the domain before it enters any directory, and keeps no list of
+//!   protected names of its own.
 //! - What could not be read is in [`Discovery::unreadable`] (a root that is not
 //!   there or is not a directory, a directory that could not be listed or only
 //!   partly, or whose path is not valid UTF-8, and so cannot be a key), and is
@@ -69,10 +94,11 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 use super::tree_names::{NEVER_ENTERED, WORK_TREE_MARK};
-use super::workspace_fs::FsWorkspaces;
+use super::workspace_fs::{FsWorkspaces, canonical_protection, entrance_of};
 use crate::app::ports::WorkspaceFinder;
-use crate::domain::cleanup::{ArtifactDir, Discovery, ScanDir};
+use crate::domain::cleanup::{ArtifactDir, Discovery, RootWalk, ScanDir, WalkedRoots};
 use crate::domain::ids::WorkspaceKey;
+use crate::domain::protected::{Entrance, Protection};
 
 /// How many levels below a root the walk goes: `0` is the root itself.
 ///
@@ -87,6 +113,8 @@ pub const DISCOVERY_DEPTH: usize = 5;
 struct Found {
     keys: BTreeSet<WorkspaceKey>,
     unreadable: Vec<ScanDir>,
+    /// What became of each root, in the order they were asked.
+    roots: Vec<RootWalk>,
 }
 
 impl Found {
@@ -170,6 +198,8 @@ struct Walk<'a> {
     device: u64,
     /// The output directory names that are not entered below a work tree.
     skip: &'a [ArtifactDir],
+    /// The places that are not entered, with the home canonical.
+    protection: &'a Protection,
 }
 
 /// Where the walk is: a directory, its level, and whether a work tree that was
@@ -183,26 +213,56 @@ struct At<'a> {
 /// A directory to list, its level, and whether it is below a work tree found.
 type Pending = Vec<(PathBuf, usize, bool)>;
 
-/// Walks below `root` (not yet canonical). Blocks.
-fn walk_root(root: &ScanDir, skip: &[ArtifactDir], found: &mut Found) {
-    // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in find)"
-    let canonical = match std::fs::canonicalize(root.as_str()) {
-        Ok(canonical) => canonical,
-        Err(_) => {
-            found.cannot_read(Path::new(root.as_str()));
-            return;
-        }
+/// Walks below `root` (not yet canonical), unless it is, or leads to, a place
+/// `protection` (its home canonical) keeps out of, and says in `found` what
+/// became of it. Blocks.
+fn walk_root(root: &ScanDir, skip: &[ArtifactDir], protection: &Protection, found: &mut Found) {
+    let spelled = Path::new(root.as_str());
+    let unreadable = |found: &mut Found, named: &Path, canonical: Option<WorkspaceKey>| {
+        found.cannot_read(named);
+        found.roots.push(RootWalk::Unreadable {
+            written: root.clone(),
+            canonical,
+        });
     };
+    // A root in a protected place is refused by the settings; one that is
+    // there all the same (through a link, or with the home not known) is not
+    // walked, and what is under it is not known.
+    if entrance_of(protection, spelled) != Entrance::Open {
+        unreadable(found, spelled, None);
+        return;
+    }
+    // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in find)"
+    let Ok(canonical) = std::fs::canonicalize(spelled) else {
+        unreadable(found, spelled, None);
+        return;
+    };
+    let Some(Ok(key)) = canonical.to_str().map(WorkspaceKey::new) else {
+        unreadable(found, &canonical, None);
+        return;
+    };
+    if entrance_of(protection, &canonical) != Entrance::Open {
+        unreadable(found, spelled, Some(key));
+        return;
+    }
     // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in find)"
     let device = match std::fs::metadata(&canonical) {
         // arch-lint: allow(no-sync-io) reason="is_dir of Metadata already read; no I/O"
         Ok(meta) if meta.is_dir() => meta.dev(),
         Ok(_) | Err(_) => {
-            found.cannot_read(&canonical);
+            unreadable(found, &canonical, Some(key));
             return;
         }
     };
-    let walk = Walk { device, skip };
+    found.roots.push(RootWalk::Walked {
+        written: root.clone(),
+        canonical: key,
+    });
+    let walk = Walk {
+        device,
+        skip,
+        protection,
+    };
     let mut pending: Pending = vec![(canonical, 0, false)];
     while let Some((dir, level, below_work_tree)) = pending.pop() {
         let at = At {
@@ -257,6 +317,18 @@ fn visit(walk: &Walk<'_>, at: &At<'_>, listing: Listing, found: &mut Found, pend
         if skipped {
             continue;
         }
+        // A place the operating system protects is not entered, nor looked
+        // into: it is out of the walk by rule, not a failure, so it is passed
+        // over and not called unreadable. Only a place whose standing cannot
+        // be told (the home not known) is unreadable.
+        match entrance_of(walk.protection, &path) {
+            Entrance::Open => {}
+            Entrance::Protected(_) => continue,
+            Entrance::HomeUnknown => {
+                found.cannot_read(&path);
+                continue;
+            }
+        }
         // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in find)"
         match std::fs::symlink_metadata(&path) {
             Ok(meta) if meta.dev() == walk.device => {
@@ -269,27 +341,47 @@ fn visit(walk: &Walk<'_>, at: &At<'_>, listing: Listing, found: &mut Found, pend
 }
 
 /// Everything `find` does. Blocks.
-fn find_blocking(roots: &[ScanDir], skip: &[ArtifactDir]) -> Discovery {
+fn find_blocking(roots: &[ScanDir], skip: &[ArtifactDir], protection: &Protection) -> Discovery {
+    let protection = canonical_protection(protection);
     let mut found = Found::default();
     for root in roots {
-        walk_root(root, skip, &mut found);
+        walk_root(root, skip, &protection, &mut found);
     }
     Discovery {
         found: found.keys.into_iter().collect(),
         unreadable: found.unreadable,
+        roots: WalkedRoots::Walked(found.roots),
     }
 }
 
 impl WorkspaceFinder for FsWorkspaces {
-    async fn find(&self, roots: &[ScanDir], skip: &[ArtifactDir]) -> Discovery {
+    async fn find(
+        &self,
+        roots: &[ScanDir],
+        skip: &[ArtifactDir],
+        protection: &Protection,
+    ) -> Discovery {
         let (roots_owned, skip_owned) = (roots.to_vec(), skip.to_vec());
-        match tokio::task::spawn_blocking(move || find_blocking(&roots_owned, &skip_owned)).await {
+        let guarded = protection.clone();
+        let walked =
+            tokio::task::spawn_blocking(move || find_blocking(&roots_owned, &skip_owned, &guarded))
+                .await;
+        match walked {
             Ok(discovery) => discovery,
             Err(error) => {
                 tracing::warn!(%error, "looking for work trees did not finish");
                 Discovery {
                     found: Vec::new(),
                     unreadable: roots.to_vec(),
+                    roots: WalkedRoots::Walked(
+                        roots
+                            .iter()
+                            .map(|root| RootWalk::Unreadable {
+                                written: root.clone(),
+                                canonical: None,
+                            })
+                            .collect(),
+                    ),
                 }
             }
         }
@@ -318,6 +410,7 @@ mod tests {
         let walk = Walk {
             device: 0,
             skip: &[],
+            protection: &Protection::NoPlaces,
         };
         let at = At {
             dir: Path::new("/r/d"),

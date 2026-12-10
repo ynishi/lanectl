@@ -20,6 +20,7 @@ use lanectl_core::app::settings::{
 use lanectl_core::app::{Settings, SourcedSettings, config_show};
 use lanectl_core::domain::cleanup::{ArtifactRule, OutputClock};
 use lanectl_core::domain::ids::RecipeName;
+use lanectl_core::domain::protected::{HomeDir, Protection};
 use lanectl_core::infra::{ConfigFile, ConfigReadError, Environment, Locations, read_layers};
 
 fn paths(list: &[&str]) -> Option<Vec<PathBuf>> {
@@ -162,6 +163,48 @@ fn a_relative_path_is_refused_naming_the_key_and_the_path() {
     assert_eq!(key, "cleanup.roots");
     assert!(reason.contains("work/relative"), "{reason}");
     assert!(reason.contains("absolute"), "{reason}");
+}
+
+/// The settings of `file` on a machine whose protected places are below
+/// `/home/me`, or with `protection`.
+fn protected_by(
+    protection: Protection,
+    file: PartialSettings,
+) -> Result<SourcedSettings, SettingsError> {
+    Settings::layered_with(
+        protection,
+        file,
+        PartialSettings::default(),
+        PartialSettings::default(),
+    )
+}
+
+fn home() -> Protection {
+    Protection::InHome(HomeDir::new("/home/me").unwrap())
+}
+
+#[test]
+fn a_root_in_a_protected_place_is_refused_naming_the_key_the_root_and_the_place() {
+    for (root, place) in [
+        ("/home/me/Documents", "Documents"),
+        ("/home/me/Documents/work", "Documents"),
+        ("/home/me/Desktop/proj", "Desktop"),
+    ] {
+        let (key, reason) = invalid(protected_by(home(), rooted(&[root])).unwrap_err());
+        assert_eq!(key, "cleanup.roots", "{root}");
+        assert!(reason.contains(root), "{root}: {reason}");
+        assert!(reason.contains(place), "{root}: {reason}");
+    }
+}
+
+#[test]
+fn a_root_beside_a_protected_place_or_with_the_home_unknown_is_not_refused() {
+    let sourced = protected_by(home(), rooted(&["/home/me", "/home/me/projects"])).unwrap();
+    assert_eq!(roots_of(&sourced), ["/home/me", "/home/me/projects"]);
+    for protection in [Protection::NoPlaces, Protection::HomeUnknown] {
+        let sourced = protected_by(protection, rooted(&["/home/me/Documents"])).unwrap();
+        assert_eq!(roots_of(&sourced), ["/home/me/Documents"]);
+    }
 }
 
 #[test]
