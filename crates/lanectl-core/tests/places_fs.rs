@@ -23,6 +23,7 @@ use lanectl_core::domain::cleanup::{
     SkipReason, WorkspaceGroup,
 };
 use lanectl_core::domain::ids::{RecipeName, WorkspaceKey};
+use lanectl_core::domain::protected::{HomeDir, Protection};
 use lanectl_core::infra::cleaner_fs::{FsCleaner, PLACE_SEARCH_DEPTH};
 use tempfile::TempDir;
 
@@ -138,8 +139,13 @@ fn boundaries(area: &Area, inside: &[&str], others: &[&str]) -> Boundaries {
     Boundaries::of(&KeepAnswer::Inside(keeps), &group)
 }
 
+/// No place of the disk is protected.
+const OPEN: Protection = Protection::NoPlaces;
+
 async fn search(area: &Area, recipes: &[PlaceRecipe], boundaries: &Boundaries) -> Places {
-    FsCleaner.places(&area.key(), recipes, boundaries).await
+    FsCleaner
+        .places(&area.key(), recipes, boundaries, &OPEN)
+        .await
 }
 
 /// `(place, recipe)` of what was found, in the order found.
@@ -567,7 +573,7 @@ async fn a_workspace_that_is_not_there_has_no_place_and_one_that_is_not_what_its
     )
     .unwrap();
     let nothing = FsCleaner
-        .places(&gone, &[cargo()], &Boundaries::none())
+        .places(&gone, &[cargo()], &Boundaries::none(), &OPEN)
         .await;
     assert_eq!(nothing, Places::default());
 
@@ -576,10 +582,71 @@ async fn a_workspace_that_is_not_there_has_no_place_and_one_that_is_not_what_its
     symlink(&area.workspace, &alias).unwrap();
     let key = WorkspaceKey::new(alias.to_str().unwrap()).unwrap();
     let moved = FsCleaner
-        .places(&key, &[cargo()], &Boundaries::none())
+        .places(&key, &[cargo()], &Boundaries::none(), &OPEN)
         .await;
     assert!(moved.found.is_empty());
     assert_eq!(unreadable(&moved), [""]);
+}
+
+/// The places of a home at the workspace of `area` are protected: the
+/// workspace stands for a home a job was run in.
+fn home_is_workspace(area: &Area) -> Protection {
+    Protection::InHome(HomeDir::new(area.workspace.to_str().unwrap()).unwrap())
+}
+
+#[tokio::test]
+async fn a_protected_place_in_a_workspace_is_passed_over_not_unreadable_and_a_place_beside_it_is_found()
+ {
+    let area = Area::new();
+    area.dir("Desktop/proj/.git");
+    area.file("Desktop/x/Cargo.toml", "");
+    area.file("app/Cargo.toml", "");
+    let home = home_is_workspace(&area);
+
+    let places = FsCleaner
+        .places(&area.key(), &[cargo()], &Boundaries::none(), &home)
+        .await;
+
+    assert_eq!(found(&places), pairs(&[("app", "cargo")]));
+    assert!(
+        places.unreadable.is_empty(),
+        "a protected place is out by rule, not a failure: {:?}",
+        places.unreadable
+    );
+}
+
+#[tokio::test]
+async fn with_the_home_unknown_a_workspace_is_not_searched_and_is_unreadable() {
+    let area = Area::new();
+    area.file("app/Cargo.toml", "");
+
+    let places = FsCleaner
+        .places(
+            &area.key(),
+            &[cargo()],
+            &Boundaries::none(),
+            &Protection::HomeUnknown,
+        )
+        .await;
+
+    assert!(places.found.is_empty());
+    assert_eq!(unreadable(&places), [""]);
+}
+
+#[tokio::test]
+async fn a_workspace_in_a_protected_place_is_not_searched_at_all() {
+    let area = Area::new();
+    let inside = area.dir("Documents/proj");
+    area.file("Documents/proj/Cargo.toml", "");
+    let key = WorkspaceKey::new(inside.to_str().unwrap()).unwrap();
+    let home = home_is_workspace(&area);
+
+    let places = FsCleaner
+        .places(&key, &[cargo()], &Boundaries::none(), &home)
+        .await;
+
+    assert!(places.found.is_empty());
+    assert_eq!(unreadable(&places), [""]);
 }
 
 /// How long the search takes on a workspace of a realistic size: it is

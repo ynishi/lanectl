@@ -115,7 +115,8 @@
 //!   (`holdings[1].reclaim_when.idle_for`). `census.scan` names at least one
 //!   absolute directory that is not, and does not lie in, a place the
 //!   operating system protects (what the adapter learned is given to
-//!   [`Settings::layered_with`], and is no layer: `layered` knows no such place),
+//!   [`Settings::layered_with`], and is no layer: `layered` knows no such place;
+//!   the settings keep it as [`Settings::protection`] for every walk of the disk),
 //!   `census.top` is from 1 to 1000, and `census.min_size`
 //!   and `census.min_growth` are more than zero. The list of holdings and the
 //!   `[census]` table are replaced as a whole by the layer that writes them.
@@ -175,6 +176,7 @@ use crate::domain::holding::Ledger;
 use crate::domain::ids::ResourceClass;
 use crate::domain::job::Priority;
 use crate::domain::lane::Lane;
+use crate::domain::protected::Protection;
 use crate::domain::recipe::Recipes;
 use crate::domain::time::Span;
 
@@ -282,9 +284,17 @@ pub struct Settings {
     ledger: Ledger,
     census: Option<CensusSettings>,
     max_hold: HoldLimits,
+    protection: Protection,
 }
 
 impl Settings {
+    /// What every walk of the disk must keep out of on this machine, as the
+    /// adapter learned it and gave it to [`Settings::layered_with`]. It is no
+    /// setting: no layer writes it. A use case hands it to the port that walks.
+    pub fn protection(&self) -> &Protection {
+        &self.protection
+    }
+
     /// How long a run of `class` may hold its slot (`max_hold.<class>`).
     pub fn max_hold(&self, class: &ResourceClass) -> crate::domain::queue::HoldLimit {
         self.max_hold.of(class)

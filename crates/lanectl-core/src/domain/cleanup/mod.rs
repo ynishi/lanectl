@@ -12,7 +12,8 @@
 //!
 //! ```text
 //!   job records ──> WorkspaceUse { workspace, last_used } ──┐
-//!   WorkspaceFinder ──> Discovery { found, unreadable } ────┴─ KnownSet::of ──> the known workspaces
+//!   WorkspaceFinder ──> Discovery { found, unreadable, roots } ─┴─ KnownSet::of ──> the known workspaces
+//!                                  Discovery::reach(key) ──> Inside | OutsideRoots | RootUnreadable (looked into, or not)
 //!   store + settings ──> Keeps::in_force(now) ──> adapter: KeepRelation of each keep ──> KeepAnswer::of
 //!        │                                   KeepAnswer + WorkspaceGroup ──> Boundaries::of
 //!        │ Cleaner::places(workspace, recipes, boundaries) ──> Places { found, unreadable }
@@ -162,6 +163,9 @@ pub use sweep_removal::{
     ListedName, NextItem, RemovalEnd, RemovalFailure, RemovalItem, RemovalPlan, RemovalStop,
     SweepRemoval,
 };
-pub use target::{CleanTarget, Discovery, KnownSet, KnownWorkspace, ScanDir, WorkspaceUse};
+pub use target::{
+    CleanTarget, Discovery, KnownSet, KnownWorkspace, Reach, RootWalk, ScanDir, WalkedRoots,
+    WorkspaceUse,
+};
 pub use tool_run::{ToolEnd, ToolResult, ToolRun};
 pub use urgency::{HoldScope, Urgency};

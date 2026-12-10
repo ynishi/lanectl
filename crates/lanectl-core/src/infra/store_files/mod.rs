@@ -8,13 +8,18 @@
 //!                                    the gauges, the sightings, the load of each lease, the census,
 //!                                    the inbox and the push cursor, the last use of each workspace,
 //!                                    the last watch seq and the next note number
-//!                                    (written to state.json.tmp, synced, renamed over)
+//!                                    (written to state.json.tmp, synced, renamed over);
+//!                                    of version 2
+//!     state.json.v1                  the state.json of version 1 an upgrade found, kept as it was
 //!     history/
 //!       jobs.000001.jsonl            a job or a lease as it ended: {"job": ..} or {"lease": ..}
 //!       events.000001.jsonl          the events of jobs, one per line, in the order they happened
 //!       watch.000001.jsonl           the watch events, one per line, with their seq
+//!       <stream>.<n>.jsonl.v1        a history file of version 1, set aside by an upgrade, never read
 //!
-//!   FileStore::open(dir)   history (oldest segment first; a later line of the same job or
+//!   FileStore::open(dir)   a state.json of version 1 ── v1::upgrade ──> what it carries, as version 2
+//!                          (see v1 for what is carried and what is dropped), then:
+//!                          history (oldest segment first; a later line of the same job or
 //!                          lease wins) ── state.json (a live job or lease found ended in the
 //!                          history is taken as ended) ──> memory
 //!   Store::read(f)         f(&Tx) on the memory
@@ -51,15 +56,23 @@
 //!   that is not a record is [`StoreError::Corrupt`].
 //! - The closure and the file work run on the blocking pool, never on the
 //!   polling thread.
+//! - A daemon of version 1 has written state directories that are in use, so
+//!   a change of the format of `state.json` or of the history raises the
+//!   version and upgrades what an older version wrote; it never reads it as
+//!   corrupt. A `state.json` of a version newer than this program's is refused.
 //!
 //! # Errors
 //!
 //! [`StoreError::Open`] when the files cannot be read, [`StoreError::Corrupt`]
 //! when one holds what is not a record, [`StoreError::Write`] when what a write
-//! changed cannot be written (nothing of it is kept).
+//! changed cannot be written (nothing of it is kept). An upgrade of version 1
+//! fails before anything is read into memory: [`StoreError::Corrupt`] naming
+//! `state.json` and the part when a part it carries is not a record, and
+//! nothing is renamed or written then.
 
 mod disk;
 mod memory;
+mod v1;
 
 #[cfg(test)]
 mod tests;
@@ -101,12 +114,14 @@ pub struct FileStore {
 
 impl FileStore {
     /// Reads the state and the history in `dir` into memory; a directory with
-    /// neither is an empty store. Blocking: call it on the blocking pool.
+    /// neither is an empty store. A store of version 1 is upgraded first
+    /// (the module `v1`). Blocking: call it on the blocking pool.
     ///
     /// # Errors
     ///
     /// [`StoreError::Open`] when a file cannot be read, [`StoreError::Corrupt`]
-    /// when one holds what is not a record.
+    /// when one holds what is not a record, [`StoreError::Write`] when an
+    /// upgrade cannot write its files.
     pub fn open(dir: &Path) -> Result<Self, StoreError> {
         Self::open_within(dir, Limits::DAEMON)
     }
@@ -120,6 +135,7 @@ impl FileStore {
     }
 
     fn open_within(dir: &Path, limits: Limits) -> Result<Self, StoreError> {
+        v1::upgrade(dir)?;
         let (data, disk) = disk::load(dir, limits)?;
         Ok(Self {
             inner: Arc::new(Mutex::new(Inner { data, disk })),

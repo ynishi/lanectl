@@ -366,15 +366,39 @@ and this project adheres to
 
 ### Changed
 
+- The state file of an earlier build is upgraded when the daemon opens the
+  store, not refused. A `state.json` of version 1 (written by builds before
+  the records became the domain types) is copied to `state.json.v1`, the files
+  `history/*.jsonl` are renamed to `*.jsonl.v1` (kept for a person to read, not
+  converted: what ended before the upgrade is no longer in `history` and
+  `log`), and a `state.json` of version 2 is written. What the daemon cannot
+  observe again is carried: the keeps, the jobs that are queued or running, the
+  active leases, the schedules, when each reaction and schedule was last
+  started, the last use of each workspace, the notes counter and the push
+  cursor, and the last watch seq (the greater of the file's and the history's,
+  so no seq is given twice). The gauges, the sightings, what a reaction waits
+  for, the loads of the leases, the census and the notes of the inbox are
+  dropped and are observed again. A part that cannot be read fails the open
+  naming `state.json` and the part, and leaves every file as it was. A crash
+  during the upgrade is resumed by the next open.
+- When `cleanup.roots` is set, it now limits what `clean` cleans: a workspace
+  a job ran in that lies outside every root is skipped (a job run in the home
+  directory no longer makes `clean` walk the home), and a workspace under a
+  root that could not be read is skipped as well, with the root reported as
+  unreadable. With no roots set, every workspace lanectl knows is looked into
+  as before.
+- The places the operating system protects in the home directory now keep out
+  every walk of `clean` too (finding work trees under `cleanup.roots` and
+  cleaning), not only the census.
+- A `cleanup.roots` entry that is, or lies in, a protected place is refused
+  naming `cleanup.roots`, the entry and the place, as a `census.scan` entry
+  is.
 - The store is plain files, and SQLite is gone: the daemon holds its state in
   memory and keeps it in `state.json` (written beside and renamed over) and in
   JSON Lines under `history/` (`jobs`, `events` and `watch`, files of 10,000
-  lines, the newest 4 of each kept). A daemon that finds the `lanectl.db` of an
-  earlier version and none of these files imports its jobs, leases, events,
-  watch events, inbox, keeps and push cursor once with the system's `sqlite3`
-  and renames it to `lanectl.db.imported`; without `sqlite3` it says so in the
-  log and starts with no history. The schedules, the runs of the reactions,
-  the gauges, the sightings and the census start again. The error kind
+  lines, the newest 4 of each kept). The records are the domain types written
+  as JSON. A `lanectl.db` of an earlier SQLite version is not read: the daemon
+  starts with an empty store and leaves the file alone. The error kind
   `store_busy` (503) is gone. The status lines of a daemon that never started
   or is not running are gone: `status` only ever shows a running daemon.
 - Breaking: the setting `timing.store_busy_timeout` (and its variable

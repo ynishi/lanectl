@@ -1,7 +1,9 @@
 //! The cleaner port over the file system.
 //!
 //! ```text
-//!   places(workspace, recipes, boundaries)   spawn_blocking:
+//!   places(workspace, recipes, boundaries, protection)   spawn_blocking; the home of the protection
+//!        made canonical:
+//!        entrance(protection.standing_of(workspace)) not Open ──> not searched (the workspace is unreadable)
 //!        the workspace's canonical path must be its key, and a directory; else
 //!        it is not there (nothing found) or it cannot be looked at (the workspace is unreadable)
 //!        a walk from the workspace down to PLACE_SEARCH_DEPTH levels:
@@ -13,6 +15,9 @@
 //!             `.git`)   (Boundaries::allows of the answer for it)
 //!             a directory that cannot be listed, a subdirectory that cannot be compared with the
 //!             boundaries, or a name that is not a name of a place ──> unreadable
+//!             a subdirectory entrance does not open is neither entered nor looked into for a
+//!             `.git`: a place the operating system protects ──> passed over (out by rule);
+//!             the home not known ──> unreadable
 //!   inspect(workspace, place, rules, boundaries)   spawn_blocking:
 //!        the place's path must be real directories all the way (a link on the way is refused)
 //!        the names of the regular files directly in the place  ──> which markers stand beside a rule's directory
@@ -158,6 +163,22 @@
 //!   files only, so a link to a big file outside adds nothing.
 //! - What a walk could not read is in [`Places::unreadable`]: it is never
 //!   taken for a directory with no recipe in it.
+//! - The search for places does not enter a place the operating system
+//!   protects (`Desktop`, `Documents`, and the others the domain's
+//!   [`entrance`](crate::domain::protected::entrance) names), the workspace
+//!   itself included: it asks before it enters or looks into a directory, and
+//!   keeps no list of names of its own. A protected place below the workspace
+//!   is out of the search by rule, as a boundary is: it is passed over and is
+//!   not in [`Places::unreadable`], which is kept for what could not be told
+//!   (a directory below the workspace when the home is not known), so a
+//!   protected folder in a workspace does not keep the workspace for ever. A
+//!   workspace that is itself, or lies in, a protected place (or any workspace
+//!   when the home is not known) is not searched at all and its search is
+//!   unreadable, so the time of its output is not read and it is kept for its
+//!   unknown activity; that answer is the workspace's own and does not touch
+//!   the discovery the sweeps look at. The other walks here (`inspect`, `holds_boundary`, `measure`,
+//!   `remove`) go only below a place this search found, and a place is never
+//!   found in or below a protected one.
 //! - The file system is read and written on tokio's blocking pool, so the
 //!   async side does not block. A removal that has started is not stopped by
 //!   dropping the future that awaits it.
@@ -180,7 +201,7 @@ use thiserror::Error;
 
 use super::remove_at;
 use super::tree_names::{NEVER_ENTERED, WORK_TREE_MARK};
-use super::workspace_fs::matches;
+use super::workspace_fs::{canonical_protection, entrance_of, matches};
 use crate::app::ports::{Cleaner, CleanerError};
 use crate::domain::cleanup::{
     ArtifactCandidate, ArtifactDir, ArtifactRule, Boundaries, BoundaryAnswer, DirState,
@@ -189,6 +210,7 @@ use crate::domain::cleanup::{
 };
 use crate::domain::holding::WholeRemoval;
 use crate::domain::ids::{RecipeName, WorkspaceKey};
+use crate::domain::protected::{Entrance, Protection};
 
 /// Looks at and removes the output directories of workspaces on the local file
 /// system.
@@ -732,17 +754,25 @@ fn places_blocking(
     workspace: &WorkspaceKey,
     recipes: &[PlaceRecipe],
     boundaries: &Boundaries,
+    protection: &Protection,
 ) -> Places {
+    let not_searched = || Places {
+        found: Vec::new(),
+        unreadable: vec![PlaceDir::root()],
+    };
+    let protection = canonical_protection(protection);
+    // The workspace itself is a directory the search enters: one that is, or
+    // lies in, a protected place is not searched at all.
+    if entrance_of(&protection, Path::new(workspace.as_str())) != Entrance::Open {
+        return not_searched();
+    }
     let root = match root_of(workspace) {
         Rooted::Ready(root) => root,
         // A workspace that is not there has no place in it.
         Rooted::Gone => return Places::default(),
         Rooted::Unusable(refusal) => {
             tracing::warn!(%refusal, "a workspace cannot be searched for places");
-            return Places {
-                found: Vec::new(),
-                unreadable: vec![PlaceDir::root()],
-            };
+            return not_searched();
         }
     };
     let never_entered: Vec<&str> = NEVER_ENTERED
@@ -764,6 +794,7 @@ fn places_blocking(
                 recipes,
                 boundaries: &boundaries,
                 never_entered: &never_entered,
+                protection: &protection,
             },
             (&place, &path, level),
             &mut places,
@@ -779,6 +810,8 @@ struct Search<'a> {
     /// The boundaries as resolved ([`resolve_boundaries`]).
     boundaries: &'a [Option<PathBuf>],
     never_entered: &'a [&'a str],
+    /// The places not entered, with the home canonical.
+    protection: &'a Protection,
 }
 
 /// Looks at one directory of the search: which recipes' marker files stand in
@@ -850,6 +883,18 @@ fn search_one(
             places.unreadable.push(place.clone());
             continue;
         };
+        // A place the operating system protects is not entered, nor looked
+        // into for a `.git`: it is out of every search by rule, as a boundary
+        // is, so it is passed over and not called unreadable. Only a place
+        // whose standing cannot be told (the home not known) is unreadable.
+        match entrance_of(search.protection, &child_path) {
+            Entrance::Open => {}
+            Entrance::Protected(_) => continue,
+            Entrance::HomeUnknown => {
+                places.unreadable.push(child);
+                continue;
+            }
+        }
         // arch-lint: allow(no-sync-io) reason="runs on the blocking pool (spawn_blocking in places)"
         match std::fs::symlink_metadata(&child_path) {
             Ok(meta) if meta.dev() != root.device => continue,
@@ -987,10 +1032,13 @@ impl Cleaner for FsCleaner {
         workspace: &WorkspaceKey,
         recipes: &[PlaceRecipe],
         boundaries: &Boundaries,
+        protection: &Protection,
     ) -> Places {
         let (key, owned, bounded) = (workspace.clone(), recipes.to_vec(), boundaries.clone());
+        let guarded = protection.clone();
         let searched =
-            tokio::task::spawn_blocking(move || places_blocking(&key, &owned, &bounded)).await;
+            tokio::task::spawn_blocking(move || places_blocking(&key, &owned, &bounded, &guarded))
+                .await;
         match searched {
             Ok(places) => places,
             Err(error) => {

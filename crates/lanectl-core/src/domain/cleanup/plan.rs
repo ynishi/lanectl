@@ -113,6 +113,15 @@ pub enum KeepReason {
     Busy,
     /// Whether such a process is there could not be told.
     BusyUnknown,
+    /// Roots were walked and the workspace lies under none of them, so it was
+    /// not looked into ([`Discovery::reach`](super::Discovery::reach)
+    /// decides it, before [`plan`]).
+    OutsideRoots,
+    /// It lies under a root the walk could not go through, so whether it is
+    /// inside the roots is not known and it was not looked into
+    /// ([`Discovery::reach`](super::Discovery::reach) decides it, before
+    /// [`plan`]).
+    RootUnreadable,
 }
 
 /// Declares which reasons for keeping a workspace the daemon's record keeps,
@@ -159,6 +168,8 @@ recorded_keeps! {
         | KeepReason::NotTracked
         | KeepReason::RecentlyUsed
         | KeepReason::OtherVolume
+        | KeepReason::OutsideRoots
+        | KeepReason::RootUnreadable
 }
 
 /// What to do with one workspace.

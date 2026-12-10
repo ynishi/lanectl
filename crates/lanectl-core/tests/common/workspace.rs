@@ -11,10 +11,11 @@ use lanectl_core::app::ports::{
     Located, WorkspaceError, WorkspaceFinder, WorkspaceInspector, WorkspaceLocation,
 };
 use lanectl_core::domain::cleanup::{
-    ArtifactDir, Discovery, Keep, KeepPath, KeepRelation, ScanDir, TargetMatch, TargetRule,
-    WorkspaceGroup,
+    ArtifactDir, Discovery, Keep, KeepPath, KeepRelation, RootWalk, ScanDir, TargetMatch,
+    TargetRule, WalkedRoots, WorkspaceGroup,
 };
 use lanectl_core::domain::ids::{RecipeName, WorkspaceKey};
+use lanectl_core::domain::protected::Protection;
 use lanectl_core::domain::recipe::Recipes;
 use lanectl_core::domain::time::Span;
 use lanectl_core::domain::worktree::Inner;
@@ -128,6 +129,7 @@ impl ScriptedWorkspaces {
                 .iter()
                 .map(|raw| ScanDir::new(*raw).unwrap())
                 .collect(),
+            roots: WalkedRoots::NotWalked,
         };
     }
 
@@ -204,14 +206,39 @@ impl ScriptedWorkspaces {
 }
 
 impl WorkspaceFinder for ScriptedWorkspaces {
+    /// What was planted, with each root asked for reported as walked, unless
+    /// it was planted as a directory that could not be read: then it is
+    /// reported as one the walk could not go through. A root here is written
+    /// as its canonical path already.
     fn find(
         &self,
         roots: &[ScanDir],
         skip: &[ArtifactDir],
+        _protection: &Protection,
     ) -> impl Future<Output = Discovery> + Send {
         let mut state = self.0.lock().unwrap();
         state.find_questions.push((roots.to_vec(), skip.to_vec()));
-        let found = state.discovery.clone();
+        let walked = roots
+            .iter()
+            .map(|root| {
+                let canonical = WorkspaceKey::new(root.as_str()).unwrap();
+                if state.discovery.unreadable.contains(root) {
+                    RootWalk::Unreadable {
+                        written: root.clone(),
+                        canonical: Some(canonical),
+                    }
+                } else {
+                    RootWalk::Walked {
+                        written: root.clone(),
+                        canonical,
+                    }
+                }
+            })
+            .collect();
+        let found = Discovery {
+            roots: WalkedRoots::Walked(walked),
+            ..state.discovery.clone()
+        };
         std::future::ready(found)
     }
 }

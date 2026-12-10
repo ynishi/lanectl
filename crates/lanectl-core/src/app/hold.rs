@@ -281,6 +281,7 @@ impl<S: Store, C: Clock, I, P: ProcessTable, R, G, W, H, L, K, T>
         let found = Discovery {
             found: discovery.found,
             unreadable: Vec::new(),
+            roots: discovery.roots,
         };
         let ((hold, until), taken) = self
             .take_hold(mode, move |tx, queue, taken, until| {

@@ -18,8 +18,8 @@
 //!                              private ─────────> Placed::Private
 //!                              loose ──tighten──> Placed::Private | Placed::CouldNotTighten
 //!                              not the user's ──> Placed::NotOwner
-//!         FileStore::open_daemon(state dir)   the files read into memory; an old lanectl.db
-//!                                             imported once (store_files::import)
+//!         FileStore::open(state dir)          the files read into memory; a store of version 1
+//!                                             upgraded first (store_files::v1)
 //!         ──> DaemonPorts
 //!
 //!   assemble_client(settings, locations)     every other command: the ports with NoStore; no state dir, no store
@@ -239,8 +239,11 @@ impl Cleaner for MachineCleaner {
         workspace: &WorkspaceKey,
         recipes: &[PlaceRecipe],
         boundaries: &Boundaries,
+        protection: &Protection,
     ) -> Places {
-        self.files.places(workspace, recipes, boundaries).await
+        self.files
+            .places(workspace, recipes, boundaries, protection)
+            .await
     }
 
     async fn inspect(
@@ -697,7 +700,7 @@ mod tests {
         let state = dir.join(STATE_FILE);
         tokio::fs::write(
             &state,
-            r#"{"version":1,"last_seq":0,"jobs":[],"leases":[],"small":{}}"#,
+            r#"{"version":2,"last_seq":0,"jobs":[],"leases":[],"small":{}}"#,
         )
         .await
         .unwrap();

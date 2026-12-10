@@ -2,9 +2,11 @@
 //! user named (rule R-U1, decision DEC-12).
 //!
 //! ```text
-//!   find(roots, skip)  ──> Discovery { found: [WorkspaceKey], unreadable: [ScanDir] }     (never fails)
+//!   find(roots, skip, protection)
+//!        ──> Discovery { found: [WorkspaceKey], unreadable: [ScanDir], roots: WalkedRoots }   (never fails)
 //!        for each root, a walk below it for directories that directly hold an entry
-//!        called `.git` (a directory, or a file, as a linked work tree has)
+//!        called `.git` (a directory, or a file, as a linked work tree has); before it enters
+//!        a directory, the root included: entrance(protection.standing_of(dir))
 //! ```
 //!
 //! # Invariants
@@ -31,6 +33,18 @@
 //!   searched for work trees and is not itself a found one, so a work tree in
 //!   or below it is not a workspace of the run through the walk; a workspace a
 //!   job was run in is known from the record and is judged on its own.
+//! - The walk does not enter a place the operating system protects: before
+//!   it enters a directory, the root included, it asks
+//!   [`entrance`](crate::domain::protected::entrance) with the `protection` it
+//!   is given, and a directory that is not open is not entered. A protected
+//!   place below a root is excluded by rule and is not in
+//!   [`Discovery::unreadable`]: that list says the discovery is incomplete,
+//!   which stops every sweep, and only what could not be told belongs there
+//!   (a directory when the home is not known, or a root that is not walked).
+//! - [`Discovery::roots`] has one entry for each root asked, walked or not,
+//!   spelt as written and, when it could be made, the way a key is spelt, so
+//!   the use case can tell a workspace under a root from one that is not, and
+//!   from one under a root that could not be walked ([`Discovery::reach`]).
 //! - [`WorkspaceFinder::find`] does not fail and does not block the polling
 //!   thread; an adapter moves its walk to a thread meant for blocking.
 //!   Dropping its future loses nothing, since it only reads.
@@ -40,17 +54,20 @@
 use std::future::Future;
 
 use crate::domain::cleanup::{ArtifactDir, Discovery, ScanDir};
+use crate::domain::protected::Protection;
 
 /// Finds the work trees under the roots.
 pub trait WorkspaceFinder: Send + Sync {
     /// The work tree roots found below each of `roots` (and the roots
-    /// themselves, when they are one), and the directories that could not be
-    /// read. `skip` names the directories the walk does not go into below a
-    /// work tree it found, besides `.git` and `node_modules`, which it never
-    /// goes into.
+    /// themselves, when they are one), the directories that could not be
+    /// read or were not entered, and the roots as they were walked. `skip`
+    /// names the directories the walk does not go into below a work tree it
+    /// found, besides `.git` and `node_modules`, which it never goes into.
+    /// `protection` says which places of the disk are not entered.
     fn find(
         &self,
         roots: &[ScanDir],
         skip: &[ArtifactDir],
+        protection: &Protection,
     ) -> impl Future<Output = Discovery> + Send;
 }

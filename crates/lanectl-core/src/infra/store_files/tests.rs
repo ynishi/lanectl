@@ -1,14 +1,21 @@
 //! The file store: what a write keeps across a reopen, what a failed write
-//! leaves, the rotation of the history and a damaged history.
+//! leaves, the rotation of the history, a damaged history, and the upgrade of
+//! a store of version 1.
 
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use serde_json::{Value, json};
+
 use super::{FileStore, HISTORY_DIR, STATE_FILE};
 use crate::app::ports::{Store, StoreError, Which};
-use crate::domain::ids::{OwnerName, OwnerQuery};
+use crate::domain::cleanup::{KeepEnd, WorkspaceUse};
+use crate::domain::health::ScheduleName;
+use crate::domain::ids::{OwnerName, OwnerQuery, WorkspaceKey};
 use crate::domain::inbox::Read;
-use crate::domain::time::Timestamp;
+use crate::domain::job::JobState;
+use crate::domain::lease::Lease;
+use crate::domain::time::{Span, Timestamp};
 use crate::domain::watch::{Seq, WatchEvent};
 
 fn at(micros: i64) -> Timestamp {
@@ -235,6 +242,343 @@ async fn a_line_in_the_middle_that_is_not_a_record_is_corrupt() {
     tokio::fs::write(&file, format!("not a record\n{text}"))
         .await
         .unwrap();
+    assert!(matches!(
+        FileStore::open(dir.path()),
+        Err(StoreError::Corrupt(_))
+    ));
+}
+
+const V1_JOB: &str = "01890000-0000-7000-8000-000000000001";
+const V1_LEASE: &str = "01890000-0000-7000-8000-000000000002";
+const V1_KEEP: &str = "01890000-0000-7000-8000-000000000003";
+const V1_HISTORY: &str = "jobs.000001.jsonl";
+
+/// A keep as version 1 wrote it: it lapses after a day unused.
+fn v1_keep() -> Value {
+    json!({
+        "id": V1_KEEP,
+        "path": "/work/proj",
+        "owner": "agent-a",
+        "declared_at": 1_500,
+        "idle": 86_400_000_000_i64,
+    })
+}
+
+/// A `state.json` of version 1 with `keep`, a running job and its lease, a
+/// schedule, a use, and parts that are dropped.
+fn v1_state(keep: Value) -> Value {
+    let evidence = json!({"kind": "processes", "processes": [{"pid": 4242, "started_at": 1_000}]});
+    json!({
+        "version": 1,
+        "last_seq": 7,
+        "next_note": 3,
+        "jobs": [{
+            "id": V1_JOB,
+            "owner_name": "agent-a",
+            "owner_evidence": evidence,
+            "work": {"kind": "command", "program": "cargo", "args": ["build"]},
+            "workspace": "/work/proj",
+            "class": "build",
+            "priority": 0,
+            "status": "running",
+            "queued_at": 2_000,
+            "started_at": 3_000,
+            "lease_id": V1_LEASE,
+        }],
+        "leases": [{
+            "id": V1_LEASE,
+            "job_id": V1_JOB,
+            "lane": "local",
+            "class": "build",
+            "holder_name": "agent-a",
+            "holder_evidence": evidence,
+            "work_kind": "command",
+            "granted_at": 3_000,
+            "status": "active",
+            "heartbeat_at": 4_000,
+            "heartbeat_within": 30_000_000,
+        }],
+        "keeps": [keep],
+        "schedules": [{"name": "disk-free", "first_seen_at": 500}],
+        "reaction_runs": [{
+            "key": "disk-free",
+            "last_attempt_at": 900,
+            "waiting_reason": "not read",
+            "waiting_since": 800,
+        }],
+        "gauges": [{"not": "read"}],
+        "sightings": [{"not": "read"}],
+        "loads": [{"not": "read"}],
+        "census": {"not": "read"},
+        "push_cursor": 5,
+        "notes": [{"id": 1, "owner": "agent-a", "seq": 6, "at": 100}],
+        "uses": [{"workspace": "/work/proj", "job": 3_000, "lease": 4_000}],
+    })
+}
+
+/// Writes `state` as `state.json` and one history file of version 1 into
+/// `dir`; the text of `state.json`.
+async fn write_v1(dir: &Path, state: &Value) -> Vec<u8> {
+    let bytes = serde_json::to_vec_pretty(state).unwrap();
+    tokio::fs::write(dir.join(STATE_FILE), &bytes)
+        .await
+        .unwrap();
+    let history = dir.join(HISTORY_DIR);
+    tokio::fs::create_dir(&history).await.unwrap();
+    tokio::fs::write(
+        history.join(V1_HISTORY),
+        format!("{{\"job\":{{\"id\":\"{V1_JOB}\",\"owner_name\":\"agent-a\"}}}}\n"),
+    )
+    .await
+    .unwrap();
+    bytes
+}
+
+fn v1_copy(dir: &Path) -> std::path::PathBuf {
+    dir.join(format!("{STATE_FILE}.v1"))
+}
+
+#[tokio::test]
+async fn a_store_of_version_1_is_upgraded_keeping_what_cannot_be_observed_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = write_v1(dir.path(), &v1_state(v1_keep())).await;
+
+    let store = FileStore::open(dir.path()).unwrap();
+    let (keeps, jobs, leases, schedules) = store
+        .read(|tx| {
+            Ok((
+                tx.keeps()?,
+                tx.live_jobs()?,
+                tx.active_leases()?,
+                tx.schedules()?,
+            ))
+        })
+        .await
+        .unwrap();
+    let (uses, lease_uses, cursor, newest) = store
+        .read(|tx| {
+            Ok((
+                tx.workspace_uses()?,
+                tx.lease_uses()?,
+                tx.push_cursor()?,
+                tx.newest_watch_seq()?,
+            ))
+        })
+        .await
+        .unwrap();
+    assert_eq!(keeps.len(), 1);
+    assert_eq!(keeps[0].id.as_uuid().to_string(), V1_KEEP);
+    assert_eq!(keeps[0].path.as_str(), "/work/proj");
+    assert_eq!(
+        keeps[0].end,
+        KeepEnd::Idle(Span::from_micros(86_400_000_000))
+    );
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].id().as_uuid().to_string(), V1_JOB);
+    assert!(
+        matches!(jobs[0].state(), JobState::Running { lease, .. } if lease.as_uuid().to_string() == V1_LEASE),
+        "{:?}",
+        jobs[0].state()
+    );
+    assert_eq!(leases.len(), 1);
+    match &leases[0] {
+        Lease::Active(active) => {
+            assert_eq!(active.job(), jobs[0].id());
+            assert_eq!(active.heartbeat_at(), at(4_000));
+        }
+        Lease::Ended(ended) => panic!("{ended:?}"),
+    }
+    assert_eq!(
+        schedules,
+        [(ScheduleName::new("disk-free").unwrap(), at(500))]
+    );
+    let workspace = WorkspaceKey::new("/work/proj").unwrap();
+    assert_eq!(
+        uses,
+        [WorkspaceUse {
+            workspace: workspace.clone(),
+            last_used: at(3_000)
+        }]
+    );
+    assert_eq!(
+        lease_uses,
+        [WorkspaceUse {
+            workspace,
+            last_used: at(4_000)
+        }]
+    );
+    assert_eq!(cursor, Some(Seq::new(5)));
+    assert_eq!(newest, Seq::new(7));
+    let runs = store.read(|tx| tx.reaction_runs()).await.unwrap();
+    assert_eq!(runs.len(), 1, "the last start of a schedule is carried");
+    assert_eq!(runs[0].0.as_str(), "disk-free");
+    assert_eq!(runs[0].1.last_attempt_at, Some(at(900)));
+    assert_eq!(runs[0].1.waiting, None);
+    assert!(watch(&store).await.is_empty(), "the history is not carried");
+
+    assert_eq!(
+        files_in(&dir.path().join(HISTORY_DIR)).await,
+        BTreeSet::from([format!("{V1_HISTORY}.v1")])
+    );
+    assert_eq!(tokio::fs::read(v1_copy(dir.path())).await.unwrap(), old);
+    let state: Value =
+        serde_json::from_slice(&tokio::fs::read(dir.path().join(STATE_FILE)).await.unwrap())
+            .unwrap();
+    assert_eq!(state["version"], 2);
+    assert_eq!(
+        append(&store, 10).await,
+        Seq::new(8),
+        "no seq is given twice"
+    );
+    drop(store);
+
+    let before = tokio::fs::read(dir.path().join(STATE_FILE)).await.unwrap();
+    let store = FileStore::open(dir.path()).unwrap();
+    assert_eq!(store.read(|tx| tx.keeps()).await.unwrap().len(), 1);
+    assert_eq!(watch(&store).await.len(), 1);
+    assert_eq!(
+        tokio::fs::read(dir.path().join(STATE_FILE)).await.unwrap(),
+        before,
+        "a second open changes nothing"
+    );
+    assert_eq!(tokio::fs::read(v1_copy(dir.path())).await.unwrap(), old);
+    assert_eq!(
+        files_in(&dir.path().join(HISTORY_DIR)).await,
+        BTreeSet::from([format!("{V1_HISTORY}.v1"), "watch.000001.jsonl".to_owned()])
+    );
+}
+
+#[tokio::test]
+async fn a_seq_of_the_version_1_history_beyond_the_state_file_is_never_given_again() {
+    let dir = tempfile::tempdir().unwrap();
+    // `state.json` says 7, but version 1 wrote events 8 to 12 into its history
+    // and stopped before it wrote `state.json` again.
+    write_v1(dir.path(), &v1_state(v1_keep())).await;
+    let watch_v1 = "watch.000001.jsonl";
+    tokio::fs::write(
+        dir.path().join(HISTORY_DIR).join(watch_v1),
+        "{\"seq\":8,\"event\":\"not read\"}\nnot a record\n{\"seq\":12,\"event\":\"not read\"}\n",
+    )
+    .await
+    .unwrap();
+
+    let store = FileStore::open(dir.path()).unwrap();
+    let newest = store.read(|tx| tx.newest_watch_seq()).await.unwrap();
+    assert_eq!(newest, Seq::new(12));
+    assert_eq!(
+        append(&store, 10).await,
+        Seq::new(13),
+        "the next seq is beyond every seq the history of version 1 gave"
+    );
+    assert_eq!(
+        files_in(&dir.path().join(HISTORY_DIR)).await,
+        BTreeSet::from([
+            format!("{V1_HISTORY}.v1"),
+            format!("{watch_v1}.v1"),
+            "watch.000001.jsonl".to_owned(),
+        ])
+    );
+}
+
+#[tokio::test]
+async fn an_upgrade_resumed_after_the_history_was_set_aside_never_gives_a_seq_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    // The crash came between the renames and the new `state.json`: one watch
+    // file is moved already, a second one is not.
+    write_v1(dir.path(), &v1_state(v1_keep())).await;
+    let history = dir.path().join(HISTORY_DIR);
+    tokio::fs::write(
+        history.join("watch.000001.jsonl.v1"),
+        "{\"seq\":8,\"event\":\"not read\"}\n{\"seq\":12,\"event\":\"not read\"}\n",
+    )
+    .await
+    .unwrap();
+    tokio::fs::write(
+        history.join("watch.000002.jsonl"),
+        "{\"seq\":9,\"event\":\"not read\"}\n",
+    )
+    .await
+    .unwrap();
+
+    let store = FileStore::open(dir.path()).unwrap();
+    assert_eq!(
+        store.read(|tx| tx.newest_watch_seq()).await.unwrap(),
+        Seq::new(12)
+    );
+    assert_eq!(append(&store, 10).await, Seq::new(13));
+    assert_eq!(
+        files_in(&history).await,
+        BTreeSet::from([
+            format!("{V1_HISTORY}.v1"),
+            "watch.000001.jsonl.v1".to_owned(),
+            "watch.000002.jsonl.v1".to_owned(),
+            "watch.000001.jsonl".to_owned(),
+        ])
+    );
+}
+
+#[tokio::test]
+async fn a_state_file_of_version_1_that_has_the_small_part_is_loaded_as_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    // The format of main before the number moved to 2: it has `small`, so it
+    // is not upgraded.
+    tokio::fs::write(
+        dir.path().join(STATE_FILE),
+        r#"{"version":1,"last_seq":0,"jobs":[],"leases":[],"small":{}}"#,
+    )
+    .await
+    .unwrap();
+
+    let store = FileStore::open(dir.path()).unwrap();
+    assert!(store.read(|tx| tx.keeps()).await.unwrap().is_empty());
+    assert!(
+        !v1_copy(dir.path()).exists(),
+        "no copy is made of a file that is not upgraded"
+    );
+}
+
+#[tokio::test]
+async fn a_store_of_version_1_with_a_keep_that_cannot_be_read_fails_and_is_left_as_it_was() {
+    let dir = tempfile::tempdir().unwrap();
+    let broken = json!({
+        "id": "not a uuid",
+        "path": "/work/proj",
+        "owner": "agent-a",
+        "declared_at": 1_500,
+    });
+    let old = write_v1(dir.path(), &v1_state(broken)).await;
+
+    match FileStore::open(dir.path()) {
+        Err(StoreError::Corrupt(error)) => {
+            let text = error.to_string();
+            assert!(text.contains(STATE_FILE), "{text}");
+            assert!(text.contains("keeps"), "{text}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        files_in(dir.path()).await,
+        BTreeSet::from([STATE_FILE.to_owned(), HISTORY_DIR.to_owned()])
+    );
+    assert_eq!(
+        files_in(&dir.path().join(HISTORY_DIR)).await,
+        BTreeSet::from([V1_HISTORY.to_owned()])
+    );
+    assert_eq!(
+        tokio::fs::read(dir.path().join(STATE_FILE)).await.unwrap(),
+        old
+    );
+}
+
+#[tokio::test]
+async fn a_state_file_of_a_newer_version_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    tokio::fs::write(
+        dir.path().join(STATE_FILE),
+        r#"{"version":3,"last_seq":0,"jobs":[],"leases":[],"small":{}}"#,
+    )
+    .await
+    .unwrap();
     assert!(matches!(
         FileStore::open(dir.path()),
         Err(StoreError::Corrupt(_))

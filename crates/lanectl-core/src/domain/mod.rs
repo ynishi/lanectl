@@ -116,6 +116,7 @@
 //!           Warnings::step ─────────────> (Warnings, Option<WarnChange>)   (when a warning enters and leaves)
 //!   census  classify ───────────────────> CensusFindings    (what no root accounts for; paths are compared by the adapter)
 //!           CensusFindings::to_report ──> CensusReportStep  (what is recorded, and the Reported that stays)
+//!   protected entrance ─────────────────> Entrance          (whether any walk of the disk may enter a directory)
 //!   worktree plan ──────────────────────> WorktreePlan      (Candidate, or Keep with why; protection_of, Shield::of_inner, WorktreeGroup::of)
 //!   watched Watched::begin ─────────────> Begun             (whether there is anything to follow)
 //!           WatchSet::step ─────────────> WatchStep         (whether what is followed has ended)
@@ -143,6 +144,7 @@ pub mod lease;
 pub mod listen;
 pub(crate) mod names;
 pub mod owner;
+pub mod protected;
 pub mod queue;
 pub mod recipe;
 pub(crate) mod restore;

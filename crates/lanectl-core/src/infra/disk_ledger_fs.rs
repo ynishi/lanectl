@@ -90,11 +90,11 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use super::output_clock_fs::timestamp;
-use super::workspace_fs::{is_absent, keep_relation_of, resolved};
+use super::workspace_fs::{canonical_protection, is_absent, keep_relation_of, resolved};
 use crate::app::ports::DiskLedgerProbe;
 use crate::domain::census::{
-    CensusRoot, DirPath, DirState, Entrance, HeldSize, HomeDir, Placement, Protection, Snapshot,
-    TopDir, Withheld, WithheldWhy, entrance,
+    CensusRoot, DirPath, DirState, Entrance, HeldSize, Placement, Protection, Snapshot, TopDir,
+    Withheld, WithheldWhy, entrance,
 };
 use crate::domain::cleanup::{Keep, KeepRelation};
 use crate::domain::health::Bytes;
@@ -289,19 +289,6 @@ fn why_not_entered(judged: Entrance) -> Option<WithheldWhy> {
 /// against the home.
 fn kept_out(protection: &Protection, path: &Path) -> Option<WithheldWhy> {
     why_not_entered(entrance(&protection.standing_of(path)))
-}
-
-/// The protection with its home made canonical, the way the paths of the walk
-/// are, so that a home reached through a link compares with them. A home that
-/// cannot be made canonical cannot be compared with anything: it is not known.
-fn made_canonical(protection: &Protection) -> Protection {
-    let Protection::InHome(home) = protection else {
-        return protection.clone();
-    };
-    let real = resolved(Path::new(home.as_str()))
-        .ok()
-        .and_then(|real| real.to_str().and_then(|text| HomeDir::new(text).ok()));
-    real.map_or(Protection::HomeUnknown, Protection::InHome)
 }
 
 fn add_bytes(nodes: &mut [Node], index: usize, bytes: u64) {
@@ -623,7 +610,7 @@ fn survey_blocking(
     reported: &[DirPath],
     at: Timestamp,
 ) -> Snapshot {
-    let protection = made_canonical(protection);
+    let protection = canonical_protection(protection);
     let mut unreadable: Vec<DirPath> = Vec::new();
     let mut withheld: Vec<Withheld> = Vec::new();
     let mut nodes: Vec<Node> = Vec::new();

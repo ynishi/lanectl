@@ -371,7 +371,11 @@ The settings file:
   this file as well. `cleanup.keep` and `cleanup.roots` are set in this file;
   `lanectl keep` declares the same kind of keep from the command line.
   `cleanup.roots` is where `lanectl clean` looks for work trees
-  that no job was run in: nothing is looked for until you write it. A recipe's
+  that no job was run in: nothing is looked for until you write it. Once it is
+  written, a workspace a job was run in outside every root is not cleaned
+  either (it is reported as outside the roots). A root that is or lies in a
+  place the operating system protects (`Desktop`, `Documents` in the home, ..) is
+  refused, as a `census.scan` root is. A recipe's
   `output_clock` says whether the time its output was last written shows that a
   build ran (the built-in cargo recipe is `trusted`; a layer that writes
   `artifacts` without it makes it `untrusted`). A recipe's output can be taken
@@ -853,7 +857,13 @@ file that recipe names, in the workspace or in a directory below it where \
 the marker stands, and only from workspaces that have been idle for \
 `cleanup.idle_after`: the workspaces lanectl has run a job in, and the \
 git work trees (a directory with a `.git`) under the directories \
-`cleanup.roots` lists, which is empty unless you write it. \
+`cleanup.roots` lists, which is empty unless you write it. When \
+`cleanup.roots` is set, a workspace a job ran in that is not at or under \
+one of them is not looked into and is reported as outside the roots; \
+one under a root that could not be read is reported as such. \
+A place the operating system protects (`Desktop` and `Documents` in the home, \
+the mail and the photos under `Library` in the home, and the like) is never \
+entered: it is left out by rule, and a root may not be or lie in one. \
 `node_modules`, source files and the workspace itself are never removed. \
 A workspace with a lease or a waiting job, or in which (or in one that \
 overlaps it) a build or its daemon runs, is left alone, and so is a \

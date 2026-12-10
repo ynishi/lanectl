@@ -10,9 +10,11 @@
 //!
 //! ```text
 //!   Store::workspace_uses ──> [WorkspaceUse { workspace, last_used }]  ─┐
-//!   WorkspaceFinder::find(roots) ──> Discovery { found, unreadable } ───┴─ KnownSet::of ──> KnownSet
+//!   WorkspaceFinder::find(roots) ──> Discovery { found, unreadable, roots } ─┴─ KnownSet::of ──> KnownSet
 //!                                                                              │ keys()      the known workspaces
 //!                                                                              │ entries()   each with its job time, if any
+//!   Discovery::accounting_for(roots asked) ──> every root asked has a RootWalk (Walked | Unreadable)
+//!   Discovery::reach(key) ──> Inside | OutsideRoots | RootUnreadable   whether the cleaning looks into it at all
 //!   job time + Places + OutputClockReader ──> Activity ──> CleanTarget { key, activity } ──> plan
 //! ```
 //!
@@ -30,6 +32,21 @@
 //!   found one, so a work tree in or below it is not a workspace the run knows
 //!   through the walk. A workspace known from a job record is known whatever
 //!   the walk could read, and is judged on its own.
+//! - [`Discovery::reach`] is the one place that decides which known
+//!   workspaces a cleaning looks into. When roots were walked, a workspace at
+//!   or under none of them ([`Reach::OutsideRoots`]) is not looked into: a job
+//!   run in the home directory must not make the cleaning walk the home. It
+//!   stays known, so a sweep still holds it and a process in it still counts.
+//!   With no walk made (no root set), every known workspace is looked into.
+//!   A workspace under a root the walk could not go through (a
+//!   [`RootWalk::Unreadable`], a walked root that is in
+//!   [`Discovery::unreadable`] after all, or a root the walk was silent about,
+//!   which [`Discovery::accounting_for`] adds as unreadable) is
+//!   [`Reach::RootUnreadable`], never [`Reach::OutsideRoots`]: that it lies
+//!   outside the roots is not known, so the report does not say it. It is not
+//!   looked into either. A root is compared both as the settings wrote it and
+//!   as the walk spelt it (canonical, the way a key is spelt), so `/var/w` and
+//!   `/private/var/w` are one root.
 //! - A discovered workspace has no job time. That is not the same as a job
 //!   time of zero: [`Activity::job`](super::Activity::job) is `None` for it.
 //! - A [`CleanTarget`] is what [`plan`](super::plan) is given about one
@@ -38,6 +55,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::path::Path;
 
 use super::Activity;
 use crate::domain::ids::{InvalidName, WorkspaceKey};
@@ -97,6 +115,152 @@ pub struct Discovery {
     /// The directories that could not be read: they were not searched for work
     /// trees, so what is in them is not known.
     pub unreadable: Vec<ScanDir>,
+    /// What became of each root the walk was asked to go through.
+    pub roots: WalkedRoots,
+}
+
+/// What became of the roots of a walk.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum WalkedRoots {
+    /// No walk was made: no root is set, or the mode looks at nothing.
+    #[default]
+    NotWalked,
+    /// A walk was made: one entry for each root it was asked to go through.
+    Walked(Vec<RootWalk>),
+}
+
+/// One root of a walk: as the settings wrote it, and as the adapter spells a
+/// workspace key (canonical) when that could be made, so a key can be compared
+/// with it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RootWalk {
+    /// The walk went through it.
+    Walked {
+        /// The root as the settings wrote it.
+        written: ScanDir,
+        /// The root, canonical.
+        canonical: WorkspaceKey,
+    },
+    /// The walk could not go through it (it is not there, is not a directory,
+    /// could not be listed, or where it leads could not be told): what is
+    /// under it is not known.
+    Unreadable {
+        /// The root as the settings wrote it.
+        written: ScanDir,
+        /// The root, canonical, when that could be made.
+        canonical: Option<WorkspaceKey>,
+    },
+}
+
+impl RootWalk {
+    /// The root as the settings wrote it.
+    pub fn written(&self) -> &ScanDir {
+        match self {
+            Self::Walked { written, .. } | Self::Unreadable { written, .. } => written,
+        }
+    }
+
+    /// The spellings `workspace` is compared with: as written, and canonical.
+    fn spellings(&self) -> [Option<&str>; 2] {
+        match self {
+            Self::Walked { written, canonical } => {
+                [Some(written.as_str()), Some(canonical.as_str())]
+            }
+            Self::Unreadable { written, canonical } => [
+                Some(written.as_str()),
+                canonical.as_ref().map(WorkspaceKey::as_str),
+            ],
+        }
+    }
+
+    /// Whether `path` is at or under this root, by path components.
+    fn holds(&self, path: &Path) -> bool {
+        self.spellings()
+            .into_iter()
+            .flatten()
+            .any(|root| path.starts_with(Path::new(root)))
+    }
+}
+
+/// Whether a cleaning looks into a known workspace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    /// It does: it is at or under a root that was walked, or no root was.
+    Inside,
+    /// It does not: roots were walked and it is at or under none of them. A
+    /// workspace a job was run in elsewhere (the home directory, say) is
+    /// left alone.
+    OutsideRoots,
+    /// It does not: it is under a root the walk could not go through, so
+    /// whether it belongs to the roots, and what is around it, is not known.
+    /// It is not called outside the roots: it may well be inside them.
+    RootUnreadable,
+}
+
+impl Discovery {
+    /// Whether a cleaning looks into `workspace`. This is the one place that
+    /// decides it. The key and the roots are compared by path components, so
+    /// `/work2` is not under `/work`; with no walk made, every known workspace
+    /// is looked into. A root counts as walked only when the walk says so and
+    /// neither spelling of it is in [`Discovery::unreadable`]; a workspace
+    /// under a walked root is looked into even if another root it lies under
+    /// could not be walked.
+    pub fn reach(&self, workspace: &WorkspaceKey) -> Reach {
+        let WalkedRoots::Walked(roots) = &self.roots else {
+            return Reach::Inside;
+        };
+        let path = Path::new(workspace.as_str());
+        let mut under_unreadable = false;
+        for root in roots.iter().filter(|root| root.holds(path)) {
+            match root {
+                RootWalk::Walked { .. } if !self.unreadable_root(root) => return Reach::Inside,
+                RootWalk::Walked { .. } | RootWalk::Unreadable { .. } => under_unreadable = true,
+            }
+        }
+        if under_unreadable {
+            Reach::RootUnreadable
+        } else {
+            Reach::OutsideRoots
+        }
+    }
+
+    /// Whether either spelling of `root` is among the directories that could
+    /// not be read.
+    fn unreadable_root(&self, root: &RootWalk) -> bool {
+        root.spellings()
+            .into_iter()
+            .flatten()
+            .any(|spelt| self.unreadable.iter().any(|dir| dir.as_str() == spelt))
+    }
+
+    /// The discovery of a walk asked to go through `asked`, with every root of
+    /// `asked` the walk did not account for added as one it could not go
+    /// through, and named as unreadable: a root the walk is silent about is
+    /// not known to have been walked. With nothing asked it is as it was.
+    #[must_use]
+    pub fn accounting_for(mut self, asked: &[ScanDir]) -> Self {
+        if asked.is_empty() {
+            return self;
+        }
+        let mut roots = match std::mem::take(&mut self.roots) {
+            WalkedRoots::Walked(roots) => roots,
+            WalkedRoots::NotWalked => Vec::new(),
+        };
+        for written in asked {
+            if roots.iter().any(|root| root.written() == written) {
+                continue;
+            }
+            if !self.unreadable.contains(written) {
+                self.unreadable.push(written.clone());
+            }
+            roots.push(RootWalk::Unreadable {
+                written: written.clone(),
+                canonical: None,
+            });
+        }
+        self.roots = WalkedRoots::Walked(roots);
+        self
+    }
 }
 
 /// One known workspace, with the time of its last job when it has one.
@@ -190,7 +354,100 @@ mod tests {
         Discovery {
             found: found.iter().map(|raw| key(raw)).collect(),
             unreadable: Vec::new(),
+            roots: WalkedRoots::NotWalked,
         }
+    }
+
+    fn dir(raw: &str) -> ScanDir {
+        ScanDir::new(raw).unwrap()
+    }
+
+    fn walked(roots: &[&str]) -> Discovery {
+        Discovery {
+            roots: WalkedRoots::Walked(
+                roots
+                    .iter()
+                    .map(|raw| RootWalk::Walked {
+                        written: dir(raw),
+                        canonical: key(raw),
+                    })
+                    .collect(),
+            ),
+            ..Discovery::default()
+        }
+    }
+
+    #[test]
+    fn a_workspace_under_a_root_that_could_not_be_walked_is_not_called_outside_the_roots() {
+        let mut found = walked(&["/w"]);
+        let WalkedRoots::Walked(roots) = &mut found.roots else {
+            panic!("walked");
+        };
+        roots.push(RootWalk::Unreadable {
+            written: dir("/gone"),
+            canonical: None,
+        });
+        found.unreadable.push(dir("/gone"));
+        assert_eq!(found.reach(&key("/gone/a")), Reach::RootUnreadable);
+        assert_eq!(found.reach(&key("/w/a")), Reach::Inside);
+        assert_eq!(found.reach(&key("/home/me")), Reach::OutsideRoots);
+    }
+
+    #[test]
+    fn a_walked_root_that_is_unreadable_after_all_does_not_make_a_workspace_inside() {
+        let mut found = walked(&["/w", "/w/deep"]);
+        found.unreadable.push(dir("/w"));
+        assert_eq!(found.reach(&key("/w/a")), Reach::RootUnreadable);
+        assert_eq!(
+            found.reach(&key("/w/deep/a")),
+            Reach::Inside,
+            "another root it lies under was walked"
+        );
+    }
+
+    #[test]
+    fn a_root_the_walk_was_silent_about_is_added_as_one_it_could_not_go_through() {
+        let asked = [dir("/w"), dir("/v")];
+        let found = walked(&["/w"]).accounting_for(&asked);
+        assert_eq!(found.unreadable, [dir("/v")]);
+        assert_eq!(found.reach(&key("/v/a")), Reach::RootUnreadable);
+        assert_eq!(found.reach(&key("/w/a")), Reach::Inside);
+        let silent = Discovery::default().accounting_for(&asked);
+        assert_eq!(silent.reach(&key("/w/a")), Reach::RootUnreadable);
+        assert_eq!(
+            Discovery::default().accounting_for(&[]).roots,
+            WalkedRoots::NotWalked
+        );
+    }
+
+    #[test]
+    fn a_root_is_compared_as_written_and_as_canonical() {
+        let found = Discovery {
+            roots: WalkedRoots::Walked(vec![RootWalk::Walked {
+                written: dir("/var/w"),
+                canonical: key("/private/var/w"),
+            }]),
+            ..Discovery::default()
+        };
+        assert_eq!(found.reach(&key("/private/var/w/a")), Reach::Inside);
+        assert_eq!(found.reach(&key("/var/w/a")), Reach::Inside);
+    }
+
+    #[test]
+    fn with_roots_walked_a_workspace_at_or_under_one_is_looked_into_and_any_other_is_not() {
+        let found = walked(&["/w", "/srv/projects"]);
+        for inside in ["/w", "/w/a", "/srv/projects/x/y"] {
+            assert_eq!(found.reach(&key(inside)), Reach::Inside, "{inside}");
+        }
+        for outside in ["/home/me", "/w2/a", "/srv", "/"] {
+            assert_eq!(found.reach(&key(outside)), Reach::OutsideRoots, "{outside}");
+        }
+    }
+
+    #[test]
+    fn with_no_root_walked_every_workspace_is_looked_into_and_with_every_root_unreadable_none() {
+        assert_eq!(Discovery::default().reach(&key("/home/me")), Reach::Inside);
+        assert_eq!(walked(&[]).reach(&key("/w/a")), Reach::OutsideRoots);
     }
 
     #[test]

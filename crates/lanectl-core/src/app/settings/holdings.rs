@@ -53,12 +53,10 @@ use std::path::{Path, PathBuf};
 
 use super::cleanup::tool_program;
 use super::key::{self, CensusKey, SweepField, holding_key};
-use super::layered::{Stack, add, invalid};
+use super::layered::{Stack, add, invalid, protected_root_reason};
 use super::{ConfigValue, PartialCensus, PartialHolding, SettingEntry, SettingsError};
 use crate::app::keep::keep_path;
-use crate::domain::census::{
-    CensusRoot, CensusTerms, Entrance, InvalidCensusTerms, Protection, entrance,
-};
+use crate::domain::census::{CensusRoot, CensusTerms, InvalidCensusTerms, Protection};
 use crate::domain::cleanup::ParsedSweep;
 use crate::domain::holding::{
     Holding, HoldingKeyPath, HoldingPart, HoldingParts, HoldingRoot, InvalidHolding, InvalidLedger,
@@ -233,12 +231,13 @@ pub(super) fn census(
             )
         };
         let spelled = keep_path(path).map_err(|error| refused(error.to_string()))?;
-        let standing = protection.standing_of(Path::new(spelled.as_str()));
-        if let Entrance::Protected(place) = entrance(&standing) {
-            return Err(refused(format!(
-                "is or lies in {place} of the home directory, a place the operating system \
-                 protects: the census does not enter it, so a scan root may not be or lie in it"
-            )));
+        if let Some(reason) = protected_root_reason(
+            protection,
+            Path::new(spelled.as_str()),
+            "the census",
+            "a scan root",
+        ) {
+            return Err(refused(reason));
         }
         let root = CensusRoot::new(spelled.as_str()).map_err(|error| refused(error.to_string()))?;
         if !scan.contains(&root) {
