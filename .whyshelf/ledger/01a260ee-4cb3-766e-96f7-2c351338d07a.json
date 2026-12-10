@@ -1,0 +1,115 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "177140a5003128549517af9dab2dce508fb8bfd3",
+      "hash": "sha256:d5486cab117f5676d334dbedd73628fbbd224f4887ccca38088f264507a7a53e",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/app/order_stop.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "c506bce2e7107de14f9b31af3066a585e8b28933",
+      "hash": "sha256:3278c48376c835af0deae8c85902d5370b082d1a38e16a8a4692fbaf137a722f",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/app/reaction.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "f2f4091a171593dd0591089a2975627896289815",
+      "hash": "sha256:b750e63c14c63863eb6c53ee2eee22c211b8e12fa8524290982af2cec9ff29fa",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/health/preempt.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "86839e2427a0164c4c8fd59ce21b5a0d38c4eafb",
+      "hash": "sha256:389b4e691209573c6070ab7c1f23b6654d5e02abb4eb6567a6333102ee73927e",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/health/rank.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "a4e3e5818216161295efc5dcc8dc563669239bc2",
+      "hash": "sha256:a601dc7b52040b8013bbce9df690861f2cf1b36e821641ba6ba2dcbdc4af324b",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/health/record.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "10f0f8127e47098491b1c78529c7d2a71cf9fff7",
+      "hash": "sha256:0ed41dd731b0cab6f0aeaa8c65e68e22db833d52147cd1c89fadd35bc22d7df1",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/health/schedule.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "0ddd05ad8dff026c1c1a07ffc0eed100f08efec3",
+      "hash": "sha256:f51b8a5c6619a48ac6f22cd3bf5365e3c30a4049ee43b17cf60dd5c365b74ace",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/space/need.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "2304729c34565e1f713cb86819ed2580f3bbfe77",
+      "hash": "sha256:8157628bdf16eb26b2b99657c6ba0600e50139b52b593197f6fbcc26a85b6f7d",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_health.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "149d1877c423e2c1af475b1d96aa4b8810a3973c",
+      "hash": "sha256:1d0b68279647f3d6117590173b1643e2ae5ae6259d62386705e2f105e83bd39f",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_health_preempt.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "5bae1937ce8ee6dee8a1c50e9b538107f6d67410",
+      "hash": "sha256:873e01fd823c890d0b3a6ad80593359e0e8276f217e092dd5d98b8298d2a40ce",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_space_reclaim.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796922558914,
+  "expires": null,
+  "frame": [
+    {
+      "address": "fd4f75242fb3a8ccdddba947e381c8f2d4984e90",
+      "hash": "sha256:8b4e081ee54ca1e940d01ce0c96df9231e4b2687fb98fb85a778088460fa266c",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "37"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a25583-523e-71a4-8f73-d747f4bad884"
+    }
+  ],
+  "id": "01a260ee-4cb3-766e-96f7-2c351338d07a",
+  "kind": "decision",
+  "reason": "resources are found by name and a marker beside them, never measured for a reclaim, and cached; cargo test (2336 passed), clippy -D warnings and fmt passed",
+  "revision": "06344b9643eba41dfec1da6f547579bafb2fe800",
+  "seen": "sha256:6960db437a58f5a00eea59bb559d3f6be74f638d81a1cba6845d4596c5bcc3e5",
+  "seen_address": "11bf2e1f9333917062a336ea9fcb8e9cec744ef0",
+  "subject": "01a25586-f610-744e-be9b-d83d29615f57",
+  "v": 1,
+  "verb": "approve"
+}

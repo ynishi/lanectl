@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "af877b63ffc6afcf933e66d2780b55612cc292c2",
+      "hash": "sha256:7b98f1cb1b82ec23cf941f9a51f2b1239924dbbf85cce34bcfd34db1d9127cb5",
+      "link": "tests",
+      "name": "crates/lanectl/src/cli/args.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "0a3efb6a418d2336cafc66222f1771bdb057974c",
+      "hash": "sha256:98b4ee64ef6ccf3abfde3437f426e27a3250e18162abe0a5a342b47b4c9812f6",
+      "link": "tests",
+      "name": "crates/lanectl/src/cli/help.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796922558914,
+  "expires": null,
+  "frame": [
+    {
+      "address": "816eb1104b13667c999b4e4b80445e72e0f40ae5",
+      "hash": "sha256:84243a67e063a4b42c39c2a0f2ccabb478fff9959f9e02b6f2e259c96a9d0550",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "26"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a22fc5-1a18-7484-a8ab-c6d56c3ce1dd"
+    }
+  ],
+  "id": "01a260ee-4b45-765f-9563-044f33a85a4b",
+  "kind": "decision",
+  "reason": "resources are found by name and a marker beside them, never measured for a reclaim, and cached; cargo test (2336 passed), clippy -D warnings and fmt passed",
+  "revision": "06344b9643eba41dfec1da6f547579bafb2fe800",
+  "seen": "sha256:64680e76ff795ce3666c956e1b668b61f08d6fca6ec24f635dc3bb0f07d394b9",
+  "seen_address": "0fc4d14336865b5c3f5851b14ec56b47dfd27760",
+  "subject": "01a22fc5-1a18-7484-a8ab-c6d66cc144ac",
+  "v": 1,
+  "verb": "approve"
+}

@@ -1,0 +1,59 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "4327be3e3ee4e059fbd658615b0f33c614bdb24e",
+      "hash": "sha256:e10f3f567d8c6f40d0f822231249ca023af6e17532395bdbefa0acea1e70c06c",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/infra/assemble.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "5bb2bc7d1eb185839447ab86b62d994d99236475",
+      "hash": "sha256:83a4512731d604e5169927bf1900eedad1207607edd59b47ad0f9262dc385f5b",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/infra/store_files/tests.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "b867516e56ae3c1b759081431630c107f1c54fc8",
+      "hash": "sha256:964a137ec72110e27c2914abacd172f5c20f61e7171390f4a95558075cb44fb8",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/store_read_contract.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796922558914,
+  "expires": null,
+  "frame": [
+    {
+      "address": "225f5773161a1fc9feec75601c771cf05ce3a149",
+      "hash": "sha256:ccbe81cdbee242778450e3ca95b2cc1afe773ae5c5b058a90eb402175ac034cb",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "41"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a25b10-4a23-7c03-9d03-6e2f3a4b5c03"
+    }
+  ],
+  "id": "01a260ee-4cf0-75ac-88ac-f1bc4bec03b2",
+  "kind": "decision",
+  "reason": "resources are found by name and a marker beside them, never measured for a reclaim, and cached; cargo test (2336 passed), clippy -D warnings and fmt passed",
+  "revision": "06344b9643eba41dfec1da6f547579bafb2fe800",
+  "seen": "sha256:228e9a7cf9195a21bed900f3f3c348e63b6278455f2dae2cc03b8ffd7c370243",
+  "seen_address": "5a44d4e5bc5fcb8a4b79e4bb27060624427d63dc",
+  "subject": "01a25b10-4a24-7c04-9d04-6e2f3a4b5c04",
+  "v": 1,
+  "verb": "approve"
+}

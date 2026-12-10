@@ -1,0 +1,33 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796922558914,
+  "expires": null,
+  "frame": [
+    {
+      "address": "29a91d9770ef8dcf968fa099825d3ef9a377bfcb",
+      "hash": "sha256:53affe092c73eca9dbe293f297957785bc6dcdd0198db736426e511474c40335",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "33"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a250cb-5cec-7040-ba64-666d4fdb11bd"
+    }
+  ],
+  "id": "01a260ee-4d86-70d5-8bdc-632f8dbe6e52",
+  "kind": "decision",
+  "reason": "resources are found by name and a marker beside them, never measured for a reclaim, and cached; cargo test (2336 passed), clippy -D warnings and fmt passed",
+  "revision": "06344b9643eba41dfec1da6f547579bafb2fe800",
+  "seen": "sha256:b38a7cc99dd8db02cdee1ad0f3abd9a3491412d5ddce17f0c4d748a3922cd412",
+  "seen_address": "03faaaa97ae9044b3c7669961e2e025d3750cd34",
+  "subject": "01a260c1-ebba-7005-aafc-165d7ce9d019",
+  "v": 1,
+  "verb": "approve"
+}

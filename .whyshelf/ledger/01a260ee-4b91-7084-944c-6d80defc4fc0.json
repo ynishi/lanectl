@@ -1,0 +1,43 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "af877b63ffc6afcf933e66d2780b55612cc292c2",
+      "hash": "sha256:7b98f1cb1b82ec23cf941f9a51f2b1239924dbbf85cce34bcfd34db1d9127cb5",
+      "link": "tests",
+      "name": "crates/lanectl/src/cli/args.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796922558914,
+  "expires": null,
+  "frame": [
+    {
+      "address": "e23b5d04cb7be394737cb750f787d6e731081598",
+      "hash": "sha256:34ac480cd7c3e61e154ad340172c63bdec5fa2b45c42872a523cc52a513019ba",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "27"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a234e5-3d6a-77c8-a08f-69bfd701257a"
+    }
+  ],
+  "id": "01a260ee-4b91-7084-944c-6d80defc4fc0",
+  "kind": "decision",
+  "reason": "resources are found by name and a marker beside them, never measured for a reclaim, and cached; cargo test (2336 passed), clippy -D warnings and fmt passed",
+  "revision": "06344b9643eba41dfec1da6f547579bafb2fe800",
+  "seen": "sha256:08df24296f292cdcc5c821655a2b17da11d161c05a4fbb456aac61fe8991704e",
+  "seen_address": "fb9f5ee5acd2414a7579933531912a0de75be9c6",
+  "subject": "01a234e5-3d6a-77c8-a08f-69c093da2944",
+  "v": 1,
+  "verb": "approve"
+}

@@ -1,0 +1,91 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "875812d781c9db7fb8091c4e85c14ab693f556e6",
+      "hash": "sha256:eb6263638eb913d1c3c453d27ed0f4a9b32b1972f21abb89efedc8271f3ce689",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/space/discovery.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "0ddd05ad8dff026c1c1a07ffc0eed100f08efec3",
+      "hash": "sha256:f51b8a5c6619a48ac6f22cd3bf5365e3c30a4049ee43b17cf60dd5c365b74ace",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/space/need.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "a4b0e536eb0b6c1563a88c27b754d646de9bd746",
+      "hash": "sha256:d3ba011012872edc876a3f4c1e141cb6385b7f315e3bccd38eb6008a324dbe62",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/space/scope.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "7e063bb269e0f0800f919cf7825b9c430f25be60",
+      "hash": "sha256:acc776fbf420a954a9fc343fd09b90ad8f19f00fbcd78decc028588783e62750",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/space/selection.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "01c6c568dd92b0c2178bb7dac00cce586cd92262",
+      "hash": "sha256:af068d437a9452683c6e1c8338eb462c232dc0b62cc834f288bfbbc29ca6305b",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/space_cache_fs.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "b5f161a4dd76a3477f4119e9d5857698565de783",
+      "hash": "sha256:0eb5c6f77adc7a246e7abfaa1ed58055653dbdd430f83b97e3f72a5e31c51ba4",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/space_fs.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "5bae1937ce8ee6dee8a1c50e9b538107f6d67410",
+      "hash": "sha256:873e01fd823c890d0b3a6ad80593359e0e8276f217e092dd5d98b8298d2a40ce",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_space_reclaim.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796922558914,
+  "expires": null,
+  "frame": [
+    {
+      "address": "03faaaa97ae9044b3c7669961e2e025d3750cd34",
+      "hash": "sha256:b38a7cc99dd8db02cdee1ad0f3abd9a3491412d5ddce17f0c4d748a3922cd412",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "44"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a260c1-ebba-7005-aafc-165d7ce9d019"
+    }
+  ],
+  "id": "01a260ee-4db7-723c-9e11-f1b88b3d39ba",
+  "kind": "decision",
+  "reason": "resources are found by name and a marker beside them, never measured for a reclaim, and cached; cargo test (2336 passed), clippy -D warnings and fmt passed",
+  "revision": "06344b9643eba41dfec1da6f547579bafb2fe800",
+  "seen": "sha256:9f128403578a5c8eaea17b7d1407488f0d3070e3295e108f28ca85f0a3e267a4",
+  "seen_address": "98015af4b87857e2510b19752b8c6ef372feab25",
+  "subject": "01a260c2-1600-7657-b784-84237cfbbda4",
+  "v": 1,
+  "verb": "approve"
+}
