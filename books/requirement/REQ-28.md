@@ -8,7 +8,7 @@ For each place a reaction is written (an alert of memory, swap or processes; an 
 
 The error for a `do` a place does not have lists the kinds of that place, made from the same decision. Its text stays as it was for every place.
 
-That a project goes only with the removal of worktrees is one rule, read by the settings and the store.
+A step that writes `do = "worktrees"` or a `project`, which went with the removal of worktrees, is refused naming its key.
 
 The kind of a reaction and the words of a command line are given by the domain to whoever shows them.
 

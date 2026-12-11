@@ -9,7 +9,7 @@ The reason a process could not be placed has four forms. A function on it answer
 
 The value the judging reads has a fourth form, gone, beside inside a workspace, outside all, and could not be read. The one conversion makes "ended" gone and "not known" could not be read. A process the answer of the table says nothing of is still "could not be read".
 
-The judgment of a worktree to remove reads the same function where it named the form itself. Its answers are the same. The cleaning of workspaces, which read gone as elsewhere when it decided whether a workspace was busy, was replaced by the reclaim of space (DEC-42), which asks no process where it is.
+The judgment of a worktree to remove read the same function where it had named the form itself, until the removal of worktrees was removed; the guard is now the one reader. The cleaning of workspaces, which read gone as elsewhere when it decided whether a workspace was busy, was replaced by the reclaim of space (DEC-42), which asks no process where it is.
 
 The guard reads gone as it read "could not be read": the verdict is the same. A process that ended is not in the listing of the next round, so nothing is recorded differently.
 

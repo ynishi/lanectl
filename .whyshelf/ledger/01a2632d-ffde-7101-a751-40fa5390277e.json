@@ -1,0 +1,51 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "7a2aec7d3387663b9ffdfff3976788f7a01367c2",
+      "hash": "sha256:1ed0b872914fd09e6d4153c7aee7862f12c9ba9885f63762147c01ed35854696",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_run.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "4483ead79b7f56036d378bc2aac60933af2ae801",
+      "hash": "sha256:2d22abcac3ada8b92ad1261f3bf6517716148c1b78f59c61d7bfa8e216179aae",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796960288419,
+  "expires": null,
+  "frame": [
+    {
+      "address": "c94e6773173acfab66dee9cbafe5cf068cafc2c8",
+      "hash": "sha256:9e26247db96e22666dd6bc8e60901ebd5f0890ebbfa8cc949a643b2047ae7de2",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "2"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a21b0c-1d4d-7538-8e45-0f0be6abcf17"
+    }
+  ],
+  "id": "01a2632d-ffde-7101-a751-40fa5390277e",
+  "kind": "decision",
+  "reason": "books describe main a29f728: reactions are triggers with a cooldown (DEC-43), a disk alert runs in a reaction loop of its own (DEC-47), the reclaim measures nothing (DEC-44), the census is replaced by the free-space series (DEC-45), and keeps, worktree removal and the inbox are removed with the claim of a live lease as the only hold (DEC-46); the README says the disk has its own loop",
+  "revision": "a29f7284899d0df207421bb85e2bbe2c5958ebda",
+  "seen": "sha256:7cff2ba9aae097ef24b00b7c386a3f2517bf4f91a41288c24bc9a5a5606b89b6",
+  "seen_address": "2aa7e99603e7ce987ea91ebf8c82476f137e2869",
+  "subject": "01a21b0c-d8f4-726f-a2fd-6f943324fe3e",
+  "v": 1,
+  "verb": "approve"
+}

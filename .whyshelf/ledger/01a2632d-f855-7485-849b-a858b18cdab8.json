@@ -1,0 +1,11 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796960286594,
+  "id": "01a2632d-f855-7485-849b-a858b18cdab8",
+  "kind": "decision",
+  "reason": "the removal of worktrees was removed (69b049e); DEC-46 replaces it",
+  "seen": "sha256:e59c63e1bc4b18b4f34be04ea8c203bf03a8cc569d2191a4c20e8401f65edaef",
+  "subject": "01a22806-0cee-7789-bb7d-0d56105861b4",
+  "v": 1,
+  "verb": "deprecate"
+}

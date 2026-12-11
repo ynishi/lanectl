@@ -1,0 +1,14 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796960286110,
+  "id": "01a2632d-f671-71a0-a353-1912e9c9413d",
+  "kind": "decision",
+  "reason": "their decisions are gone from main: quiet terms (DEC-43), worktree removal and inbox (69b049e), PendingAlerts and one reaction loop (a29f728); V-46, V-49 and V-50 check what replaced them",
+  "seen": {
+    "hash": "sha256:a7a203d854a3577250c1823fa3b3d799336749477f3c0dc0dd98d2333a72d31a",
+    "state": "at"
+  },
+  "subject": "01a22528-702a-7420-8311-33718833d987",
+  "v": 1,
+  "verb": "retire"
+}

@@ -1,0 +1,14 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796960286824,
+  "id": "01a2632d-f93b-747c-854a-c0f007ec7281",
+  "kind": "decision",
+  "reason": "the notes and the inbox were removed (69b049e); the push of events stays and DEC-46 states it",
+  "seen": {
+    "hash": "sha256:8c9f908d3419e2aa5610f332bbb391f9bc1568b7ae15020d6a305ff4ba9fc861",
+    "state": "at"
+  },
+  "subject": "01a22a85-0461-73cf-a1d8-75c143071885",
+  "v": 1,
+  "verb": "retire"
+}

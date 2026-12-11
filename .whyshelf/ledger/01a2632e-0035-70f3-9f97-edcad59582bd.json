@@ -1,0 +1,59 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "84ff697ed38abe0952decde0c8e010160cc16524",
+      "hash": "sha256:f77c0766e8c1ebbf6779813c2e695920d8bc6ad528e14c7d4fea3a7c3d8848c5",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/job/stage.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "c52e7c8750ea6aa017341f69511ad65833069cc0",
+      "hash": "sha256:0204288d21fb9f15f4f8a484517671c258e79e48a96c08ca78db84f8bfc18de3",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/queue/ending.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "ee26a0b3530d8c874a30fb36331a30c361d554a4",
+      "hash": "sha256:38c3bb388d4f87d7cb42be5b5ae36e7ef1ed19d65b28ff6a934afcef69ab053d",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/infra/store_files/tests.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796960288419,
+  "expires": null,
+  "frame": [
+    {
+      "address": "5034bb4ced26e01434a440ebca4c516ff110b14b",
+      "hash": "sha256:88e2082f6767e4136a0ca30ae83107e3f048f1010e26f55e8a395f3153c8432c",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "4"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a21b0c-82da-770c-9dd6-23c889f3fd6b"
+    }
+  ],
+  "id": "01a2632e-0035-70f3-9f97-edcad59582bd",
+  "kind": "decision",
+  "reason": "books describe main a29f728: reactions are triggers with a cooldown (DEC-43), a disk alert runs in a reaction loop of its own (DEC-47), the reclaim measures nothing (DEC-44), the census is replaced by the free-space series (DEC-45), and keeps, worktree removal and the inbox are removed with the claim of a live lease as the only hold (DEC-46); the README says the disk has its own loop",
+  "revision": "a29f7284899d0df207421bb85e2bbe2c5958ebda",
+  "seen": "sha256:a25403b8c3c06ecb7d5127fb256756fe3b29a172ca9e61ba9c354a961ec84c49",
+  "seen_address": "26b6d7416e4f8c79745dd75d3e48d69c4cda6d4b",
+  "subject": "01a21b0c-d9e8-77bb-8318-1838e004bd0a",
+  "v": 1,
+  "verb": "approve"
+}

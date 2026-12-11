@@ -2,10 +2,10 @@
 id: "01a260c1-ebba-7005-aafc-165d7ce9d019"
 key: "DEC-44"
 rejected: ["Measuring every resource to select by size before removing, as DEC-42 had it", "Finding a resource by a look at each entry of a listing", "Walking the whole root even when every Allow rule names a fixed place", "Asking git of every resource the walk found", "Walking again at every reclaim", "Keeping what was found without a limit of age", "Going on removing when the free space cannot be read"]
-serves: ["REQ-33"]
+serves: ["REQ-43"]
 title: "The reclaim of space measures nothing: the walk tells a resource by its name and the marker beside it from the fixed places of the Allow rules, the reclaim removes in order one place at a time and stops when statfs says the need is met, and what a walk found is kept for six hours"
 ---
-This changes how DEC-42 finds and takes what it removes; what may be removed, the bands, the pressures, the claims and the keeps stay as DEC-42 gives them.
+This changes how DEC-42 finds and takes what it removes; what may be removed, the bands, the pressures and the claims stay as DEC-42 gives them.
 
 Discovery. The walk starts at the fixed place of each Allow rule (`Scope::starts`: the directory of a path rule, the part of a glob before its first wildcard, the root for a name rule; nested starts and places outside the root dropped), so a cache named by a rule (`~/.cargo/registry`) is found without walking the home. A directory is entered only when `Scope::entry` says so and `Scope::refusal` does not close it. A resource is told by its name and a marker in the same listing (`target` beside `Cargo.toml`, `node_modules` beside `package.json`, and so on), with the entry types the listing gives: no look per entry, links passed over, one look per directory entered for its device. A resource found is never entered, so a `node_modules` inside one is not reported. Its age is the newest modification time of it and of a few marker files its tool writes when it uses it (for `target`: `debug`, `release`, `.rustc_info.json`; for `node_modules`: the state file of npm, pnpm or yarn; for a cache: the directories directly in it), not of every file. `holds_work_tree` is an entry `.git` directly inside; `holds_denied` is read from the rules and the path (`Scope::closes_inside`), not from a walk.
 

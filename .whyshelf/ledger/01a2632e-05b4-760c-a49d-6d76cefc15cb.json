@@ -1,0 +1,15 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796960288419,
+  "expires": null,
+  "frame": [],
+  "id": "01a2632e-05b4-760c-a49d-6d76cefc15cb",
+  "kind": "decision",
+  "reason": "books describe main a29f728: reactions are triggers with a cooldown (DEC-43), a disk alert runs in a reaction loop of its own (DEC-47), the reclaim measures nothing (DEC-44), the census is replaced by the free-space series (DEC-45), and keeps, worktree removal and the inbox are removed with the claim of a live lease as the only hold (DEC-46); the README says the disk has its own loop",
+  "revision": "a29f7284899d0df207421bb85e2bbe2c5958ebda",
+  "seen": "sha256:b017e258365860600b3c4965a2a64e4dff741930a83ed894f78ea082101f9447",
+  "seen_address": "a526550cfdcda409d9444fdc32cd631c7c07df8a",
+  "subject": "01a25583-3e50-72b4-8560-f72cb9743e1a",
+  "v": 1,
+  "verb": "approve"
+}

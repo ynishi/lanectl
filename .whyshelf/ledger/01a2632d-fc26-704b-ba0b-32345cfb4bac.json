@@ -1,0 +1,11 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796960287559,
+  "id": "01a2632d-fc26-704b-ba0b-32345cfb4bac",
+  "kind": "decision",
+  "reason": "the census was removed; REQ-44 replaces it",
+  "seen": "sha256:53affe092c73eca9dbe293f297957785bc6dcdd0198db736426e511474c40335",
+  "subject": "01a250cb-5cec-7040-ba64-666d4fdb11bd",
+  "v": 1,
+  "verb": "deprecate"
+}

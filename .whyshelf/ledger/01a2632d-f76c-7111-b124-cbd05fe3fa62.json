@@ -1,0 +1,11 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796960286360,
+  "id": "01a2632d-f76c-7111-b124-cbd05fe3fa62",
+  "kind": "decision",
+  "reason": "the quiet-machine terms were removed; DEC-43 replaces them",
+  "seen": "sha256:f7631635bf638452721c78af14d299375e8ee56b2015c8a51f57abfea4ff1dc5",
+  "subject": "01a22528-702a-7420-8311-33701eecdd3a",
+  "v": 1,
+  "verb": "deprecate"
+}

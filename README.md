@@ -371,8 +371,11 @@ The script must do these things itself:
 - Exit with a status other than 0 when something failed, so that the run is
   recorded as failed.
 - Finish within its `timeout`. A command that is still running then is sent
-  SIGTERM and killed after `timing.signal_grace`. The reactions run one order
-  at a time, critical alerts before warnings before schedules. An alert whose
+  SIGTERM and killed after `timing.signal_grace`. A disk alert's reactions run
+  in a reaction loop of their own at every round, so freeing space never waits
+  for anything else; there a critical disk order stops a warning one. The
+  other reactions run one order at a time, critical alerts before warnings
+  before schedules. An alert whose
   order finds another running is ordered again at the next round, unless its
   condition cleared meanwhile. An alert at a `critical` level does not wait: it
   stops the running order of a schedule or of a lower level (the same SIGTERM,
@@ -420,9 +423,10 @@ Windows is not supported: the code uses unix interfaces (`std::os::unix`,
 When `lanectl run` itself is killed with SIGKILL, its child is left running and
 is a stray for the guard. The crate documentation lists the rest.
 
-When a critical alert stops a reclaim of a lower alert's order that had already
+When a critical disk alert stops a warning disk order's reclaim that had already
 done all its work, that order counts as stopped and runs once more after the
 critical one; the entry's `min_interval` keeps that from being more than once.
+A reclaim of a schedule and one of a disk alert may run at the same time.
 
 ## Crates
 

@@ -1,0 +1,67 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "f73cfa0853048f674b96097d449f3dcb2744318a",
+      "hash": "sha256:482cdbd3177a79129169090edd82fe312432996289fe31dabad545c48b9c6432",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/lease.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "703ab5c1b71ed1eb6352c6073ec41c2288959378",
+      "hash": "sha256:f70f3ef9a47a7d6755ee25a0f748a1e66453c5881367721b28700bc0329b04c9",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/owner.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "15815e0faf2af7fae4821d8d1234eb3f17f59ad1",
+      "hash": "sha256:22e5631d9bf3444e29d089dae0eadebb440b3faa2a6e22a55f08e13b5ef525bc",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/queue/reap.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "4483ead79b7f56036d378bc2aac60933af2ae801",
+      "hash": "sha256:2d22abcac3ada8b92ad1261f3bf6517716148c1b78f59c61d7bfa8e216179aae",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796960288419,
+  "expires": null,
+  "frame": [
+    {
+      "address": "aade347983bd261787621abd5a9de4111b944062",
+      "hash": "sha256:547039d5af8a729e4246dc7d36b7c55ccd546caf24ccf6347cc6473c23ef81db",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "1"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a21af6-73f1-77ca-ae49-fa94548a3bee"
+    }
+  ],
+  "id": "01a2632d-ff67-7799-9c7e-093fdad349b1",
+  "kind": "decision",
+  "reason": "books describe main a29f728: reactions are triggers with a cooldown (DEC-43), a disk alert runs in a reaction loop of its own (DEC-47), the reclaim measures nothing (DEC-44), the census is replaced by the free-space series (DEC-45), and keeps, worktree removal and the inbox are removed with the claim of a live lease as the only hold (DEC-46); the README says the disk has its own loop",
+  "revision": "a29f7284899d0df207421bb85e2bbe2c5958ebda",
+  "seen": "sha256:50daa1b9421810db12217fee5cdae94eaa025c95452e65863fb473af346bba9d",
+  "seen_address": "315bad0faf11f308ddb02e1b41eb7822cf3a12a8",
+  "subject": "01a21af6-73f1-77ca-ae49-fa95147d6a23",
+  "v": 1,
+  "verb": "approve"
+}

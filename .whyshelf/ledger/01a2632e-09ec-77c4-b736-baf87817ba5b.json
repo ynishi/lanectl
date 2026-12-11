@@ -1,0 +1,115 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "2a947c79c0b7c4cf6f1a342fb10fc6b71b5ea6ee",
+      "hash": "sha256:843549ffa9c51b2c3e547d3033ffe8b6e5480c43b4a9607943b06a7afc077798",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/space/band.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "6997b74d389161e8f0ffdc84d6488212a024d6b7",
+      "hash": "sha256:a13fabd616b43fe3548b767185df88e300475548aa223f21fd015ef0f15a055c",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/infra/config_toml/tests.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "ee26a0b3530d8c874a30fb36331a30c361d554a4",
+      "hash": "sha256:38c3bb388d4f87d7cb42be5b5ae36e7ef1ed19d65b28ff6a934afcef69ab053d",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/infra/store_files/tests.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "02528169d3b3073c1b7bacd5b3fb92977b319d0c",
+      "hash": "sha256:1804686d4d60adff0f30b782c1688693d1815a35cb3c030ddaee760067a8a83e",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/settings_cleanup.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "731ad3448fe603216db56abbefa414ab2c7e740e",
+      "hash": "sha256:95cb95f54bed16854296577ddff9261d6f1c971c96e0521966fd61a99432b97c",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/settings_notify.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "f092148c5d7e34904d0d269b3258d60a533521bf",
+      "hash": "sha256:31c379438a5cc0298fe3599a3fca25cf8f9f19c6e0d79c52eeaef3024b8c76fc",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_push.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "1cc07ba0e24dd1e9a0993d19193c27f4c730fed0",
+      "hash": "sha256:97f42202a4ac7618a39dd32f9aaeef8a667818f4bb3aa856b23f39d0f3fd2611",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/usecase_space_reclaim.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "da89a53bb78a4e52d296629079336cf8442c7787",
+      "hash": "sha256:a17b0577277e24490acf97b5dbe6982295fd6193d78f7ff28593665b01703a18",
+      "link": "tests",
+      "name": "crates/lanectl/src/cli/args.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "09b8b45ee3f267a14029c6b04be88d3bc3e44695",
+      "hash": "sha256:c4d13090a3963e346ac3dd5747528cd4aaf533c47653dd2da48145e7e71ca4b9",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_clean.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "1b4907edf9c4470c282d3fe94054f1b48f354e99",
+      "hash": "sha256:6023f475274c47c8aad23fcde34de71c35d7e55591f27b44a8945d427ca0be8c",
+      "link": "tests",
+      "name": "crates/lanectl/tests/e2e_notices.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796960288419,
+  "expires": null,
+  "frame": [
+    {
+      "address": "9385e1ac0097f9038e9caf39043ec4941eafa683",
+      "hash": "sha256:57d40301d45f37d73376a1a9c5619f2fd58ca6847ec01e472678d179eeda087d",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "46"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a2632d-f55b-77d5-b9fc-832ac4fd558a"
+    }
+  ],
+  "id": "01a2632e-09ec-77c4-b736-baf87817ba5b",
+  "kind": "decision",
+  "reason": "books describe main a29f728: reactions are triggers with a cooldown (DEC-43), a disk alert runs in a reaction loop of its own (DEC-47), the reclaim measures nothing (DEC-44), the census is replaced by the free-space series (DEC-45), and keeps, worktree removal and the inbox are removed with the claim of a live lease as the only hold (DEC-46); the README says the disk has its own loop",
+  "revision": "a29f7284899d0df207421bb85e2bbe2c5958ebda",
+  "seen": "sha256:2c540f7ad37d35eaffdb42548239ce162c7ebfc05a078902c08f52421d810d20",
+  "seen_address": "955c4a5cbdd1540351b1397f9ef0b4f1426002ca",
+  "subject": "01a2632d-f55b-77d5-b9fc-832c80555fc6",
+  "v": 1,
+  "verb": "approve"
+}

@@ -1,0 +1,33 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796960288419,
+  "expires": null,
+  "frame": [
+    {
+      "address": "975c8a4a6613401064817bdc74d85a09e681cbe0",
+      "hash": "sha256:157046324b5d9603afbbd7614155113f26f8a608fd103a360fd5c76c8ddf6160",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "22"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a22b6e-f8c4-70ed-8e00-4361ef1d08ec"
+    }
+  ],
+  "id": "01a2632e-0250-767b-9f0c-b50e6782bd22",
+  "kind": "decision",
+  "reason": "books describe main a29f728: reactions are triggers with a cooldown (DEC-43), a disk alert runs in a reaction loop of its own (DEC-47), the reclaim measures nothing (DEC-44), the census is replaced by the free-space series (DEC-45), and keeps, worktree removal and the inbox are removed with the claim of a live lease as the only hold (DEC-46); the README says the disk has its own loop",
+  "revision": "a29f7284899d0df207421bb85e2bbe2c5958ebda",
+  "seen": "sha256:f32f82a36f62c7926ae791e45af82c657c4a25d61286a9d298ec778df51838ff",
+  "seen_address": "f36b8e4372bc14291a5f61d1f54e931cf627ea09",
+  "subject": "01a22b6e-f8c4-70ed-8e00-43625816395b",
+  "v": 1,
+  "verb": "approve"
+}

@@ -1,0 +1,11 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796960287052,
+  "id": "01a2632d-fa3b-7618-bc6f-32d869df5349",
+  "kind": "decision",
+  "reason": "a disk alert now runs in a reaction loop of its own (a29f728); DEC-47 replaces the one loop and PendingAlerts",
+  "seen": "sha256:8b4e081ee54ca1e940d01ce0c96df9231e4b2687fb98fb85a778088460fa266c",
+  "subject": "01a25583-523e-71a4-8f73-d747f4bad884",
+  "v": 1,
+  "verb": "deprecate"
+}

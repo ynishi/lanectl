@@ -1,0 +1,50 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796960288419,
+  "expires": null,
+  "frame": [
+    {
+      "address": "8ab62225b42ba96e5180a2b8b4ce3ee663161788",
+      "hash": "sha256:976569683d3f635699b75c73b99b07de88da95483dec5d086a1ac212d9520acb",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "14"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a22528-702a-7420-8311-336fe4120ee9"
+    },
+    {
+      "address": "f178e6e57eac3f2a7f5d05db6a4c5b42817139d1",
+      "hash": "sha256:f457f91cc62d5b0e9272d75c26f44f97a4224578f49d37064252d4bd4c801fe1",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "16"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a225c4-c3a4-72d2-a9b2-12cd53bbebd3"
+    }
+  ],
+  "id": "01a2632e-0894-7001-93eb-5c15e1e2bcbc",
+  "kind": "decision",
+  "reason": "books describe main a29f728: reactions are triggers with a cooldown (DEC-43), a disk alert runs in a reaction loop of its own (DEC-47), the reclaim measures nothing (DEC-44), the census is replaced by the free-space series (DEC-45), and keeps, worktree removal and the inbox are removed with the claim of a live lease as the only hold (DEC-46); the README says the disk has its own loop",
+  "revision": "a29f7284899d0df207421bb85e2bbe2c5958ebda",
+  "seen": "sha256:6e3bd52eb25dfb6792989a428709b0336048366efc2b73206a3005a0c1056186",
+  "seen_address": "391c028f6dd6f2925495fc9c36fd32b62ad69205",
+  "subject": "01a2605c-8f8e-720e-856c-3d7f8e404360",
+  "v": 1,
+  "verb": "approve"
+}

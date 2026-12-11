@@ -1,0 +1,83 @@
+{
+  "actor": "Yutaka Nishimura",
+  "artifacts": [
+    {
+      "address": "d83b4dd464491b91f203ae31beb05c0c9e6da0fd",
+      "hash": "sha256:4395ee4550049fa915d860884828902fa95220b32a5bc48332db7107aa477db4",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/space/kind.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "972a028fe38372d5ce76bfa3aa2e93d467ad6a8e",
+      "hash": "sha256:d50aed882fd41fd8fe83eb8b566480569f4a649c3e54ad5af05e6611108ebcce",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/space/location.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "60a66c280c4469cf40d7859c72c2bf9bc299bd49",
+      "hash": "sha256:7f92dff92c5366d22726653275575b990b39c9509591ef12cdc41a159fb8d8e6",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/space/occupant.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "a4b0e536eb0b6c1563a88c27b754d646de9bd746",
+      "hash": "sha256:d3ba011012872edc876a3f4c1e141cb6385b7f315e3bccd38eb6008a324dbe62",
+      "link": "tests",
+      "name": "crates/lanectl-core/src/domain/space/scope.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "2aff111387ad40782b472dc36f2b536fe00faca3",
+      "hash": "sha256:37c247fbcfd84098592ea41b5f40ddadda524299e3e007a4577c179207d02ed4",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/space_fs.rs",
+      "space": "file",
+      "state": "present"
+    },
+    {
+      "address": "3ceb4ee35be2cbd74bb91489a70cc6799f935073",
+      "hash": "sha256:ada6947c5edd732319a66984bebd56de8f79a3f55233020df8437117ec67c907",
+      "link": "tests",
+      "name": "crates/lanectl-core/tests/space_git_fs.rs",
+      "space": "file",
+      "state": "present"
+    }
+  ],
+  "at": 1796960288419,
+  "expires": null,
+  "frame": [
+    {
+      "address": "2b3fb916f2db8a2fac986c844a24891cd4a49c5c",
+      "hash": "sha256:26c5ab576827e76b7e41bed1a9571f972e9846a17c8bd69fe0675cc5f079e08f",
+      "key": {
+        "book": "decision",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "DEC",
+          "tail": {
+            "kind": "number",
+            "value": "42"
+          }
+        }
+      },
+      "link": "checks",
+      "target": "01a25f37-e799-7200-8ae2-cfc5aa58b5b6"
+    }
+  ],
+  "id": "01a2632e-0783-70f9-ae2b-11c1812482bc",
+  "kind": "decision",
+  "reason": "books describe main a29f728: reactions are triggers with a cooldown (DEC-43), a disk alert runs in a reaction loop of its own (DEC-47), the reclaim measures nothing (DEC-44), the census is replaced by the free-space series (DEC-45), and keeps, worktree removal and the inbox are removed with the claim of a live lease as the only hold (DEC-46); the README says the disk has its own loop",
+  "revision": "a29f7284899d0df207421bb85e2bbe2c5958ebda",
+  "seen": "sha256:e3c675b422647533617a9f90e23eea992e94d0f9b0f86fbd19c3420fec68129f",
+  "seen_address": "9119fd84d2bd1c05a4fb0908302a08ef00a89a49",
+  "subject": "01a25f38-2041-761c-ad9d-62992075e3a3",
+  "v": 1,
+  "verb": "approve"
+}

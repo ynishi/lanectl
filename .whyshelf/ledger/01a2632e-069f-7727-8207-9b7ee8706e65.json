@@ -1,0 +1,67 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796960288419,
+  "expires": null,
+  "frame": [
+    {
+      "address": "49911cd63ddb161c9fe9d3cc75235bb568c226bd",
+      "hash": "sha256:ef8bc0d28a961f745550175b535d617f12868d78a8b1e437eb8e176955e3a5f8",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "1"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a21af6-73f1-77ca-ae49-fa93e32a19fe"
+    },
+    {
+      "address": "0f24199a252dd2559266587d466acb08fb6610fa",
+      "hash": "sha256:fc6f9b8eb9f95fbbfdd982b4db0b9c066f5ca65e3971171ad546819de5125e26",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "6"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a21b0b-f883-753d-b016-8c3fc5401da9"
+    },
+    {
+      "address": "049eed4a6a851b485d854027bc3da474f4e260c0",
+      "hash": "sha256:856bfebfab6bb9de184b489549f595581ea91c337edf462f97e1395759bee496",
+      "key": {
+        "book": "requirement",
+        "form": {
+          "kind": "prefixed",
+          "prefix": "REQ",
+          "tail": {
+            "kind": "number",
+            "value": "42"
+          }
+        }
+      },
+      "link": "serves",
+      "target": "01a25b10-4a22-7c02-9d02-6e2f3a4b5c02"
+    }
+  ],
+  "id": "01a2632e-069f-7727-8207-9b7ee8706e65",
+  "kind": "decision",
+  "reason": "books describe main a29f728: reactions are triggers with a cooldown (DEC-43), a disk alert runs in a reaction loop of its own (DEC-47), the reclaim measures nothing (DEC-44), the census is replaced by the free-space series (DEC-45), and keeps, worktree removal and the inbox are removed with the claim of a live lease as the only hold (DEC-46); the README says the disk has its own loop",
+  "revision": "a29f7284899d0df207421bb85e2bbe2c5958ebda",
+  "seen": "sha256:ca277f74309733948b04d2436ef89e9ecaf43125940da17309bc2a4aaf440f61",
+  "seen_address": "0a63e328d44727a690bbeaea6bcdd28f5ecbeb08",
+  "subject": "01a25b10-4a23-7c03-9d03-6e2f3a4b5c03",
+  "v": 1,
+  "verb": "approve"
+}

@@ -1,0 +1,14 @@
+{
+  "actor": "Yutaka Nishimura",
+  "at": 1796960287326,
+  "id": "01a2632d-fb37-72f8-9ebf-871cfeeb7be2",
+  "kind": "decision",
+  "reason": "lanectl removes no worktree any more; REQ-43 says a worktree is for its owner to remove",
+  "seen": {
+    "hash": "sha256:a7da0f458b9d9eceed8f59ef368549f0d22db39a5257189bc0a5805acf80617b",
+    "state": "at"
+  },
+  "subject": "01a22806-0cee-7789-bb7d-0d556bce185f",
+  "v": 1,
+  "verb": "retire"
+}
